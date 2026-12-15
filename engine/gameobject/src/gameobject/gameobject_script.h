@@ -18,6 +18,7 @@
 #include <dlib/array.h>
 
 #include <script/script.h>
+#include <script/script_instance.h>
 
 #include <resource/resource.h>
 #include "gameobject.h"
@@ -73,10 +74,12 @@ namespace dmGameObject
 
     struct ScriptInstance
     {
-        HScript     m_Script;
-        HGameObject m_Instance;
+        dmScript::ScriptInstance m_ScriptInstance;
+
+        HScript          m_Script;
+        HGameObject      m_Instance;
         CompScriptWorld* m_World;
-        HProperties m_Properties;
+        HProperties      m_Properties;
 
         int         m_InstanceReference;
         int         m_ScriptDataReference;
@@ -84,9 +87,9 @@ namespace dmGameObject
         uint32_t    m_UniqueScriptId;
 
         uint16_t    m_ComponentIndex;
-        uint8_t    m_Update       : 1;
-        uint8_t    m_Initialized  : 1;
-        uint8_t    m_Padding      : 6;
+        uint8_t     m_Update : 1;
+        uint8_t     m_Initialized : 1;
+        uint8_t     m_Padding : 6;
     };
 
     struct CompScriptWorld

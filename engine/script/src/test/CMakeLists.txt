@@ -61,6 +61,32 @@ defold_install_targets(TARGETS test_script
 set(SCRIPT_TEST_EXPORTS ResourceProviderFile GraphicsAdapterNull)
 set(SCRIPT_TEST_TARGETS)
 
+# Build explicitly with --target benchmark_lua_calls.
+if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-linux|x86_64-linux|x86_64-win32|wasm-web)$")
+  defold_add_executable(benchmark_lua_calls EXCLUDE_FROM_ALL "${SCRIPT_TEST_ROOT}/benchmark_lua_calls.cpp")
+  defold_target_link_libraries(benchmark_lua_calls "${TARGET_PLATFORM}"
+    script
+    graphics_null
+    profile)
+  if(TARGET gameobject OR "gameobject" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS)
+    target_link_libraries(benchmark_lua_calls PRIVATE gameobject)
+    target_compile_definitions(benchmark_lua_calls PRIVATE DM_BENCHMARK_GAMEOBJECT)
+    set(_benchmark_exports ResourceProviderFile ResourceTypeGameObject ResourceTypeScript ResourceTypeAnim ComponentTypeScript ComponentTypeAnim)
+    set(_benchmark_exports_file "${CMAKE_CURRENT_BINARY_DIR}/benchmark_lua_calls_exports.cpp")
+    defold_create_exported_symbols_file("${_benchmark_exports_file}" "${_benchmark_exports}")
+    target_sources(benchmark_lua_calls PRIVATE "${_benchmark_exports_file}")
+  endif()
+  if(TARGET gui OR "gui" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS)
+    target_link_libraries(benchmark_lua_calls PRIVATE gui particle_null)
+    target_compile_definitions(benchmark_lua_calls PRIVATE DM_BENCHMARK_GUI)
+  endif()
+  defold_target_link_libraries_web(benchmark_lua_calls "${TARGET_PLATFORM}" library_sys.js library_script.js)
+  if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
+    find_package(Threads REQUIRED)
+    target_link_libraries(benchmark_lua_calls PRIVATE Threads::Threads dl)
+  endif()
+endif()
+
 function(script_configure_test target)
   target_include_directories(${target} PRIVATE
     "${SCRIPT_TEST_ROOT}"

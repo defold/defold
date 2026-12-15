@@ -275,6 +275,35 @@
       (drag! project root [0])
       (drop! project app-view root [1]))))
 
+(deftest dnd-between-instances-of-same-collection
+  (test-util/with-loaded-project
+    (let [root (test-util/resource-node project "/collection/sub_props.collection")
+          props (test-util/resource-node project "/collection/props.collection")]
+      ; Original tree
+      ; + Collection (root)
+      ;   + props (collection)
+      ;     + props (go)
+      ;     + props_embedded (go)
+      (copy-paste! project app-view root [0])
+      ; Current tree
+      ; + Collection (root)
+      ;   + props (collection)
+      ;     + props (go)
+      ;     + props_embedded (go)
+      ;   + props1 (collection)
+      ;     + props (go)
+      ;     + props_embedded (go)
+      (is (= "props_embedded" (:label (outline root [0 1]))))
+      (is (= "props_embedded" (:label (outline root [1 1]))))
+      (drag! project root [0 1])
+      ;; Not possible to drop onto the same game object in the other instance
+      ;; since both are references to the same embedded game object
+      (is (not (drop? project root [1 1])))
+      (drop! project app-view root [1 1])
+      (is (= 2 (child-count props)))
+      (is (= 2 (child-count root [0])))
+      (is (= 2 (child-count root [1]))))))
+
 (deftest read-only-items
   (test-util/with-loaded-project
     (let [root (test-util/resource-node project "/logic/main.gui")]

@@ -14,7 +14,14 @@
 
 package com.dynamo.bob.bundle.test;
 
+import com.dynamo.bob.Bob;
+import com.dynamo.bob.ClassLoaderResourceScanner;
+import com.dynamo.bob.Platform;
+import com.dynamo.bob.Project;
+import com.dynamo.bob.bundle.BundleHelper;
 import com.dynamo.bob.bundle.IOSBundler;
+import com.dynamo.bob.fs.DefaultFileSystem;
+import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
 import org.apache.commons.io.FileUtils;
 import org.junit.Rule;
 import org.junit.Test;
@@ -22,6 +29,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Files;
 
 import static org.junit.Assert.assertEquals;
@@ -77,6 +85,25 @@ public class IOSBundlerTest {
 
     private static void write(File file, String content) throws IOException {
         Files.write(file.toPath(), content.getBytes("UTF-8"));
+    }
+
+    // Keep the launch screen declaration free of XML comments after the ITMS-90870 reports in #14033.
+    @Test
+    public void builtInPlistDeclaresLaunchScreenWithoutXmlComments() throws Exception {
+        File root = temporaryFolder.newFolder("project");
+        try (Project project = new Project(new DefaultFileSystem(), root.getAbsolutePath(), "build/default")) {
+            project.getProjectProperties().loadDefaultMetaFile();
+            project.mount(new ClassLoaderResourceScanner());
+
+            BundleHelper helper = new BundleHelper(project, Platform.Arm64Ios, root, Bob.VARIANT_RELEASE, new IOSBundler());
+            File manifest = helper.copyOrWriteManifestFile(Platform.Arm64Ios, temporaryFolder.newFolder("Test.app"));
+            String xml = Files.readString(manifest.toPath());
+            assertFalse("Use Mustache comments in the built-in iOS plist", xml.contains("<!--"));
+
+            XMLPropertyListConfiguration plist = new XMLPropertyListConfiguration();
+            plist.read(new StringReader(xml));
+            assertEquals("LaunchScreen", plist.getString("UILaunchStoryboardName"));
+        }
     }
 
     // Swift runtime libraries added by the build server land in the app root as shared libraries, but only

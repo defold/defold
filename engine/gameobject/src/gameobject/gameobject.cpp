@@ -752,6 +752,7 @@ namespace dmGameObject
                 params.m_MaxComponentInstances = max_components;
                 params.m_MaxInstances = max_instances;
                 params.m_World = &collection->m_ComponentWorlds[i];
+                params.m_Collection = collection->m_HCollection;
                 regist->m_ComponentTypes[i].m_NewWorldFunction(params);
             }
 
@@ -845,6 +846,19 @@ namespace dmGameObject
                     dmLogError("The collection '%s' could not be created since the name is invalid for sockets.", socket_names[i]);
                 }
                 return RESULT_UNKNOWN_ERROR;
+            }
+        }
+
+        // Spawned components can be initialized even when the collection itself is inactive.
+        if (collection->m_InstanceIndices.Size())
+        {
+            for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
+            {
+                FWorldReattached on_reattached = regist->m_ComponentTypes[i].m_OnWorldReattached;
+                if (on_reattached)
+                {
+                    on_reattached(collection->m_ComponentWorlds[i], collection->m_ComponentSocket);
+                }
             }
         }
 
@@ -2647,17 +2661,22 @@ namespace dmGameObject
 
     dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier)
     {
+        return GetAbsoluteIdentifier(instance, identifier, strlen(identifier));
+    }
+
+    dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier, uint32_t length)
+    {
         // check for global id (/foo/bar)
         if (*identifier == *ID_SEPARATOR)
         {
-            return dmHashBuffer64(identifier, strlen(identifier));
+            return dmHashBuffer64(identifier, length);
         }
         else
         {
             // Make a copy of the state.
             HashState64 tmp_state;
             dmHashClone64(&tmp_state, &instance->m_CollectionPathHashState, false);
-            dmHashUpdateBuffer64(&tmp_state, identifier, strlen(identifier));
+            dmHashUpdateBuffer64(&tmp_state, identifier, length);
             return dmHashFinal64(&tmp_state);
         }
     }
@@ -2742,6 +2761,21 @@ namespace dmGameObject
         return RESULT_INVALID_INSTANCE;
     }
 
+    dmMessage::URL GetComponentURL(HCollection hcollection, HGameObject owner, uint16_t component_index)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        Instance* instance = GetInstanceFromHandle(collection, owner);
+        assert(instance);
+        const Prototype* prototype = GetPrototype(collection, instance);
+        assert(component_index < prototype->m_ComponentCount);
+
+        dmMessage::URL url;
+        url.m_Socket = collection->m_ComponentSocket;
+        url.m_Path = instance->m_Identifier;
+        url.m_Fragment = prototype->m_Components[component_index].m_Id;
+        return url;
+    }
+
     Result GetComponent(Collection* collection, Instance* instance, dmhash_t component_id, uint32_t* component_type, HComponent* out_component, HComponentWorld* out_world)
     {
         // TODO: We should probably not store user-data sparse.
@@ -2809,6 +2843,62 @@ namespace dmGameObject
         if (out_world)
             *out_world = 0;
         return RESULT_INVALID_INSTANCE;
+    }
+
+    ComponentLookupResult GetComponentFromURL(HCollection hcollection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        if (!collection || receiver.m_Socket != collection->m_ComponentSocket)
+        {
+            return COMPONENT_LOOKUP_WRONG_COLLECTION;
+        }
+
+        Instance* instance = GetInstanceFromIdentifier(collection, receiver.m_Path);
+        if (!instance)
+        {
+            return COMPONENT_LOOKUP_INSTANCE_NOT_FOUND;
+        }
+
+        HComponent component;
+        HComponentWorld world;
+        uint32_t type_index;
+        if (GetComponent(collection, instance, receiver.m_Fragment, &type_index, &component, &world) != RESULT_OK)
+        {
+            return COMPONENT_LOOKUP_COMPONENT_NOT_FOUND;
+        }
+
+        if (component_ext)
+        {
+            HResourceType resource_type;
+            if (dmResource::GetTypeFromExtension(collection->m_Factory, component_ext, &resource_type) != dmResource::RESULT_OK)
+            {
+                return COMPONENT_LOOKUP_UNKNOWN_TYPE;
+            }
+
+            const ComponentType* type = &collection->m_Register->m_ComponentTypes[type_index];
+            if (type->m_ResourceType != resource_type)
+            {
+                if (out_actual_type)
+                {
+                    *out_actual_type = type->m_Name;
+                }
+
+                return COMPONENT_LOOKUP_WRONG_TYPE;
+            }
+        }
+
+        if (out_component)
+        {
+            *out_component = component;
+        }
+
+        if (out_world)
+        {
+            *out_world = world;
+        }
+
+        return COMPONENT_LOOKUP_OK;
     }
 
     void SetBone(Instance* instance, bool bone)

@@ -27,12 +27,14 @@
 struct dmWindow
 {
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
+
     WindowCreateParams m_CreateParams;
     uint32_t           m_WindowWidth;
     uint32_t           m_WindowHeight;
-    uint32_t           m_WindowOpened             : 1;
-    uint32_t           m_StateCursor              : 1;
-    uint32_t           m_StateCursorLock          : 1;
+    uint32_t           m_ResizeGeneration;
+    uint32_t           m_WindowOpened : 1;
+    uint32_t           m_StateCursor : 1;
+    uint32_t           m_StateCursorLock : 1;
     uint32_t           m_StateCursorAccelerometer : 1;
     uint32_t           m_StateKeyboard            : 3;
 };
@@ -126,6 +128,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_WindowHeight;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetSafeArea(HWindow window, WindowSafeArea* out)
@@ -263,6 +270,11 @@ namespace dmPlatform
 
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
     {
+        if (window->m_WindowWidth != width || window->m_WindowHeight != height)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_WindowWidth  = width;
         window->m_WindowHeight = height;
 
