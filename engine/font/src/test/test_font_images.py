@@ -156,23 +156,26 @@ class ReportTest(unittest.TestCase):
         self.assertGreater(result["effect_pixels"]["actual"]["outline"], 0)
         self.assertEqual(reference_bytes, self.expected.read_bytes())
 
-    # Both fonts must pass with intact edges and fail if the reference shares the clipping (#14000).
+    # A missing or identically clipped reference must not hide a lost bottom row (#14000).
     def test_vector_round_edge_coverage_is_independent_of_reference(self):
         cases = {c['source']: c for c in report.cases(False, False) if c['scenario'] == 'round_edge'}
         for source in report.VECTOR_SOURCES:
             with self.subTest(source=source):
                 case = dict(cases[source], background=(0, 0, 0))
-                reference = report.FONT_ROOT / 'src/test/data/reference/legacy-plain' / (case['id'] + '.png')
-                result = report.compare_case(reference, reference, case, self.root / 'comparison')
-                self.assertEqual('pass', result['status'], result['reason'])
-
-                with Image.open(reference) as glyph:
-                    _, y, _ = case['bottom_edge']
-                    glyph.paste((0, 0, 0, 255), (0, y, glyph.width, y + 1))
-                    glyph.save(self.actual)
-                for expected in (self.actual, self.root / 'missing.png'):
+                x, y, coverage = case['bottom_edge']
+                glyph = Image.new('RGB', (64, 64), 'black')
+                glyph.putpixel((x, y - 1), (255, 255, 255))
+                glyph.putpixel((x, y), (round(255 * coverage),) * 3)
+                glyph.save(self.actual)
+                for expected, status in ((self.actual, 'pass'), (self.expected, 'skipped')):
                     result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
-                    self.assertEqual('fail', result['status'])
+                    self.assertEqual(status, result['status'], result['reason'])
+
+                glyph.paste('black', (0, y, glyph.width, y + 1))
+                glyph.save(self.actual)
+                for expected in (self.actual, self.expected):
+                    result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
+                    self.assertEqual('fail', result['status'], result['reason'])
                     self.assertIn('Vector bottom edge', result['reason'])
                     if expected == self.actual:
                         self.assertEqual(100.0, result['likeness_percent'])
