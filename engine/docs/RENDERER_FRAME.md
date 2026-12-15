@@ -103,7 +103,7 @@ resets visibility rather than inheriting the previous pass's result.
 
 ### GPU model culling
 
-GPU frustum culling and indexed indirect drawing are enabled by default for eligible instanced models. Set `render.gpu_culling = 0` in `game.project` to disable them. Metal, Vulkan, WebGPU and DirectX 12 support this path on devices with compute shaders, storage buffers and indirect drawing.
+GPU-driven instancing is enabled by default for eligible models. The GPU prepares instance data for indexed indirect draws and culls instances when the render pass supplies a frustum. Set `gpu_driven_instancing = 0` under `[render]` in `game.project` or pass `--config=render.gpu_driven_instancing=0` to use CPU culling and direct draws. Metal, Vulkan, WebGPU and DirectX 12 support this path on devices with compute shaders, storage buffers and indirect drawing.
 
 The renderer embeds `engine/render/content/culling_instances.cp` and initializes it in `render_gpu_culling.cpp`. Eligible models use indexed geometry, local vertex space and instance attributes containing only world or normal matrices. Skinned models, morph targets, animation data and dynamic vertex attributes use CPU culling. Materials with per-draw world or normal constants also use CPU culling because those constants depend on the first visible model.
 

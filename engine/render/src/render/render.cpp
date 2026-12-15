@@ -131,7 +131,7 @@ namespace dmRender
     , m_MaxBatches(0)
     , m_CommandBufferSize(1024)
     , m_MaxDebugVertexCount(0)
-    , m_GpuCullingEnabled(true)
+    , m_GpuDrivenInstancingEnabled(true)
     , m_UseThread(false)
     {
 

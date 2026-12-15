@@ -199,9 +199,9 @@ namespace dmRender
         /// Max debug vertex count
         /// NOTE: This is per debug-type and not the total sum
         uint32_t                        m_MaxDebugVertexCount;
-        /// Enable the renderer's embedded model-culling program on supported
-        /// contexts. Unsupported contexts retain CPU culling and ordinary draws.
-        uint8_t                         m_GpuCullingEnabled;
+        /// Enable GPU culling and indirect draws for eligible model instances.
+        /// Unsupported contexts retain CPU culling and direct draws.
+        uint8_t                         m_GpuDrivenInstancingEnabled;
         /// Request threaded rendering. Defaults to false; subject to renderer capabilities.
         bool                            m_UseThread;
     };

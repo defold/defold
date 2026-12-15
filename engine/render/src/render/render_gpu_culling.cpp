@@ -77,7 +77,7 @@ namespace dmRender
         gpu.m_StatisticsEnabled = 0;
         memset(&gpu.m_Frustum, 0, sizeof(gpu.m_Frustum));
 
-        if (!params.m_GpuCullingEnabled ||
+        if (!params.m_GpuDrivenInstancingEnabled ||
             !dmGraphics::IsContextFeatureSupported(context->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER) ||
             !dmGraphics::IsContextFeatureSupported(context->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_STORAGE_BUFFER) ||
             !dmGraphics::IsContextFeatureSupported(context->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_INDIRECT_DRAW))
