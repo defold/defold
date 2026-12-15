@@ -546,6 +546,7 @@ TEST_F(WindowPlacementTest, ExplicitResizeCallback)
     uint32_t width, height;
     ASSERT_TRUE(dmPlatform::GetWindowClientSize(m_Window, &width, &height));
     events.m_Count = 0;
+    const uint32_t generation = dmPlatform::GetWindowResizeGeneration(m_Window);
     WindowSetSize(m_Window, width + 17, height + 11);
     const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
     while (!events.m_Count && dmTime::GetMonotonicTime() < deadline)
@@ -554,6 +555,8 @@ TEST_F(WindowPlacementTest, ExplicitResizeCallback)
     }
 
     ASSERT_EQ(1u, events.m_Count);
+    const uint32_t resized = dmPlatform::GetWindowResizeGeneration(m_Window);
+    EXPECT_NE(generation, resized);
     EXPECT_EQ(WindowGetWidth(m_Window), events.m_Width);
     EXPECT_EQ(WindowGetHeight(m_Window), events.m_Height);
 
@@ -564,6 +567,7 @@ TEST_F(WindowPlacementTest, ExplicitResizeCallback)
     EXPECT_EQ(WindowGetHeight(m_Window), events.m_Height);
     dmPlatform::PollEvents(m_Window);
     EXPECT_EQ(2u, events.m_Count);
+    EXPECT_EQ(resized, dmPlatform::GetWindowResizeGeneration(m_Window));
 }
 
 // Verifies close captures the actual geometry and X11 restoration preserves the requested position.

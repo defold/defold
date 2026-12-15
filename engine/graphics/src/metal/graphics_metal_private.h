@@ -195,7 +195,6 @@ namespace dmGraphics
         , m_HasPendingClearDepth(0)
         , m_HasPendingClearStencil(0)
         , m_ResumePass(0)
-        , m_DeferredColorStores(0)
         , m_ColorAttachmentCount(0)
         {
             memset(&m_Base, 0, sizeof(m_Base));
@@ -236,7 +235,6 @@ namespace dmGraphics
         uint32_t       m_HasPendingClearDepth : 1;
         uint32_t       m_HasPendingClearStencil : 1;
         uint32_t       m_ResumePass : 1;
-        uint32_t       m_DeferredColorStores : MAX_BUFFER_COLOR_ATTACHMENTS;
         uint32_t       m_ColorAttachmentCount : 4;
     };
 
@@ -284,6 +282,7 @@ namespace dmGraphics
         MTL::RenderCommandEncoder* m_RenderCommandEncoder;
         MTL::Texture*              m_MSAAColorTexture;
         MTL::Texture*              m_MSAADepthTexture;
+        uint8_t                    m_DeferredColorStoreMask;
         uint8_t                    m_InFlight;
     };
 

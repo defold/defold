@@ -549,6 +549,10 @@ namespace dmGraphics
 
     static HVertexBuffer NullNewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailVertexBufferCreation)
+        {
+            return 0;
+        }
         VertexBuffer* vb = new VertexBuffer();
         vb->m_Buffer = new char[size];
         vb->m_Copy = 0x0;
@@ -601,6 +605,10 @@ namespace dmGraphics
 
     static HIndexBuffer NullNewIndexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailIndexBufferCreation)
+        {
+            return 0;
+        }
         IndexBuffer* ib = new IndexBuffer();
         ib->m_Buffer = new char[size];
         ib->m_Copy = 0x0;
