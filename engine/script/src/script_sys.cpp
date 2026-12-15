@@ -1523,7 +1523,7 @@ union SaveLoadBuffer
         {
             // A smaller table can fit even when the previous table was growing.
             // Write it directly unless we reach a large string worth sizing first.
-            used = TryWriteTable(L, GetSerializeBufferData(buffer), buffer->m_Capacity, 1, true, &table_size);
+            used = TryWriteTable(L, GetSerializeBufferData(buffer), buffer->m_Capacity, 1, true, &table_size, 0);
         }
 
         while (!used)
@@ -1531,7 +1531,7 @@ union SaveLoadBuffer
             const uint32_t cached = buffer ? buffer->m_Capacity : 0;
             if (cached && table_size <= cached)
             {
-                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1, false, &table_size);
+                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1, false, &table_size, 0);
                 if (used)
                 {
                     break;

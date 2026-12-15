@@ -382,7 +382,7 @@ namespace dmScript
         return current;
     }
 
-    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent, uint32_t size = 0)
+    static uint32_t DoCheckTableSize(lua_State* L, int index, int parent_offset, const TableAncestor* parent, uint32_t size)
     {
         const TableAncestor current = CheckTableForCycles(L, index, parent);
 
@@ -485,7 +485,7 @@ namespace dmScript
                 case LUA_TTABLE:
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
-                    size += DoCheckTableSize(L, lua_gettop(L), parent_offset + size, &current);
+                    size += DoCheckTableSize(L, lua_gettop(L), parent_offset + size, &current, 0);
                     break;
                 }
 
@@ -505,7 +505,7 @@ namespace dmScript
     uint32_t CheckTableSize(lua_State* L, int index)
     {
         index = CheckTableIndex(L, index);
-        return sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0);
+        return sizeof(TableHeader) + DoCheckTableSize(L, index, 0, 0, 0);
     }
 
     static uint32_t ValueExceedsBuffer(lua_State* L, bool probe, uint32_t buffer_size, int key_type, uint32_t count)

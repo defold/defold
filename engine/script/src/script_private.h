@@ -102,7 +102,7 @@ namespace dmScript
     // Return the bytes written, or zero with the Lua stack restored on overflow or a deferred string.
     // If defer_large_strings is set, stop before copying a string as large as the scratch buffer.
     // On either stop, report the full size through required unless another buffer is available.
-    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, bool defer_large_strings, uint32_t* required = 0, bool (*has_fallback)(lua_State*) = 0);
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, bool defer_large_strings, uint32_t* required, bool (*has_fallback)(lua_State*));
 
     char* Sys_SetupTableSerializationBuffer(int required_size);
     void  Sys_FreeTableSerializationBuffer(char* buffer);

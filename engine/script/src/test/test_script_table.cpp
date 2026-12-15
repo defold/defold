@@ -524,18 +524,18 @@ TEST_F(LuaTableTest, TryWriteTableUsesExactCapacity)
     for (uint32_t capacity = 0; capacity < size; ++capacity)
     {
         memset(buffer, 0x5a, sizeof(buffer));
-        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false));
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false, 0, 0));
         ASSERT_EQ(0x5a, buffer[capacity]);
         ASSERT_EQ(top + 1, lua_gettop(L));
 
         uint32_t required = 0;
-        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false, &required));
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false, &required, 0));
         ASSERT_EQ(size, required);
         ASSERT_EQ(0x5a, buffer[capacity]);
         ASSERT_EQ(top + 1, lua_gettop(L));
     }
 
-    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1, false));
+    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1, false, 0, 0));
     ASSERT_EQ(0, memcmp(expected, buffer, size));
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
@@ -556,7 +556,7 @@ TEST_F(LuaTableTest, SerializeMeasuresUnfinishedEntries)
     for (uint32_t capacity = dmScript::SERIALIZE_SCRATCH_SIZE - 16; capacity < size; ++capacity)
     {
         uint32_t required = 0;
-        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -2, false, &required));
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -2, false, &required, 0));
         ASSERT_EQ(size, required);
         ASSERT_EQ(top + 2, lua_gettop(L));
         ASSERT_STREQ("keep", lua_tostring(L, -1));
@@ -589,7 +589,7 @@ TEST_F(LuaTableTest, SerializeAcrossBufferBoundary)
 
         // Keep the serialized string above the table while the bounded writer walks the child.
         const char* bytes = lua_tostring(L, -1);
-        const uint32_t used = dmScript::TryWriteTable(L, scratch, capacity, -2, false);
+        const uint32_t used = dmScript::TryWriteTable(L, scratch, capacity, -2, false, 0, 0);
         ASSERT_EQ(size <= capacity ? size : 0U, used);
         ASSERT_EQ(make_table + 2, lua_gettop(L));
         ASSERT_TRUE(bytes == lua_tostring(L, -1));
@@ -731,7 +731,7 @@ TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
     const uint32_t prefix = dmScript::CheckTableSize(L, -1);
     ASSERT_GT(prefix, dmScript::SERIALIZE_SCRATCH_SIZE);
     uint32_t required = 0;
-    ASSERT_EQ(prefix, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required));
+    ASSERT_EQ(prefix, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required, 0));
 
     ASSERT_EQ(0, luaL_loadstring(L, "return {string.rep('x', ...)}"));
     lua_pushinteger(L, dmScript::SERIALIZE_SCRATCH_SIZE);
@@ -740,10 +740,10 @@ TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
     const uint32_t size = dmScript::CheckTableSize(L, -1);
     ASSERT_LE(size, sizeof(buffer));
     memset(buffer, 0, sizeof(buffer));
-    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required));
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required, 0));
     ASSERT_EQ(size, required);
     ASSERT_EQ(0, buffer[size - 1]);
-    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, false, &required));
+    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, false, &required, 0));
     ASSERT_EQ('x', buffer[size - 1]);
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
