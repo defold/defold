@@ -17,8 +17,14 @@
 
 #include <gameobject/component.h>
 
+namespace dmGameSystemDDF
+{
+    struct PlaySound;
+}
+
 namespace dmGameSystem
 {
+    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, uintptr_t callback);
 }
 
 #endif

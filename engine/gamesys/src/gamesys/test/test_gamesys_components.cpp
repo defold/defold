@@ -242,6 +242,39 @@ TEST_F(SoundTest, LuaCallback)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
+class SoundBroadcastTest : public ScriptBaseTest
+{
+    public:
+    SoundBroadcastTest()
+    {
+        SetContentFolder("sound");
+        m_ExtraConfig = "[sound]\nmax_sound_instances = 2\n";
+    }
+
+    void RunBroadcast(bool reject_all)
+    {
+        lua_pushboolean(m_Scriptlibcontext.m_LuaState, reject_all);
+        lua_setglobal(m_Scriptlibcontext.m_LuaState, "reject_all");
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast.goc", dmHashString64("/pair")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast_controller.goc", dmHashString64("/controller")));
+        WaitForTestsDone(20, false, 0);
+    }
+
+};
+
+// A second component rejecting a broadcast must leave the accepted play's callback intact.
+TEST_F(SoundBroadcastTest, OneComponentAccepts)
+{
+    RunBroadcast(false);
+}
+
+// If both components reject the play, freeing its callback twice can swap later callbacks.
+TEST_F(SoundBroadcastTest, BothComponentsReject)
+{
+    RunBroadcast(true);
+}
+
 TEST_F(SoundTest, DelayedSoundStoppedBeforePlay)
 {
     // import 'resource' lua api among others

@@ -1,0 +1,44 @@
+local delayed = { delay = 60 }
+
+local function first_done(self, message_id, message)
+    assert(message_id == hash("sound_stopped"))
+    assert(message.play_id == self.first_id, "wrong play ID for first callback")
+    assert(not self.first_stopped)
+    self.first_stopped = true
+    sound.stop("#other")
+end
+
+local function later_done(self, message_id, message)
+    assert(message_id == hash("sound_stopped"))
+    assert(message.play_id == self.later_id, "wrong play ID for later callback")
+    assert(self.first_stopped and not tests_done)
+    tests_done = true
+end
+
+function init(self)
+    tests_done = false
+    -- Reserve a slot and use its stop event to wait for the slot to be freed.
+    msg.post("#other", "play_sound", { delay = 60, play_id = 100 })
+    if reject_all then
+        sound.play("#other", delayed)
+        local rejected = function() error("rejected callback fired") end
+        self.rejected = setmetatable({ rejected }, { __mode = "v" })
+        sound.play("/pair", delayed, rejected)
+    else
+        self.first_id = sound.play("/pair", delayed, first_done)
+    end
+    sound.stop("#other")
+end
+
+function on_message(self, message_id, message)
+    assert(message_id == hash("sound_stopped") and message.play_id == 100)
+    if reject_all then
+        collectgarbage("collect")
+        assert(self.rejected[1] == nil, "rejected callback was retained")
+        self.first_id = sound.play("/pair#a", delayed, first_done)
+    end
+    -- Releasing the same reference twice can give both new plays the same callback slot.
+    self.later_id = sound.play("#other", delayed, later_done)
+    assert(self.first_id ~= self.later_id)
+    sound.stop("/pair")
+end

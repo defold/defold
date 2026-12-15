@@ -356,6 +356,21 @@ namespace dmGameSystem
         return component->m_SoundData ? component->m_SoundData : component->m_Resource->m_SoundDataRes;
     }
 
+    // Runs once after all components have had a chance to accept the play.
+    static void DestroyPlaySoundMessage(dmMessage::Message* message)
+    {
+        if (message->m_UserData1)
+        {
+            dmGameObject::PostScriptUnrefMessage(&message->m_Receiver, &message->m_Sender, (int)message->m_UserData1);
+        }
+    }
+
+    dmMessage::Result CompSoundPostPlay(const dmMessage::URL* sender, const dmMessage::URL* receiver, const dmGameSystemDDF::PlaySound* play, uintptr_t callback)
+    {
+        // Script components on the same broadcast target interpret m_UserData2 as their own callback.
+        return dmMessage::PostDDF(play, sender, receiver, callback, 0, DestroyPlaySoundMessage);
+    }
+
     static dmGameObject::UpdateResult CompSoundOnMessage(const dmGameObject::ComponentOnMessageParams& params)
     {
         SoundWorld* world = (SoundWorld*)params.m_World;
@@ -364,7 +379,6 @@ namespace dmGameSystem
 
         if (params.m_Message->m_Descriptor == (uintptr_t)dmGameSystemDDF::PlaySound::m_DDFDescriptor)
         {
-            uintptr_t callback = params.m_Message->m_UserData2;
             if (world->m_EntryIndices.Remaining() > 0)
             {
                 dmGameSystemDDF::PlaySound* play_sound = (dmGameSystemDDF::PlaySound*)params.m_Message->m_Data;
@@ -422,16 +436,15 @@ namespace dmGameSystem
                     }
 
                     entry.m_Listener = params.m_Message->m_Sender;
-                    if (callback == UINTPTR_MAX)
+                    // Raw play_sound messages keep their on_message events. For sound.play(),
+                    // only the first accepted play takes the one-shot callback.
+                    if (params.m_Message->m_DestroyCallback == DestroyPlaySoundMessage)
                     {
-                        // UINTPTR_MAX used as default for `sound.play()` in `script_sound.cpp`
-                        // to make distinguish between function call and `play_sound` message
-                        // if it's a function call without callback (UINTPTR_MAX) then event
-                        // shouldn't be dispatched
-                        callback = 0;
-                        entry.m_ShouldDispatchEvents = 0;
+                        entry.m_LuaCallback = params.m_Message->m_UserData1;
+                        params.m_Message->m_UserData1 = 0;
+                        entry.m_ShouldDispatchEvents = entry.m_LuaCallback != 0;
                     }
-                    entry.m_LuaCallback = callback;
+
                     return dmGameObject::UPDATE_RESULT_OK;
                 }
 
@@ -445,11 +458,6 @@ namespace dmGameSystem
             else
             {
                 LogMessageError(params.m_Message, "A sound could not be played since all sounds instances are used (%d). Increase the project setting 'sound.max_sound_instances'", world->m_EntryIndices.Capacity());
-            }
-
-            if (callback && callback != UINTPTR_MAX)
-            {
-                dmGameObject::PostScriptUnrefMessage(&params.m_Message->m_Receiver, &params.m_Message->m_Sender, (int)callback);
             }
         }
         else if (params.m_Message->m_Descriptor == (uintptr_t)dmGameSystemDDF::StopSound::m_DDFDescriptor)

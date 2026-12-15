@@ -1,3 +1,5 @@
+/sound/broadcast.go
+/sound/broadcast_controller.go
 /sound/delayed_sound_stopped_before_play.go
 /sound/luacallback.go
 /sound/set_speed_zero.go

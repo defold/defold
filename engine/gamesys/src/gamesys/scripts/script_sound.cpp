@@ -27,6 +27,7 @@
 #include "../gamesys_private.h"
 
 #include "script_sound.h"
+#include "../components/comp_sound.h"
 
 extern "C"
 {
@@ -558,17 +559,12 @@ namespace dmGameSystem
 
         uint32_t play_id = dmSound::GetAndIncreasePlayCounter();
 
-        // We use UINTPTR_MAX value to determine if it's a function call without a callback or a `play_sound` message call from Lua.
-        // Take a look at comp_sound -> CompSoundOnMessage for a better understanding of how it's used.
-        uintptr_t functionref = UINTPTR_MAX;
-        if (top > 2) // completed cb
+        int functionref = 0;
+        if (top > 2 && lua_isfunction(L, 3))
         {
-            if (lua_isfunction(L, 3))
-            {
-                lua_pushvalue(L, 3);
-                // NOTE: By convention m_FunctionRef is offset by LUA_NOREF, in order to have 0 for "no function"
-                functionref = (uintptr_t)(dmScript::RefInInstance(L) - LUA_NOREF);
-            }
+            lua_pushvalue(L, 3);
+            // Offset the instance reference so zero means no callback.
+            functionref = dmScript::RefInInstance(L) - LUA_NOREF;
         }
 
         dmGameSystemDDF::PlaySound msg;
@@ -581,7 +577,11 @@ namespace dmGameSystem
         msg.m_StartFrame = start_frame;
         msg.m_StartTime  = (start_frame != 0) ? 0.0f : start_time;
 
-        dmMessage::Post(&sender, &receiver, dmGameSystemDDF::PlaySound::m_DDFDescriptor->m_NameHash, 0, functionref, (uintptr_t)dmGameSystemDDF::PlaySound::m_DDFDescriptor, &msg, sizeof(msg), 0);
+        dmMessage::Result result = CompSoundPostPlay(&sender, &receiver, &msg, functionref);
+        if (result != dmMessage::RESULT_OK && functionref)
+        {
+            dmScript::UnrefInInstance(L, functionref + LUA_NOREF);
+        }
 
         lua_pushnumber(L, (double) msg.m_PlayId);
 
