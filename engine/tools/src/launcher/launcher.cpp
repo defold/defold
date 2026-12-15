@@ -23,7 +23,6 @@
 #include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
-#include <sys/wait.h>
 #endif
 
 #include <dlib/dlib.h>
@@ -401,11 +400,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     dmLogInfo("Launcher version %s", DEFOLD_SHA1);
-    int ret = Launch(argc, argv);
-    while (ret == 17) {
-        ret = Launch(argc, argv);
-    }
-    return ret;
+    return Launch(argc, argv);
 }
 
 #undef RESOURCES_PATH_KEY
