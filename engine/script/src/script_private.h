@@ -44,13 +44,7 @@ namespace dmScript
         };
     };
 
-#ifdef __GNUC__
-    void PushTableLogFormat(PushTableLogger& logger, const char *format, ...)
-    __attribute__ ((format (printf, 2, 3)));
-#else
-    void PushTableLogFormat(PushTableLogger& logger, const char *format, ...);
-#endif
-
+    void PushTableLogCount(PushTableLogger& logger, uint32_t count);
     void PushTableLogString(PushTableLogger& logger, const char* s);
     void PushTableLogChar(PushTableLogger& logger, char c);
     void PushTableLogPrint(PushTableLogger& logger, char out[PUSH_TABLE_LOGGER_STR_SIZE]);
@@ -103,6 +97,17 @@ namespace dmScript
     };
 
     const char* ReadHeader(const char* buffer, TableHeader& header);
+
+    const uint32_t SERIALIZE_SCRATCH_SIZE = 4 * 1024;
+    // Return the bytes written, or zero on overflow. Always restore the Lua stack.
+    // Only set required on overflow when no fallback buffer is available.
+    // When deferring large strings, copy their payloads only after the entire table fits.
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, bool defer_large_strings, uint32_t* required, bool (*has_fallback)(lua_State*));
+
+    char* Sys_SetupTableSerializationBuffer(int required_size);
+    void  Sys_FreeTableSerializationBuffer(char* buffer);
+
+    extern uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
 
     HContext GetScriptContext(lua_State* L);
 

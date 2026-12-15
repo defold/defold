@@ -603,6 +603,20 @@ namespace dmScript
      */
     uint32_t GetUserType(lua_State* L, int user_data_index);
 
+    enum ScriptUserType
+    {
+        SCRIPT_TYPE_VECTOR3,
+        SCRIPT_TYPE_VECTOR4,
+        SCRIPT_TYPE_QUAT,
+        SCRIPT_TYPE_MATRIX4,
+        SCRIPT_TYPE_VECTOR,
+        SCRIPT_TYPE_HASH,
+        SCRIPT_TYPE_URL,
+        SCRIPT_TYPE_UNKNOWN,
+    };
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index);
+
     enum URLResolveResult
     {
         URL_RESOLVE_OK,
