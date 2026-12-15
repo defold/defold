@@ -34,6 +34,7 @@
 #include <OpenGLES/ES2/glext.h>
 #else
 #include <OpenGL/gl3.h>
+#include <OpenGL/gl3ext.h>
 #endif
 
 #elif defined (_WIN32)
@@ -660,6 +661,14 @@
 #endif
 #ifndef GL_PIXEL_PACK_BUFFER_BINDING
 #define GL_PIXEL_PACK_BUFFER_BINDING                     0x88ED
+#endif
+
+// Optional native pixel-store settings can reverse the order of the packed rows.
+#ifndef GL_PACK_INVERT_MESA
+#define GL_PACK_INVERT_MESA                              0x8758
+#endif
+#ifndef GL_PACK_REVERSE_ROW_ORDER_ANGLE
+#define GL_PACK_REVERSE_ROW_ORDER_ANGLE                  0x93A4
 #endif
 
 #ifndef GL_READ_BUFFER

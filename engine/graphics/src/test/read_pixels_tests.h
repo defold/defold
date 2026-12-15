@@ -134,11 +134,43 @@ static bool CheckPixelPackState(dmGraphics::HContext context, dmGraphics::HRende
     using namespace dmGraphics;
     const GLenum names[] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
     const GLint values[] = { 8, 3, 1, 1 };
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const uint32_t count = major >= 3 || IsExtensionSupported(context, "GL_NV_pack_subimage") ? DM_ARRAY_SIZE(names) : 1;
     GLint previous[DM_ARRAY_SIZE(names)];
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    for (uint32_t i = 0; i < count; ++i)
     {
         glGetIntegerv(names[i], &previous[i]);
         glPixelStorei(names[i], values[i]);
+    }
+
+#if defined(DM_PLATFORM_MACOS)
+    // An explicit native row stride overrides GL_PACK_ROW_LENGTH.
+    const bool has_row_bytes = IsExtensionSupported(context, "GL_APPLE_row_bytes");
+    GLint row_bytes = 0;
+    if (has_row_bytes)
+    {
+        glGetIntegerv(GL_PACK_ROW_BYTES_APPLE, &row_bytes);
+        glPixelStorei(GL_PACK_ROW_BYTES_APPLE, 16);
+    }
+
+#endif
+
+    GLenum reverse_rows = 0;
+    if (IsExtensionSupported(context, "GL_MESA_pack_invert"))
+    {
+        reverse_rows = GL_PACK_INVERT_MESA;
+    }
+    else if (IsExtensionSupported(context, "GL_ANGLE_pack_reverse_row_order"))
+    {
+        reverse_rows = GL_PACK_REVERSE_ROW_ORDER_ANGLE;
+    }
+
+    GLint previous_order = 0;
+    if (reverse_rows)
+    {
+        glGetIntegerv(reverse_rows, &previous_order);
+        glPixelStorei(reverse_rows, GL_TRUE);
     }
 
     // Leave room for padding and skips even if the driver applies the caller's layout.
@@ -146,7 +178,11 @@ static bool CheckPixelPackState(dmGraphics::HContext context, dmGraphics::HRende
     memset(bytes, 0xa5, sizeof(bytes));
     ReadbackParams region = { 0, 0, 1, 2 };
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 29, 61, 89, 255, 1.0f, 0);
-    const uint8_t expected[] = { 89, 61, 29, 255, 89, 61, 29, 255 };
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 1, 1, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 7, 17, 47, 255, 1.0f, 0);
+    DisableState(context, STATE_SCISSOR_TEST);
+    const uint8_t expected[] = { 47, 17, 7, 255, 89, 61, 29, 255 };
     bool valid = GetRenderTargetPixels(context, target, region, bytes, sizeof(expected)) == READBACK_RESULT_OK;
     valid &= memcmp(bytes, expected, sizeof(expected)) == 0;
     for (uint32_t i = sizeof(expected); i < sizeof(bytes); ++i)
@@ -154,7 +190,26 @@ static bool CheckPixelPackState(dmGraphics::HContext context, dmGraphics::HRende
         valid &= bytes[i] == 0xa5;
     }
 
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    if (reverse_rows)
+    {
+        GLint restored = 0;
+        glGetIntegerv(reverse_rows, &restored);
+        valid &= restored == GL_TRUE;
+        glPixelStorei(reverse_rows, previous_order);
+    }
+
+#if defined(DM_PLATFORM_MACOS)
+    if (has_row_bytes)
+    {
+        GLint restored = 0;
+        glGetIntegerv(GL_PACK_ROW_BYTES_APPLE, &restored);
+        valid &= restored == 16;
+        glPixelStorei(GL_PACK_ROW_BYTES_APPLE, row_bytes);
+    }
+
+#endif
+
+    for (uint32_t i = 0; i < count; ++i)
     {
         GLint value = 0;
         glGetIntegerv(names[i], &value);
@@ -185,8 +240,40 @@ static bool CheckNativeScissorResolve(dmGraphics::HContext context, dmGraphics::
     DisableState(context, STATE_SCISSOR_TEST);
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 91, 0, 0, 255, 1.0f, 0);
     glEnable(GL_SCISSOR_TEST);
+#if defined(GL_DOUBLEBUFFER)
+    // A native extension can configure each viewport independently. Only scissor zero affects the blit.
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const bool indexed = major > 4 || (major == 4 && minor >= 1) || IsExtensionSupported(context, "GL_ARB_viewport_array");
+    PFNGLDISABLEIPROC disable_i = 0;
+    PFNGLISENABLEDIPROC is_enabled_i = 0;
+    if (indexed)
+    {
+        disable_i = (PFNGLDISABLEIPROC) dmPlatform::GetProcAddress(GetWindow(context), "glDisablei");
+        is_enabled_i = (PFNGLISENABLEDIPROC) dmPlatform::GetProcAddress(GetWindow(context), "glIsEnabledi");
+        if (!disable_i || !is_enabled_i)
+        {
+            glDisable(GL_SCISSOR_TEST);
+            return false;
+        }
+
+        disable_i(GL_SCISSOR_TEST, 1);
+    }
+
+#endif
     valid &= GetRenderTargetPixels(context, target, outside, pixel, sizeof(pixel)) == READBACK_RESULT_OK &&
              pixel[2] == 91 && glIsEnabled(GL_SCISSOR_TEST);
+#if defined(GL_DOUBLEBUFFER)
+    if (indexed)
+    {
+        valid &= !is_enabled_i(GL_SCISSOR_TEST, 1);
+        disable_i(GL_SCISSOR_TEST, 1);
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+        valid &= glIsEnabled(GL_SCISSOR_TEST) && !is_enabled_i(GL_SCISSOR_TEST, 1);
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+    }
+
+#endif
     glDisable(GL_SCISSOR_TEST);
     return valid;
 }
@@ -327,9 +414,20 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 1)
             {
                 if (draw_mrt)
+                {
                     draw_mrt(context, size, user_data);
+                }
                 else
+                {
                     Clear(context, BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+                }
+
+                // Explicit readback resolves the bound MRT before any target switch.
+                // Resolving the green COLOR1 must not overwrite COLOR0.
+                const ReadbackParams sample = { 0, 0, 1, 1 };
+                uint8_t pixel[4] = {};
+                valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK;
+                valid &= pixel[0] == 149 && pixel[1] == 73 && pixel[2] == 31 && pixel[3] == 255;
             }
         }
         for (uint32_t face = 0; face < faces; ++face)

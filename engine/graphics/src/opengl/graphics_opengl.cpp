@@ -509,6 +509,14 @@ static void LogFrameBufferError(GLenum status)
     typedef void (* DM_PFNGLREADBUFFERPROC) (GLenum src);
     DM_PFNGLREADBUFFERPROC PFN_glReadBuffer = NULL;
 
+#if defined(GL_DOUBLEBUFFER)
+    typedef PFNGLENABLEIPROC DM_PFNGLINDEXEDSTATEPROC;
+#else
+    typedef void (* DM_PFNGLINDEXEDSTATEPROC) (GLenum target, GLuint index);
+#endif
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glEnablei = 0;
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glDisablei = 0;
+
     // Note: This is necessary for webgl and android to work since we don't load core functions with emsc,
     //       however we might want to do this the other way around perhaps? i.e special case for webgl
     //       and load functions like this for all other platforms.
@@ -1302,6 +1310,32 @@ static void LogFrameBufferError(GLenum status)
         return func;
     }
 
+    static void LoadIndexedScissorFunctions(HContext context)
+    {
+        const char* enable = 0;
+        const char* disable = 0;
+        const uint16_t major = context->m_AdapterVersionMajor;
+        const uint16_t minor = context->m_AdapterVersionMinor;
+        if (major > 4 || (major == 4 && minor >= 1) || OpenGLIsExtensionSupported(context, "GL_ARB_viewport_array"))
+        {
+            enable = "glEnablei";
+            disable = "glDisablei";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_OES_viewport_array"))
+        {
+            enable = "glEnableiOES";
+            disable = "glDisableiOES";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_NV_viewport_array"))
+        {
+            enable = "glEnableiNV";
+            disable = "glDisableiNV";
+        }
+
+        PFN_glEnablei = enable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, enable) : 0;
+        PFN_glDisablei = disable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, disable) : 0;
+    }
+
     static bool ValidateAsyncJobProcessing(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -1640,7 +1674,14 @@ static void LogFrameBufferError(GLenum status)
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glDrawBuffers,             "glDrawBuffers",        "draw_buffers",        "glDrawBuffers",           DM_PFNGLDRAWBUFFERSPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glRenderbufferStorageMultisample, "glRenderbufferStorageMultisample", "framebuffer_multisample", "glRenderbufferStorageMultisample", DM_PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glBlitFramebuffer, "glBlitFramebuffer", "framebuffer_blit", "glBlitFramebuffer", DM_PFNGLBLITFRAMEBUFFERPROC, _context);
-        DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glReadBuffer, "glReadBuffer", "", "glReadBuffer", DM_PFNGLREADBUFFERPROC, _context);
+    #if defined(__EMSCRIPTEN__)
+        // Emscripten links WebGL 2 core functions directly and skips core procedure lookup.
+        PFN_glReadBuffer = context->m_IsGles3Version ? glReadBuffer : 0;
+    #else
+        const char* read_buffer = context->m_IsGles3Version ? "glReadBuffer" :
+                                  OpenGLIsExtensionSupported(_context, "GL_NV_read_buffer") ? "glReadBufferNV" : 0;
+        PFN_glReadBuffer = read_buffer ? (DM_PFNGLREADBUFFERPROC) dmPlatform::GetProcAddress(_context->m_Window, read_buffer) : 0;
+    #endif
     #ifdef ANDROID
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexSubImage3D,           "glTexSubImage3D",           "texture_array",           "glTexSubImage3D",           DM_PFNGLTEXSUBIMAGE3DPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexImage3D,              "glTexImage3D",              "texture_array",           "glTexImage3D",              DM_PFNGLTEXIMAGE3DPROC,              _context);
@@ -1713,6 +1754,8 @@ static void LogFrameBufferError(GLenum status)
             context->m_BaseContext.m_AdapterVersionMajor = (uint16_t)gl_major;
             context->m_BaseContext.m_AdapterVersionMinor = (uint16_t)gl_minor;
         }
+
+        LoadIndexedScissorFunctions(_context);
 
         // RGTC is core in desktop OpenGL 3.0+, even if the extension is not listed.
         bool rgtc_core = !context->m_IsShaderLanguageGles && context->m_BaseContext.m_AdapterVersionMajor >= 3;
@@ -5273,6 +5316,23 @@ static void LogFrameBufferError(GLenum status)
         return dmPlatform::OpenGLGetDefaultFramebufferId();
     }
 
+    static void SetResolveScissorEnabled(bool enabled)
+    {
+        // Blits only use scissor zero. Global enable/disable would overwrite every viewport.
+        if (PFN_glEnablei && PFN_glDisablei)
+        {
+            (enabled ? PFN_glEnablei : PFN_glDisablei)(GL_SCISSOR_TEST, 0);
+        }
+        else if (enabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        else
+        {
+            glDisable(GL_SCISSOR_TEST);
+        }
+    }
+
     static void ResolveMultisampleRenderTarget(OpenGLContext* context, OpenGLRenderTarget* rt)
     {
         if (!rt || rt->m_Base.m_SampleCount <= 1)
@@ -5284,18 +5344,22 @@ static void LogFrameBufferError(GLenum status)
         const bool scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
         if (scissor_enabled)
         {
-            glDisable(GL_SCISSOR_TEST);
+            SetResolveScissorEnabled(false);
         }
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
+        GLenum draw_buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (rt->m_BufferTypeFlags & (BUFFER_TYPE_COLOR0_BIT << i))
             {
                 GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
                 PFN_glReadBuffer(attachment);
-                PFN_glDrawBuffers(1, &attachment);
+                // GLES requires COLOR_ATTACHMENTi in slot i. Enable just that slot for this blit.
+                draw_buffers[i] = attachment;
+                PFN_glDrawBuffers(i + 1, draw_buffers);
+                draw_buffers[i] = GL_NONE;
                 const TextureParams& params = rt->m_Base.m_ColorTextureParams[i];
                 PFN_glBlitFramebuffer(0, 0, params.m_Width, params.m_Height, 0, 0, params.m_Width, params.m_Height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 CHECK_GL_ERROR;
@@ -5305,7 +5369,7 @@ static void LogFrameBufferError(GLenum status)
         glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
         if (scissor_enabled)
         {
-            glEnable(GL_SCISSOR_TEST);
+            SetResolveScissorEnabled(true);
         }
     }
 
@@ -6184,25 +6248,46 @@ static void LogFrameBufferError(GLenum status)
         binding.m_TextureIdIndex = 0;
     }
 
-    static GLenum ReadPackedPixels(const OpenGLContext* context, const ReadbackParams& params, void* buffer)
+    static GLenum ReadPackedPixels(OpenGLContext* context, const ReadbackParams& params, void* buffer)
     {
-        // GLES 2 only supports alignment. Every RGBA8 row is a multiple of four bytes.
-        const GLenum names[] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
-        const GLint packed[] = { 4, 0, 0, 0 };
-        const uint32_t count = context->m_IsGles3Version ? DM_ARRAY_SIZE(names) : 1;
-        GLint previous[DM_ARRAY_SIZE(names)] = {};
-        for (uint32_t i = 0; i < count; ++i)
+        // GLES 2 only guarantees alignment. Native extensions can override row size or order.
+        struct PackSetting
         {
-            glGetIntegerv(names[i], &previous[i]);
-            if (previous[i] != packed[i])
+            GLenum m_Name;
+            GLint  m_Value;
+            bool   m_Supported;
+        };
+        const bool pack_subimage = context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pack_subimage");
+        const PackSetting settings[] = {
+            { GL_PACK_ALIGNMENT, 4, true },
+            { GL_PACK_ROW_LENGTH, 0, pack_subimage },
+            { GL_PACK_SKIP_ROWS, 0, pack_subimage },
+            { GL_PACK_SKIP_PIXELS, 0, pack_subimage },
+            { GL_PACK_INVERT_MESA, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_MESA_pack_invert") },
+            { GL_PACK_REVERSE_ROW_ORDER_ANGLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_ANGLE_pack_reverse_row_order") },
+#if defined(DM_PLATFORM_MACOS)
             {
-                glPixelStorei(names[i], packed[i]);
+                GL_PACK_ROW_BYTES_APPLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_APPLE_row_bytes")
+            },
+#endif
+        };
+        GLint previous[DM_ARRAY_SIZE(settings)] = {};
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
+        {
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported)
+            {
+                glGetIntegerv(setting.m_Name, &previous[i]);
+                if (previous[i] != setting.m_Value)
+                {
+                    glPixelStorei(setting.m_Name, setting.m_Value);
+                }
             }
         }
 
         // A bound pixel pack buffer makes GL interpret the destination pointer as a byte offset.
         GLint pack_buffer = 0;
-        if (context->m_IsGles3Version)
+        if (context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pixel_buffer_object"))
         {
             glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
             if (pack_buffer)
@@ -6218,11 +6303,12 @@ static void LogFrameBufferError(GLenum status)
             glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
         }
 
-        for (uint32_t i = 0; i < count; ++i)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
         {
-            if (previous[i] != packed[i])
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported && previous[i] != setting.m_Value)
             {
-                glPixelStorei(names[i], previous[i]);
+                glPixelStorei(setting.m_Name, previous[i]);
             }
         }
 
@@ -6246,62 +6332,56 @@ static void LogFrameBufferError(GLenum status)
 
         // Only errors from setting up and reading this framebuffer belong to this call.
         OpenGLClearGLError();
-        const bool separate = context->m_IsGles3Version && PFN_glReadBuffer;
+        // GLES 2 can expose separate framebuffer bindings without glReadBuffer.
+        const bool separate = context->m_IsGles3Version ||
+                              OpenGLIsExtensionSupported(_context, "GL_ANGLE_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_NV_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_APPLE_framebuffer_multisample");
         const GLenum read_target = separate ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
         const bool multisampled = rt && rt->m_Base.m_SampleCount > 1;
-        const bool bind_source = source_target != CURRENT_RENDER_TARGET_HANDLE || multisampled;
-        const bool select_read_buffer = separate && (rt || source_target == 0);
-        GLenum read_buffer = GL_COLOR_ATTACHMENT0;
         GLint previous_read_framebuffer = 0;
         GLint previous_draw_framebuffer = 0;
-        if (bind_source)
+        glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+        if (multisampled && target == context->m_CurrentRenderTarget)
         {
-            glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
-            if (multisampled && target == context->m_CurrentRenderTarget)
-            {
-                GLint previous_draw = 0;
-                GLint previous_msaa_attachment = 0;
-                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw);
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
-                glGetIntegerv(GL_READ_BUFFER, &previous_msaa_attachment);
-                ResolveMultisampleRenderTarget(context, rt);
-                PFN_glReadBuffer(previous_msaa_attachment);
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
-            }
+            GLint previous_draw = 0;
+            GLint previous_msaa_attachment = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+            glGetIntegerv(GL_READ_BUFFER, &previous_msaa_attachment);
+            ResolveMultisampleRenderTarget(context, rt);
+            PFN_glReadBuffer(previous_msaa_attachment);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
+        }
 
-            const GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
-            // Only framebuffer zero uses GL_BACK. On iOS the window has its own FBO.
-            if (separate && framebuffer == 0)
-            {
-                // NVIDIA on Windows can return black if an offscreen draw framebuffer stays bound.
-                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                read_buffer = GL_BACK;
-            }
-            else
-            {
-                glBindFramebuffer(read_target, framebuffer);
-            }
+        // Native code can redirect reads even when the engine's target hasn't changed.
+        const GLuint framebuffer = rt ? GetGLHandle(context, multisampled ? rt->m_ResolveId : rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId();
+        if (separate && framebuffer == 0)
+        {
+            // NVIDIA on Windows can return black if an offscreen draw framebuffer stays bound.
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        else
+        {
+            glBindFramebuffer(read_target, framebuffer);
         }
 
         GLint previous_read_buffer = 0;
-        if (select_read_buffer)
+        if (PFN_glReadBuffer)
         {
+            // Only framebuffer zero uses GL_BACK. On iOS the window has its own FBO.
             glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
-            PFN_glReadBuffer(read_buffer);
+            PFN_glReadBuffer(framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK);
         }
 
         const GLenum error = ReadPackedPixels(context, params, buffer);
-        if (select_read_buffer)
+        if (PFN_glReadBuffer)
         {
             PFN_glReadBuffer(previous_read_buffer);
         }
 
-        if (bind_source)
-        {
-            glBindFramebuffer(read_target, previous_read_framebuffer);
-        }
-
+        glBindFramebuffer(read_target, previous_read_framebuffer);
         if (previous_draw_framebuffer)
         {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);

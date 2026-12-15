@@ -29,6 +29,11 @@
 
 #include "test_app_graphics.h"
 
+#if defined(__EMSCRIPTEN__) && defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#endif
+
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
@@ -1995,6 +2000,88 @@ struct BufferReplacementTest : ITest
     }
 };
 
+#if defined(__EMSCRIPTEN__) && defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// WebGL 2 must read COLOR0 and preserve the caller's read buffer and separate framebuffer bindings.
+struct WebGLReadBufferTest : ITest
+{
+    void Execute(EngineCtx* engine) override
+    {
+        using namespace dmGraphics;
+        engine->m_Running = 0;
+        HContext context = engine->m_GraphicsContext;
+        uint16_t major, minor;
+        GetAdapterVersion(context, major, minor);
+        ASSERT_GE(major, 3);
+
+        RenderTargetCreationParams params;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            params.m_ColorBufferCreationParams[i].m_Width = params.m_ColorBufferParams[i].m_Width = 8;
+            params.m_ColorBufferCreationParams[i].m_Height = params.m_ColorBufferParams[i].m_Height = 8;
+            params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferStoreOps[i] = ATTACHMENT_OP_STORE;
+        }
+
+        HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, params);
+        ASSERT_NE((HRenderTarget) 0, target);
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+        const GLfloat green[] = { 0, 1, 0, 1 };
+        glClearBufferfv(GL_COLOR, 1, green);
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        GLint framebuffer;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        // Both CPU reads must temporarily unbind a native pixel pack buffer.
+        GLuint pack_buffer;
+        glGenBuffers(1, &pack_buffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+        ASSERT_EQ((GLenum) GL_NO_ERROR, glGetError());
+
+        ReadbackParams sample = { 0, 0, 1, 1 };
+        uint8_t pixel[4] = {};
+        const ReadbackResult result = GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel));
+        uint8_t legacy[4] = {};
+        ReadPixels(context, 0, 0, 1, 1, legacy, sizeof(legacy));
+        GLint read, draw, attachment, restored_pack_buffer;
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &restored_pack_buffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glDeleteBuffers(1, &pack_buffer);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        glGetIntegerv(GL_READ_BUFFER, &attachment);
+
+        // Also read the window with the offscreen framebuffer still selected for reading.
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 29, 66, 131, 255, 1, 0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        uint8_t window[4] = {};
+        ReadPixels(context, 0, 0, 1, 1, window, sizeof(window));
+        GLint window_read, window_draw;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &window_read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &window_draw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        DeleteRenderTarget(context, target);
+
+        ASSERT_EQ(READBACK_RESULT_OK, result);
+        ASSERT_EQ(255, pixel[2]);
+        ASSERT_EQ(0, pixel[1]);
+        ASSERT_EQ(0, read);
+        ASSERT_EQ(framebuffer, draw);
+        ASSERT_EQ(GL_COLOR_ATTACHMENT1, attachment);
+        ASSERT_EQ(pack_buffer, (GLuint) restored_pack_buffer);
+        ASSERT_EQ(0, memcmp(pixel, legacy, sizeof(pixel)));
+        ASSERT_EQ(131, window[0]);
+        ASSERT_EQ(66, window[1]);
+        ASSERT_EQ(29, window[2]);
+        ASSERT_EQ(framebuffer, window_read);
+        ASSERT_EQ(0, window_draw);
+    }
+
+};
+#endif
+
 struct ReadPixelsTest : ITest
 {
     uint8_t m_Buffer[512 * 512 * 4];
@@ -3198,6 +3285,13 @@ static void* EngineCreate(int argc, char** argv)
     if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL)
     {
         window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+#if defined(__EMSCRIPTEN__)
+        if (HasArgument("webgl-read-buffer"))
+        {
+            window_params.m_GraphicsApiVersionHint = 2;
+        }
+
+#endif
         if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards"))
             window_params.m_GraphicsApiVersionHint = 43;
     }
@@ -3346,6 +3440,13 @@ static void* EngineCreate(int argc, char** argv)
             engine->m_Test = new AsyncTextureUploadQueueTest();
         }
     }
+
+#if defined(__EMSCRIPTEN__) && defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("webgl-read-buffer"))
+    {
+        engine->m_Test = new WebGLReadBufferTest();
+    }
+#endif
 #if defined(DM_GRAPHICS_DAWN)
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU && HasArgument("webgpu-viewport"))
     {
