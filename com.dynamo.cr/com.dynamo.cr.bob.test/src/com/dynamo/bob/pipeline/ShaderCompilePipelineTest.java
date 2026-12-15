@@ -221,13 +221,8 @@ public class ShaderCompilePipelineTest {
         }
     }
 
-    private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
-        String fs = """
+    private static String disabledSamplerFragment(String flag, String loopBody) {
+        return """
                 #version 140
                 uniform LightBuffer { vec4 lights[8]; vec4 info; };
                 uniform sampler2D optionalMap;
@@ -243,6 +238,15 @@ public class ShaderCompilePipelineTest {
                     if (useMap) color *= texelFetch(optionalMap, ivec2(0), 0);
                 }
                 """.formatted(flag, loopBody);
+    }
+
+    private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                void main() { gl_Position = position; }
+                """;
+        String fs = disabledSamplerFragment(flag, loopBody);
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledSampler");
         try {
@@ -265,6 +269,28 @@ public class ShaderCompilePipelineTest {
     @Test
     public void testGles100LoopSamplerFallback() throws Exception {
         assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
+    }
+
+    // Checks that an active vertex sampler cannot hide a disabled ES 1.00 fragment fetch during merging.
+    @Test
+    public void testGles100SharedSamplerWithFragmentFallback() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                uniform sampler2D optionalMap;
+                void main() { gl_Position = position * texture(optionalMap, position.xy); }
+                """;
+        String fs = disabledSamplerFragment("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("vertexSampler");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            String fragment = compileAndValidateGles100Fragment(pipeline);
+            assertFalse(fragment.contains("optionalMap"));
+            Shaderc.ShaderResource texture = getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX), "optionalMap");
+            assertEquals(Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue(), texture.stageFlags);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
     }
 
     // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.

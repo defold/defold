@@ -72,6 +72,7 @@ public class ShaderCompilePipeline {
         // The ES 2.0 variant reuses optimized stages and only reoptimizes stages with loops.
         private File preRemapSpirv;
         private File unoptimizedLoopSpirv;
+        private boolean validateGles100Fallback;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
         protected ShaderUtil.Common.GLSLShaderInfo shaderInfo;
@@ -296,8 +297,12 @@ public class ShaderCompilePipeline {
     }
 
     private static void loadSpirv(ShaderModule module, File file, byte[] spirv) {
+        long context = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
+        if (module.spirvContext != 0) {
+            ShadercJni.DeleteShaderContext(module.spirvContext);
+        }
         module.spirvFile = file;
-        module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
+        module.spirvContext = context;
         module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
     }
 
@@ -317,11 +322,16 @@ public class ShaderCompilePipeline {
             for (ShaderModule original : shaderModules) {
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
-                File file = original.preRemapSpirv;
                 if (original.unoptimizedLoopSpirv != null) {
-                    file = optimizeSpirv(original.desc.resourcePath, original.unoptimizedLoopSpirv, GLES100_LOOP_PASSES);
+                    File file = optimizeSpirv(original.desc.resourcePath, original.unoptimizedLoopSpirv, GLES100_LOOP_PASSES);
+                    loadSpirv(module, file, FileUtils.readFileToByteArray(file));
+                    // Choose the stage before merging can hide a disabled fragment sampler
+                    // that is still active in the vertex shader.
+                    module.validateGles100Fallback = hasUnreflectedSampler(module, original);
                 }
-                loadSpirv(module, file, FileUtils.readFileToByteArray(file));
+                if (original.unoptimizedLoopSpirv == null || module.validateGles100Fallback) {
+                    loadSpirv(module, original.preRemapSpirv, FileUtils.readFileToByteArray(original.preRemapSpirv));
+                }
                 module.shaderInfo = original.shaderInfo;
             }
             variant.postProcessGraphicsStages(true);
@@ -344,7 +354,7 @@ public class ShaderCompilePipeline {
     }
 
     private static boolean hasUnreflectedSampler(ShaderModule variant, ShaderModule original) {
-        List<Shaderc.ShaderResource> textures = original.spirvReflector.getTextures();
+        List<Shaderc.ShaderResource> textures = getStageTextures(original);
         for (Shaderc.ShaderResource texture : variant.spirvReflector.getTextures()) {
             if (textures.stream().noneMatch(t -> t.nameHash == texture.nameHash)) {
                 return true;
@@ -881,12 +891,6 @@ public class ShaderCompilePipeline {
 
         ShaderCompilePipeline pipeline = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
                 ? getGles100Pipeline() : this;
-        // Without SSA, a flag assigned on multiple paths can keep a sampler that -O
-        // removed from the shared reflection. Fall back only for the affected stage.
-        boolean validateFallback = pipeline != this && hasUnreflectedSampler(pipeline.getShaderModule(shaderType), getShaderModule(shaderType));
-        if (validateFallback) {
-            pipeline = this;
-        }
         ShaderModule module = pipeline.getShaderModule(shaderType);
         assert module != null;
 
@@ -930,7 +934,7 @@ public class ShaderCompilePipeline {
                         ? getStageTextures(module) : module.spirvReflector.getTextures();
                 result.data = RemapTextureSamplers(textures, new String(result.data));
             }
-            if (validateFallback) {
+            if (module.validateGles100Fallback) {
                 validateGles100Fallback(module, result.data);
             }
 
