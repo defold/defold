@@ -35,9 +35,6 @@ extern AppDelegate*         g_ApplicationDelegate;
 static BaseView*            g_BaseView = 0;
 
 @implementation BaseView
-{
-    BOOL _checkSafeAreaAfterDismissal;
-}
 
 NSString *const FAKE_STRING = @"Abcd";
 
@@ -242,7 +239,7 @@ NSString *const FAKE_STRING = @"Abcd";
         return;
     }
 
-    _checkSafeAreaAfterDismissal = NO;
+    _safeAreaCheckPending = NO;
     UIView* root = controller.viewIfLoaded;
     if (window != g_ApplicationWindow || controller != (UIViewController*)g_ApplicationDelegate.viewController ||
         self.superview != root || !CGAffineTransformIsIdentity(root.transform) || !CGAffineTransformIsIdentity(self.transform) ||
@@ -269,7 +266,7 @@ NSString *const FAKE_STRING = @"Abcd";
     if (!dmNativeOSIsSceneActive() || dmNativeWin.iconified)
         return;
 
-    if (_checkSafeAreaAfterDismissal)
+    if (_safeAreaCheckPending)
     {
         [self checkSafeAreaAfterDismissal];
     }
@@ -650,7 +647,7 @@ NSString *const FAKE_STRING = @"Abcd";
     self.safeAreaChanged = YES;
     if (g_ApplicationWindow.rootViewController.presentedViewController)
     {
-        _checkSafeAreaAfterDismissal = YES;
+        _safeAreaCheckPending = YES;
     }
 }
 

@@ -371,6 +371,28 @@ TEST_F(iOSSceneApplication, SafeAreaAfterNestedPortraitDismissal)
     EXPECT_TRUE(window.isKeyWindow);
 }
 
+// A renderer replacement in the dismissal completion must keep the inset
+// check scheduled for the next frame, even though the overlay is already gone.
+TEST_F(iOSSceneApplication, SafeAreaAfterViewReplacementOnDismissal)
+{
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return HasLandscapeSafeArea(m_Controller, window); }));
+    UIEdgeInsets expected = window.safeAreaInsets;
+    PortraitOverlay* overlay = [[[PortraitOverlay alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, overlay));
+
+    ViewController* controller = m_Controller;
+    BaseView* previous = [[controller.baseView retain] autorelease];
+    __block BOOL dismissed = NO;
+    [overlay dismissViewControllerAnimated:YES completion:^{
+        [controller createView:YES];
+        dismissed = YES;
+    }];
+    ASSERT_TRUE(WaitUntil(^BOOL { return dismissed; }));
+    ASSERT_NE((void*)previous, (void*)controller.baseView);
+    ASSERT_TRUE(WaitForRestoredSafeArea(controller, window, expected));
+}
+
 // A banner can reserve part of the screen through the root controller.
 // Dismissing an overlay must leave those extension-owned margins alone.
 TEST_F(iOSSceneApplication, PreserveAdditionalInsetsAfterDismissal)
