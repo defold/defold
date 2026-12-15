@@ -30,8 +30,6 @@
 /**
  * OpenSL ES audio device
  *
- * - Mix-rate is hard-coded to 44100 but should probably match hardware mix-rate
- *   in order to reduce latency
  * - SL_ENGINEOPTION_THREADSAFE is set to false. Hence, all api-calls to OpenSL must
  *   be performed from a single thread.
  * - Error checking isn't complete and we assume that basic
@@ -44,7 +42,6 @@ namespace dmDeviceOpenSL
     {
         void*    m_Buffer;
         uint32_t m_FrameCount;
-        uint32_t m_FrameCapacity;
 
         Buffer()
         {
@@ -55,7 +52,6 @@ namespace dmDeviceOpenSL
         {
             m_Buffer = buffer;
             m_FrameCount = frame_count;
-            m_FrameCapacity = 0;
         }
 
         void Clear()
@@ -119,6 +115,7 @@ namespace dmDeviceOpenSL
     struct OpenSLDevice
     {
         uint32_t        m_MixRate;
+        uint32_t        m_FramesPerBuffer;
 
         Queue           m_Free;
         Queue           m_Playing;
@@ -142,6 +139,7 @@ namespace dmDeviceOpenSL
         OpenSLDevice()
         {
             m_MixRate = 0;
+            m_FramesPerBuffer = 0;
 
             m_SL = 0;
             m_Engine = 0;
@@ -209,6 +207,22 @@ namespace dmDeviceOpenSL
         return (int)sample_rate;
     }
 
+    static void AllocateBuffers(OpenSLDevice* opensl, const dmSound::OpenDeviceParams* params)
+    {
+        const uint32_t frame_count = params->m_FrameCount ? params->m_FrameCount : dmSound::GetDefaultFrameCount(opensl->m_MixRate);
+        const uint32_t buffer_size = frame_count * sizeof(int16_t) * 2;
+        opensl->m_FramesPerBuffer = frame_count;
+        opensl->m_Free.SetSize(params->m_BufferCount);
+        opensl->m_Ready.SetSize(params->m_BufferCount);
+        opensl->m_Playing.SetSize(params->m_BufferCount);
+
+        for (uint32_t i = 0; i < params->m_BufferCount; ++i)
+        {
+            Buffer buffer(malloc(buffer_size), frame_count);
+            opensl->m_Free.Push(buffer);
+        }
+    }
+
     dmSound::Result DeviceOpenSLOpen(const dmSound::OpenDeviceParams* params, dmSound::HDevice* device)
     {
         assert(params);
@@ -235,16 +249,7 @@ namespace dmDeviceOpenSL
 
         OpenSLDevice* opensl = 0;
 
-        // Actual initalization starts here.
-
-        const int rate = GetSampleRate();
-        const int samples_per_second = rate * 1000;
-
-        uint32_t frame_count = params->m_FrameCount;
-        if (frame_count == 0)
-        {
-            frame_count = dmSound::GetDefaultFrameCount(samples_per_second);
-        }
+        const uint32_t rate_hz = GetSampleRate();
 
         SLresult res = slCreateEngine(&sl, 1, options, 0, NULL, NULL);
         if (CheckAndPrintError(res))
@@ -273,7 +278,7 @@ namespace dmDeviceOpenSL
         SLDataFormat_PCM format;
         format.formatType = SL_DATAFORMAT_PCM;
         format.numChannels = 2;
-        format.samplesPerSec = samples_per_second;
+        format.samplesPerSec = rate_hz * 1000; // OpenSL ES expects millihertz.
         format.bitsPerSample = 16;
         // TODO: Correct?
         format.containerSize = 16;
@@ -317,11 +322,7 @@ namespace dmDeviceOpenSL
             goto cleanup_player;
 
         opensl = new OpenSLDevice;
-        opensl->m_MixRate = rate;
-
-        opensl->m_Free.SetSize(params->m_BufferCount);
-        opensl->m_Ready.SetSize(params->m_BufferCount);
-        opensl->m_Playing.SetSize(params->m_BufferCount);
+        opensl->m_MixRate = rate_hz;
 
         opensl->m_SL = sl;
         opensl->m_Engine = engine;
@@ -341,13 +342,7 @@ namespace dmDeviceOpenSL
             goto cleanup_device;
         }
 
-        for (uint32_t i = 0; i < params->m_BufferCount; ++i)
-        {
-            uint32_t n = frame_count * sizeof(uint16_t) * 2;
-            Buffer b(malloc(n), frame_count);
-            opensl->m_Free.Push(b);
-        }
-
+        AllocateBuffers(opensl, params);
         *device = opensl;
 
         return dmSound::RESULT_OK;
@@ -400,6 +395,7 @@ cleanup_sl:
         DM_MUTEX_SCOPED_LOCK(opensl->m_Mutex);
 
         assert(opensl->m_Free.Size() > 0);
+        assert(sample_count <= opensl->m_FramesPerBuffer);
         Buffer b = opensl->m_Free.Pop();
 
         memcpy(b.m_Buffer, (const int16_t*)samples, sample_count * sizeof(uint16_t) * 2);
@@ -421,6 +417,14 @@ cleanup_sl:
         DM_MUTEX_SCOPED_LOCK(opensl->m_Mutex);
 
         return opensl->m_Free.Size();
+    }
+
+    static uint32_t DeviceOpenSLGetAvailableFrames(dmSound::HDevice device)
+    {
+        assert(device);
+        // A sample rate change on reset can make these buffers smaller than the mixer's.
+        OpenSLDevice* opensl = (OpenSLDevice*)device;
+        return opensl->m_FramesPerBuffer;
     }
 
     void DeviceOpenSLDeviceInfo(dmSound::HDevice device, dmSound::DeviceInfo* info)
@@ -452,5 +456,6 @@ cleanup_sl:
     }
 
     DM_DECLARE_SOUND_DEVICE(DefaultSoundDevice, "default", DeviceOpenSLOpen, DeviceOpenSLClose, DeviceOpenSLQueue,
-                            DeviceOpenSLFreeBufferSlots, 0, DeviceOpenSLDeviceInfo, DeviceOpenSLStart, DeviceOpenSLStop);
+                            DeviceOpenSLFreeBufferSlots, DeviceOpenSLGetAvailableFrames, DeviceOpenSLDeviceInfo,
+                            DeviceOpenSLStart, DeviceOpenSLStop);
 }

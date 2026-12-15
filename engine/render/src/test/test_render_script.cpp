@@ -462,6 +462,61 @@ TEST_F(dmRenderScriptTest, TestRenderScriptMessage)
     dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
+// Message-handler commands must not fill the queue or grow constant snapshots while zero-size frames skip updates.
+TEST_F(dmRenderScriptTest, ZeroSizeMessageCommands)
+{
+    const char* source =
+        "function init(self)\n"
+        "    self.predicate = render.predicate({ 'tile' })\n"
+        "    self.constants = render.constant_buffer()\n"
+        "    self.constants.color = vmath.vector4(1)\n"
+        "end\n"
+        "function update(self, dt)\n"
+        "    assert(dt ~= 5, 'update must wait for a drawable window')\n"
+        "    render.set_view(vmath.matrix4_translation(vmath.vector3(dt, 0, 0)))\n"
+        "    render.set_projection(vmath.matrix4())\n"
+        "end\n"
+        "function on_message(self, id)\n"
+        "    render.set_viewport(0, 0, 10, 10)\n"
+        "    render.set_view(vmath.matrix4())\n"
+        "    render.set_projection(vmath.matrix4())\n"
+        "    render.draw(self.predicate, { constants = self.constants, frustum = vmath.matrix4() })\n"
+        "    render.draw_debug3d({ frustum = vmath.matrix4() })\n"
+        "    if id == hash('fail') then error('test callback failure') end\n"
+        "end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::InitRenderScriptInstance(instance));
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    uint32_t command_capacity = instance->m_CommandCapacity;
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    for (uint32_t frame = 0; frame <= command_capacity; ++frame)
+    {
+        ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("frame"), 0, 0, 0, 0, 0));
+        ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+        ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
+        ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_TableCount);
+        ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_ReferenceCount);
+    }
+
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("fail"), 0, 0, 0, 0, 0));
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_FAILED, dmRender::DispatchRenderScriptInstance(instance));
+    ASSERT_EQ(0u, instance->m_CommandBuffer.Size());
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_TableCount);
+    ASSERT_EQ(0u, dmRender::GetRenderFrameUsage(instance->m_ScratchFrame).m_ReferenceCount);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 5.0f));
+    ASSERT_EQ(0.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    ASSERT_EQ((const dmRender::RenderFrameView*)0, dmRender::GetRenderFrameView(instance->m_ScratchFrame));
+    dmPlatform::SetWindowSize(m_Window, 20, 10);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 7.0f));
+    ASSERT_EQ(7.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+}
+
 TEST_F(dmRenderScriptTest, TestRenderScriptUserMessage)
 {
     const char* script =
@@ -1087,11 +1142,13 @@ TEST_F(dmRenderScriptTest, TestLuaRenderTargetRequiredKeys)
     dmRender::DeleteRenderScript(m_Context, render_script);
 }
 
+// Lua supplies one clear color for all attachments. A depth-only clear must leave them untouched.
 TEST_F(dmRenderScriptTest, TestLuaClear)
 {
     const char* script =
     "function update(self)\n"
     "    render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0, 0, 0, 0), [graphics.BUFFER_TYPE_DEPTH_BIT] = 1})\n"
+    "    render.clear({[graphics.BUFFER_TYPE_DEPTH_BIT] = 1})\n"
     "end\n";
     dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
     dmRender::HRenderScriptInstance render_script_instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
@@ -1100,19 +1157,21 @@ TEST_F(dmRenderScriptTest, TestLuaClear)
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, 0.0f));
 
     dmArray<dmRender::Command>& commands = render_script_instance->m_CommandBuffer;
-    ASSERT_EQ(1u, commands.Size());
+    ASSERT_EQ(2u, commands.Size());
 
     dmRender::Command* command = &commands[0];
     ASSERT_EQ(dmRender::COMMAND_TYPE_CLEAR, command->m_Type);
-    uint32_t flags = command->m_Operands[0];
-    ASSERT_NE(0u, flags & dmGraphics::BUFFER_TYPE_COLOR0_BIT);
-    ASSERT_NE(0u, flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT);
-    ASSERT_EQ(0u, flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT);
+    const uint32_t colors = dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_COLOR1_BIT |
+                            dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
+    ASSERT_EQ(colors | dmGraphics::BUFFER_TYPE_DEPTH_BIT, command->m_Operands[0]);
     ASSERT_EQ(0u, command->m_Operands[1]);
     union { float f; uint32_t i; } f_to_i;
     f_to_i.f = 1.0f;
     ASSERT_EQ(f_to_i.i, command->m_Operands[2]);
     ASSERT_EQ(0u, command->m_Operands[3]);
+
+    ASSERT_EQ(dmRender::COMMAND_TYPE_CLEAR, commands[1].m_Type);
+    ASSERT_EQ(dmGraphics::BUFFER_TYPE_DEPTH_BIT, commands[1].m_Operands[0]);
 
     ConsumeScriptCommands(render_script_instance);
 
@@ -1988,6 +2047,54 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullCommandCapacity)
     }
 }
 
+// graphics.max_render_commands sets the capacity: a frame that fills it records, one more command drops the frame.
+TEST_F(dmRenderScriptTest, ConfiguredCommandCapacityBoundary)
+{
+    ASSERT_EQ(1024u, dmRender::RenderContextParams().m_CommandBufferSize);
+    ASSERT_EQ(1024u, m_Context->m_Recording.m_RenderScriptContext.m_CommandBufferSize);
+
+    const uint32_t command_capacity = 1100;
+    m_Context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = command_capacity;
+    const uint32_t draw_counts[] = { command_capacity, command_capacity + 1 };
+    for (uint32_t count_index = 0; count_index < 2; ++count_index)
+    {
+        const uint32_t draw_count = draw_counts[count_index];
+        char script[512];
+        dmSnPrintf(script, sizeof(script),
+                   "function update(self)\n"
+                   "    local pred = render.predicate({'tag'})\n"
+                   "    for i = 1, %u do render.draw(pred) end\n"
+                   "end\n", draw_count);
+        dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
+        dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
+        ASSERT_EQ(command_capacity, instance->m_CommandCapacity);
+
+        dmRender::RenderFrameLimits limits;
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CalculateRenderFrameLimits(m_Context, dmRender::RenderFrameLimits(), &limits));
+        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+        ASSERT_NE((dmRender::HRenderFrameStorage)0, frame);
+        dmRender::BeginRenderFrame(frame, count_index + 1);
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(m_Context)));
+
+        const dmRender::RenderFrameResult expected = draw_count <= command_capacity ? dmRender::RENDER_FRAME_OK : dmRender::RENDER_FRAME_CAPACITY_EXCEEDED;
+        ASSERT_EQ(expected, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
+        ASSERT_EQ(expected, dmRender::SealRenderFrame(frame));
+        if (expected == dmRender::RENDER_FRAME_OK)
+        {
+            const dmRender::RenderFrameView& view = *dmRender::GetRenderFrameView(frame);
+            ASSERT_NE((const dmRender::Command*)0, FindRecordedCommand(view, dmRender::COMMAND_TYPE_DRAW, command_capacity - 1));
+        }
+        else
+        {
+            ASSERT_EQ((const dmRender::RenderFrameView*)0, dmRender::GetRenderFrameView(frame));
+        }
+
+        dmRender::DeleteRenderFrame(frame);
+        dmRender::DeleteRenderScriptInstance(instance);
+        dmRender::DeleteRenderScript(m_Context, render_script);
+    }
+}
+
 // A full pass grows constants beyond 512 KiB while preserving all earlier camera and operand copies.
 // An odd-sized component prefix exercises alignment and the derived fixed-storage padding budget.
 TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullOperandCapacity)
@@ -2358,6 +2465,43 @@ TEST_F(dmRenderScriptTest, RecordedDrawSnapshotsCameraAfterLuaEdits)
         ASSERT_EQ(expected_debug.getElem(0, 0), m_Context->m_Projection.getElem(0, 0));
         dmRender::DeleteRenderFrame(frames[i]);
     }
+}
+
+// Message commands discarded at zero size must not change the camera or frustum inherited by the restored frame.
+TEST_F(dmRenderScriptTest, ZeroSizeMessagesPreserveCameraSelection)
+{
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+    dmRender::RenderCamera* camera_data = m_Context->m_Recording.m_RenderCameras.Get(camera);
+    camera_data->m_View = Matrix4::translation(Vector3(7, 0, 0));
+    camera_data->m_Projection = Matrix4::identity();
+    camera_data->m_ViewProjection = camera_data->m_View;
+    const char* source =
+        "function update(self)\n"
+        "    if not self.selected then\n"
+        "        render.set_camera(camera.get_cameras()[1], {use_frustum = true})\n"
+        "        self.selected = true\n"
+        "    end\n"
+        "    render.draw(render.predicate({'tag'}))\n"
+        "end\n"
+        "function on_message(self) render.set_camera() end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("discard_selection"), 0, 0, 0, 0, 0));
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    EXPECT_EQ(camera, instance->m_SelectedRenderCamera);
+    EXPECT_TRUE(instance->m_SelectedCameraUseFrustum);
+    EXPECT_EQ(0u, instance->m_CommandBuffer.Size());
+    dmPlatform::SetWindowSize(m_Window, 20, 10);
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(instance, 0.0f));
+    EXPECT_EQ(7.0f, dmRender::GetViewMatrix(m_Context).getTranslation().getX());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+    dmRender::DeleteRenderCamera(m_Context, camera);
 }
 
 // Discarded init commands and failed recordings must not change the camera inherited by a later frame.

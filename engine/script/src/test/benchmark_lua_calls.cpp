@@ -23,6 +23,7 @@
 
 #if defined(DM_BENCHMARK_GAMEOBJECT)
 #include <ddf/ddf.h>
+#include <ddf/ddf_math.h>
 #include <dlib/message.h>
 #include <gameobject/component.h>
 #include <gameobject/gameobject.h>
@@ -354,6 +355,25 @@ namespace
         MeasureOperatorLoop(L, label, source, initial_iterations);
     }
 
+    static void MeasureSerializationAfterLargeSave(lua_State* L, const char* label, const char* setup)
+    {
+        char source[512];
+        snprintf(source, sizeof(source),
+                 "local t, large = {}, {string.rep('x', 513 * 1024)}\n"
+                 "for i = 1, 256 do t[i] = i end\n"
+                 "local payload = t\n"
+                 "%s\n"
+                 "local serialize = sys.serialize\n"
+                 "return function(n)\n"
+                 "  serialize(large)\n"
+                 "  for i = 1, n do\n"
+                 "    t[1] = t[1] + 1\n"
+                 "    serialize(payload)\n"
+                 "  end\n"
+                 "end", setup);
+        MeasureOperatorLoop(L, label, source, 160, FIXED_BATCH_AFTER_GC);
+    }
+
     static void MeasureDeserialization(lua_State* L, const char* label, const char* setup, const char* check)
     {
         char source[768];
@@ -568,6 +588,10 @@ namespace
         const dmDDF::Descriptor* set_parent = dmGameObjectDDF::SetParent::m_DDFDescriptor;
         MeasurePost(L, "msg.post (set_parent, defaults)", "set_parent", set_parent, "nil", "f(target, id)");
         MeasurePost(L, "msg.post (set_parent, fields)", "set_parent", set_parent, "{keep_world_transform = 1}", "f(target, id, t)");
+        MeasurePost(L, "msg.post (transform, fields)", "transform", dmMath::Transform::m_DDFDescriptor,
+                    "{rotation = vmath.quat(), translation = vmath.vector3(), scale = vmath.vector3(1)}", "f(target, id, t)");
+        MeasurePost(L, "msg.post (component, fields)", "component_desc", dmGameObjectDDF::ComponentDesc::m_DDFDescriptor,
+                    "{id = 'sprite', component = 'foo', position = vmath.vector3(), rotation = vmath.quat(), properties = {}}", "f(target, id, t)");
         MeasurePost(L, "msg.post (custom, omitted)", "bench_custom", 0, "nil", "f(target, id)");
         return 0;
     }
@@ -708,6 +732,11 @@ namespace
             "  end\n"
             "  measure_color('gui.set color (vector3)', v3, preserved)\n"
             "  measure_color('gui.set color (vector4)', v4, v4)\n"
+            "  local rotation, q = hash('rotation'), vmath.quat_rotation_z(0.5)\n"
+            "  benchmark_gui_loop('gui.set rotation (quat)', function(n)\n"
+            "    for i = 1, n do set(node, rotation, q) end\n"
+            "    assert(gui.get_rotation(node) == q)\n"
+            "  end)\n"
             "end";
         dmLuaDDF::LuaSource lua_source = {};
         lua_source.m_Filename = "/bench.gui_script";
@@ -780,6 +809,10 @@ namespace
                         "local expected = vmath.quat_axis_angle(vmath.vector3(0, 1, 0), 0.5)");
         MeasureOperator(L, "vmath.quat_rotation_z", "local f = vmath.quat_rotation_z", "f(0.5)",
                         "local expected = vmath.quat_axis_angle(vmath.vector3(0, 0, 1), 0.5)");
+        MeasureOperator(L, "vmath.conj", "local f, q = vmath.conj, vmath.quat(1, 2, 3, 4)", "f(q)",
+                        "local expected = vmath.quat(-1, -2, -3, 4)");
+        MeasureOperator(L, "vmath.matrix4_rotation_x", "local f = vmath.matrix4_rotation_x", "f(0)",
+                        "local expected = vmath.matrix4()");
         MeasureOperator(L, "vmath.matrix4 (identity)", "local f = vmath.matrix4", "f()",
                         "local expected = vmath.matrix4_translation(vmath.vector3())");
         MeasureOperator(L, "vmath.cross (vector3)", "local f = vmath.cross; local a, b = vmath.vector3(1, 0, 0), vmath.vector3(0, 1, 0)",
@@ -856,6 +889,34 @@ namespace
                             "  end\n"
                             "  for i = 256, 255 + n do t[i] = nil end\n"
                             "end", 256, FIXED_BATCH_AFTER_GC);
+        // A large save must not make the writer repeat the array prefix when a later string fits.
+        MeasureSerializationAfterLargeSave(L, "sys.serialize (256 numbers after 513 KiB)", "");
+        MeasureSerializationAfterLargeSave(L, "sys.serialize (256 numbers + 4 KiB after 513 KiB)", "t[257] = string.rep('y', 4096)");
+        MeasureSerializationAfterLargeSave(L, "sys.serialize (nested 256 numbers + 4 KiB after 513 KiB)",
+                                           "t[257] = string.rep('y', 4096)\npayload = {items = t}");
+        // A single call per sample keeps the weak cache cold while excluding GC from the timing.
+        MeasureOperatorLoop(L, "sys.serialize (nested 256 numbers after GC)",
+                            "local t, serialize = {}, sys.serialize\n"
+                            "for i = 1, 256 do t[i] = i end\n"
+                            "local payload = {items = t}\n"
+                            "return function()\n"
+                            "  t[1] = t[1] + 1\n"
+                            "  serialize(payload)\n"
+                            "end", 1, FIXED_BATCH_AFTER_GC);
+        // Grow one table by 512 KiB per call and serialize a smaller, unrelated table in between.
+        MeasureOperatorLoop(L, "sys.serialize (interleaved appends)",
+                            "local t = {string.rep('x', 256 * 1024)}\n"
+                            "local chunk = string.rep('y', 512 * 1024)\n"
+                            "local other = {string.rep('s', 8192)}\n"
+                            "local serialize = sys.serialize\n"
+                            "return function(n)\n"
+                            "  for i = 2, n + 1 do\n"
+                            "    t[i] = chunk\n"
+                            "    serialize(t)\n"
+                            "    serialize(other)\n"
+                            "  end\n"
+                            "  for i = 2, n + 1 do t[i] = nil end\n"
+                            "end", 10, FIXED_BATCH_AFTER_GC);
         MeasureOperator(L, "sys.serialize (16 string keys)", serialize, "f(t)",
                         "local t = {}; for i = 1, 16 do t['k' .. i] = i end; local expected = sys.serialize(t)");
         MeasureOperator(L, "sys.serialize (16 hash keys)", serialize, "f(t)",
