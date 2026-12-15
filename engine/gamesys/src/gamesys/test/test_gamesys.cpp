@@ -852,18 +852,18 @@ static void ReleaseResourceOnWorker(void* data)
     dmResource::Release(release->m_Factory, release->m_Resource);
 }
 
-struct WorkerMaterialLoad
+struct WorkerResourceLoad
 {
     dmResource::HFactory m_Factory;
     const char*          m_Path;
     dmResource::Result   m_Result;
 };
 
-static void LoadMaterialOnWorker(void* data)
+static void LoadResourceOnWorker(void* data)
 {
-    WorkerMaterialLoad* load = (WorkerMaterialLoad*)data;
-    void* material = 0;
-    load->m_Result = dmResource::Get(load->m_Factory, load->m_Path, &material);
+    WorkerResourceLoad* load = (WorkerResourceLoad*)data;
+    void* resource = 0;
+    load->m_Result = dmResource::Get(load->m_Factory, load->m_Path, &resource);
 }
 
 // A shader can take the last factory slot. Its unpublished material must be destroyed on the owner.
@@ -890,8 +890,8 @@ TEST_F(RenderResourceTest, WorkerMaterialInsertionFailure)
     dmResource::Release(m_Factory, filler.Back());
     filler.Pop();
 
-    WorkerMaterialLoad load = { m_Factory, path, dmResource::RESULT_OK };
-    dmThread::Join(dmThread::New(LoadMaterialOnWorker, 0x20000, &load, "LoadMaterial"));
+    WorkerResourceLoad load = { m_Factory, path, dmResource::RESULT_OK };
+    dmThread::Join(dmThread::New(LoadResourceOnWorker, 0x20000, &load, "LoadMaterial"));
     ASSERT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, load.m_Result);
     ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64(path)));
     ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, program));
@@ -901,6 +901,62 @@ TEST_F(RenderResourceTest, WorkerMaterialInsertionFailure)
     {
         dmResource::Release(m_Factory, filler[i]);
     }
+}
+
+// A failed worker load must not clear a retry's shared attachments during deferred destruction.
+TEST_F(RenderResourceTest, WorkerTargetInsertionFailureThenRetry)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    const char* path = "/render/render_target_valid.render_targetc";
+    uint32_t asset_count = dmGraphics::TestGetAssetCount(m_GraphicsContext);
+    dmArray<void*> filler;
+    ASSERT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, FillResourceFactory(m_Factory, filler));
+    ASSERT_GE(filler.Size(), 4u);
+    // The two color textures and depth texture consume the last three slots.
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        dmResource::Release(m_Factory, filler.Back());
+        filler.Pop();
+    }
+
+    WorkerResourceLoad load = { m_Factory, path, dmResource::RESULT_OK };
+    dmThread::Join(dmThread::New(LoadResourceOnWorker, 0x20000, &load, "LoadTarget"));
+    ASSERT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, load.m_Result);
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64(path)));
+    for (uint32_t i = 0; i < filler.Size(); ++i)
+    {
+        dmResource::Release(m_Factory, filler[i]);
+    }
+
+    dmGameSystem::RenderTargetResource* target = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&target));
+    dmGameSystem::TextureResource* color = target->m_ColorAttachmentResources[0];
+    dmGameSystem::TextureResource* second = target->m_ColorAttachmentResources[1];
+    dmGameSystem::TextureResource* depth = target->m_DepthAttachmentResource;
+    dmGraphics::HTexture color_texture = color->m_Texture;
+    dmGraphics::HTexture second_texture = second->m_Texture;
+    dmGraphics::HTexture depth_texture = depth->m_Texture;
+    ASSERT_EQ(2u, dmResource::GetRefCount(m_Factory, color));
+    ASSERT_NE((dmGraphics::HTexture)0, color_texture);
+    ASSERT_NE((dmGraphics::HTexture)0, second_texture);
+    ASSERT_NE((dmGraphics::HTexture)0, depth_texture);
+    dmRender::TestSetTextureBindingByUnit(m_RenderContext, 0, color_texture);
+    dmResource::UpdateFactory(m_Factory);
+    EXPECT_EQ(1u, dmResource::GetRefCount(m_Factory, color));
+    EXPECT_EQ(color_texture, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+    EXPECT_EQ(color_texture, color->m_Texture);
+    EXPECT_EQ(second_texture, second->m_Texture);
+    EXPECT_EQ(depth_texture, depth->m_Texture);
+    EXPECT_TRUE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, color_texture));
+    EXPECT_TRUE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, depth_texture));
+
+    dmResource::Release(m_Factory, target);
+    EXPECT_EQ((dmGraphics::HTexture)0, dmRender::TestGetTextureBindingByUnit(m_RenderContext, 0));
+    EXPECT_EQ(asset_count, dmGraphics::TestGetAssetCount(m_GraphicsContext));
 }
 
 // A worker can drop the last material reference without touching bindings or deleting the program off-owner.
