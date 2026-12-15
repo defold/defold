@@ -97,13 +97,17 @@ defold_extender_merge("${EXTENDER_BUILD_YML}"
   INPUTS "${EXTENDER_ROOT}/build_input.yml"
   OPTIONAL_INPUTS ${EXTENDER_BUILD_OPTIONAL_INPUTS})
 
-# Extender links the default desktop libraries unless the variant excludes them.
+# SDK merging keeps the first copy of each platform section. Put exclusions
+# under the exact target so each architecture keeps its own screenshot setting.
 set(EXTENDER_DEBUG_EXCLUSIONS "")
-if("screenshot" IN_LIST DEFOLD_DISABLED_FEATURES)
-  set(EXTENDER_DEBUG_EXCLUSIONS [=[
+if("screenshot" IN_LIST DEFOLD_DISABLED_FEATURES AND TARGET_PLATFORM MATCHES "-(macos|linux|win32)$")
+  string(REGEX REPLACE "-macos$" "-osx" _extender_target "${TARGET_PLATFORM}")
+  string(CONFIGURE [=[
+    @_extender_target@:
+        context:
             excludeLibs: ["screenshot", "screenshot_script", "screenshot_service"]
             excludeSymbols: ["Screenshot", "ScriptScreenshot", "ScreenshotService"]
-]=])
+]=] EXTENDER_DEBUG_EXCLUSIONS @ONLY)
 endif()
 
 set(EXTENDER_APPMANIFESTS)

@@ -2,7 +2,7 @@
 
 Desktop debug engines can capture the game window or a 2D render target as a PNG file or raw RGBA8 pixels, including during a video recording. Release, headless, mobile and web engines omit the screenshot libraries by default.
 
-In the app manifest, **Exclude Screenshots** removes this feature independently of **Exclude Record** and **Exclude Image**. When building a custom SDK, `-DDEFOLD_DISABLE_FEATURES=screenshot` omits the screenshot libraries and excludes them and their registration symbols from Extender's debug builds.
+In the app manifest, **Exclude Screenshots** removes this feature independently of **Exclude Record** and **Exclude Image**. When building a custom SDK, `-DDEFOLD_DISABLE_FEATURES=screenshot` omits the screenshot libraries and excludes them and their registration symbols from Extender's debug builds. In a combined SDK, each architecture keeps the setting it was built with.
 
 ## Lua
 
