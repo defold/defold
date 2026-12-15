@@ -221,6 +221,42 @@ def test_png_scanlines(executable, fixture, directory):
                 assert image.mode == "RGBA" and image.tobytes() == pixels
 
 
+# Throttling can stop extension updates after readback. HTTP must finish its own jobs without dispatching Lua.
+def test_paused_updates(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        host.request("GET", "/test/pause-updates")
+
+        # A failed readback is ready immediately. POST and DELETE must work without a status poll.
+        host.request("GET", "/test/read-failure")
+        first = host.capture()
+        host.frame()
+        second = host.capture()
+        host.frame()
+        host.request("DELETE", f"/screenshot/files/{second['capture_id']}", 204, instance=host.instance)
+        assert host.request("GET", first["status_url"])["state"] == "failed"
+
+        host.request("GET", "/test/ready")
+        for output in ("png", "rgba8"):
+            receipt = host.capture(format=output)
+            host.frame()
+            done = host.wait(receipt["status_url"], "pending")
+            assert done["state"] == "complete"
+            url = done["file"]["url"]
+            data = host.request("GET", url)
+            assert sha256(data).hexdigest() == done["file"]["sha256"]
+            host.request("DELETE", url, 204, instance=host.instance)
+
+        # The same readback failure in Lua must wait for an extension update to deliver its callback.
+        host.request("GET", "/test/read-failure")
+        assert host.request("GET", "/test/lua-raw") == b"accepted"
+        host.frame()
+        assert host.capture(expected=409)["error"]["code"] == "screenshot_pending"
+        assert host.request("GET", "/test/lua-state") == b"pending"
+        host.request("GET", "/test/resume-updates")
+        assert host.wait("/test/lua-state", b"pending") == b"failed"
+    assert not list(directory.iterdir())
+
+
 # A far-future HTTP request must release the shared slot on DELETE, but an active encoder must keep it.
 def test_cancel_capture(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
@@ -504,6 +540,8 @@ if __name__ == "__main__":
         test_png_allocation_failure(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_png_scanlines(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_paused_updates(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_cancel_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

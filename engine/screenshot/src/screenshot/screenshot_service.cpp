@@ -487,6 +487,9 @@ namespace dmScreenshot
             return;
         }
 
+        // HTTP keeps running when throttling or minimization skips extension updates.
+        // Publish only our own results here. Lua callbacks must wait for Update.
+        DispatchCompletedCapture(OnCaptureComplete);
         if (capture)
         {
             CaptureRequest(request);

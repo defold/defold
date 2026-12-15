@@ -80,9 +80,11 @@ namespace dmScreenshot
     // Destroy a transferred buffer with dmBuffer::Destroy and release a byte array with free.
     typedef void (*FComplete)(void* context, CaptureResult& capture);
 
-    // All calls run on the engine thread. Completion runs in Update with the slot
-    // already released, so a callback may immediately request another capture.
+    // All calls run on the engine thread. The slot is free when the callback runs,
+    // so it can immediately request another capture.
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
+    // Dispatch a finished result only if it belongs to this callback.
+    void        DispatchCompletedCapture(FComplete complete);
     // Cancel the matching request before readback without invoking its completion callback.
     bool        CancelPendingCapture(Output output, void* context);
     bool        IsBackbufferReadbackSupported();

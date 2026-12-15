@@ -74,7 +74,13 @@ The registered endpoints appear in the engine's `/openapi.json`.
 
 Send `{"frame": 100}` to capture exactly frame 100. If frame 100 has already finished, the service returns HTTP 409 with code `frame_passed`. Combining `frame` with `after_frames`, even zero, returns HTTP 400. If rendering skips an accepted frame, the receipt reports `failed` with the requested `engine_frame` and no file.
 
-Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE. GET requests for a receipt or file also accept this header to detect an engine restart. A stale instance or deleted receipt returns HTTP 410. A second capture or a GET for a pending file returns HTTP 409. To cancel a request before readback starts, send DELETE using the `capture_id` from the POST response. This immediately frees the slot for Lua or HTTP. After readback starts, DELETE returns HTTP 409 until the capture completes or fails. Delete receipts as they are consumed. The service retains up to 128 receipts and 256 MiB of raw pixel data. Raw downloads are served from memory. The service releases retained data at shutdown. Downloads already in progress can finish after deletion.
+Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE. GET requests for a receipt or file also accept this header to detect an engine restart. A stale instance or deleted receipt returns HTTP 410. A second capture or a GET for a pending file returns HTTP 409.
+
+To cancel a request before readback starts, send DELETE using the `capture_id` from the POST response. This immediately frees the slot for Lua or HTTP. After readback starts, DELETE returns HTTP 409 until the capture completes or fails.
+
+If the engine throttles or the window is minimized after readback, you can still poll for the result, download it and delete the receipt. Lua callbacks wait for the next engine update.
+
+Delete receipts as they are consumed. The service retains up to 128 receipts and 256 MiB of raw pixel data. Raw downloads are served from memory. The service releases retained data at shutdown. Downloads already in progress can finish after deletion.
 
 ## Implementation and tests
 

@@ -44,6 +44,7 @@ static dmExtension::Params g_Params;
 static dmWebServer::HServer g_Server;
 static lua_State* g_L;
 static bool g_Quit;
+static bool g_UpdatesPaused;
 static bool g_Valid = true;
 static int g_InstanceContext;
 // Start mid-run to distinguish the engine's frame count from the number of capture requests.
@@ -129,6 +130,14 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         dmExtension::PostRender(&g_Params);
         ++g_CompletedFrames;
+    }
+    else if (!strcmp(path, "/test/pause-updates"))
+    {
+        g_UpdatesPaused = true;
+    }
+    else if (!strcmp(path, "/test/resume-updates"))
+    {
+        g_UpdatesPaused = false;
     }
     else if (!strcmp(path, "/test/skip-frames"))
     {
@@ -384,7 +393,10 @@ int main(int argc, char** argv)
     while (!g_Quit)
     {
         dmWebServer::Update(g_Server);
-        dmExtension::Update(&g_Params, 0.0f, 0.0f);
+        if (!g_UpdatesPaused)
+        {
+            dmExtension::Update(&g_Params, 0.0f, 0.0f);
+        }
     }
 
     dmExtension::PostRender(&g_Params);
