@@ -330,7 +330,8 @@ namespace dmGraphics
         HTexture                           m_TextureUnits[DM_MAX_TEXTURE_UNITS];
         VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];
         MetalViewport                      m_MainViewport;
-        MTL::ScissorRect                   m_MainScissor;
+        MTL::Viewport                      m_EncoderViewport;
+        MTL::ScissorRect                   m_EncoderScissor;
         HRenderTarget                      m_MainRenderTarget;
         MTL::Texture*                      m_MainDepthStencilTexture;
         MetalClearData                     m_ClearData;

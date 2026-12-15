@@ -856,8 +856,6 @@ namespace dmGraphics
 
     static void SetMainRenderTargetSize(MetalContext* context, uint32_t width, uint32_t height)
     {
-        context->m_MainScissor = {0, 0, width, height};
-
         MetalRenderTarget* main_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
         main_rt->m_Width = width;
         main_rt->m_Height = height;
@@ -1954,16 +1952,17 @@ namespace dmGraphics
         }
         pool->release();
 
-        // Configure viewport/scissor
-        const uint32_t width  = rt->m_Width;
-        const uint32_t height = rt->m_Height;
-
-        MTL::Viewport viewport = {0.0, 0.0, (double)width, (double)height, 0.0, 1.0};
-        encoder->setViewport(viewport);
-
+        // A clear can draw before DrawSetup runs again. Resume with the last
+        // encoded viewport and clipped scissor, including a disabled scissor.
         if (!rt->m_ResumePass)
-            rt->m_Scissor = {0, 0, width, height};
-        encoder->setScissorRect(rt->m_Scissor);
+        {
+            rt->m_Scissor = { 0, 0, rt->m_Width, rt->m_Height };
+            context->m_EncoderScissor = rt->m_Scissor;
+            context->m_EncoderViewport = { 0.0, 0.0, (double)rt->m_Width, (double)rt->m_Height, 0.0, 1.0 };
+        }
+
+        encoder->setViewport(context->m_EncoderViewport);
+        encoder->setScissorRect(context->m_EncoderScissor);
 
         // Track the active encoder
         frame.m_RenderCommandEncoder = encoder;
@@ -3592,26 +3591,24 @@ namespace dmGraphics
             }
             context->m_CurrentPipeline = pipeline;
         }
-        MTL::Viewport metal_vp;
-        metal_vp.originX = context->m_MainViewport.m_X;
-        metal_vp.width   = context->m_MainViewport.m_W;
-        metal_vp.znear   = 0.0;
-        metal_vp.zfar    = 1.0;
-
-        if (current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
-        {
-            metal_vp.originY = current_rt->m_Height - context->m_MainViewport.m_Y;
-            metal_vp.height  = -(double) context->m_MainViewport.m_H;
-        }
-        else
-        {
-            metal_vp.originY = context->m_MainViewport.m_Y;
-            metal_vp.height  = context->m_MainViewport.m_H;
-        }
 
         if (context->m_ViewportChanged)
         {
-            encoder->setViewport(metal_vp);
+            MTL::Viewport& viewport = context->m_EncoderViewport;
+            viewport.originX = context->m_MainViewport.m_X;
+            viewport.width = context->m_MainViewport.m_W;
+            if (current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+            {
+                viewport.originY = current_rt->m_Height - context->m_MainViewport.m_Y;
+                viewport.height = -(double) context->m_MainViewport.m_H;
+            }
+            else
+            {
+                viewport.originY = context->m_MainViewport.m_Y;
+                viewport.height = context->m_MainViewport.m_H;
+            }
+
+            encoder->setViewport(viewport);
             context->m_ViewportChanged = 0;
         }
 
@@ -3630,6 +3627,8 @@ namespace dmGraphics
                 scissor.width = scissor.x < rt_width ? dmMath::Min((uint32_t)scissor.width, rt_width - (uint32_t)scissor.x) : 0;
                 scissor.height = scissor.y < rt_height ? dmMath::Min((uint32_t)scissor.height, rt_height - (uint32_t)scissor.y) : 0;
             }
+
+            context->m_EncoderScissor = scissor;
             context->m_ScissorChanged = 0;
             encoder->setScissorRect(scissor);
         }
@@ -4786,6 +4785,25 @@ namespace dmGraphics
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
+    static void SwitchRenderTarget(MetalContext* context, HRenderTarget render_target, MetalRenderTarget* target, CubeMapFace face)
+    {
+        if (context->m_RenderTargetBound)
+        {
+            EndRenderPass(context);
+        }
+
+        if (target)
+        {
+            target->m_Base.m_CubeMapFace = face;
+            target->m_ResumePass = 0;
+        }
+
+        context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
+        context->m_ViewportChanged = 1;
+        context->m_ScissorChanged = 1;
+    }
+
     static void MetalSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
     {
         MetalContext* context = (MetalContext*) _context;
@@ -4803,18 +4821,7 @@ namespace dmGraphics
         }
 
         BeginPendingRenderTargetClear(context);
-
-        if (context->m_RenderTargetBound)
-        {
-            EndRenderPass(context);
-        }
-
-        target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
-        target->m_ResumePass = 0;
-        context->m_CurrentRenderTarget = new_rt;
-        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
-        context->m_ViewportChanged = 1;
-        context->m_ScissorChanged = 1;
+        SwitchRenderTarget(context, new_rt, target, params.m_CubeMapFace);
     }
 
     static void MetalDeleteRenderTarget(HContext _context, HRenderTarget render_target)
@@ -4822,8 +4829,11 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         if (context->m_CurrentRenderTarget == render_target)
         {
-            // End the pass while its attachment store actions are still available.
-            MetalSetRenderTarget(_context, 0, RenderTargetBindingParams());
+            // Finish any active pass while its store actions are still available.
+            // A queued clear has no consumer and may predate the first command buffer.
+            HRenderTarget main_rt = context->m_MainRenderTarget;
+            MetalRenderTarget* target = main_rt ? GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, main_rt) : 0;
+            SwitchRenderTarget(context, main_rt, target, CUBEMAP_FACE_POSITIVE_X);
         }
 
         MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
@@ -4959,6 +4969,7 @@ namespace dmGraphics
         context->m_ViewportChanged = 1;
         rt->m_Width = width;
         rt->m_Height = height;
+        rt->m_ResumePass = 0;
         rt->m_Scissor = {0, 0, width, height};
         context->m_ScissorChanged = 1;
     }

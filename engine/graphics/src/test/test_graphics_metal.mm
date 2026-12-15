@@ -352,8 +352,9 @@ TEST_F(MetalRenderTargetTest, ComputeReadsPendingMRTClear)
 
     // The headless context has no window target to restore when deleting the output.
     ASSERT_FALSE(m_Context->m_RenderTargetBound);
-    m_Context->m_CurrentRenderTarget = 0;
     DeleteRenderTarget(context, output);
+    EXPECT_EQ((HRenderTarget)0, m_Context->m_CurrentRenderTarget);
+    EXPECT_FALSE(m_Context->m_BaseContext.m_OffscreenTargetBound);
     DeleteRenderTarget(context, target);
     DeleteProgram(context, program);
     PipelineCache::Iterator it = m_Context->m_PipelineCache.GetIterator();
@@ -381,6 +382,16 @@ class MetalReadbackTest : public jc_test_base_class
     {
         using namespace dmGraphics;
         m_Pool = NS::AutoreleasePool::alloc()->init();
+        MTL::Device* device = MTL::CreateSystemDefaultDevice();
+        if (!device)
+        {
+            m_Pool->release();
+            m_Pool = 0;
+        }
+
+        // NewContext expects a device and cannot initialize the Metal backend without one.
+        ASSERT_NE((MTL::Device*)0, device);
+        device->release();
         ASSERT_EQ(RESULT_OK, InstallAdapter(ADAPTER_FAMILY_METAL));
         m_Window = dmPlatform::NewWindow();
         WindowCreateParams window_params;
@@ -461,6 +472,27 @@ TEST_F(MetalReadbackTest, ResumePendingClearAfterWindowRead)
     EXPECT_EQ(0, pixel[0]);
     EXPECT_EQ(0, pixel[1]);
     EXPECT_EQ(255, pixel[2]);
+}
+
+// Deleting a target with a queued clear must not start a pass before the first frame.
+TEST_F(MetalReadbackTest, DeletePendingClearBeforeBeginFrame)
+{
+    using namespace dmGraphics;
+    MetalContext* metal = (MetalContext*)m_Context;
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1.0f, 0);
+    DeleteRenderTarget(m_Context, m_Target);
+    m_Target = 0;
+    EXPECT_FALSE(metal->m_RenderTargetBound);
+    EXPECT_FALSE(metal->m_BaseContext.m_OffscreenTargetBound);
+    EXPECT_EQ(metal->m_MainRenderTarget, metal->m_CurrentRenderTarget);
+
+    BeginFrame(m_Context);
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    ReadbackParams region = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, 0, region, pixel, sizeof(pixel)));
+    ASSERT_EQ(255, pixel[1]);
 }
 
 // Deleting a bound target must finish its deferred stores before releasing the target.

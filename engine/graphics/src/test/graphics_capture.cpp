@@ -1394,30 +1394,70 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
-// With writes masked, only a load-action clear of COLOR0 restores discarded pixels.
-static bool CheckMaskedDrawReadback(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+static HRenderTarget NewReadbackMRT(HContext context, uint32_t size, AttachmentOp color0_load)
 {
-    const uint32_t size = 16;
     RenderTargetCreationParams params;
     for (uint32_t i = 0; i < 2; ++i)
     {
         params.m_ColorBufferCreationParams[i].m_Width = params.m_ColorBufferParams[i].m_Width = size;
         params.m_ColorBufferCreationParams[i].m_Height = params.m_ColorBufferParams[i].m_Height = size;
         params.m_ColorBufferParams[i].m_Format = TEXTURE_FORMAT_RGBA;
-        params.m_ColorBufferLoadOps[i] = ATTACHMENT_OP_CLEAR;
+        params.m_ColorBufferLoadOps[i] = i == 0 ? color0_load : ATTACHMENT_OP_CLEAR;
         params.m_ColorBufferStoreOps[i] = ATTACHMENT_OP_STORE;
         params.m_ColorBufferClearValue[i][1] = 1.0f;
         params.m_ColorBufferClearValue[i][3] = 1.0f;
     }
 
+    return NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, params);
+}
+
+// A window read must preserve the viewport and effective scissor used by Metal's next clear.
+static bool CheckMetalClearAfterWindowRead(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
+    HRenderTarget target = NewReadbackMRT(context, size, ATTACHMENT_OP_LOAD);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    DrawReadPixelsMRT(context, size, mrt);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, size - 1, 0, 2, 1);
+    DrawReadPixelsMRT(context, size, mrt);
+    DisableState(context, STATE_SCISSOR_TEST);
+    DrawReadPixelsMRT(context, size, mrt);
+
+    ReadbackParams center = { 8, 8, 1, 1 };
+    uint8_t pixel[4] = {};
+    bool valid = GetRenderTargetPixels(context, 0, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, target, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 255;
+
+    // An in-pass clear after a one-pixel draw must keep the same viewport across the read.
+    DrawReadPixelsMRT(context, 1, mrt);
+    valid &= GetRenderTargetPixels(context, 0, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+    valid &= GetRenderTargetPixels(context, target, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 255;
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
+// With writes masked, only a load-action clear of COLOR0 restores discarded pixels.
+static bool CheckMaskedDrawReadback(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
     RenderTargetBindingParams transient = {};
     transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
     const AttachmentOp ops[] = { ATTACHMENT_OP_LOAD, ATTACHMENT_OP_DONT_CARE, ATTACHMENT_OP_CLEAR };
     bool valid = true;
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(ops); ++i)
     {
-        params.m_ColorBufferLoadOps[0] = ops[i];
-        HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, params);
+        HRenderTarget target = NewReadbackMRT(context, size, ops[i]);
         if (!target)
         {
             return false;
@@ -1467,6 +1507,11 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     mrt.m_Vertices = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
     bool valid = CheckReadPixelsTargets(context, resources.m_Target, DrawReadPixelsMRT, &mrt);
     const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family == ADAPTER_FAMILY_METAL && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    {
+        valid &= CheckMetalClearAfterWindowRead(context, resources.m_Target, &mrt);
+    }
+
     if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
     {
         valid &= CheckMaskedDrawReadback(context, resources.m_Target, &mrt);
