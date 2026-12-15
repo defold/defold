@@ -110,9 +110,10 @@ preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
 For OpenGL ES 2.0 and WebGL 1 output, [ShaderCompilePipelineGles100](src/com/dynamo/bob/pipeline/shader/ShaderCompilePipelineGles100.java)
-checks stages that still contain loops after `-O`. Bob uses glslang to check
-loop forms and array indexing. Fragment shaders need constant index expressions
-for uniform arrays, while vertex shaders can use dynamic indices for skinning.
+checks stages that still contain loops or dynamic indexing after `-O`. Bob uses
+glslang to enforce the WebGL 1 restrictions in both stages. A top-level vertex
+uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
+a struct, ANGLE requires constant index expressions for its array members.
 Bob validates a copy with the same texture page samplers it emits for WebGL 1.
 The copy omits the `GL_EXT_draw_buffers` directive because glslang already
 accepts multiple outputs. The packaged shader keeps the directive.

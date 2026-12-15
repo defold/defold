@@ -47,6 +47,11 @@ public class ShaderCompilePipelineGles100Test {
             in vec4 position;
             void main() { gl_Position = position; }
             """;
+    private static final String COLOR_FRAGMENT = """
+            #version 140
+            out vec4 color;
+            void main() { color = vec4(1.0); }
+            """;
 
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
@@ -58,6 +63,15 @@ public class ShaderCompilePipelineGles100Test {
             return compileAndValidateGles100Fragment(pipeline);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    private void assertRejectedProgram(String vs, String fs, String reason) throws Exception {
+        try {
+            compileProgram(vs, fs);
+            fail("Expected Bob to reject the GLSL ES 1.00 program with " + reason);
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains(reason));
         }
     }
 
@@ -75,7 +89,9 @@ public class ShaderCompilePipelineGles100Test {
         Exec.Result defaults = Exec.execResult(glslang, "-c");
         assertEquals(0, defaults.ret);
         String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
-        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing")) {
+        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing",
+                "generalAttributeMatrixVectorIndexing", "generalVaryingIndexing", "generalSamplerIndexing",
+                "generalVariableIndexing", "generalConstantMatrixVectorIndexing")) {
             limits = limits.replace(option + " 1", option + " 0");
             assertTrue(limits.contains(option + " 0"));
         }
@@ -89,14 +105,6 @@ public class ShaderCompilePipelineGles100Test {
         Files.writeString(fragment, new String(fragmentSource, StandardCharsets.UTF_8)
                 .replace("#extension GL_EXT_draw_buffers : require", ""));
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
-        assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
-
-        // Uniform arrays in a struct count as variables in glslang. Only apply
-        // this check to fragments so vertex skinning can use dynamic indices.
-        String fragmentLimits = limits.replace("generalVariableIndexing 1", "generalVariableIndexing 0");
-        assertTrue(fragmentLimits.contains("generalVariableIndexing 0"));
-        Files.writeString(config, fragmentLimits);
-        result = Exec.execResult(glslang, "-l", config.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
     }
 
@@ -116,10 +124,70 @@ public class ShaderCompilePipelineGles100Test {
                 """);
     }
 
-    // Checks that the fragment indexing restriction does not reject dynamic vertex bone lookups.
+    // Checks that a derived varying index does not become an invalid temporary in the fragment shader.
     @Test
-    public void testGles100DynamicVertexUniformIndex() throws Exception {
+    public void testGles100DerivedVaryingIndex() throws Exception {
         compileProgram("""
+                #version 140
+                in vec4 position;
+                out vec4 palette[8];
+                void main() {
+                    gl_Position = position;
+                    for (int i = 0; i < 8; ++i) palette[i] = position * float(i);
+                }
+                """, """
+                #version 140
+                in vec4 palette[8];
+                out vec4 color;
+                void main() {
+                    color = vec4(1.0);
+                    for (int i = 0; i < 4; ++i) {
+                        if (gl_FragCoord.x > float(i)) color *= palette[2*i] * palette[2*i+1];
+                    }
+                }
+                """);
+    }
+
+    // Checks that WebGL 1 can index a vertex attribute directly with expressions derived from the loop index.
+    @Test
+    public void testGles100DerivedAttributeIndex() throws Exception {
+        compileProgram("""
+                #version 140
+                in vec4 position;
+                in vec4 weights;
+                void main() {
+                    gl_Position = position;
+                    for (int i = 0; i < 2; ++i) {
+                        if (position.x > float(i)) gl_Position *= weights[2*i] * weights[2*i+1];
+                    }
+                }
+                """, COLOR_FRAGMENT);
+    }
+
+    // Checks that vertex locals use constant index expressions even when vertex uniforms can use dynamic indices.
+    @Test
+    public void testGles100DerivedLocalIndex() throws Exception {
+        compileProgram("""
+                #version 140
+                in vec4 position;
+                void main() {
+                    vec4 values[4];
+                    values[0] = position.yzwx;
+                    values[1] = position;
+                    values[2] = position.wzyx;
+                    values[3] = position.yxwz;
+                    gl_Position = position;
+                    for (int i = 0; i < 2; ++i) {
+                        if (position.x > float(i)) gl_Position *= values[2*i] * values[2*i+1];
+                    }
+                }
+                """, COLOR_FRAGMENT);
+    }
+
+    // Checks that Bob rejects a dynamic vertex index into a struct member, which fails WebGL 1 validation.
+    @Test
+    public void testGles100RejectsDynamicVertexStructIndex() throws Exception {
+        assertRejectedProgram("""
                 #version 140
                 in vec4 position;
                 in vec4 indices;
@@ -130,27 +198,44 @@ public class ShaderCompilePipelineGles100Test {
                         gl_Position += pose.bones[int(indices[i])] * position;
                     }
                 }
-                """, """
+                """, COLOR_FRAGMENT, "Non-constant-index-expression");
+    }
+
+    // Checks that a fragment shader cannot bypass indexing validation by omitting loops.
+    @Test
+    public void testGles100RejectsDynamicIndexWithoutLoop() throws Exception {
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                uniform Palette { vec4 colors[4]; };
+                out vec4 color;
+                void main() { color = colors[int(gl_FragCoord.x)]; }
+                """, "Non-constant-index-expression");
+    }
+
+    // Checks that a dynamic vector subscript cannot pass through a WebGL 1 loop.
+    @Test
+    public void testGles100RejectsDynamicConstantVectorIndex() throws Exception {
+        assertRejectedProgram(POSITION_VERTEX, """
                 #version 140
                 out vec4 color;
-                void main() { color = vec4(1.0); }
-                """);
+                void main() {
+                    color = vec4(1.0);
+                    for (int i = 0; i < 4; ++i) {
+                        if (gl_FragCoord.x > float(i)) color *= vec4(1.0, 2.0, 3.0, 4.0)[int(gl_FragCoord.y)];
+                    }
+                }
+                """, "Non-constant-index-expression");
     }
 
     private void assertUnsupportedLoop(String loop) throws Exception {
-        try {
-            compileProgram(POSITION_VERTEX, """
-                    #version 140
-                    out vec4 color;
-                    void main() {
-                        color = gl_FragCoord;
-                        %s
-                    }
-                    """.formatted(loop));
-            fail("Expected Bob to reject the unsupported ES 1.00 loop");
-        } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("while loops not available"));
-        }
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                out vec4 color;
+                void main() {
+                    color = gl_FragCoord;
+                    %s
+                }
+                """.formatted(loop), "while loops not available");
     }
 
     // Checks that an ES 1.00 retry cannot ship a while loop to WebGL 1.

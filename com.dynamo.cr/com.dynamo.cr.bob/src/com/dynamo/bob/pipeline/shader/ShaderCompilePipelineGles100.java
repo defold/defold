@@ -29,6 +29,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -74,17 +75,37 @@ final class ShaderCompilePipelineGles100 {
             // Local propagation can expose more dead branches and unused resources.
             "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
 
-    private static boolean containsLoop(byte[] spirv) throws CompileExceptionError {
+    private static boolean needsGles100Validation(byte[] spirv) throws CompileExceptionError {
         IntBuffer words = ByteBuffer.wrap(spirv).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-        // Skip the five-word header and inspect instruction opcodes, never operands.
+        BitSet constants = new BitSet();
+        // SPIR-V declares constants before functions. Track their result ids
+        // so an ordinary uniform member lookup does not trigger validation.
         for (int offset = 5; offset < words.limit();) {
             int instruction = words.get(offset);
             int wordCount = instruction >>> 16;
             if (wordCount == 0 || wordCount > words.limit() - offset) {
                 throw new CompileExceptionError("Invalid SPIR-V instruction length at word " + offset);
             }
-            if ((instruction & 0xffff) == 246) { // OpLoopMerge
-                return true;
+            switch (instruction & 0xffff) {
+                case 246: // OpLoopMerge
+                case 77:  // OpVectorExtractDynamic
+                case 78:  // OpVectorInsertDynamic
+                    return true;
+                case 43:  // OpConstant
+                case 46:  // OpConstantNull
+                    constants.set(words.get(offset + 2));
+                    break;
+                case 65:  // OpAccessChain
+                case 66:  // OpInBoundsAccessChain
+                case 67:  // OpPtrAccessChain
+                case 70:  // OpInBoundsPtrAccessChain
+                    // The index ids follow the result type, result id and base.
+                    for (int i = offset + 4; i < offset + wordCount; ++i) {
+                        if (!constants.get(words.get(i))) {
+                            return true;
+                        }
+                    }
+                    break;
             }
             offset += wordCount;
         }
@@ -96,18 +117,15 @@ final class ShaderCompilePipelineGles100 {
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
         Map<ShaderDesc.ShaderType, Result> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
-        Map<ShaderDesc.ShaderType, File> configs = new EnumMap<>(ShaderDesc.ShaderType.class);
-        String limits = null;
+        File config = null;
         for (ShaderModule module : pipeline.shaderModules) {
             if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
-                    !containsLoop(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
+                    !needsGles100Validation(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
                 continue;
             }
-            if (limits == null) {
-                limits = getGles100LoopLimits(module.desc.resourcePath);
+            if (config == null) {
+                config = createGles100Config(module.desc.resourcePath);
             }
-            File config = createGles100Config(limits, module.desc.type);
-            configs.put(module.desc.type, config);
             Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
             Result validation = validateGles100(config, module, regular.data);
             if (validation.ret == 0) {
@@ -145,8 +163,8 @@ final class ShaderCompilePipelineGles100 {
             for (ShaderModule module : variant.shaderModules) {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
-                if (configs.containsKey(stage)) {
-                    pipeline.checkResult(module.desc.resourcePath, validateGles100(configs.get(stage), module, retry.data));
+                if (failures.containsKey(stage) || sources.containsKey(stage)) {
+                    pipeline.checkResult(module.desc.resourcePath, validateGles100(config, module, retry.data));
                 }
                 sources.put(stage, retry.data);
             }
@@ -185,21 +203,16 @@ final class ShaderCompilePipelineGles100 {
         return limits;
     }
 
-    private String getGles100LoopLimits(String resourcePath) throws IOException, CompileExceptionError {
+    private File createGles100Config(String resourcePath) throws IOException, CompileExceptionError {
         Result defaults = Exec.execResult(glslangExe, "-c");
         pipeline.checkResult(resourcePath, defaults);
         String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
-        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing")) {
+        // ANGLE treats a uniform struct member like a variable in both stages.
+        // glslang still permits dynamic indexing of a top-level vertex uniform array.
+        for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing",
+                "generalAttributeMatrixVectorIndexing", "generalVaryingIndexing", "generalSamplerIndexing",
+                "generalVariableIndexing", "generalConstantMatrixVectorIndexing")) {
             limits = disableLimitOption(limits, option);
-        }
-        return limits;
-    }
-
-    private File createGles100Config(String limits, ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
-        // SPIRV-Cross emits uniform blocks as structs. glslang treats indexing
-        // a member as variable indexing. Vertex uniforms allow dynamic indices.
-        if (stage == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
-            limits = disableLimitOption(limits, "generalVariableIndexing");
         }
         File config = pipeline.createTempFile(pipeline.pipelineName, ".conf");
         FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
