@@ -589,55 +589,102 @@ namespace dmGraphics
         }
     }
 
-    void WaitForDX12Idle(DX12Context* context)
+    static void ReleasePendingReadback(DX12Context* context)
     {
-        if (!context->m_CommandQueue)
-            return;
+        if (context->m_PendingReadback)
+        {
+            context->m_PendingReadback->Release();
+            context->m_PendingReadback = 0;
+        }
 
-        ID3D12Fence* fence = 0;
-        HRESULT hr = context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, DM_IID_PPV_ARGS(&fence));
-        CHECK_HR_ERROR(hr);
-        if (FAILED(hr))
-            return;
-
-        HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
-        hr = context->m_CommandQueue->Signal(fence, 1);
-        CHECK_HR_ERROR(hr);
-        hr = fence->SetEventOnCompletion(1, event);
-        CHECK_HR_ERROR(hr);
-        WaitForSingleObject(event, INFINITE);
-        CloseHandle(event);
-        fence->Release();
+        if (context->m_PendingReadbackAllocator)
+        {
+            context->m_PendingReadbackAllocator->Release();
+            context->m_PendingReadbackAllocator = 0;
+        }
     }
 
-    static void FlushDX12Commands(DX12Context* context)
+    bool WaitForDX12Idle(DX12Context* context)
+    {
+        DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
+        if (!context->m_CommandQueue || !frame.m_Fence)
+        {
+            return false;
+        }
+
+        // Consume the value reserved at BeginFrame and leave a new one for Flip.
+        const uint64_t value = frame.m_FenceValue + (context->m_FrameBegun ? 0 : 1);
+        HRESULT hr = context->m_CommandQueue->Signal(frame.m_Fence, value);
+        if (FAILED(hr))
+        {
+            OUTPUT_HRESULT(hr);
+            return false;
+        }
+
+        ++frame.m_FenceValue;
+
+        if (!WaitForDX12Fence(frame.m_Fence, value))
+        {
+            return false;
+        }
+
+        ReleasePendingReadback(context);
+        return true;
+    }
+
+    static bool FlushDX12Commands(DX12Context* context, bool resume_pass)
     {
         const bool recording = context->m_FrameBegun;
-        const bool bound = recording && EndRenderPass(context);
         if (recording)
         {
+            resume_pass = resume_pass || EndRenderPass(context);
             HRESULT hr = context->m_CommandList->Close();
-            CHECK_HR_ERROR(hr);
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                return false;
+            }
+
             ID3D12CommandList* lists[] = { context->m_CommandList };
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
         }
-        WaitForDX12Idle(context);
-        // Resource replacement after this flush must not hit descriptors for old native views.
-        for (uint32_t i = 0; i < MAX_FRAMEBUFFERS; ++i)
-            context->m_FrameResources[i].m_ScratchBuffer.Reset(context);
+
+        const bool idle = WaitForDX12Idle(context);
+        if (idle)
+        {
+            // Resource replacement after this flush must not hit descriptors for old native views.
+            for (uint32_t i = 0; i < MAX_FRAMEBUFFERS; ++i)
+            {
+                context->m_FrameResources[i].m_ScratchBuffer.Reset(context);
+            }
+        }
+
         if (recording)
         {
             DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
-            HRESULT hr = frame.m_CommandAllocator->Reset();
-            CHECK_HR_ERROR(hr);
-            hr = context->m_CommandList->Reset(frame.m_CommandAllocator, NULL);
+            // A list can resume recording immediately. Its allocator can only be recycled after the wait.
+            HRESULT hr = idle ? frame.m_CommandAllocator->Reset() : S_OK;
+            if (SUCCEEDED(hr))
+            {
+                hr = context->m_CommandList->Reset(frame.m_CommandAllocator, NULL);
+            }
+
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                return false;
+            }
+
             memset(&context->m_DrawState, 0, sizeof(context->m_DrawState));
             frame.m_ScratchBuffer.m_BoundPool = ~0u;
-            CHECK_HR_ERROR(hr);
             context->m_ViewportChanged = 1;
-            if (bound)
+            if (resume_pass)
+            {
                 BeginRenderPass(context, context->m_CurrentRenderTarget);
+            }
         }
+
+        return idle;
     }
 
     void ResizeSwapChain(DX12Context* context, uint32_t width, uint32_t height)
@@ -647,7 +694,11 @@ namespace dmGraphics
             (width == context->m_BackBufferWidth && height == context->m_BackBufferHeight))
             return;
 
-        FlushDX12Commands(context);
+        if (!FlushDX12Commands(context, false))
+        {
+            return;
+        }
+
         if (context->m_FrameBegun)
         {
             // Flush restored the old targets; discard that empty recording before releasing them.
@@ -1816,7 +1867,19 @@ namespace dmGraphics
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
             context->m_FrameBegun = 0;
         }
-        WaitForDX12Idle(context);
+
+        if (!WaitForDX12Idle(context) && context->m_PendingReadback)
+        {
+            // A failed signal gives us no fence value to poll. Only device loss makes release safe.
+            if (SUCCEEDED(context->m_Device->GetDeviceRemovedReason()))
+            {
+                dmLogFatal("Cannot confirm completion of a pending DX12 readback at shutdown.");
+                abort();
+            }
+
+            ReleasePendingReadback(context);
+        }
+
         // Release all cached pipeline state objects
         context->m_PipelineCache.Iterate(ReleasePipelineCacheEntry, context);
 
@@ -2102,12 +2165,20 @@ namespace dmGraphics
         }
     }
 
-    static inline void CreateOneTimeCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
+    static HRESULT CreateCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
     {
         HRESULT hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, DM_IID_PPV_ARGS(&cmd_list->m_CommandAllocator));
-        CHECK_HR_ERROR(hr);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
 
-        hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd_list->m_CommandAllocator, NULL, DM_IID_PPV_ARGS(&cmd_list->m_CommandList));
+        return device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd_list->m_CommandAllocator, NULL, DM_IID_PPV_ARGS(&cmd_list->m_CommandList));
+    }
+
+    static inline void CreateOneTimeCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
+    {
+        HRESULT hr = CreateCommandList(device, cmd_list);
         CHECK_HR_ERROR(hr);
 
         hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, DM_IID_PPV_ARGS(&cmd_list->m_Fence));
@@ -5393,14 +5464,10 @@ namespace dmGraphics
             return READBACK_RESULT_INVALID_ARGUMENT;
         }
 
-        // Suspend the active pass while its color attachment is copied.
-        const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
-        DX12OneTimeCommandList one_time_cmd_list = {};
-        ID3D12GraphicsCommandList* cmd_list = context->m_CommandList;
-        if (!context->m_FrameBegun)
+        DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
+        if (!context->m_CommandQueue || !frame.m_Fence || (context->m_PendingReadback && !WaitForDX12Idle(context)))
         {
-            CreateOneTimeCommandList(context->m_Device, &one_time_cmd_list);
-            cmd_list = one_time_cmd_list.m_CommandList;
+            return READBACK_RESULT_ERROR;
         }
 
         const UINT subresource = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace * color->m_ResourceDesc.MipLevels : 0;
@@ -5418,19 +5485,26 @@ namespace dmGraphics
         if (FAILED(hr))
         {
             OUTPUT_HRESULT(hr);
-            if (one_time_cmd_list.m_CommandList)
-            {
-                DestroyOneTimeCommandList(&one_time_cmd_list);
-            }
-
-            if (restore_render_pass)
-            {
-                BeginRenderPass(context, context->m_CurrentRenderTarget);
-            }
-
             return READBACK_RESULT_ERROR;
         }
 
+        DX12OneTimeCommandList one_time_cmd_list = {};
+        ID3D12GraphicsCommandList* cmd_list = context->m_CommandList;
+        if (!context->m_FrameBegun)
+        {
+            hr = CreateCommandList(context->m_Device, &one_time_cmd_list);
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                DestroyOneTimeCommandList(&one_time_cmd_list);
+                readback->Release();
+                return READBACK_RESULT_ERROR;
+            }
+
+            cmd_list = one_time_cmd_list.m_CommandList;
+        }
+
+        const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
         const D3D12_RESOURCE_STATES previous_state = color->m_ResourceStates[subresource];
         TransitionTexture(cmd_list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, subresource, 1);
         CD3DX12_TEXTURE_COPY_LOCATION source(color->m_Resource, subresource), destination(readback, footprint);
@@ -5440,25 +5514,49 @@ namespace dmGraphics
         cmd_list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
         TransitionTexture(cmd_list, color, previous_state, subresource, 1);
 
-        // Readback must finish before the CPU maps the copied pixels.
+        bool completed;
         if (context->m_FrameBegun)
         {
-            FlushDX12Commands(context);
+            completed = FlushDX12Commands(context, restore_render_pass);
         }
         else
         {
-            cmd_list->Close();
+            hr = cmd_list->Close();
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                DestroyOneTimeCommandList(&one_time_cmd_list);
+                readback->Release();
+                return READBACK_RESULT_ERROR;
+            }
+
             ID3D12CommandList* lists[] = { cmd_list };
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
-            WaitForDX12Idle(context);
+            completed = WaitForDX12Idle(context);
+            if (!completed)
+            {
+                context->m_PendingReadbackAllocator = one_time_cmd_list.m_CommandAllocator;
+                one_time_cmd_list.m_CommandAllocator = 0;
+            }
+
             DestroyOneTimeCommandList(&one_time_cmd_list);
+        }
+
+        if (!completed)
+        {
+            // Keep the copy destination and any one-time allocator alive until the next confirmed wait.
+            context->m_PendingReadback = readback;
+            return READBACK_RESULT_ERROR;
         }
 
         uint8_t* mapped_data = 0;
         D3D12_RANGE read_range = { 0, (SIZE_T) readback_size };
         hr = readback->Map(0, &read_range, (void**) &mapped_data);
-        CHECK_HR_ERROR(hr);
-        if (SUCCEEDED(hr))
+        if (FAILED(hr))
+        {
+            OUTPUT_HRESULT(hr);
+        }
+        else
         {
             for (uint32_t row = 0; row < params.m_Height; ++row)
             {
@@ -5478,11 +5576,6 @@ namespace dmGraphics
         }
 
         readback->Release();
-        if (restore_render_pass)
-        {
-            BeginRenderPass(context, context->m_CurrentRenderTarget);
-        }
-
         return SUCCEEDED(hr) ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;
     }
 

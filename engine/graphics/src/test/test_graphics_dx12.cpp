@@ -257,6 +257,8 @@ struct DX12Test : public jc_test_base_class
         RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_Fence)));
         m_FenceValue = 0;
         GetFrame().m_CommandAllocator = m_Allocator.Get();
+        RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&GetFrame().m_Fence)));
+        GetFrame().m_FenceValue = 1;
         m_Context->m_BaseContext.m_DefaultTextureMinFilter = TEXTURE_FILTER_NEAREST;
         m_Context->m_BaseContext.m_DefaultTextureMagFilter = TEXTURE_FILTER_NEAREST;
         // Match the capability advertised by the production DX12 context.
@@ -304,6 +306,7 @@ struct DX12Test : public jc_test_base_class
         m_Context->m_CommandList->Close();
         m_Context->m_CommandList->Release();
         m_Context->m_CommandQueue->Release();
+        GetFrame().m_Fence->Release();
         m_Allocator.Reset();
         m_Fence.Reset();
         for (UINT64 i = 0; i < m_Info->GetNumStoredMessages(); ++i)
@@ -1505,6 +1508,74 @@ TEST_F(DX12Test, ClearAfterBoundColorAttachmentUpload)
     ReadTexture(color1, 0, 0, pixel);
     const uint8_t red[] = { 255, 0, 0, 255 };
     ASSERT_EQ(0, memcmp(red, pixel.Begin(), sizeof(red)));
+    DeleteRenderTarget(GetContext(), target);
+}
+
+struct MockReadbackFence
+{
+    uint64_t m_FinalValue;
+    uint32_t m_Checks;
+
+    HRESULT SetEventOnCompletion(uint64_t, HANDLE)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    uint64_t GetCompletedValue()
+    {
+        return ++m_Checks == 1 ? 0 : m_FinalValue;
+    }
+
+};
+
+// A failed event registration must still wait for the copy or report device removal.
+TEST(DX12Readback, FenceEventRegistrationFailure)
+{
+    MockReadbackFence fence = { 7, 0 };
+    ASSERT_TRUE(WaitForDX12Fence(&fence, 7));
+    ASSERT_EQ(2u, fence.m_Checks);
+
+    MockReadbackFence removed = { UINT64_MAX, 0 };
+    ASSERT_FALSE(WaitForDX12Fence(&removed, 7));
+    ASSERT_EQ(2u, removed.m_Checks);
+}
+
+// A missing completion fence must leave both the caller's bytes and the recorded clear intact.
+TEST_F(DX12Test, ReadbackRequiresQueueCompletion)
+{
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_LOAD;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(GetContext(), BUFFER_TYPE_COLOR0_BIT, params);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+
+    const ReadbackParams region = { 0, 0, 1, 1 };
+    const uint8_t expected[] = { 0, 0, 255, 255 };
+    DX12FrameResource& frame = GetFrame();
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        // Exercise the frame list, then a one-time list between frames.
+        m_Context->m_FrameBegun = i == 0;
+        uint32_t pixel = 0x12345678;
+        ID3D12Fence* fence = frame.m_Fence;
+        frame.m_Fence = 0;
+        ReadbackResult result = GetRenderTargetPixels(GetContext(), target, region, &pixel, sizeof(pixel));
+        frame.m_Fence = fence;
+        ASSERT_EQ(READBACK_RESULT_ERROR, result);
+        ASSERT_EQ(0x12345678u, pixel);
+
+        uint64_t before = fence->GetCompletedValue();
+        ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(GetContext(), target, region, &pixel, sizeof(pixel)));
+        ASSERT_GT(fence->GetCompletedValue(), before);
+        ASSERT_EQ(0, memcmp(expected, &pixel, sizeof(pixel)));
+        SubmitAndWait();
+    }
+
+    m_Context->m_FrameBegun = 1;
     DeleteRenderTarget(GetContext(), target);
 }
 
