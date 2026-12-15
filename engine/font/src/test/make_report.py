@@ -892,8 +892,14 @@ def build_reports(images, output, binaries, generation_results):
             data=images/configuration/(name+'.json')
             if data.exists():
                 result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
-                if backend is None:
-                    backend=json.loads(data.read_text(encoding="utf-8")).get('backend')
+                try:
+                    metadata = json.loads(data.read_text(encoding="utf-8"))
+                    if not isinstance(metadata, dict):
+                        raise ValueError("expected a JSON object")
+                    backend = backend or metadata.get('backend')
+                except (OSError, ValueError) as error:
+                    result['status'] = 'error'
+                    result['reason'] = f"Invalid capture metadata {data.name}: {error}"
             if generation_results:
                 status=images/(configuration+'.exit-code'); log=images/(configuration+'.log')
                 result['logs']=log.read_text(errors='replace', encoding="utf-8") if log.exists() else 'No generation log'

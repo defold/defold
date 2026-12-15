@@ -210,6 +210,13 @@ class FontEffectTest : public jc_test_base_class
     }
 };
 
+// A clip near the top of the viewer must stay there on both window backbuffers.
+TEST(FontViewer, TopWindowScissor)
+{
+    ASSERT_EQ(10, GetFontTestScissorY(WINDOW_GRAPHICS_API_DIRECTX, 900, 10, 40));
+    ASSERT_EQ(860, GetFontTestScissorY(WINDOW_GRAPHICS_API_OPENGL, 900, 10, 40));
+}
+
 // Constant colors bypass spatial evaluation and retain their stored alpha.
 TEST_F(FontEffectTest, SingleColor)
 {

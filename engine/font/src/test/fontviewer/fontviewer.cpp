@@ -3535,6 +3535,7 @@ static void DrawNuklear(Viewer* viewer)
     dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_NuklearVertexBuffer, 0);
     dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_NuklearVertexDeclaration, 0, 0, viewer->m_NuklearProgram);
     dmGraphics::EnableState(viewer->m_Context, dmGraphics::STATE_SCISSOR_TEST);
+    const WindowsGraphicsApi api = GetFontTestGraphicsApi();
     const float framebuffer_scale_x = (float)dmGraphics::GetWindowWidth(viewer->m_Context) / WINDOW_WIDTH;
     const float framebuffer_scale_y = (float)dmGraphics::GetWindowHeight(viewer->m_Context) / WINDOW_HEIGHT;
     uint32_t    vertex_offset = 0;
@@ -3542,16 +3543,17 @@ static void DrawNuklear(Viewer* viewer)
     {
         const FontViewerNuklearDrawCommand& command = viewer->m_NuklearLayout.m_DrawCommands[i];
         const int32_t                       x = dmMath::Max(0, (int32_t)floorf(command.m_Clip.m_X));
-        const int32_t                       y = dmMath::Max(0, (int32_t)floorf(WINDOW_HEIGHT - command.m_Clip.m_Y - command.m_Clip.m_Height));
+        const int32_t                       top = dmMath::Max(0, (int32_t)floorf(command.m_Clip.m_Y));
         const int32_t                       right = dmMath::Min((int32_t)WINDOW_WIDTH, (int32_t)ceilf(command.m_Clip.m_X + command.m_Clip.m_Width));
-        const int32_t                       top = dmMath::Min((int32_t)WINDOW_HEIGHT, (int32_t)ceilf(WINDOW_HEIGHT - command.m_Clip.m_Y));
-        if (right > x && top > y)
+        const int32_t                       bottom = dmMath::Min((int32_t)WINDOW_HEIGHT, (int32_t)ceilf(command.m_Clip.m_Y + command.m_Clip.m_Height));
+        if (right > x && bottom > top)
         {
+            const int32_t y = GetFontTestScissorY(api, WINDOW_HEIGHT, top, bottom);
             dmGraphics::SetScissor(viewer->m_Context,
                                    (int32_t)floorf(x * framebuffer_scale_x),
                                    (int32_t)floorf(y * framebuffer_scale_y),
                                    (int32_t)ceilf((right - x) * framebuffer_scale_x),
-                                   (int32_t)ceilf((top - y) * framebuffer_scale_y));
+                                   (int32_t)ceilf((bottom - top) * framebuffer_scale_y));
             dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, vertex_offset, command.m_ElementCount, 1);
         }
         vertex_offset += command.m_ElementCount;
@@ -3603,10 +3605,10 @@ static void DrawSprites(Viewer* viewer)
 
 struct ExportTarget
 {
+    dmArray<uint8_t>          m_Pixels;
     dmGraphics::HRenderTarget m_Target;
     uint32_t                  m_Width;
     uint32_t                  m_Height;
-    dmArray<uint8_t>          m_Pixels;
 };
 
 static void Draw(Viewer* viewer, ExportTarget* output)

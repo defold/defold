@@ -31,6 +31,12 @@ static inline const char* GetFontTestBackend()
     return GetFontTestGraphicsApi() == WINDOW_GRAPHICS_API_DIRECTX ? "dx12" : "opengl";
 }
 
+// Window clips use a top-left origin. Only OpenGL needs a bottom-left scissor.
+static inline int32_t GetFontTestScissorY(WindowsGraphicsApi api, int32_t window_height, int32_t top, int32_t bottom)
+{
+    return api == WINDOW_GRAPHICS_API_OPENGL ? window_height - bottom : top;
+}
+
 static inline dmGraphics::HProgram NewFontTestProgram(dmGraphics::HContext context, const uint8_t* data, uint32_t size)
 {
     dmGraphics::ShaderDesc* desc = 0;

@@ -853,6 +853,28 @@ class FontImageReportTest(unittest.TestCase):
                 self.assertTrue((page.parent/'actual.png').exists())
                 self.assertTrue((page.parent/'difference.png').exists())
 
+    # Interrupted captures must flag only the broken metadata and still report the next valid backend.
+    def test_incomplete_capture_metadata(self):
+        case = report.cases(False, False)[0]
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            for configuration, data in [('legacy-plain', ''), ('legacy-rich', '{"backend":"dx12"}'),
+                                        ('full-plain', '{"backend":'), ('full-rich', '{"backend":"dx12"}')]:
+                image = root/'images'/configuration/(case['id']+'.png')
+                reference = root/'src/test/data/reference'/configuration/image.name
+                image.parent.mkdir(parents=True)
+                reference.parent.mkdir(parents=True)
+                Image.new('RGB', (8, 8), 'white').save(image)
+                shutil.copyfile(image, reference)
+                image.with_suffix('.json').write_text(data, encoding='utf-8')
+            with mock.patch.object(report, 'FONT_ROOT', root), mock.patch.object(report, 'cases', return_value=[case]):
+                summary = report.build_reports(root/'images', root/'report', {}, False)
+            self.assertEqual(2, summary['errors'])
+            self.assertEqual(2, summary['passed'])
+            results = json.loads((root/'report/results.json').read_text(encoding='utf-8'))
+            self.assertEqual('dx12', results['metadata']['backend'])
+            self.assertIn('Invalid capture metadata', (root/'report/index.html').read_text(encoding='utf-8'))
+
     # Missing captures must fail every declared case instead of hiding absent output.
     def test_missing_images_finish_a_failure_report(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
