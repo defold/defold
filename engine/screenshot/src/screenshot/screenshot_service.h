@@ -20,7 +20,7 @@
 namespace dmScreenshot
 {
     // A standalone host may supply its own directory for service-owned captures.
-    bool RegisterService(dmWebServer::HServer server, const char* directory = 0);
+    bool RegisterService(dmWebServer::HServer server, const char* directory);
 }
 
 #endif

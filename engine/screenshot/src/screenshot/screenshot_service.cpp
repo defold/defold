@@ -115,7 +115,7 @@ namespace dmScreenshot
         return size;
     }
 
-    static void SendJson(dmWebServer::Request* request, int status, const char* body, const char* header = 0, const char* value = 0)
+    static void SendJson(dmWebServer::Request* request, int status, const char* body, const char* header, const char* value)
     {
         dmWebServer::SetStatusCode(request, status);
         if (header)
@@ -129,7 +129,7 @@ namespace dmScreenshot
     }
 
     // Both strings are engine-defined literals, never request or filesystem data.
-    static void Error(dmWebServer::Request* request, int status, const char* code, const char* message, const char* allow = 0)
+    static void Error(dmWebServer::Request* request, int status, const char* code, const char* message, const char* allow)
     {
         char body[512];
         dmSnPrintf(body, sizeof(body), "{\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", code, message);
@@ -196,7 +196,7 @@ namespace dmScreenshot
     {
         if (g_Files.Size() >= 128 || g_Sequence == UINT32_MAX)
         {
-            Error(request, 507, "storage_full", "Screenshot storage is full");
+            Error(request, 507, "storage_full", "Screenshot storage is full", 0);
             return;
         }
 
@@ -209,7 +209,7 @@ namespace dmScreenshot
             {
                 g_Directory[0] = 0;
                 delete file;
-                Error(request, 500, "storage_unavailable", "Failed to create screenshot storage");
+                Error(request, 500, "storage_unavailable", "Failed to create screenshot storage", 0);
                 return;
             }
 
@@ -217,7 +217,7 @@ namespace dmScreenshot
             if (written < 0 || (size_t)written >= sizeof(file->m_Path))
             {
                 delete file;
-                Error(request, 500, "storage_unavailable", "Screenshot storage path is too long");
+                Error(request, 500, "storage_unavailable", "Screenshot storage path is too long", 0);
                 return;
             }
 
@@ -232,19 +232,19 @@ namespace dmScreenshot
             delete file;
             if (result == RESULT_BUSY)
             {
-                Error(request, 409, "screenshot_pending", GetResultString(result));
+                Error(request, 409, "screenshot_pending", GetResultString(result), 0);
             }
             else if (result == RESULT_FRAME_PASSED)
             {
-                Error(request, 409, "frame_passed", GetResultString(result));
+                Error(request, 409, "frame_passed", GetResultString(result), 0);
             }
             else if (result == RESULT_INVALID_TARGET)
             {
-                Error(request, 404, "target_not_found", GetResultString(result));
+                Error(request, 404, "target_not_found", GetResultString(result), 0);
             }
             else
             {
-                Error(request, 501, "screenshot_unsupported", GetResultString(result));
+                Error(request, 501, "screenshot_unsupported", GetResultString(result), 0);
             }
 
             return;
@@ -274,7 +274,7 @@ namespace dmScreenshot
             if (request->m_ContentLength >= sizeof(body))
             {
                 dmWebServer::CloseConnection(request);
-                Error(request, 413, "body_too_large", "Screenshot request is too large");
+                Error(request, 413, "body_too_large", "Screenshot request is too large", 0);
                 return;
             }
 
@@ -282,7 +282,7 @@ namespace dmScreenshot
             if (!type || strncmp(type, "application/json", 16) || (type[16] && type[16] != ';'))
             {
                 dmWebServer::CloseConnection(request);
-                Error(request, 415, "unsupported_media_type", "Use application/json");
+                Error(request, 415, "unsupported_media_type", "Use application/json", 0);
                 return;
             }
 
@@ -295,7 +295,7 @@ namespace dmScreenshot
             if (received != dmWebServer::RESULT_OK)
             {
                 dmWebServer::CloseConnection(request);
-                Error(request, 400, "invalid_body", "Failed to receive the request");
+                Error(request, 400, "invalid_body", "Failed to receive the request", 0);
                 return;
             }
 
@@ -303,7 +303,7 @@ namespace dmScreenshot
             if (memchr(body, 0, request->m_ContentLength) ||
                 !json.Parse(body, request->m_ContentLength, 0, dmJson::PARSE_DECODE_VALUES) || json.Get(0).m_Type != dmJson::TYPE_OBJECT)
             {
-                Error(request, 400, "invalid_options", "Expected a JSON object");
+                Error(request, 400, "invalid_options", "Expected a JSON object", 0);
                 return;
             }
 
@@ -316,19 +316,19 @@ namespace dmScreenshot
             if (json.Get(0).m_Container.m_Count != fields ||
                 (delay >= 0 && (!json.UnsignedInteger(delay, &params.m_AfterFrames) || params.m_AfterFrames > MAX_AFTER_FRAMES)))
             {
-                Error(request, 400, "invalid_options", "Invalid screenshot options or frame delay");
+                Error(request, 400, "invalid_options", "Invalid screenshot options or frame delay", 0);
                 return;
             }
 
             if (frame >= 0 && delay >= 0)
             {
-                Error(request, 400, "invalid_options", "Cannot combine frame and after_frames");
+                Error(request, 400, "invalid_options", "Cannot combine frame and after_frames", 0);
                 return;
             }
 
             if (frame >= 0 && (!json.UnsignedInteger(frame, &params.m_Frame) || !params.m_Frame))
             {
-                Error(request, 400, "invalid_options", "Expected frame to be an integer from 1 to 4294967295");
+                Error(request, 400, "invalid_options", "Expected frame to be an integer from 1 to 4294967295", 0);
                 return;
             }
 
@@ -337,7 +337,7 @@ namespace dmScreenshot
                 const dmJson::Node& value = json.Get(multiplier);
                 if (value.m_Type != dmJson::TYPE_NUMBER || !IsValidResolutionMultiplier(value.m_Number))
                 {
-                    Error(request, 400, "invalid_options", "Expected resolution_multiplier to be a number from 0.01 to 1.0");
+                    Error(request, 400, "invalid_options", "Expected resolution_multiplier to be a number from 0.01 to 1.0", 0);
                     return;
                 }
 
@@ -350,7 +350,7 @@ namespace dmScreenshot
                 raw = !strcmp(value, "rgba8");
                 if (!raw && strcmp(value, "png"))
                 {
-                    Error(request, 400, "invalid_options", "Expected format png or rgba8");
+                    Error(request, 400, "invalid_options", "Expected format png or rgba8", 0);
                     return;
                 }
             }
@@ -360,7 +360,7 @@ namespace dmScreenshot
                 const char* path = json.String(target, "");
                 if (path[0] != '/' || !path[1])
                 {
-                    Error(request, 400, "invalid_options", "Expected an absolute render target resource path");
+                    Error(request, 400, "invalid_options", "Expected an absolute render target resource path", 0);
                     return;
                 }
 
@@ -369,14 +369,14 @@ namespace dmScreenshot
                 dmhash_t extension = dmHashString64("render_targetc");
                 if (!factory || dmResource::GetDescriptorWithExt(factory, dmHashString64(path), &extension, 1, &descriptor) != dmResource::RESULT_OK)
                 {
-                    Error(request, 404, "target_not_found", "Render target resource is not loaded");
+                    Error(request, 404, "target_not_found", "Render target resource is not loaded", 0);
                     return;
                 }
 
                 params.m_RenderTarget = ((dmGameSystem::RenderTargetResource*)ResourceDescriptorGetResource(descriptor))->m_RenderTarget;
                 if (!params.m_RenderTarget)
                 {
-                    Error(request, 404, "target_not_found", "Render target resource has no graphics handle");
+                    Error(request, 404, "target_not_found", "Render target resource has no graphics handle", 0);
                     return;
                 }
             }
@@ -390,7 +390,7 @@ namespace dmScreenshot
         File* file = g_Files[index];
         if (file->m_Pending && (!deleting || !CancelPendingCapture(GetCaptureOutput(file->m_Raw), file)))
         {
-            Error(request, 409, "file_pending", "The screenshot is pending");
+            Error(request, 409, "file_pending", "The screenshot is pending", 0);
             return;
         }
 
@@ -404,7 +404,7 @@ namespace dmScreenshot
 
         if (file->m_Capture.m_Result != RESULT_OK)
         {
-            Error(request, 409, "capture_failed", GetResultString(file->m_Capture.m_Result));
+            Error(request, 409, "capture_failed", GetResultString(file->m_Capture.m_Result), 0);
             return;
         }
 
@@ -415,7 +415,7 @@ namespace dmScreenshot
             if (!download->m_Stream)
             {
                 delete download;
-                Error(request, 500, "file_unavailable", "Failed to open the screenshot");
+                Error(request, 500, "file_unavailable", "Failed to open the screenshot", 0);
                 return;
             }
         }
@@ -443,7 +443,7 @@ namespace dmScreenshot
         if (strchr(path, '?') || !(capabilities || capture || status || file))
         {
             dmWebServer::CloseConnection(request);
-            Error(request, 404, "not_found", "Unknown screenshot route");
+            Error(request, 404, "not_found", "Unknown screenshot route", 0);
             return;
         }
 
@@ -458,7 +458,7 @@ namespace dmScreenshot
         if (!capture && request->m_ContentLength)
         {
             dmWebServer::CloseConnection(request);
-            Error(request, 400, "unexpected_body", "This route does not accept a request body");
+            Error(request, 400, "unexpected_body", "This route does not accept a request body", 0);
             return;
         }
 
@@ -466,14 +466,14 @@ namespace dmScreenshot
         if ((capture || deleting) && (!instance || !instance[0]))
         {
             dmWebServer::CloseConnection(request);
-            Error(request, 400, "missing_instance", "Send X-Screenshot-Instance from /screenshot/capabilities");
+            Error(request, 400, "missing_instance", "Send X-Screenshot-Instance from /screenshot/capabilities", 0);
             return;
         }
 
         if (!capabilities && instance && strcmp(instance, g_Instance))
         {
             dmWebServer::CloseConnection(request);
-            Error(request, 410, "stale_instance", "The screenshot service has restarted");
+            Error(request, 410, "stale_instance", "The screenshot service has restarted", 0);
             return;
         }
 
@@ -483,7 +483,7 @@ namespace dmScreenshot
             dmSnPrintf(body, sizeof(body), "{\"version\":1,\"instance_id\":\"%s\",\"supported\":%s,\"format\":\"png\",\"formats\":[\"png\",\"rgba8\"],"
                        "\"min_resolution_multiplier\":0.01,\"max_resolution_multiplier\":1.0,\"max_after_frames\":%u}",
                        g_Instance, IsBackbufferReadbackSupported() ? "true" : "false", MAX_AFTER_FRAMES);
-            SendJson(request, 200, body);
+            SendJson(request, 200, body, 0, 0);
             return;
         }
 
@@ -499,7 +499,7 @@ namespace dmScreenshot
         const char* id = strrchr(path, '/') + 1;
         if (id != path + (status ? sizeof("/screenshot/status/") - 1 : sizeof("/screenshot/files/") - 1) || *id < '1' || *id > '9')
         {
-            Error(request, 404, "not_found", "Invalid screenshot ID");
+            Error(request, 404, "not_found", "Invalid screenshot ID", 0);
             return;
         }
 
@@ -522,7 +522,7 @@ namespace dmScreenshot
             }
         }
 
-        Error(request, 410, "stale_capture", "The screenshot is no longer retained");
+        Error(request, 410, "stale_capture", "The screenshot is no longer retained", 0);
     }
 
     bool RegisterService(dmWebServer::HServer server, const char* directory)
@@ -560,7 +560,7 @@ namespace dmScreenshot
     {
         g_Registry = dmExtension::AppParamsGetContextRegistry(params);
         dmWebServer::HServer server = g_Registry ? (dmWebServer::HServer)ContextRegistryGet(g_Registry, WEBSERVER_CONTEXT_NAME) : 0;
-        if (server && !RegisterService(server))
+        if (server && !RegisterService(server, 0))
         {
             dmLogError("Failed to register the screenshot service");
         }

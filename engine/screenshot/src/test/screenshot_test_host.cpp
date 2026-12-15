@@ -200,11 +200,11 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(path, "/test/resize"))
     {
-        dmScreenshotTest::ResizeTarget(7, 2);
+        dmScreenshotTest::ResizeTarget(7, 2, false);
     }
     else if (!strcmp(path, "/test/large-target"))
     {
-        dmScreenshotTest::ResizeTarget(2048, 1024);
+        dmScreenshotTest::ResizeTarget(2048, 1024, false);
     }
     else if (!strcmp(path, "/test/noisy-target"))
     {
@@ -213,11 +213,11 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(path, "/test/resize-limit"))
     {
-        dmScreenshotTest::ResizeTarget(16384, 1);
+        dmScreenshotTest::ResizeTarget(16384, 1, false);
     }
     else if (!strcmp(path, "/test/above-resize-limit"))
     {
-        dmScreenshotTest::ResizeTarget(1, 16385);
+        dmScreenshotTest::ResizeTarget(1, 16385, false);
     }
     else if (!strcmp(path, "/test/delete-target"))
     {
