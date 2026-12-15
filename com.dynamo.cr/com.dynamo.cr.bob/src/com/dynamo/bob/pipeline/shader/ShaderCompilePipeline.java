@@ -21,6 +21,7 @@ import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -70,10 +71,9 @@ public class ShaderCompilePipeline {
     protected static class ShaderModule {
         ShaderModuleDesc desc;
         public File spirvFile;
-        // The ES 2.0 variant reuses optimized stages and only reoptimizes stages with loops.
+        // Keep both inputs for an ES 2.0 retry before stage bindings are remapped.
         private File preRemapSpirv;
-        private File unoptimizedLoopSpirv;
-        private boolean validateGles100Fallback;
+        private File unoptimizedSpirv;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
         protected ShaderUtil.Common.GLSLShaderInfo shaderInfo;
@@ -88,7 +88,7 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options                       = null;
 
-    private ShaderCompilePipeline gles100Pipeline;
+    private Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
 
     private static String tintExe = null;
     private static String glslangExe = null;
@@ -103,10 +103,7 @@ public class ShaderCompilePipeline {
     }
 
     protected void reset() {
-        if (gles100Pipeline != null) {
-            destroyShaderPipeline(gles100Pipeline);
-            gles100Pipeline = null;
-        }
+        gles100Sources = null;
         for (File tempFile : tempFiles) {
             FileUtils.deleteQuietly(tempFile);
         }
@@ -298,50 +295,67 @@ public class ShaderCompilePipeline {
     }
 
     private static void loadSpirv(ShaderModule module, File file, byte[] spirv) {
-        long context = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
-        if (module.spirvContext != 0) {
-            ShadercJni.DeleteShaderContext(module.spirvContext);
-        }
         module.spirvFile = file;
-        module.spirvContext = context;
+        module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
         module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
     }
 
-    private ShaderCompilePipeline getGles100Pipeline() throws IOException, CompileExceptionError {
-        if (gles100Pipeline != null) {
-            return gles100Pipeline;
+    private Map<ShaderDesc.ShaderType, byte[]> compileGles100Loops() throws IOException, CompileExceptionError {
+        // Prefer -O: it can remove disabled operations even when they use active
+        // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
+        Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
+        Map<ShaderDesc.ShaderType, Result> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
+        File config = null;
+        for (ShaderModule module : shaderModules) {
+            if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
+                    !containsLoop(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
+                continue;
+            }
+            if (config == null) {
+                config = createGles100Config(module.desc.resourcePath);
+            }
+            Shaderc.ShaderCompileResult regular = crossCompileStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false);
+            Result validation = validateGles100(config, module, regular.data);
+            if (validation.ret == 0) {
+                sources.put(module.desc.type, regular.data);
+            } else {
+                failures.put(module.desc.type, validation);
+            }
         }
-        if (shaderModules.stream().noneMatch(module -> module.unoptimizedLoopSpirv != null)) {
-            return this;
+        if (failures.isEmpty()) {
+            return sources;
         }
 
         // Reconcile both stages together without modifying the shared reflection.
-        // Stages without loops reuse the regular optimizer output.
+        // Stages that didn't fail reuse the regular optimizer output.
         ShaderCompilePipeline variant = new ShaderCompilePipeline(pipelineName);
         variant.options = options;
         try {
             for (ShaderModule original : shaderModules) {
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
-                if (original.unoptimizedLoopSpirv != null) {
-                    File file = optimizeSpirv(original.desc.resourcePath, original.unoptimizedLoopSpirv, GLES100_LOOP_PASSES);
-                    loadSpirv(module, file, FileUtils.readFileToByteArray(file));
-                    // Choose the stage before merging can hide a disabled fragment sampler
-                    // that is still active in the vertex shader.
-                    module.validateGles100Fallback = hasUnreflectedSampler(module, original);
-                }
-                if (original.unoptimizedLoopSpirv == null || module.validateGles100Fallback) {
-                    loadSpirv(module, original.preRemapSpirv, FileUtils.readFileToByteArray(original.preRemapSpirv));
+                Result failure = failures.get(original.desc.type);
+                File file = failure == null ? original.preRemapSpirv
+                        : optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, GLES100_LOOP_PASSES);
+                loadSpirv(module, file, FileUtils.readFileToByteArray(file));
+                // Check the stage before merging can hide a disabled fragment sampler.
+                if (failure != null && hasUnreflectedSampler(module, original)) {
+                    checkResult(original.desc.resourcePath, failure);
                 }
                 module.shaderInfo = original.shaderInfo;
             }
             variant.postProcessGraphicsStages(true);
-            gles100Pipeline = variant;
-            return variant;
-        } finally {
-            if (gles100Pipeline == null) {
-                destroyShaderPipeline(variant);
+            for (ShaderModule module : variant.shaderModules) {
+                ShaderDesc.ShaderType stage = module.desc.type;
+                Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false);
+                if (failures.containsKey(stage) || sources.containsKey(stage)) {
+                    checkResult(module.desc.resourcePath, validateGles100(config, module, retry.data));
+                }
+                sources.put(stage, retry.data);
             }
+            return sources;
+        } finally {
+            destroyShaderPipeline(variant);
         }
     }
 
@@ -364,20 +378,22 @@ public class ShaderCompilePipeline {
         return false;
     }
 
-    // The regular optimizer can generate invalid loop increments. Only use its fallback
-    // output after checking the GLSL ES 1.00 loop and uniform indexing restrictions.
-    private void validateGles100Fallback(ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+    private File createGles100Config(String resourcePath) throws IOException, CompileExceptionError {
         Result defaults = Exec.execResult(glslangExe, "-c");
-        checkResult(module.desc.resourcePath, defaults);
+        checkResult(resourcePath, defaults);
         String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
                 .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
                 .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
         if (!limits.contains("nonInductiveForLoops 0") || !limits.contains("generalUniformIndexing 0")) {
-            throw new CompileExceptionError("Unable to enable GLSL ES 1.00 loop and indexing checks for " + module.desc.resourcePath);
+            throw new CompileExceptionError("Unable to enable GLSL ES 1.00 loop and indexing checks for " + resourcePath);
         }
         File config = createTempFile(pipelineName, ".conf");
-        File shader = createTempFile(pipelineName, "." + ShaderTypeToSpirvStage(module.desc.type));
         FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
+        return config;
+    }
+
+    private Result validateGles100(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+        File shader = createTempFile(pipelineName, "." + ShaderTypeToSpirvStage(module.desc.type));
         // The build and editor paths convert arrays after cross-compilation.
         // Validate the same page samplers while leaving their variant metadata intact.
         String glsl = new String(source, StandardCharsets.UTF_8);
@@ -389,7 +405,7 @@ public class ShaderCompilePipeline {
             }
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        checkResult(module.desc.resourcePath, Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath()));
+        return Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath());
     }
 
     private ShaderModule getShaderModule(ShaderDesc.ShaderType shaderStage) {
@@ -531,9 +547,7 @@ public class ShaderCompilePipeline {
 
             module.preRemapSpirv = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
             byte[] spirv = FileUtils.readFileToByteArray(module.preRemapSpirv);
-            if (module.desc.type != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE && containsLoop(spirv)) {
-                module.unoptimizedLoopSpirv = fileOutSpv;
-            }
+            module.unoptimizedSpirv = fileOutSpv;
             loadSpirv(module, module.preRemapSpirv, spirv);
             module.shaderInfo = ShaderUtil.Common.getShaderInfo(module.desc.source);
         }
@@ -898,11 +912,25 @@ public class ShaderCompilePipeline {
     public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
-        int version = ShaderLanguageToVersion(shaderLanguage);
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+            if (gles100Sources == null) {
+                gles100Sources = compileGles100Loops();
+            }
+            byte[] source = gles100Sources.get(shaderType);
+            if (source != null) {
+                // Callers can replace the source when converting texture arrays.
+                Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
+                result.data = source.clone();
+                result.lastError = "";
+                return result;
+            }
+        }
+        return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
+    }
 
-        ShaderCompilePipeline pipeline = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
-                ? getGles100Pipeline() : this;
-        ShaderModule module = pipeline.getShaderModule(shaderType);
+    private Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
+        int version = ShaderLanguageToVersion(shaderLanguage);
+        ShaderModule module = getShaderModule(shaderType);
         assert module != null;
 
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_SPIRV) {
@@ -927,7 +955,7 @@ public class ShaderCompilePipeline {
             CrossCompileOptions compileOptions = new CrossCompileOptions(shaderType, shaderLanguage, version);
             compileOptions.rootSignatureOverride = rootSignatureOverride;
             compileOptions.hLSLMoveSVPositionToFront = hLSLMoveSVPositionToFront;
-            Shaderc.ShaderCompileResult result = pipeline.generateCrossCompiledShader(compileOptions);
+            Shaderc.ShaderCompileResult result = generateCrossCompiledShader(compileOptions);
             if (result == null) {
                 throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType + ", to language: " + shaderLanguage + " failed, reason: shader compiler returned null result");
             }
@@ -944,9 +972,6 @@ public class ShaderCompilePipeline {
                 ArrayList<Shaderc.ShaderResource> textures = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
                         ? getStageTextures(module) : module.spirvReflector.getTextures();
                 result.data = RemapTextureSamplers(textures, new String(result.data));
-            }
-            if (module.validateGles100Fallback) {
-                validateGles100Fallback(module, result.data);
             }
 
             // If we are cross-compiling a compute shader to HLSL, we need to inject an extra resource into the reflection,

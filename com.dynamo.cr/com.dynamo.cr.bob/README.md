@@ -109,16 +109,18 @@ Bob compiles GLSL with glslang's optimizer disabled (`-Od`) and runs
 preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
-When targeting GLSL ES 1.00, Bob checks which stages still contain loops after
-`-O`. For those stages, it runs `spirv-opt` again on glslang's original SPIR-V.
-The ES 2.0 pass list keeps function inlining for uniform array indexing and
-omits `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
-increment. Other targets and the shared reflection still use `-O`.
+When targeting GLSL ES 1.00, Bob uses glslang to check stages that still contain
+loops after `-O`. It enables the Appendix A restrictions on loops and uniform
+indexing. For texture arrays, Bob validates a copy with the same page samplers
+that it emits for WebGL 1. Keeping valid `-O` output preserves optimizations
+that remove disabled code, including operations unavailable on ES 2.0.
 
-The ES 2.0 passes remove dead branches again after simplifying instructions.
-If a stage still uses a sampler absent from the shared reflection, Bob tries
-the regular `-O` output for that stage. It rejects the build if glslang detects
-invalid GLSL ES 1.00 loop increments or uniform indexing in that output.
+If a stage fails validation, Bob reruns `spirv-opt` on that stage's original
+SPIR-V. The ES 2.0 passes keep function inlining for uniform array indexing and
+omit `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
+increment. Bob rejects a retry that introduces a sampler missing from the
+stage's original reflection or still fails validation. Other shader targets
+and shared reflection continue to use `-O`.
 
 ## Android resource shrinking
 

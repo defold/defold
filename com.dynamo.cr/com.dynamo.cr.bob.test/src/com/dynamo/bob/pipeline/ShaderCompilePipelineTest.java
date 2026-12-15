@@ -342,6 +342,48 @@ public class ShaderCompilePipelineTest {
         assertValidGles100Program(vertex.getSource().toByteArray(), fragment.getSource().toByteArray());
     }
 
+    private void assertDisabledOperationRemoved(String operation) throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                void main() { gl_Position = position; }
+                """;
+        String fs = """
+                #version 140
+                uniform sampler2D col;
+                out vec4 color;
+                void main() {
+                    bool enabled = false;
+                    if (gl_FragCoord.x > 0.5) enabled = false;
+                    color = vec4(1.0);
+                    for (int i = 0; i < 4; ++i) {
+                        if (gl_FragCoord.x > float(i)) color = texture(col, gl_FragCoord.xy * float(i));
+                    }
+                    if (enabled) color *= %s;
+                }
+                """.formatted(operation);
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledOperation");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            String fragment = compileAndValidateGles100Fragment(pipeline);
+            assertTrue(fragment, fragment.contains("texture2D(col,"));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    // Checks that a disabled integer modulo cannot reach WebGL 1 even when sampler reflection is unchanged.
+    @Test
+    public void testGles100DisabledModulo() throws Exception {
+        assertDisabledOperationRemoved("float(int(gl_FragCoord.x) % 4)");
+    }
+
+    // Checks that a disabled texelFetch on a live sampler cannot prevent ES 1.00 compilation.
+    @Test
+    public void testGles100DisabledFetchOnActiveSampler() throws Exception {
+        assertDisabledOperationRemoved("texelFetch(col, ivec2(0), 0)");
+    }
+
     // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.
     @Test
     public void testGles100RejectsInvalidLoopFallback() throws Exception {
