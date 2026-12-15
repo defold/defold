@@ -51,7 +51,6 @@ namespace dmRecord
      * @member recorder.EVENT_STOPPED Recording has stopped and the MP4 is ready to read.
      * @member recorder.EVENT_ERROR Capture failed; result.error contains the reason.
      * @member recorder.EVENT_SCREENSHOT_READY The screenshot file or pixel buffer is ready.
-     * @member recorder.EVENT_SCREENSHOT_SAVED Alias for [ref:recorder.EVENT_SCREENSHOT_READY].
      */
 
     /*# recording options

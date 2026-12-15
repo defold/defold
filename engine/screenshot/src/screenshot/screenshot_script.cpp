@@ -186,8 +186,6 @@ namespace dmScreenshot
         lua_setfield(L, -2, "EVENT_ERROR");
         lua_pushinteger(L, dmRecord::EVENT_SCREENSHOT_READY);
         lua_setfield(L, -2, "EVENT_SCREENSHOT_READY");
-        lua_pushinteger(L, dmRecord::EVENT_SCREENSHOT_SAVED);
-        lua_setfield(L, -2, "EVENT_SCREENSHOT_SAVED");
         lua_pop(L, 1);
         g_Initialized = true;
         return dmExtension::RESULT_OK;

@@ -23,8 +23,7 @@ namespace dmRecord
         EVENT_STARTED          = 1,
         EVENT_STOPPED          = 2,
         EVENT_ERROR            = 3,
-        EVENT_SCREENSHOT_READY = 4,
-        EVENT_SCREENSHOT_SAVED = EVENT_SCREENSHOT_READY
+        EVENT_SCREENSHOT_READY = 4
     };
 }
 

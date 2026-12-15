@@ -757,7 +757,7 @@ TEST_F(RecordScriptTest, ScreenshotDuringRecording)
         }
     } while (dmTime::GetMonotonicTime() < deadline);
 
-    ASSERT_TRUE(Run("assert(events[2] == recorder.EVENT_SCREENSHOT_SAVED and results[2].path == screenshot_path); "
+    ASSERT_TRUE(Run("assert(events[2] == recorder.EVENT_SCREENSHOT_READY and results[2].path == screenshot_path); "
                     "local f = assert(io.open(screenshot_path, 'rb')); assert(f:read(8) == '\\137PNG\\r\\n\\26\\n'); "
                     "f:close(); assert(os.remove(screenshot_path)); assert(recorder.stop())"));
     Complete();

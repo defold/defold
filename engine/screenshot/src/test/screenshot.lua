@@ -1,7 +1,8 @@
 -- Exercise capture and scaling without the optional image Lua module.
 assert(image == nil)
 assert(recorder.marker and recorder.screenshot and recorder.start == nil)
-assert(recorder.EVENT_ERROR and recorder.EVENT_SCREENSHOT_SAVED ~= recorder.EVENT_ERROR)
+assert(recorder.EVENT_ERROR and recorder.EVENT_SCREENSHOT_READY)
+assert(recorder.EVENT_SCREENSHOT_READY ~= recorder.EVENT_ERROR)
 for _, options in ipairs({{render_target = "scene"}, {render_target = -1}, {render_target = 1.5}, {path = ""}, {path = "nul\0x"}, {path = "x", bad = 1},
         {path = "x", after_frames = -1}, {path = "x", after_frames = 0.5}, {path = "x", after_frames = 601},
         {frame = 0}, {frame = -1}, {frame = 42.5}, {frame = 4294967296}, {frame = 0 / 0},
@@ -27,7 +28,8 @@ local function capture(path)
         assert(self == expected_self)
         assert(state == "pending" and result.path == path)
         frame = result.engine_frame
-        if event == recorder.EVENT_SCREENSHOT_SAVED then
+        if event == recorder.EVENT_SCREENSHOT_READY then
+            assert(result.buffer == nil)
             assert(result.width == 5 and result.height == 3 and not result.error)
             local file = assert(io.open(path, "rb"))
             assert(file:read(8) == "\137PNG\r\n\26\n")

@@ -56,7 +56,7 @@ The worker downsamples each channel independently using the Mitchell filter in `
 
 `result.engine_frame` identifies the frame at readback. If an exact request fails before readback, it reports the requested frame. If a target is deleted during a relative delay, it reports the completed frame count when the engine detects the deletion. The first rendered frame is 1. The callback can arrive several frames later.
 
-Lua and HTTP share one screenshot slot. `recorder.screenshot()` returns `nil, error` if the slot is busy, the source is unsupported, or engine shutdown has begun. An accepted request returns `true` and invokes the callback once during engine update, provided the initiating script still exists and the engine is running. `EVENT_SCREENSHOT_READY` includes `width` and `height`, plus `path` for files or `buffer` and `type = "rgba"` for memory. The type string is available even when the `image` module is excluded. `EVENT_SCREENSHOT_SAVED` is an alias for the same success event. `EVENT_ERROR` includes an `error` string.
+Lua and HTTP share one screenshot slot. `recorder.screenshot()` returns `nil, error` if the slot is busy, the source is unsupported, or engine shutdown has begun. An accepted request returns `true` and invokes the callback once during engine update, provided the initiating script still exists and the engine is running. `EVENT_SCREENSHOT_READY` includes `width` and `height`, plus `path` for files or `buffer` and `type = "rgba"` for memory. The type string is available even when the `image` module is excluded. `EVENT_ERROR` includes an `error` string.
 
 ## Engine HTTP service
 
