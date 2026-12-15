@@ -14,9 +14,12 @@
 
 package com.dynamo.bob.pipeline.shader;
 
-import java.nio.charset.StandardCharsets;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -66,6 +69,9 @@ public class ShaderCompilePipeline {
     protected static class ShaderModule {
         ShaderModuleDesc desc;
         public File spirvFile;
+        // The ES 2.0 variant reuses optimized stages and only reoptimizes stages with loops.
+        private File preRemapSpirv;
+        private File unoptimizedLoopSpirv;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
         protected ShaderUtil.Common.GLSLShaderInfo shaderInfo;
@@ -80,6 +86,8 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options                       = null;
 
+    private ShaderCompilePipeline gles100Pipeline;
+
     private static String tintExe = null;
     private static String glslangExe = null;
     private static String spirvOptExe = null;
@@ -93,6 +101,10 @@ public class ShaderCompilePipeline {
     }
 
     protected void reset() {
+        if (gles100Pipeline != null) {
+            destroyShaderPipeline(gles100Pipeline);
+            gles100Pipeline = null;
+        }
         for (File tempFile : tempFiles) {
             FileUtils.deleteQuietly(tempFile);
         }
@@ -240,13 +252,84 @@ public class ShaderCompilePipeline {
         checkResult(resourcePath, result);
     }
 
-    private void generateSPIRvOptimized(String resourcePath, String pathFileInSpv, String pathFileOutSpvOpt) throws IOException, CompileExceptionError{
-        // Run optimization pass on the result
-        Result result = Exec.execResult(spirvOptExe,
-            "-O",
-            pathFileInSpv,
-            "-o", pathFileOutSpvOpt);
-        checkResult(resourcePath, result);
+    // GLSL ES 1.00 Appendix A only allows the index update in a for-loop increment.
+    // --ssa-rewrite can move accumulator assignments there, and --merge-blocks can
+    // fold a whole loop body into the continue block. Keep inlining so uniform
+    // arrays are indexed directly by the loop variable (#12866).
+    private static final List<String> GLES100_LOOP_PASSES = List.of(
+            "--wrap-opkill", "--eliminate-dead-branches", "--merge-return",
+            "--inline-entry-points-exhaustive", "--eliminate-dead-functions",
+            "--eliminate-dead-code-aggressive", "--private-to-local", "--scalar-replacement=0",
+            "--convert-local-access-chains", "--eliminate-local-single-block",
+            "--eliminate-local-single-store", "--eliminate-dead-code-aggressive",
+            "--combine-access-chains", "--simplify-instructions");
+
+    private File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
+        File output = createTempFile(pipelineName, ".optimized.spv");
+        ArrayList<String> args = new ArrayList<>();
+        args.add(spirvOptExe);
+        args.addAll(passes);
+        args.add(input.getAbsolutePath());
+        args.add("-o");
+        args.add(output.getAbsolutePath());
+        checkResult(resourcePath, Exec.execResult(args.toArray(new String[0])));
+        return output;
+    }
+
+    private static boolean containsLoop(byte[] spirv) throws CompileExceptionError {
+        IntBuffer words = ByteBuffer.wrap(spirv).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        // Skip the five-word header and inspect instruction opcodes, never operands.
+        for (int offset = 5; offset < words.limit();) {
+            int instruction = words.get(offset);
+            int wordCount = instruction >>> 16;
+            if (wordCount == 0 || wordCount > words.limit() - offset) {
+                throw new CompileExceptionError("Invalid SPIR-V instruction length at word " + offset);
+            }
+            if ((instruction & 0xffff) == 246) { // OpLoopMerge
+                return true;
+            }
+            offset += wordCount;
+        }
+        return false;
+    }
+
+    private static void loadSpirv(ShaderModule module, File file, byte[] spirv) {
+        module.spirvFile = file;
+        module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
+        module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
+    }
+
+    private ShaderCompilePipeline getGles100Pipeline() throws IOException, CompileExceptionError {
+        if (gles100Pipeline != null) {
+            return gles100Pipeline;
+        }
+        if (shaderModules.stream().noneMatch(module -> module.unoptimizedLoopSpirv != null)) {
+            return this;
+        }
+
+        // Reconcile both stages together without modifying the shared reflection.
+        // Stages without loops reuse the regular optimizer output.
+        ShaderCompilePipeline variant = new ShaderCompilePipeline(pipelineName);
+        variant.options = options;
+        try {
+            for (ShaderModule original : shaderModules) {
+                ShaderModule module = new ShaderModule(original.desc);
+                variant.shaderModules.add(module);
+                File file = original.preRemapSpirv;
+                if (original.unoptimizedLoopSpirv != null) {
+                    file = optimizeSpirv(original.desc.resourcePath, original.unoptimizedLoopSpirv, GLES100_LOOP_PASSES);
+                }
+                loadSpirv(module, file, FileUtils.readFileToByteArray(file));
+                module.shaderInfo = original.shaderInfo;
+            }
+            variant.postProcessGraphicsStages(true);
+            gles100Pipeline = variant;
+            return variant;
+        } finally {
+            if (gles100Pipeline == null) {
+                destroyShaderPipeline(variant);
+            }
+        }
     }
 
     private ShaderModule getShaderModule(ShaderDesc.ShaderType shaderStage) {
@@ -386,13 +469,12 @@ public class ShaderCompilePipeline {
             File fileOutSpv = createTempFile(baseName, ".spv");
             generateSPIRv(module.desc.resourcePath, module.desc.type, fileInGLSL.getAbsolutePath(), fileOutSpv.getAbsolutePath());
 
-            // Generate an optimized version of the final .spv file
-            File fileOutSpvOpt = createTempFile(this.pipelineName, ".optimized.spv");
-            generateSPIRvOptimized(module.desc.resourcePath, fileOutSpv.getAbsolutePath(), fileOutSpvOpt.getAbsolutePath());
-
-            module.spirvFile = fileOutSpvOpt;
-            module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), FileUtils.readFileToByteArray(fileOutSpvOpt));
-            module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
+            module.preRemapSpirv = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
+            byte[] spirv = FileUtils.readFileToByteArray(module.preRemapSpirv);
+            if (module.desc.type != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE && containsLoop(spirv)) {
+                module.unoptimizedLoopSpirv = fileOutSpv;
+            }
+            loadSpirv(module, module.preRemapSpirv, spirv);
             module.shaderInfo = ShaderUtil.Common.getShaderInfo(module.desc.source);
         }
 
@@ -758,7 +840,9 @@ public class ShaderCompilePipeline {
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         int version = ShaderLanguageToVersion(shaderLanguage);
 
-        ShaderModule module = getShaderModule(shaderType);
+        ShaderCompilePipeline pipeline = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                ? getGles100Pipeline() : this;
+        ShaderModule module = pipeline.getShaderModule(shaderType);
         assert module != null;
 
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_SPIRV) {
@@ -783,7 +867,7 @@ public class ShaderCompilePipeline {
             CrossCompileOptions compileOptions = new CrossCompileOptions(shaderType, shaderLanguage, version);
             compileOptions.rootSignatureOverride = rootSignatureOverride;
             compileOptions.hLSLMoveSVPositionToFront = hLSLMoveSVPositionToFront;
-            Shaderc.ShaderCompileResult result = generateCrossCompiledShader(compileOptions);
+            Shaderc.ShaderCompileResult result = pipeline.generateCrossCompiledShader(compileOptions);
             if (result == null) {
                 throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType + ", to language: " + shaderLanguage + " failed, reason: shader compiler returned null result");
             }

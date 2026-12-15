@@ -14,23 +14,30 @@
 
 package com.dynamo.bob.pipeline;
 
+import com.dynamo.bob.Bob;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipelineLegacy;
+import com.dynamo.bob.util.Exec;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 
 import static com.dynamo.bob.pipeline.ShaderProgramBuilder.resourceTypeToShaderDataType;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -39,6 +46,9 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ShaderCompilePipelineTest {
+
+    @Rule
+    public TemporaryFolder temporary = new TemporaryFolder();
 
     ArrayList<ShaderDesc.Language> allLanguages = new ArrayList<>();
 
@@ -104,6 +114,108 @@ public class ShaderCompilePipelineTest {
                     ShaderCompilePipeline.destroyShaderPipeline(pipeline);
                 }
             }
+        }
+    }
+
+    private void assertValidGles100Program(ShaderCompilePipeline pipeline) throws Exception {
+        // glslang accepts unrestricted loops and indexing by default. Enable the
+        // GLSL ES 1.00 Appendix A checks that WebGL 1 applies to the generated code.
+        String glslang = Bob.getHostExeOnce("glslang", null);
+        Exec.Result defaults = Exec.execResult(glslang, "-c");
+        assertEquals(0, defaults.ret);
+        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
+                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
+                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
+        assertTrue(limits.contains("nonInductiveForLoops 0"));
+        assertTrue(limits.contains("generalUniformIndexing 0"));
+
+        Path config = temporary.newFile("gles100.conf").toPath();
+        Path vertex = temporary.newFile("lighting.vert").toPath();
+        Path fragment = temporary.newFile("lighting.frag").toPath();
+        Files.writeString(config, limits);
+        Files.write(vertex, pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data);
+        Files.write(fragment, pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data);
+        Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
+        assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+    }
+
+    // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
+    @Test
+    public void testGles100LightLoop() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                void main() { gl_Position = position; }
+                """;
+        String fs = """
+                #version 140
+                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                out vec4 color;
+                vec4 sample_light(int i) { return lights[i]; }
+                void main() {
+                    vec4 total = vec4(0.0);
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        total += sample_light(i);
+                    }
+                    color = total;
+                }
+                """;
+
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("lightLoop");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
+            byte[] spirv = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data;
+            byte[] es300 = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data;
+            assertValidGles100Program(pipeline);
+            assertArrayEquals(spirv, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data);
+            assertArrayEquals(es300, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    // Checks nested vertex loops in ES 1.00 and preserves the merged uniform binding across stages (#12866).
+    @Test
+    public void testGles100NestedVertexLoops() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                uniform weights { vec4 taps[3]; };
+                out vec4 filtered;
+                void main() {
+                    vec4 total = vec4(0.0);
+                    for (int y = 0; y < 3; ++y) {
+                        for (int x = 0; x < 3; ++x) {
+                            total += taps[x] * taps[y];
+                        }
+                    }
+                    filtered = total;
+                    gl_Position = position;
+                }
+                """;
+        String fs = """
+                #version 140
+                in vec4 filtered;
+                uniform weights { vec4 taps[3]; };
+                out vec4 color;
+                void main() { color = filtered * taps[0]; }
+                """;
+
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("nestedLoops");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            assertValidGles100Program(pipeline);
+            SPIRVReflector vsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            SPIRVReflector fsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
+            Shaderc.ShaderResource weights = getShaderResource(vsReflection, "weights");
+            assertNotNull(weights);
+            assertEquals(bothStages, weights.stageFlags);
+            assertNull(getShaderResource(fsReflection, "weights"));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
     }
 

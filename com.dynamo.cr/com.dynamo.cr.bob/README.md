@@ -109,6 +109,12 @@ Bob compiles GLSL with glslang's optimizer disabled (`-Od`) and runs
 preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
+When targeting GLSL ES 1.00, Bob checks which stages still contain loops after
+`-O`. For those stages, it runs `spirv-opt` again on glslang's original SPIR-V.
+The ES 2.0 pass list keeps function inlining for uniform array indexing and
+omits `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
+increment. Other targets and the shared reflection still use `-O`.
+
 ## Android resource shrinking
 
 Selecting `android.r8_keep_rules` enables R8 code optimization and, with SDKs that
