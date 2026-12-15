@@ -53,18 +53,31 @@ class BuildStartupTests(unittest.TestCase):
                 check_call.assert_not_called()
 
     # Bob and the editor must obtain the engine outputs directly and initialize the Defold environment on cache hits.
-    @unittest.skipIf(os.name == 'nt', 'Cached engine dependencies are installed in a Linux shell')
     def test_cached_engine_dependencies_bootstrap_environment(self):
         import yaml
+
+        if os.name == 'nt':
+            # A bare bash can start the WSL launcher from System32. Use the
+            # Git Bash installation that provided the CI shell's POSIX tools.
+            cygpath = shutil.which('cygpath')
+            bash = Path(cygpath).with_name('bash.exe') if cygpath else None
+        else:
+            bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('CI bootstraps the build environment with Bash')
 
         repository = Path(__file__).resolve().parents[1]
         workflow = yaml.safe_load((repository / '.github/workflows/main-ci.yml').read_text())
         jobs = workflow['jobs']
         step = next(step for step in jobs['build-bob']['steps']
                     if step.get('name') == 'Install cached engine dependencies')
-        for job in ('build-bob', 'test-bob', 'build-editor'):
+        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux', 'test-editor-windows'):
             self.assertIn('bld-eng', jobs[job]['needs'], job)
             self.assertIn(step, jobs[job]['steps'], job)
+        for host, platform in (('Linux', 'x86_64-linux'), ('Windows', 'x86_64-win32')):
+            for name in ('key', 'path'):
+                output = jobs['bld-eng']['outputs'][f'{host}-ext-cache-{name}']
+                self.assertIn(f"matrix.platform == '{platform}'", output)
         with tempfile.TemporaryDirectory(prefix='cached environment ') as directory:
             root = Path(directory)
             (root / 'ci').mkdir()
@@ -75,6 +88,11 @@ class BuildStartupTests(unittest.TestCase):
             cache = root / 'cache'
             cache.mkdir()
             (cache / 'cached-tool').write_text('restored')
+            # A directory added by save_env must not select a different Python.
+            shadow = root / 'tmp/dynamo_home/bin/python'
+            shadow.parent.mkdir(parents=True)
+            shadow.write_text('#!/bin/sh\nexit 49\n')
+            shadow.chmod(0o755)
             env = os.environ.copy()
             for name in ('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'):
                 env.pop(name, None)
@@ -82,7 +100,7 @@ class BuildStartupTests(unittest.TestCase):
             env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), env['PATH']))
             # Keep the real CLI startup checks, but replace destructive/expensive commands with a no-op.
             script = step['run'].replace('distclean install_ext_packages', 'wait_uploads')
-            result = subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env,
+            result = subprocess.run([bash, '-e', '-c', script], cwd=root, env=env,
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())

@@ -899,8 +899,15 @@ TEST_F(ScriptTest, TestInstanceContext)
 }
 
 
+// Check local and foreign addresses, including an object found only in the addressed collection.
 TEST_F(ScriptTest, TestExists)
 {
+    dmGameObject::HCollection other = dmGameObject::NewCollection("other", m_Factory, m_Register, 4, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, other);
+    dmGameObject::HInstance foreign = dmGameObject::New(other, 0);
+    ASSERT_NE(0, foreign);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(other, foreign, "/foreign"));
+
     dmGameObject::HInstance go_null = dmGameObject::New(m_Collection, "/null.goc");
     ASSERT_NE(0, go_null);
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go_null, "a"));
@@ -910,6 +917,7 @@ TEST_F(ScriptTest, TestExists)
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go_exists, "b"));
 
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::DeleteCollection(other);
 }
 
 static void RunWorldToLocalPositionTest(
