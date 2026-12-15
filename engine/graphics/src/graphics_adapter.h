@@ -146,11 +146,8 @@ namespace dmGraphics
     typedef void (*EnableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set);
     typedef void (*DisableStorageBufferFn)(HContext context, HStorageBuffer storage_buffer);
 
-    // Optional override when the pipeline color mask alone cannot predict a color write.
+    // Optional override for native output routing and color masks.
     typedef bool (*CanWriteColorFn)(HContext context, bool clear);
-
-    // Adapters that can abandon recorded commands may need to undo this change.
-    typedef void (*Color0RestoredFn)(HContext context);
 
     struct GraphicsAdapterFunctionTable
     {
@@ -252,7 +249,6 @@ namespace dmGraphics
         SetSwapIntervalFn m_SetSwapInterval;
 
         CanWriteColorFn m_CanWriteColor;
-        Color0RestoredFn m_Color0Restored;
     };
 
     #define DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, fn_name) \

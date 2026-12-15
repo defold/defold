@@ -341,8 +341,10 @@ namespace dmGraphics
         if (context)
         {
             context->m_Color0RestoreTarget = 0;
+            context->m_PendingColor0Changes = 0;
             context->m_DiscardedColor0Count = 0;
             context->m_BackbufferColor0Discarded = 0;
+            context->m_BackbufferColor0Restored = 0;
             context->m_DiscardColor0OnLoad = 0;
             SetColorWriteTracking(context, false);
         }
@@ -3163,20 +3165,83 @@ namespace dmGraphics
         return clear || GetPipelineState(context).m_WriteColorMask;
     }
 
-    bool RestoreColor0Faces(HContext context, RenderTarget* target, uint32_t faces)
+    static void SetDiscardedColor0Faces(HContext context, RenderTarget* target, uint32_t faces)
     {
-        if (!(target->m_DiscardedColor0Faces & faces))
+        if (!target->m_DiscardedColor0Faces && faces)
         {
-            return false;
+            ++context->m_DiscardedColor0Count;
         }
-
-        target->m_DiscardedColor0Faces &= ~faces;
-        if (!target->m_DiscardedColor0Faces)
+        else if (target->m_DiscardedColor0Faces && !faces)
         {
             --context->m_DiscardedColor0Count;
         }
 
-        return true;
+        target->m_DiscardedColor0Faces = faces;
+    }
+
+    static void DiscardBackbufferColor0(HContext context)
+    {
+        if (!context->m_BackbufferColor0Discarded)
+        {
+            context->m_BackbufferColor0Discarded = 1;
+            ++context->m_DiscardedColor0Count;
+        }
+    }
+
+    // Save the state before the first change in this recording. A single
+    // draw can both discard and restore a face, and later draws can change others.
+    static void RememberColor0(HContext context, RenderTarget* target)
+    {
+        if (context->m_CanCancelCommands && !target->m_Color0Pending)
+        {
+            target->m_DiscardedColor0FacesOnCancel = target->m_DiscardedColor0Faces;
+            target->m_NextColor0Change = context->m_PendingColor0Changes;
+            context->m_PendingColor0Changes = target;
+            target->m_Color0Pending = 1;
+        }
+    }
+
+    void DiscardColor0OnLoad(HContext context, RenderTarget* target)
+    {
+        const uint32_t face = 1u << target->m_CubeMapFace;
+        if (!(target->m_DiscardedColor0Faces & face))
+        {
+            RememberColor0(context, target);
+            SetDiscardedColor0Faces(context, target, target->m_DiscardedColor0Faces | face);
+        }
+    }
+
+    void FinishColor0Changes(HContext context, bool submitted, RenderTarget* active)
+    {
+        if (!submitted && context->m_BackbufferColor0Restored && !context->m_BackbufferColor0Discarded)
+        {
+            DiscardBackbufferColor0(context);
+            if (!context->m_OffscreenTargetBound)
+            {
+                SetColorWriteTracking(context, true);
+            }
+        }
+
+        context->m_BackbufferColor0Restored = 0;
+        while (context->m_PendingColor0Changes)
+        {
+            RenderTarget* target = context->m_PendingColor0Changes;
+            context->m_PendingColor0Changes = target->m_NextColor0Change;
+            if (!submitted)
+            {
+                const uint32_t restored = target->m_DiscardedColor0FacesOnCancel & ~target->m_DiscardedColor0Faces;
+                SetDiscardedColor0Faces(context, target, target->m_DiscardedColor0FacesOnCancel);
+                if (target == active && (restored & (1u << target->m_CubeMapFace)))
+                {
+                    // A retry can clear or draw on the same binding without another SetRenderTarget.
+                    context->m_Color0RestoreTarget = target->m_PendingColor0Handle;
+                    SetColorWriteTracking(context, true);
+                }
+            }
+
+            target->m_Color0Pending = 0;
+            target->m_NextColor0Change = 0;
+        }
     }
 
     static void MarkColor0Written(HContext context, bool clear)
@@ -3187,9 +3252,9 @@ namespace dmGraphics
             return;
         }
 
-        bool restored = !context->m_OffscreenTargetBound;
         if (!context->m_OffscreenTargetBound)
         {
+            context->m_BackbufferColor0Restored = context->m_CanCancelCommands;
             context->m_BackbufferColor0Discarded = 0;
             --context->m_DiscardedColor0Count;
         }
@@ -3198,12 +3263,12 @@ namespace dmGraphics
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
             RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, context->m_Color0RestoreTarget);
             // An explicit clear can replace a pending DONT_CARE load before any discard.
-            restored = rt && RestoreColor0Faces(context, rt, 1u << rt->m_CubeMapFace);
-        }
-
-        if (restored && g_functions.m_Color0Restored)
-        {
-            g_functions.m_Color0Restored(context);
+            if (rt && (rt->m_DiscardedColor0Faces & (1u << rt->m_CubeMapFace)))
+            {
+                RememberColor0(context, rt);
+                rt->m_PendingColor0Handle = context->m_Color0RestoreTarget;
+                SetDiscardedColor0Faces(context, rt, rt->m_DiscardedColor0Faces & ~(1u << rt->m_CubeMapFace));
+            }
         }
 
         // Stop observing this pass, but remember a DONT_CARE binding for the next frame or resize.
@@ -3622,6 +3687,7 @@ namespace dmGraphics
             // Some adapters pack color handles, so slot zero alone cannot identify COLOR0.
             rt->m_StoreColor0 = (buffer_type_flags & BUFFER_TYPE_COLOR0_BIT) && normalized_params.m_ColorBufferStoreOps[0] != ATTACHMENT_OP_DONT_CARE;
             rt->m_DiscardedColor0Faces = 0;
+            rt->m_Color0Pending = 0;
         }
 
         return target;
@@ -3629,7 +3695,7 @@ namespace dmGraphics
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
-        if (!context->m_DiscardedColor0Count && !context->m_Color0RestoreTarget)
+        if (!context->m_DiscardedColor0Count && !context->m_Color0RestoreTarget && !context->m_PendingColor0Changes)
         {
             g_functions.m_DeleteRenderTarget(context, render_target);
             return;
@@ -3641,6 +3707,19 @@ namespace dmGraphics
             if (rt && rt->m_DiscardedColor0Faces)
             {
                 --context->m_DiscardedColor0Count;
+            }
+
+            if (rt && rt->m_Color0Pending)
+            {
+                // Do not retain the target across deletion or roll back its
+                // discard count if the adapter submits during deletion.
+                RenderTarget** link = &context->m_PendingColor0Changes;
+                while (*link != rt)
+                {
+                    link = &(*link)->m_NextColor0Change;
+                }
+
+                *link = rt->m_NextColor0Change;
             }
         }
 
@@ -3664,26 +3743,6 @@ namespace dmGraphics
             context->m_Color0RestoreTarget = handle;
             context->m_DiscardColor0OnLoad = 1;
             SetColorWriteTracking(context, true);
-        }
-    }
-
-    void DiscardColor0(HContext context, RenderTarget* target, uint32_t faces)
-    {
-        if (target)
-        {
-            if (!target->m_DiscardedColor0Faces)
-            {
-                ++context->m_DiscardedColor0Count;
-            }
-
-            target->m_DiscardedColor0Faces |= faces;
-        }
-        else if (!context->m_BackbufferColor0Discarded)
-        {
-            context->m_BackbufferColor0Discarded = 1;
-            ++context->m_DiscardedColor0Count;
-            // A cancelled submission can discard the window without a target switch.
-            SetColorWriteTracking(context, context->m_Color0RestoreTarget || !context->m_OffscreenTargetBound);
         }
     }
 
@@ -3711,7 +3770,12 @@ namespace dmGraphics
                 const uint32_t face_bit = 1u << face;
                 if (transient)
                 {
-                    DiscardColor0(context, rt, face_bit);
+                    SetDiscardedColor0Faces(context, rt, rt->m_DiscardedColor0Faces | face_bit);
+                    // A transient binding takes effect even if earlier commands are cancelled.
+                    if (rt->m_Color0Pending)
+                    {
+                        rt->m_DiscardedColor0FacesOnCancel |= face_bit;
+                    }
                 }
                 else if (rt->m_DiscardedColor0Faces & face_bit)
                 {
@@ -3721,7 +3785,7 @@ namespace dmGraphics
         }
         else if (transient)
         {
-            DiscardColor0(context, 0, 1);
+            DiscardBackbufferColor0(context);
         }
 
         context->m_Color0RestoreTarget = restore_target;

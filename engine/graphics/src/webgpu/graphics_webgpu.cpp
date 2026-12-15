@@ -1940,6 +1940,7 @@ static HContext WebGPUNewContext(const ContextParams& params)
     {
         g_WebGPUContext = (WebGPUContext*)malloc(sizeof(WebGPUContext));
         memset(g_WebGPUContext, 0, sizeof(*g_WebGPUContext));
+        g_WebGPUContext->m_BaseContext.m_CanCancelCommands = 1;
         g_WebGPUContext->m_BindGroupPool = new dmObjectPool<WebGPUBindGroup>();
         if (InitializeWebGPUContext(g_WebGPUContext, params))
             return (HContext) g_WebGPUContext;
@@ -2072,39 +2073,10 @@ static bool WebGPUIsFrameValid(WebGPUContext* context)
            dmPlatform::GetWindowWidth(window) != 0 && dmPlatform::GetWindowHeight(window) != 0;
 }
 
-// A DONT_CARE load and the draw that replaces it can change a face twice in
-// one command. Remember its state before the first change for cancellation.
-static void WebGPUTrackColor0Change(WebGPUContext* context, bool was_discarded)
-{
-    WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
-    const uint32_t face = 1u << rt->m_Base.m_CubeMapFace;
-    if (rt->m_PendingColor0Faces & face)
-    {
-        return;
-    }
-
-    if (!rt->m_PendingColor0Faces)
-    {
-        rt->m_NextColor0Change = context->m_PendingColor0Changes;
-        context->m_PendingColor0Changes = rt;
-    }
-
-    rt->m_PendingColor0Faces |= face;
-    if (was_discarded)
-    {
-        rt->m_DiscardedColor0FacesOnCancel |= face;
-    }
-}
-
 static bool WebGPUCanWriteColor(HContext _context, bool clear)
 {
     const WebGPUContext* context = (const WebGPUContext*) _context;
     return clear || WebGPUGetColorWriteMask(context, context->m_CurrentRenderTarget);
-}
-
-static void WebGPUColor0Restored(HContext _context)
-{
-    WebGPUTrackColor0Change((WebGPUContext*) _context, true);
 }
 
 static bool WebGPUSubmitCommandEncoder(WebGPUContext* context)
@@ -2127,30 +2099,8 @@ static bool WebGPUSubmitCommandEncoder(WebGPUContext* context)
             context->m_LastSubmittedRenderPass = context->m_RenderPasses;
         }
 
-        while (context->m_PendingColor0Changes)
-        {
-            WebGPURenderTarget* rt = context->m_PendingColor0Changes;
-            context->m_PendingColor0Changes = rt->m_NextColor0Change;
-            if (!submit && rt->m_PendingColor0Faces)
-            {
-                const uint32_t discarded = rt->m_DiscardedColor0FacesOnCancel;
-                const uint32_t readable = rt->m_PendingColor0Faces & ~discarded;
-                if (discarded)
-                {
-                    DiscardColor0(&context->m_BaseContext, rt == context->m_MainRenderTarget ? 0 : &rt->m_Base, discarded);
-                }
-
-                if (readable)
-                {
-                    RestoreColor0Faces(&context->m_BaseContext, &rt->m_Base, readable);
-                }
-            }
-
-            rt->m_NextColor0Change = 0;
-            rt->m_PendingColor0Faces = 0;
-            rt->m_DiscardedColor0FacesOnCancel = 0;
-        }
-
+        RenderTarget* active = context->m_CurrentRenderTarget ? &context->m_CurrentRenderTarget->m_Base : 0;
+        FinishColor0Changes(&context->m_BaseContext, submit, active);
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
         return submit;
@@ -2295,12 +2245,7 @@ static WGPURenderPassEncoder RenderPassBegin(WebGPUContext* context, uint32_t cl
                     }
                     else if (target->m_StoreColor0)
                     {
-                        const uint32_t face = 1u << target->m_CubeMapFace;
-                        if (!(target->m_DiscardedColor0Faces & face))
-                        {
-                            WebGPUTrackColor0Change(context, false);
-                            DiscardColor0(&context->m_BaseContext, target, face);
-                        }
+                        DiscardColor0OnLoad(&context->m_BaseContext, target);
                     }
                 }
 
@@ -5443,8 +5388,6 @@ static void WebGPUDeleteRenderTarget(HContext context, HRenderTarget _rt)
 
     if (webgpu_context->m_CommandEncoder)
     {
-        // DeleteRenderTarget already removed this target from the discard count.
-        rt->m_PendingColor0Faces = 0;
         WebGPUSubmitCommandEncoder(webgpu_context);
     }
 
@@ -5469,14 +5412,6 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     if (rt && rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
     {
         TrackColor0Load(_context, _rt, &rt->m_Base, params);
-    }
-
-    if (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT)
-    {
-        // The binding discards COLOR0 immediately, even without an encoded draw.
-        // Cancelling earlier commands must leave that later discard in effect.
-        const uint32_t face = 1u << params.m_CubeMapFace;
-        next_target->m_DiscardedColor0FacesOnCancel |= next_target->m_PendingColor0Faces & face;
     }
 
     const bool face_changed = next_target->m_Base.m_CubeMapFace != params.m_CubeMapFace;
@@ -6047,7 +5982,6 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable()
     GraphicsAdapterFunctionTable fn_table = {};
     DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, WebGPU);
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, CanWriteColor);
-    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, Color0Restored);
 #if defined(DM_GRAPHICS_DAWN)
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, SetSwapInterval);
 #endif

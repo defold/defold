@@ -178,6 +178,7 @@ namespace dmGraphics
         m_BaseContext.m_VerifyGraphicsCalls     = params.m_VerifyGraphicsCalls;
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
         m_UseValidationLayers     = params.m_UseValidationLayers;
+        m_BaseContext.m_CanCancelCommands       = 1;
         m_BaseContext.m_Window                  = params.m_Window;
         m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_BaseContext.m_Width                   = params.m_Width;
@@ -774,7 +775,7 @@ namespace dmGraphics
         }
         else if (brt->m_StoreColor0 && rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
         {
-            DiscardColor0(&context->m_BaseContext, brt, 1u << brt->m_CubeMapFace);
+            DiscardColor0OnLoad(&context->m_BaseContext, brt);
         }
 
         const bool resumed = rt->m_ResumePass;
@@ -2831,6 +2832,7 @@ namespace dmGraphics
         submitInfo.pSignalSemaphores    = &renderFinishedSemaphore;
 
         res = QueueSubmit(&context->m_LogicalDevice, 1, &submitInfo, currentFrame.m_SubmitFence);
+        FinishColor0Changes(_context, res == VK_SUCCESS, 0);
         CHECK_VK_ERROR(res);
         if (res == VK_SUCCESS)
         {
@@ -7336,7 +7338,7 @@ namespace dmGraphics
 
         BeginPendingRenderTargetClear(context);
 
-        HRenderTarget currentt_rt_h = context->m_CurrentRenderTarget;
+        HRenderTarget current_target = context->m_CurrentRenderTarget;
         bool in_render_pass = context->m_RenderTargetBound;
 
         // We can't copy an image if we are inside a render pass.
@@ -7422,6 +7424,10 @@ namespace dmGraphics
             res = QueueSubmit(&context->m_LogicalDevice, 1, &submit_info, fence);
         }
 
+        // The recording is abandoned if ending or submitting it failed. A
+        // subsequent fence or mapping failure does not undo submitted writes.
+        RenderTarget* active = res == VK_SUCCESS ? 0 : GetAssetFromContainer<RenderTarget>(_context->m_AssetHandleContainer, current_target);
+        FinishColor0Changes(_context, res == VK_SUCCESS, active);
         if (res == VK_SUCCESS)
         {
             context->m_ImageAvailableConsumed = 1;
@@ -7471,7 +7477,7 @@ namespace dmGraphics
 
         if (in_render_pass)
         {
-            BeginRenderPass(context, currentt_rt_h);
+            BeginRenderPass(context, current_target);
         }
 
         return copied ? READBACK_RESULT_OK : READBACK_RESULT_ERROR;

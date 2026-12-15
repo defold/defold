@@ -1340,8 +1340,23 @@ static VkResult VKAPI_CALL BeginReadbackCommands(VkCommandBuffer, const VkComman
     return VK_SUCCESS;
 }
 
-// A failed fence wait must not release the fence, map staging or reuse the frame commands before completion.
-TEST_F(VulkanInitializationTest, ReadbackFenceErrorsPreserveSubmittedCommands)
+static void VKAPI_CALL BeginReadbackPass(VkCommandBuffer, const VkRenderPassBeginInfo*, VkSubpassContents)
+{
+}
+
+static VkResult VKAPI_CALL RejectReadbackCommands(VkCommandBuffer)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+static VkResult VKAPI_CALL RejectReadbackSubmit(VkQueue, uint32_t, const VkSubmitInfo*, VkFence)
+{
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+// Rejected commands must leave COLOR0 discarded. A failed fence wait after submission
+// must preserve the clear and wait for completion before mapping or resetting commands.
+TEST_F(VulkanInitializationTest, ReadbackSubmissionAndFenceErrors)
 {
     using namespace dmGraphics;
     VulkanContext context(m_Params, VK_NULL_HANDLE);
@@ -1370,15 +1385,72 @@ TEST_F(VulkanInitializationTest, ReadbackFenceErrorsPreserveSubmittedCommands)
     vkMapMemory = MapReadbackPixel;
     vkResetCommandBuffer = ResetReadbackCommands;
     vkBeginCommandBuffer = BeginReadbackCommands;
+    vkCmdBeginRenderPass = BeginReadbackPass;
+    vkCmdEndRenderPass = EndTestPass;
 
+    RegisterGraphicsAdapter(&g_vulkan_adapter, []() {
+        return true;
+    }, VulkanRegisterFunctionTable, VulkanGetContext, ADAPTER_FAMILY_PRIORITY_VULKAN);
+    ASSERT_EQ(RESULT_OK, InstallAdapter(ADAPTER_FAMILY_VULKAN));
+    HContext gc = &context.m_BaseContext;
+    const HRenderTarget handle = context.m_CurrentRenderTarget;
+    gc->m_OffscreenTargetBound = 1;
+    target.m_Base.m_ColorAttachmentCount = 1;
+    target.m_Base.m_StoreColor0 = 1;
+    target.m_Base.m_ColorTextureParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    target.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_LOAD;
+    target.m_Handle.m_RenderPassClear = NewHandle<VkRenderPass>();
+    target.m_Handle.m_RenderPassLoad = NewHandle<VkRenderPass>();
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(gc, handle, transient);
+    SetRenderTarget(gc, handle, RenderTargetBindingParams());
     const ReadbackParams region = { 0, 0, 1, 1 };
-    uint8_t pixel[4] = {};
-    EXPECT_EQ(READBACK_RESULT_OK, VulkanGetRenderTargetPixels((HContext) & context, context.m_CurrentRenderTarget, region, pixel, sizeof(pixel)));
+    uint8_t pixel[4] = { 0xa5 };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        vkEndCommandBuffer = i == 0 ? RejectReadbackCommands : EndUploadCommandBuffer;
+        vkQueueSubmit = RejectReadbackSubmit;
+        Clear(gc, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+        EXPECT_EQ(READBACK_RESULT_ERROR, GetRenderTargetPixels(gc, handle, region, pixel, sizeof(pixel)));
+        EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(gc, handle, region, pixel, sizeof(pixel)));
+        EXPECT_EQ(0xa5, pixel[0]);
+        EXPECT_EQ(1u, gc->m_DiscardedColor0Count);
+        EndRenderPass(&context);
+    }
+
+    // Retry on the same binding, without an intervening SetRenderTarget.
+    vkQueueSubmit = SubmitUpload;
+    Clear(gc, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(gc, handle, region, pixel, sizeof(pixel)));
+    EXPECT_EQ(0u, gc->m_DiscardedColor0Count);
     EXPECT_EQ(1u, g_UploadFenceQueries);
     EXPECT_EQ(VK_NULL_HANDLE, g_UploadFence);
     const uint8_t expected[] = { 33, 22, 11, 44 };
     EXPECT_EQ(0, memcmp(expected, pixel, sizeof(pixel)));
 
+    // Reading the first target also submits the second target's discard load.
+    // Rejecting that submission must keep the second target readable.
+    VulkanTexture other_color;
+    InitializeVulkanTexture(&other_color);
+    VulkanRenderTarget other(2);
+    other.m_Base.m_ColorAttachmentCount = 1;
+    other.m_Base.m_StoreColor0 = 1;
+    other.m_Base.m_ColorTextureParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    other.m_Base.m_TextureColor[0] = StoreAssetInContainer(gc->m_AssetHandleContainer, &other_color, ASSET_TYPE_TEXTURE);
+    other.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
+    const HRenderTarget other_handle = StoreAssetInContainer(gc->m_AssetHandleContainer, &other, ASSET_TYPE_RENDER_TARGET);
+    SetRenderTarget(gc, other_handle, RenderTargetBindingParams());
+    BeginRenderPass(&context, other_handle);
+    EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(gc, other_handle, true));
+    vkQueueSubmit = RejectReadbackSubmit;
+    EXPECT_EQ(READBACK_RESULT_ERROR, GetRenderTargetPixels(gc, handle, region, pixel, sizeof(pixel)));
+    EXPECT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(gc, other_handle, true));
+    EXPECT_EQ(0u, gc->m_DiscardedColor0Count);
+    EndRenderPass(&context);
+
+    ReleaseHandle(target.m_Handle.m_RenderPassClear);
+    ReleaseHandle(target.m_Handle.m_RenderPassLoad);
     FlushResourcesToDestroy(&context, &resources);
     ReleaseHandle(context.m_LogicalDevice.m_GraphicsQueue);
     DestroyLogicalDevice(&context.m_LogicalDevice);

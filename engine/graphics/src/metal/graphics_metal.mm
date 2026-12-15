@@ -1832,7 +1832,7 @@ namespace dmGraphics
             }
             else if (i == 0 && load_action == MTL::LoadActionDontCare && rt->m_Base.m_StoreColor0)
             {
-                DiscardColor0(&context->m_BaseContext, &rt->m_Base, 1u << rt->m_Base.m_CubeMapFace);
+                DiscardColor0OnLoad(&context->m_BaseContext, &rt->m_Base);
             }
 
             colorAttachment->setClearColor(MTL::ClearColor(
@@ -2246,7 +2246,7 @@ namespace dmGraphics
                         base.m_ImplicitColor0Clear = load == MTL::LoadActionClear;
                         if (load == MTL::LoadActionDontCare && current_rt->m_Base.m_StoreColor0)
                         {
-                            DiscardColor0(&base, &current_rt->m_Base, 1u << current_rt->m_Base.m_CubeMapFace);
+                            DiscardColor0OnLoad(&base, &current_rt->m_Base);
                         }
                     }
                 }
