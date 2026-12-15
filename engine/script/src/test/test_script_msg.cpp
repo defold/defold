@@ -1006,7 +1006,14 @@ TEST_F(ScriptMsgTest, PostNestedLists)
         "    assert(received.bool == true)\n"
         "end";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
-    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, PushPostedValue, L));
+
+    // Decode on a fresh stack so the encoder's stack growth cannot mask a missing decoder check.
+    lua_State* receiver = lua_newthread(L);
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, PushPostedValue, receiver));
+    ASSERT_EQ(1, lua_gettop(receiver));
+    lua_xmove(receiver, L, 1);
+    lua_remove(L, -2); // Remove the thread, keeping the decoded value.
+
     ASSERT_EQ(top + 2, lua_gettop(L));
     ASSERT_EQ(0, dmScript::PCall(L, 1, 0));
     ASSERT_EQ(top, lua_gettop(L));
