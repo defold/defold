@@ -15,12 +15,21 @@
 #include "fontviewer_input.h"
 #include <platform/platform_window_win32.h>
 #include <limits.h>
+#include <locale.h>
+#include <stdio.h>
 #include <dlib/array.h>
 
 int FontViewerMain(int argc, char** argv);
 
 int wmain(int argc, wchar_t** argv)
 {
+    // Match the UTF-8 paths passed to fopen while keeping numeric options independent of the user's locale.
+    if (!setlocale(LC_CTYPE, ".UTF8"))
+    {
+        fprintf(stderr, "Failed to enable UTF-8 file paths in fontviewer.\n");
+        return 1;
+    }
+
     dmArray<char*> arguments;
     arguments.SetCapacity(argc + 1);
     dmArray<char> utf8;
