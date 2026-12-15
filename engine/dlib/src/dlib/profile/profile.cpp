@@ -51,6 +51,8 @@ struct ListenerRegistration
     ProfileListener*      m_Listener;
     ListenerRegistration* m_Next;
     uint64_t              m_Epoch;
+    bool                  m_ReplayingProperties;
+    bool                  m_Unregistered;
 };
 
 struct ScopeStack
@@ -163,10 +165,15 @@ static void CreateProperty(ProfileListener* profiler, ProfileProperty* prop)
     #undef CREATE_TYPE
 }
 
-static void CreateListenerProperties(ProfileListener* profiler)
+static void CreateListenerProperties(ProfileListener* profiler, ListenerRegistration* registration)
 {
     for (uint32_t i = 0; i < g_ProfilePropertyCount; ++i)
     {
+        if (registration && registration->m_Unregistered)
+        {
+            return;
+        }
+
         ProfileProperty* prop = &g_ProfileProperties[i];
         CreateProperty(profiler, prop);
     }
@@ -199,6 +206,8 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
     ListenerRegistration* registration = new ListenerRegistration;
     registration->m_Listener = profiler;
     registration->m_Epoch = 0;
+    registration->m_ReplayingProperties = false;
+    registration->m_Unregistered = false;
 
     // Backend callback: do not hold g_ProfileLock here
     if (initialized)
@@ -225,7 +234,14 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
 
         if (initialized && profiler->m_Ctx != 0)
         {
-            CreateListenerProperties(profiler);
+            registration->m_ReplayingProperties = true;
+            CreateListenerProperties(profiler, registration);
+            registration->m_ReplayingProperties = false;
+            if (registration->m_Unregistered)
+            {
+                delete registration;
+                return;
+            }
         }
 
         // Property replay can begin scopes while this listener is disabled.
@@ -265,7 +281,16 @@ void ProfileUnregisterProfiler(const char* name)
             assert(*registration);
             ListenerRegistration* removed = *registration;
             *registration = removed->m_Next;
-            delete removed;
+            if (removed->m_ReplayingProperties)
+            {
+                // Registration is still using this record after the callback returns.
+                removed->m_Unregistered = true;
+            }
+            else
+            {
+                delete removed;
+            }
+
             return;
         }
         prev = p;
@@ -568,7 +593,7 @@ static void CreateRegisteredProperties()
 
     for (ProfileListener* p = g_ProfileListeners; p!=0; p = p->m_Next)
     {
-        CreateListenerProperties(p);
+        CreateListenerProperties(p, 0);
     }
 }
 

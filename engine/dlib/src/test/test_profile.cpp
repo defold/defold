@@ -83,6 +83,17 @@ static void BeginScopeDuringPropertyReplay(void*, const char*, const char*, Prof
     }
 }
 
+static uint32_t g_SelfUnregisterPropertyCount;
+
+static void UnregisterDuringPropertyReplay(void*, const char*, const char*, ProfileIdx idx, ProfileIdx)
+{
+    ++g_SelfUnregisterPropertyCount;
+    if (idx == 0)
+    {
+        ProfileUnregisterProfiler("SelfScope");
+    }
+}
+
 struct ReinitializeScopeContext
 {
     dmMutex::HMutex                         m_Mutex;
@@ -187,6 +198,45 @@ TEST(dmProfile, RegisterListenerDuringPropertyReplayScope)
     ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Ends);
     ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Begins);
     ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Ends);
+}
+
+// Verifies that self-unregistration during property replay stops callbacks and
+// activation, guarding against a use-after-free of the registration record.
+TEST(dmProfile, UnregisterListenerDuringPropertyReplay)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    memset(&g_SecondScopeListenerCounts, 0, sizeof(g_SecondScopeListenerCounts));
+    g_SelfUnregisterPropertyCount = 0;
+
+    ProfileListener first = {};
+    first.m_Create = CreateFirstScopeListener;
+    first.m_ScopeBegin = CountScopeBegin;
+    first.m_ScopeEnd = CountScopeEnd;
+    ProfileListener self = {};
+    self.m_Create = CreateSecondScopeListener;
+    self.m_ScopeBegin = CountScopeBegin;
+    self.m_ScopeEnd = CountScopeEnd;
+    self.m_CreatePropertyGroup = UnregisterDuringPropertyReplay;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("FirstScope", &first);
+    ProfileRegisterProfiler("SelfScope", &self);
+    bool self_disabled = self.m_Disabled;
+    uint64_t name_hash = 0;
+    ProfileResult begin = ProfileScopeBegin("after", &name_hash);
+    ProfileResult end = ProfileScopeEnd("after", name_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("SelfScope");
+    ProfileUnregisterProfiler("FirstScope");
+
+    ASSERT_TRUE(self_disabled);
+    ASSERT_EQ(1u, g_SelfUnregisterPropertyCount);
+    ASSERT_EQ(PROFILE_RESULT_OK, begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, end);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+    ASSERT_EQ(0u, g_SecondScopeListenerCounts.m_Begins);
+    ASSERT_EQ(0u, g_SecondScopeListenerCounts.m_Ends);
 }
 
 // Verifies that re-registering the same listener does not end a scope opened
