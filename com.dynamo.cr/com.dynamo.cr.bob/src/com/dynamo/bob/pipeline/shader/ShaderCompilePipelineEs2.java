@@ -188,6 +188,9 @@ final class ShaderCompilePipelineEs2 {
         // The build and editor paths convert arrays after cross-compilation.
         // Validate the same page samplers while leaving their variant metadata intact.
         String glsl = new String(source, StandardCharsets.UTF_8);
+        // glslang accepts gl_FragData directly but rejects the draw-buffers
+        // directive required by WebGL 1. Omit it only from this validation copy.
+        glsl = glsl.replace("#extension GL_EXT_draw_buffers : require", "");
         if (glsl.contains("sampler2DArray")) {
             ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
                     glsl, pipeline.options.maxPageCount, LANGUAGE);

@@ -41,8 +41,24 @@ import static org.junit.Assert.fail;
 
 public class ShaderCompilePipelineEs2Test {
 
+    private static final String POSITION_VERTEX = """
+            #version 140
+            in vec4 position;
+            void main() { gl_Position = position; }
+            """;
+
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
+
+    private String compileProgram(String vs, String fs) throws Exception {
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("es2");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            return compileAndValidateGles100Fragment(pipeline);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
 
     private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
         byte[] vertex = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
@@ -68,19 +84,35 @@ public class ShaderCompilePipelineEs2Test {
         Path fragment = temporary.newFile("lighting.frag").toPath();
         Files.writeString(config, limits);
         Files.write(vertex, vertexSource);
-        Files.write(fragment, fragmentSource);
+        // glslang supports gl_FragData but does not recognize this WebGL extension.
+        Files.writeString(fragment, new String(fragmentSource, StandardCharsets.UTF_8)
+                .replace("#extension GL_EXT_draw_buffers : require", ""));
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+    }
+
+    // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
+    @Test
+    public void testGles100LoopWithMultipleRenderTargets() throws Exception {
+        String fragment = compileProgram(POSITION_VERTEX, """
+                #version 140
+                out vec4 color;
+                out vec4 reflection;
+                void main() {
+                    color = vec4(1.0);
+                    reflection = vec4(2.0);
+                    for (int i = 0; i < 8; ++i) {
+                        if (gl_FragCoord.x > float(i)) color *= gl_FragCoord;
+                    }
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#extension GL_EXT_draw_buffers : require"));
+        assertTrue(fragment, fragment.contains("gl_FragData[1]"));
     }
 
     // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
     @Test
     public void testGles100LightLoop() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
         String fs = """
                 #version 140
                 uniform LightBuffer { vec4 lights[8]; vec4 info; };
@@ -98,7 +130,7 @@ public class ShaderCompilePipelineEs2Test {
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("lightLoop");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), new ShaderCompilePipeline.Options());
             ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
             byte[] spirv = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data;
             byte[] es300 = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data;
@@ -173,16 +205,11 @@ public class ShaderCompilePipelineEs2Test {
     }
 
     private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
         String fs = disabledSamplerFragment(flag, loopBody);
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledSampler");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), new ShaderCompilePipeline.Options());
             String fragment = compileAndValidateGles100Fragment(pipeline);
             assertFalse(fragment.contains("optionalMap"));
             assertNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
@@ -228,11 +255,6 @@ public class ShaderCompilePipelineEs2Test {
     // Checks that ES 1.00 validation sees the two page samplers produced by Bob's texture array conversion.
     @Test
     public void testGles100LoopWithTextureArrayFallback() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
         String fs = """
                 #version 140
                 uniform sampler2DArray atlas;
@@ -251,7 +273,7 @@ public class ShaderCompilePipelineEs2Test {
         IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
         options.maxPageCount = 2;
         IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
-        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(toShaderDescs(vs, fs), "arrayLoop.spc", options);
+        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(toShaderDescs(POSITION_VERTEX, fs), "arrayLoop.spc", options);
         ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
         ShaderDesc.Shader vertex = null;
         ShaderDesc.Shader fragment = null;
@@ -269,11 +291,6 @@ public class ShaderCompilePipelineEs2Test {
     }
 
     private void assertDisabledOperationRemoved(String operation) throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
         String fs = """
                 #version 140
                 uniform sampler2D col;
@@ -288,14 +305,8 @@ public class ShaderCompilePipelineEs2Test {
                     if (enabled) color *= %s;
                 }
                 """.formatted(operation);
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledOperation");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertTrue(fragment, fragment.contains("texture2D(col,"));
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
+        String fragment = compileProgram(POSITION_VERTEX, fs);
+        assertTrue(fragment, fragment.contains("texture2D(col,"));
     }
 
     // Checks that a disabled integer modulo cannot reach WebGL 1 even when sampler reflection is unchanged.
