@@ -78,7 +78,8 @@ namespace dmScript
 
             case dmDDF::TYPE_UINT64:
             {
-                *((dmhash_t *) &buffer[f->m_Offset]) = *((dmhash_t*) default_value);
+                // Generated defaults have four-byte alignment even for 64-bit values.
+                memcpy(buffer + f->m_Offset, default_value, sizeof(uint64_t));
             }
             break;
 
@@ -420,9 +421,46 @@ namespace dmScript
         {
             const dmDDF::FieldDescriptor* f = &descriptor->m_Fields[i];
 
-            if (f->m_DefaultValue && f->m_OneOfIndex == DDF_NO_ONE_OF_INDEX)
+            // An omitted child has no repeated elements or selected oneof member.
+            if (f->m_Label == dmDDF::LABEL_REPEATED || f->m_OneOfIndex != DDF_NO_ONE_OF_INDEX)
+            {
+                continue;
+            }
+
+            // An omitted child can declare defaults even on fields required when the child is supplied.
+            if (f->m_DefaultValue)
             {
                 DefaultLuaValueToDDF(L, f, buffer, data_start, data_last, f->m_DefaultValue, pointer_base);
+            }
+            else if (f->m_Type == dmDDF::TYPE_MESSAGE && f->m_FullyDefinedType)
+            {
+                DoDefaultLuaTableToDDF(L, f->m_MessageDescriptor, &buffer[f->m_Offset], data_start, data_last, pointer_base);
+            }
+            else if (f->m_Type == dmDDF::TYPE_STRING)
+            {
+                // The subtree is already zeroed. Only implicit strings need additional storage.
+                UnityValueToDDF(L, f, buffer, data_start, data_last, pointer_base);
+            }
+            else
+            {
+                switch (f->m_Type)
+                {
+                    case dmDDF::TYPE_INT32:
+                    case dmDDF::TYPE_UINT32:
+                    case dmDDF::TYPE_UINT64:
+                    case dmDDF::TYPE_BOOL:
+                    case dmDDF::TYPE_FLOAT:
+                    case dmDDF::TYPE_ENUM:
+                    case dmDDF::TYPE_MESSAGE:
+                    {
+                        break;
+                    }
+
+                    default:
+                    {
+                        luaL_error(L, "Unsupported type %d in omitted field %s", f->m_Type, f->m_Name);
+                    }
+                }
             }
         }
     }
