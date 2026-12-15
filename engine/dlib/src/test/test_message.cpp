@@ -279,7 +279,7 @@ static void CountDestruction(dmMessage::Message* message)
     ++state->m_Destroyed[message->m_Id];
 }
 
-static void PostProfiledMessage(DispatchProfiler* state, dmhash_t id, const void* data = 0, uint32_t size = 0)
+static void PostProfiledMessage(DispatchProfiler* state, dmhash_t id, const void* data, uint32_t size)
 {
     EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &state->m_Receiver, id, (uintptr_t)state, 0, data, size, CountDestruction));
 }
@@ -288,7 +288,7 @@ static ProfileResult PostOnDispatchBegin(void* context, const char* name, uint64
 {
     if (strcmp(name, "Dispatch profiled") == 0)
     {
-        PostProfiledMessage((DispatchProfiler*)context, 1);
+        PostProfiledMessage((DispatchProfiler*)context, 1, 0, 0);
     }
 
     return PROFILE_RESULT_OK;
@@ -304,7 +304,7 @@ static ProfileResult ReenterDispatch(void* context, const char* name, uint64_t n
         uint8_t data[dmMessage::DM_MESSAGE_MAX_DATA_SIZE] = {};
         PostProfiledMessage(state, 1, data, sizeof(data));
         EXPECT_EQ(1u, dmMessage::Dispatch(state->m_Receiver.m_Socket, CountDelivery, state));
-        PostProfiledMessage(state, 2);
+        PostProfiledMessage(state, 2, 0, 0);
     }
 
     return PROFILE_RESULT_OK;
@@ -319,7 +319,7 @@ static void RunDispatchProfilerTest(ProfileScopeBeginFn on_begin, uint32_t messa
 
     DispatchProfiler state = {};
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::NewSocket("profiled", &state.m_Receiver.m_Socket));
-    PostProfiledMessage(&state, 0);
+    PostProfiledMessage(&state, 0, 0, 0);
 
     ProfileListener listener = {};
     listener.m_Create = CreateDispatchProfiler;
