@@ -115,6 +115,11 @@ The ES 2.0 pass list keeps function inlining for uniform array indexing and
 omits `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
 increment. Other targets and the shared reflection still use `-O`.
 
+The ES 2.0 passes remove dead branches again after simplifying instructions.
+If a stage still uses a sampler absent from the shared reflection, Bob tries
+the regular `-O` output for that stage. It rejects the build if glslang detects
+invalid GLSL ES 1.00 loop increments or uniform indexing in that output.
+
 ## Android resource shrinking
 
 Selecting `android.r8_keep_rules` enables R8 code optimization and, with SDKs that

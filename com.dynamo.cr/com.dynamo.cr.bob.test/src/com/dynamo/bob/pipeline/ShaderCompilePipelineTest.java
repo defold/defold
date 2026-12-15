@@ -117,7 +117,7 @@ public class ShaderCompilePipelineTest {
         }
     }
 
-    private void assertValidGles100Program(ShaderCompilePipeline pipeline) throws Exception {
+    private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
         // glslang accepts unrestricted loops and indexing by default. Enable the
         // GLSL ES 1.00 Appendix A checks that WebGL 1 applies to the generated code.
         String glslang = Bob.getHostExeOnce("glslang", null);
@@ -134,9 +134,11 @@ public class ShaderCompilePipelineTest {
         Path fragment = temporary.newFile("lighting.frag").toPath();
         Files.writeString(config, limits);
         Files.write(vertex, pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data);
-        Files.write(fragment, pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data);
+        byte[] source = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+        Files.write(fragment, source);
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+        return new String(source, StandardCharsets.UTF_8);
     }
 
     // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
@@ -168,11 +170,68 @@ public class ShaderCompilePipelineTest {
             ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
             byte[] spirv = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data;
             byte[] es300 = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data;
-            assertValidGles100Program(pipeline);
+            compileAndValidateGles100Fragment(pipeline);
             assertArrayEquals(spirv, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data);
             assertArrayEquals(es300, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                void main() { gl_Position = position; }
+                """;
+        String fs = """
+                #version 140
+                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                uniform sampler2D optionalMap;
+                out vec4 color;
+                void main() {
+                    %s
+                    vec4 total = info;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        %s
+                    }
+                    color = total;
+                    if (useMap) color *= texelFetch(optionalMap, ivec2(0), 0);
+                }
+                """.formatted(flag, loopBody);
+
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledSampler");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            String fragment = compileAndValidateGles100Fragment(pipeline);
+            assertFalse(fragment.contains("optionalMap"));
+            assertNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    // Checks that ES 1.00 drops a disabled texture fetch without moving the sum into the loop increment.
+    @Test
+    public void testGles100LoopRemovesDisabledSampler() throws Exception {
+        assertDisabledSamplerRemoved("bool useMap = false;", "total += lights[i];");
+    }
+
+    // Checks that a sampler disabled on multiple paths stays absent from both ES 1.00 and shared reflection.
+    @Test
+    public void testGles100LoopSamplerFallback() throws Exception {
+        assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
+    }
+
+    // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.
+    @Test
+    public void testGles100RejectsInvalidLoopFallback() throws Exception {
+        try {
+            assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "total += lights[i];");
+            fail("Expected the ES 1.00 compiler to reject the fallback loop increment");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("loop-index"));
         }
     }
 
@@ -206,7 +265,7 @@ public class ShaderCompilePipelineTest {
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("nestedLoops");
         try {
             ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            assertValidGles100Program(pipeline);
+            compileAndValidateGles100Fragment(pipeline);
             SPIRVReflector vsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
             SPIRVReflector fsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
             int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();

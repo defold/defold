@@ -262,7 +262,9 @@ public class ShaderCompilePipeline {
             "--eliminate-dead-code-aggressive", "--private-to-local", "--scalar-replacement=0",
             "--convert-local-access-chains", "--eliminate-local-single-block",
             "--eliminate-local-single-store", "--eliminate-dead-code-aggressive",
-            "--combine-access-chains", "--simplify-instructions");
+            "--combine-access-chains", "--simplify-instructions",
+            // Local propagation can expose more dead branches and unused resources.
+            "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
 
     private File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
         File output = createTempFile(pipelineName, ".optimized.spv");
@@ -330,6 +332,34 @@ public class ShaderCompilePipeline {
                 destroyShaderPipeline(variant);
             }
         }
+    }
+
+    private static boolean hasUnreflectedSampler(ShaderModule variant, ShaderModule original) {
+        List<Shaderc.ShaderResource> textures = original.spirvReflector.getTextures();
+        for (Shaderc.ShaderResource texture : variant.spirvReflector.getTextures()) {
+            if (textures.stream().noneMatch(t -> t.nameHash == texture.nameHash)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The regular optimizer can generate invalid loop increments. Only use its fallback
+    // output after checking the GLSL ES 1.00 loop and uniform indexing restrictions.
+    private void validateGles100Fallback(ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+        Result defaults = Exec.execResult(glslangExe, "-c");
+        checkResult(module.desc.resourcePath, defaults);
+        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
+                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
+                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
+        if (!limits.contains("nonInductiveForLoops 0") || !limits.contains("generalUniformIndexing 0")) {
+            throw new CompileExceptionError("Unable to enable GLSL ES 1.00 loop and indexing checks for " + module.desc.resourcePath);
+        }
+        File config = createTempFile(pipelineName, ".conf");
+        File shader = createTempFile(pipelineName, "." + ShaderTypeToSpirvStage(module.desc.type));
+        FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
+        FileUtils.writeByteArrayToFile(shader, source);
+        checkResult(module.desc.resourcePath, Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath()));
     }
 
     private ShaderModule getShaderModule(ShaderDesc.ShaderType shaderStage) {
@@ -842,6 +872,12 @@ public class ShaderCompilePipeline {
 
         ShaderCompilePipeline pipeline = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
                 ? getGles100Pipeline() : this;
+        // Without SSA, a flag assigned on multiple paths can keep a sampler that -O
+        // removed from the shared reflection. Fall back only for the affected stage.
+        boolean validateFallback = pipeline != this && hasUnreflectedSampler(pipeline.getShaderModule(shaderType), getShaderModule(shaderType));
+        if (validateFallback) {
+            pipeline = this;
+        }
         ShaderModule module = pipeline.getShaderModule(shaderType);
         assert module != null;
 
@@ -882,6 +918,9 @@ public class ShaderCompilePipeline {
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
                 result.data = RemapTextureSamplers(module.spirvReflector.getTextures(), new String(result.data));
+            }
+            if (validateFallback) {
+                validateGles100Fallback(module, result.data);
             }
 
             // If we are cross-compiling a compute shader to HLSL, we need to inject an extra resource into the reflection,
