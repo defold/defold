@@ -613,6 +613,7 @@ namespace dmInput
         if (binding->m_DDFGamepadTriggersData) {
             DeleteGamepadTrigger(binding->m_DDFGamepadTriggersData, binding->m_DDFGamepadTriggersCount);
         }
+
         binding->m_PendingGamepadActions.SetSize(0);
         binding->m_DDFGamepadTriggersData = NULL;
         binding->m_DDFGamepadTriggersCount = ddf->m_GamepadTrigger.m_Count;

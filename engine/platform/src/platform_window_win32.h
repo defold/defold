@@ -23,6 +23,8 @@ namespace dmPlatform
 {
     struct Win32JoystickPacket
     {
+        const char* m_Name;
+        const char* m_Guid;
         float   m_Axes[8];
         uint8_t m_Hats[4];
         uint8_t m_Buttons[128 + 4 * 4];

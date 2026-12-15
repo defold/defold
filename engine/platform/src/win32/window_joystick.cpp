@@ -134,6 +134,8 @@ namespace dmPlatform
     static void Connect(int slot, bool already_sampled)
     {
         Joystick& device = g_Joysticks.m_Devices[slot];
+        device.m_Packet.m_Name = device.m_Name;
+        device.m_Packet.m_Guid = device.m_Guid;
         device.m_Connected = true;
         if (!already_sampled)
         {

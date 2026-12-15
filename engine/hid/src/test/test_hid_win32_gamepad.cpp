@@ -158,6 +158,13 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
 
     g_DirectRead = DIERR_INPUTLOST;
     g_DirectStatus = DI_NOTATTACHED;
+    // Mapping selection must see the identity of this sample until the next update delivers the removal.
+    dmHID::GamepadGuid guid;
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Context, m_Gamepad, &guid));
+    dmHID::GetGamepadDeviceName(m_Context, m_Gamepad, m_Name);
+    EXPECT_STREQ("J", m_Name);
+    EXPECT_EQ(1U, g_DirectReads);
+    EXPECT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
     dmHID::Update(m_Context);
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
@@ -193,6 +200,46 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_FALSE(packet.m_InputLost);
     EXPECT_EQ(-1.0f, packet.m_Axis[0]);
+}
+
+// The same XInput sample has three button orders. A matching compiled GUID row must retain Bob's indices.
+TEST_F(Win32GamepadTest, XInputButtonLayouts)
+{
+    const char* mapping = "030000005e0400008e02000000000000,Xbox 360 Controller,a:b0,b:b1,back:b6,leftshoulder:b4,"
+                          "leftstick:b8,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b9,rightx:a3,righty:a4,start:b7,platform:Windows,";
+    const WORD buttons[] = { XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_BACK,
+                             XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB };
+    const uint32_t automatic[] = { dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER, dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER,
+                                   dmHID::GAMEPAD_MAPPED_BUTTON_BACK, dmHID::GAMEPAD_MAPPED_BUTTON_START,
+                                   dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_THUMB, dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_THUMB };
+    g_XInputProduct[0] = 0x028e;
+    g_Connected[0] = true;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    ASSERT_STREQ("030000005e0400008e02000000000000", dmPlatform::GetJoystickDeviceGuid(m_Window, 0));
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(buttons); ++i)
+    {
+        g_State[0].Gamepad.wButtons = buttons[i];
+        dmHID::GamepadPacket packet;
+        dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+        dmHID::SetGamepadMapping(m_Context, m_Gamepad, mapping);
+        dmHID::Update(m_Context);
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_EQ(1U << (4 + i), packet.m_Buttons[0]);
+
+        dmHID::SetGamepadMapping(m_Context, m_Gamepad, 0);
+        dmHID::Update(m_Context);
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_EQ(1U << automatic[i], packet.m_Buttons[0]);
+
+        dmHID::SetGamepadLayoutLegacy(m_Gamepad, true);
+        dmHID::Update(m_Context);
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_EQ((uint32_t)buttons[i], packet.m_Buttons[0]);
+    }
+
+    g_XInputProduct[0] = 0;
 }
 
 // The automatic button layout is shorter. It must not expose the old legacy face buttons in raw packets.
