@@ -163,6 +163,8 @@ namespace dmEngine
     // This is deliberately independent of display refresh-rate discovery, which
     // may be unavailable, stale, or ambiguous for windowed and variable-refresh output.
     static const uint32_t DEFAULT_TIMER_PACING_FREQUENCY = 60;
+    // HID compares snapshots, so a short click can disappear between slow polls.
+    static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
     dmEngineService::HEngineService g_EngineService = 0;
@@ -2279,13 +2281,15 @@ bail:
     {
         // Throttling skips Flip(). Pace input polling even if active frames
         // normally run uncapped with a swap interval of zero.
-        if (!IsFrameThrottled(engine) && (can_vsync || engine->m_SwapInterval == 0))
+        bool throttled = IsFrameThrottled(engine);
+        if (!throttled && (can_vsync || engine->m_SwapInterval == 0))
         {
             return 0;
         }
 
         uint32_t interval = dmMath::Max(1U, engine->m_SwapInterval);
-        return dmMath::Max(1U, DEFAULT_TIMER_PACING_FREQUENCY / interval);
+        uint32_t min_frequency = throttled ? MIN_THROTTLED_POLL_FREQUENCY : 1U;
+        return dmMath::Max(min_frequency, DEFAULT_TIMER_PACING_FREQUENCY / interval);
     }
 
     /**

@@ -2454,6 +2454,15 @@ TEST_F(EngineTest, SetEngineThrottle)
     dmEngine::GetStats(engine, stats);
     ASSERT_EQ(3u, stats.m_FrameCount);
 
+    // An explicit update frequency still takes precedence over the idle polling minimum.
+    if (dmEngine::UseEngineFramePacing())
+    {
+        dmEngine::SetUpdateFrequency(engine, 15);
+        dmEngine::Step(engine);
+        EXPECT_EQ(15u, engine->m_FramePacingFrequency);
+        dmEngine::SetUpdateFrequency(engine, 0);
+    }
+
     dmEngine::SetEngineThrottle(engine, false, 0.0f);
 
     dmEngine::Step(engine);
@@ -2468,13 +2477,14 @@ struct ThrottlePacingParams
 {
     const char* m_SwapIntervalConfig;
     bool        m_CanVsync;
+    uint32_t    m_ActiveFrequency;
     uint32_t    m_IdleFrequency;
 };
 
 typedef EngineParamsTest<ThrottlePacingParams> ThrottlePacingTest;
 
-// Verify that skipped frames use the fallback timer, including when uncapped,
-// and that input wakes the game and restores its active pacing.
+// Verify that throttled input polling stays at or above 30 Hz even at large
+// swap intervals, and that waking the game restores its active pacing.
 TEST_P(ThrottlePacingTest, IdleUntilInput)
 {
     const ThrottlePacingParams& params = GetParam();
@@ -2492,31 +2502,34 @@ TEST_P(ThrottlePacingTest, IdleUntilInput)
     dmEngine::StepFrames(m_Engine, m_DT, 1);
     dmEngine::SetEngineThrottle(m_Engine, true, m_DT);
     dmEngine::StepFrames(m_Engine, m_DT, 1);
-    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    EXPECT_EQ(params.m_ActiveFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
 
     dmEngine::StepFrames(m_Engine, m_DT, 1);
-    ASSERT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    EXPECT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
     uint32_t frames = m_Engine->m_Stats.m_FrameCount;
     dmEngine::StepFrames(m_Engine, m_DT, 1);
-    ASSERT_EQ(frames, m_Engine->m_Stats.m_FrameCount);
+    EXPECT_EQ(frames, m_Engine->m_Stats.m_FrameCount);
 
     dmHID::SetKey(dmHID::GetKeyboard(m_Engine->m_HidContext, 0), dmHID::KEY_UP, true);
     dmEngine::StepFrames(m_Engine, m_DT, 1);
-    ASSERT_EQ(frames + 1, m_Engine->m_Stats.m_FrameCount);
-    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    EXPECT_EQ(frames + 1, m_Engine->m_Stats.m_FrameCount);
+    EXPECT_EQ(params.m_ActiveFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
 
-    // Disabling throttling must also release the timer after another idle period.
+    // Disabling throttling must also restore active pacing after another idle period.
     dmEngine::StepFrames(m_Engine, m_DT, 2);
-    ASSERT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    EXPECT_EQ(params.m_IdleFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
     dmEngine::SetEngineThrottle(m_Engine, false, 0.0f);
-    ASSERT_EQ(0u, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
+    EXPECT_EQ(params.m_ActiveFrequency, dmEngine::CalcVariableFramePacingFrequency(m_Engine, params.m_CanVsync));
 }
 
 static ThrottlePacingParams throttle_pacing_params[] = {
-    { "--config=display.swap_interval=1", true, 60 },
-    { "--config=display.swap_interval=2", true, 30 },
-    { "--config=display.swap_interval=0", true, 60 },
-    { "--config=display.swap_interval=0", false, 60 },
+    { "--config=display.swap_interval=1", true, 0, 60 },
+    { "--config=display.swap_interval=2", true, 0, 30 },
+    { "--config=display.swap_interval=3", true, 0, 30 },
+    { "--config=display.swap_interval=4", true, 0, 30 },
+    { "--config=display.swap_interval=4", false, 15, 30 },
+    { "--config=display.swap_interval=0", true, 0, 60 },
+    { "--config=display.swap_interval=0", false, 0, 60 },
 };
 INSTANTIATE_TEST_CASE_P(VariableRate, ThrottlePacingTest, jc_test_values_in(throttle_pacing_params));
 
