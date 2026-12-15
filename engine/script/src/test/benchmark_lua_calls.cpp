@@ -856,6 +856,20 @@ namespace
                             "  end\n"
                             "  for i = 256, 255 + n do t[i] = nil end\n"
                             "end", 256, FIXED_BATCH_AFTER_GC);
+        // Grow one table by 512 KiB per call and serialize a smaller, unrelated table in between.
+        MeasureOperatorLoop(L, "sys.serialize (interleaved appends)",
+                            "local t = {string.rep('x', 256 * 1024)}\n"
+                            "local chunk = string.rep('y', 512 * 1024)\n"
+                            "local other = {string.rep('s', 8192)}\n"
+                            "local serialize = sys.serialize\n"
+                            "return function(n)\n"
+                            "  for i = 2, n + 1 do\n"
+                            "    t[i] = chunk\n"
+                            "    serialize(t)\n"
+                            "    serialize(other)\n"
+                            "  end\n"
+                            "  for i = 2, n + 1 do t[i] = nil end\n"
+                            "end", 10, FIXED_BATCH_AFTER_GC);
         MeasureOperator(L, "sys.serialize (16 string keys)", serialize, "f(t)",
                         "local t = {}; for i = 1, 16 do t['k' .. i] = i end; local expected = sys.serialize(t)");
         MeasureOperator(L, "sys.serialize (16 hash keys)", serialize, "f(t)",

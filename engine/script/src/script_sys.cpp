@@ -1391,31 +1391,79 @@ union SaveLoadBuffer
         return 0;
     }
 
-    // The aligned serialization buffer follows this header in the cached Lua userdata.
-    struct SerializeBufferHeader
+    // Small buffers live in the userdata. Large buffers use the native allocator so
+    // we can release the previous workspace as soon as the table outgrows it.
+    struct SerializeBuffer
     {
-        uint32_t m_LastSize;
+        void*    m_External;
+        uint32_t m_Capacity;
+        uint32_t m_LargestSize;
         bool     m_MeasureFirst;
     };
 
-    static uint32_t GetSerializedSizeIncrease(uint32_t previous, uint32_t current)
+    static const char* SERIALIZE_BUFFER_TYPE = "sys.serialize.buffer";
+    static const char* LARGE_SERIALIZE_BUFFER_TYPE = "sys.serialize.large_buffer";
+    static const size_t SERIALIZE_BUFFER_ALIGNMENT = 16;
+
+    static char* GetSerializeBufferData(SerializeBuffer* buffer)
     {
-        return previous && current > previous ? current - previous : 0;
+        return buffer->m_External ? (char*)buffer->m_External : (char*)DM_ALIGN(buffer + 1, SERIALIZE_BUFFER_ALIGNMENT);
     }
 
-    static size_t GetSerializeBufferCapacity(size_t cached, size_t required, size_t append_size)
+    static void ReleaseLargeSerializeBuffer(SerializeBuffer* buffer)
+    {
+        if (buffer->m_External)
+        {
+            dmMemory::AlignedFree(buffer->m_External);
+            buffer->m_External = 0;
+            buffer->m_Capacity = 0;
+        }
+    }
+
+    static int SerializeBufferGC(lua_State* L)
+    {
+        ReleaseLargeSerializeBuffer((SerializeBuffer*)luaL_checkudata(L, 1, LARGE_SERIALIZE_BUFFER_TYPE));
+        return 0;
+    }
+
+    static SerializeBuffer* NewSerializeBuffer(lua_State* L, uint32_t capacity)
+    {
+        const bool large = capacity > MAX_BUFFER_SIZE;
+        const size_t size = sizeof(SerializeBuffer) + (large ? 0 : capacity + SERIALIZE_BUFFER_ALIGNMENT - 1);
+        SerializeBuffer* buffer = (SerializeBuffer*)lua_newuserdata(L, size);
+        memset(buffer, 0, sizeof(*buffer));
+        luaL_getmetatable(L, large ? LARGE_SERIALIZE_BUFFER_TYPE : SERIALIZE_BUFFER_TYPE);
+        lua_setmetatable(L, -2);
+        if (large)
+        {
+            if (dmMemory::AlignedMalloc(&buffer->m_External, SERIALIZE_BUFFER_ALIGNMENT, capacity) != dmMemory::RESULT_OK)
+            {
+                luaL_error(L, "Could not allocate %d bytes for table serialization.", capacity);
+            }
+
+            buffer->m_Capacity = capacity;
+        }
+        else
+        {
+            buffer->m_Capacity = size - (GetSerializeBufferData(buffer) - (char*)buffer);
+        }
+
+        return buffer;
+    }
+
+    static uint32_t GetSerializeBufferCapacity(uint32_t cached, uint32_t required, uint32_t append_size)
     {
         // Use the normal growth step for small appends. For larger ones, leave room for
         // another encoded increment unless it would add more than half the cache.
-        const size_t growth = dmMath::Min(cached / 2, (size_t)512 * 1024);
-        const size_t shortfall = required - cached;
-        size_t spare = growth > shortfall ? growth - shortfall : 0;
+        const uint32_t growth = dmMath::Min(cached / 2, 512U * 1024);
+        const uint32_t shortfall = required - cached;
+        uint32_t spare = growth > shortfall ? growth - shortfall : 0;
         if (append_size <= cached / 2)
         {
             spare = dmMath::Max(spare, append_size);
         }
 
-        return spare <= SIZE_MAX - required ? required + spare : required;
+        return spare <= UINT32_MAX - required ? required + spare : required;
     }
 
     /*# serializes a lua table to a buffer and returns it
@@ -1455,27 +1503,24 @@ union SaveLoadBuffer
         lua_pushnil(L);
         lua_rawseti(L, cache, 1);
 
-        const size_t alignment = 16;
-        const size_t overhead = sizeof(SerializeBufferHeader) + alignment - 1;
-        SerializeBufferHeader* storage = (SerializeBufferHeader*)lua_touserdata(L, -1);
-        size_t cached = storage ? lua_objlen(L, -1) : 0;
-        const uint32_t previous_size = cached >= overhead ? storage->m_LastSize : 0;
-        uint32_t table_size = previous_size && storage->m_MeasureFirst ? CheckTableSize(L, 1) : 0;
-        size_t available = 0;
-        char* buffer;
+        SerializeBuffer* buffer = 0;
+        if (!lua_isnil(L, -1))
+        {
+            const bool large = lua_objlen(L, -1) == sizeof(SerializeBuffer);
+            buffer = (SerializeBuffer*)luaL_checkudata(L, -1, large ? LARGE_SERIALIZE_BUFFER_TYPE : SERIALIZE_BUFFER_TYPE);
+        }
+
+        const uint32_t largest = buffer ? buffer->m_LargestSize : 0;
+        uint32_t table_size = buffer && buffer->m_MeasureFirst ? CheckTableSize(L, 1) : 0;
         for (;;)
         {
-            if (cached >= overhead)
+            const uint32_t cached = buffer ? buffer->m_Capacity : 0;
+            if (cached && table_size <= cached)
             {
-                buffer = (char*)DM_ALIGN(storage + 1, alignment);
-                available = cached - (buffer - (char*)storage);
-                if (table_size <= available)
+                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1);
+                if (used)
                 {
-                    used = TryWriteTable(L, buffer, (uint32_t)dmMath::Min(available, (size_t)UINT32_MAX), 1);
-                    if (used)
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
 
@@ -1484,27 +1529,35 @@ union SaveLoadBuffer
                 table_size = CheckTableSize(L, 1);
             }
 
-            // A failed bounded write must lead to a larger buffer, even after alignment.
-            const size_t required = (size_t)table_size + overhead;
-            if (required < table_size || required <= cached)
+            if (table_size <= cached)
             {
                 return luaL_error(L, "Could not allocate %d bytes for table serialization.", table_size);
             }
 
-            const uint32_t append_size = GetSerializedSizeIncrease(previous_size, table_size);
-            const size_t capacity = GetSerializeBufferCapacity(cached, required, append_size);
+            const uint32_t append_size = largest && table_size > largest ? table_size - largest : 0;
+            const uint32_t capacity = GetSerializeBufferCapacity(cached, table_size, append_size);
+            if (buffer)
+            {
+                ReleaseLargeSerializeBuffer(buffer);
+            }
+
             lua_pop(L, 1);
             // A finalizer can grow the table during allocation. Retry the bounded write.
-            storage = (SerializeBufferHeader*)lua_newuserdata(L, capacity);
-            cached = capacity;
+            buffer = NewSerializeBuffer(L, capacity);
             table_size = 0;
         }
 
-        // If another append like the last one would not fit, measure before copying
-        // the next table into a buffer we would have to discard.
-        storage->m_LastSize = used;
-        storage->m_MeasureFirst = GetSerializedSizeIncrease(previous_size, used) > available - used;
-        lua_pushlstring(L, buffer, used);
+        // A smaller, unrelated table can use the same buffer between appends.
+        // Keep the largest size and the prediction across those calls.
+        if (used >= largest)
+        {
+            buffer->m_LargestSize = used;
+            // Measure before a predicted overflow, including the first large append.
+            const uint32_t remaining = buffer->m_Capacity - used;
+            buffer->m_MeasureFirst = largest ? used - largest > remaining : used > MAX_BUFFER_SIZE;
+        }
+
+        lua_pushlstring(L, GetSerializeBufferData(buffer), used);
         lua_insert(L, -2);
         lua_rawseti(L, cache, 1);
         return 1;
@@ -1574,6 +1627,14 @@ union SaveLoadBuffer
 
         lua_pushvalue(L, LUA_GLOBALSINDEX);
         luaL_register(L, LIB_NAME, ScriptSys_methods);
+
+        // Only native storage needs a finalizer. Inline buffers die in one GC cycle.
+        luaL_newmetatable(L, SERIALIZE_BUFFER_TYPE);
+        lua_pop(L, 1);
+        luaL_newmetatable(L, LARGE_SERIALIZE_BUFFER_TYPE);
+        lua_pushcfunction(L, SerializeBufferGC);
+        lua_setfield(L, -2, "__gc");
+        lua_pop(L, 1);
 
         // A weak value lets the collector reclaim the idle serialization buffer.
         lua_createtable(L, 1, 0);

@@ -660,6 +660,20 @@ TEST_F(LuaTableTest, SerializeAppendsBeyondGrowthLimitReuseBuffer)
                               "end", 10U, 6U);
 }
 
+// Serializing a smaller table between large appends must preserve the buffer's growth history.
+TEST_F(LuaTableTest, SerializeInterleavedAppendsReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 512 * 1024)\n"
+                              "local other = {string.rep('s', 8192)}\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  sys.serialize(t)\n"
+                              "  return sys.serialize(other)\n"
+                              "end", 10U, 6U);
+}
+
 // Predictable growth must skip the partial write into the buffer that will be replaced.
 TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
 {
@@ -669,16 +683,16 @@ TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
                                  "local size = ...\n"
                                  "local x = string.rep('x', size)\n"
                                  "local y = string.rep('y', size)\n"
-                                 "return sys.serialize, {x}, {x, x}, {y, y, y}"));
+                                 "return sys.serialize, {x}, {x, x}, {x}, {y, y, y}"));
     lua_pushinteger(L, chunk_size);
-    ASSERT_EQ(0, lua_pcall(L, 1, 4, 0));
+    ASSERT_EQ(0, lua_pcall(L, 1, 5, 0));
     const int serialize = top + 1;
     ASSERT_TRUE(lua_getupvalue(L, serialize, 1) != 0);
     const int cache = lua_gettop(L);
 
-    // The first two calls establish a one-chunk increase. Pin each buffer so we can
-    // inspect the second one after the third call replaces it.
-    for (int i = 1; i <= 3; ++i)
+    // The first two calls establish a one-chunk increase. The smaller third call
+    // must not clear the prediction. Pin the buffers so we can inspect them later.
+    for (int i = 1; i <= 4; ++i)
     {
         lua_pushvalue(L, serialize);
         lua_pushvalue(L, serialize + i);
@@ -688,8 +702,7 @@ TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
         ASSERT_GT(lua_objlen(L, -1), chunk_size);
     }
 
-    // Sample inside the first string, past both headers. A failed probe would
-    // overwrite the old buffer with 'y' before running out of space.
+    // A failed probe would overwrite the old buffer with 'y' before running out of space.
     const char* previous = (const char*)lua_touserdata(L, -2);
     const char* current = (const char*)lua_touserdata(L, -1);
     EXPECT_EQ('x', previous[chunk_size / 2]);
@@ -710,6 +723,24 @@ TEST_F(LuaTableTest, SerializeShrinkingTableAfterLargeAppend)
                               "  local copy = sys.deserialize(sys.serialize(t))\n"
                               "  assert(copy[1] == chunk and copy[2] == t[2])\n"
                               "end", 4U, 2U);
+}
+
+// Growing across the inline storage limit must release each workspace exactly once.
+TEST_F(LuaTableTest, SerializeAcrossLargeBufferBoundary)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local overhead = #sys.serialize({''})\n"
+                          "local limit = 512 * 1024\n"
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('stop')\n"
+                          "for _, size in ipairs({limit, limit + 1, limit + 64, 2 * limit, 8192}) do\n"
+                          "  local value = string.rep('x', size - overhead - 2) .. '\\0y'\n"
+                          "  local bytes = sys.serialize({value})\n"
+                          "  assert(#bytes == size and sys.deserialize(bytes)[1] == value)\n"
+                          "end\n"
+                          "collectgarbage('restart')\n"
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('collect')"));
 }
 
 // The sizing fallback must reuse the Lua stack space released by the initial write.

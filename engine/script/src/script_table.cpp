@@ -276,6 +276,18 @@ namespace dmScript
         uint32_t len = (uint32_t)value_len;
         memcpy(buffer, &len, sizeof(uint32_t));
         buffer += sizeof(uint32_t);
+#if defined(__EMSCRIPTEN__)
+        // The web build lowers a variable-size memcpy to a byte loop. Fixed-size
+        // copies let the compiler use wide loads and stores for large strings.
+        while (value_len >= 64)
+        {
+            memcpy(buffer, value, 64);
+            buffer += 64;
+            value += 64;
+            value_len -= 64;
+        }
+
+#endif
         memcpy(buffer, value, value_len);
         buffer += value_len;
         return true;
