@@ -2088,6 +2088,13 @@ namespace dmScript
         return 1;
     }
 
+    template <typename T>
+    static inline T NormalizeOrZero(const T& v)
+    {
+        const float length_sqr = dmVMath::LengthSqr(v);
+        return length_sqr == 0.0f ? T(0.0f) : v * (1.0f / sqrtf(length_sqr));
+    }
+
     /*# normalizes a vector or quaternion
      *
      * Returns a new value with the same direction as the input and length 1.
@@ -2115,12 +2122,12 @@ namespace dmScript
         if (type == SCRIPT_TYPE_VECTOR3)
         {
             Vector3* v = (Vector3*)argument;
-            PushVector3(L, dmVMath::LengthSqr(*v) == 0.0f ? Vector3(0.0f) : dmVMath::Normalize(*v));
+            PushOperatorResult(L, NormalizeOrZero(*v), 1);
         }
         else if (type == SCRIPT_TYPE_VECTOR4)
         {
             Vector4* v = (Vector4*)argument;
-            PushVector4(L, dmVMath::LengthSqr(*v) == 0.0f ? Vector4(0.0f) : dmVMath::Normalize(*v));
+            PushOperatorResult(L, NormalizeOrZero(*v), 1);
         }
         else if (type == SCRIPT_TYPE_QUAT)
         {
