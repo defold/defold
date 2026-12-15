@@ -257,15 +257,28 @@ namespace dmScript
         return true;
     }
 
+    enum TableWriteMode
+    {
+        WRITE_REQUIRED,
+        WRITE_PROBE,
+        WRITE_DEFER_LARGE_STRINGS,
+    };
+
     // When storing/packing lua data to a byte array, we now use the binary lua string interface
-    static bool SaveTSTRING(lua_State* L, int index, char*& buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, bool probe)
+    static bool SaveTSTRING(lua_State* L, int index, char*& buffer, uint32_t buffer_size, const char* buffer_end, uint32_t count, TableWriteMode mode)
     {
         size_t value_len = 0;
         const char* value = lua_tolstring(L, index, &value_len);
+        // Use the ordinary overflow path to size the rest before copying a large payload.
+        if (mode == WRITE_DEFER_LARGE_STRINGS && value_len >= SERIALIZE_SCRATCH_SIZE)
+        {
+            return false;
+        }
+
         const size_t available = buffer_end - buffer;
         if (available < sizeof(uint32_t) || value_len > available - sizeof(uint32_t))
         {
-            if (!probe)
+            if (mode == WRITE_REQUIRED)
             {
                 luaL_error(L, "buffer (%d bytes) too small for table, exceeded at '%s' for element #%d", buffer_size, value, count);
             }
@@ -500,11 +513,12 @@ namespace dmScript
         return probe ? 0 : luaL_error(L, "buffer (%d bytes) too small for table, exceeded at value (%s) for element #%d", buffer_size, lua_typename(L, key_type), count);
     }
 
-    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, bool probe, uint32_t& completed)
+    static uint32_t DoCheckTable(lua_State* L, TableHeader& header, const char* original_buffer, char* buffer, uint32_t buffer_size, int index, const TableAncestor* parent, TableWriteMode mode, uint32_t& completed)
     {
         const int top = lua_gettop(L);
         (void)top;
 
+        const bool probe = mode != WRITE_REQUIRED;
         char* buffer_start = buffer;
         char* buffer_end = buffer + buffer_size;
         const TableAncestor current = CheckTableForCycles(L, index, parent);
@@ -550,7 +564,7 @@ namespace dmScript
             {
                 (*buffer++) = (char) LUA_TSTRING;
                 (*buffer++) = (char) value_type;
-                if (!SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, probe))
+                if (!SaveTSTRING(L, -2, buffer, buffer_size, buffer_end, count, mode))
                 {
                     return 0;
                 }
@@ -624,7 +638,7 @@ namespace dmScript
 
                 case LUA_TSTRING:
                 {
-                    if (!SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, probe))
+                    if (!SaveTSTRING(L, -1, buffer, buffer_size, buffer_end, count, mode))
                     {
                         return 0;
                     }
@@ -763,7 +777,7 @@ namespace dmScript
                 {
                     luaL_checkstack(L, LUA_MINSTACK, "too many nested tables");
                     uint32_t child_completed;
-                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, probe, child_completed);
+                    uint32_t n_used = DoCheckTable(L, header, original_buffer, buffer, buffer_end - buffer, lua_gettop(L), &current, mode, child_completed);
                     if (n_used == 0)
                     {
                         return 0;
@@ -789,7 +803,7 @@ namespace dmScript
         return buffer - buffer_start;
     }
 
-    static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, bool probe, uint32_t& completed)
+    static uint32_t WriteTable(lua_State* L, char* buffer, uint32_t buffer_size, int index, TableWriteMode mode, uint32_t& completed)
     {
         assert((intptr_t)buffer % 16 == 0);
         if (buffer_size > sizeof(TableHeader))
@@ -802,7 +816,7 @@ namespace dmScript
             buffer += sizeof(TableHeader);
             buffer_size -= (buffer - original_buffer);
 
-            uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, probe, completed);
+            uint32_t used = DoCheckTable(L, *header, original_buffer, buffer, buffer_size, index, 0, mode, completed);
             return used ? sizeof(TableHeader) + used : 0;
         }
         else
@@ -815,17 +829,17 @@ namespace dmScript
     uint32_t CheckTable(lua_State* L, char* buffer, uint32_t buffer_size, int index)
     {
         uint32_t completed;
-        return WriteTable(L, buffer, buffer_size, CheckTableIndex(L, index), false, completed);
+        return WriteTable(L, buffer, buffer_size, CheckTableIndex(L, index), WRITE_REQUIRED, completed);
     }
 
-    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, uint32_t* required, bool (*has_fallback)(lua_State*))
+    uint32_t TryWriteTable(lua_State* L, char* buffer, uint32_t capacity, int index, bool defer_large_strings, uint32_t* required, bool (*has_fallback)(lua_State*))
     {
         const int top = lua_gettop(L);
         uint32_t completed = 0;
         if (capacity >= sizeof(TableHeader) + sizeof(uint32_t))
         {
             index = CheckTableIndex(L, index);
-            uint32_t used = WriteTable(L, buffer, capacity, index, true, completed);
+            uint32_t used = WriteTable(L, buffer, capacity, index, defer_large_strings ? WRITE_DEFER_LARGE_STRINGS : WRITE_PROBE, completed);
             if (used)
             {
                 return used;

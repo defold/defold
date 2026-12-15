@@ -856,6 +856,18 @@ namespace
                             "  end\n"
                             "  for i = 256, 255 + n do t[i] = nil end\n"
                             "end", 256, FIXED_BATCH_AFTER_GC);
+        // A large save must not cause a sizing pass on every subsequent array just over 4 KiB.
+        MeasureOperatorLoop(L, "sys.serialize (256 numbers after 513 KiB)",
+                            "local t, large = {}, {string.rep('x', 513 * 1024)}\n"
+                            "for i = 1, 256 do t[i] = i end\n"
+                            "local serialize = sys.serialize\n"
+                            "return function(n)\n"
+                            "  serialize(large)\n"
+                            "  for i = 1, n do\n"
+                            "    t[1] = t[1] + 1\n"
+                            "    serialize(t)\n"
+                            "  end\n"
+                            "end", 160, FIXED_BATCH_AFTER_GC);
         // Grow one table by 512 KiB per call and serialize a smaller, unrelated table in between.
         MeasureOperatorLoop(L, "sys.serialize (interleaved appends)",
                             "local t = {string.rep('x', 256 * 1024)}\n"

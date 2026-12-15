@@ -1398,7 +1398,7 @@ union SaveLoadBuffer
         void*    m_External;
         uint32_t m_Capacity;
         uint32_t m_LargestSize;
-        bool     m_MeasureFirst;
+        bool     m_DeferLargeStrings;
     };
 
     static const char* SERIALIZE_BUFFER_TYPE = "sys.serialize.buffer";
@@ -1500,7 +1500,7 @@ union SaveLoadBuffer
 
         char DM_ALIGNED(16) scratch[SERIALIZE_SCRATCH_SIZE];
         uint32_t table_size = 0;
-        uint32_t used = TryWriteTable(L, scratch, sizeof(scratch), 1, &table_size, HasSerializeBuffer);
+        uint32_t used = TryWriteTable(L, scratch, sizeof(scratch), 1, false, &table_size, HasSerializeBuffer);
         if (used)
         {
             lua_pushlstring(L, scratch, used);
@@ -1519,17 +1519,19 @@ union SaveLoadBuffer
         }
 
         const uint32_t largest = buffer ? buffer->m_LargestSize : 0;
-        if (buffer && buffer->m_MeasureFirst)
+        if (buffer && buffer->m_DeferLargeStrings)
         {
-            table_size = CheckTableSize(L, 1);
+            // A smaller table can fit even when the previous table was growing.
+            // Write it directly unless we reach a large string worth sizing first.
+            used = TryWriteTable(L, GetSerializeBufferData(buffer), buffer->m_Capacity, 1, true, &table_size);
         }
 
-        for (;;)
+        while (!used)
         {
             const uint32_t cached = buffer ? buffer->m_Capacity : 0;
             if (cached && table_size <= cached)
             {
-                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1, &table_size);
+                used = TryWriteTable(L, GetSerializeBufferData(buffer), cached, 1, false, &table_size);
                 if (used)
                 {
                     break;
@@ -1564,9 +1566,9 @@ union SaveLoadBuffer
         if (used >= largest)
         {
             buffer->m_LargestSize = used;
-            // Measure before a predicted overflow, including the first large append.
+            // Avoid copying large strings into a buffer we expect to replace.
             const uint32_t remaining = buffer->m_Capacity - used;
-            buffer->m_MeasureFirst = largest ? used - largest > remaining : used > MAX_BUFFER_SIZE;
+            buffer->m_DeferLargeStrings = largest ? used - largest > remaining : used > MAX_BUFFER_SIZE;
         }
 
         // A reentrant call must not overwrite the bytes while Lua copies them.
