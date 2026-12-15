@@ -243,6 +243,12 @@ namespace dmPlatform
         return 0;
     }
 
+    // A synchronous message can delete the handle or reopen it with a different HWND.
+    static bool OwnsInput(HWND hwnd, HWindow window)
+    {
+        return (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window;
+    }
+
     bool Win32DispatchImeText(HWindow window, char* composition, char* committed)
     {
         HWND hwnd = window->m_Window;
@@ -252,7 +258,7 @@ namespace dmPlatform
             if (strings[i] && window->m_Callbacks.m_Marked)
             {
                 window->m_Callbacks.m_Marked(window->m_Callbacks.m_MarkedData, strings[i]);
-                if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+                if (!OwnsInput(hwnd, window))
                 {
                     return false;
                 }
@@ -351,10 +357,16 @@ namespace dmPlatform
 
     static void Button(HWindow window, int button, bool pressed, WPARAM button_state)
     {
-        if (pressed && GetCapture() != window->m_Window)
+        HWND hwnd = window->m_Window;
+        if (pressed && GetCapture() != hwnd)
         {
-            SetCapture(window->m_Window);
-            window->m_CapturedForButtons = GetCapture() == window->m_Window;
+            SetCapture(hwnd);
+            if (!OwnsInput(hwnd, window))
+            {
+                return;
+            }
+
+            window->m_CapturedForButtons = GetCapture() == hwnd;
         }
 
         if (window->m_PendingButtonReset && GetCapture() == window->m_Window)
@@ -383,8 +395,8 @@ namespace dmPlatform
                 }
             }
 
-            ReleaseCapture();
             window->m_CapturedForButtons = false;
+            ReleaseCapture();
         }
     }
 
@@ -403,8 +415,15 @@ namespace dmPlatform
                     break;
                 }
 
+                HWND hwnd = window->m_Window;
                 int code = KeyCode(wp, lp);
-                if (code >= 0 && !AltGrControl(message, wp, lp))
+                bool altgr = AltGrControl(message, wp, lp);
+                if (wp == VK_CONTROL && !OwnsInput(hwnd, window))
+                {
+                    return true;
+                }
+
+                if (code >= 0 && !altgr)
                 {
                     const bool pressed = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
                     window->m_Input.m_Keys[code] = pressed;

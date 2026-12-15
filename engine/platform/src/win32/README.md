@@ -7,6 +7,19 @@ that particular window. `PollEvents` drains the calling thread's message queue,
 so polling one handle also delivers messages for other windows on that thread.
 [Window procedure and event loop](window_win32.cpp)
 
+## Closing a window
+
+`WM_CLOSE` is a request. The player returns zero from its close callback,
+finishes the frame, releases graphics resources and then closes the window.
+A client that accepts the request can destroy the HWND synchronously while
+Windows is still dispatching the message. Code that resumes after a callback
+must check that the original HWND still belongs to the same window.
+
+The window runs its pre-close callback once before releasing the HWND.
+Graphics adapters can use this callback for work that requires a live native
+window, such as waiting for the last Vulkan presentation. A veto leaves the
+callback in place for the eventual close.
+
 ## Size and graphics
 
 The backend measures the client rectangle for resize callbacks and adjusts the

@@ -433,6 +433,93 @@ TEST(dmPlatform, WindowsCaptureLossBeforeFocusCallback)
     dmPlatform::DeleteWindow(window);
 }
 
+static LRESULT CALLBACK CloseOnCaptureChange(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_CAPTURECHANGED && lp)
+    {
+        SendMessageW((HWND)lp, WM_CLOSE, 0, 0);
+    }
+
+    return DefWindowProcW(hwnd, message, wp, lp);
+}
+
+static int ReopenOnClose(void* data)
+{
+    HWindow window = (HWindow)data;
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    dmPlatform::CloseWindow(window);
+    EXPECT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    return 0;
+}
+
+// The previous capture owner can reopen the game during SetCapture. Its replacement must start with no click.
+TEST(dmPlatform, WindowsCaptureChangeCanReopenWindow)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    params.m_CloseCallback = ReopenOnClose;
+    params.m_CloseCallbackUserData = window;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND original = dmPlatform::GetWindowsHWND(window);
+    HWND helper = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, 0, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, helper);
+    LONG_PTR previous = SetWindowLongPtrW(helper, GWLP_WNDPROC, (LONG_PTR)CloseOnCaptureChange);
+    ASSERT_NE((LONG_PTR)0, previous);
+    SetCapture(helper);
+    ASSERT_EQ(helper, GetCapture());
+    SendMessageW(original, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    EXPECT_FALSE(IsWindow(original));
+    EXPECT_TRUE(IsWindow(dmPlatform::GetWindowsHWND(window)));
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    SetWindowLongPtrW(helper, GWLP_WNDPROC, previous);
+    DestroyWindow(helper);
+    dmPlatform::DeleteWindow(window);
+}
+
+static LRESULT CALLBACK ReopenOnCaptureRelease(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    WNDPROC original = (WNDPROC)GetClassLongPtrW(hwnd, GCLP_WNDPROC);
+    if (message == WM_CAPTURECHANGED && !lp)
+    {
+        HWindow window = (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)original);
+        dmPlatform::RequestClose(window);
+        // Model a separate capture loss on the new HWND before the first focus handler returns.
+        SendMessageW(dmPlatform::GetWindowsHWND(window), WM_CAPTURECHANGED, 0, 0);
+        return 0;
+    }
+
+    return CallWindowProcW(original, hwnd, message, wp, lp);
+}
+
+// Releasing a drag during focus loss must leave the reopened window's pending button reset intact.
+TEST(dmPlatform, WindowsFocusLossCanReopenOnCaptureRelease)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    params.m_CloseCallback = ReopenOnClose;
+    params.m_CloseCallbackUserData = window;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND original = dmPlatform::GetWindowsHWND(window);
+    SendMessageW(original, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(original, GetCapture());
+    ASSERT_NE((LONG_PTR)0, SetWindowLongPtrW(original, GWLP_WNDPROC, (LONG_PTR)ReopenOnCaptureRelease));
+    SendMessageW(original, WM_KILLFOCUS, 0, 0);
+    EXPECT_FALSE(IsWindow(original));
+    EXPECT_TRUE(IsWindow(dmPlatform::GetWindowsHWND(window)));
+    EXPECT_TRUE(window->m_PendingButtonReset);
+    dmPlatform::DeleteWindow(window);
+}
+
 // Capture loss without a focus change must clear stale held buttons by the end of the poll.
 TEST(dmPlatform, WindowsCaptureLossClearsButtons)
 {

@@ -183,6 +183,8 @@ namespace dmPlatform
 
                 if (accepted)
                 {
+                    // Acceptance destroys the HWND before message dispatch returns. The player
+                    // vetoes this request to finish the frame and shut down graphics first.
                     CloseWindow(window);
                 }
                 else
@@ -316,6 +318,11 @@ namespace dmPlatform
                     if (window->m_CapturedForButtons && capture == hwnd)
                     {
                         ReleaseCapture();
+                        // WM_CAPTURECHANGED can close the window or reopen its handle.
+                        if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+                        {
+                            return 0;
+                        }
                     }
 
                     window->m_PendingButtonReset = false;

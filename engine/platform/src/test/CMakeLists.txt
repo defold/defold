@@ -61,17 +61,17 @@ if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3)
 
 endif()
 
-if(PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3)
-    # Exercise the native Windows placement code with deterministic DPI transitions.
-    defold_add_executable(test_window_placement_dpi
-        "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_dpi.cpp"
+if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3)
+    # The Win32 placement tests use fake displays and can run on any desktop host.
+    defold_add_executable(test_window_placement_dpi_win32
+        "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_dpi_win32.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../win32/window_placement.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_placement.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_state.cpp")
-    target_compile_definitions(test_window_placement_dpi PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
-    defold_target_link_libraries(test_window_placement_dpi "${TARGET_PLATFORM}" dlib profile_null testmain)
-    defold_target_link_socket(test_window_placement_dpi "${TARGET_PLATFORM}" PRIVATE)
-    defold_register_test_target(test_window_placement_dpi ON "${CMAKE_CURRENT_LIST_DIR}/../..")
+    target_compile_definitions(test_window_placement_dpi_win32 PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
+    defold_target_link_libraries(test_window_placement_dpi_win32 "${TARGET_PLATFORM}" dlib profile_null testmain)
+    defold_target_link_socket(test_window_placement_dpi_win32 "${TARGET_PLATFORM}" PRIVATE)
+    defold_register_test_target(test_window_placement_dpi_win32 ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
 endif()
 
@@ -144,10 +144,10 @@ endif()
 defold_register_test_target(test_platform ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
 if(TARGET_PLATFORM STREQUAL "x86_64-win32")
-    defold_add_executable(test_win32_joystick test_win32_joystick.cpp)
-    defold_target_link_libraries(test_win32_joystick "${TARGET_PLATFORM}" platform dlib profile_null testmain)
-    defold_target_link_socket(test_win32_joystick "${TARGET_PLATFORM}")
-    defold_register_test_target(test_win32_joystick ON "${CMAKE_CURRENT_LIST_DIR}/../..")
+    defold_add_executable(test_joystick_win32 test_joystick_win32.cpp)
+    defold_target_link_libraries(test_joystick_win32 "${TARGET_PLATFORM}" platform dlib profile_null testmain)
+    defold_target_link_socket(test_joystick_win32 "${TARGET_PLATFORM}")
+    defold_register_test_target(test_joystick_win32 ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
     defold_add_executable(test_platform_win32
         "${CMAKE_CURRENT_LIST_DIR}/test_platform_win32.cpp"
