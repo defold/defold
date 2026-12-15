@@ -64,7 +64,7 @@
 
 (defn- open-project!
   [namespace-loader user-prefs localization cli-options updater project newly-created?]
-  (let [headless (:headless cli-options)
+  (let [headless (system/defold-headless?)
         project-file (io/file project)
         project-dir (.getParentFile project-file)]
     (letfn [(load-project! [render-project-progress! report-namespace-progress!]
@@ -224,7 +224,7 @@
   (let [{:keys [options arguments errors]}
         (cli/parse-opts (Arrays/asList args) cli-options)
 
-        headless (:headless options)
+        headless (system/defold-headless?)
         project-file (some-> arguments first io/file .getAbsoluteFile)]
     (when headless
       (when-let [errors (coll/not-empty errors)]

@@ -246,6 +246,13 @@ public class Start extends Application {
     public static void main(String[] args) throws IOException {
         initializeLogging();
         for (String argument : args) {
+            if ("--".equals(argument)) {
+                break;
+            }
+            if (argument.startsWith("--headless=")) {
+                System.err.println("--headless does not take a value");
+                System.exit(1);
+            }
             if ("--headless".equals(argument)) {
                 System.setProperty("defold.headless", "true");
                 System.setProperty("glass.platform", "headless");
