@@ -368,6 +368,33 @@ static void TestRepeatedReplacement(Fixture& fixture)
     puts("PASS: repeated uploads, growth, shrink and destination reuse");
 }
 
+// Rejecting an out-of-range index buffer read must leave transient color unavailable.
+static void TestSkippedDrawKeepsColorDiscarded(Fixture& fixture)
+{
+    HContext context = fixture.m_Context;
+    HVertexBuffer vertices = NewVertexBuffer(context, sizeof(TRIANGLES), TRIANGLES, BUFFER_USAGE_DYNAMIC_DRAW);
+    HIndexBuffer indices = NewIndexBuffer(context, sizeof(INDICES), INDICES, BUFFER_USAGE_DYNAMIC_DRAW);
+    fixture.Begin();
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(context, fixture.m_Target, transient);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    SetRenderTarget(context, fixture.m_Target, RenderTargetBindingParams());
+
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint32_t pixel = 0x12345678;
+    fixture.DrawCell(0, vertices, indices, sizeof(INDICES));
+    Require(GetRenderTargetPixels(context, fixture.m_Target, sample, &pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED, "skipped indexed draw preserves discard");
+    Require(pixel == 0x12345678, "skipped indexed draw leaves readback untouched");
+    fixture.DrawCell(0, vertices, indices);
+    Require(GetRenderTargetPixels(context, fixture.m_Target, sample, &pixel, sizeof(pixel)) == READBACK_RESULT_OK, "valid indexed draw restores readback");
+    fixture.End();
+    DeleteVertexBuffer(vertices);
+    DeleteIndexBuffer(indices);
+    puts("PASS: skipped indexed draw preserves discarded color");
+}
+
 // Partial writes must preserve earlier draws and untouched bytes, including
 // six-byte index ranges that cannot use vkCmdUpdateBuffer.
 static void TestPartialUpdates(Fixture& fixture)
@@ -929,6 +956,7 @@ int main(int argc, char** argv)
     TestReuseAndDeletion(fixture);
     TestRepeatedReplacement(fixture);
     TestPartialUpdates(fixture);
+    TestSkippedDrawKeepsColorDiscarded(fixture);
     TestConsecutiveWritesBeforeDraw(fixture);
     TestTransferAndStorageBuffers(fixture);
     TestPendingUploads(fixture);

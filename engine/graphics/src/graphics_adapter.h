@@ -149,6 +149,9 @@ namespace dmGraphics
     // Optional override when the pipeline color mask alone cannot predict a color write.
     typedef bool (*CanWriteColorFn)(HContext context, bool clear);
 
+    // Adapters that can abandon recorded commands may need to undo this change.
+    typedef void (*Color0RestoredFn)(HContext context);
+
     struct GraphicsAdapterFunctionTable
     {
         NewContextFn m_NewContext;
@@ -249,6 +252,7 @@ namespace dmGraphics
         SetSwapIntervalFn m_SetSwapInterval;
 
         CanWriteColorFn m_CanWriteColor;
+        Color0RestoredFn m_Color0Restored;
     };
 
     #define DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, fn_name) \

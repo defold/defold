@@ -3991,10 +3991,11 @@ namespace dmGraphics
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
 
         DX12Context* context = (DX12Context*) _context;
-        if (!ValidateStorageBufferAliases(context))
+        if (!ValidateStorageBufferAliases(context) || !DrawSetup(context, prim_type))
+        {
+            _context->m_ColorWriteSkipped = 1;
             return;
-        if (!DrawSetup(context, prim_type))
-            return;
+        }
 
         DX12IndexBuffer* ix_buffer   = (DX12IndexBuffer*) index_buffer;
         D3D12_INDEX_BUFFER_VIEW view = {};
@@ -4018,10 +4019,11 @@ namespace dmGraphics
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
 
         DX12Context* context = (DX12Context*) _context;
-        if (!ValidateStorageBufferAliases(context))
+        if (!ValidateStorageBufferAliases(context) || !DrawSetup(context, prim_type))
+        {
+            _context->m_ColorWriteSkipped = 1;
             return;
-        if (!DrawSetup(context, prim_type))
-            return;
+        }
 
         context->m_CommandList->DrawInstanced(count, dmMath::Max((uint32_t) 1, instance_count), first, 0);
         SynchronizeShaderWrites(context);

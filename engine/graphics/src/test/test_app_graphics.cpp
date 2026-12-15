@@ -445,6 +445,138 @@ struct WebGPURenderingTest : ClearBackbufferTest
     uint32_t m_ZeroSizeWindowWidth;
     uint32_t m_ZeroSizeWindowHeight;
     uint32_t m_ZeroSizeLastSubmittedPass;
+    dmGraphics::HRenderTarget m_DiscardedTarget;
+    dmGraphics::HRenderTarget m_CubeTarget;
+
+    // Cancelling an encoder must restore each face's submitted color, including a discard without a write.
+    void CheckCancelledDraws(dmGraphics::HContext context, uint32_t frame)
+    {
+        using namespace dmGraphics;
+        if (frame == 3)
+        {
+            RenderTargetCreationParams params;
+            params.m_TextureType = TEXTURE_TYPE_CUBE_MAP;
+            params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 16;
+            params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 16;
+            params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
+            params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+            m_CubeTarget = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+            ASSERT_NE((HRenderTarget) 0, m_CubeTarget);
+
+            RenderTargetBindingParams binding = {};
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Y;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 255, 0, 255, 1, 0);
+            binding.m_CubeMapFace = CUBEMAP_FACE_POSITIVE_Y;
+            binding.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+        }
+        else if (frame == 4)
+        {
+            SetViewport(context, 0, 0, 16, 16);
+            EnableProgram(context, m_Program);
+            RenderTargetBindingParams binding = {};
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            SetColorMask(context, false, false, false, false);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+            SetColorMask(context, true, true, true, true);
+            binding.m_CubeMapFace = CUBEMAP_FACE_POSITIVE_Y;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+
+            // A later transient binding discards this face even if the earlier draw is cancelled.
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Y;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+            binding.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            DisableProgram(context);
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+        }
+        else if (frame == 5)
+        {
+            ReadbackParams sample = { 8, 8, 1, 1 };
+            uint32_t pixel = 0;
+            RenderTargetBindingParams binding = {};
+            SetRenderTarget(context, m_CubeTarget, binding);
+            EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, m_CubeTarget, sample, &pixel, sizeof(pixel)));
+            EXPECT_EQ(0xffff0000u, pixel);
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, m_CubeTarget, sample, &pixel, sizeof(pixel)));
+            EXPECT_EQ(0xff0000ffu, pixel);
+            binding.m_CubeMapFace = CUBEMAP_FACE_POSITIVE_Y;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(context, m_CubeTarget, sample, &pixel, sizeof(pixel)));
+            binding.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Y;
+            SetRenderTarget(context, m_CubeTarget, binding);
+            pixel = 0x12345678;
+            EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(context, m_CubeTarget, sample, &pixel, sizeof(pixel)));
+            EXPECT_EQ(0x12345678u, pixel);
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+            DeleteRenderTarget(context, m_CubeTarget);
+        }
+    }
+
+    // A clear cancelled by a resize and one skipped after a resize must both preserve the discard.
+    void CheckDiscardedColor(dmGraphics::HContext context, uint32_t frame)
+    {
+        using namespace dmGraphics;
+        if (frame == 3)
+        {
+            RenderTargetCreationParams params;
+            params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 16;
+            params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 16;
+            params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferLoadOps[0] = ATTACHMENT_OP_LOAD;
+            params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+            m_DiscardedTarget = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+            ASSERT_NE((HRenderTarget) 0, m_DiscardedTarget);
+            RenderTargetBindingParams transient = {};
+            transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+            SetRenderTarget(context, m_DiscardedTarget, transient);
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+        }
+        else if (frame == 4)
+        {
+            // Record the clear before invalidating the frame.
+            ClearDiscardedTarget(context);
+        }
+        else if (frame == 5 || frame == 7)
+        {
+            ReadbackParams sample = { 0, 0, 1, 1 };
+            uint32_t pixel = 0x12345678;
+            ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(context, m_DiscardedTarget, sample, &pixel, sizeof(pixel)));
+            ASSERT_EQ(0x12345678u, pixel);
+            if (frame == 7)
+            {
+                ClearDiscardedTarget(context);
+                ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, m_DiscardedTarget, sample, &pixel, sizeof(pixel)));
+                ASSERT_EQ(0xff00ff00u, pixel);
+                DeleteRenderTarget(context, m_DiscardedTarget);
+                EXPECT_EQ(0u, context->m_DiscardedColor0Count);
+            }
+        }
+    }
+
+    void ClearDiscardedTarget(dmGraphics::HContext context)
+    {
+        dmGraphics::SetRenderTarget(context, m_DiscardedTarget, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1, 0);
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+    }
+
 #endif
 
     dmGraphics::HUniformLocation m_Color;
@@ -520,6 +652,24 @@ struct WebGPURenderingTest : ClearBackbufferTest
         uint32_t height = dmGraphics::GetHeight(graphics_context);
         uint32_t surface_width = context->m_MainRenderTarget->m_Width;
         uint32_t surface_height = context->m_MainRenderTarget->m_Height;
+
+#if defined(DM_PLATFORM_MACOS)
+        // Simulate a minimized window between Flip and BeginFrame. macOS
+        // clamps real zero-size requests, so inject the reported drawable size.
+        const uint32_t drawable_width = dmGraphics::GetWindowWidth(graphics_context);
+        const uint32_t drawable_height = dmGraphics::GetWindowHeight(graphics_context);
+        WebGPUSetTestDrawableSize(engine->m_Window, 0, 0);
+        dmGraphics::BeginFrame(graphics_context);
+        ASSERT_FALSE(context->m_FrameBegun);
+        dmGraphics::ReadbackParams sample = { 0, 0, 1, 1 };
+        uint32_t pixel = 0x12345678;
+        const dmGraphics::ReadbackResult result = dmGraphics::GetRenderTargetPixels(graphics_context, 0, sample, &pixel, sizeof(pixel));
+        dmGraphics::Flip(graphics_context);
+        WebGPUSetTestDrawableSize(engine->m_Window, drawable_width, drawable_height);
+        ASSERT_EQ(dmGraphics::READBACK_RESULT_ERROR, result);
+        ASSERT_EQ(0x12345678u, pixel);
+
+#endif
         const uint32_t sizes[][2] = { { 0, 0 }, { width, 0 }, { 0, height } };
         for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
         {
@@ -624,6 +774,12 @@ struct WebGPURenderingTest : ClearBackbufferTest
         }
 
         bool test_invalid_frame = HasArgument("zero-size-frame") || HasArgument("zero-size-pulse") || HasArgument("zero-size-flush");
+        if (test_invalid_frame)
+        {
+            CheckCancelledDraws(context, engine->m_WasRun);
+            CheckDiscardedColor(context, engine->m_WasRun);
+        }
+
         if (test_invalid_frame && engine->m_WasRun >= 4 && engine->m_WasRun <= 8 && engine->m_WasRun % 2 == 0)
         {
             dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*) context;
@@ -649,6 +805,12 @@ struct WebGPURenderingTest : ClearBackbufferTest
                 dmGraphics::HStorageBuffer buffer = dmGraphics::NewStorageBuffer(context, sizeof(value), &value, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
                 dmGraphics::SetStorageBufferSubData(context, buffer, 0, sizeof(value), &value);
                 dmGraphics::DeleteStorageBuffer(context, buffer);
+            }
+
+            if (engine->m_WasRun == 6)
+            {
+                // Attempt the same clear after invalidating the frame.
+                ClearDiscardedTarget(context);
             }
 
             // No draw, clear, or readback may use the expired surface while this frame is stale.

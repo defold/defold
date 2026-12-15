@@ -1830,6 +1830,11 @@ namespace dmGraphics
             {
                 context->m_BaseContext.m_ImplicitColor0Clear = 1;
             }
+            else if (i == 0 && load_action == MTL::LoadActionDontCare && rt->m_Base.m_StoreColor0)
+            {
+                DiscardColor0(&context->m_BaseContext, &rt->m_Base, 1u << rt->m_Base.m_CubeMapFace);
+            }
+
             colorAttachment->setClearColor(MTL::ClearColor(
                 rt->m_ColorAttachmentClearValue[i][0],
                 rt->m_ColorAttachmentClearValue[i][1],
@@ -2230,14 +2235,19 @@ namespace dmGraphics
                 // Readback validates discarded color before flushing a queued depth
                 // or stencil clear. Account for the same load action as BeginRenderPass.
                 GraphicsContext& base = context->m_BaseContext;
-                if (!current_rt->m_HasPendingClearColor && base.m_DiscardedColor0Count && current_rt->m_TextureColor[0])
+                if (!current_rt->m_HasPendingClearColor && (base.m_Color0RestoreTarget || base.m_BackbufferColor0Discarded) && current_rt->m_TextureColor[0])
                 {
                     DM_MUTEX_SCOPED_LOCK(base.m_AssetHandleContainerMutex);
                     MetalTexture* color = GetAssetFromContainer<MetalTexture>(base.m_AssetHandleContainer, current_rt->m_TextureColor[0]);
                     if (color && color->m_Texture)
                     {
                         const bool memoryless = color->m_Texture->storageMode() == MTL::StorageModeMemoryless;
-                        base.m_ImplicitColor0Clear = MetalColorLoadAction(context, current_rt, 0, memoryless) == MTL::LoadActionClear;
+                        const MTL::LoadAction load = MetalColorLoadAction(context, current_rt, 0, memoryless);
+                        base.m_ImplicitColor0Clear = load == MTL::LoadActionClear;
+                        if (load == MTL::LoadActionDontCare && current_rt->m_Base.m_StoreColor0)
+                        {
+                            DiscardColor0(&base, &current_rt->m_Base, 1u << current_rt->m_Base.m_CubeMapFace);
+                        }
                     }
                 }
 
@@ -4813,6 +4823,11 @@ namespace dmGraphics
         {
             new_rt = context->m_MainRenderTarget;
             target = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, new_rt);
+        }
+
+        if (target->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
+        {
+            TrackColor0Load(_context, render_target, &target->m_Base, params);
         }
 
         if (context->m_CurrentRenderTarget == new_rt && target->m_Base.m_CubeMapFace == params.m_CubeMapFace)

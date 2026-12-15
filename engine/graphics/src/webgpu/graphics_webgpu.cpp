@@ -2058,7 +2058,36 @@ static bool WebGPUIsFrameValid(WebGPUContext* context)
            dmPlatform::GetWindowWidth(window) != 0 && dmPlatform::GetWindowHeight(window) != 0;
 }
 
-static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
+// A DONT_CARE load and the draw that replaces it can change a face twice in
+// one command. Remember its state before the first change for cancellation.
+static void WebGPUTrackColor0Change(WebGPUContext* context, bool was_discarded)
+{
+    WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
+    const uint32_t face = 1u << rt->m_Base.m_CubeMapFace;
+    if (rt->m_PendingColor0Faces & face)
+    {
+        return;
+    }
+
+    if (!rt->m_PendingColor0Faces)
+    {
+        rt->m_NextColor0Change = context->m_PendingColor0Changes;
+        context->m_PendingColor0Changes = rt;
+    }
+
+    rt->m_PendingColor0Faces |= face;
+    if (was_discarded)
+    {
+        rt->m_DiscardedColor0FacesOnCancel |= face;
+    }
+}
+
+static void WebGPUColor0Restored(HContext _context)
+{
+    WebGPUTrackColor0Change((WebGPUContext*) _context, true);
+}
+
+static bool WebGPUSubmitCommandEncoder(WebGPUContext* context)
 {
     TRACE_CALL;
 #if defined(__EMSCRIPTEN__)
@@ -2069,7 +2098,8 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
         WebGPUEndComputePass(context);
         WebGPUEndRenderPass(context);
 
-        if (!context->m_FrameBegun || WebGPUIsFrameValid(context))
+        const bool submit = !context->m_FrameBegun || WebGPUIsFrameValid(context);
+        if (submit)
         {
             const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
             wgpuQueueSubmit(context->m_Queue, 1, &buffer);
@@ -2077,9 +2107,36 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
             context->m_LastSubmittedRenderPass = context->m_RenderPasses;
         }
 
+        while (context->m_PendingColor0Changes)
+        {
+            WebGPURenderTarget* rt = context->m_PendingColor0Changes;
+            context->m_PendingColor0Changes = rt->m_NextColor0Change;
+            if (!submit && rt->m_PendingColor0Faces)
+            {
+                const uint32_t discarded = rt->m_DiscardedColor0FacesOnCancel;
+                const uint32_t readable = rt->m_PendingColor0Faces & ~discarded;
+                if (discarded)
+                {
+                    DiscardColor0(&context->m_BaseContext, rt == context->m_MainRenderTarget ? 0 : &rt->m_Base, discarded);
+                }
+
+                if (readable)
+                {
+                    RestoreColor0Faces(&context->m_BaseContext, &rt->m_Base, readable);
+                }
+            }
+
+            rt->m_NextColor0Change = 0;
+            rt->m_PendingColor0Faces = 0;
+            rt->m_DiscardedColor0FacesOnCancel = 0;
+        }
+
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
+        return submit;
     }
+
+    return false;
 }
 
 static void WebGPUBeginComputePass(WebGPUContext* context)
@@ -2209,9 +2266,22 @@ static WGPURenderPassEncoder RenderPassBegin(WebGPUContext* context, uint32_t cl
             else
             {
                 // WebGPU also uses Clear for DONT_CARE. Only a requested clear defines pixels for readback.
-                if (load_op == ATTACHMENT_OP_CLEAR && color_buffer_type == BUFFER_TYPE_COLOR0_BIT)
+                if (color_buffer_type == BUFFER_TYPE_COLOR0_BIT)
                 {
-                    context->m_BaseContext.m_ImplicitColor0Clear = 1;
+                    RenderTarget* target = &context->m_CurrentRenderPass.m_Target->m_Base;
+                    if (load_op == ATTACHMENT_OP_CLEAR)
+                    {
+                        context->m_BaseContext.m_ImplicitColor0Clear = 1;
+                    }
+                    else if (target->m_StoreColor0)
+                    {
+                        const uint32_t face = 1u << target->m_CubeMapFace;
+                        if (!(target->m_DiscardedColor0Faces & face))
+                        {
+                            WebGPUTrackColor0Change(context, false);
+                            DiscardColor0(&context->m_BaseContext, target, face);
+                        }
+                    }
                 }
 
                 colorAttachments[i].loadOp       = WGPULoadOp_Clear;
@@ -2547,6 +2617,7 @@ static void WebGPUClear(HContext _context, uint32_t flags, uint8_t red, uint8_t 
     WebGPUContext* context = (WebGPUContext*)_context;
     if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
     {
+        _context->m_ColorWriteSkipped = 1;
         return;
     }
 
@@ -3981,6 +4052,7 @@ static void WebGPUDrawElements(HContext _context, PrimitiveType prim_type, uint3
     WebGPUContext* context                         = (WebGPUContext*)_context;
     if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
     {
+        _context->m_ColorWriteSkipped = 1;
         return;
     }
 
@@ -3996,6 +4068,7 @@ static void WebGPUDraw(HContext _context, PrimitiveType prim_type, uint32_t firs
     WebGPUContext* context                         = (WebGPUContext*)_context;
     if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
     {
+        _context->m_ColorWriteSkipped = 1;
         return;
     }
 
@@ -4706,6 +4779,13 @@ static ReadbackResult WebGPUGetRenderTargetPixels(HContext _context, HRenderTarg
         return READBACK_RESULT_UNSUPPORTED;
     }
 
+    // Flip releases the surface texture but keeps its wrapper. A zero-sized
+    // window skips acquisition in BeginFrame, leaving the wrapper empty.
+    if (!texture->m_Texture)
+    {
+        return READBACK_RESULT_ERROR;
+    }
+
     if (uint64_t(params.m_X) + params.m_Width > rt->m_Width ||
         uint64_t(params.m_Y) + params.m_Height > rt->m_Height)
     {
@@ -4764,7 +4844,11 @@ static ReadbackResult WebGPUGetRenderTargetPixels(HContext _context, HRenderTarg
     WebGPUEndRenderPass(context);
     WebGPUCreateCommandEncoder(context);
     wgpuCommandEncoderCopyTextureToBuffer(context->m_CommandEncoder, &source, &destination, &extent);
-    WebGPUSubmitCommandEncoder(context);
+    if (!WebGPUSubmitCommandEncoder(context))
+    {
+        wgpuBufferRelease(staging);
+        return READBACK_RESULT_ERROR;
+    }
 
     // ReadPixels is synchronous; keep the callback state alive until mapping completes.
     WebGPUReadback readback = {};
@@ -5333,9 +5417,17 @@ static void WebGPUDeleteRenderTarget(HContext context, HRenderTarget _rt)
     WebGPUContext* webgpu_context = (WebGPUContext*)context;
     WebGPURenderTarget* rt = GetAssetFromContainer<WebGPURenderTarget>(webgpu_context->m_BaseContext.m_AssetHandleContainer, _rt);
     if (!rt)
+    {
         return;
+    }
+
     if (webgpu_context->m_CommandEncoder)
+    {
+        // DeleteRenderTarget already removed this target from the discard count.
+        rt->m_PendingColor0Faces = 0;
         WebGPUSubmitCommandEncoder(webgpu_context);
+    }
+
     if (webgpu_context->m_CurrentRenderTarget == rt)
     {
         webgpu_context->m_CurrentRenderTarget = webgpu_context->m_MainRenderTarget;
@@ -5354,8 +5446,23 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     WebGPUContext* context         = (WebGPUContext*)_context;
     WebGPURenderTarget* rt         = GetAssetFromContainer<WebGPURenderTarget>(context->m_BaseContext.m_AssetHandleContainer, _rt);
     WebGPURenderTarget* next_target = rt ? rt : context->m_MainRenderTarget;
+    if (rt && rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
+    {
+        TrackColor0Load(_context, _rt, &rt->m_Base, params);
+    }
+
+    if (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT)
+    {
+        // The binding discards COLOR0 immediately, even without an encoded draw.
+        // Cancelling earlier commands must leave that later discard in effect.
+        const uint32_t face = 1u << params.m_CubeMapFace;
+        next_target->m_DiscardedColor0FacesOnCancel |= next_target->m_PendingColor0Faces & face;
+    }
+
     const bool face_changed = next_target->m_Base.m_CubeMapFace != params.m_CubeMapFace;
-    const bool starts_new_activation = context->m_CurrentRenderPass.m_Target != next_target || face_changed;
+    // Readback can end the native pass without changing the selected target.
+    // Rebinding that target must preserve the load operations already applied.
+    const bool starts_new_activation = context->m_CurrentRenderTarget != next_target || face_changed;
 
     // A render-target switch is also a resource-usage transition. End the
     // producer pass immediately so subsequent commands may safely bind its
@@ -5919,6 +6026,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable()
 {
     GraphicsAdapterFunctionTable fn_table = {};
     DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, WebGPU);
+    DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, Color0Restored);
 #if defined(DM_GRAPHICS_DAWN)
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, SetSwapInterval);
 #endif

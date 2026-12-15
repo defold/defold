@@ -771,6 +771,11 @@ namespace dmGraphics
             // The default pass clears COLOR0 independently of the draw's color mask.
             context->m_BaseContext.m_ImplicitColor0Clear = 1;
         }
+        else if (brt->m_StoreColor0 && rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
+        {
+            DiscardColor0(&context->m_BaseContext, brt, 1u << brt->m_CubeMapFace);
+        }
+
         const bool resumed = rt->m_ResumePass;
         rt->m_ResumePass = 0;
         rt->m_HasPendingClearColor = 0;
@@ -2892,6 +2897,7 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         if (!context->m_FrameBegun)
         {
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
 
@@ -4573,6 +4579,7 @@ namespace dmGraphics
 
         if (!context->m_FrameBegun || !buffer)
         {
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
 
@@ -4582,6 +4589,7 @@ namespace dmGraphics
         const uint32_t size = buffer->m_Base.m_Size;
         if (first > size || count > (size - first) / index_stride)
         {
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
 
@@ -4592,6 +4600,7 @@ namespace dmGraphics
         if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], buffer, type))
         {
             dmLogError("Failed to set up draw state.");
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
 
@@ -4606,6 +4615,7 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         if (!context->m_FrameBegun)
         {
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
 
@@ -4615,6 +4625,7 @@ namespace dmGraphics
         if (!DrawSetup(context, vk_command_buffer, &context->m_MainScratchBuffers[ix], 0, TYPE_BYTE))
         {
             dmLogError("Failed to set up draw state.");
+            _context->m_ColorWriteSkipped = 1;
             return;
         }
         vkCmdDraw(vk_command_buffer, count, dmMath::Max((uint32_t) 1, instance_count), first, 0);
@@ -6002,6 +6013,11 @@ namespace dmGraphics
             rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, new_rt);
         }
 
+        if (rt->m_ColorBufferLoadOps[0] == ATTACHMENT_OP_DONT_CARE)
+        {
+            TrackColor0Load(_context, render_target, &rt->m_Base, params);
+        }
+
         if (context->m_CurrentRenderTarget == new_rt && rt->m_Base.m_CubeMapFace == params.m_CubeMapFace)
         {
             // Same target: nothing to do. If a pass is already open on it we keep it open;
@@ -6033,6 +6049,13 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*)_context;
         VulkanRenderTarget* rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
         RenderTarget* brt      = &rt->m_Base;
+
+        // A draw after resize must start a pass on the replacement framebuffer.
+        if (brt->m_IsBound)
+        {
+            EndRenderPass(context);
+            context->m_ViewportChanged = 1;
+        }
 
         // Queue the old framebuffers/views before replacing their attachment images.
         DestroyRenderTarget(context, rt);

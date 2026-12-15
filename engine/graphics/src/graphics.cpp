@@ -343,6 +343,7 @@ namespace dmGraphics
             context->m_Color0RestoreTarget = 0;
             context->m_DiscardedColor0Count = 0;
             context->m_BackbufferColor0Discarded = 0;
+            context->m_DiscardColor0OnLoad = 0;
             SetColorWriteTracking(context, false);
         }
 
@@ -3143,7 +3144,12 @@ namespace dmGraphics
         if (!context->m_OffscreenTargetBound)
         {
             context->m_Color0RestoreTarget = 0;
+            context->m_DiscardColor0OnLoad = 0;
             SetColorWriteTracking(context, context->m_BackbufferColor0Discarded);
+        }
+        else if (context->m_DiscardColor0OnLoad)
+        {
+            SetColorWriteTracking(context, true);
         }
     }
 
@@ -3157,6 +3163,22 @@ namespace dmGraphics
         return clear || GetPipelineState(context).m_WriteColorMask;
     }
 
+    bool RestoreColor0Faces(HContext context, RenderTarget* target, uint32_t faces)
+    {
+        if (!(target->m_DiscardedColor0Faces & faces))
+        {
+            return false;
+        }
+
+        target->m_DiscardedColor0Faces &= ~faces;
+        if (!target->m_DiscardedColor0Faces)
+        {
+            --context->m_DiscardedColor0Count;
+        }
+
+        return true;
+    }
+
     static void MarkColor0Written(HContext context, bool clear)
     {
         const bool restore = context->m_OffscreenTargetBound ? context->m_Color0RestoreTarget != 0 : context->m_BackbufferColor0Discarded;
@@ -3165,6 +3187,7 @@ namespace dmGraphics
             return;
         }
 
+        bool restored = !context->m_OffscreenTargetBound;
         if (!context->m_OffscreenTargetBound)
         {
             context->m_BackbufferColor0Discarded = 0;
@@ -3174,17 +3197,21 @@ namespace dmGraphics
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
             RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, context->m_Color0RestoreTarget);
-            if (rt)
-            {
-                rt->m_DiscardedColor0Faces &= ~(1u << rt->m_CubeMapFace);
-                if (!rt->m_DiscardedColor0Faces)
-                {
-                    --context->m_DiscardedColor0Count;
-                }
-            }
+            // An explicit clear can replace a pending DONT_CARE load before any discard.
+            restored = rt && RestoreColor0Faces(context, rt, 1u << rt->m_CubeMapFace);
         }
 
-        context->m_Color0RestoreTarget = 0;
+        if (restored && g_functions.m_Color0Restored)
+        {
+            g_functions.m_Color0Restored(context);
+        }
+
+        // Stop observing this pass, but remember a DONT_CARE binding for the next frame or resize.
+        if (!context->m_DiscardColor0OnLoad)
+        {
+            context->m_Color0RestoreTarget = 0;
+        }
+
         SetColorWriteTracking(context, false);
     }
 
@@ -3192,7 +3219,7 @@ namespace dmGraphics
     {
         // A load-action clear defines COLOR0 even if the draw assembles no primitives.
         const uint32_t min_count = prim_type == PRIMITIVE_LINES ? 2 : 3;
-        if (context->m_ImplicitColor0Clear || count >= min_count)
+        if (context->m_ImplicitColor0Clear || (!context->m_ColorWriteSkipped && count >= min_count))
         {
             MarkColor0Written(context, context->m_ImplicitColor0Clear);
         }
@@ -3200,6 +3227,7 @@ namespace dmGraphics
 
     static void DrawAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
+        context->m_ColorWriteSkipped = 0;
         context->m_ImplicitColor0Clear = 0;
         g_functions.m_Draw(context, prim_type, first, count, instance_count);
         TrackDrawColor(context, prim_type, count);
@@ -3207,6 +3235,7 @@ namespace dmGraphics
 
     static void DrawElementsAndTrackColor(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
+        context->m_ColorWriteSkipped = 0;
         context->m_ImplicitColor0Clear = 0;
         g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
         TrackDrawColor(context, prim_type, count);
@@ -3214,16 +3243,17 @@ namespace dmGraphics
 
     static void ClearAndTrackColor(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
+        context->m_ColorWriteSkipped = 0;
         context->m_ImplicitColor0Clear = 0;
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
-        if ((flags & BUFFER_TYPE_COLOR0_BIT) || context->m_ImplicitColor0Clear)
+        if (context->m_ImplicitColor0Clear || (!context->m_ColorWriteSkipped && (flags & BUFFER_TYPE_COLOR0_BIT)))
         {
             MarkColor0Written(context, true);
         }
     }
 
-    // Keep ordinary draws as direct adapter calls. Only a discarded attachment
-    // rebound for storage needs to observe the first subsequent color write.
+    // Keep ordinary draws as direct adapter calls. Observe the first write only
+    // for discarded color or a pass that may discard it on its first draw.
     static void SetColorWriteTracking(HContext context, bool track)
     {
         const bool track_frame = context->m_BackbufferColor0Discarded || context->m_Color0RestoreTarget;
@@ -3599,7 +3629,7 @@ namespace dmGraphics
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
-        if (!context->m_DiscardedColor0Count)
+        if (!context->m_DiscardedColor0Count && !context->m_Color0RestoreTarget)
         {
             g_functions.m_DeleteRenderTarget(context, render_target);
             return;
@@ -3620,7 +3650,40 @@ namespace dmGraphics
         if (render_target == context->m_Color0RestoreTarget || (was_offscreen && !context->m_OffscreenTargetBound))
         {
             context->m_Color0RestoreTarget = 0;
+            context->m_DiscardColor0OnLoad = 0;
             SetColorWriteTracking(context, context->m_BackbufferColor0Discarded);
+        }
+    }
+
+    // A lazy pass can discard and rewrite COLOR0 in the same draw. Observe
+    // that draw now, but keep the previous pixels readable until the load runs.
+    void TrackColor0Load(HContext context, HRenderTarget handle, const RenderTarget* target, const RenderTargetBindingParams& params)
+    {
+        if (target->m_StoreColor0 && !(params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT))
+        {
+            context->m_Color0RestoreTarget = handle;
+            context->m_DiscardColor0OnLoad = 1;
+            SetColorWriteTracking(context, true);
+        }
+    }
+
+    void DiscardColor0(HContext context, RenderTarget* target, uint32_t faces)
+    {
+        if (target)
+        {
+            if (!target->m_DiscardedColor0Faces)
+            {
+                ++context->m_DiscardedColor0Count;
+            }
+
+            target->m_DiscardedColor0Faces |= faces;
+        }
+        else if (!context->m_BackbufferColor0Discarded)
+        {
+            context->m_BackbufferColor0Discarded = 1;
+            ++context->m_DiscardedColor0Count;
+            // A cancelled submission can discard the window without a target switch.
+            SetColorWriteTracking(context, context->m_Color0RestoreTarget || !context->m_OffscreenTargetBound);
         }
     }
 
@@ -3633,7 +3696,7 @@ namespace dmGraphics
         }
 
         HRenderTarget restore_target = 0;
-        if (render_target || face != CUBEMAP_FACE_POSITIVE_X)
+        if (face != CUBEMAP_FACE_POSITIVE_X || (render_target && (transient || context->m_DiscardedColor0Count)))
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
             RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, render_target);
@@ -3648,11 +3711,7 @@ namespace dmGraphics
                 const uint32_t face_bit = 1u << face;
                 if (transient)
                 {
-                    if (!rt->m_DiscardedColor0Faces)
-                    {
-                        ++context->m_DiscardedColor0Count;
-                    }
-                    rt->m_DiscardedColor0Faces |= face_bit;
+                    DiscardColor0(context, rt, face_bit);
                 }
                 else if (rt->m_DiscardedColor0Faces & face_bit)
                 {
@@ -3660,13 +3719,13 @@ namespace dmGraphics
                 }
             }
         }
-        else if (transient && !context->m_BackbufferColor0Discarded)
+        else if (transient)
         {
-            context->m_BackbufferColor0Discarded = 1;
-            ++context->m_DiscardedColor0Count;
+            DiscardColor0(context, 0, 1);
         }
 
         context->m_Color0RestoreTarget = restore_target;
+        context->m_DiscardColor0OnLoad = 0;
         SetColorWriteTracking(context, restore_target || (!render_target && !transient && context->m_BackbufferColor0Discarded));
         return true;
     }
@@ -3675,7 +3734,7 @@ namespace dmGraphics
     {
         // Avoid another asset lookup and mutex on ordinary target changes.
         const bool transient = (params.m_TransientBufferTypes & BUFFER_TYPE_COLOR0_BIT) != 0;
-        if ((context->m_DiscardedColor0Count || transient || params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X) &&
+        if ((context->m_DiscardedColor0Count || context->m_Color0RestoreTarget || transient || params.m_CubeMapFace != CUBEMAP_FACE_POSITIVE_X) &&
             !TrackRenderTargetBinding(context, render_target, params.m_CubeMapFace, transient))
         {
             return;
@@ -3701,6 +3760,10 @@ namespace dmGraphics
         }
 
         g_functions.m_SetRenderTargetSize(context, render_target, width, height);
+        if (context->m_DiscardColor0OnLoad && context->m_Color0RestoreTarget == render_target)
+        {
+            SetColorWriteTracking(context, true);
+        }
     }
 
     bool IsTextureFormatSupported(HContext context, TextureFormat format)

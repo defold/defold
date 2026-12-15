@@ -1447,6 +1447,98 @@ static bool CheckMetalClearAfterWindowRead(HContext context, HRenderTarget resto
     return valid;
 }
 
+// Rebinding the same target after reading the window must not repeat its initial clear.
+static bool CheckRebindAfterWindowRead(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
+    HRenderTarget target = NewReadbackMRT(context, size, ATTACHMENT_OP_CLEAR);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    DrawReadPixelsMRT(context, size, mrt);
+    ReadbackParams center = { 8, 8, 1, 1 };
+    uint8_t pixel[4] = {};
+    bool valid = GetRenderTargetPixels(context, 0, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[0] == 255;
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    DrawReadPixelsMRT(context, 1, mrt);
+    valid &= GetRenderTargetPixels(context, target, center, pixel, sizeof(pixel)) == READBACK_RESULT_OK;
+    valid &= pixel[0] == 149 && pixel[1] == 73 && pixel[2] == 31;
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
+// A DONT_CARE load discards stored color when the pass starts, even without a transient binding.
+static bool CheckColorDiscardOnLoad(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
+{
+    const uint32_t size = 16;
+    HRenderTarget target = NewReadbackMRT(context, size, ATTACHMENT_OP_DONT_CARE);
+    if (!target)
+    {
+        return false;
+    }
+
+    const uint32_t discarded = context->m_DiscardedColor0Count;
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1, 0);
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    bool valid = GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 255;
+
+    SetColorMask(context, false, false, false, false);
+    DrawReadPixelsMRT(context, size, mrt);
+    SetColorMask(context, true, true, true, true);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+    DrawReadPixelsMRT(context, size, mrt);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 31;
+
+    // Resuming this pass must load the stored pixels without applying DONT_CARE again.
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    SetColorMask(context, false, false, false, false);
+    DrawReadPixelsMRT(context, size, mrt);
+    SetColorMask(context, true, true, true, true);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 31;
+    // A first draw can discard and replace color in one operation.
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    DrawReadPixelsMRT(context, size, mrt);
+    valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 31;
+
+    // Metal and Vulkan keep the offscreen target selected across frames.
+    if (GetInstalledAdapterFamily() != ADAPTER_FAMILY_WEBGPU)
+    {
+        Flip(context);
+        BeginFrame(context);
+        Clear(context, BUFFER_TYPE_COLOR1_BIT, 0, 0, 255, 255, 1, 0);
+        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_UNSUPPORTED;
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1, 0);
+        valid &= GetRenderTargetPixels(context, target, sample, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[1] == 255;
+    }
+
+    // Resizing the selected target starts another pass without a bind.
+    const uint32_t resized = size * 2;
+    SetRenderTargetSize(context, target, resized, resized);
+    DrawReadPixelsMRT(context, resized, mrt);
+    ReadbackParams corner = { resized - 1, resized - 1, 1, 1 };
+    valid &= GetRenderTargetPixels(context, target, corner, pixel, sizeof(pixel)) == READBACK_RESULT_OK && pixel[2] == 31;
+    valid &= context->m_DiscardedColor0Count == discarded;
+    if (!valid)
+    {
+        dmLogError("Unexpected COLOR0 readback after a DONT_CARE load or pass resumption.");
+    }
+
+    SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    return valid;
+}
+
 // With writes masked, only a load-action clear of COLOR0 restores discarded pixels.
 static bool CheckMaskedDrawReadback(HContext context, HRenderTarget restore_target, CaptureResources* mrt)
 {
@@ -1507,13 +1599,18 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     mrt.m_Vertices = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
     bool valid = CheckReadPixelsTargets(context, resources.m_Target, DrawReadPixelsMRT, &mrt);
     const AdapterFamily family = GetInstalledAdapterFamily();
-    if (family == ADAPTER_FAMILY_METAL && IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
     {
-        valid &= CheckMetalClearAfterWindowRead(context, resources.m_Target, &mrt);
+        valid &= CheckRebindAfterWindowRead(context, resources.m_Target, &mrt);
+        if (family == ADAPTER_FAMILY_METAL)
+        {
+            valid &= CheckMetalClearAfterWindowRead(context, resources.m_Target, &mrt);
+        }
     }
 
     if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
     {
+        valid &= CheckColorDiscardOnLoad(context, resources.m_Target, &mrt);
         valid &= CheckMaskedDrawReadback(context, resources.m_Target, &mrt);
     }
     DeleteVertexBuffer(mrt.m_Vertices);

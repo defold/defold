@@ -193,6 +193,11 @@ namespace dmGraphics
         uint32_t     m_BufferTypeFlags;
         uint32_t     m_TransientBufferTypes;
         uint8_t      m_Multisample;
+
+        // Each target occurs at most once in the current encoder's list.
+        WebGPURenderTarget* m_NextColor0Change;
+        uint8_t             m_PendingColor0Faces;
+        uint8_t             m_DiscardedColor0FacesOnCancel;
     };
 
     struct WebGPUComputePass
@@ -265,6 +270,7 @@ namespace dmGraphics
         WebGPUTexture*                     m_DefaultTexture2D32UI;
         WebGPUTexture*                     m_DefaultStorageImage2D;
         WebGPURenderTarget*                m_MainRenderTarget;
+        WebGPURenderTarget*                m_PendingColor0Changes;
 
         WGPUInstance                       m_Instance;
         WGPUAdapter                        m_Adapter;

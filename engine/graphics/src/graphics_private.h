@@ -310,9 +310,15 @@ namespace dmGraphics
         uint32_t                           m_DisableDepthStencil       : 1;
         uint32_t                           m_OffscreenTargetBound      : 1;
         uint32_t                           m_BackbufferColor0Discarded : 1;
+        uint32_t                           m_DiscardColor0OnLoad       : 1; // The selected stored target can discard COLOR0 again without a bind.
+        uint32_t                           m_ColorWriteSkipped         : 1; // Adapter rejected a tracked draw or clear.
         uint32_t                           m_ImplicitColor0Clear       : 1; // Load-action clear during a tracked draw or clear.
         uint32_t                           m_DepthStencilWarningIssued : 1;
     };
+
+    void TrackColor0Load(HContext context, HRenderTarget handle, const RenderTarget* target, const RenderTargetBindingParams& params);
+    void DiscardColor0(HContext context, RenderTarget* target, uint32_t faces);
+    bool RestoreColor0Faces(HContext context, RenderTarget* target, uint32_t faces);
 
     static inline void SetContextFeatureSupported(GraphicsContext* context, ContextFeature feature)
     {

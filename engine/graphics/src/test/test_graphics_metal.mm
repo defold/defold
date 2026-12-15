@@ -495,6 +495,31 @@ TEST_F(MetalReadbackTest, DeletePendingClearBeforeBeginFrame)
     ASSERT_EQ(255, pixel[1]);
 }
 
+// A queued depth clear in a new frame must discard COLOR0 before the first readback validates it.
+TEST_F(MetalReadbackTest, QueuedDepthClearDiscardsColorAcrossFrames)
+{
+    using namespace dmGraphics;
+    MetalRenderTarget* target = GetAssetFromContainer<MetalRenderTarget>(m_Context->m_AssetHandleContainer, m_Target);
+    target->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_DONT_CARE;
+    BeginFrame(m_Context);
+    SetRenderTarget(m_Context, m_Target, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT, 255, 0, 0, 255, 1.0f, 0);
+    Flip(m_Context);
+
+    BeginFrame(m_Context);
+    ReadbackParams sample = { 0, 0, 1, 1 };
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+    ASSERT_EQ(255, pixel[2]);
+    Clear(m_Context, BUFFER_TYPE_DEPTH_BIT, 0, 0, 0, 0, 1.0f, 0);
+    EXPECT_EQ(READBACK_RESULT_UNSUPPORTED, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[2]);
+
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 0, 255, 0, 255, 1.0f, 0);
+    EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(m_Context, m_Target, sample, pixel, sizeof(pixel)));
+    EXPECT_EQ(255, pixel[1]);
+}
+
 // Deleting a bound target must finish its deferred stores before releasing the target.
 TEST_F(MetalReadbackTest, DeleteActiveTarget)
 {
