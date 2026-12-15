@@ -326,8 +326,13 @@ namespace dmPlatform
         NSRect bounds = window->m_View.bounds;
         NSSize drawable = [window->m_View convertRectToBacking:bounds].size;
         CGFloat scale = window->m_Window.backingScaleFactor;
-        bool changed = !NSEqualSizes(drawable, window->m_DrawableSize) ||
-                       !NSEqualSizes(bounds.size, window->m_ClientSize) || window->m_Scale != scale;
+        bool drawable_changed = !NSEqualSizes(drawable, window->m_DrawableSize);
+        bool changed = drawable_changed || !NSEqualSizes(bounds.size, window->m_ClientSize) || window->m_Scale != scale;
+        if (drawable_changed)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_ClientSize = bounds.size;
         window->m_DrawableSize = drawable;
         window->m_Scale = scale;
@@ -719,6 +724,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_DrawableSize.height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
