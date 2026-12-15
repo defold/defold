@@ -856,6 +856,70 @@ TEST_F(LuaTableTest, SerializePreservesSaveLoadBuffer)
     dmScript::Sys_FreeTableSerializationBuffer(buffer);
 }
 
+struct SerializeOnCloseResult
+{
+    bool m_RoundTrip;
+    bool m_Cached;
+};
+
+static int RecordSerializeOnClose(lua_State* L)
+{
+    SerializeOnCloseResult* result = (SerializeOnCloseResult*)lua_touserdata(L, lua_upvalueindex(1));
+    if (!lua_getupvalue(L, 1, 1))
+    {
+        return luaL_error(L, "Missing serializer cache");
+    }
+
+    lua_rawgeti(L, -1, 1);
+    result->m_RoundTrip = lua_toboolean(L, 2);
+    result->m_Cached = lua_isuserdata(L, -1);
+    lua_pop(L, 2);
+    return 0;
+}
+
+static void CheckSerializeOnClose(bool warm)
+{
+    dmScript::ContextParams params = {};
+    dmScript::HContext context = dmScript::NewContext(params);
+    dmScript::Initialize(context);
+    lua_State* L = dmScript::GetLuaState(context);
+    SerializeOnCloseResult result = {};
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local record, warm = ...\n"
+                                 "collectgarbage('stop')\n"
+                                 "local serialize, deserialize = sys.serialize, sys.deserialize\n"
+                                 "local t = {string.rep('x', 513 * 1024)}\n"
+                                 "on_close = newproxy(true)\n"
+                                 "getmetatable(on_close).__gc = function()\n"
+                                 "  local copy = deserialize(serialize(t))\n"
+                                 "  record(serialize, copy[1] == t[1])\n"
+                                 "end\n"
+                                 "if warm then\n"
+                                 "  serialize(t)\n"
+                                 "  serialize(t)\n"
+                                 "end"));
+    lua_pushlightuserdata(L, &result);
+    lua_pushcclosure(L, RecordSerializeOnClose, 1);
+    lua_pushboolean(L, warm);
+    ASSERT_EQ(0, lua_pcall(L, 2, 0, 0));
+    dmScript::Finalize(context);
+    dmScript::DeleteContext(context);
+    EXPECT_TRUE(result.m_RoundTrip);
+    EXPECT_FALSE(result.m_Cached);
+}
+
+// Lua 5.1 has already queued its finalizers at close, so a new native buffer would never be released.
+TEST(LuaTableCloseTest, SerializeFirstLargeTable)
+{
+    CheckSerializeOnClose(false);
+}
+
+// The buffer created after the proxy can finalize first, leaving a zero-capacity handle in the cache.
+TEST(LuaTableCloseTest, SerializeAfterBufferFinalized)
+{
+    CheckSerializeOnClose(true);
+}
+
 // A finalizer running during the result copy must not overwrite the outer call's cached bytes.
 TEST_F(LuaTableTest, SerializeFromFinalizerPreservesResult)
 {

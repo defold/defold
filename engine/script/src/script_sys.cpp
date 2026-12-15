@@ -1401,6 +1401,7 @@ union SaveLoadBuffer
         bool     m_DeferLargeStrings;
     };
 
+    static const char* SERIALIZE_BUFFER_CACHE = "sys.serialize.cache";
     static const char* SERIALIZE_BUFFER_TYPE = "sys.serialize.buffer";
     static const char* LARGE_SERIALIZE_BUFFER_TYPE = "sys.serialize.large_buffer";
     static const size_t SERIALIZE_BUFFER_ALIGNMENT = 16;
@@ -1470,7 +1471,7 @@ union SaveLoadBuffer
     static bool HasSerializeBuffer(lua_State* L)
     {
         lua_rawgeti(L, lua_upvalueindex(1), 1);
-        const bool available = !lua_isnil(L, -1);
+        const bool available = lua_toboolean(L, -1);
         lua_pop(L, 1);
         return available;
     }
@@ -1509,6 +1510,25 @@ union SaveLoadBuffer
 
         const int cache = lua_upvalueindex(1);
         lua_rawgeti(L, cache, 1);
+        if (lua_isboolean(L, -1))
+        {
+            // During lua_close a cached buffer may already be finalized, and Lua 5.1
+            // will not finalize new userdata. Let Lua own all the temporary bytes.
+            lua_pop(L, 1);
+            const size_t size = (size_t)table_size + SERIALIZE_BUFFER_ALIGNMENT - 1;
+            if (size < table_size)
+            {
+                return luaL_error(L, "Table too large to serialize.");
+            }
+
+            void* storage = lua_newuserdata(L, size);
+            char* data = (char*)DM_ALIGN(storage, SERIALIZE_BUFFER_ALIGNMENT);
+            used = CheckTable(L, data, table_size, 1);
+            lua_pushlstring(L, data, used);
+            lua_remove(L, -2);
+            return 1;
+        }
+
         // Sizing and bounded writes only read raw Lua values. Keep the buffer cached
         // through both so a validation error can unwind without losing it.
         SerializeBuffer* buffer = 0;
@@ -1635,8 +1655,19 @@ union SaveLoadBuffer
         {0, 0}
     };
 
+    void FinalizeSys(lua_State* L)
+    {
+        // Disable the cache even for references to sys.serialize held by finalizers.
+        // Nil means empty and false means disabled until the state closes.
+        lua_getfield(L, LUA_REGISTRYINDEX, SERIALIZE_BUFFER_CACHE);
+        if (lua_istable(L, -1))
+        {
+            lua_pushboolean(L, 0);
+            lua_rawseti(L, -2, 1);
+        }
 
-
+        lua_pop(L, 1);
+    }
 
     void InitializeSys(lua_State* L)
     {
@@ -1659,6 +1690,8 @@ union SaveLoadBuffer
         lua_pushliteral(L, "v");
         lua_setfield(L, -2, "__mode");
         lua_setmetatable(L, -2);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, SERIALIZE_BUFFER_CACHE);
         lua_pushcclosure(L, Sys_Serialize, 1);
         lua_setfield(L, -2, "serialize");
 

@@ -148,6 +148,7 @@ namespace dmScript
     void DeleteContext(HContext context)
     {
         ClearModules(context);
+        FinalizeSys(context->m_LuaState);
         lua_close(context->m_LuaState);
         delete context;
     }
