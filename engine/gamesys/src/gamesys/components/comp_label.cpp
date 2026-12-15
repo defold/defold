@@ -724,12 +724,6 @@ namespace dmGameSystem
         LabelWorld* world = (LabelWorld*)params.m_World;
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
 
-        if (params.m_Message->m_Descriptor != 0)
-        {
-            dmDDF::Descriptor* descriptor = (dmDDF::Descriptor*)params.m_Message->m_Descriptor;
-            dmDDF::ResolvePointers(descriptor, params.m_Message->m_Data);
-        }
-
         if (params.m_Message->m_Id == dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash)
         {
             component->m_Enabled = 1;
@@ -740,8 +734,15 @@ namespace dmGameSystem
         }
         else if (params.m_Message->m_Id == dmGameSystemDDF::SetText::m_DDFDescriptor->m_NameHash)
         {
-            dmGameSystemDDF::SetText* textmsg = (dmGameSystemDDF::SetText*)params.m_Message->m_Data;
-            SetLabelText(component, textmsg->m_Text);
+            // Broadcast receivers share the buffer. Resolve the text locally so later receivers still see offsets.
+            const dmGameSystemDDF::SetText* textmsg = (const dmGameSystemDDF::SetText*)params.m_Message->m_Data;
+            const char* text = textmsg->m_Text;
+            if (params.m_Message->m_Descriptor)
+            {
+                text = (const char*)params.m_Message->m_Data + (uintptr_t)text;
+            }
+
+            SetLabelText(component, text);
         }
 
         return dmGameObject::UPDATE_RESULT_OK;

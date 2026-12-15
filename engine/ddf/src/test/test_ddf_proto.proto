@@ -151,6 +151,12 @@ message ResolvePointers
     repeated string names = 3;
 }
 
+message NestedResolvePointers
+{
+    required uint32 id = 1;
+    required ResolvePointers child = 2;
+}
+
 message MaterialDesc
 {
     enum ParameterType
