@@ -40,7 +40,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-public class ShaderCompilePipelineEs2Test {
+public class ShaderCompilePipelineGles100Test {
 
     private static final String POSITION_VERTEX = """
             #version 140
@@ -52,7 +52,7 @@ public class ShaderCompilePipelineEs2Test {
     public TemporaryFolder temporary = new TemporaryFolder();
 
     private String compileProgram(String vs, String fs) throws Exception {
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("es2");
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("gles100");
         try {
             ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
             return compileAndValidateGles100Fragment(pipeline);

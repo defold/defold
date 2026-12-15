@@ -35,21 +35,21 @@ import java.util.Map;
 
 // OpenGL ES 2.0 / WebGL 1 output for modern SPIR-V shaders. The legacy GLSL
 // input pipeline is independent and does not use this fallback.
-final class ShaderCompilePipelineEs2 {
+final class ShaderCompilePipelineGles100 {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
 
     private final ShaderCompilePipeline pipeline;
     private final String glslangExe;
-    private final Map<ShaderDesc.ShaderType, byte[]> sources;
+    private final Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
 
-    ShaderCompilePipelineEs2(ShaderCompilePipeline pipeline, String glslangExe) throws IOException, CompileExceptionError {
+    ShaderCompilePipelineGles100(ShaderCompilePipeline pipeline, String glslangExe) throws IOException, CompileExceptionError {
         this.pipeline = pipeline;
         this.glslangExe = glslangExe;
-        this.sources = compileLoops();
+        this.gles100Sources = compileGles100Loops();
     }
 
     Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
-        byte[] source = sources.get(stage);
+        byte[] source = gles100Sources.get(stage);
         if (source == null) {
             return pipeline.crossCompileStage(stage, LANGUAGE, null, false);
         }
@@ -64,7 +64,7 @@ final class ShaderCompilePipelineEs2 {
     // --ssa-rewrite can move accumulator assignments there, and --merge-blocks can
     // fold a whole loop body into the continue block. Keep inlining so uniform
     // arrays are indexed directly by the loop variable (#12866).
-    private static final List<String> LOOP_PASSES = List.of(
+    private static final List<String> GLES100_LOOP_PASSES = List.of(
             "--wrap-opkill", "--eliminate-dead-branches", "--merge-return",
             "--inline-entry-points-exhaustive", "--eliminate-dead-functions",
             "--eliminate-dead-code-aggressive", "--private-to-local", "--scalar-replacement=0",
@@ -91,7 +91,7 @@ final class ShaderCompilePipelineEs2 {
         return false;
     }
 
-    private Map<ShaderDesc.ShaderType, byte[]> compileLoops() throws IOException, CompileExceptionError {
+    private Map<ShaderDesc.ShaderType, byte[]> compileGles100Loops() throws IOException, CompileExceptionError {
         // Prefer -O: it can remove disabled operations even when they use active
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
@@ -104,12 +104,12 @@ final class ShaderCompilePipelineEs2 {
                 continue;
             }
             if (limits == null) {
-                limits = getLoopLimits(module.desc.resourcePath);
+                limits = getGles100LoopLimits(module.desc.resourcePath);
             }
-            File config = createConfig(limits, module.desc.type);
+            File config = createGles100Config(limits, module.desc.type);
             configs.put(module.desc.type, config);
             Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
-            Result validation = validateStage(config, module, regular.data);
+            Result validation = validateGles100(config, module, regular.data);
             if (validation.ret == 0) {
                 sources.put(module.desc.type, regular.data);
             } else {
@@ -130,7 +130,7 @@ final class ShaderCompilePipelineEs2 {
                 variant.shaderModules.add(module);
                 Result failure = failures.get(original.desc.type);
                 File file = failure == null ? original.preRemapSpirv
-                        : variant.optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, LOOP_PASSES);
+                        : variant.optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, GLES100_LOOP_PASSES);
                 ShaderCompilePipeline.loadSpirv(module, file);
                 // Check before merging, which can hide a binding that is active
                 // in the other stage but was optimized out of this one.
@@ -146,7 +146,7 @@ final class ShaderCompilePipelineEs2 {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
                 if (configs.containsKey(stage)) {
-                    pipeline.checkResult(module.desc.resourcePath, validateStage(configs.get(stage), module, retry.data));
+                    pipeline.checkResult(module.desc.resourcePath, validateGles100(configs.get(stage), module, retry.data));
                 }
                 sources.put(stage, retry.data);
             }
@@ -185,7 +185,7 @@ final class ShaderCompilePipelineEs2 {
         return limits;
     }
 
-    private String getLoopLimits(String resourcePath) throws IOException, CompileExceptionError {
+    private String getGles100LoopLimits(String resourcePath) throws IOException, CompileExceptionError {
         Result defaults = Exec.execResult(glslangExe, "-c");
         pipeline.checkResult(resourcePath, defaults);
         String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
@@ -195,7 +195,7 @@ final class ShaderCompilePipelineEs2 {
         return limits;
     }
 
-    private File createConfig(String limits, ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
+    private File createGles100Config(String limits, ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
         // SPIRV-Cross emits uniform blocks as structs. glslang treats indexing
         // a member as variable indexing. Vertex uniforms allow dynamic indices.
         if (stage == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
@@ -206,7 +206,7 @@ final class ShaderCompilePipelineEs2 {
         return config;
     }
 
-    private Result validateStage(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+    private Result validateGles100(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
         File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
         String glsl = new String(source, StandardCharsets.UTF_8);
         // glslang accepts gl_FragData directly but rejects the draw-buffers

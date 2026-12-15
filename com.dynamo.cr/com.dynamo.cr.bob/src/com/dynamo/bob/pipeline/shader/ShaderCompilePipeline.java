@@ -84,7 +84,7 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options                       = null;
 
-    private ShaderCompilePipelineEs2 es2;
+    private ShaderCompilePipelineGles100 gles100;
 
     private static String tintExe = null;
     private static String glslangExe = null;
@@ -99,7 +99,7 @@ public class ShaderCompilePipeline {
     }
 
     protected void reset() {
-        es2 = null;
+        gles100 = null;
         for (File tempFile : tempFiles) {
             FileUtils.deleteQuietly(tempFile);
         }
@@ -770,10 +770,10 @@ public class ShaderCompilePipeline {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-            if (es2 == null) {
-                es2 = new ShaderCompilePipelineEs2(this, glslangExe);
+            if (gles100 == null) {
+                gles100 = new ShaderCompilePipelineGles100(this, glslangExe);
             }
-            return es2.crossCompile(shaderType);
+            return gles100.crossCompile(shaderType);
         }
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
     }
@@ -820,7 +820,7 @@ public class ShaderCompilePipeline {
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
                 SPIRVReflector reflection = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
-                        ? ShaderCompilePipelineEs2.getStageReflection(module) : module.spirvReflector;
+                        ? ShaderCompilePipelineGles100.getStageReflection(module) : module.spirvReflector;
                 result.data = RemapTextureSamplers(reflection.getTextures(), new String(result.data));
             }
 

@@ -109,18 +109,20 @@ Bob compiles GLSL with glslang's optimizer disabled (`-Od`) and runs
 preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
-When targeting GLSL ES 1.00, Bob uses glslang to check stages that still contain
-loops after `-O`. It enables the Appendix A restrictions on loops and uniform
-indexing. For texture arrays, Bob validates a copy with the same page samplers
-that it emits for WebGL 1. Keeping valid `-O` output preserves optimizations
-that remove disabled code, including operations unavailable on ES 2.0.
+For OpenGL ES 2.0 and WebGL 1 output, [ShaderCompilePipelineGles100](src/com/dynamo/bob/pipeline/shader/ShaderCompilePipelineGles100.java)
+checks stages that still contain loops after `-O`. Bob uses glslang to check
+loop forms and array indexing. Fragment shaders need constant index expressions
+for uniform arrays, while vertex shaders can use dynamic indices for skinning.
+Bob validates a copy with the same texture page samplers it emits for WebGL 1.
+The copy omits the `GL_EXT_draw_buffers` directive because glslang already
+accepts multiple outputs. The packaged shader keeps the directive.
 
 If a stage fails validation, Bob reruns `spirv-opt` on that stage's original
 SPIR-V. The ES 2.0 passes keep function inlining for uniform array indexing and
 omit `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
-increment. Bob rejects a retry that introduces a sampler missing from the
-stage's original reflection or still fails validation. Other shader targets
-and shared reflection continue to use `-O`.
+increment. Bob rejects a retry that still fails validation or introduces a
+sampler or uniform block missing from the stage's original reflection.
+Other shader targets and shared reflection continue to use `-O`.
 
 ## Android resource shrinking
 
