@@ -990,16 +990,8 @@ namespace dmScript
         CHECK_PUSHTABLE_OOB("table header", logger, buffer + count_size, buffer_end, 0, depth);
 
         uint32_t count = 0;
-        if (header.m_Version <= 3)
-        {
-            memcpy(&count, buffer, sizeof(uint16_t));
-            buffer += 2;
-        }
-        else
-        {
-            memcpy(&count, buffer, sizeof(uint32_t));
-            buffer += 4;
-        }
+        memcpy(&count, buffer, count_size);
+        buffer += count_size;
 
         PushTableLogCount(logger, count);
 
