@@ -236,9 +236,9 @@ namespace dmGraphics
      * @member TEXTURE_FORMAT_RG16F                Half-precision float two channels
      * @member TEXTURE_FORMAT_R32F                 Full 32-bit float single channel
      * @member TEXTURE_FORMAT_RG32F                Full 32-bit float two channels
-     * @member TEXTURE_FORMAT_RGBA32UI             Internal: 32-bit unsigned integer RGBA (not script-exposed)
+     * @member TEXTURE_FORMAT_RGBA32UI             32-bit unsigned integer RGBA
      * @member TEXTURE_FORMAT_BGRA8U               Internal: 32-bit BGRA layout
-     * @member TEXTURE_FORMAT_R32UI                Internal: 32-bit unsigned integer single channel
+     * @member TEXTURE_FORMAT_R32UI                32-bit unsigned integer single channel
      * @member TEXTURE_FORMAT_RGBA_ASTC_5X4        ASTC 5x4 block compression
      * @member TEXTURE_FORMAT_RGBA_ASTC_5X5        ASTC 5x5 block compression
      * @member TEXTURE_FORMAT_RGBA_ASTC_6X5        ASTC 6x5 block compression
