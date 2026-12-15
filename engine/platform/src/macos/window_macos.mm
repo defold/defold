@@ -17,6 +17,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "../platform_window_osx.h"
 #include <dlib/log.h>
+#include <math.h>
 #include <string.h>
 #include <new>
 
@@ -27,6 +28,7 @@
 {
     @public
     HWindow handle;
+    BOOL    inCloseRequest;
 }
 @end
 
@@ -514,7 +516,21 @@ namespace dmPlatform
             if (params.m_Fullscreen)
             {
                 NSScreen* screen = restored_frame ? native.screen : nil;
-                SetBorderlessFullscreen(window, true, screen ?: [NSScreen screens].firstObject);
+                if (!screen)
+                {
+                    // AppKit can center the window on another display or leave it wider than the primary display.
+                    screen = NSScreen.screens.firstObject;
+                    NSRect area = screen.visibleFrame;
+                    NSRect frame = native.frame;
+                    if (screen && !NSContainsRect(area, frame))
+                    {
+                        frame.origin.x = floor(NSMidX(area) - NSWidth(frame) / 2);
+                        frame.origin.y = floor(NSMidY(area) - NSHeight(frame) / 2);
+                        [native setFrame:[native constrainFrameRect:frame toScreen:screen] display:NO];
+                    }
+                }
+
+                SetBorderlessFullscreen(window, true, screen);
             }
 
             UpdateWindowMetrics(window, false);
@@ -538,7 +554,8 @@ namespace dmPlatform
     {
         NSWindow* native = window->m_Window;
         DMWindowDelegate* delegate = window->m_Delegate;
-        if (!delegate || native.delegate != delegate)
+        // A modal dialog in the close callback can dispatch another Close or Quit.
+        if (!delegate || native.delegate != delegate || delegate->inCloseRequest)
         {
             return;
         }
@@ -546,12 +563,14 @@ namespace dmPlatform
         // The callback can close, reopen or delete the handle. Only close the original window.
         [native retain];
         [delegate retain];
+        delegate->inCloseRequest = YES;
         const WindowCreateParams& params = window->m_Params;
         if ((!params.m_CloseCallback || params.m_CloseCallback(params.m_CloseCallbackUserData)) && native.delegate == delegate)
         {
             CloseWindow(window);
         }
 
+        delegate->inCloseRequest = NO;
         [native release];
         [delegate release];
     }
@@ -792,7 +811,23 @@ namespace dmPlatform
             }
             case WINDOW_STATE_SAMPLE_COUNT:
             {
-                return window->m_Samples;
+                NSOpenGLContext* context = window->m_Context;
+                if (!context)
+                {
+                    return window->m_Samples;
+                }
+
+                @autoreleasepool
+                {
+                    // Moving the window can switch OpenGL virtual screens after context creation.
+                    GLint samples = 0;
+                    [context.pixelFormat getValues:&samples forAttribute:NSOpenGLPFASamples forVirtualScreen:context.currentVirtualScreen];
+                    return samples > 1 ? samples : 1;
+                }
+            }
+            case WINDOW_STATE_FSAA_SAMPLES:
+            {
+                return window->m_Params.m_Samples;
             }
             case WINDOW_STATE_AUX_CONTEXT:
             {
