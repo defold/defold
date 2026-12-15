@@ -14,31 +14,23 @@
 
 package com.dynamo.bob.pipeline;
 
-import com.dynamo.bob.Bob;
 import com.dynamo.bob.CompileExceptionError;
-import com.dynamo.bob.Platform;
 import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipelineLegacy;
-import com.dynamo.bob.util.Exec;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 
 import static com.dynamo.bob.pipeline.ShaderProgramBuilder.resourceTypeToShaderDataType;
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -47,9 +39,6 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ShaderCompilePipelineTest {
-
-    @Rule
-    public TemporaryFolder temporary = new TemporaryFolder();
 
     ArrayList<ShaderDesc.Language> allLanguages = new ArrayList<>();
 
@@ -115,326 +104,6 @@ public class ShaderCompilePipelineTest {
                     ShaderCompilePipeline.destroyShaderPipeline(pipeline);
                 }
             }
-        }
-    }
-
-    private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
-        byte[] vertex = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
-        byte[] fragment = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
-        assertValidGles100Program(vertex, fragment);
-        return new String(fragment, StandardCharsets.UTF_8);
-    }
-
-    private void assertValidGles100Program(byte[] vertexSource, byte[] fragmentSource) throws Exception {
-        // glslang accepts unrestricted loops and indexing by default. Enable the
-        // GLSL ES 1.00 Appendix A checks that WebGL 1 applies to the generated code.
-        String glslang = Bob.getHostExeOnce("glslang", null);
-        Exec.Result defaults = Exec.execResult(glslang, "-c");
-        assertEquals(0, defaults.ret);
-        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
-                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
-                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
-        assertTrue(limits.contains("nonInductiveForLoops 0"));
-        assertTrue(limits.contains("generalUniformIndexing 0"));
-
-        Path config = temporary.newFile("gles100.conf").toPath();
-        Path vertex = temporary.newFile("lighting.vert").toPath();
-        Path fragment = temporary.newFile("lighting.frag").toPath();
-        Files.writeString(config, limits);
-        Files.write(vertex, vertexSource);
-        Files.write(fragment, fragmentSource);
-        Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
-        assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
-    }
-
-    // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
-    @Test
-    public void testGles100LightLoop() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
-        String fs = """
-                #version 140
-                uniform LightBuffer { vec4 lights[8]; vec4 info; };
-                out vec4 color;
-                vec4 sample_light(int i) { return lights[i]; }
-                void main() {
-                    vec4 total = vec4(0.0);
-                    for (int i = 0; i < 8; ++i) {
-                        if (i >= int(info.w)) break;
-                        total += sample_light(i);
-                    }
-                    color = total;
-                }
-                """;
-
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("lightLoop");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
-            byte[] spirv = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data;
-            byte[] es300 = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data;
-            compileAndValidateGles100Fragment(pipeline);
-            assertArrayEquals(spirv, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data);
-            assertArrayEquals(es300, pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data);
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
-    }
-
-    // Checks that an ES 1.00 vertex fallback keeps the fragment sampler names used by split-sampler builds.
-    @Test
-    public void testGles100SplitSamplerWithVertexFallback() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                uniform LightBuffer { vec4 lights[8]; vec4 info; };
-                uniform sampler2D optionalMap;
-                void main() {
-                    bool useMap = false;
-                    if (info.x > 0.5) useMap = false;
-                    gl_Position = position;
-                    for (int i = 0; i < 8; ++i) {
-                        if (i >= int(info.w)) break;
-                        if (lights[i].x > info.w) gl_Position *= lights[i];
-                    }
-                    if (useMap) gl_Position *= texture(optionalMap, position.xy);
-                }
-                """;
-        String fs = """
-                #version 140
-                uniform sampler2D baseMap;
-                uniform sampler2D optionalMap;
-                out vec4 color;
-                void main() {
-                    color = texture(baseMap, gl_FragCoord.xy) + texture(optionalMap, gl_FragCoord.xy);
-                }
-                """;
-
-        ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
-        options.splitTextureSamplers = true;
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("splitSamplers");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), options);
-            String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertNotNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
-            assertTrue(fragment, fragment.contains("sampler2D optionalMap;"));
-            assertFalse(fragment, fragment.contains("SPIRV_Cross_Combined"));
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
-    }
-
-    private static String disabledSamplerFragment(String flag, String loopBody) {
-        return """
-                #version 140
-                uniform LightBuffer { vec4 lights[8]; vec4 info; };
-                uniform sampler2D optionalMap;
-                out vec4 color;
-                void main() {
-                    %s
-                    vec4 total = info;
-                    for (int i = 0; i < 8; ++i) {
-                        if (i >= int(info.w)) break;
-                        %s
-                    }
-                    color = total;
-                    if (useMap) color *= texelFetch(optionalMap, ivec2(0), 0);
-                }
-                """.formatted(flag, loopBody);
-    }
-
-    private void assertDisabledSamplerRemoved(String flag, String loopBody) throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
-        String fs = disabledSamplerFragment(flag, loopBody);
-
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledSampler");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertFalse(fragment.contains("optionalMap"));
-            assertNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
-    }
-
-    // Checks that ES 1.00 drops a disabled texture fetch without moving the sum into the loop increment.
-    @Test
-    public void testGles100LoopRemovesDisabledSampler() throws Exception {
-        assertDisabledSamplerRemoved("bool useMap = false;", "total += lights[i];");
-    }
-
-    // Checks that a sampler disabled on multiple paths stays absent from both ES 1.00 and shared reflection.
-    @Test
-    public void testGles100LoopSamplerFallback() throws Exception {
-        assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
-    }
-
-    // Checks that an active vertex sampler cannot hide a disabled ES 1.00 fragment fetch during merging.
-    @Test
-    public void testGles100SharedSamplerWithFragmentFallback() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                uniform sampler2D optionalMap;
-                void main() { gl_Position = position * texture(optionalMap, position.xy); }
-                """;
-        String fs = disabledSamplerFragment("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("vertexSampler");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertFalse(fragment.contains("optionalMap"));
-            Shaderc.ShaderResource texture = getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX), "optionalMap");
-            assertEquals(Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue(), texture.stageFlags);
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
-    }
-
-    // Checks that ES 1.00 validation sees the two page samplers produced by Bob's texture array conversion.
-    @Test
-    public void testGles100LoopWithTextureArrayFallback() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
-        String fs = """
-                #version 140
-                uniform sampler2DArray atlas;
-                uniform sampler2D optionalMap;
-                out vec4 color;
-                void main() {
-                    bool useMap = false;
-                    if (gl_FragCoord.x > 0.5) useMap = false;
-                    color = texture(atlas, gl_FragCoord.xyz);
-                    for (int i = 0; i < 4; ++i) {
-                        if (gl_FragCoord.x > float(i)) color = texture(atlas, vec3(gl_FragCoord.xy, float(i)));
-                    }
-                    if (useMap) color *= texelFetch(optionalMap, ivec2(0), 0);
-                }
-                """;
-        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
-        options.maxPageCount = 2;
-        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
-        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(toShaderDescs(vs, fs), "arrayLoop.spc", options);
-        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
-        ShaderDesc.Shader vertex = null;
-        ShaderDesc.Shader fragment = null;
-        for (ShaderDesc.Shader shader : program.getShadersList()) {
-            if (shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-                if (shader.getShaderType() == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) vertex = shader;
-                if (shader.getShaderType() == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) fragment = shader;
-            }
-        }
-        assertNotNull(vertex);
-        assertNotNull(fragment);
-        assertTrue(fragment.getVariantTextureArray());
-        assertTrue(fragment.getSource().toStringUtf8().contains("sampler2D atlas_1;"));
-        assertValidGles100Program(vertex.getSource().toByteArray(), fragment.getSource().toByteArray());
-    }
-
-    private void assertDisabledOperationRemoved(String operation) throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                void main() { gl_Position = position; }
-                """;
-        String fs = """
-                #version 140
-                uniform sampler2D col;
-                out vec4 color;
-                void main() {
-                    bool enabled = false;
-                    if (gl_FragCoord.x > 0.5) enabled = false;
-                    color = vec4(1.0);
-                    for (int i = 0; i < 4; ++i) {
-                        if (gl_FragCoord.x > float(i)) color = texture(col, gl_FragCoord.xy * float(i));
-                    }
-                    if (enabled) color *= %s;
-                }
-                """.formatted(operation);
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledOperation");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            String fragment = compileAndValidateGles100Fragment(pipeline);
-            assertTrue(fragment, fragment.contains("texture2D(col,"));
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
-        }
-    }
-
-    // Checks that a disabled integer modulo cannot reach WebGL 1 even when sampler reflection is unchanged.
-    @Test
-    public void testGles100DisabledModulo() throws Exception {
-        assertDisabledOperationRemoved("float(int(gl_FragCoord.x) % 4)");
-    }
-
-    // Checks that a disabled texelFetch on a live sampler cannot prevent ES 1.00 compilation.
-    @Test
-    public void testGles100DisabledFetchOnActiveSampler() throws Exception {
-        assertDisabledOperationRemoved("texelFetch(col, ivec2(0), 0)");
-    }
-
-    // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.
-    @Test
-    public void testGles100RejectsInvalidLoopFallback() throws Exception {
-        try {
-            assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "total += lights[i];");
-            fail("Expected the ES 1.00 compiler to reject the fallback loop increment");
-        } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("loop-index"));
-        }
-    }
-
-    // Checks nested vertex loops in ES 1.00 and preserves the merged uniform binding across stages (#12866).
-    @Test
-    public void testGles100NestedVertexLoops() throws Exception {
-        String vs = """
-                #version 140
-                in vec4 position;
-                uniform weights { vec4 taps[3]; };
-                out vec4 filtered;
-                void main() {
-                    vec4 total = vec4(0.0);
-                    for (int y = 0; y < 3; ++y) {
-                        for (int x = 0; x < 3; ++x) {
-                            total += taps[x] * taps[y];
-                        }
-                    }
-                    filtered = total;
-                    gl_Position = position;
-                }
-                """;
-        String fs = """
-                #version 140
-                in vec4 filtered;
-                uniform weights { vec4 taps[3]; };
-                out vec4 color;
-                void main() { color = filtered * taps[0]; }
-                """;
-
-        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("nestedLoops");
-        try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
-            compileAndValidateGles100Fragment(pipeline);
-            SPIRVReflector vsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
-            SPIRVReflector fsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
-            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
-            Shaderc.ShaderResource weights = getShaderResource(vsReflection, "weights");
-            assertNotNull(weights);
-            assertEquals(bothStages, weights.stageFlags);
-            assertNull(getShaderResource(fsReflection, "weights"));
-        } finally {
-            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
     }
 
@@ -532,7 +201,7 @@ public class ShaderCompilePipelineTest {
         ShaderCompilePipeline.destroyShaderPipeline(pipelineFragment);
     }
 
-    private ArrayList<ShaderCompilePipeline.ShaderModuleDesc> toShaderDescs(String vsShader, String fsShader) {
+    static ArrayList<ShaderCompilePipeline.ShaderModuleDesc> toShaderDescs(String vsShader, String fsShader) {
         ShaderCompilePipeline.ShaderModuleDesc vsDesc = new ShaderCompilePipeline.ShaderModuleDesc();
         vsDesc.source = vsShader;
         vsDesc.type = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
@@ -789,7 +458,7 @@ public class ShaderCompilePipelineTest {
         }
     }
 
-    private Shaderc.ShaderResource getShaderResource(SPIRVReflector reflector, String name) {
+    static Shaderc.ShaderResource getShaderResource(SPIRVReflector reflector, String name) {
         for (Shaderc.ShaderResource input : reflector.getInputs()) {
             if (input.name.equals(name))
                 return input;

@@ -16,12 +16,8 @@ package com.dynamo.bob.pipeline.shader;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -72,8 +68,8 @@ public class ShaderCompilePipeline {
         ShaderModuleDesc desc;
         public File spirvFile;
         // Keep both inputs for an ES 2.0 retry before stage bindings are remapped.
-        private File preRemapSpirv;
-        private File unoptimizedSpirv;
+        File preRemapSpirv;
+        File unoptimizedSpirv;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
         protected ShaderUtil.Common.GLSLShaderInfo shaderInfo;
@@ -88,7 +84,7 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options                       = null;
 
-    private Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
+    private ShaderCompilePipelineEs2 es2;
 
     private static String tintExe = null;
     private static String glslangExe = null;
@@ -103,7 +99,7 @@ public class ShaderCompilePipeline {
     }
 
     protected void reset() {
-        gles100Sources = null;
+        es2 = null;
         for (File tempFile : tempFiles) {
             FileUtils.deleteQuietly(tempFile);
         }
@@ -117,7 +113,7 @@ public class ShaderCompilePipeline {
         return file;
     }
 
-    private static String ShaderTypeToSpirvStage(ShaderDesc.ShaderType shaderType) {
+    static String ShaderTypeToSpirvStage(ShaderDesc.ShaderType shaderType) {
         return switch (shaderType) {
             case SHADER_TYPE_VERTEX -> "vert";
             case SHADER_TYPE_FRAGMENT -> "frag";
@@ -193,7 +189,7 @@ public class ShaderCompilePipeline {
         return message;
     }
 
-    private void checkResult(String resourcePath, Result result) throws CompileExceptionError {
+    void checkResult(String resourcePath, Result result) throws CompileExceptionError {
         if (result.ret != 0) {
             String[] tokenizedResult = intermediateResourceToProjectPath(new String(result.stdOutErr), resourcePath).split(":", 2);
             String message = tokenizedResult[0];
@@ -251,21 +247,7 @@ public class ShaderCompilePipeline {
         checkResult(resourcePath, result);
     }
 
-    // GLSL ES 1.00 Appendix A only allows the index update in a for-loop increment.
-    // --ssa-rewrite can move accumulator assignments there, and --merge-blocks can
-    // fold a whole loop body into the continue block. Keep inlining so uniform
-    // arrays are indexed directly by the loop variable (#12866).
-    private static final List<String> GLES100_LOOP_PASSES = List.of(
-            "--wrap-opkill", "--eliminate-dead-branches", "--merge-return",
-            "--inline-entry-points-exhaustive", "--eliminate-dead-functions",
-            "--eliminate-dead-code-aggressive", "--private-to-local", "--scalar-replacement=0",
-            "--convert-local-access-chains", "--eliminate-local-single-block",
-            "--eliminate-local-single-store", "--eliminate-dead-code-aggressive",
-            "--combine-access-chains", "--simplify-instructions",
-            // Local propagation can expose more dead branches and unused resources.
-            "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
-
-    private File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
+    File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
         File output = createTempFile(pipelineName, ".optimized.spv");
         ArrayList<String> args = new ArrayList<>();
         args.add(spirvOptExe);
@@ -277,135 +259,11 @@ public class ShaderCompilePipeline {
         return output;
     }
 
-    private static boolean containsLoop(byte[] spirv) throws CompileExceptionError {
-        IntBuffer words = ByteBuffer.wrap(spirv).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-        // Skip the five-word header and inspect instruction opcodes, never operands.
-        for (int offset = 5; offset < words.limit();) {
-            int instruction = words.get(offset);
-            int wordCount = instruction >>> 16;
-            if (wordCount == 0 || wordCount > words.limit() - offset) {
-                throw new CompileExceptionError("Invalid SPIR-V instruction length at word " + offset);
-            }
-            if ((instruction & 0xffff) == 246) { // OpLoopMerge
-                return true;
-            }
-            offset += wordCount;
-        }
-        return false;
-    }
-
-    private static void loadSpirv(ShaderModule module, File file, byte[] spirv) {
+    static void loadSpirv(ShaderModule module, File file) throws IOException {
+        byte[] spirv = FileUtils.readFileToByteArray(file);
         module.spirvFile = file;
         module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
         module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
-    }
-
-    private Map<ShaderDesc.ShaderType, byte[]> compileGles100Loops() throws IOException, CompileExceptionError {
-        // Prefer -O: it can remove disabled operations even when they use active
-        // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
-        Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
-        Map<ShaderDesc.ShaderType, Result> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
-        File config = null;
-        for (ShaderModule module : shaderModules) {
-            if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
-                    !containsLoop(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
-                continue;
-            }
-            if (config == null) {
-                config = createGles100Config(module.desc.resourcePath);
-            }
-            Shaderc.ShaderCompileResult regular = crossCompileStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false);
-            Result validation = validateGles100(config, module, regular.data);
-            if (validation.ret == 0) {
-                sources.put(module.desc.type, regular.data);
-            } else {
-                failures.put(module.desc.type, validation);
-            }
-        }
-        if (failures.isEmpty()) {
-            return sources;
-        }
-
-        // Reconcile both stages together without modifying the shared reflection.
-        // Stages that didn't fail reuse the regular optimizer output.
-        ShaderCompilePipeline variant = new ShaderCompilePipeline(pipelineName);
-        variant.options = options;
-        try {
-            for (ShaderModule original : shaderModules) {
-                ShaderModule module = new ShaderModule(original.desc);
-                variant.shaderModules.add(module);
-                Result failure = failures.get(original.desc.type);
-                File file = failure == null ? original.preRemapSpirv
-                        : optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, GLES100_LOOP_PASSES);
-                loadSpirv(module, file, FileUtils.readFileToByteArray(file));
-                // Check the stage before merging can hide a disabled fragment sampler.
-                if (failure != null && hasUnreflectedSampler(module, original)) {
-                    checkResult(original.desc.resourcePath, failure);
-                }
-                module.shaderInfo = original.shaderInfo;
-            }
-            variant.postProcessGraphicsStages(true);
-            for (ShaderModule module : variant.shaderModules) {
-                ShaderDesc.ShaderType stage = module.desc.type;
-                Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false);
-                if (failures.containsKey(stage) || sources.containsKey(stage)) {
-                    checkResult(module.desc.resourcePath, validateGles100(config, module, retry.data));
-                }
-                sources.put(stage, retry.data);
-            }
-            return sources;
-        } finally {
-            destroyShaderPipeline(variant);
-        }
-    }
-
-    // Merging removes shared bindings from the fragment reflector, but not from
-    // the SPIR-V module. ES 2.0 needs the names used by this stage's source.
-    private static ArrayList<Shaderc.ShaderResource> getStageTextures(ShaderModule module) {
-        if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
-            return new SPIRVReflector(module.spirvContext, module.desc.type).getTextures();
-        }
-        return module.spirvReflector.getTextures();
-    }
-
-    private static boolean hasUnreflectedSampler(ShaderModule variant, ShaderModule original) {
-        List<Shaderc.ShaderResource> textures = getStageTextures(original);
-        for (Shaderc.ShaderResource texture : variant.spirvReflector.getTextures()) {
-            if (textures.stream().noneMatch(t -> t.nameHash == texture.nameHash)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private File createGles100Config(String resourcePath) throws IOException, CompileExceptionError {
-        Result defaults = Exec.execResult(glslangExe, "-c");
-        checkResult(resourcePath, defaults);
-        String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8)
-                .replace("nonInductiveForLoops 1", "nonInductiveForLoops 0")
-                .replace("generalUniformIndexing 1", "generalUniformIndexing 0");
-        if (!limits.contains("nonInductiveForLoops 0") || !limits.contains("generalUniformIndexing 0")) {
-            throw new CompileExceptionError("Unable to enable GLSL ES 1.00 loop and indexing checks for " + resourcePath);
-        }
-        File config = createTempFile(pipelineName, ".conf");
-        FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
-        return config;
-    }
-
-    private Result validateGles100(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
-        File shader = createTempFile(pipelineName, "." + ShaderTypeToSpirvStage(module.desc.type));
-        // The build and editor paths convert arrays after cross-compilation.
-        // Validate the same page samplers while leaving their variant metadata intact.
-        String glsl = new String(source, StandardCharsets.UTF_8);
-        if (glsl.contains("sampler2DArray")) {
-            ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
-                    glsl, options.maxPageCount, ShaderDesc.Language.LANGUAGE_GLES_SM100);
-            if (lowered != null) {
-                glsl = lowered.source;
-            }
-        }
-        FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        return Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath());
     }
 
     private ShaderModule getShaderModule(ShaderDesc.ShaderType shaderStage) {
@@ -545,10 +403,9 @@ public class ShaderCompilePipeline {
             File fileOutSpv = createTempFile(baseName, ".spv");
             generateSPIRv(module.desc.resourcePath, module.desc.type, fileInGLSL.getAbsolutePath(), fileOutSpv.getAbsolutePath());
 
-            module.preRemapSpirv = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
-            byte[] spirv = FileUtils.readFileToByteArray(module.preRemapSpirv);
             module.unoptimizedSpirv = fileOutSpv;
-            loadSpirv(module, module.preRemapSpirv, spirv);
+            module.preRemapSpirv = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
+            loadSpirv(module, module.preRemapSpirv);
             module.shaderInfo = ShaderUtil.Common.getShaderInfo(module.desc.source);
         }
 
@@ -913,22 +770,15 @@ public class ShaderCompilePipeline {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-            if (gles100Sources == null) {
-                gles100Sources = compileGles100Loops();
+            if (es2 == null) {
+                es2 = new ShaderCompilePipelineEs2(this, glslangExe);
             }
-            byte[] source = gles100Sources.get(shaderType);
-            if (source != null) {
-                // Callers can replace the source when converting texture arrays.
-                Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
-                result.data = source.clone();
-                result.lastError = "";
-                return result;
-            }
+            return es2.crossCompile(shaderType);
         }
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
     }
 
-    private Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
+    Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
         int version = ShaderLanguageToVersion(shaderLanguage);
         ShaderModule module = getShaderModule(shaderType);
         assert module != null;
@@ -969,9 +819,9 @@ public class ShaderCompilePipeline {
             // JG: spirv-cross renames samplers for GLSL based shaders, so we have to run a second pass to force renaming them back.
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
-                ArrayList<Shaderc.ShaderResource> textures = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
-                        ? getStageTextures(module) : module.spirvReflector.getTextures();
-                result.data = RemapTextureSamplers(textures, new String(result.data));
+                SPIRVReflector reflection = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
+                        ? ShaderCompilePipelineEs2.getStageReflection(module) : module.spirvReflector;
+                result.data = RemapTextureSamplers(reflection.getTextures(), new String(result.data));
             }
 
             // If we are cross-compiling a compute shader to HLSL, we need to inject an extra resource into the reflection,
