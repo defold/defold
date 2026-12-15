@@ -111,7 +111,7 @@ namespace dmInput
         AccelerationBinding*        m_AccelerationBinding;
         TextBinding*                m_TextBinding;
         dmHashTable64<Action>       m_Actions;
-        dmArray<uint32_t>           m_DisconnectedGamepadIndices;
+        dmArray<InputAction>        m_PendingGamepadActions;
         dmInputDDF::GamepadTrigger* m_DDFGamepadTriggersData;
         uint32_t                    m_DDFGamepadTriggersCount;
     };
