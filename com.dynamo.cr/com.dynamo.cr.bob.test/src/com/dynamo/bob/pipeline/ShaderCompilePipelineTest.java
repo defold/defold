@@ -16,6 +16,7 @@ package com.dynamo.bob.pipeline;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.CompileExceptionError;
+import com.dynamo.bob.Platform;
 import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipelineLegacy;
@@ -118,6 +119,13 @@ public class ShaderCompilePipelineTest {
     }
 
     private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
+        byte[] vertex = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+        byte[] fragment = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+        assertValidGles100Program(vertex, fragment);
+        return new String(fragment, StandardCharsets.UTF_8);
+    }
+
+    private void assertValidGles100Program(byte[] vertexSource, byte[] fragmentSource) throws Exception {
         // glslang accepts unrestricted loops and indexing by default. Enable the
         // GLSL ES 1.00 Appendix A checks that WebGL 1 applies to the generated code.
         String glslang = Bob.getHostExeOnce("glslang", null);
@@ -133,12 +141,10 @@ public class ShaderCompilePipelineTest {
         Path vertex = temporary.newFile("lighting.vert").toPath();
         Path fragment = temporary.newFile("lighting.frag").toPath();
         Files.writeString(config, limits);
-        Files.write(vertex, pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data);
-        byte[] source = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
-        Files.write(fragment, source);
+        Files.write(vertex, vertexSource);
+        Files.write(fragment, fragmentSource);
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
-        return new String(source, StandardCharsets.UTF_8);
     }
 
     // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
@@ -291,6 +297,49 @@ public class ShaderCompilePipelineTest {
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
+    }
+
+    // Checks that ES 1.00 validation sees the two page samplers produced by Bob's texture array conversion.
+    @Test
+    public void testGles100LoopWithTextureArrayFallback() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                void main() { gl_Position = position; }
+                """;
+        String fs = """
+                #version 140
+                uniform sampler2DArray atlas;
+                uniform sampler2D optionalMap;
+                out vec4 color;
+                void main() {
+                    bool useMap = false;
+                    if (gl_FragCoord.x > 0.5) useMap = false;
+                    color = texture(atlas, gl_FragCoord.xyz);
+                    for (int i = 0; i < 4; ++i) {
+                        if (gl_FragCoord.x > float(i)) color = texture(atlas, vec3(gl_FragCoord.xy, float(i)));
+                    }
+                    if (useMap) color *= texelFetch(optionalMap, ivec2(0), 0);
+                }
+                """;
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.maxPageCount = 2;
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(toShaderDescs(vs, fs), "arrayLoop.spc", options);
+        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+        ShaderDesc.Shader vertex = null;
+        ShaderDesc.Shader fragment = null;
+        for (ShaderDesc.Shader shader : program.getShadersList()) {
+            if (shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                if (shader.getShaderType() == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) vertex = shader;
+                if (shader.getShaderType() == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) fragment = shader;
+            }
+        }
+        assertNotNull(vertex);
+        assertNotNull(fragment);
+        assertTrue(fragment.getVariantTextureArray());
+        assertTrue(fragment.getSource().toStringUtf8().contains("sampler2D atlas_1;"));
+        assertValidGles100Program(vertex.getSource().toByteArray(), fragment.getSource().toByteArray());
     }
 
     // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.

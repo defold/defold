@@ -258,6 +258,7 @@ public class ShaderCompilers {
             // Keep combined samplers for HLSL by default. SPIRV-Cross can emit valid HLSL from combined samplers,
             // while pre-splitting GLSL uniforms can break shaders that pass sampler2D into helper functions.
             opts.splitTextureSamplers = compileOptions.forceSplitSamplers || hasWgslTarget;
+            opts.maxPageCount = compileOptions.maxPageCount;
             opts.remapVertexFragmentIOForHLSL = hasHlslTarget;
             opts.targetPlatform = this.platform;
             opts.glslEsDefaultFloatPrecision = compileOptions.glslEsDefaultFloatPrecision;

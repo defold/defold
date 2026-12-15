@@ -48,6 +48,7 @@ public class ShaderCompilePipeline {
         // Editor previews bind individual uniforms instead of uniform buffers.
         public boolean glslEmitUboAsPlainUniforms;
         public boolean splitTextureSamplers;
+        public int maxPageCount;
         public boolean remapVertexFragmentIOForHLSL;
         // Select HLSL source when a downstream compiler handles the binary stage.
         // This option does not affect GLSL, MSL, WGSL or SPIR-V output.
@@ -377,7 +378,17 @@ public class ShaderCompilePipeline {
         File config = createTempFile(pipelineName, ".conf");
         File shader = createTempFile(pipelineName, "." + ShaderTypeToSpirvStage(module.desc.type));
         FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
-        FileUtils.writeByteArrayToFile(shader, source);
+        // The build and editor paths convert arrays after cross-compilation.
+        // Validate the same page samplers while leaving their variant metadata intact.
+        String glsl = new String(source, StandardCharsets.UTF_8);
+        if (glsl.contains("sampler2DArray")) {
+            ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
+                    glsl, options.maxPageCount, ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            if (lowered != null) {
+                glsl = lowered.source;
+            }
+        }
+        FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
         checkResult(module.desc.resourcePath, Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath()));
     }
 

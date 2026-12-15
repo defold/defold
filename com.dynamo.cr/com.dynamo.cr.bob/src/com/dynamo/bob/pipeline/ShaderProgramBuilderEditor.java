@@ -38,6 +38,7 @@ public class ShaderProgramBuilderEditor {
 
         ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
         options.defines.add("EDITOR");
+        options.maxPageCount = maxPageCount;
         options.glslEmitUboAsPlainUniforms = true;
         options.glslEsDefaultFloatPrecision = floatPrecision;
         options.glslEsDefaultIntPrecision = intPrecision;
@@ -107,6 +108,7 @@ public class ShaderProgramBuilderEditor {
         }
 
         ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.maxPageCount = maxPageCount;
         options.glslEsDefaultFloatPrecision = floatPrecision;
         options.glslEsDefaultIntPrecision = intPrecision;
 
