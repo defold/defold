@@ -65,14 +65,19 @@ namespace dmMessage
 
     static Result GetSocketNoLock(dmhash_t name_hash, HSocket* out_socket);
 
-    static void AllocateNewPage(MemoryAllocator* allocator)
+    static void FinishCurrentPage(MemoryAllocator* allocator)
     {
         if (allocator->m_CurrentPage)
         {
-            // Link current page to full pages
             allocator->m_CurrentPage->m_NextPage = allocator->m_FullPages;
             allocator->m_FullPages = allocator->m_CurrentPage;
+            allocator->m_CurrentPage = 0;
         }
+    }
+
+    static void AllocateNewPage(MemoryAllocator* allocator)
+    {
+        FinishCurrentPage(allocator);
 
         MemoryPage* new_page = 0;
 
@@ -576,8 +581,9 @@ namespace dmMessage
         s->m_Header = 0;
         s->m_Tail = 0;
 
-        // Unlink full pages
-        MemoryPage* full_pages = allocator->m_FullPages;
+        // A nested dispatch must not recycle the page holding the end of this batch.
+        FinishCurrentPage(allocator);
+        MemoryPage* batch_pages = allocator->m_FullPages;
         allocator->m_FullPages = 0;
 
         dmMutex::Unlock(s->m_Mutex);
@@ -596,10 +602,10 @@ namespace dmMessage
             dispatch_count++;
         }
 
-        // Reclaim all full pages active when dispatch started
+        // Recycle the batch's pages after all message and destroy callbacks have returned.
         {
             DM_MUTEX_SCOPED_LOCK(s->m_Mutex);
-            MemoryPage* p = full_pages;
+            MemoryPage* p = batch_pages;
             while (p)
             {
                 MemoryPage* next = p->m_NextPage;

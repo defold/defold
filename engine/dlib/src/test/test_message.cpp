@@ -17,6 +17,7 @@
 #include <vector>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include "../../src/dlib/array.h"
 #include "../../src/dlib/hash.h"
 #include "../../src/dlib/message.h"
 #include "../../src/dlib/dstrings.h"
@@ -249,46 +250,104 @@ void HandleMessagePostDuring(dmMessage::Message *message_object, void *user_ptr)
 }
 
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
-static dmMessage::URL g_DispatchReceiver;
+struct DispatchProfiler
+{
+    dmMessage::URL m_Receiver;
+    uint32_t       m_Delivered[3];
+    uint32_t       m_Destroyed[3];
+    bool           m_Reentered;
+};
+
+static DispatchProfiler* g_DispatchProfiler;
 
 static void* CreateDispatchProfiler()
 {
-    return &g_DispatchReceiver;
+    return g_DispatchProfiler;
+}
+
+static void CountDelivery(dmMessage::Message* message, void* user_ptr)
+{
+    DispatchProfiler* state = (DispatchProfiler*)user_ptr;
+    ASSERT_LT(message->m_Id, DM_ARRAY_SIZE(state->m_Delivered));
+    ++state->m_Delivered[message->m_Id];
+}
+
+static void CountDestruction(dmMessage::Message* message)
+{
+    DispatchProfiler* state = (DispatchProfiler*)message->m_UserData1;
+    ASSERT_LT(message->m_Id, DM_ARRAY_SIZE(state->m_Destroyed));
+    ++state->m_Destroyed[message->m_Id];
+}
+
+static void PostProfiledMessage(DispatchProfiler* state, dmhash_t id, const void* data = 0, uint32_t size = 0)
+{
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &state->m_Receiver, id, (uintptr_t)state, 0, data, size, CountDestruction));
 }
 
 static ProfileResult PostOnDispatchBegin(void* context, const char* name, uint64_t name_hash)
 {
     if (strcmp(name, "Dispatch profiled") == 0)
     {
-        dmMessage::Post(0, (dmMessage::URL*)context, m_HashMessage1, 0, 0, 0, 0, 0);
+        PostProfiledMessage((DispatchProfiler*)context, 1);
     }
 
     return PROFILE_RESULT_OK;
 }
 
-// A message posted by a dispatch profiler callback should enter the next batch.
-TEST(dmMessage, PostFromDispatchProfiler)
+static ProfileResult ReenterDispatch(void* context, const char* name, uint64_t name_hash)
+{
+    DispatchProfiler* state = (DispatchProfiler*)context;
+    if (!state->m_Reentered && strcmp(name, "Dispatch profiled") == 0)
+    {
+        state->m_Reentered = true;
+        // Force a new page, then post again after the nested dispatch has recycled its pages.
+        uint8_t data[dmMessage::DM_MESSAGE_MAX_DATA_SIZE] = {};
+        PostProfiledMessage(state, 1, data, sizeof(data));
+        EXPECT_EQ(1u, dmMessage::Dispatch(state->m_Receiver.m_Socket, CountDelivery, state));
+        PostProfiledMessage(state, 2);
+    }
+
+    return PROFILE_RESULT_OK;
+}
+
+static void RunDispatchProfilerTest(ProfileScopeBeginFn on_begin, uint32_t message_count)
 {
     if (!ProfileIsInitialized())
     {
         SKIP(); // Some platforms link test_message with profile_null.
     }
 
-    dmMessage::URL* receiver = &g_DispatchReceiver;
-    dmMessage::ResetURL(receiver);
-    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::NewSocket("profiled", &receiver->m_Socket));
-    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, receiver, m_HashMessage1, 0, 0, 0, 0, 0));
+    DispatchProfiler state = {};
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::NewSocket("profiled", &state.m_Receiver.m_Socket));
+    PostProfiledMessage(&state, 0);
 
     ProfileListener listener = {};
     listener.m_Create = CreateDispatchProfiler;
-    listener.m_ScopeBegin = PostOnDispatchBegin;
+    listener.m_ScopeBegin = on_begin;
+    g_DispatchProfiler = &state;
     ProfileRegisterProfiler("DispatchTest", &listener);
-    uint32_t first = dmMessage::Dispatch(receiver->m_Socket, HandleMessage, 0);
+    EXPECT_EQ(1u, dmMessage::Dispatch(state.m_Receiver.m_Socket, CountDelivery, &state));
     ProfileUnregisterProfiler("DispatchTest");
-    uint32_t second = dmMessage::Dispatch(receiver->m_Socket, HandleMessage, 0);
-    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(receiver->m_Socket));
-    EXPECT_EQ(1u, first);
-    EXPECT_EQ(1u, second);
+    g_DispatchProfiler = 0;
+    EXPECT_EQ(1u, dmMessage::Dispatch(state.m_Receiver.m_Socket, CountDelivery, &state));
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(state.m_Receiver.m_Socket));
+    for (uint32_t i = 0; i < message_count; ++i)
+    {
+        EXPECT_EQ(1u, state.m_Delivered[i]);
+        EXPECT_EQ(1u, state.m_Destroyed[i]);
+    }
+}
+
+// A message posted by a dispatch profiler callback should enter the next batch.
+TEST(dmMessage, PostFromDispatchProfiler)
+{
+    RunDispatchProfilerTest(PostOnDispatchBegin, 2);
+}
+
+// A nested dispatch must not recycle a page still in use by the outer dispatch.
+TEST(dmMessage, ReentrantProfilerPageReuse)
+{
+    RunDispatchProfilerTest(ReenterDispatch, 3);
 }
 #endif
 
