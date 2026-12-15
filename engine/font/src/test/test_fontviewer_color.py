@@ -56,7 +56,7 @@ class ColorEmojiTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.serial = 0
 
-    def render(self, text, size=48, frames=None, mode="vector", font=None):
+    def render(self, text, size=48, frames=None, mode="vector", font=None, canvas=None):
         self.serial += 1
         output = pathlib.Path(self.directory.name) / f"{self.serial}.png"
         # Windows narrow command-line arguments can lose emoji and other Unicode text.
@@ -69,6 +69,8 @@ class ColorEmojiTest(unittest.TestCase):
             command += ["--mode", mode]
         if frames is not None:
             command += ["--frames", str(frames)]
+        if canvas is not None:
+            command += ["--canvas", canvas]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         images = []
@@ -76,6 +78,11 @@ class ColorEmojiTest(unittest.TestCase):
             with Image.open(path) as image:
                 images.append(image.convert("RGB"))
         return images
+
+    # A small hidden window must still allow an export the size of the full layout.
+    def test_full_size_export(self):
+        image = self.render("Hello", canvas="1280x900")[0]
+        self.assertEqual((1280, 900), image.size)
 
     def test_unsupported_color_glyph_keeps_surrounding_text(self):
         normal = self.render("Hello 😀 world")[0]

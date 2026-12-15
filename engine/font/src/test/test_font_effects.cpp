@@ -76,12 +76,7 @@ class FontEffectTest : public jc_test_base_class
         dmGraphics::AddVertexStream(streams, "mode", 1, dmGraphics::TYPE_FLOAT, false);
         m_Declaration = dmGraphics::NewVertexDeclaration(m_Context, streams, 11 * sizeof(float));
         dmGraphics::DeleteVertexStreamDeclaration(streams);
-        dmGraphics::RenderTargetCreationParams target;
-        target.m_ColorBufferCreationParams[0].m_Width = target.m_ColorBufferParams[0].m_Width = 128;
-        target.m_ColorBufferCreationParams[0].m_Height = target.m_ColorBufferParams[0].m_Height = 64;
-        target.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-        target.m_SampleCount = 1;
-        m_Target = dmGraphics::NewRenderTarget(m_Context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, target);
+        m_Target = NewFontTestRenderTarget(m_Context, 128, 64);
     }
 
     void TearDown() override

@@ -59,6 +59,16 @@ static inline void SetFontTestProjection(dmGraphics::HContext context, dmGraphic
     dmGraphics::SetConstantM4(context, &projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
 }
 
+static inline dmGraphics::HRenderTarget NewFontTestRenderTarget(dmGraphics::HContext context, uint32_t width, uint32_t height)
+{
+    dmGraphics::RenderTargetCreationParams rt;
+    rt.m_ColorBufferCreationParams[0].m_Width = rt.m_ColorBufferParams[0].m_Width = width;
+    rt.m_ColorBufferCreationParams[0].m_Height = rt.m_ColorBufferParams[0].m_Height = height;
+    rt.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+    rt.m_SampleCount = 1;
+    return dmGraphics::NewRenderTarget(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, rt);
+}
+
 static inline void ReadFontTestPixels(dmGraphics::HContext context, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)
 {
     const uint32_t stride = width * 4;

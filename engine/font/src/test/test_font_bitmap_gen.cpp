@@ -354,19 +354,6 @@ static dmGraphics::HTexture CreateFontImageTexture(uint32_t atlas_width, uint32_
     return texture;
 }
 
-static dmGraphics::HRenderTarget CreateFontImageTarget(uint32_t width, uint32_t height)
-{
-    dmGraphics::RenderTargetCreationParams rt;
-    rt.m_ColorBufferCreationParams[0].m_Width = width;
-    rt.m_ColorBufferCreationParams[0].m_Height = height;
-    rt.m_ColorBufferParams[0].m_Width = width;
-    rt.m_ColorBufferParams[0].m_Height = height;
-    rt.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-    rt.m_SampleCount = 1;
-    dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, rt);
-    return target;
-}
-
 static void GetFontImageDirectory(char* directory, uint32_t directory_size)
 {
     const char* root = g_TestImageDirectory ? g_TestImageDirectory : "build/font-test-images";
@@ -545,7 +532,7 @@ static void TestFontAlignmentImage(const FontImageCase& c)
     memcpy(vertices + 6, fixture.m_Vertices, sizeof(fixture.m_Vertices));
 
     dmGraphics::HTexture texture = CreateFontImageTexture(256, 32, atlas);
-    dmGraphics::HRenderTarget target = CreateFontImageTarget(240, 140);
+    dmGraphics::HRenderTarget target = NewFontTestRenderTarget(g_ImageContext, 240, 140);
     dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
     dmArray<uint8_t> pixels;
     CaptureFontImage(target, texture, buffer, g_ImagePrograms[0], DM_ARRAY_SIZE(vertices), 240, 140, pixels);
@@ -879,7 +866,7 @@ static void TestFontImage(const FontImageCase& c)
         vertices[i].m_Position[1] += (float)height - geometry.m_OriginTop;
     }
     dmGraphics::HTexture texture = CreateFontImageTexture(atlas_width, atlas_height, atlas);
-    dmGraphics::HRenderTarget target = CreateFontImageTarget(width, height);
+    dmGraphics::HRenderTarget target = NewFontTestRenderTarget(g_ImageContext, width, height);
     dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, vertices.Size() * sizeof(FontGlyphVertex), vertices.Begin(), dmGraphics::BUFFER_USAGE_STATIC_DRAW);
     dmGraphics::HProgram      program = g_ImagePrograms[fnt ? 2 : bitmap ? 1 :
                                                         0];

@@ -3419,13 +3419,13 @@ static bool Initialize(Viewer* viewer)
     viewer->m_Window = dmPlatform::NewWindow();
     WindowCreateParams window_params;
     WindowCreateParamsInitialize(&window_params);
-    window_params.m_Width = WINDOW_WIDTH;
-    window_params.m_Height = WINDOW_HEIGHT;
+    window_params.m_Width = viewer->m_ExportMode ? 16 : WINDOW_WIDTH;
+    window_params.m_Height = viewer->m_ExportMode ? 16 : WINDOW_HEIGHT;
     window_params.m_Title = "Defold Font Viewer";
     window_params.m_GraphicsApi = GetFontTestGraphicsApi();
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
-    window_params.m_StorePlacement = true;
+    window_params.m_StorePlacement = !viewer->m_ExportMode;
     window_params.m_Hidden = viewer->m_ExportMode ? 1 : 0;
     if (dmPlatform::OpenWindow(viewer->m_Window, window_params) != WINDOW_RESULT_OK)
     {
@@ -3439,8 +3439,8 @@ static bool Initialize(Viewer* viewer)
 
     dmGraphics::ContextParams context_params;
     context_params.m_Window = viewer->m_Window;
-    context_params.m_Width = WINDOW_WIDTH;
-    context_params.m_Height = WINDOW_HEIGHT;
+    context_params.m_Width = window_params.m_Width;
+    context_params.m_Height = window_params.m_Height;
     context_params.m_DefaultTextureMinFilter = dmGraphics::TEXTURE_FILTER_LINEAR;
     context_params.m_DefaultTextureMagFilter = dmGraphics::TEXTURE_FILTER_LINEAR;
     viewer->m_Context = dmGraphics::NewContext(context_params);
@@ -3601,10 +3601,26 @@ static void DrawSprites(Viewer* viewer)
     dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_SpriteVertexBuffer);
 }
 
-static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_size)
+struct ExportTarget
+{
+    dmGraphics::HRenderTarget m_Target;
+    uint32_t                  m_Width;
+    uint32_t                  m_Height;
+    dmArray<uint8_t>          m_Pixels;
+};
+
+static void Draw(Viewer* viewer, ExportTarget* output)
 {
     dmGraphics::BeginFrame(viewer->m_Context);
-    dmGraphics::SetViewport(viewer->m_Context, 0, 0, dmGraphics::GetWindowWidth(viewer->m_Context), dmGraphics::GetWindowHeight(viewer->m_Context));
+    if (output)
+    {
+        dmGraphics::SetRenderTarget(viewer->m_Context, output->m_Target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(viewer->m_Context, 0, 0, output->m_Width, output->m_Height);
+    }
+    else
+    {
+        dmGraphics::SetViewport(viewer->m_Context, 0, 0, dmGraphics::GetWindowWidth(viewer->m_Context), dmGraphics::GetWindowHeight(viewer->m_Context));
+    }
     dmGraphics::Clear(viewer->m_Context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, (uint8_t)(viewer->m_Properties.m_BackgroundColor[0] * 255.0f), (uint8_t)(viewer->m_Properties.m_BackgroundColor[1] * 255.0f), (uint8_t)(viewer->m_Properties.m_BackgroundColor[2] * 255.0f), 255, 1.0f, 0);
     dmGraphics::EnableState(viewer->m_Context, dmGraphics::STATE_BLEND);
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
@@ -3646,15 +3662,11 @@ static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_s
         dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration);
         dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer);
     }
-    if (capture_buffer)
+
+    if (output)
     {
-        dmGraphics::ReadPixels(viewer->m_Context,
-                               0,
-                               0,
-                               dmGraphics::GetWindowWidth(viewer->m_Context),
-                               dmGraphics::GetWindowHeight(viewer->m_Context),
-                               capture_buffer,
-                               capture_buffer_size);
+        ReadFontTestPixels(viewer->m_Context, output->m_Width, output->m_Height, output->m_Pixels);
+        dmGraphics::SetRenderTarget(viewer->m_Context, 0, dmGraphics::RenderTargetBindingParams());
     }
     dmGraphics::Flip(viewer->m_Context);
 }
@@ -3950,8 +3962,7 @@ static bool EncodeExportFrames(const Viewer* viewer, const char* directory, cons
     return true;
 }
 
-static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t* pixels, uint32_t pixel_buffer_size,
-                             uint32_t width, uint32_t height, ExportBounds* output_bounds,
+static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, ExportTarget& output, ExportBounds* output_bounds,
                              const char* output_directory, const ExportCrop* crop)
 {
     ((TextLayout*)viewer->m_Layouts[0])->m_ElapsedTime = 0.0;
@@ -3981,16 +3992,16 @@ static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t
                 }
             }
 
-            Draw(viewer, pixels, pixel_buffer_size);
-            ConvertBgraToRgbaAndUpdateBounds(viewer, pixels, width, height, bounds);
+            Draw(viewer, &output);
+            ConvertBgraToRgbaAndUpdateBounds(viewer, output.m_Pixels.Begin(), output.m_Width, output.m_Height, bounds);
 
-            if (crop && !WriteExportFrame(viewer, output_directory, i, pixels, width, *crop))
+            if (crop && !WriteExportFrame(viewer, output_directory, i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
 
             if (crop && i > 0 && i < half_frame_count &&
-                !WriteExportFrame(viewer, output_directory, timing.m_FrameCount - i, pixels, width, *crop))
+                !WriteExportFrame(viewer, output_directory, timing.m_FrameCount - i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
@@ -4012,10 +4023,10 @@ static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t
                 }
             }
 
-            Draw(viewer, pixels, pixel_buffer_size);
-            ConvertBgraToRgbaAndUpdateBounds(viewer, pixels, width, height, bounds);
+            Draw(viewer, &output);
+            ConvertBgraToRgbaAndUpdateBounds(viewer, output.m_Pixels.Begin(), output.m_Width, output.m_Height, bounds);
 
-            if (crop && !WriteExportFrame(viewer, output_directory, i, pixels, width, *crop))
+            if (crop && !WriteExportFrame(viewer, output_directory, i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
@@ -4063,14 +4074,21 @@ static bool ExportDocumentationImage(Viewer* viewer)
         return false;
     }
 
-    const uint32_t width = dmGraphics::GetWindowWidth(viewer->m_Context);
-    const uint32_t height = dmGraphics::GetWindowHeight(viewer->m_Context);
-    const uint32_t pixel_buffer_size = width * height * 4;
-    dmArray<uint8_t> pixels;
-    pixels.SetCapacity(pixel_buffer_size);
-    pixels.SetSize(pixel_buffer_size);
+    // The desktop can clamp a hidden window. Keep the full layout size and display scale for exports.
+    const float scale = dmMath::Max(1.0f, dmGraphics::GetDisplayScaleFactor(viewer->m_Context));
+    ExportTarget output;
+    output.m_Width = (uint32_t)(WINDOW_WIDTH * scale);
+    output.m_Height = (uint32_t)(WINDOW_HEIGHT * scale);
+    output.m_Target = NewFontTestRenderTarget(viewer->m_Context, output.m_Width, output.m_Height);
+    if (!output.m_Target)
+    {
+        dmLogError("Unable to create font export render target");
+        dmSys::RmTree(temporary_directory);
+        return false;
+    }
+
     ExportBounds bounds;
-    bool         success = RenderExportPass(viewer, timing, pixels.Begin(), pixel_buffer_size, width, height, &bounds, 0, 0);
+    bool         success = RenderExportPass(viewer, timing, output, &bounds, 0, 0);
 
     if (success && bounds.m_MinX == 0xffffffff)
     {
@@ -4082,18 +4100,19 @@ static bool ExportDocumentationImage(Viewer* viewer)
     {
         ExportCrop crop;
 
-        if (!GetExportCrop(bounds, width, height, viewer->m_ExportCanvasWidth, viewer->m_ExportCanvasHeight, &crop))
+        if (!GetExportCrop(bounds, output.m_Width, output.m_Height, viewer->m_ExportCanvasWidth, viewer->m_ExportCanvasHeight, &crop))
         {
             dmLogError("The requested export canvas does not fit the rendered content or framebuffer");
             success = false;
         }
         else
         {
-            success = RenderExportPass(viewer, timing, pixels.Begin(), pixel_buffer_size, width, height, 0, temporary_directory, &crop) &&
+            success = RenderExportPass(viewer, timing, output, 0, temporary_directory, &crop) &&
                       EncodeExportFrames(viewer, temporary_directory, timing);
         }
     }
 
+    dmGraphics::DeleteRenderTarget(viewer->m_Context, output.m_Target);
     dmSys::RmTree(temporary_directory);
 
     if (success)
@@ -4198,7 +4217,7 @@ int             main(int argc, char** argv)
             }
         }
 
-        Draw(&viewer, 0, 0);
+        Draw(&viewer, 0);
         if (auto_exit && ++frame_count == 2)
         {
             dmPlatform::RequestClose(viewer.m_Window);
