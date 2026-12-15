@@ -103,6 +103,8 @@ v = vmath.normalize(vmath.vector4(1, 2, 3, 4))
 assert(math.abs(vmath.length_sqr(v) - 1) < 0.0000001, "normalized not unit length")
 t = 1 / vmath.length(vmath.vector4(1, 2, 3, 4))
 assert(math.abs(v.x - t) < 0.000001 and math.abs(v.y - 2*t) < 0.000001 and math.abs(v.z - 3*t) < 0.000001 and math.abs(v.w - 4*t) < 0.000001, "normalize")
+assert(vmath.normalize(vmath.vector4()) == vmath.vector4(), "normalize zero vector4")
+assert(vmath.normalize(vmath.vector4(0, 0, 0, 2^-24)) == vmath.vector4(0, 0, 0, 1), "normalize small vector4")
 
 -- lerp
 v = vmath.lerp(0.5, vmath.vector4(1, 0, 0, 0), vmath.vector4(0, -1, 0, 0))

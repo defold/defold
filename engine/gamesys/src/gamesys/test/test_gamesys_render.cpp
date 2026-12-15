@@ -2249,6 +2249,27 @@ TEST_F(ModelTest, ModelBuffersSkinData)
     dmResource::Release(m_Factory, model);
 }
 
+// Either GPU allocation can fail. The resource must remain unpublished and a subsequent load must succeed.
+TEST_F(ModelTest, ModelBuffersCreationFailure)
+{
+    dmGameSystem::ModelResource* model;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/valid.modelc", (void**)&model));
+    char path[dmResource::RESOURCE_PATH_MAX];
+    dmStrlCpy(path, model->m_Model->m_Buffers, sizeof(path));
+    dmResource::Release(m_Factory, model);
+
+    void* buffers = 0;
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, true, false);
+    EXPECT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, dmResource::Get(m_Factory, path, &buffers));
+    EXPECT_EQ((void*)0, buffers);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, true);
+    EXPECT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, dmResource::Get(m_Factory, path, &buffers));
+    EXPECT_EQ((void*)0, buffers);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, false);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, &buffers));
+    dmResource::Release(m_Factory, buffers);
+}
+
 // Invalid magic, malformed offsets, unsupported versions and truncated geometry must fail before upload.
 TEST_F(ModelTest, ModelBuffersValidation)
 {

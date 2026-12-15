@@ -974,7 +974,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1023,7 +1023,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1056,7 +1056,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1556,7 +1556,7 @@ namespace dmRender
         }
         else
         {
-            return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+            return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1742,7 +1742,7 @@ namespace dmRender
             }
             else
             {
-                return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+                return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
 
@@ -1790,7 +1790,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1872,8 +1872,8 @@ namespace dmRender
     }
 
     /*# clears the active render target
-     * Clear buffers in the currently enabled render target with specified value. If the render target has been created with multiple
-     * color attachments, all buffers will be cleared with the same value.
+     * Clear the specified buffers in the current render target. The color supplied for
+     * `graphics.BUFFER_TYPE_COLOR0_BIT` applies to all color attachments.
      *
      * @name render.clear
      * @param buffers [type:table<graphics.BUFFER_TYPE, number|vector4>] table with keys specifying which buffers to clear and values set to clear values. Available keys are:
@@ -1912,6 +1912,8 @@ namespace dmRender
 
             if (buffer_type == dmGraphics::BUFFER_TYPE_COLOR0_BIT)
             {
+                // Lua supplies one clear color for all attachments. Native clears use one bit per attachment.
+                flags |= dmGraphics::BUFFER_TYPE_COLOR1_BIT | dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
                 color = *dmScript::CheckVector4(L, -1);
             }
             else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
@@ -1947,7 +1949,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2072,7 +2074,7 @@ namespace dmRender
         {
             lua_pop(L, 2);
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# draws all 3d debug graphics
@@ -2125,7 +2127,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# sets the view matrix
@@ -2168,7 +2170,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# sets the projection matrix
@@ -2193,7 +2195,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
 
@@ -2297,7 +2299,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2370,7 +2372,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2419,7 +2421,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2453,7 +2455,7 @@ namespace dmRender
             bool alpha = lua_toboolean(L, 4) != 0;
             if (!InsertCommand(i, Command(COMMAND_TYPE_SET_COLOR_MASK, (uint64_t)red, (uint64_t)green, (uint64_t)blue, (uint64_t)alpha)))
             {
-                return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+                return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -2489,7 +2491,7 @@ namespace dmRender
             bool mask = lua_toboolean(L, 1) != 0;
             if (!InsertCommand(i, Command(COMMAND_TYPE_SET_DEPTH_MASK, (uint64_t)mask)))
             {
-                return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+                return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -2532,7 +2534,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2578,7 +2580,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2639,7 +2641,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2703,7 +2705,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2743,7 +2745,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2794,7 +2796,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2989,7 +2991,7 @@ namespace dmRender
             }
             else
             {
-                return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+                return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -3025,7 +3027,7 @@ namespace dmRender
         }
         else
         {
-            return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+            return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -3094,7 +3096,7 @@ namespace dmRender
         {
             return 0;
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
 #define CHECK_COMPUTE_SUPPORT(render_script_instance) \
@@ -3150,7 +3152,7 @@ namespace dmRender
         {
             return 0;
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# dispatches the currently enabled compute program
@@ -3231,7 +3233,7 @@ namespace dmRender
         {
             lua_pop(L, 2);
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 #undef CHECK_COMPUTE_SUPPORT
 
@@ -3854,7 +3856,32 @@ bail:
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
         dmMessage::Dispatch(instance->m_RenderContext->m_Socket, DispatchCallback, (void*)&context);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            // No update follows while the surface is unavailable, so release message command storage here.
+            ClearRenderScriptCommands(instance);
+            if (instance->m_ScratchFrame)
+            {
+                ResetRenderFrame(instance->m_ScratchFrame);
+            }
+        }
+
         return context.m_Result;
+    }
+
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt)
+    {
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
+        dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
+        instance->m_SelectedRenderCamera = previous_camera;
+        instance->m_SelectedCameraUseFrustum = previous_use_frustum;
+        ClearRenderScriptCommands(instance);
+        if (instance->m_ScratchFrame)
+        {
+            ResetRenderFrame(instance->m_ScratchFrame);
+        }
     }
 
     RenderScriptResult UpdateRenderScriptInstance(HRenderScriptInstance instance, float dt)
@@ -3873,6 +3900,13 @@ bail:
         {
             ResetRenderFrame(frame);
             return RENDER_SCRIPT_RESULT_FAILED;
+        }
+
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            ResetRenderFrame(frame);
+            return RENDER_SCRIPT_RESULT_OK;
         }
 
         const RenderFrameView& view = *GetRenderFrameView(frame);
@@ -3925,7 +3959,14 @@ bail:
         }
 
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
-        RenderScriptResult script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        RenderScriptResult script_result = RENDER_SCRIPT_RESULT_OK;
+        // A render timer can invalidate the surface before the update callback runs.
+        if (dmGraphics::GetWindowWidth(graphics_context) != 0 && dmGraphics::GetWindowHeight(graphics_context) != 0)
+        {
+            script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        }
+
         RenderFrameResult result = instance->m_RecordingResult;
         if (script_result == RENDER_SCRIPT_RESULT_FAILED)
         {
@@ -3935,7 +3976,8 @@ bail:
         {
             result = TrimRenderFrameTable(frame, instance->m_CommandTable, instance->m_CommandBuffer.Size());
         }
-        if (result != RENDER_FRAME_OK)
+
+        if (result != RENDER_FRAME_OK || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // A rejected snapshot cannot change selection inherited by the next frame.
             instance->m_SelectedRenderCamera = previous_camera;

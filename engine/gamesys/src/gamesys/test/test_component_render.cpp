@@ -1582,7 +1582,29 @@ TEST(ComponentRender, ResourceMutationWaitsForInlineGraphicsSubmission)
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
 
     ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmGameSystem::BeginResourceMutation(fixture.m_Context));
-    dmGameSystem::PresentFrame(fixture.m_Context);
+    dmGameSystem::PresentFrame(fixture.m_Context, true);
+    ASSERT_EQ(1u, dmGraphics::TestGetFlipCount(fixture.m_Graphics));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
+
+    DeleteCollection(&fixture, collection);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// Verify a resize that cancels inline rendering before BeginFrame releases the resource barrier without a flip.
+TEST(ComponentRender, InlineFrameCancelledBeforeGraphicsBegin)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, true);
+    dmGameObject::HCollection collection = NewCollection(&fixture, "inline_cancel");
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, true);
+    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+
+    dmGameSystem::PresentFrame(fixture.m_Context, false);
+    ASSERT_EQ(0u, dmGraphics::TestGetFlipCount(fixture.m_Graphics));
     ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
     dmGameSystem::EndResourceMutation(fixture.m_Context);
 

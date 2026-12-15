@@ -392,7 +392,7 @@ namespace dmGameSystem
      * With captured inputs, the frame currently being rendered is left unchanged.
      * Legacy inline rendering also updates the renderer's time and clears submitted lights.
      * When present_inline is true, keep captured-resource changes blocked until
-     * PresentFrame submits the graphics work. This call does not present the frame.
+     * PresentFrame finishes the inline frame. This call does not present the frame.
      * @param context Game-system instance with a renderer
      * @param time Accumulated simulation time
      * @param dt Simulation delta time
@@ -444,8 +444,9 @@ namespace dmGameSystem
      */
     void EndRender(HContext context);
 
-    /** Present the inline graphics frame after PostRender and allow resource changes again. */
-    void PresentFrame(HContext context);
+    /** Finish inline rendering and allow resource changes again. Flip only if
+     * graphics began a frame, even if the surface has since become invalid. */
+    void PresentFrame(HContext context, bool frame_begun);
 
     /**
      * Finish the frame after drawing, including frames where drawing was skipped. Performs

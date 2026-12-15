@@ -91,6 +91,9 @@ namespace dmScript
     static const char SCRIPT_CONTEXT[] = "__script_context";
     static uint32_t SCRIPT_CONTEXT_HASH = 0;
 
+    static char BACKTRACE_ERROR_HANDLER_KEY;
+    static int BacktraceErrorHandler(lua_State* L);
+
     const char META_TABLE_RESOLVE_PATH[]             = "__resolve_path";
     const char META_TABLE_GET_URL[]                  = "__get_url";
     const char META_TABLE_GET_USER_DATA[]            = "__get_user_data";
@@ -211,6 +214,11 @@ namespace dmScript
         DM_LUA_STACK_CHECK(L, 0);
 
         luaL_openlibs(L);
+
+        // The registry shares the cached traceback handler with coroutines in this VM.
+        lua_pushlightuserdata(L, &BACKTRACE_ERROR_HANDLER_KEY);
+        lua_pushcfunction(L, BacktraceErrorHandler);
+        lua_rawset(L, LUA_REGISTRYINDEX);
 
         // To support 'math.mod' even though it's been deprecated in 5.1 and removed in 5.2
         lua_getglobal(L, "math");
@@ -837,36 +845,38 @@ namespace dmScript
         return type_hash;
     }
 
+    uint32_t GetUserdataTypeHash(lua_State* L, int user_data_index)
+    {
+        // Stack shown for user_data_index == -1. The user data stays in its original slot.
+        // [-1] user data
+        if (!lua_getmetatable(L, user_data_index))
+        {
+            return 0;
+        }
+        // [-1] meta table
+        // [-2] user data
+
+        lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
+        // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
+        // [-2] meta table
+        // [-3] user data
+
+        lua_rawget(L, -2);
+        // [-1] type hash
+        // [-2] meta table
+        // [-3] user data
+
+        const uint32_t type_hash = (uint32_t)lua_tointeger(L, -1);
+        lua_pop(L, 2);
+        // [-1] user data
+
+        return type_hash;
+    }
+
     uint32_t GetUserType(lua_State* L, int user_data_index)
     {
         DM_LUA_STACK_CHECK(L, 0);
-        lua_pushvalue(L, user_data_index);
-        // [-1] user data
-        lua_Integer type_hash = 0;
-        if (lua_type(L, -1) == LUA_TUSERDATA)
-        {
-            if (lua_getmetatable(L, -1))
-            {
-                // [-1] meta table
-                // [-2] user data
-
-                lua_pushinteger(L, SCRIPT_METATABLE_TYPE_HASH_KEY);
-                // [-1] SCRIPT_METATABLE_TYPE_HASH_KEY
-                // [-2] meta table
-                // [-3] user data
-
-                lua_rawget(L, -2);
-                // [-1] type hash
-                // [-2] meta table
-                // [-3] user data
-
-                type_hash = lua_tointeger(L, -1);
-                lua_pop(L, 2);
-                // [-1] user data
-            }
-        }
-        lua_pop(L, 1);
-        return (uint32_t)type_hash;
+        return lua_type(L, user_data_index) == LUA_TUSERDATA ? GetUserdataTypeHash(L, user_data_index) : 0;
     }
 
     void* ToUserType(lua_State* L, int user_data_index, uint32_t type_hash)
@@ -1077,22 +1087,30 @@ namespace dmScript
         return true;
     }
 
-    bool IsValidInstance(lua_State* L) {
+    // Validate the instance at the top of the stack without consuming it.
+    static bool IsInstanceOnStackValid(lua_State* L)
+    {
+        if (!GetMetaFunction(L, -1, META_TABLE_IS_VALID, sizeof(META_TABLE_IS_VALID) - 1))
+        {
+            return false;
+        }
+
+        lua_pushvalue(L, -2);
+        lua_call(L, 1, 1);
+        const bool result = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+        return result;
+    }
+
+    bool IsValidInstance(lua_State* L)
+    {
         int top = lua_gettop(L);
         (void)top;
         GetInstance(L);
-        if (GetMetaFunction(L, -1, META_TABLE_IS_VALID, sizeof(META_TABLE_IS_VALID) - 1)) {
-            lua_pushvalue(L, -2);
-            lua_call(L, 1, 1);
-            assert(top + 2 == lua_gettop(L));
-            bool result = lua_toboolean(L, -1);
-            lua_pop(L, 2);
-            assert(top == lua_gettop(L));
-            return result;
-        }
+        const bool result = IsInstanceOnStackValid(L);
         lua_pop(L, 1);
         assert(top == lua_gettop(L));
-        return false;
+        return result;
     }
 
     void SetContextValue(HContext context)
@@ -1667,16 +1685,29 @@ namespace dmScript
         return 1;
     }
 
-    static int PCallInternal(lua_State* L, int nargs, int nresult, int in_error_handler) {
-        lua_pushcfunction(L, BacktraceErrorHandler);
+    static int PCallInternal(lua_State* L, int nargs, int nresult, int in_error_handler)
+    {
+        lua_pushlightuserdata(L, &BACKTRACE_ERROR_HANDLER_KEY);
+        lua_rawget(L, LUA_REGISTRYINDEX);
+        if (lua_tocfunction(L, -1) != BacktraceErrorHandler)
+        {
+            // PCall also accepts Lua states created outside dmScript.
+            lua_pop(L, 1);
+            lua_pushcfunction(L, BacktraceErrorHandler);
+        }
+
         int err_index = lua_gettop(L) - nargs - 1;
         lua_insert(L, err_index);
         int result = lua_pcall(L, nargs, nresult, err_index);
         lua_remove(L, err_index);
-        if (result == LUA_ERRMEM) {
-            lua_pop(L, 1);  // Pop BacktraceErrorHandler since it will not be called on OOM
+        if (result == LUA_ERRMEM)
+        {
+            // Lua skips BacktraceErrorHandler on OOM, leaving the VM's error value on top.
+            lua_pop(L, 1);
             dmLogError("Lua memory allocation error.");
-        } else if (result != 0) {
+        }
+        else if (result != 0)
+        {
             // extract the individual fields for printing and passing
             lua_getfield(L, -1, "error");
             lua_getfield(L, -2, "traceback");
@@ -2132,20 +2163,42 @@ namespace dmScript
             return false;
         }
 
-        lua_pushvalue(L, -1);
-        // [-5] old instance
-        // [-4] context table
-        // [-3] callback
-        // [-2] self
+        // A globals metatable can redirect the write or change the metatable itself.
+        const bool has_globals_metatable = lua_getmetatable(L, LUA_GLOBALSINDEX) != 0;
+        if (has_globals_metatable)
+        {
+            lua_pop(L, 1);
+        }
+
+        // Store the active instance while keeping self as the first argument.
+        lua_pushinteger(L, (lua_Integer)INSTANCE_NAME_HASH);
+        lua_pushvalue(L, -2);
+        // [-6] old instance
+        // [-5] context table
+        // [-4] callback
+        // [-3] self
+        // [-2] INSTANCE_NAME_HASH
         // [-1] self
 
-        SetInstance(L);
+        bool is_valid;
+        if (has_globals_metatable)
+        {
+            lua_settable(L, LUA_GLOBALSINDEX);
+            // Validate the instance actually installed by the globals metatable.
+            is_valid = IsValidInstance(L);
+        }
+        else
+        {
+            lua_rawset(L, LUA_GLOBALSINDEX);
+            is_valid = IsInstanceOnStackValid(L);
+        }
+
         // [-4] old instance
         // [-3] context table
         // [-2] callback
         // [-1] self
 
-        if (!IsInstanceValid(L))
+        if (!is_valid)
         {
             lua_pop(L, 3);
             // [-1] old instance
@@ -2182,14 +2235,14 @@ namespace dmScript
         // [-2] callback
         // [-1] self
 
-        int user_args_start = lua_gettop(L);
-
+        // Count self plus any arguments pushed by fn.
+        int number_of_arguments = 1;
         if (fn)
+        {
+            int user_args_start = lua_gettop(L);
             fn(L, user_context);
-
-        int user_args_end = lua_gettop(L);
-
-        int number_of_arguments = 1 + user_args_end - user_args_start; // instance + number of arguments that the user pushed
+            number_of_arguments += lua_gettop(L) - user_args_start;
+        }
 
         int ret;
         {

@@ -233,6 +233,15 @@ namespace dmGameSystem
                     result = dmRender::RecordDefaultRenderCommands(render_context, frame, info, clear_color);
                 }
             }
+
+            dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
+            if (result == dmRender::RENDER_FRAME_OK &&
+                (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0))
+            {
+                // PostUpdate cancels the unsubmitted frame and releases its captured resources.
+                return true;
+            }
+
             if (result != dmRender::RENDER_FRAME_OK)
             {
                 // Do not publish a valid-looking prefix after Lua/allocation failure.
@@ -253,9 +262,12 @@ namespace dmGameSystem
         }
     }
 
-    void PresentFrame(HContext context)
+    void PresentFrame(HContext context, bool frame_begun)
     {
-        dmGraphics::Flip(dmRender::GetGraphicsContext(context->m_Params.m_RenderContext));
+        if (frame_begun)
+        {
+            dmGraphics::Flip(dmRender::GetGraphicsContext(context->m_Params.m_RenderContext));
+        }
         context->m_GraphicsFramePending = false;
     }
 
