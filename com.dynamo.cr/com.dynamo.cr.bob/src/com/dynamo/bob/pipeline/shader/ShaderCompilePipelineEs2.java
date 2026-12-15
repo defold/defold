@@ -132,9 +132,12 @@ final class ShaderCompilePipelineEs2 {
                 File file = failure == null ? original.preRemapSpirv
                         : variant.optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, LOOP_PASSES);
                 ShaderCompilePipeline.loadSpirv(module, file);
-                // Check the stage before merging can hide a disabled fragment sampler.
-                if (failure != null && hasUnreflectedSampler(module, original)) {
-                    pipeline.checkResult(original.desc.resourcePath, failure);
+                // Check before merging, which can hide a binding that is active
+                // in the other stage but was optimized out of this one.
+                if (failure != null) {
+                    SPIRVReflector reflected = getStageReflection(original);
+                    checkBindings(original, failure, "sampler", reflected.getTextures(), module.spirvReflector.getTextures());
+                    checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
                 }
                 module.shaderInfo = original.shaderInfo;
             }
@@ -162,14 +165,16 @@ final class ShaderCompilePipelineEs2 {
         return module.spirvReflector;
     }
 
-    private static boolean hasUnreflectedSampler(ShaderModule variant, ShaderModule original) {
-        List<Shaderc.ShaderResource> textures = getStageReflection(original).getTextures();
-        for (Shaderc.ShaderResource texture : variant.spirvReflector.getTextures()) {
-            if (textures.stream().noneMatch(t -> t.nameHash == texture.nameHash)) {
-                return true;
+    private void checkBindings(ShaderModule original, Result failure, String kind,
+                               List<Shaderc.ShaderResource> reflected, List<Shaderc.ShaderResource> retry) throws CompileExceptionError {
+        for (Shaderc.ShaderResource binding : retry) {
+            if (reflected.stream().noneMatch(r -> r.nameHash == binding.nameHash)) {
+                String error = pipeline.intermediateResourceToProjectPath(
+                        new String(failure.stdOutErr, StandardCharsets.UTF_8), original.desc.resourcePath);
+                throw new CompileExceptionError("The GLSL ES 1.00 loop fallback requires " + kind + " '" + binding.name
+                        + "', which is missing from this stage's reflection.\n" + error);
             }
         }
-        return false;
     }
 
     private static String disableLimitOption(String limits, String option) throws CompileExceptionError {
@@ -203,12 +208,12 @@ final class ShaderCompilePipelineEs2 {
 
     private Result validateStage(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
         File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
-        // The build and editor paths convert arrays after cross-compilation.
-        // Validate the same page samplers while leaving their variant metadata intact.
         String glsl = new String(source, StandardCharsets.UTF_8);
         // glslang accepts gl_FragData directly but rejects the draw-buffers
         // directive required by WebGL 1. Omit it only from this validation copy.
         glsl = glsl.replace("#extension GL_EXT_draw_buffers : require", "");
+        // The build and editor paths convert arrays after cross-compilation.
+        // Validate the same page samplers while leaving their variant metadata intact.
         if (glsl.contains("sampler2DArray")) {
             ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
                     glsl, pipeline.options.maxPageCount, LANGUAGE);

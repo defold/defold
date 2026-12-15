@@ -406,6 +406,63 @@ public class ShaderCompilePipelineEs2Test {
         }
     }
 
+    // Checks that an ES 1.00 retry cannot reintroduce a disabled block that conflicts with a vertex uniform.
+    @Test
+    public void testGles100RejectsUnreflectedUniformBlock() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                uniform VertexParams { mat4 vp; } params;
+                void main() { gl_Position = params.vp * position; }
+                """;
+        String fs = """
+                #version 140
+                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                uniform FragmentParams { vec4 dead; } params;
+                out vec4 color;
+                void main() {
+                    bool enabled = false;
+                    if (info.x > 0.5) enabled = false;
+                    vec4 total = info;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        total += lights[i];
+                    }
+                    color = total;
+                    if (enabled) color *= params.dead;
+                }
+                """;
+        try {
+            compileProgram(vs, fs);
+            fail("Expected Bob to reject the unreflected FragmentParams block");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("FragmentParams"));
+        }
+    }
+
+    // Checks that the ES 1.00 fragment retry sees shared blocks removed from merged fragment reflection.
+    @Test
+    public void testGles100SharedBlockWithFragmentRetry() throws Exception {
+        compileProgram("""
+                #version 140
+                in vec4 position;
+                uniform LightBuffer { vec4 lights[8]; vec4 info; } light;
+                void main() { gl_Position = position * light.info; }
+                """, """
+                #version 140
+                uniform LightBuffer { vec4 lights[8]; vec4 info; } light;
+                out vec4 color;
+                void main() {
+                    vec4 total = light.info;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(light.info.w)) break;
+                        total += light.lights[i];
+                    }
+                    color = total;
+                }
+                """);
+    }
+
     // Checks nested vertex loops in ES 1.00 and preserves the merged uniform binding across stages (#12866).
     @Test
     public void testGles100NestedVertexLoops() throws Exception {
