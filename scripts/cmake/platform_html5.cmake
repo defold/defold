@@ -76,6 +76,9 @@ else()
     -sMIN_FIREFOX_VERSION=58
     -sMIN_SAFARI_VERSION=110100
     -sMIN_CHROME_VERSION=66)
+  # Emscripten 4.0.6's legacy browser lowering miscompiles float-to-int boundaries.
+  # Keep this workaround until the SDK and browser baseline are updated.
+  target_compile_options(defold_sdk INTERFACE -mno-nontrapping-fptoint)
 endif()
 
 # WebGPU support
@@ -96,6 +99,10 @@ list(APPEND _DEFOLD_EM_LINK_OPTS -sWASM=1 -sALLOW_MEMORY_GROWTH=1)
 
 if(_DEFOLD_WITH_PTHREAD)
   list(APPEND _DEFOLD_EM_LINK_OPTS -pthread)
+  if(NOT DM_DISABLE_THREADS)
+    # Startup can join the shared worker and both optional datastore workers before yielding to the browser.
+    list(APPEND _DEFOLD_EM_LINK_OPTS -sPTHREAD_POOL_SIZE=3)
+  endif()
 endif()
 
 if(WITH_ASAN AND TARGET_PLATFORM MATCHES "^wasm")

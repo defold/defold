@@ -10,11 +10,11 @@ local function assert_error(func)
     assert(not r)
 end
 
-local function test_create_get_atlas(self, test_anim)
+local function test_create_get_atlas(self, test_anim, texture)
     local test_geo = make_quad(128, 128, 0, 0)
 
     local atlas_id = resource.create_atlas("/test_create.texturesetc", {
-        texture = self.valid_texture_path,
+        texture = texture,
         animations = {test_anim},
         geometries = {test_geo}
     })
@@ -181,8 +181,10 @@ function init(self)
     self.valid_texture_path = "/resource/__tile_valid_tilesource.texturec"
 
     -- valid tests
-    test_create_get_atlas(self, make_anim("test_anim", 128, 128, { 1 }))
-    test_create_get_atlas(self, make_anim_from_startend("test_anim", 128, 128, 1, 2))
+    test_create_get_atlas(self, make_anim("test_anim", 128, 128, { 1 }), self.valid_texture_path)
+    test_create_get_atlas(self, make_anim_from_startend("test_anim", 128, 128, 1, 2), self.valid_texture_path)
+    test_create_get_atlas(self, make_anim("test_anim", 128, 128, { 1 }), hash(self.valid_texture_path))
+    test_create_get_atlas(self, make_anim_from_startend("test_anim", 128, 128, 1, 2), hash(self.valid_texture_path))
     test_create_release_atlas(self)
     test_get_set_atlas(self)
     test_get_atlas_frames_non_contiguous(self)

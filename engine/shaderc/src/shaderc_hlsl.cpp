@@ -402,9 +402,15 @@ namespace dmShaderc
 
             dmhash_t resource_name_hash = dmHashString64(bindDesc.Name);
             memset(&resource_entries[i], 0, sizeof(HLSLResourceMapping));
-            resource_entries[i].m_Name = bindDesc.Name;
+            // The compile result outlives the DXC reflection object.
+            resource_entries[i].m_Name = strdup(bindDesc.Name);
             resource_entries[i].m_NameHash = resource_name_hash;
             resource_entries[i].m_RootParameterIndex = i;
+            if (bindDesc.Type == D3D_SIT_TEXTURE)
+            {
+                resource_entries[i].m_SrvDimension = (uint8_t) bindDesc.Dimension;
+                resource_entries[i].m_SrvReturnType = (uint8_t) bindDesc.ReturnType;
+            }
 
             // 1. try to find the resource by name hash
             const ShaderResource* resource = FindShaderResourceUniform(context, resource_name_hash);

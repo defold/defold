@@ -13,6 +13,11 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include <input/input.h>
+extern "C" {
+#include <lua/lualib.h>
+}
+#include "../components/comp_factory.h"
 #include "../geometry.h"
 #include "../scripts/script_window.h"
 
@@ -177,7 +182,7 @@ TEST_F(SoundTest, UpdateSoundResource)
     GetResourceProperty(go, comp_name, prop_name, &soundata_hash);
 
     HResourceDescriptor descp = dmResource::FindByHash(m_Factory, soundata_hash);
-    dmLogInfo("Original size: %d", descp->m_ResourceSize);
+    dmLogInfo("Original size: %d", ResourceDescriptorGetResourceSize(descp));
     ASSERT_EQ(42270+32, dmResource::GetResourceSize(descp));  // valid.wav. Size returned is always +16 from size of wav: sound_data->m_Size + sizeof(SoundData) from sound_null.cpp;
 
     // Update sound component with custom buffer from lua. See set_sound.script:update()
@@ -187,8 +192,8 @@ TEST_F(SoundTest, UpdateSoundResource)
     // Check the size of the updated resource
 
     descp = dmResource::FindByHash(m_Factory, soundata_hash);
-    dmLogInfo("New size: %d", descp->m_ResourceSize);
-    ASSERT_EQ(98510+32, descp->m_ResourceSize);  // replacement.wav. Size returned is always +16 from size of wav: sound_data->m_Size + sizeof(SoundData) from sound_null.cpp;
+    dmLogInfo("New size: %d", ResourceDescriptorGetResourceSize(descp));
+    ASSERT_EQ(98510 + 32, ResourceDescriptorGetResourceSize(descp));  // replacement.wav. Size returned is always +16 from size of wav: sound_data->m_Size + sizeof(SoundData) from sound_null.cpp;
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 
@@ -497,7 +502,7 @@ TEST_F(SpriteTest, QuadVertexData)
     const uint32_t flips[] = {0, 1, 2, 3, 0};
 
     void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    dmRender::RenderContext* render_context = (dmRender::RenderContext*)m_RenderContext;
+    dmRender::HRenderContext render_context = (dmRender::HRenderContext)m_RenderContext;
     struct QuadLayout
     {
         bool m_UVFirst;
@@ -533,7 +538,7 @@ TEST_F(SpriteTest, QuadVertexData)
         position_attribute.m_Values.m_BinaryValues.m_Data = (uint8_t*)&default_position;
         position_attribute.m_Values.m_BinaryValues.m_Count = sizeof(default_position);
         dmRender::SetMaterialProgramAttributes(material, &position_attribute, 1);
-        render_context->m_Material = material;
+        dmRender::TestSetMaterial(render_context, material);
 
         dmGraphics::HVertexDeclaration declaration = dmRender::GetVertexDeclaration(material);
         const uint32_t stride = dmGraphics::GetVertexDeclarationStride(declaration);
@@ -550,13 +555,13 @@ TEST_F(SpriteTest, QuadVertexData)
             ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
             RenderCollection(m_RenderContext, m_Collection);
 
-            dmRender::BufferedRenderBuffer* vertex_buffer = 0;
-            dmRender::BufferedRenderBuffer* index_buffer = 0;
+            dmRender::HBufferedRenderBuffer vertex_buffer = 0;
+            dmRender::HBufferedRenderBuffer index_buffer = 0;
             dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
-            ASSERT_EQ(1u, vertex_buffer->m_Buffers.Size());
-            ASSERT_EQ(1u, index_buffer->m_Buffers.Size());
-            ASSERT_EQ(4u * stride, dmGraphics::GetVertexBufferSize(vertex_buffer->m_Buffers[0]));
-            const char* vertex_data = ((dmGraphics::VertexBuffer*)vertex_buffer->m_Buffers[0])->m_Buffer;
+            ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
+            ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(index_buffer));
+            ASSERT_EQ(4u * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
+            const char* vertex_data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertex_buffer, 0));
             uint32_t flip = flips[f] ^ animation.m_FlipHorizontal ^ (animation.m_FlipVertical << 1);
             for (uint32_t v = 0; v < 4; ++v)
             {
@@ -570,12 +575,12 @@ TEST_F(SpriteTest, QuadVertexData)
             }
 
             const uint16_t expected_indices[] = {0, 3, 2, 0, 2, 1};
-            ASSERT_EQ(sizeof(expected_indices), dmGraphics::GetIndexBufferSize(index_buffer->m_Buffers[0]));
-            const char* index_data = ((dmGraphics::IndexBuffer*)index_buffer->m_Buffers[0])->m_Buffer;
+            ASSERT_EQ(sizeof(expected_indices), dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(index_buffer, 0)));
+            const char* index_data = dmGraphics::TestGetIndexBufferData(dmRender::TestGetBufferedBuffer(index_buffer, 0));
             ASSERT_EQ(0, memcmp(expected_indices, index_data, sizeof(expected_indices)));
         }
 
-        render_context->m_Material = 0;
+        dmRender::TestSetMaterial(render_context, 0);
         dmRender::DeleteMaterial(m_RenderContext, material);
         dmGraphics::DeleteProgram(m_GraphicsContext, program);
     }
@@ -615,11 +620,11 @@ TEST_F(SpriteTest, MixedDefaultAndDynamicVertexAttributes)
     ASSERT_NE(dmGraphics::INVALID_STREAM_OFFSET, color_offset);
 
     void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    dmRender::BufferedRenderBuffer* vertex_buffer = 0;
-    dmRender::BufferedRenderBuffer* index_buffer = 0;
+    dmRender::HBufferedRenderBuffer vertex_buffer = 0;
+    dmRender::HBufferedRenderBuffer index_buffer = 0;
     dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
-    ASSERT_EQ(12u * stride, dmGraphics::GetVertexBufferSize(vertex_buffer->m_Buffers[0]));
-    const char* vertex_data = ((dmGraphics::VertexBuffer*)vertex_buffer->m_Buffers[0])->m_Buffer;
+    ASSERT_EQ(12u * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
+    const char* vertex_data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertex_buffer, 0));
     ASSERT_EQ(1.0f, ReadUnalignedFloat(vertex_data + 4 * stride + position_offset + 2 * sizeof(float)));
     for (uint32_t v = 0; v < 12; ++v)
     {
@@ -698,34 +703,34 @@ TEST_F(SpriteTest, RetainedRenderItems)
     options.m_Matrix = Matrix4::orthographic(-128, 128, -128, 128, -10, 10);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    dmRender::RenderContext* context = (dmRender::RenderContext*)m_RenderContext;
-    ASSERT_EQ(3u, context->m_PersistentRenderItems.Size());
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    dmRender::HRenderItem first_item = ((uint64_t)context->m_PersistentRenderItems[0].m_Generation << 32);
-    uint32_t              third_generation = context->m_PersistentRenderItems[2].m_Generation;
-    uint32_t              third_hash = context->m_RenderList[2].m_FrustumHash;
+    dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
+    ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(context));
+    dmRender::HRenderItem first_item = ((uint64_t)dmRender::TestGetPersistentRenderItem(context, 0).m_Generation << 32);
+    uint32_t              third_generation = dmRender::TestGetPersistentRenderItem(context, 2).m_Generation;
+    uint32_t              third_hash = dmRender::TestGetRenderListEntry(context, 2).m_FrustumHash;
 
     dmGameObject::Delete(m_Collection, first, false);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    ASSERT_EQ(3u, context->m_PersistentRenderItems.Size());
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer[0]);
+    ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListEntry(context, 0));
     ASSERT_FALSE(dmRender::Enable(m_RenderContext, first_item, true));
-    ASSERT_EQ(third_generation, context->m_PersistentRenderItems[2].m_Generation);
-    ASSERT_EQ(third_hash, context->m_RenderList[2].m_FrustumHash);
-    ASSERT_EQ(2u, context->m_RenderList[2].m_UserData);
-    ASSERT_EQ(1000.0f, context->m_RenderList[2].m_WorldPosition.getX());
+    ASSERT_EQ(third_generation, dmRender::TestGetPersistentRenderItem(context, 2).m_Generation);
+    ASSERT_EQ(third_hash, dmRender::TestGetRenderListEntry(context, 2).m_FrustumHash);
+    ASSERT_EQ(2u, dmRender::TestGetRenderListEntry(context, 2).m_UserData);
+    ASSERT_EQ(1000.0f, dmRender::TestGetRenderListEntry(context, 2).m_WorldPosition.getX());
 
     dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, "/sprite/texture_transform_sprite.goc", dmHashString64("/replacement"));
     ASSERT_NE((dmGameObject::HInstance)0, replacement);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    ASSERT_EQ(3u, context->m_PersistentRenderItems.Size());
-    ASSERT_EQ(2u, context->m_RenderListSortBuffer.Size());
-    ASSERT_NE((uint32_t)(first_item >> 32), context->m_PersistentRenderItems[0].m_Generation);
+    ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(context));
+    ASSERT_NE((uint32_t)(first_item >> 32), dmRender::TestGetPersistentRenderItem(context, 0).m_Generation);
     ASSERT_FALSE(dmRender::Enable(m_RenderContext, first_item, true));
 
     dmMessage::URL receiver;
@@ -736,10 +741,10 @@ TEST_F(SpriteTest, RetainedRenderItems)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer[0]);
-    ASSERT_FALSE(context->m_PersistentRenderItems[1].m_Enabled);
-    ASSERT_TRUE(context->m_PersistentRenderItems[1].m_Alive);
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
+    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListEntry(context, 0));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(context, 1).m_Enabled);
+    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(context, 1).m_Alive);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -756,31 +761,32 @@ TEST_F(SpriteTest, RetainedRenderItemVisibility)
     options.m_Matrix = Matrix4::orthographic(-10, 10, -10, 10, -10, 10);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    dmRender::RenderContext* context = (dmRender::RenderContext*)m_RenderContext;
-    ASSERT_EQ(1u, context->m_PersistentRenderItems.Size());
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
-    Matrix4                       world_transform = context->m_PersistentRenderItems[0].m_WorldTransform;
+    dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
+    ASSERT_EQ(1u, dmRender::TestGetPersistentRenderItemCount(context));
+    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(context));
+    Matrix4                       world_transform = dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform;
 
     dmGameObject::PropertyOptions property_options;
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instance, dmHashString64("sprite"), dmHashString64("size"), property_options, dmGameObject::PropertyVar(Vector3(200, 200, 0))));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    ASSERT_EQ(1u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(0, memcmp(&world_transform, &context->m_PersistentRenderItems[0].m_WorldTransform, sizeof(world_transform)));
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
+    Matrix4 updated_world_transform = dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&world_transform, &updated_world_transform, sizeof(world_transform)));
 
     dmRender::RenderListBegin(m_RenderContext);
     dmRender::RenderListEnd(m_RenderContext);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
-    ASSERT_TRUE(context->m_PersistentRenderItems[0].m_Alive);
+    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(context));
+    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(context, 0).m_Alive);
 
     dmGameObject::SetPosition(instance, Point3(400, 0, 0));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
-    ASSERT_EQ(0u, context->m_RenderListSortBuffer.Size());
-    ASSERT_EQ(400.0f, context->m_RenderList[0].m_WorldPosition.getX());
+    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(context));
+    ASSERT_EQ(400.0f, dmRender::TestGetRenderListEntry(context, 0).m_WorldPosition.getX());
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -878,16 +884,16 @@ TEST_F(SpriteTest, Slice9FlipGeometry)
 
     void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
     ASSERT_NE((void*)0, sprite_world);
-    dmRender::BufferedRenderBuffer* vertex_buffer = 0;
-    dmRender::BufferedRenderBuffer* index_buffer = 0;
+    dmRender::HBufferedRenderBuffer vertex_buffer = 0;
+    dmRender::HBufferedRenderBuffer index_buffer = 0;
     dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
     ASSERT_NE((void*)0, vertex_buffer);
-    ASSERT_EQ(1u, vertex_buffer->m_Buffers.Size());
+    ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
 
     const uint32_t vertex_count = 16;
-    dmGraphics::HVertexBuffer vertex_buffer_handle = vertex_buffer->m_Buffers[0];
+    dmGraphics::HVertexBuffer vertex_buffer_handle = dmRender::TestGetBufferedBuffer(vertex_buffer, 0);
     ASSERT_EQ(vertex_count * vertex_stride, dmGraphics::GetVertexBufferSize(vertex_buffer_handle));
-    const char* vertex_data = ((dmGraphics::VertexBuffer*)vertex_buffer_handle)->m_Buffer;
+    const char* vertex_data = dmGraphics::TestGetVertexBufferData(vertex_buffer_handle);
 
     // Original margins are left=10, top=20, right=30, bottom=40. Both
     // flips move the right/bottom margins to the left/top respectively,
@@ -901,9 +907,9 @@ TEST_F(SpriteTest, Slice9FlipGeometry)
         ASSERT_NEAR(expected_y[i / 4], ReadUnalignedFloat(position + sizeof(float)), EPSILON);
     }
 
-    ASSERT_EQ(1u, index_buffer->m_Buffers.Size());
-    ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(index_buffer->m_Buffers[0]));
-    const char* index_data = ((dmGraphics::IndexBuffer*)index_buffer->m_Buffers[0])->m_Buffer;
+    ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(index_buffer));
+    ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(index_buffer, 0)));
+    const char* index_data = dmGraphics::TestGetIndexBufferData(dmRender::TestGetBufferedBuffer(index_buffer, 0));
     ASSERT_EQ(0, memcmp(dmGameSystem::GetSlice9Indices(), index_data, dmGameSystem::SLICE9_INDEX_COUNT * sizeof(uint16_t)));
 
     geometry.m_PivotX = old_pivot_x;
@@ -964,12 +970,12 @@ TEST_F(SpriteTest, Slice9AnimationFlips)
             ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
             ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
             RenderCollection(m_RenderContext, m_Collection);
-            dmRender::BufferedRenderBuffer* vertices = 0;
-            dmRender::BufferedRenderBuffer* indices = 0;
+            dmRender::HBufferedRenderBuffer vertices = 0;
+            dmRender::HBufferedRenderBuffer indices = 0;
             dmGameSystem::GetSpriteWorldRenderBuffers(world, &vertices, &indices);
-            ASSERT_EQ(1u, vertices->m_Buffers.Size());
-            ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT * stride, dmGraphics::GetVertexBufferSize(vertices->m_Buffers[0]));
-            const char* data = ((dmGraphics::VertexBuffer*)vertices->m_Buffers[0])->m_Buffer;
+            ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertices));
+            ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertices, 0)));
+            const char* data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertices, 0));
             const uint32_t flip = animation_flip ^ component_flip;
             for (uint32_t i = 0; i < dmGameSystem::SLICE9_VERTEX_COUNT; ++i)
             {
@@ -1012,8 +1018,8 @@ TEST_F(SpriteTest, RenderScriptMaterialOverrideGrowsVertexBuffer)
 {
     dmHashEnableReverseHash(true);
 
-    dmRender::RenderContext* render_context_ptr = (dmRender::RenderContext*) m_RenderContext;
-    render_context_ptr->m_MultiBufferingRequired = 1;
+    dmRender::HRenderContext render_context_ptr = (dmRender::HRenderContext) m_RenderContext;
+    dmRender::TestSetMultiBufferingRequired(render_context_ptr, 1);
 
     dmGameSystem::MaterialResource* mat4_material_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/attribute_stride_mat4.materialc", (void**) &mat4_material_resource));
@@ -1067,11 +1073,11 @@ TEST_F(SpriteTest, RenderScriptMaterialOverrideGrowsVertexBuffer)
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, m_UpdateContext.m_DT));
     ASSERT_EQ(required_capacity, dmGameSystem::GetSpriteWorldVertexBufferCapacity(sprite_world));
 
-    dmRender::BufferedRenderBuffer* vertex_buffer = 0;
-    dmRender::BufferedRenderBuffer* index_buffer = 0;
+    dmRender::HBufferedRenderBuffer vertex_buffer = 0;
+    dmRender::HBufferedRenderBuffer index_buffer = 0;
     dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
-    ASSERT_EQ(1u, vertex_buffer->m_Buffers.Size());
-    ASSERT_EQ(required_capacity, dmGraphics::GetVertexBufferSize(vertex_buffer->m_Buffers[0]));
+    ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
+    ASSERT_EQ(required_capacity, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
 
     dmRender::DeleteRenderScriptInstance(render_script_instance);
     dmRender::DeleteRenderScript(m_RenderContext, render_script);
@@ -1323,16 +1329,16 @@ TEST_F(SpriteTest, UnitScaleTransform)
         Vector3(1, 1, 2),
         Vector3(1, 1, 1),
     };
-    dmRender::RenderContext*      context = (dmRender::RenderContext*)m_RenderContext;
+    dmRender::HRenderContext      context = (dmRender::HRenderContext)m_RenderContext;
     dmGameObject::PropertyOptions options;
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(scales); ++i)
     {
         ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instance, dmHashString64("sprite"), dmHashString64("scale"), options, dmGameObject::PropertyVar(scales[i])));
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        ASSERT_EQ(1u, context->m_PersistentRenderItems.Size());
+        ASSERT_EQ(1u, dmRender::TestGetPersistentRenderItemCount(context));
         Matrix4        expected = dmGameObject::GetWorldMatrix(instance) * Matrix4::scale(scales[i]);
-        const Matrix4& actual = context->m_PersistentRenderItems[0].m_WorldTransform;
+        const Matrix4& actual = dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform;
         for (uint32_t column = 0; column < 4; ++column)
             for (uint32_t row = 0; row < 4; ++row)
                 ASSERT_NEAR(expected.getElem(column, row), actual.getElem(column, row), EPSILON);
@@ -1469,14 +1475,14 @@ TEST_F(ParticleFxTest, FrustumCullsParticleEmitters)
     dmGameObject::Render(m_Collection);
     dmRender::RenderListEnd(m_RenderContext);
 
-    dmRender::RenderContext* render_context_ptr = (dmRender::RenderContext*)m_RenderContext;
+    dmRender::HRenderContext render_context_ptr = (dmRender::HRenderContext)m_RenderContext;
     void* particlefx_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("particlefxc")));
     ASSERT_NE((void*)0, particlefx_world);
 
     uint32_t particle_dispatch = UINT32_MAX;
-    for (uint32_t i = 0; i < render_context_ptr->m_RenderListDispatch.Size(); ++i)
+    for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(render_context_ptr); ++i)
     {
-        if (render_context_ptr->m_RenderListDispatch[i].m_UserData == particlefx_world)
+        if (dmRender::TestGetRenderListDispatch(render_context_ptr, i).m_UserData == particlefx_world)
         {
             particle_dispatch = i;
             break;
@@ -1491,9 +1497,9 @@ TEST_F(ParticleFxTest, FrustumCullsParticleEmitters)
 
     uint32_t inside_count = 0;
     uint32_t outside_count = 0;
-    for (uint32_t i = 0; i < render_context_ptr->m_RenderList.Size(); ++i)
+    for (uint32_t i = 0; i < dmRender::TestGetRenderListCount(render_context_ptr); ++i)
     {
-        dmRender::RenderListEntry& entry = render_context_ptr->m_RenderList[i];
+        const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(render_context_ptr, i);
         if (entry.m_Dispatch != particle_dispatch)
             continue;
 
@@ -1560,6 +1566,33 @@ TEST_F(WindowTest, MouseLock)
     dmHID::Final(hid_context);
     dmHID::DeleteContext(hid_context);
     dmPlatform::DeleteWindow(window);
+}
+
+// Lua sees an applied resize even before the engine delivers a resize event.
+TEST(ScriptWindowTest, SizeBeforeResizeEvent)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_NULL;
+    params.m_Width = 640;
+    params.m_Height = 480;
+    dmGameSystem::ScriptLibContext context;
+    context.m_LuaState = luaL_newstate();
+    luaL_openlibs(context.m_LuaState);
+    context.m_Window = WindowNew();
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(context.m_Window, &params));
+    dmGameSystem::ScriptWindowRegister(context);
+    dmGameSystem::ScriptWindowOnWindowCreated(params.m_Width, params.m_Height);
+
+    EXPECT_TRUE(RunString(context.m_LuaState,
+                          "window.set_size(481, 311)\n"
+                          "local w, h = window.get_size()\n"
+                          "assert(w == 481 and h == 311)\n"));
+
+    dmGameSystem::ScriptWindowFinalize(context);
+    WindowClose(context.m_Window);
+    WindowDelete(context.m_Window);
+    lua_close(context.m_LuaState);
 }
 
 // Verifies the Lua API returns fresh, empty arrays on the null backend, with no synthetic safe-area regions.
@@ -1708,7 +1741,250 @@ TEST_F(WindowTest, Events)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
+// Verifies that a non-function window.set_listener argument is rejected without destroying the
+// current callback, that nil clears the listener, and that a function replaces it.
+// Guards against the use-after-free regression caused by destroying the callback before validation.
+TEST_F(WindowTest, InvalidSetListenerKeepsExistingCallback)
+{
+    dmGameSystem::ScriptLibContext scriptlibcontext;
+    scriptlibcontext.m_Factory         = m_Factory;
+    scriptlibcontext.m_Register        = m_Register;
+    scriptlibcontext.m_LuaState        = dmScript::GetLuaState(m_ScriptContext);
+    scriptlibcontext.m_GraphicsContext = m_GraphicsContext;
+    scriptlibcontext.m_ScriptContext   = m_ScriptContext;
+
+    dmGameSystem::InitializeScriptLibs(scriptlibcontext);
+
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/window/window_invalid_listener.goc", dmHashString64("/window_invalid_listener"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameObject::AcquireInputFocus(m_Collection, go);
+
+    dmGameObject::InputAction input_action;
+    input_action.m_ActionId = dmHashString64("test_action");
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 1.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 2.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    dmGameSystem::OnWindowResized(321, 234);
+
+    input_action.m_Value = 0.0f;
+    dmGameObject::DispatchInput(m_Collection, &input_action, 1);
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+
+    dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+}
+
 /* Factory dynamic and static loading */
+
+class FactoryBindingsTest : public ScriptBaseTest
+{
+    public:
+    FactoryBindingsTest()
+    {
+        SetContentFolder("factory");
+    }
+
+};
+
+// Factory bindings preserve Lua errors and allow the completion callback to start a second load.
+TEST_F(FactoryBindingsTest, ErrorsAndLoadCallbacks)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/target")));
+    dmGameObject::HInstance cancel = Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/cancel"));
+    ASSERT_NE((dmGameObject::HInstance)0, cancel);
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/factory_bindings_test.goc", dmHashString64("/caller")));
+
+    dmGameObject::Delete(m_Collection, cancel, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    WaitForTestsDone(10000, false, 0);
+}
+
+// Accessing self outside the protected callback must not trigger strict global reads or writes.
+TEST_F(FactoryBindingsTest, LoadCallbackBypassesGlobalMetatable)
+{
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    ASSERT_TRUE(RunString(L, "loaded = false\n"
+                          "function test_callback()\n"
+                          "    local caller = msg.url()\n"
+                          "    factory.load('#factory', function(self, url, success)\n"
+                          "        loaded = success and msg.url() == caller\n"
+                          "    end)\n"
+                          "end"));
+    dmGameObject::HInstance caller = dmGameObject::New(m_Collection, "/factory/test_comp.goc");
+    ASSERT_NE((dmGameObject::HInstance)0, caller);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, caller, dmHashString64("/caller")));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+
+    // Update only the factory so the script's regular update does not set self.
+    void* world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("factoryc")));
+    dmGameObject::ComponentsUpdateParams params = { m_Collection, &m_UpdateContext, world, 0 };
+    dmGameObject::ComponentsUpdateResult result = {};
+    ASSERT_TRUE(RunString(L, "accessed = false\n"
+                          "local function unexpected() accessed = true end\n"
+                          "setmetatable(_G, { __index = unexpected, __newindex = unexpected })"));
+    EXPECT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameSystem::CompFactoryUpdate(params, result));
+    ASSERT_TRUE(RunString(L, "setmetatable(_G, nil)\n"
+                          "assert(not accessed)\n"
+                          "assert(loaded)"));
+    dmScript::GetInstanceRaw(L);
+    EXPECT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
+}
+
+// Deleting the caller before completion skips its callback and releases its Lua references.
+TEST_F(FactoryBindingsTest, CallerDeletedBeforeLoadCompletes)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/valid_factory.goc", dmHashString64("/target")));
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    ASSERT_TRUE(RunString(L, "function test_callback()\n"
+                          "    local target = msg.url('/target#factory')\n"
+                          "    local function complete() called = target end\n"
+                          "    pending = setmetatable({complete}, {__mode = 'v'})\n"
+                          "    factory.load(target, complete)\n"
+                          "end"));
+    dmGameObject::HInstance caller = Spawn(m_Factory, m_Collection, "/factory/test_comp.goc", dmHashString64("/caller"));
+    ASSERT_NE((dmGameObject::HInstance)0, caller);
+    dmGameObject::Delete(m_Collection, caller, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(RunString(L, "collectgarbage() assert(pending[1])"));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(RunString(L, "collectgarbage() assert(pending[1] == nil and not called)"));
+}
+
+// A load without a callback must fail before an untracked preloader can be created.
+TEST_F(FactoryBindingsTest, LoadRejectsMissingCallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    url.m_Path = dmHashString64("/go");
+    url.m_Fragment = dmHashString64("factory");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/factory/dynamic_factory_test.goc", url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent component;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &world, &component, 0));
+    ASSERT_EQ(dmGameSystem::COMP_FACTORY_STATUS_UNLOADED, dmGameSystem::CompFactoryGetStatus(world, component));
+
+    dmGameSystem::FactoryLoadRequest request = {};
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_RESULT_LOAD_ERROR, dmGameSystem::CompFactoryLoad(world, component, request));
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_STATUS_UNLOADED, dmGameSystem::CompFactoryGetStatus(world, component));
+}
+
+struct FactoryLoadOnCancel
+{
+    dmGameSystem::HFactoryWorld     m_World;
+    dmGameSystem::HFactoryComponent m_Component;
+    uint32_t                        m_CallbackCount;
+};
+
+static void LoadFactoryOnCancel(void* user_data, dmGameSystem::CompFactoryResult result)
+{
+    FactoryLoadOnCancel* state = (FactoryLoadOnCancel*)user_data;
+    ++state->m_CallbackCount;
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED, result);
+    if (result == dmGameSystem::COMP_FACTORY_RESULT_LOAD_CANCELLED)
+    {
+        dmGameSystem::FactoryLoadRequest retry = { LoadFactoryOnCancel, state };
+        EXPECT_NE(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state->m_World, state->m_Component, retry));
+    }
+}
+
+// Cancellation uses the original callback data even if the caller reuses the request.
+// A load requested from the callback must never run on the next factory in that slot.
+TEST_F(FactoryBindingsTest, LoadDuringCancellation)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    url.m_Path = dmHashString64("/target");
+    url.m_Fragment = dmHashString64("factory");
+    const char* path = "/factory/valid_factory.goc";
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, path, url.m_Path);
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+
+    FactoryLoadOnCancel state = {};
+    dmGameSystem::FactoryLoadRequest request = { LoadFactoryOnCancel, &state };
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &state.m_World, &state.m_Component, 0));
+    ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactoryLoad(state.m_World, state.m_Component, request));
+    FactoryLoadOnCancel other = state;
+    request.m_UserData = &other;
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    EXPECT_EQ(1u, state.m_CallbackCount);
+    EXPECT_EQ(0u, other.m_CallbackCount);
+
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent replacement;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(m_Collection, url, &world, &replacement, 0));
+    ASSERT_EQ(state.m_Component, replacement);
+    EXPECT_EQ(dmGameSystem::COMP_FACTORY_STATUS_LOADED, dmGameSystem::CompFactoryGetStatus(world, replacement));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    EXPECT_EQ(1u, state.m_CallbackCount);
+}
+
+TEST_F(FactoryBindingsTest, FailedSpawnsLeaveRoomForRetry)
+{
+    const uint32_t capacity = 2;
+    dmGameObject::HCollection collection = dmGameObject::NewCollection("factory_retry", m_Factory, m_Register, capacity, 0);
+    ASSERT_TRUE(dmGameObject::Init(collection));
+    dmMessage::URL url;
+    url.m_Socket = dmGameObject::GetMessageSocket(collection);
+    url.m_Path = dmHashString64("/go");
+    url.m_Fragment = dmHashString64("factory");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, collection, "/factory/dynamic_factory_test.goc", url.m_Path));
+    dmGameSystem::HFactoryWorld world;
+    dmGameSystem::HFactoryComponent component;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameSystem::CompFactoryResolve(collection, url, &world, &component, 0));
+
+    dmGameObject::HInstance spawned;
+    const dmhash_t id = dmHashString64("/child");
+    const Point3 position(0.0f);
+    const Quat rotation = Quat::identity();
+    const Vector3 scale(1.0f);
+    // Either failure would exhaust the collection if each attempt kept its index.
+    for (uint32_t i = 0; i < capacity; ++i)
+    {
+        ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactorySetPrototype(world, component, "/factory/missing.goc"));
+        EXPECT_EQ(dmGameObject::RESULT_RESOURCE_ERROR, dmGameSystem::CompFactorySpawn(world, component, collection, id, position, rotation, scale, 0, &spawned));
+        ASSERT_EQ(dmGameSystem::COMP_FACTORY_RESULT_OK, dmGameSystem::CompFactorySetPrototype(world, component, "/factory/empty.goc"));
+        EXPECT_EQ(dmGameObject::RESULT_IDENTIFIER_IN_USE, dmGameSystem::CompFactorySpawn(world, component, collection, url.m_Path, position, rotation, scale, 0, &spawned));
+    }
+
+    EXPECT_EQ(dmGameObject::RESULT_OK, dmGameSystem::CompFactorySpawn(world, component, collection, id, position, rotation, scale, 0, &spawned));
+    EXPECT_NE((dmGameObject::HInstance)0, dmGameObject::GetInstanceFromIdentifier(collection, id));
+    dmGameObject::DeleteCollection(collection);
+}
 
 TEST_P(FactoryTest, Test)
 {
@@ -2340,6 +2616,36 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
 
 /* Collection factory dynamic and static loading */
 
+static bool WaitForCollectionFactoryLoad(lua_State* L, dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context)
+{
+    // The test can run thousands of updates before the resource worker gets scheduled.
+    const uint32_t timeout_seconds = 5;
+    const uint64_t deadline = dmTime::GetMonotonicTime() + timeout_seconds * 1000000;
+    bool tests_done = false;
+    while (!tests_done)
+    {
+        if (dmTime::GetMonotonicTime() >= deadline)
+        {
+            dmLogError("Timed out after %u seconds waiting for the collection factory load callback.", timeout_seconds);
+            break;
+        }
+
+        if (!dmGameObject::Update(collection, update_context) || !dmGameObject::PostUpdate(collection))
+        {
+            dmLogError("Failed to update the collection while waiting for the factory to load.");
+            break;
+        }
+
+        lua_getglobal(L, "tests_done");
+        tests_done = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    }
+
+    // A fatal assertion skips TearDown and leaves the resource socket registered.
+    EXPECT_TRUE(tests_done);
+    return tests_done;
+}
+
 TEST_P(CollectionFactoryTest, Test)
 {
     const char* resource_path[] = {
@@ -2421,15 +2727,12 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            dmhash_t last_object_id = i == 0 ? dmHashString64("/collection1/go") : dmHashString64("/collection3/go");
-            for(;;)
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
             {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
             }
+
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2508,14 +2811,10 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            dmhash_t last_object_id = dmHashString64("/collection6/go");
-            for(;;)
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
             {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
             }
 
             // The factory holds the prototype resource
@@ -2607,14 +2906,10 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            dmhash_t last_object_id = dmHashString64("/collection3/go");
-            for(;;)
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
             {
-                if(dmGameObject::GetInstanceFromIdentifier(m_Collection, last_object_id) != 0x0)
-                    break;
-                ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-                ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-                dmGameObject::PostUpdate(m_Register);
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
             }
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2861,8 +3156,7 @@ TEST_P(DrawCountTest, DrawCount)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-/* Gamepad connected */
-
+// Both script types must receive connection metadata, including when a real binding also requests raw input.
 TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
 {
     dmGameSystem::ScriptLibContext scriptlibcontext;
@@ -2884,38 +3178,88 @@ TEST_F(GamepadConnectedTest, TestGamepadConnectedInputEvent)
 
     dmGameObject::AcquireInputFocus(m_Collection, go);
 
-    // test gamepad connected with device name and connected flag
-    dmGameObject::InputAction input_action_connected;
-    input_action_connected.m_ActionId = dmHashString64("gamepad_connected");
-    input_action_connected.m_GamepadConnected = 1;
-    input_action_connected.m_Count = dmStrlCpy(input_action_connected.m_Text, "null_device", sizeof(input_action_connected.m_Text));
-    dmGameObject::UpdateResult res = dmGameObject::DispatchInput(m_Collection, &input_action_connected, 1);
+    dmGameObject::InputAction actions[4];
+    dmGameObject::InputAction& mapped = actions[0];
+    mapped.m_ActionId = dmHashString64("gamepad_connected");
+    mapped.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    mapped.m_IsGamepad = 1;
+    mapped.m_GamepadConnected = 1;
+    mapped.m_GamepadGuid.m_Bus = 3;
+    mapped.m_GamepadGuid.m_CRC16 = 0xabcd;
+    mapped.m_GamepadGuid.m_Vendor = 0x1234;
+    mapped.m_GamepadGuid.m_Product = 0x5678;
+    mapped.m_GamepadGuid.m_Version = 0x0102;
+    mapped.m_Count = dmStrlCpy(mapped.m_Text, "null_device", sizeof(mapped.m_Text));
+    mapped.m_HasText = mapped.m_Count > 0;
 
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
+    dmGameObject::InputAction& unmapped = actions[1];
+    unmapped = mapped;
+    unmapped.m_ActionId = dmHashString64("gamepad_connected_unknown");
+    unmapped.m_GamepadIndex = 1;
+    unmapped.m_GamepadUnknown = 1;
+    unmapped.m_GamepadGuid.m_Product = 0x5679;
+
+    dmGameObject::InputAction& empty = actions[2];
+    empty.m_ActionId = dmHashString64("gamepad_connected_0");
+    empty.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    empty.m_IsGamepad = 1;
+    empty.m_GamepadConnected = 1;
+
+    dmGameObject::InputAction& raw = actions[3];
+    raw.m_ActionId = dmHashString64("gamepad_raw");
+    raw.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
+    raw.m_IsGamepad = 1;
+    raw.m_GamepadIndex = unmapped.m_GamepadIndex;
+    raw.m_GamepadUnknown = 1;
+    raw.m_HasGamepadPacket = 1;
+    raw.m_GamepadPacket.m_Axis[0] = 0.5f;
+    const uint32_t last_button = dmHID::MAX_GAMEPAD_BUTTON_COUNT - 1;
+    raw.m_GamepadPacket.m_Buttons[last_button / 32] = 1u << (last_button % 32);
+    raw.m_GamepadPacket.m_Hat[0] = 2;
+
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, actions, DM_ARRAY_SIZE(actions)));
+
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_CONNECTED, "gamepad_combined" },
+        { dmInputDDF::GAMEPAD_RAW, "gamepad_combined" },
+    };
+    dmInputDDF::InputBinding input_binding = {};
+    input_binding.m_GamepadTrigger.m_Data = triggers;
+    input_binding.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_InputContext);
+    dmInput::SetBinding(binding, &input_binding);
+
+    dmHID::HGamepad gamepad = dmHID::GetGamepad(m_HidContext, 0);
+    dmHID::SetGamepadConnectivity(m_HidContext, 0, true);
+    dmHID::SetGamepadAxis(gamepad, 0, 0.75f);
+    dmHID::SetGamepadButton(gamepad, last_button, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+
+    dmHID::SetGamepadAxis(gamepad, 0, -0.5f);
+    dmHID::SetGamepadButton(gamepad, last_button, false);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, m_InputContext));
+    dmInput::DeleteBinding(binding);
+
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    // test gamepad connected with empty device name
-    dmGameObject::InputAction input_action_empty;
-    input_action_empty.m_ActionId = dmHashString64("gamepad_connected_0");
-    input_action_empty.m_Count = 0;
-    input_action_empty.m_GamepadConnected = 1;
-    res = dmGameObject::DispatchInput(m_Collection, &input_action_empty, 1);
+    lua_State* L = scriptlibcontext.m_LuaState;
+    lua_getglobal(L, "gamepad_input_counts");
+    ASSERT_TRUE(lua_istable(L, -1));
+    const char* components[] = { "script", "gui" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(components); ++i)
+    {
+        dmScript::PushHash(L, dmHashString64(components[i]));
+        lua_gettable(L, -2);
+        ASSERT_EQ((int)DM_ARRAY_SIZE(actions) + 2, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    }
 
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-
-    // test gamepad connected with device name and no connected flag
-    dmGameObject::InputAction input_action_other;
-    input_action_other.m_ActionId = dmHashString64("other_event");
-    input_action_other.m_GamepadConnected = 0;
-    input_action_other.m_Count = dmStrlCpy(input_action_other.m_Text, "null_device", sizeof(input_action_other.m_Text));
-    res = dmGameObject::DispatchInput(m_Collection, &input_action_other, 1);
-
-    ASSERT_TRUE(res == dmGameObject::UpdateResult::UPDATE_RESULT_OK);
-    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    lua_pop(L, 1);
 
     // cleanup
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -3244,8 +3588,8 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
 {
     dmHashEnableReverseHash(true);
 
-    dmRender::RenderContext* render_context_ptr  = (dmRender::RenderContext*) m_RenderContext;
-    render_context_ptr->m_MultiBufferingRequired = 1;
+    dmRender::HRenderContext render_context_ptr  = (dmRender::HRenderContext) m_RenderContext;
+    dmRender::TestSetMultiBufferingRequired(render_context_ptr, 1);
 
     void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
     ASSERT_NE((void*) 0, sprite_world);
@@ -3361,15 +3705,15 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     // Sprite
     ///////////////////////////////////////
     {
-        dmRender::BufferedRenderBuffer* vx_buffer;
-        dmRender::BufferedRenderBuffer* ix_buffer;
+        dmRender::HBufferedRenderBuffer vx_buffer;
+        dmRender::HBufferedRenderBuffer ix_buffer;
         dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world,  &vx_buffer, &ix_buffer);
 
-        ASSERT_EQ(num_draws, vx_buffer->m_Buffers.Size());
-        ASSERT_EQ(num_draws, ix_buffer->m_Buffers.Size());
+        ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(vx_buffer));
+        ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(ix_buffer));
 
-        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, vx_buffer->m_Type);
-        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER, ix_buffer->m_Type);
+        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, dmRender::TestGetBufferedBufferType(vx_buffer));
+        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER, dmRender::TestGetBufferedBufferType(ix_buffer));
 
         const uint32_t vertex_count   = 4;
         const uint32_t vertex_padding = vertex_stride_b - (vertex_stride_a * vertex_count) % vertex_stride_b;
@@ -3398,12 +3742,12 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
         for (int i = 0; i < num_draws; ++i)
         {
             // TODO: Maybe validate index buffer here as well
-            dmGraphics::HVertexBuffer vx_buffer_handle = vx_buffer->m_Buffers[i];
-            dmGraphics::VertexBuffer* gfx_vx_buffer = (dmGraphics::VertexBuffer*) vx_buffer_handle;
+            dmGraphics::HVertexBuffer vx_buffer_handle = dmRender::TestGetBufferedBuffer(vx_buffer, i);
+            dmGraphics::HVertexBuffer gfx_vx_buffer = (dmGraphics::HVertexBuffer) vx_buffer_handle;
             ASSERT_EQ(buffer_size, dmGraphics::GetVertexBufferSize(vx_buffer_handle));
 
-            vs_format_a* written_sprite_a = (vs_format_a*) &gfx_vx_buffer->m_Buffer[0];
-            vs_format_b* written_sprite_b = (vs_format_b*) &gfx_vx_buffer->m_Buffer[vertex_stride_a * vertex_count + vertex_padding];
+            vs_format_a* written_sprite_a = (vs_format_a*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[0];
+            vs_format_b* written_sprite_b = (vs_format_b*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[vertex_stride_a * vertex_count + vertex_padding];
 
             for (int j = 0; j < vertex_count; ++j)
             {
@@ -3418,13 +3762,13 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     ///////////////////////////////////////
     {
         uint32_t vx_buffers_count;
-        dmRender::BufferedRenderBuffer** vx_buffers;
+        dmRender::HBufferedRenderBuffer* vx_buffers;
         dmGameSystem::GetModelWorldRenderBuffers(model_world, &vx_buffers, &vx_buffers_count);
         ASSERT_TRUE(vx_buffers_count > 0);
 
-        dmRender::BufferedRenderBuffer* vx_buffer = vx_buffers[0];
-        ASSERT_EQ(num_draws, vx_buffer->m_Buffers.Size());
-        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, vx_buffer->m_Type);
+        dmRender::HBufferedRenderBuffer vx_buffer = vx_buffers[0];
+        ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(vx_buffer));
+        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, dmRender::TestGetBufferedBufferType(vx_buffer));
 
         const uint32_t vertex_count        = 6;
         const uint32_t buffer_write_offset = vertex_stride_a * vertex_count;
@@ -3460,12 +3804,12 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
         for (int i = 0; i < num_draws; ++i)
         {
             // TODO: Maybe validate index buffer here as well
-            dmGraphics::HVertexBuffer vx_buffer_handle = vx_buffer->m_Buffers[i];
-            dmGraphics::VertexBuffer* gfx_vx_buffer = (dmGraphics::VertexBuffer*) vx_buffer_handle;
+            dmGraphics::HVertexBuffer vx_buffer_handle = dmRender::TestGetBufferedBuffer(vx_buffer, i);
+            dmGraphics::HVertexBuffer gfx_vx_buffer = (dmGraphics::HVertexBuffer) vx_buffer_handle;
             ASSERT_EQ(buffer_size, dmGraphics::GetVertexBufferSize(vx_buffer_handle));
 
-            vs_format_a* written_model_a = (vs_format_a*) &gfx_vx_buffer->m_Buffer[0];
-            vs_format_b* written_model_b = (vs_format_b*) &gfx_vx_buffer->m_Buffer[vertex_stride_a * vertex_count + vertex_padding];
+            vs_format_a* written_model_a = (vs_format_a*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[0];
+            vs_format_b* written_model_b = (vs_format_b*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[vertex_stride_a * vertex_count + vertex_padding];
 
             for (int j = 0; j < vertex_count; ++j)
             {
@@ -3479,10 +3823,10 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     // Particle
     ///////////////////////////////////////
     {
-        dmRender::BufferedRenderBuffer* vx_buffer;
+        dmRender::HBufferedRenderBuffer vx_buffer;
         dmGameSystem::GetParticleFXWorldRenderBuffers(particlefx_world, &vx_buffer);
-        ASSERT_EQ(num_draws, vx_buffer->m_Buffers.Size());
-        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, vx_buffer->m_Type);
+        ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(vx_buffer));
+        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, dmRender::TestGetBufferedBufferType(vx_buffer));
 
         const uint32_t vertex_count   = 6;
         const uint32_t vertex_padding = vertex_stride_b - (vertex_stride_a * vertex_count) % vertex_stride_b;
@@ -3515,12 +3859,12 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
 
         for (int i = 0; i < num_draws; ++i)
         {
-            dmGraphics::HVertexBuffer vx_buffer_handle = vx_buffer->m_Buffers[i];
-            dmGraphics::VertexBuffer* gfx_vx_buffer = (dmGraphics::VertexBuffer*) vx_buffer_handle;
+            dmGraphics::HVertexBuffer vx_buffer_handle = dmRender::TestGetBufferedBuffer(vx_buffer, i);
+            dmGraphics::HVertexBuffer gfx_vx_buffer = (dmGraphics::HVertexBuffer) vx_buffer_handle;
             ASSERT_EQ(buffer_size, dmGraphics::GetVertexBufferSize(vx_buffer_handle));
 
-            vs_format_a* written_pfx_a = (vs_format_a*) &gfx_vx_buffer->m_Buffer[0];
-            vs_format_b* written_pfx_b = (vs_format_b*) &gfx_vx_buffer->m_Buffer[vertex_stride_a * vertex_count + vertex_padding];
+            vs_format_a* written_pfx_a = (vs_format_a*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[0];
+            vs_format_b* written_pfx_b = (vs_format_b*) &dmGraphics::TestGetVertexBufferData(gfx_vx_buffer)[vertex_stride_a * vertex_count + vertex_padding];
 
             for (int j = 0; j < vertex_count; ++j)
             {
@@ -3534,10 +3878,10 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     // Tilegrid
     ///////////////////////////////////////
     {
-        dmRender::BufferedRenderBuffer* vx_buffer;
+        dmRender::HBufferedRenderBuffer vx_buffer;
         dmGameSystem::GetTileGridWorldRenderBuffers(tilegrid_world, &vx_buffer);
-        ASSERT_EQ(num_draws, vx_buffer->m_Buffers.Size());
-        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, vx_buffer->m_Type);
+        ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(vx_buffer));
+        ASSERT_EQ(dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER, dmRender::TestGetBufferedBufferType(vx_buffer));
 
         // Note: Tilegrids does not support custom vertex formats, so for the sake of this test
         //       we only care about the buffer dispatching part.
@@ -3555,18 +3899,18 @@ TEST_F(ParticleFxComponentTest, ParticleFXRenderScriptMaterialOverrideAttributeS
 {
     dmHashEnableReverseHash(true);
 
-    dmRender::RenderContext* render_context_ptr  = (dmRender::RenderContext*) m_RenderContext;
-    render_context_ptr->m_MultiBufferingRequired = 1;
+    dmRender::HRenderContext render_context_ptr  = (dmRender::HRenderContext) m_RenderContext;
+    dmRender::TestSetMultiBufferingRequired(render_context_ptr, 1);
 
     void* particlefx_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("particlefxc")));
     ASSERT_NE((void*) 0, particlefx_world);
 
-    dmParticle::Prototype* particlefx_prototype = 0;
+    dmParticle::HPrototype particlefx_prototype = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/particlefx/attribute_mismatch.particlefxc", (void**) &particlefx_prototype));
-    ASSERT_EQ(1u, particlefx_prototype->m_DDF->m_Emitters.m_Count);
-    ASSERT_EQ(1u, particlefx_prototype->m_DDF->m_Emitters[0].m_Attributes.m_Count);
+    ASSERT_EQ(1u, dmParticle::GetEmitterCount(particlefx_prototype));
+    ASSERT_EQ(1u, dmParticle::TestGetEmitterAttributeCount(particlefx_prototype, 0));
 
-    dmGraphics::VertexAttribute& scalar_attribute = particlefx_prototype->m_DDF->m_Emitters[0].m_Attributes[0];
+    dmGraphics::VertexAttribute& scalar_attribute = *dmParticle::TestGetEmitterAttribute(particlefx_prototype, 0, 0);
 
     // The waf test compiler does not run Bob's particlefx attribute packing/name-hash step.
     // Patch the runtime fields here, and keep the scalar backing allocation to one float
@@ -3632,9 +3976,9 @@ TEST_F(ParticleFxComponentTest, ParticleFXRenderScriptMaterialOverrideAttributeS
     dmGraphics::BeginFrame(m_GraphicsContext);
     ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, m_UpdateContext.m_DT));
 
-    dmRender::BufferedRenderBuffer* vx_buffer;
+    dmRender::HBufferedRenderBuffer vx_buffer;
     dmGameSystem::GetParticleFXWorldRenderBuffers(particlefx_world, &vx_buffer);
-    ASSERT_EQ(1u, vx_buffer->m_Buffers.Size());
+    ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vx_buffer));
 
     scalar_attribute.m_Values.m_BinaryValues.m_Data = original_scalar_values;
     delete scalar_value;
@@ -3650,9 +3994,9 @@ TEST_F(MiscComponentTest, DispatchBuffersInstancingTest)
 {
     dmHashEnableReverseHash(true);
 
-    dmRender::RenderContext* render_context_ptr  = (dmRender::RenderContext*) m_RenderContext;
+    dmRender::HRenderContext render_context_ptr  = (dmRender::HRenderContext) m_RenderContext;
 
-    render_context_ptr->m_MultiBufferingRequired = 1;
+    dmRender::TestSetMultiBufferingRequired(render_context_ptr, 1);
 
     void* model_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("modelc")));
     ASSERT_NE((void*) 0, model_world);

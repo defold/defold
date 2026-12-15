@@ -88,6 +88,7 @@ namespace dmSoundCodec
             RESULT_CASE(RESULT_DECODE_ERROR);
             RESULT_CASE(RESULT_UNSUPPORTED);
             RESULT_CASE(RESULT_END_OF_STREAM);
+            RESULT_CASE(RESULT_NO_DATA);
             RESULT_CASE(RESULT_UNKNOWN_ERROR);
             default: return "Unknown";
         }

@@ -2232,7 +2232,6 @@ form.label.liveupdate.liveupdate.publickey = Chave Pública
 form.title.liveupdate.liveupdate.publickey = Selecione a Chave Pública do Manifesto
 form.label.liveupdate.liveupdate.privatekey = Chave Privada
 form.title.liveupdate.liveupdate.privatekey = Selecione a Chave Privada do Manifesto
-form.label.liveupdate.liveupdate.supported-versions = Versões do motor suportadas
 
 form.label.material = Material
 form.label.material.name = Nome

@@ -5,7 +5,6 @@
         package="{{android.package}}"
         android:versionCode="{{android.version_code}}"
         android:versionName="{{project.version}}"
-        android:appCategory="game"
         android:installLocation="auto">
 
     {{#shader.exclude_gles_sm100}}
@@ -16,6 +15,7 @@
     {{/shader.exclude_gles_sm100}}
     <uses-sdk android:minSdkVersion="{{android.minimum_sdk_version}}" android:targetSdkVersion="{{android.target_sdk_version}}" />
     <application
+        android:appCategory="game"
         {{#has-icons?}}
         android:icon="@drawable/icon"
         {{/has-icons?}}

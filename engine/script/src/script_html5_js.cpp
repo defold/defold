@@ -148,45 +148,49 @@ namespace dmScript
      */
     static int Html5_SetInteractionListener(lua_State* L)
     {
-        luaL_checkany(L, 1);
+        DM_LUA_STACK_CHECK(L, 0);
 
-        if (lua_isnil(L, 1))
+        int type = lua_type(L, 1);
+        if (type == LUA_TNIL || type == LUA_TFUNCTION)
         {
-            bool remove_js_callbacks = g_InteractionCallback != 0;
-            if (g_InteractionCallback)
+            if (g_InteractionCallback != 0x0)
             {
-                EM_ASM({
-                    document.removeEventListener('click', Module.__defold_interaction_listener);
-                    document.removeEventListener('keyup', Module.__defold_interaction_listener);
-                    document.removeEventListener('touchend', Module.__defold_interaction_listener);
-                    Module.__defold_interaction_listener = undefined;
-                });
+                if (type != LUA_TFUNCTION)
+                {
+                    EM_ASM({
+                        document.removeEventListener('click', Module.__defold_interaction_listener);
+                        document.removeEventListener('keyup', Module.__defold_interaction_listener);
+                        document.removeEventListener('touchend', Module.__defold_interaction_listener);
+                        Module.__defold_interaction_listener = undefined;
+                    });
+                }
+
                 dmScript::DestroyCallback(g_InteractionCallback);
+                g_InteractionCallback = 0;
             }
-            g_InteractionCallback = 0;
-
-            return 0;
         }
-
-        if (g_InteractionCallback)
+        else
         {
-            dmScript::DestroyCallback(g_InteractionCallback);
+            return DM_LUA_ERROR("argument 1 to html5.set_interaction_listener() must be either nil or function");
         }
 
-        g_InteractionCallback = dmScript::CreateCallback(L, 1);
-        if (!dmScript::IsCallbackValid(g_InteractionCallback))
+        if (type == LUA_TFUNCTION)
         {
-            return luaL_error(L, "Failed to create callback");
-        }
+            g_InteractionCallback = dmScript::CreateCallback(L, 1);
+            if (!dmScript::IsCallbackValid(g_InteractionCallback))
+            {
+                return luaL_error(L, "Failed to create callback");
+            }
 
-        EM_ASM({
-            Module.__defold_interaction_listener = function () {
-                _dmScript_RunInteractionCallback();
-            };
-            document.addEventListener('click',    Module.__defold_interaction_listener);
-            document.addEventListener('keyup',    Module.__defold_interaction_listener);
-            document.addEventListener('touchend', Module.__defold_interaction_listener);
-        });
+            EM_ASM({
+                Module.__defold_interaction_listener = function() {
+                    _dmScript_RunInteractionCallback();
+                };
+                document.addEventListener('click',    Module.__defold_interaction_listener);
+                document.addEventListener('keyup',    Module.__defold_interaction_listener);
+                document.addEventListener('touchend', Module.__defold_interaction_listener);
+            });
+        }
 
         return 0;
     }

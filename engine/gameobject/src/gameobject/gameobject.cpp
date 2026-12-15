@@ -27,6 +27,7 @@
 #include <dlib/vmath.h>
 #include <dlib/mutex.h>
 #include <ddf/ddf.h>
+#include <input/input.h>
 #include "gameobject.h"
 #include "gameobject_script.h"
 #include "gameobject_private.h"
@@ -73,6 +74,34 @@ namespace dmGameObject
     const uint64_t COLLECTION_INDEX_MASK = (1ULL << COLLECTION_INDEX_BITS) - 1;
 
     static HRegister g_Register = 0;
+
+    const char* GetResultLiteral(Result result)
+    {
+    #define GAMEOBJECT_RESULT_TO_STR_CASE(x) case x: return #x;
+        switch (result)
+        {
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_OK);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_OUT_OF_RESOURCES);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_ALREADY_REGISTERED);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_IDENTIFIER_IN_USE);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_IDENTIFIER_ALREADY_SET);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_COMPONENT_NOT_FOUND);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_MAXIMUM_HIEARCHICAL_DEPTH);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_INVALID_OPERATION);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_RESOURCE_TYPE_NOT_FOUND);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_BUFFER_OVERFLOW);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_IDENTIFIER_INVALID);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_RESOURCE_ERROR);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_CHILD_NOT_FOUND);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_INVALID_PROPERTIES);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_UNABLE_TO_CREATE_COMPONENTS);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_UNABLE_TO_INIT_INSTANCE);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_INVALID_INSTANCE);
+            GAMEOBJECT_RESULT_TO_STR_CASE(RESULT_UNKNOWN_ERROR);
+        }
+        return "<unknown dmGameObject::Result>";
+    #undef GAMEOBJECT_RESULT_TO_STR_CASE
+    }
 
     static uint16_t GetCollectionIndex(HCollection collection)
     {
@@ -723,6 +752,7 @@ namespace dmGameObject
                 params.m_MaxComponentInstances = max_components;
                 params.m_MaxInstances = max_instances;
                 params.m_World = &collection->m_ComponentWorlds[i];
+                params.m_Collection = collection->m_HCollection;
                 regist->m_ComponentTypes[i].m_NewWorldFunction(params);
             }
 
@@ -754,7 +784,7 @@ namespace dmGameObject
         HRegister regist = collection->m_Register;
         for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
         {
-            DM_PROFILE_DYN(regist->m_ComponentTypes[i].m_Name, 0);
+            DM_PROFILE_DYN(regist->m_ComponentTypes[i].m_Name, &regist->m_ComponentTypes[i].m_NameHash);
 
             ComponentDeleteWorldParams params;
             params.m_Context = regist->m_ComponentTypes[i].m_Context;
@@ -819,6 +849,19 @@ namespace dmGameObject
             }
         }
 
+        // Spawned components can be initialized even when the collection itself is inactive.
+        if (collection->m_InstanceIndices.Size())
+        {
+            for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
+            {
+                FWorldReattached on_reattached = regist->m_ComponentTypes[i].m_OnWorldReattached;
+                if (on_reattached)
+                {
+                    on_reattached(collection->m_ComponentWorlds[i], collection->m_ComponentSocket);
+                }
+            }
+        }
+
         dmResource::RegisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
         DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
@@ -834,27 +877,28 @@ namespace dmGameObject
     {
         HRegister regist = collection->m_Register;
 
-        dmMutex::Lock(regist->m_Mutex);
-        for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
         {
-            // TODO This design is not really thought through, since it modifies the m_Collections
-            // member in a hidden context. Reported in DEF-54
-            if (regist->m_Collections[i] == collection)
+            DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
+            for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
             {
-                // Resize m_Collections manually here instead of using EraseSwap.
-                // This is to keep m_Collections in their spawn order, otherwise we run the risk
-                // of deleting proxy collections before their parent/spawning which in turn is
-                // problematic since the "parent" are going to delete the proxy collections they spawned.
-                for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                // TODO This design is not really thought through, since it modifies the m_Collections
+                // member in a hidden context. Reported in DEF-54
+                if (regist->m_Collections[i] == collection)
                 {
-                    regist->m_Collections[j] = regist->m_Collections[j+1];
+                    // Resize m_Collections manually here instead of using EraseSwap.
+                    // This is to keep m_Collections in their spawn order, otherwise we run the risk
+                    // of deleting proxy collections before their parent/spawning which in turn is
+                    // problematic since the "parent" are going to delete the proxy collections they spawned.
+                    for (uint32_t j = i; j < regist->m_Collections.Size() - 1; ++j)
+                    {
+                        regist->m_Collections[j] = regist->m_Collections[j + 1];
+                    }
+
+                    regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
+                    break;
                 }
-                regist->m_Collections.SetSize(regist->m_Collections.Size() - 1);
-                break;
             }
         }
-
-        dmMutex::Unlock(regist->m_Mutex);
 
         dmResource::UnregisterResourceReloadedCallback(collection->m_Factory, ResourceReloadedCallback, collection);
 
@@ -1294,7 +1338,7 @@ namespace dmGameObject
             ComponentType* component_type = component->m_Type;
             assert(component_type);
 
-            DM_PROFILE_DYN(component_type->m_Name, 0);
+            DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
 
             uintptr_t* component_instance_data = 0;
             if (component_type->m_InstanceHasUserData)
@@ -1365,7 +1409,7 @@ namespace dmGameObject
             Prototype::Component* component = &prototype->m_Components[i];
             ComponentType* component_type = component->m_Type;
 
-            DM_PROFILE_DYN(component_type->m_Name, 0);
+            DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
 
             uintptr_t* component_instance_data = 0;
             if (component_type->m_InstanceHasUserData)
@@ -1440,22 +1484,19 @@ namespace dmGameObject
         if (!collection)
             return INVALID_INSTANCE_POOL_INDEX;
 
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         uint32_t index = INVALID_INSTANCE_POOL_INDEX;
         if (collection->m_InstanceIdPool.Remaining() > 0)
         {
             index = collection->m_InstanceIdPool.Pop();
         }
-        dmMutex::Unlock(collection->m_Mutex);
-
         return index;
     }
 
     void ReleaseInstanceIndex(uint32_t index, Collection* collection)
     {
-        dmMutex::Lock(collection->m_Mutex);
+        DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
         collection->m_InstanceIdPool.Push(index);
-        dmMutex::Unlock(collection->m_Mutex);
     }
 
     void ReleaseInstanceIndex(uint32_t index, HCollection hcollection)
@@ -1483,11 +1524,12 @@ namespace dmGameObject
     static void GenerateUniqueCollectionInstanceId(Collection* collection, char* buf, uint32_t bufsize)
     {
         // global path
-        const char* id_format = "%scollection%d";
+        const char* id_format = "%s__collection%u";
         uint32_t index = 0;
-        dmMutex::Lock(collection->m_Mutex);
-        index = collection->m_GenCollectionInstanceCounter++;
-        dmMutex::Unlock(collection->m_Mutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(collection->m_Mutex);
+            index = collection->m_GenCollectionInstanceCounter++;
+        }
         dmSnPrintf(buf, bufsize, id_format, ID_SEPARATOR, index);
     }
 
@@ -1961,7 +2003,7 @@ namespace dmGameObject
                         dmGameObject::Result r = dmGameObject::SetParent(collection, child, parent);
                         if (r != dmGameObject::RESULT_OK)
                         {
-                            dmLogError("Unable to set %s as parent to %s (%d)", instance_desc.m_Id, instance_desc.m_Children[j], r);
+                            dmLogError("Unable to set '%s' as parent to '%s': %s", instance_desc.m_Id, instance_desc.m_Children[j], GetResultLiteral(r));
                             result = r;
                         }
                     }
@@ -2619,17 +2661,22 @@ namespace dmGameObject
 
     dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier)
     {
+        return GetAbsoluteIdentifier(instance, identifier, strlen(identifier));
+    }
+
+    dmhash_t GetAbsoluteIdentifier(Instance* instance, const char* identifier, uint32_t length)
+    {
         // check for global id (/foo/bar)
         if (*identifier == *ID_SEPARATOR)
         {
-            return dmHashBuffer64(identifier, strlen(identifier));
+            return dmHashBuffer64(identifier, length);
         }
         else
         {
             // Make a copy of the state.
             HashState64 tmp_state;
             dmHashClone64(&tmp_state, &instance->m_CollectionPathHashState, false);
-            dmHashUpdateBuffer64(&tmp_state, identifier, strlen(identifier));
+            dmHashUpdateBuffer64(&tmp_state, identifier, length);
             return dmHashFinal64(&tmp_state);
         }
     }
@@ -2714,6 +2761,21 @@ namespace dmGameObject
         return RESULT_INVALID_INSTANCE;
     }
 
+    dmMessage::URL GetComponentURL(HCollection hcollection, HGameObject owner, uint16_t component_index)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        Instance* instance = GetInstanceFromHandle(collection, owner);
+        assert(instance);
+        const Prototype* prototype = GetPrototype(collection, instance);
+        assert(component_index < prototype->m_ComponentCount);
+
+        dmMessage::URL url;
+        url.m_Socket = collection->m_ComponentSocket;
+        url.m_Path = instance->m_Identifier;
+        url.m_Fragment = prototype->m_Components[component_index].m_Id;
+        return url;
+    }
+
     Result GetComponent(Collection* collection, Instance* instance, dmhash_t component_id, uint32_t* component_type, HComponent* out_component, HComponentWorld* out_world)
     {
         // TODO: We should probably not store user-data sparse.
@@ -2781,6 +2843,62 @@ namespace dmGameObject
         if (out_world)
             *out_world = 0;
         return RESULT_INVALID_INSTANCE;
+    }
+
+    ComponentLookupResult GetComponentFromURL(HCollection hcollection, const dmMessage::URL& receiver,
+                                              const char* component_ext, HComponent* out_component, HComponentWorld* out_world, const char** out_actual_type)
+    {
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        if (!collection || receiver.m_Socket != collection->m_ComponentSocket)
+        {
+            return COMPONENT_LOOKUP_WRONG_COLLECTION;
+        }
+
+        Instance* instance = GetInstanceFromIdentifier(collection, receiver.m_Path);
+        if (!instance)
+        {
+            return COMPONENT_LOOKUP_INSTANCE_NOT_FOUND;
+        }
+
+        HComponent component;
+        HComponentWorld world;
+        uint32_t type_index;
+        if (GetComponent(collection, instance, receiver.m_Fragment, &type_index, &component, &world) != RESULT_OK)
+        {
+            return COMPONENT_LOOKUP_COMPONENT_NOT_FOUND;
+        }
+
+        if (component_ext)
+        {
+            HResourceType resource_type;
+            if (dmResource::GetTypeFromExtension(collection->m_Factory, component_ext, &resource_type) != dmResource::RESULT_OK)
+            {
+                return COMPONENT_LOOKUP_UNKNOWN_TYPE;
+            }
+
+            const ComponentType* type = &collection->m_Register->m_ComponentTypes[type_index];
+            if (type->m_ResourceType != resource_type)
+            {
+                if (out_actual_type)
+                {
+                    *out_actual_type = type->m_Name;
+                }
+
+                return COMPONENT_LOOKUP_WRONG_TYPE;
+            }
+        }
+
+        if (out_component)
+        {
+            *out_component = component;
+        }
+
+        if (out_world)
+        {
+            *out_world = world;
+        }
+
+        return COMPONENT_LOOKUP_OK;
     }
 
     void SetBone(Instance* instance, bool bone)
@@ -3189,6 +3307,8 @@ namespace dmGameObject
 
     static bool UpdateComponentFunction(Collection* collection, uint32_t component_type_count, UpdateFunctionType function_type, ComponentsUpdateParams& update_params)
     {
+        DM_PROFILE("UpdateComponentFunction");
+
         bool ret = true;
         for (uint32_t i = 0; i < component_type_count; ++i)
         {
@@ -3224,7 +3344,7 @@ namespace dmGameObject
 
             if (func)
             {
-                DM_PROFILE_DYN(component_type->m_Name, 0);
+                DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 update_params.m_World = collection->m_ComponentWorlds[update_index];
                 update_params.m_Context = component_type->m_Context;
 
@@ -3400,7 +3520,7 @@ namespace dmGameObject
             const ComponentWorldCallbacks& callbacks = collection->m_Register->m_ComponentWorldCallbacks;
             if (callbacks.m_Render || component_type->m_RenderFunction)
             {
-                DM_PROFILE_DYN(component_type->m_Name, 0);
+                DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 ComponentsRenderParams params;
                 params.m_Collection = hcollection;
                 params.m_World = collection->m_ComponentWorlds[update_index];
@@ -3446,7 +3566,7 @@ namespace dmGameObject
 
             if (component_type->m_PostUpdateFunction)
             {
-                DM_PROFILE_DYN(component_type->m_Name, 0);
+                DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 ComponentsPostUpdateParams params;
                 params.m_Collection = collection->m_HCollection;
                 params.m_World = collection->m_ComponentWorlds[update_index];
@@ -3549,62 +3669,76 @@ namespace dmGameObject
         return result;
     }
 
+    static UpdateResult DispatchInputAction(Collection* collection, InputAction& input_action)
+    {
+        if (input_action.m_ActionId != 0 || input_action.m_PositionSet || input_action.m_AccelerationSet)
+        {
+            // iterate stacks from top to bottom
+            uint32_t stack_size = collection->m_InputFocusStack.Size();
+            for (uint32_t k = 0; k < stack_size; ++k)
+            {
+                HGameObject hinstance = collection->m_InputFocusStack[stack_size - 1 - k];
+                Instance* instance = GetInstanceFromHandle(collection, hinstance);
+                if (!instance)
+                {
+                    continue;
+                }
+                Prototype* prototype = GetPrototype(collection, instance);
+                uint32_t components_size = prototype->m_ComponentCount;
+
+                InputResult res = INPUT_RESULT_IGNORED;
+                uint32_t next_component_instance_data = 0;
+                for (uint32_t l = 0; l < components_size; ++l)
+                {
+                    ComponentType* component_type = prototype->m_Components[l].m_Type;
+                    assert(component_type);
+                    if (component_type->m_OnInputFunction)
+                    {
+                        uintptr_t* component_instance_data = 0;
+                        if (component_type->m_InstanceHasUserData)
+                        {
+                            component_instance_data = &instance->m_ComponentInstanceUserData[next_component_instance_data];
+                        }
+                        ComponentOnInputParams params;
+                        params.m_Instance = GetInstanceHandle(collection, instance);
+                        params.m_InputAction = &input_action;
+                        params.m_Context = component_type->m_Context;
+                        params.m_UserData = component_instance_data;
+                        InputResult comp_res = component_type->m_OnInputFunction(params);
+                        if (comp_res == INPUT_RESULT_CONSUMED)
+                        {
+                            res = comp_res;
+                        }
+                        else if (comp_res == INPUT_RESULT_UNKNOWN_ERROR)
+                        {
+                            return UPDATE_RESULT_UNKNOWN_ERROR;
+                        }
+                    }
+                    if (component_type->m_InstanceHasUserData)
+                    {
+                        next_component_instance_data++;
+                    }
+                }
+                if (res == INPUT_RESULT_CONSUMED)
+                {
+                    memset(&input_action, 0, sizeof(InputAction));
+                    input_action.m_Consumed = 1;
+                    break;
+                }
+            }
+        }
+        return UPDATE_RESULT_OK;
+    }
+
     UpdateResult DispatchInput(Collection* collection, InputAction* input_actions, uint32_t input_action_count)
     {
         DM_PROFILE("DispatchInput");
-
-        // iterate stacks from top to bottom
         for (uint32_t i = 0; i < input_action_count; ++i)
         {
-            InputAction& input_action = input_actions[i];
-            if (input_action.m_ActionId != 0 || input_action.m_PositionSet || input_action.m_AccelerationSet)
+            UpdateResult result = DispatchInputAction(collection, input_actions[i]);
+            if (result != UPDATE_RESULT_OK)
             {
-                uint32_t stack_size = collection->m_InputFocusStack.Size();
-                for (uint32_t k = 0; k < stack_size; ++k)
-                {
-                    HGameObject hinstance = collection->m_InputFocusStack[stack_size - 1 - k];
-                    Instance* instance = GetInstanceFromHandle(collection, hinstance);
-                    if (!instance)
-                        continue;
-                    Prototype* prototype = GetPrototype(collection, instance);
-                    uint32_t components_size = prototype->m_ComponentCount;
-
-                    InputResult res = INPUT_RESULT_IGNORED;
-                    uint32_t next_component_instance_data = 0;
-                    for (uint32_t l = 0; l < components_size; ++l)
-                    {
-                        ComponentType* component_type = prototype->m_Components[l].m_Type;
-                        assert(component_type);
-                        if (component_type->m_OnInputFunction)
-                        {
-                            uintptr_t* component_instance_data = 0;
-                            if (component_type->m_InstanceHasUserData)
-                            {
-                                component_instance_data = &instance->m_ComponentInstanceUserData[next_component_instance_data];
-                            }
-                            ComponentOnInputParams params;
-                            params.m_Instance = GetInstanceHandle(collection, instance);
-                            params.m_InputAction = &input_action;
-                            params.m_Context = component_type->m_Context;
-                            params.m_UserData = component_instance_data;
-                            InputResult comp_res = component_type->m_OnInputFunction(params);
-                            if (comp_res == INPUT_RESULT_CONSUMED)
-                                res = comp_res;
-                            else if (comp_res == INPUT_RESULT_UNKNOWN_ERROR)
-                                return UPDATE_RESULT_UNKNOWN_ERROR;
-                        }
-                        if (component_type->m_InstanceHasUserData)
-                        {
-                            next_component_instance_data++;
-                        }
-                    }
-                    if (res == INPUT_RESULT_CONSUMED)
-                    {
-                        memset(&input_action, 0, sizeof(InputAction));
-                        input_action.m_Consumed = 1;
-                        break;
-                    }
-                }
+                return result;
             }
         }
         return UPDATE_RESULT_OK;
@@ -3614,6 +3748,90 @@ namespace dmGameObject
     {
         Collection* collection = GetCollectionFromHandle(hcollection);
         return collection ? DispatchInput(collection, input_actions, input_action_count) : UPDATE_RESULT_UNKNOWN_ERROR;
+    }
+
+    static void CopyInputAction(const dmInput::InputAction& source, InputAction* action)
+    {
+        action->m_ActionId = source.m_ActionId;
+        action->m_Value = source.m_Value;
+        action->m_X = source.m_Position.m_X;
+        action->m_Y = source.m_Position.m_Y;
+        action->m_DX = source.m_Position.m_DX;
+        action->m_DY = source.m_Position.m_DY;
+        action->m_ScreenX = source.m_Position.m_ScreenX;
+        action->m_ScreenY = source.m_Position.m_ScreenY;
+        action->m_ScreenDX = source.m_Position.m_ScreenDX;
+        action->m_ScreenDY = source.m_Position.m_ScreenDY;
+        action->m_AccX = source.m_AccX;
+        action->m_AccY = source.m_AccY;
+        action->m_AccZ = source.m_AccZ;
+        action->m_Count = source.m_Count;
+        action->m_GamepadIndex = source.m_GamepadIndex;
+        action->m_UserID = source.m_UserID;
+        action->m_IsGamepad = source.m_IsGamepad;
+        action->m_GamepadUnknown = source.m_GamepadUnknown;
+        action->m_GamepadDisconnected = source.m_GamepadDisconnected;
+        action->m_GamepadConnected = source.m_GamepadConnected;
+        action->m_HasGamepadPacket = source.m_HasGamepadPacket;
+        action->m_HasText = source.m_HasText;
+        action->m_Pressed = source.m_Pressed;
+        action->m_Released = source.m_Released;
+        action->m_Repeated = source.m_Repeated;
+        action->m_PositionSet = source.m_PositionSet;
+        action->m_AccelerationSet = source.m_AccelerationSet;
+        action->m_Source = source.m_Source;
+        if (source.m_HasGamepadPacket)
+        {
+            action->m_GamepadPacket = source.m_GamepadPacket;
+            if (source.m_GamepadConnected)
+            {
+                memcpy(action->m_GamepadName, source.m_GamepadName, source.m_Count + 1);
+            }
+        }
+        else if (source.m_HasText)
+        {
+            memcpy(action->m_Text, source.m_Text, source.m_Count);
+        }
+        else if (source.m_Count > 0)
+        {
+            memcpy(action->m_Touch, source.m_Touch, source.m_Count * sizeof(dmHID::Touch));
+        }
+
+        if (source.m_GamepadConnected)
+        {
+            action->m_GamepadGuid = source.m_GamepadGuid;
+        }
+    }
+
+    UpdateResult DispatchInput(HCollection hcollection, dmInput::HContext input)
+    {
+        DM_PROFILE("DispatchInput");
+        Collection* collection = GetCollectionFromHandle(hcollection);
+        if (!collection)
+        {
+            return UPDATE_RESULT_UNKNOWN_ERROR;
+        }
+        dmInput::ActionIterator iterator = dmInput::IterateActions(input);
+        while (dmInput::ActionIterateNext(&iterator))
+        {
+            const dmInput::InputAction* source = dmInput::GetInputAction(&iterator);
+            if (source->m_Consumed)
+            {
+                continue;
+            }
+            InputAction action;
+            CopyInputAction(*source, &action);
+            UpdateResult result = DispatchInputAction(collection, action);
+            if (result != UPDATE_RESULT_OK)
+            {
+                return result;
+            }
+            if (action.m_Consumed)
+            {
+                dmInput::ConsumeAction(&iterator);
+            }
+        }
+        return UPDATE_RESULT_OK;
     }
 
     void AcquireInputFocus(Collection* collection, Instance* instance)

@@ -14,35 +14,157 @@
 
 package com.dynamo.bob.pipeline;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.fail;
+import com.dynamo.bob.ClassLoaderResourceScanner;
+import com.dynamo.bob.CompileExceptionError;
+import com.dynamo.bob.Platform;
+import com.dynamo.bob.Project;
+import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
+import com.dynamo.bob.util.MurmurHash;
+import com.dynamo.graphics.proto.Graphics.ShaderDesc;
+import org.junit.Before;
+import org.junit.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import com.dynamo.bob.util.MurmurHash;
-import org.junit.Before;
-import org.junit.Test;
-
-import com.dynamo.bob.CompileExceptionError;
-import com.dynamo.bob.ClassLoaderResourceScanner;
-import com.dynamo.bob.Platform;
-import com.dynamo.bob.Project;
-import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
-import com.dynamo.graphics.proto.Graphics.ShaderDesc;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
+
+    // Guards HLSL source selection from changing the text/binary formats of other targets.
+    @Test
+    public void testCommonShaderCompilerHLSLSourceDoesNotAffectOtherTargets() throws Exception {
+        ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.hLSLOutputMode = Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32, options);
+        ShaderDesc glsl = compileShaderWithCompiler(compiler, "opengl", "common-glsl-output");
+        assertTrue(glsl.getShaders(0).getSource().toStringUtf8().contains("void main"));
+        ShaderDesc spirv = compileShaderWithCompiler(compiler, "vulkan", "common-spirv-output");
+        assertEquals(0x07230203, spirv.getShaders(0).getSource().asReadOnlyByteBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt());
+    }
+
+    // Verifies common HLSL source output skips binary finalization while binary output retains it.
+    @Test
+    public void testCommonShaderCompilerHLSLOutputModes() throws Exception {
+        String[] sources = { fp, "#version 450\nlayout(location=0) out vec4 color; void main(){color=vec4(1);}" };
+        for (String source : sources) {
+            for (Shaderc.HLSLOutputMode mode : Shaderc.HLSLOutputMode.values()) {
+                ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+                options.hLSLOutputMode = mode;
+                IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32, options);
+                ShaderDesc shader = compileShaderWithCompiler(compiler, "dx12", "common-hlsl-output-mode", source);
+                checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_HLSL_60);
+                byte[] data = shader.getShaders(0).getSource().toByteArray();
+                if (mode == Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE) {
+                    String text = new String(data, StandardCharsets.UTF_8);
+                    assertTrue(text.contains("SV_Target"));
+                    assertFalse(text.contains("RootSignature"));
+                    assertTrue(shader.getHlslRootSignature().isEmpty());
+                } else {
+                    assertEquals("DXBC", new String(data, 0, 4, StandardCharsets.US_ASCII));
+                    assertFalse(shader.getHlslRootSignature().isEmpty());
+                }
+            }
+        }
+    }
+
+    private ShaderDesc compileHLSLSourcePair(String fragmentSource) throws Exception {
+        ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.hLSLOutputMode = Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32, options);
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.shaderAdapters = "dx12";
+        ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
+        ShaderCompilePipeline.ShaderModuleDesc vertex = new ShaderCompilePipeline.ShaderModuleDesc();
+        vertex.type = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
+        vertex.resourcePath = "/source-pair.vp";
+        vertex.source = vp;
+        modules.add(vertex);
+        ShaderCompilePipeline.ShaderModuleDesc fragment = new ShaderCompilePipeline.ShaderModuleDesc();
+        fragment.type = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
+        fragment.resourcePath = "/source-pair.fp";
+        fragment.source = fragmentSource;
+        modules.add(fragment);
+        return ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+            compiler.compile(modules, "/source-pair.spc", compileOptions)).shaderDesc;
+    }
+
+    // Source output must normalize both stage interfaces when the fragment shader reads gl_FragCoord.
+    @Test
+    public void testHLSLSourcePairWithFragCoord() throws Exception {
+        ShaderDesc shader = compileHLSLSourcePair(
+            "varying vec4 fragColor;\nvoid main() { gl_FragColor = fragColor + gl_FragCoord; }\n");
+        assertEquals(2, shader.getShadersCount());
+        assertTrue(shader.getHlslRootSignature().isEmpty());
+        for (ShaderDesc.Shader stage : shader.getShadersList()) {
+            String source = stage.getSource().toStringUtf8();
+            int position = source.indexOf(": SV_Position");
+            int varying = source.indexOf("fragColor : TEXCOORD0");
+            assertTrue(source, position >= 0 && varying >= 0 && position < varying);
+            assertFalse(source.contains("RootSignature"));
+        }
+    }
+
+    // Without gl_FragCoord, moving vertex SV_Position would shift varyings away from fragment inputs.
+    @Test
+    public void testHLSLSourcePairWithoutFragCoord() throws Exception {
+        ShaderDesc shader = compileHLSLSourcePair(fp);
+        assertEquals(2, shader.getShadersCount());
+        assertTrue(shader.getHlslRootSignature().isEmpty());
+        for (ShaderDesc.Shader stage : shader.getShadersList()) {
+            String source = stage.getSource().toStringUtf8();
+            int varying = source.indexOf("fragColor : TEXCOORD0");
+            assertTrue(source, varying >= 0);
+            if (stage.getShaderType() == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
+                assertTrue(source, source.indexOf(": SV_Position") > varying);
+            } else {
+                assertFalse(source.contains(": SV_Position"));
+            }
+            assertFalse(source.contains("RootSignature"));
+        }
+    }
+
+    // Source output must bypass DXC while preserving compute workgroup reflection through JNI.
+    @Test
+    public void testSM6HLSLSourceOutput() throws Exception {
+        ShaderCompilePipeline.ShaderModuleDesc module = new ShaderCompilePipeline.ShaderModuleDesc();
+        module.type = ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE;
+        module.resourcePath = "source-output.cp";
+        module.source = "#version 450\nlayout(local_size_x=1) in;\n"
+            + "layout(rgba32f, binding=0) uniform writeonly image2D output_image;\n"
+            + "void main() { imageStore(output_image, ivec2(gl_GlobalInvocationID.xy), vec4(gl_NumWorkGroups, 1)); }\n";
+        ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
+        modules.add(module);
+        ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.hLSLOutputMode = Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
+        ShaderCompilePipeline pipeline = ShaderProgramBuilder.newShaderPipeline("source-output", modules, options);
+        try {
+            Shaderc.ShaderCompileResult result = pipeline.crossCompile(module.type, ShaderDesc.Language.LANGUAGE_HLSL_60);
+            String source = new String(result.data, StandardCharsets.UTF_8);
+            assertTrue(source.contains("numthreads"));
+            assertTrue(source.contains("SPIRV_Cross_NumWorkgroups"));
+            assertFalse(source.startsWith("DXBC"));
+            assertFalse(source.contains("RootSignature"));
+            assertEquals(0, result.hLSLRootSignature.length);
+            assertTrue(pipeline.getReflectionData(module.type).getUBOs().stream()
+                .anyMatch(resource -> resource.name.equals("SPIRV_Cross_NumWorkgroups")
+                    && resource.binding == result.hLSLNumWorkGroupsId));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
 
     // SM6 shader output must contain DXIL bytecode and a root signature.
     @Test
@@ -92,6 +214,39 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // DX12 fallbacks need the SRV type from the compiled shader even when GLSL reflection
+    // groups integer or multisampled textures under the same general sampler type.
+    @Test
+    public void testSM6TextureViewMetadata() throws Exception {
+        String source = """
+                #version 450
+                #extension GL_EXT_samplerless_texture_functions : require
+                layout(binding=0) uniform usampler2D band;
+                layout(binding=1) uniform utexture2DArray layers;
+                layout(binding=2) uniform sampler2DMS depth;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = vec4(texelFetch(band, ivec2(0), 0)) +
+                            vec4(texelFetch(layers, ivec3(0), 0)) + texelFetch(depth, ivec2(0), 0);
+                }
+                """;
+        ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.X86_64Win32),
+            "dx12", "sm6-texture-view-metadata", source);
+        Map<Long, ShaderDesc.HLSLResourceMapping> mappings = new HashMap<>();
+        for (ShaderDesc.HLSLResourceMapping mapping : ShaderDesc.parseFrom(shader.toByteArray()).getShaders(0).getHlslResourceMappingList()) {
+            mappings.put(mapping.getNameHash(), mapping);
+        }
+        ShaderDesc.HLSLResourceMapping band = mappings.get(MurmurHash.hash64("band"));
+        ShaderDesc.HLSLResourceMapping layers = mappings.get(MurmurHash.hash64("layers"));
+        ShaderDesc.HLSLResourceMapping depth = mappings.get(MurmurHash.hash64("depth"));
+        assertEquals(4, band.getSrvDimension());   // D3D_SRV_DIMENSION_TEXTURE2D
+        assertEquals(5, layers.getSrvDimension()); // D3D_SRV_DIMENSION_TEXTURE2DARRAY
+        assertEquals(6, depth.getSrvDimension());  // D3D_SRV_DIMENSION_TEXTURE2DMS
+        assertEquals(4, band.getSrvReturnType());  // D3D_RETURN_TYPE_UINT
+        assertEquals(4, layers.getSrvReturnType());
+        assertEquals(5, depth.getSrvReturnType()); // D3D_RETURN_TYPE_FLOAT
+    }
+
     // Xbox's shared language selection uses SM6; the bolt-on supplies its final platform compiler.
     @Test
     public void testSM6XboxLanguageSelection() throws Exception {
@@ -129,6 +284,9 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         Platform platform = Platform.getHostPlatform();
         if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
             return ShaderDesc.Language.LANGUAGE_MSL_22;
+        }
+        if (platform == Platform.X86_64Win32) {
+            return ShaderDesc.Language.LANGUAGE_HLSL_60;
         }
         return getPlatformGLSLLanguage();
     }
@@ -225,6 +383,76 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             assertNotNull(pair[1], effects);
             int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
             assertEquals(pair[1], bothStages, effects.getStageFlags());
+        }
+    }
+
+    private static ShaderCompilePipeline.ShaderModuleDesc makeShaderModule(ShaderDesc.ShaderType type, String resourcePath, String source) {
+        ShaderCompilePipeline.ShaderModuleDesc module = new ShaderCompilePipeline.ShaderModuleDesc();
+        module.type = type;
+        module.resourcePath = resourcePath;
+        module.source = source;
+        return module;
+    }
+
+    private static ArrayList<ShaderCompilePipeline.ShaderModuleDesc> makeStageOrderModules(String vsSource, String fsSource, boolean vertexFirst) {
+        ShaderCompilePipeline.ShaderModuleDesc vs = makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, "/stage_order.vp", vsSource);
+        ShaderCompilePipeline.ShaderModuleDesc fs = makeShaderModule(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, "/stage_order.fp", fsSource);
+        return vertexFirst ? new ArrayList<>(Arrays.asList(vs, fs)) : new ArrayList<>(Arrays.asList(fs, vs));
+    }
+
+    private static List<String> getReflectedTextureNames(ShaderDesc.ShaderReflection reflection) {
+        List<String> names = new ArrayList<>();
+        for (ShaderDesc.ResourceBinding binding : reflection.getTexturesList()) {
+            names.add(binding.getName());
+        }
+        return names;
+    }
+
+    // Verifies that Bob and editor builds merge the program reflection in a fixed stage order, vertex before fragment,
+    // whatever order the modules are passed in. Guards against collecting the stages from a HashMap,
+    // which made the .spc reflection order differ between runs of the same project.
+    @Test
+    public void testMergedReflectionStageOrder() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "uniform sampler2D vertex_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    gl_Position = position + textureLod(vertex_texture, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D fragment_texture;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(fragment_texture, vec2(0.0));\n" +
+            "}\n";
+        List<String> expectedTextures = Arrays.asList("vertex_texture", "fragment_texture");
+
+        IShaderCompiler compiler = getProject().getShaderCompiler(Platform.getHostPlatform());
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.shaderAdapters = "vulkan";
+
+        ShaderDesc.ShaderReflection firstReflection = null;
+        for (boolean vertexFirst : new boolean[] { true, false }) {
+            ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = makeStageOrderModules(vs_src, fs_src, vertexFirst);
+            ShaderDesc.ShaderReflection reflection = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+                compiler.compile(modules, "/stage_order.spc", compileOptions)).shaderDesc.getReflection();
+            assertEquals(expectedTextures, getReflectedTextureNames(reflection));
+            if (firstReflection == null) {
+                firstReflection = reflection;
+            }
+            assertEquals(firstReflection, reflection);
+
+            ShaderCompilePipeline.ShaderModuleDesc[] editorModules = makeStageOrderModules(vs_src, fs_src, vertexFirst)
+                .toArray(new ShaderCompilePipeline.ShaderModuleDesc[0]);
+            ShaderProgramBuilder.ShaderDescBuildResult editorResult = ShaderProgramBuilderEditor.makeShaderDescWithVariants(
+                "/stage_order.spc", editorModules, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 }, 0,
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+            assertNotNull(Arrays.toString(editorResult.buildWarnings), editorResult.shaderDesc);
+            assertEquals(expectedTextures, getReflectedTextureNames(editorResult.shaderDesc.getReflection()));
         }
     }
 
@@ -652,6 +880,140 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertFalse(r.getTextures(10).hasSamplerTextureIndex());
     }
 
+    // Verifies that split samplers in a vertex and fragment program reference their own texture in the merged reflection.
+    // Guards against fragment sampler indices that ignored the vertex textures before them, which paired tex0 with pose_matrix_cache.
+    @Test
+    public void testSplitSamplerIndicesAcrossStages() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "in vec4 position;\n" +
+            "out vec2 var_texcoord0;\n" +
+            "uniform sampler2D pose_matrix_cache;\n" +
+            "uniform sampler2D effects;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    var_texcoord0 = position.xy;\n" +
+            "    gl_Position = position + textureLod(pose_matrix_cache, vec2(0.0), 0.0) + textureLod(effects, vec2(0.0), 0.0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "in vec2 var_texcoord0;\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D effects;\n" +
+            "uniform sampler2D tex0;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(tex0, var_texcoord0) + texture(effects, var_texcoord0);\n" +
+            "}\n";
+
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.forceSplitSamplers = true;
+        ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
+            new String[] {"/split_sampler_stages.vp", "/split_sampler_stages.fp"}, compileOptions);
+        ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_stages.shbundle");
+
+        ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
+        debugPrintShaderReflection("Split samplers across stages", r);
+        assertSplitSamplersReferenceOwnTextures(r, "pose_matrix_cache_separated", "effects_separated", "tex0_separated");
+    }
+
+    // Verifies that a fragment sampler is resolved when Bob merged its texture into the vertex stage, which uses texelFetch and has no sampler.
+    // Guards against resolving sampler indices per stage, which left shared_image_separated without an index, so adapters read index 0 (other).
+    @Test
+    public void testSplitSamplerOfTextureMergedIntoOtherStage() throws Exception {
+        String vs_src =
+            "#version 140\n" +
+            "#extension GL_EXT_samplerless_texture_functions : require\n" +
+            "in vec4 position;\n" +
+            "out vec2 var_texcoord0;\n" +
+            "uniform sampler2D other;\n" +
+            "uniform sampler2D shared_image;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    var_texcoord0 = position.xy;\n" +
+            "    gl_Position = position + textureLod(other, vec2(0.0), 0.0) + texelFetch(shared_image, ivec2(0), 0);\n" +
+            "}\n";
+        String fs_src =
+            "#version 140\n" +
+            "in vec2 var_texcoord0;\n" +
+            "out vec4 color_out;\n" +
+            "uniform sampler2D shared_image;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    color_out = texture(shared_image, var_texcoord0);\n" +
+            "}\n";
+
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.forceSplitSamplers = true;
+        ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
+            new String[] {"/split_sampler_merged.vp", "/split_sampler_merged.fp"}, compileOptions);
+        ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_merged.shbundle");
+
+        ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
+        debugPrintShaderReflection("Split sampler of a merged texture", r);
+        assertSplitSamplersReferenceOwnTextures(r, "other_separated", "shared_image_separated");
+    }
+
+    // Verifies that in legacy shaders, where Bob doesn't merge a texture used by both stages, each split sampler references its own stage's texture.
+    // Guards against resolving samplers by name over the merged list only, which paired the fragment tex_separated with the vertex tex.
+    @Test
+    public void testSplitSamplerIndicesInUnmergedLegacyStages() throws Exception {
+        String vs_src =
+            "attribute vec4 position;\n" +
+            "varying vec2 var_texcoord0;\n" +
+            "uniform sampler2D tex;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    var_texcoord0 = position.xy;\n" +
+            "    gl_Position = position + texture2D(tex, vec2(0.0));\n" +
+            "}\n";
+        String fs_src =
+            "varying vec2 var_texcoord0;\n" +
+            "uniform sampler2D tex;\n" +
+            "void main()\n" +
+            "{\n" +
+            "    gl_FragColor = texture2D(tex, var_texcoord0);\n" +
+            "}\n";
+
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.forceSplitSamplers = true;
+        ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
+            new String[] {"/split_sampler_legacy.vp", "/split_sampler_legacy.fp"}, compileOptions);
+        ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_legacy.shbundle");
+
+        ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
+        debugPrintShaderReflection("Split samplers in unmerged legacy stages", r);
+
+        int samplerCount = 0;
+        for (ShaderDesc.ResourceBinding binding : r.getTexturesList()) {
+            if (!binding.getName().equals("tex_separated")) {
+                continue;
+            }
+            assertTrue(binding.hasSamplerTextureIndex());
+            ShaderDesc.ResourceBinding texture = r.getTextures(binding.getSamplerTextureIndex());
+            assertEquals("tex", texture.getName());
+            assertEquals("stage flags of the texture paired with tex_separated", binding.getStageFlags(), texture.getStageFlags());
+            samplerCount++;
+        }
+        assertEquals(2, samplerCount);
+    }
+
+    private static void assertSplitSamplersReferenceOwnTextures(ShaderDesc.ShaderReflection r, String... expectedSamplers) {
+        Set<String> resolvedSamplers = new HashSet<>();
+        for (ShaderDesc.ResourceBinding binding : r.getTexturesList()) {
+            if (!binding.hasSamplerTextureIndex()) {
+                continue;
+            }
+            int textureIndex = binding.getSamplerTextureIndex();
+            assertTrue(binding.getName(), textureIndex < r.getTexturesCount());
+            ShaderDesc.ResourceBinding texture = r.getTextures(textureIndex);
+            assertEquals(texture.getName() + "_separated", binding.getName());
+            resolvedSamplers.add(binding.getName());
+        }
+
+        assertEquals(new HashSet<>(Arrays.asList(expectedSamplers)), resolvedSamplers);
+    }
+
     @Test
     public void testShaderPrograms() throws Exception {
         ShaderDesc.Language[] expectedLanguages = new ShaderDesc.Language[] { getDefaultPlatformShaderLanguage() };
@@ -672,9 +1034,9 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         Object[][] platformLanguages = new Object[][] {
             { Platform.X86_64MacOS,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
             { Platform.Arm64MacOS,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
-            { Platform.X86_64Win32,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 } },
-            { Platform.X86_64Linux,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 } },
-            { Platform.Arm64Linux,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
+            { Platform.X86_64Win32,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_HLSL_60 } },
+            { Platform.X86_64Linux,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.Arm64Linux,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
             { Platform.Arm64Ios,       new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
             { Platform.Arm64IosSim,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
             { Platform.Armv7Android,   new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
@@ -751,6 +1113,126 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
+    // Compute shaders need SPIR-V on both Linux targets and desktop GLSL only on x86-64.
+    @Test
+    public void testLinuxDefaultComputeShaderLanguages() throws Exception {
+        String source = "layout(local_size_x = 1) in;\nvoid main() {}";
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            getProject().setOption("platform", platform.getPair());
+            getProject().setOption("architectures", platform.getPair());
+            String path = "/compute_" + platform.getPair();
+            ShaderDesc shader = addAndBuildShaderDesc(path + ".cp", source, path + ".shbundle");
+            if (platform == Platform.X86_64Linux) {
+                checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV, ShaderDesc.Language.LANGUAGE_GLSL_SM430);
+            } else {
+                checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV);
+            }
+        }
+    }
+
+    // A single-adapter Linux manifest should only compile shaders its engine can use.
+    @Test
+    public void testLinuxManifestShaderLanguages() throws Exception {
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            boolean arm = platform == Platform.Arm64Linux;
+            String vulkan = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
+                "excludeSymbols", List.of(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL"))));
+            checkOnlyExpectedLanguages(
+                compileShaderForPlatform(platform, vulkan, "manifest_vulkan_" + platform.getPair()),
+                ShaderDesc.Language.LANGUAGE_SPIRV);
+
+            String gl = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
+                "excludeSymbols", List.of("GraphicsAdapterVulkan"))));
+            checkOnlyExpectedLanguages(
+                compileShaderForPlatform(platform, gl, "manifest_gl_" + platform.getPair()),
+                arm ? new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 }
+                    : new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 });
+        }
+    }
+
+    // Linux symbol exclusions must match the registered adapter, including in shared platform settings.
+    @Test
+    public void testLinuxOpenGLSymbolExclusionsPreserveOtherAdapterShaders() throws Exception {
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            boolean arm = platform == Platform.Arm64Linux;
+            getProject().setOption("platform", platform.getPair());
+            getProject().setOption("architectures", platform.getPair());
+            getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "linux.appmanifest");
+            for (String section : List.of("linux", platform.getPair())) {
+                for (String symbol : List.of("GraphicsAdapterOpenGL", "GraphicsAdapterOpenGLES")) {
+                    addFile("/linux.appmanifest", "platforms:\n  " + section + ":\n    context:\n"
+                            + "      excludeSymbols: [" + symbol + "]\n");
+                    getProject().configurePreBuildProjectOptions();
+                    String adapters = getProject().option(ShaderCompilers.SHADER_ADAPTERS_OPTION, null);
+                    boolean excludesFallback = symbol.equals(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL");
+                    assertEquals(excludesFallback ? "vulkan" : arm ? "vulkan,opengles" : "vulkan,opengl", adapters);
+                    ShaderDesc shader = compileShaderForPlatform(platform, adapters,
+                            "manifest_" + platform.getPair() + "_" + section + "_" + symbol);
+                    if (excludesFallback) {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV);
+                    } else if (arm) {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV,
+                                ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                    } else {
+                        checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_SPIRV,
+                                ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                    }
+                }
+            }
+        }
+    }
+
+    // The Linux symbol distinction must preserve the legacy OpenGL alias on mobile and web.
+    @Test
+    public void testMobileAndWebOpenGLSymbolAlias() throws Exception {
+        for (Platform platform : List.of(Platform.Arm64Ios, Platform.Armv7Android, Platform.Arm64Android,
+                Platform.WasmWeb, Platform.WasmPthreadWeb)) {
+            assertEquals(platform == Platform.Armv7Android || platform == Platform.Arm64Android ? "vulkan" : "", Project.getShaderAdaptersOption(platform,
+                    List.of(platformSettings("excludeSymbols", List.of("GraphicsAdapterOpenGL")))));
+        }
+    }
+
+    // Windows defaults to DX12, but manifests can replace it or add fallback adapters.
+    @Test
+    public void testWindowsShaderAdapters() throws Exception {
+        assertEquals("dx12", Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of()));
+        String adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+            platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
+        checkOnlyExpectedLanguages(
+            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_dx12_opengl"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+        adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+            platformSettings("libs", List.of("graphics"), "excludeLibs", List.of("graphics_dx12"))));
+        assertEquals("opengl", adapters);
+        checkOnlyExpectedLanguages(
+            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_opengl"),
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+    }
+
+    // Legacy Windows Vulkan-only choices stay Vulkan-only; unrelated Linux exclusions retain the defaults.
+    @Test
+    public void testLegacyWindowsVulkanAndLinuxGraphicsExclusion() throws Exception {
+        String adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+                platformSettings("libs", List.of("libgraphics_vulkan.lib"),
+                                 "excludeLibs", List.of("libgraphics.lib"))));
+        assertEquals("vulkan", adapters);
+        checkOnlyExpectedLanguages(compileShaderForPlatform(Platform.X86_64Win32, adapters, "legacy_vulkan"),
+                ShaderDesc.Language.LANGUAGE_SPIRV);
+        adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
+                platformSettings("libs", List.of("graphics_vulkan", "graphics_dx12"),
+                                 "excludeLibs", List.of("graphics"))));
+        assertEquals("dx12,vulkan", adapters);
+        adapters = Project.getShaderAdaptersOption(Platform.Arm64Linux, List.of(
+                platformSettings("excludeLibs", List.of("graphics"))));
+        assertEquals("vulkan,opengles", adapters);
+        checkOnlyExpectedLanguages(compileShaderForPlatform(Platform.Arm64Linux, adapters, "linux_defaults"),
+                ShaderDesc.Language.LANGUAGE_SPIRV, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100);
+        for (Platform platform : List.of(Platform.Arm64Ios, Platform.WasmWeb)) {
+            assertEquals("", Project.getShaderAdaptersOption(platform, List.of(
+                    platformSettings("excludeLibs", List.of("graphics")))));
+        }
+    }
+
     @Test
     public void testManifestShaderLanguages() throws Exception {
         String shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
@@ -771,7 +1253,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
             platformSettings(
                 "symbols", List.of("GraphicsAdapterVulkan"),
-                "excludeSymbols", List.of("GraphicsAdapterOpenGL"))));
+                "excludeSymbols", List.of("GraphicsAdapterDX12"))));
         checkOnlyExpectedLanguages(
             compileShaderForPlatform(Platform.X86_64Win32, shaderAdapters, "manifest_win32_vulkan"),
             ShaderDesc.Language.LANGUAGE_SPIRV);
@@ -877,12 +1359,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
+    // Debug SPIR-V output adds a language without replacing the default Windows DX12 shaders.
     @Test
     public void testShaderLanguageOverrides() throws Exception {
+        checkOnlyExpectedLanguages(
+            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "default_windows"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60);
+
         getProject().setOption("debug-output-spirv", "true");
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.X86_64Linux.getPair(), Platform.X86_64Linux.getPair(), "debug_spirv_linux"),
-            ShaderDesc.Language.LANGUAGE_GLSL_SM330,
+            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "debug_spirv_windows"),
+            ShaderDesc.Language.LANGUAGE_HLSL_60,
             ShaderDesc.Language.LANGUAGE_SPIRV);
     }
 
@@ -1274,6 +1761,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testCompute() throws Exception {
+        getProject().getProjectProperties().putBooleanValue("shader", "output_glsl", true);
         String source_no_version =
             "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n" +
             "void main() {}";

@@ -48,6 +48,7 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD(glslEsDefaultFloatPrecision, "ShaderPrecision");
         GET_FLD(glslEsDefaultIntPrecision, "ShaderPrecision");
         GET_FLD(targetPlatform, "ShaderCompilerPlatform");
+        GET_FLD(hLSLOutputMode, "HLSLOutputMode");
         GET_FLD_TYPESTR(removeUnusedVariables, "B");
         GET_FLD_TYPESTR(no420PackExtension, "B");
         GET_FLD_TYPESTR(glslEmitUboAsPlainUniforms, "B");
@@ -116,6 +117,8 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD_TYPESTR(rootParameterIndex, "I");
         GET_FLD_TYPESTR(shaderResourceSet, "B");
         GET_FLD_TYPESTR(shaderResourceBinding, "B");
+        GET_FLD_TYPESTR(srvDimension, "B");
+        GET_FLD_TYPESTR(srvReturnType, "B");
     }
     {
         SETUP_CLASS(MSLResourceMappingJNI, "MSLResourceMapping");
@@ -172,6 +175,7 @@ jobject C2J_CreateShaderCompilerOptions(JNIEnv* env, TypeInfos* types, const Sha
     dmJNI::SetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.glslEsDefaultFloatPrecision, src->m_GlslEsDefaultFloatPrecision);
     dmJNI::SetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.glslEsDefaultIntPrecision, src->m_GlslEsDefaultIntPrecision);
     dmJNI::SetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.targetPlatform, src->m_TargetPlatform);
+    dmJNI::SetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.hLSLOutputMode, src->m_HLSLOutputMode);
     dmJNI::SetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.removeUnusedVariables, src->m_RemoveUnusedVariables);
     dmJNI::SetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.no420PackExtension, src->m_No420PackExtension);
     dmJNI::SetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.glslEmitUboAsPlainUniforms, src->m_GlslEmitUboAsPlainUniforms);
@@ -258,6 +262,8 @@ jobject C2J_CreateHLSLResourceMapping(JNIEnv* env, TypeInfos* types, const HLSLR
     dmJNI::SetUInt(env, obj, types->m_HLSLResourceMappingJNI.rootParameterIndex, src->m_RootParameterIndex);
     dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceSet, src->m_ShaderResourceSet);
     dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceBinding, src->m_ShaderResourceBinding);
+    dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvDimension, src->m_SrvDimension);
+    dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvReturnType, src->m_SrvReturnType);
     return obj;
 }
 
@@ -505,6 +511,7 @@ bool J2C_CreateShaderCompilerOptions(JNIEnv* env, TypeInfos* types, jobject obj,
     out->m_GlslEsDefaultFloatPrecision = (ShaderPrecision)dmJNI::GetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.glslEsDefaultFloatPrecision);
     out->m_GlslEsDefaultIntPrecision = (ShaderPrecision)dmJNI::GetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.glslEsDefaultIntPrecision);
     out->m_TargetPlatform = (ShaderCompilerPlatform)dmJNI::GetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.targetPlatform);
+    out->m_HLSLOutputMode = (HLSLOutputMode)dmJNI::GetEnum(env, obj, types->m_ShaderCompilerOptionsJNI.hLSLOutputMode);
     out->m_RemoveUnusedVariables = dmJNI::GetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.removeUnusedVariables);
     out->m_No420PackExtension = dmJNI::GetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.no420PackExtension);
     out->m_GlslEmitUboAsPlainUniforms = dmJNI::GetUByte(env, obj, types->m_ShaderCompilerOptionsJNI.glslEmitUboAsPlainUniforms);
@@ -653,6 +660,8 @@ bool J2C_CreateHLSLResourceMapping(JNIEnv* env, TypeInfos* types, jobject obj, H
     out->m_RootParameterIndex = dmJNI::GetUInt(env, obj, types->m_HLSLResourceMappingJNI.rootParameterIndex);
     out->m_ShaderResourceSet = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceSet);
     out->m_ShaderResourceBinding = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceBinding);
+    out->m_SrvDimension = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvDimension);
+    out->m_SrvReturnType = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvReturnType);
     return true;
 }
 

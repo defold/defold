@@ -66,10 +66,12 @@
 
 (defn- gen-lines-vb
   [renderables]
-  (let [vcount (transduce (map (comp count :line-data :user-data)) + renderables)]
+  (let [vcount (transduce (map (fn [{:keys [user-data selected]}]
+                                 (count (or (when selected (:selected-line-data user-data)) (:line-data user-data)))))
+                          + renderables)]
     (when (pos? vcount)
       (vtx/flip! (reduce (fn [vb {:keys [world-transform user-data selected] :as renderable}]
-                           (let [line-data (:line-data user-data)
+                           (let [line-data (or (when selected (:selected-line-data user-data)) (:line-data user-data))
                                  line-color (:line-color user-data)
                                  [r g b a] (or line-color (colors/renderable-outline-color renderable))]
                              (reduce (fn [vb [x y z]]
@@ -88,13 +90,21 @@
 (defn- gen-render-data [^GL3 gl renderables render-args material-shader]
   (let [user-data (get-in renderables [0 :user-data])
         font-data (get-in user-data [:text-data :font-data])
-        text-entries (mapv (fn [r] (let [text-data (get-in r [:user-data :text-data])
-                                         alpha (get-in text-data [:color 3])]
-                                     (-> text-data
-                                         (assoc :world-transform (:world-transform r))
-                                         (update-in [:outline 3] * alpha)
-                                         (update-in [:shadow 3] * alpha))))
-                           renderables)
+
+        text-entries
+        (mapv (fn [renderable]
+                (let [text-data (get-in renderable [:user-data :text-data])
+                      alpha (get-in text-data [:color 3])
+
+                      animation-time
+                      (get-in renderable [:updatable :state :t] 0.0)]
+                  (-> text-data
+                      (assoc :world-transform (:world-transform renderable)
+                             :animation-time animation-time)
+                      (update-in [:outline 3] * alpha)
+                      (update-in [:shadow 3] * alpha))))
+              renderables)
+
         node-ids (into #{} (map :node-id) renderables)]
     (when font-data
       (font/request-render-data gl node-ids font-data text-entries render-args material-shader))))
@@ -157,7 +167,8 @@
              :bottom 0.0)]
     (mapv * size [xs ys 1])))
 
-(g/defnk produce-save-value [text size color outline shadow leading tracking pivot blend-mode line-break font material font-size style]
+(g/defnk produce-save-value [text size color outline shadow leading tracking pivot blend-mode line-break font material font-size style
+                             arc-radius arc-angle]
   (protobuf/make-map-without-defaults Label$LabelDesc
     :text text
     :style style
@@ -167,6 +178,8 @@
     :shadow shadow
     :leading leading
     :tracking tracking
+    :arc-radius arc-radius
+    :arc-angle arc-angle
     :pivot pivot
     :blend-mode blend-mode
     :line-break line-break
@@ -175,9 +188,13 @@
     :font-size font-size))
 
 (g/defnk produce-scene
-  [_node-id aabb size gpu-texture material-shader blend-mode pivot text-data]
-  (let [scene {:node-id _node-id
-               :aabb aabb}
+  [_node-id aabb size gpu-texture material-shader blend-mode pivot text-data arc-data arc-active]
+  (let [scene
+        {:node-id _node-id
+         :aabb aabb
+         :updatable (font/make-text-animation-updatable
+                      _node-id "Label" (:text-layout text-data))}
+
         font-map (get-in text-data [:font-data :font-map])
         material-shader (cond-> material-shader
                           (get-in text-data [:font-data :vector?]) font/with-vector-samplers)
@@ -186,7 +203,9 @@
     (if text-data
       (let [[w h _] size
             offset (pivot-offset pivot size)
-            lines (mapv conj (apply concat (take 4 (partition 2 1 (cycle (geom/transl offset [[0 0] [w 0] [w h] [0 h]]))))) (repeat 0))]
+            lines (if arc-active
+                    (:line-data arc-data)
+                    (mapv conj (apply concat (take 4 (partition 2 1 (cycle (geom/transl offset [[0 0] [w 0] [w h] [0 h]]))))) (repeat 0)))]
         (assoc scene :renderable {:render-fn render-tris
                                   :tags #{:text}
                                   :batch-key {:blend-mode blend-mode :gpu-texture gpu-texture :material-shader material-shader}
@@ -197,13 +216,16 @@
                                               :line-data lines
                                               :text-data text-data}
                                   :passes [pass/transparent pass/selection]}
-               :children [{:node-id _node-id
-                           :aabb aabb
-                           :renderable {:render-fn render-lines
-                                        :tags #{:text :outline}
-                                        :batch-key ::outline
-                                        :user-data {:line-data lines}
-                                        :passes [pass/outline]}}]))
+               :children [(cond-> {:node-id _node-id
+                                   :aabb aabb
+                                   :renderable {:render-fn render-lines
+                                                :tags #{:text :outline}
+                                                :batch-key ::outline
+                                                :user-data {:line-data lines
+                                                            :selected-line-data (:selected-line-data arc-data)}
+                                                :passes [pass/outline]}}
+                            arc-active
+                            (assoc :selection-id _node-id))]))
       scene)))
 
 (defn- build-label [resource dep-resources user-data]
@@ -211,13 +233,14 @@
         pb (reduce #(assoc %1 (first %2) (second %2)) pb (map (fn [[label res]] [label (resource/proj-path (get dep-resources res))]) (:dep-resources user-data)))]
     {:resource resource :content (protobuf/map->bytes Label$LabelDesc pb)}))
 
-(defn- font-size-error [node-id font-map font-size]
-  (when (:vector? font-map)
+(defn- font-size-error [node-id font-style-info font-size]
+  (when (:vector? font-style-info)
     (validation/prop-error :fatal node-id :font-size validation/prop-zero-or-below? font-size (properties/label-message :label :font-size))))
 
-(g/defnk produce-build-targets [_node-id resource font material save-value dep-build-targets font-map ^:try markup-error style font-size]
-  (or (font-size-error _node-id font-map font-size)
-      (font/style-error _node-id font-map style)
+(g/defnk produce-build-targets [_node-id resource font material save-value dep-build-targets font-style-info ^:try markup-error style font-size arc-error]
+  (or arc-error
+      (font-size-error _node-id font-style-info font-size)
+      (font/style-error _node-id font-style-info style)
       (when (g/error-fatal? markup-error) markup-error)
       (when-let [errors (->> [[font :font font-message]
                               [material :material material-message]]
@@ -254,24 +277,38 @@
             (dynamic label (properties/label-dynamic :label :text))
             (dynamic tooltip (properties/tooltip-dynamic :label :text)))
   (property size types/Vec3 ; Required protobuf field.
+            (dynamic read-only? (g/fnk [arc-active] arc-active))
             (dynamic label (properties/label-dynamic :label :size))
             (dynamic tooltip (properties/tooltip-dynamic :label :size)))
+  (property arc-radius g/Num (default (protobuf/default Label$LabelDesc :arc-radius))
+            (dynamic error (g/fnk [_node-id arc-radius] (font/arc-property-error _node-id :arc-radius arc-radius [(- Float/MAX_VALUE) Float/MAX_VALUE])))
+            (dynamic label (properties/label-dynamic :label :arc-radius))
+            (dynamic tooltip (properties/tooltip-dynamic :label :arc-radius)))
+  (property arc-angle g/Num (default (protobuf/default Label$LabelDesc :arc-angle))
+            (dynamic edit-type (g/constantly font/arc-angle-edit-type))
+            (dynamic error (g/fnk [_node-id arc-angle] (font/arc-property-error _node-id :arc-angle arc-angle [0.0 360.0])))
+            (dynamic label (properties/label-dynamic :label :arc-angle))
+            (dynamic tooltip (properties/tooltip-dynamic :label :arc-angle)))
   (property font-size g/Num (default (protobuf/default Label$LabelDesc :font-size))
-            (dynamic visible (g/fnk [font-data] (:vector? font-data)))
-            (dynamic error (g/fnk [_node-id font-size font-map]
-                             (font-size-error _node-id font-map font-size)))
+            (dynamic visible (g/fnk [^:try font-style-info]
+                               (and (not (g/error-value? font-style-info))
+                                    (boolean (:vector? font-style-info)))))
+            (dynamic error (g/fnk [_node-id font-size font-style-info]
+                             (font-size-error _node-id font-style-info font-size)))
             (dynamic label (properties/label-dynamic :label :font-size)))
   (property color types/Color (default (protobuf/default Label$LabelDesc :color))
             (dynamic label (properties/label-dynamic :label :color))
             (dynamic tooltip (properties/tooltip-dynamic :label :color)))
   (property outline types/Color (default (protobuf/default Label$LabelDesc :outline))
-            (dynamic read-only? (g/fnk [^:try font-map]
-                                  (not (font/supports-effect? font-map :outline))))
+            (dynamic read-only? (g/fnk [^:try font-style-info]
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :outline)))))
             (dynamic label (properties/label-dynamic :label :outline))
             (dynamic tooltip (properties/tooltip-dynamic :label :outline)))
   (property shadow types/Color (default (protobuf/default Label$LabelDesc :shadow))
-            (dynamic read-only? (g/fnk [^:try font-map]
-                                  (not (font/supports-effect? font-map :shadow))))
+            (dynamic read-only? (g/fnk [^:try font-style-info]
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :shadow)))))
             (dynamic label (properties/label-dynamic :label :shadow))
             (dynamic tooltip (properties/tooltip-dynamic :label :shadow)))
   (property leading g/Num (default (protobuf/default Label$LabelDesc :leading))
@@ -293,8 +330,12 @@
   (property style g/Str (default "default")
             (dynamic label (properties/label-dynamic :font :style))
             (dynamic tooltip (properties/tooltip-dynamic :font :style))
-            (dynamic edit-type (g/fnk [font-map] (font/style-choices font-map)))
-            (dynamic error (g/fnk [_node-id font-map style] (font/style-error _node-id font-map style))))
+            (dynamic edit-type (g/fnk [^:try font-style-info]
+                                 (font/style-choices
+                                   (when-not (g/error-value? font-style-info)
+                                     font-style-info))))
+            (dynamic error (g/fnk [_node-id font-style-info style]
+                             (font/style-error _node-id font-style-info style))))
   (property font resource/Resource ; Always assigned in load-fn.
             (value (gu/passthrough font-resource))
             (set (fn [evaluation-context self old-value new-value]
@@ -302,6 +343,7 @@
                                             [:resource :font-resource]
                                             [:gpu-texture :gpu-texture]
                                             [:font-map :font-map]
+                                            [:font-style-info :font-style-info]
                                             [:font-data :font-data]
                                             [:build-targets :dep-build-targets])))
             (dynamic error (g/fnk [_node-id font]
@@ -332,34 +374,50 @@
   (input dep-build-targets g/Any :array)
   (input gpu-texture g/Any)
   (input font-map g/Any)
+  (input font-style-info g/Any)
   (input font-data font/FontData)
   (input material-shader ShaderLifecycle)
   (input material-samplers g/Any)
+
+  (output arc-error g/Any (g/fnk [_node-id arc-radius arc-angle]
+                            (font/arc-error _node-id arc-radius arc-angle)))
+  (output arc-active g/Bool (g/fnk [arc-angle ^:try arc-error]
+                              (and (not (g/error-value? arc-error))
+                                   (not (zero? (double arc-angle))))))
   (output save-value g/Any :cached produce-save-value)
-  (output markup-error g/Any :cached (g/fnk [_node-id ^:try font-map text]
-                                       (when-not (g/error-value? font-map)
-                                         (font/markup-error _node-id :text font-map text))))
-  (output text-layout g/Any :cached (g/fnk [size font-map font-data font-size text line-break leading tracking style]
-                                      (font/layout-text (some-> font-map (assoc :style style)) text line-break (first size) tracking leading
+  (output markup-error g/Any :cached (g/fnk [_node-id ^:try font-style-info text]
+                                       (when-not (g/error-value? font-style-info)
+                                         (font/markup-error _node-id :text font-style-info text))))
+  (output text-layout g/Any :cached (g/fnk [size font-map font-data font-size text line-break leading tracking style arc-radius arc-angle ^:try arc-error]
+                                      (font/layout-text (some-> font-map
+                                                                (assoc :style style)
+                                                                (font/with-arc-properties arc-radius arc-angle arc-error))
+                                                        text line-break (first size) tracking leading
                                                         (when (:vector? font-data) font-size))))
-  (output text-data g/KeywordMap (g/fnk [text-layout font-data font-size color outline shadow pivot size]
-                                   (cond-> {:text-layout text-layout
-                                            :font-data font-data
-                                            :color color
-                                            :outline outline
-                                            :shadow shadow
-                                            :font-size (when (:vector? font-data) font-size)
-                                            :align (pivot->h-align pivot)}
-                                     font-data
-                                     (assoc :box-height (second size)
-                                            :offset (pivot-offset pivot size)
-                                            :vertical-align (pivot->v-align pivot)))))
-  (output aabb g/Any :cached (g/fnk [pivot size]
-                               (let [offset-fn (partial mapv + (pivot-offset pivot size))
-                                     [min-x min-y _] (offset-fn [0 0 0])
-                                     [max-x max-y _] (offset-fn size)]
-                                 (geom/coords->aabb [min-x min-y 0]
-                                                    [max-x max-y 0]))))
+  (output text-data g/KeywordMap (g/fnk [text-layout font-data font-size color outline shadow pivot size arc-radius arc-angle arc-active ^:try arc-error]
+                                   (-> {:text-layout text-layout
+                                        :font-data font-data
+                                        :color color
+                                        :outline outline
+                                        :shadow shadow
+                                        :font-size (when (:vector? font-data) font-size)
+                                        :align (pivot->h-align pivot)}
+                                       (cond-> font-data
+                                         (assoc :box-height (second size)
+                                                :offset (if arc-active [0.0 0.0] (pivot-offset pivot size))
+                                                :vertical-align (pivot->v-align pivot)))
+                                       (font/with-arc-properties arc-radius arc-angle arc-error))))
+  (output arc-data g/Any :cached (g/fnk [font-map text-data]
+                                   (font/arc-data font-map text-data)))
+  (output aabb g/Any :cached (g/fnk [pivot size arc-data arc-active]
+                               (if arc-active
+                                 (or (:aabb arc-data) geom/empty-bounding-box)
+                                 (let [[min-x min-y] (pivot-offset pivot size)
+                                       [width height] size]
+                                   (geom/coords->aabb [min-x min-y 0.0]
+                                                      [(+ (double min-x) (double width))
+                                                       (+ (double min-y) (double height))
+                                                       0.0])))))
   (output scene g/Any :cached produce-scene)
   (output build-targets g/Any :cached produce-build-targets)
   (output tex-params g/Any :cached (g/fnk [material-samplers]
@@ -381,6 +439,8 @@
       shadow :shadow
       leading :leading
       tracking :tracking
+      arc-radius :arc-radius
+      arc-angle :arc-angle
       pivot :pivot
       blend-mode :blend-mode
       line-break :line-break

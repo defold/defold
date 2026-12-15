@@ -111,6 +111,8 @@ typedef struct FontcLayout
     float    m_MaxDescent;
     uint32_t m_ErrorByteOffset;
     uint32_t m_ErrorType;
+    float    m_LayoutWidth;     // Effective wrapping/alignment width after applying arc properties.
+    uint32_t m_HasAnimatedEffects; // Resolved spans contain time-dependent effects.
 } FontcLayout;
 
 typedef struct FontcGlyph
@@ -156,6 +158,11 @@ typedef struct FontcProperties
     float    m_Height;
     float    m_Leading;
     float    m_Tracking;
+    /* Arc mapping uses local font units for radius and degrees for angles.
+     * Radius anchors the first baseline around the local origin; later lines retain their baseline offsets.
+     * Angles are in [0, 360]; zero leaves ordinary layout unchanged. */
+    float    m_ArcRadius;
+    float    m_ArcAngle;
     float    m_SdfScale;
     uint64_t m_BaseStyle;
     // Java accesses m_Bits because jextract does not expose bit fields.
@@ -240,6 +247,14 @@ typedef struct FontcTexture
     uint32_t m_Height;
     uint32_t m_Channels;
 } FontcTexture;
+
+typedef struct FontcArc
+{
+    float    m_Bounds[4];     // Text and guide min x/y, max x/y; excludes the center marker.
+    float*   m_Vertices;      // XYZ line pairs: outline, baselines, then center marker.
+    uint32_t m_VertexCount;
+    uint32_t m_OutlineVertexCount;
+} FontcArc;
 
 typedef struct FontcImage
 {
@@ -434,7 +449,7 @@ DM_DLLEXPORT FontRendererResult FontcGetMarkupData(HFontcMarkup     parsed_marku
      * @param codepoints [type: const uint32_t*] UTF-32 text to measure.
      * @param codepoint_count [type: uint32_t] Number of UTF-32 codepoints.
      * @param line_break [type: uint32_t] Non-zero to wrap text to the supplied width.
-     * @param width [type: float] Maximum line width when line breaking is enabled.
+     * @param width [type: float] Textbox wrapping width; arc properties override it.
      * @param leading [type: float] Line spacing used by the runtime text layout.
      * @param tracking [type: float] Character spacing used by the runtime text layout.
      * @param layout [type: FontcLayout*] Receives the measured layout.
@@ -458,7 +473,7 @@ DM_DLLEXPORT FontRendererResult FontcMeasure(HFontRenderer   renderer,
      * @param markup [type: const char*] UTF-8 rich-text markup.
      * @param markup_byte_count [type: uint32_t] Number of bytes in the markup.
      * @param line_break [type: uint32_t] Non-zero to wrap text to the supplied width.
-     * @param width [type: float] Maximum line width when line breaking is enabled.
+     * @param width [type: float] Textbox wrapping width; arc properties override it.
      * @param leading [type: float] Line spacing used by the runtime text layout.
      * @param tracking [type: float] Character spacing used by the runtime text layout.
      * @param layout [type: FontcLayout*] Receives the measured layout.
@@ -482,7 +497,7 @@ DM_DLLEXPORT FontRendererResult FontcMeasureMarkup(HFontRenderer renderer,
      * @param renderer [type: HFontRenderer] Font renderer context.
      * @param parsed_markup [type: HFontcMarkup] Parsed markup handle.
      * @param line_break [type: uint32_t] Non-zero to wrap text to the supplied width.
-     * @param width [type: float] Maximum line width when line breaking is enabled.
+     * @param width [type: float] Textbox wrapping width; arc properties override it.
      * @param leading [type: float] Line spacing used by the runtime text layout.
      * @param tracking [type: float] Character spacing used by the runtime text layout.
      * @param layout [type: FontcLayout*] Receives the measured layout.
@@ -650,10 +665,23 @@ DM_DLLEXPORT FontRendererResult FontcSetMarkup(HFontRenderer renderer,
                                                uint32_t      markup_byte_count);
 
 /*#
+     * Sets the absolute animation time for subsequent vertex generation.
+     * The clock is independent of the retained-layout hash and glyph atlas.
+     * Set it for every text entry when sharing a renderer across entries.
+     *
+     * @name FontcSetAnimationTime
+     * @param renderer [type: HFontRenderer] Font renderer context.
+     * @param seconds [type: double] Finite, non-negative elapsed time in seconds.
+     * @return result [type: FontRendererResult] Result of the operation.
+     */
+DM_DLLEXPORT FontRendererResult FontcSetAnimationTime(HFontRenderer renderer, double seconds);
+
+/*#
      * Returns a hash of the retained properties and text.
      * The hash changes when either value is replaced and can be used by a caller
      * to decide whether layout or vertex data needs to be regenerated. Atlas state
-     * is tracked separately by FontcTexture.m_AtlasVersion.
+     * is tracked separately by FontcTexture.m_AtlasVersion. Animation time is
+     * excluded; callers must also track it when caching vertices.
      *
      * @name FontcHash
      * @param renderer [type: HFontRenderer] Font renderer context.
@@ -727,6 +755,24 @@ DM_DLLEXPORT FontRendererResult FontcGetEffectTexture(HFontRenderer renderer, Fo
      * @param texture [type: FontcTexture*] Texture returned by FontcGenerateTexture or FontcGetEffectTexture.
      */
 DM_DLLEXPORT void FontcFreeTexture(FontcTexture* texture);
+
+/*#
+     * Returns arc guides and bounds in local font units; empty for disabled or empty text.
+     *
+     * @name FontcGetArc
+     * @param renderer [type: HFontRenderer] Font renderer context.
+     * @param arc [type: FontcArc*] Receives owned guide buffers. Release with FontcFreeArc.
+     * @return result [type: FontRendererResult] Result of the operation.
+     */
+DM_DLLEXPORT FontRendererResult FontcGetArc(HFontRenderer renderer, FontcArc* arc);
+
+/*#
+     * Releases the guide buffers and clears the arc.
+     *
+     * @name FontcFreeArc
+     * @param arc [type: FontcArc*] Arc returned by FontcGetArc, or null.
+     */
+DM_DLLEXPORT void FontcFreeArc(FontcArc* arc);
 
 /*#
      * Calculates the storage required for vertices of the retained text.

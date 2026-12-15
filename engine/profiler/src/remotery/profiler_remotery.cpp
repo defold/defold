@@ -16,7 +16,7 @@
 #include <string.h>
 
 #include <dmsdk/dlib/log.h>
-#include <dmsdk/dlib/atomic.h>
+#include <dlib/atomic.h>
 #include <dmsdk/dlib/configfile.h>
 #include <dmsdk/dlib/spinlock.h>
 #include <dmsdk/dlib/profile.h>
@@ -36,7 +36,7 @@ namespace dmProfilerRemotery
 
     static bool IsInitialized()
     {
-        return dmAtomicGet32(&g_ProfilerInitialized) != 0 && g_Remotery != 0;
+        return dmAtomicLoadAcquire32(&g_ProfilerInitialized) != 0 && g_Remotery != 0;
     }
 
     static void* CreateListener()
@@ -69,7 +69,7 @@ namespace dmProfilerRemotery
         rmt_SetCurrentThreadName("Main");
 
         dmSpinlock::Create(&g_ProfilerLock);
-        dmAtomicStore32(&g_ProfilerInitialized, 1);
+        dmAtomicStoreRelease32(&g_ProfilerInitialized, 1);
 
         dmLogInfo("Initialized Remotery (ws://127.0.0.1:%d/rmt)", settings->port);
 
@@ -82,7 +82,7 @@ namespace dmProfilerRemotery
 
         {
             DM_SPINLOCK_SCOPED_LOCK(g_ProfilerLock);
-            dmAtomicStore32(&g_ProfilerInitialized, 0);
+            dmAtomicStoreRelease32(&g_ProfilerInitialized, 0);
 
             if (g_Remotery)
                 rmt_DestroyGlobalInstance(g_Remotery);
@@ -445,10 +445,23 @@ static dmExtension::Result ProfilerRemotery_AppFinalize(dmExtension::AppParams* 
 {
     if (dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_EXIT)
     {
+        // Detach before freeing samples so workers can finish their scopes during shutdown.
         ProfileUnregisterProfiler(g_ProfilerName);
+        if (dmProfilerRemotery::IsInitialized())
+        {
+            dmProfilerRemotery::DestroyListener(g_Listener.m_Ctx);
+        }
+
         dmProfilerRemotery::g_ProfilerRegistered = false;
     }
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ProfilerRemotery, g_ProfilerName, ProfilerRemotery_AppInitialize, ProfilerRemotery_AppFinalize, 0, 0, 0, 0);
+static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
+{
+    dmExtension::SetAppInitializeFn(extension, ProfilerRemotery_AppInitialize);
+    dmExtension::SetAppFinalizeFn(extension, ProfilerRemotery_AppFinalize);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(ProfilerRemotery, RegisterExtension, 0);
