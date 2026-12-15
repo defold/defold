@@ -1434,12 +1434,12 @@ static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_s
     return limit->m_Allocator(limit->m_UserData, ptr, old_size, new_size);
 }
 
-static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, char second_key_type, size_t* peak)
+static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, size_t* peak)
 {
     int top = lua_gettop(L);
     const uint32_t count_offset = sizeof(dmScript::TableHeader);
     const uint32_t header_size = count_offset + sizeof(count);
-    char DM_ALIGNED(16) buffer[header_size + 8192];
+    char DM_ALIGNED(16) buffer[header_size + 16384];
     memset(buffer, 0, sizeof(buffer));
     lua_newtable(L);
     lua_pushboolean(L, 1);
@@ -1447,14 +1447,14 @@ static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t paylo
     const uint32_t second_key = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
     lua_pop(L, 1);
 
-    // The four zero bytes after the tags encode either an empty string key or index zero.
+    // The four zero bytes after the tags encode an empty string key.
     // Fail on the second value so we measure the initial reservation before Lua can rehash.
     const uint32_t value_offset = second_key + 2 + sizeof(uint32_t);
     const uint32_t value_size = sizeof(buffer);
     ASSERT_GE(header_size + payload_size, value_offset + sizeof(value_size));
     ASSERT_LE(header_size + payload_size, sizeof(buffer));
     memcpy(&buffer[count_offset], &count, sizeof(count));
-    buffer[second_key] = second_key_type;
+    buffer[second_key] = LUA_TSTRING;
     buffer[second_key + 1] = LUA_TSTRING;
     memcpy(&buffer[value_offset], &value_size, sizeof(value_size));
     lua_pushcfunction(L, ParseTruncatedTable);
@@ -1482,9 +1482,9 @@ TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
     size_t control = 0;
     size_t truncated = 0;
     size_t oversized = 0;
-    MeasureDecodeAllocation(L, 2, 24, LUA_TSTRING, &control);
-    MeasureDecodeAllocation(L, 2048, 24, LUA_TSTRING, &truncated);
-    MeasureDecodeAllocation(L, 1024 * 1024, 24, LUA_TSTRING, &oversized);
+    MeasureDecodeAllocation(L, 2, 24, &control);
+    MeasureDecodeAllocation(L, 4096, 24, &truncated);
+    MeasureDecodeAllocation(L, 1024 * 1024, 24, &oversized);
     // Allow small differences in the formatted Lua errors across runtimes.
     ASSERT_LE(truncated, 2 * control);
     ASSERT_LE(oversized, 2 * control);
@@ -1493,35 +1493,24 @@ TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
 // Both counts fit the input byte budget. The hash reservation must stop at 1024 slots.
 TEST_F(LuaTableTest, LargeTablePreallocationIsCapped)
 {
+    size_t control = 0;
     size_t at_cap = 0;
     size_t above_cap = 0;
-    MeasureDecodeAllocation(L, 2048, 8192, LUA_TSTRING, &at_cap);
-    MeasureDecodeAllocation(L, 4096, 8192, LUA_TSTRING, &above_cap);
+    MeasureDecodeAllocation(L, 2, 8192, &control);
+    MeasureDecodeAllocation(L, 4096, 8192, &at_cap);
+    MeasureDecodeAllocation(L, 8192, 16384, &above_cap);
+    ASSERT_GT(at_cap, 2 * control);
     ASSERT_LE(above_cap, at_cap);
 }
 
-// A leading field followed by a numeric key must not keep an array in hash storage.
-TEST_F(LuaTableTest, MixedTableDoesNotReserveAllKeysAsFields)
-{
-    size_t control = 0;
-    size_t mixed = 0;
-    size_t fields = 0;
-    MeasureDecodeAllocation(L, 2, 8192, LUA_TNUMBER, &control);
-    MeasureDecodeAllocation(L, 513, 8192, LUA_TNUMBER, &mixed);
-    MeasureDecodeAllocation(L, 513, 8192, LUA_TSTRING, &fields);
-    ASSERT_LE(mixed, 2 * control);
-    ASSERT_GT(fields, 2 * control);
-}
-
-// Leading fields must not keep a dense array in hash storage after a complete decode.
+// One or two leading fields must not keep a dense array in hash storage after a complete decode.
 TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
 {
-    // Both boolean fields occupy a multiple of four bytes, so moving them preserves number alignment.
+    // Each boolean field occupies eight bytes, so moving it preserves number alignment.
     // Measure a batch to keep one-off Lua allocations small relative to the 16-key case.
     ASSERT_TRUE(RunString(L,
                           "local header_size = #sys.serialize({})\n"
-                          "local fields = sys.serialize({a = true, b = true}):sub(header_size + 1)\n"
-                          "local function retained(bytes, n)\n"
+                          "local function retained(bytes, n, fields)\n"
                           "  local copies = {}\n"
                           "  for i = 1, 16 do copies[i] = false end\n"
                           "  collectgarbage('collect')\n"
@@ -1529,7 +1518,7 @@ TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
                           "  for i = 1, #copies do copies[i] = sys.deserialize(bytes) end\n"
                           "  local size = (collectgarbage('count') - before) * 1024 / #copies\n"
                           "  local copy = copies[1]\n"
-                          "  assert(copy.a and copy.b)\n"
+                          "  assert(copy.a and copy.b == fields.b)\n"
                           "  for i = 1, n do assert(copy[i] == i) end\n"
                           "  return size\n"
                           "end\n"
@@ -1537,11 +1526,14 @@ TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
                           "  local t = {}\n"
                           "  for i = 1, n do t[i] = i end\n"
                           "  local numbers = sys.serialize(t):sub(header_size + 1)\n"
-                          "  t.a, t.b = true, true\n"
-                          "  local header = sys.serialize(t):sub(1, header_size)\n"
-                          "  local control = retained(header .. numbers .. fields, n)\n"
-                          "  local mixed = retained(header .. fields .. numbers, n)\n"
-                          "  assert(mixed <= 2 * control, string.format('%d keys, %.0f vs %.0f bytes', n, mixed, control))\n"
+                          "  for _, fields in ipairs({{a = true}, {a = true, b = true}}) do\n"
+                          "    local named = sys.serialize(fields):sub(header_size + 1)\n"
+                          "    t.a, t.b = fields.a, fields.b\n"
+                          "    local header = sys.serialize(t):sub(1, header_size)\n"
+                          "    local control = retained(header .. numbers .. named, n, fields)\n"
+                          "    local mixed = retained(header .. named .. numbers, n, fields)\n"
+                          "    assert(mixed <= 2 * control, string.format('%d keys, %.0f vs %.0f bytes', n, mixed, control))\n"
+                          "  end\n"
                           "end"));
 }
 

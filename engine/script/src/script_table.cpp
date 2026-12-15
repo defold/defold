@@ -836,7 +836,9 @@ namespace dmScript
         return buffer;
     }
 
-    static const char* ReadEncodedIndex(lua_State* L, char key_type, const TableHeader& header, const char* buffer)
+    // Return positive integer keys separately so lua_rawseti can consume the value directly.
+    // For all other keys, leave the original Lua number on the stack.
+    static const char* ReadEncodedIndex(lua_State* L, char key_type, const TableHeader& header, const char* buffer, int& array_index)
     {
         if (header.m_Version == 0)
         {
@@ -844,6 +846,7 @@ namespace dmScript
             {
                 luaL_error(L, "Unknown key type %d", key_type);
             }
+
             uint16_t value;
             memcpy(&value, buffer, sizeof(uint16_t));
             lua_pushnumber(L, value);
@@ -855,8 +858,9 @@ namespace dmScript
             {
                 luaL_error(L, "Unknown key type %d", key_type);
             }
+
             uint32_t index;
-            if(DecodeMSB(index, buffer))
+            if (DecodeMSB(index, buffer))
             {
                 lua_pushnumber(L, index);
             }
@@ -871,22 +875,31 @@ namespace dmScript
             {
                 luaL_error(L, "Unknown key type %d", key_type);
             }
+
             uint32_t b1 = (uint8_t)*buffer++;
             uint32_t b2 = (uint8_t)*buffer++;
             uint32_t b3 = (uint8_t)*buffer++;
             uint32_t b4 = (uint8_t)*buffer++;
             uint32_t index = (b4 << 24) | (b3 << 16) | (b2 << 8) | b1;
+            if (key_type == LUA_TNUMBER && index > 0 && index <= INT32_MAX)
+            {
+                array_index = (int)index;
+                return buffer;
+            }
+
             lua_Number number = index;
             if (key_type == LUA_TNEGATIVENUMBER)
             {
                 number = -number;
             }
+
             lua_pushnumber(L, number);
         }
         else
         {
             assert(0);
         }
+
         return buffer;
     }
 
@@ -994,24 +1007,19 @@ namespace dmScript
         uint32_t hash_hint = 0;
         if (count > 0 && count <= (uint32_t)(buffer_end - buffer) / 2 && IsFieldKey(*buffer))
         {
-            // Only the first two keys are checked. The rest may form a dense array.
-            // Lua rounds hash sizes up to a power of two, so halve the hint when there
-            // are more keys to let Lua rehash and move numeric keys into array storage.
-            const uint32_t max_hash_hint = 1024;
+            // Keep the half-count hint for small records. On larger tables, reserving
+            // a quarter lets Lua move dense numeric keys into array storage sooner.
+            const uint32_t max_hash_hint = dmMath::Clamp(count / 4, 32U, 1024U);
             hash_hint = count <= 2 ? count : dmMath::Min(count / 2, max_hash_hint);
         }
 
-        // A single field can precede a dense array. Wait for the second key tag
-        // before reserving more than one hash slot.
-        if (hash_hint <= 1)
-        {
-            lua_createtable(L, 0, hash_hint);
-        }
+        lua_createtable(L, 0, hash_hint);
 
         for (uint32_t i = 0; i < count; ++i)
         {
             CHECK_PUSHTABLE_OOB("key-value tags", logger, buffer + 2, buffer_end, count, depth);
 
+            int array_index = 0;
             char key_type = (*buffer++);
             char value_type = (*buffer++);
 
@@ -1034,7 +1042,7 @@ namespace dmScript
             {
                 PushTableLogString(logger, "KN");
 
-                buffer = ReadEncodedIndex(L, key_type, header, buffer);
+                buffer = ReadEncodedIndex(L, key_type, header, buffer, array_index);
                 CHECK_PUSHTABLE_OOB("key number", logger, buffer, buffer_end, count, depth);
             }
             else if (key_type == LUA_THASH)
@@ -1206,14 +1214,14 @@ namespace dmScript
                 }
             }
 
-            if (i == 0 && hash_hint > 1)
+            if (array_index)
             {
-                const bool second_is_field = buffer < buffer_end && IsFieldKey(*buffer);
-                lua_createtable(L, 0, second_is_field ? hash_hint : 1);
-                lua_insert(L, -3); // Place the table below the first key and value.
+                lua_rawseti(L, -2, array_index);
             }
-
-            lua_settable(L, -3);
+            else
+            {
+                lua_rawset(L, -3);
+            }
 
             CHECK_PUSHTABLE_OOB("loop end", logger, buffer, buffer_end, count, depth);
         }
