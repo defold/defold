@@ -57,7 +57,8 @@ struct dmWindow
     HGLRC     m_Context;
     HGLRC     m_AuxContext;
     WindowEGL* m_EGL;
-    HCURSOR   m_HiddenCursor;
+    HCURSOR    m_ClientCursor;
+    HCURSOR    m_HiddenCursor;
     BOOL(WINAPI * m_SwapInterval)(int);
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
     WindowPlacement*               m_Placement;

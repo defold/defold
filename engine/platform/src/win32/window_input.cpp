@@ -16,10 +16,48 @@
 #include "../window_desktop.h"
 #include <imm.h>
 #include <windowsx.h>
+#include <limits.h>
 #include <math.h>
 
 namespace dmPlatform
 {
+    void SetClipboardText(HWindow window, const char* text, uint32_t length)
+    {
+        if (!window || !window->m_Window || !text || length > INT_MAX)
+        {
+            return;
+        }
+
+        int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, 0, 0);
+        if (length && !count)
+        {
+            return;
+        }
+
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, ((SIZE_T)count + 1) * sizeof(WCHAR));
+        WCHAR* wide = memory ? (WCHAR*)GlobalLock(memory) : 0;
+        if (wide)
+        {
+            bool converted = !count || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, wide, count) == count;
+            wide[count] = 0;
+            GlobalUnlock(memory);
+            if (converted && OpenClipboard(window->m_Window))
+            {
+                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory))
+                {
+                    memory = 0; // The clipboard owns the allocation.
+                }
+
+                CloseClipboard();
+            }
+        }
+
+        if (memory)
+        {
+            GlobalFree(memory);
+        }
+    }
+
     // Map physical PC scan codes to the desktop window key codes accepted by GetKey.
     static int KeyCode(WPARAM key, LPARAM flags)
     {
@@ -315,6 +353,30 @@ namespace dmPlatform
         }
     }
 
+    static HCURSOR ClientCursor(HWindow window)
+    {
+        return window->m_ClientCursor ? window->m_ClientCursor : (HCURSOR)GetClassLongPtrW(window->m_Window, GCLP_HCURSOR);
+    }
+
+    void SetCursorShape(HWindow window, CursorShape shape)
+    {
+        if (!window || !window->m_Window)
+        {
+            return;
+        }
+
+        // Shared system cursors are owned by Windows. The window class is shared by every HWND.
+        window->m_ClientCursor = shape == CURSOR_SHAPE_HAND ? LoadCursorW(0, MAKEINTRESOURCEW(32649)) : 0;
+        HWND hwnd = window->m_Window;
+        POINT point;
+        RECT client;
+        if (GetCursorPos(&point) && WindowFromPoint(point) == hwnd && OwnsInput(hwnd, window) && !window->m_CursorCaptured &&
+            ScreenToClient(hwnd, &point) && GetClientRect(hwnd, &client) && PtInRect(&client, point))
+        {
+            SetCursor(ClientCursor(window));
+        }
+    }
+
     static void SetHiddenCursor(HWindow window)
     {
         // Remote Desktop can keep drawing the client's pointer when SetCursor receives a null handle.
@@ -351,7 +413,7 @@ namespace dmPlatform
             POINT pos = window->m_SavedCursor;
             ClientToScreen(window->m_Window, &pos);
             SetCursorPos(pos.x, pos.y);
-            SetCursor((HCURSOR)GetClassLongPtrW(window->m_Window, GCLP_HCURSOR));
+            SetCursor(ClientCursor(window));
         }
     }
 
@@ -553,9 +615,17 @@ namespace dmPlatform
             }
             case WM_SETCURSOR:
             {
-                if (window->m_CursorCaptured && LOWORD(lp) == HTCLIENT)
+                if (LOWORD(lp) == HTCLIENT)
                 {
-                    SetHiddenCursor(window);
+                    if (window->m_CursorCaptured)
+                    {
+                        SetHiddenCursor(window);
+                    }
+                    else
+                    {
+                        SetCursor(ClientCursor(window));
+                    }
+
                     *result = TRUE;
                     return true;
                 }

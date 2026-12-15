@@ -108,6 +108,14 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void SetCursorShape(HWindow, CursorShape)
+    {
+    }
+
+    void SetClipboardText(HWindow, const char*, uint32_t)
+    {
+    }
+
     void RequestClose(HWindow window)
     {
         if (window->m_WindowOpened)

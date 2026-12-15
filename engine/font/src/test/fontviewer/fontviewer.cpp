@@ -3316,7 +3316,7 @@ static void HandleInput(Viewer* viewer)
 
     if (link_cursor != viewer->m_LinkCursor)
     {
-        FontViewerSetLinkCursor(viewer->m_Window, link_cursor);
+        dmPlatform::SetCursorShape(viewer->m_Window, link_cursor ? dmPlatform::CURSOR_SHAPE_HAND : dmPlatform::CURSOR_SHAPE_ARROW);
         viewer->m_LinkCursor = link_cursor;
     }
     const int32_t          wheel_delta = window_active ? input.m_MouseWheel - viewer->m_PreviousMouseWheel : 0;
@@ -3646,11 +3646,6 @@ static void Finalize(Viewer* viewer)
     }
     if (viewer->m_Window)
     {
-        if (!viewer->m_ExportMode)
-        {
-            FontViewerDestroyLinkCursor(viewer->m_Window);
-        }
-
         dmPlatform::CloseWindow(viewer->m_Window);
         dmPlatform::DeleteWindow(viewer->m_Window);
     }

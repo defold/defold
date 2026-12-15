@@ -98,6 +98,7 @@ elseif(TARGET_PLATFORM_OS STREQUAL "win32")
         "${PLAT_SRC_DIR}/window_placement.cpp"
         "${PLAT_SRC_DIR}/window_focus.cpp"
         "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
+        "${PLAT_SRC_DIR}/win32/platform_app_win32.cpp"
         "${PLAT_SRC_DIR}/win32/window_win32.cpp"
         "${PLAT_SRC_DIR}/win32/window_display.cpp"
         "${PLAT_SRC_DIR}/win32/window_placement.cpp"
