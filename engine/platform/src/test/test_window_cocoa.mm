@@ -598,8 +598,17 @@ void dmWindowTest::ExitFullscreenOnDisplay(HWindow window, int display)
     @autoreleasepool
     {
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        // AppKit sends the menu shortcut to the key window, which can still be the previous window.
+        const uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
+        while (!native.keyWindow && dmTime::GetMonotonicTime() < deadline)
+        {
+            dmPlatform::PollEvents(window);
+        }
+
+        ASSERT_TRUE(native.keyWindow);
         NSScreen* screen = [NSScreen screens][display];
         EXPECT_TRUE(NSEqualRects(native.frame, screen.frame));
+        EXPECT_FALSE(native.styleMask & NSWindowStyleMaskTitled);
         ASSERT_TRUE(SendFullscreenShortcut(native));
         EXPECT_TRUE(native.styleMask & NSWindowStyleMaskTitled);
     }
@@ -663,7 +672,6 @@ TEST_F(CocoaWindowTest, OversizedFullscreenExitFitsPrimaryDisplay)
         params.m_Width = (uint32_t)NSWidth(primary.frame) + 256;
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
         dmPlatform::ShowWindow(window);
-        ASSERT_TRUE(WaitFor(&events.m_Focus, 1));
         dmWindowTest::ExitFullscreenOnDisplay(window, 0);
         NSWindow* native = dmPlatform::GetOSXNSWindow(window);
         EXPECT_EQ(primary, native.screen);
@@ -703,9 +711,9 @@ TEST_F(CocoaWindowTest, FreshFullscreenExitsOnPrimaryDisplay)
         params.m_Fullscreen = true;
         HWindow fullscreen = dmPlatform::NewWindow();
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(fullscreen, params));
+        dmPlatform::ShowWindow(fullscreen);
+        dmWindowTest::ExitFullscreenOnDisplay(fullscreen, 0);
         NSWindow* native = dmPlatform::GetOSXNSWindow(fullscreen);
-        EXPECT_TRUE(NSEqualRects(native.frame, screens.firstObject.frame));
-        [native toggleFullScreen:nil];
         EXPECT_EQ(screens.firstObject, native.screen);
         dmPlatform::DeleteWindow(fullscreen);
     }
