@@ -823,21 +823,24 @@ TEST_F(LuaTableTest, SerializeNestedArrayWithLargeStrings)
 TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
 {
     const int top = lua_gettop(L);
+    const int table_count = 5;
     const size_t chunk_size = 2 * dmScript::SERIALIZE_SCRATCH_SIZE;
     ASSERT_EQ(0, luaL_loadstring(L,
                                  "local size = ...\n"
                                  "local x = string.rep('x', size)\n"
                                  "local y = string.rep('y', size)\n"
-                                 "return sys.serialize, {x}, {x, x}, {x}, {y, y, y}"));
+                                 "local pair = {x, x}\n"
+                                 "return sys.serialize, {x}, pair, pair, {x}, {y, y, y}"));
     lua_pushinteger(L, chunk_size);
-    ASSERT_EQ(0, lua_pcall(L, 1, 5, 0));
+    ASSERT_EQ(0, lua_pcall(L, 1, table_count + 1, 0));
     const int serialize = top + 1;
     ASSERT_TRUE(lua_getupvalue(L, serialize, 1) != 0);
     const int cache = lua_gettop(L);
 
-    // The first two calls establish a one-chunk increase. The smaller third call
-    // must not clear the prediction. Pin the buffers so we can inspect them later.
-    for (int i = 1; i <= 4; ++i)
+    // The first two calls establish a one-chunk increase. Repeating the second
+    // save and writing a smaller table must both preserve that prediction.
+    // Pin the buffers so we can inspect them after the final append.
+    for (int i = 1; i <= table_count; ++i)
     {
         lua_pushvalue(L, serialize);
         lua_pushvalue(L, serialize + i);

@@ -1574,9 +1574,9 @@ union SaveLoadBuffer
             table_size = 0;
         }
 
-        // A smaller, unrelated table can use the same buffer between appends.
-        // Keep the largest size and the prediction across those calls.
-        if (used >= largest)
+        // Only a new largest size tells us how much the table grew. Preserve
+        // the prediction across repeated saves and smaller tables between appends.
+        if (used > largest)
         {
             buffer->m_LargestSize = used;
             // Avoid copying large strings into a buffer we expect to replace.
