@@ -17,8 +17,10 @@
 #include "joystick_driver.h"
 
 #include <dbt.h>
+#include <dlib/array.h>
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
+#include <dlib/static_assert.h>
 
 // The Windows SDK hides these runtime capability values at the engine's minimum WINVER.
 #ifndef XINPUT_DEVSUBTYPE_WHEEL
@@ -38,26 +40,37 @@ namespace dmPlatform
         IDirectInputDevice8W* m_Direct;
         GUID                  m_Instance;
         DWORD                 m_User;
+        DWORD                 m_LastHardwareId;
         Win32DirectControls   m_Controls;
         Win32JoystickPacket   m_Packet;
         char                  m_Name[MAX_PATH * 3 + 1];
         char                  m_Guid[33];
         bool                  m_Connected;
+        bool                  m_RetryIdentity;
     };
 
+    struct DirectInputAlias
+    {
+        GUID  m_Instance;
+        DWORD m_Product;
+    };
 
     static struct
     {
         Joystick             m_Devices[16];
+        DirectInputAlias     m_Aliases[XUSER_MAX_COUNT];
         Win32JoystickDrivers m_Drivers;
         HWND                 m_Listener;
         HDEVNOTIFY           m_Notification;
+        DWORD                m_LastXInputScan;
         bool                 m_Initialized, m_Rescan;
     } g_Joysticks;
 
+    DM_STATIC_ASSERT(DM_ARRAY_SIZE(g_Joysticks.m_Devices) <= sizeof(uint16_t) * 8, gamepad_slots_must_fit_pending_event_masks);
+
     static int FreeIndex()
     {
-        for (int i = 0; i < 16; ++i)
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
             if (!g_Joysticks.m_Devices[i].m_Connected)
             {
@@ -129,15 +142,68 @@ namespace dmPlatform
         }
     }
 
-    static void PollDevice(int slot, bool notify);
+    static void SetXInputSample(Joystick& device, DWORD result, const XINPUT_STATE& state)
+    {
+        // Preserve raw trigger rest values. Input ignores the synthetic stick values while the sample is lost.
+        device.m_Packet.m_InputLost = result != ERROR_SUCCESS;
+        DecodeWin32XInput(device.m_Packet.m_InputLost ? XINPUT_GAMEPAD() : state.Gamepad, &device.m_Packet);
+    }
 
-    static void Connect(int slot, bool already_sampled)
+    static void PollDevice(int slot, bool notify)
+    {
+        Joystick& device = g_Joysticks.m_Devices[slot];
+        if (device.m_Direct)
+        {
+            DIJOYSTATE2 state;
+            device.m_Direct->Poll();
+            HRESULT hr = device.m_Direct->GetDeviceState(sizeof(state), &state);
+            if (hr == DIERR_NOTACQUIRED || hr == DIERR_INPUTLOST)
+            {
+                device.m_Direct->Acquire();
+                device.m_Direct->Poll();
+                hr = device.m_Direct->GetDeviceState(sizeof(state), &state);
+            }
+
+            device.m_Packet.m_InputLost = FAILED(hr);
+            if (!device.m_Packet.m_InputLost)
+            {
+                DecodeWin32DirectInput(state, device.m_Controls, &device.m_Packet);
+            }
+            // DI_NOTATTACHED is S_FALSE, so only DI_OK confirms a connection.
+            else if (g_Joysticks.m_Drivers.m_Direct->GetDeviceStatus(device.m_Instance) != DI_OK)
+            {
+                Disconnect(slot, notify);
+            }
+            else
+            {
+                // Keep the layout. A cleared axis needs the lost-input flag to distinguish it from a real midpoint.
+                memset(device.m_Packet.m_Axes, 0, sizeof(device.m_Packet.m_Axes));
+                memset(device.m_Packet.m_Buttons, 0, sizeof(device.m_Packet.m_Buttons));
+                memset(device.m_Packet.m_Hats, 0, sizeof(device.m_Packet.m_Hats));
+            }
+        }
+        else
+        {
+            XINPUT_STATE state;
+            DWORD result = g_Joysticks.m_Drivers.m_State(device.m_User, &state);
+            if (result == ERROR_DEVICE_NOT_CONNECTED)
+            {
+                Disconnect(slot, notify);
+            }
+            else
+            {
+                SetXInputSample(device, result, state);
+            }
+        }
+    }
+
+    static void Connect(int slot)
     {
         Joystick& device = g_Joysticks.m_Devices[slot];
         device.m_Packet.m_Name = device.m_Name;
         device.m_Packet.m_Guid = device.m_Guid;
         device.m_Connected = true;
-        if (!already_sampled)
+        if (device.m_Direct)
         {
             // The device can disappear between enumeration and its first sample.
             PollDevice(slot, false);
@@ -147,104 +213,6 @@ namespace dmPlatform
         {
             Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_CONNECTED);
         }
-    }
-
-    static void DetectXInput(DWORD user)
-    {
-        int slot = FreeIndex();
-        for (int i = 0; i < 16; ++i)
-        {
-            const Joystick& existing = g_Joysticks.m_Devices[i];
-            if (existing.m_Connected && !existing.m_Direct && existing.m_User == user)
-            {
-                slot = i;
-                break;
-            }
-        }
-
-        XINPUT_CAPABILITIES caps = {};
-        if (slot < 0 || g_Joysticks.m_Drivers.m_Capabilities(user, 0, &caps) != ERROR_SUCCESS)
-        {
-            return;
-        }
-
-        Joystick& device = g_Joysticks.m_Devices[slot];
-        const char* name = XInputName(caps);
-        char guid[sizeof(device.m_Guid)];
-        Win32XInputCapabilities ex = {};
-        const bool has_hardware_id = g_Joysticks.m_Drivers.m_Extended &&
-                                     g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex) == ERROR_SUCCESS &&
-                                     ex.m_Vendor && ex.m_Product;
-        if (has_hardware_id)
-        {
-            HardwareGuid(guid, ex.m_Vendor, ex.m_Product);
-        }
-        else
-        {
-            dmSnPrintf(guid, sizeof(guid), "78696e707574%02x000000000000000000", caps.SubType);
-        }
-
-        // A different pad can take the same user index between polls. Keep the sample we just read.
-        const bool already_sampled = device.m_Connected;
-        if (already_sampled)
-        {
-            // A failed extended query alone is not evidence that the controller changed.
-            if (strcmp(device.m_Name, name) == 0 && (!has_hardware_id || strcmp(device.m_Guid, guid) == 0))
-            {
-                return;
-            }
-
-            device.m_Connected = false;
-            Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
-        }
-
-        device.m_User = user;
-        dmStrlCpy(device.m_Name, name, sizeof(device.m_Name));
-        dmStrlCpy(device.m_Guid, guid, sizeof(device.m_Guid));
-        Connect(slot, already_sampled);
-    }
-
-    static bool IsXInputProduct(DWORD product)
-    {
-        if (!g_Joysticks.m_Drivers.m_State)
-        {
-            return false;
-        }
-
-        UINT count = 0;
-        if (GetRawInputDeviceList(0, &count, sizeof(RAWINPUTDEVICELIST)) != 0 || !count)
-        {
-            return false;
-        }
-
-        dmArray<RAWINPUTDEVICELIST> devices;
-        devices.SetCapacity(count);
-        count = GetRawInputDeviceList(devices.Begin(), &count, sizeof(RAWINPUTDEVICELIST));
-        if (count == (UINT)-1)
-        {
-            return false;
-        }
-
-        devices.SetSize(count);
-        for (unsigned i = 0; i < count; ++i)
-        {
-            RID_DEVICE_INFO info = { sizeof(info) };
-            UINT size = sizeof(info);
-            if (devices[i].dwType != RIM_TYPEHID || GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICEINFO, &info, &size) == (UINT)-1 ||
-                MAKELONG(info.hid.dwVendorId, info.hid.dwProductId) != product)
-            {
-                continue;
-            }
-
-            wchar_t path[1024] = {};
-            size = sizeof(path) / sizeof(path[0]);
-            if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICENAME, path, &size) != (UINT)-1 && wcsstr(path, L"IG_"))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     static BOOL CALLBACK CollectControl(const DIDEVICEOBJECTINSTANCEW* object, void* data)
@@ -286,46 +254,32 @@ namespace dmPlatform
         return DIENUM_CONTINUE;
     }
 
-    static BOOL CALLBACK DetectDirectInput(const DIDEVICEINSTANCEW* instance, void*)
+    static void OpenDirectInput(const DIDEVICEINSTANCEW& instance)
     {
         int slot = FreeIndex();
         if (slot < 0)
         {
-            return DIENUM_STOP;
-        }
-
-        for (int i = 0; i < 16; ++i)
-        {
-            const Joystick& known = g_Joysticks.m_Devices[i];
-            if (known.m_Direct && IsEqualGUID(known.m_Instance, instance->guidInstance))
-            {
-                return DIENUM_CONTINUE;
-            }
-        }
-
-        if (IsXInputProduct(instance->guidProduct.Data1))
-        {
-            return DIENUM_CONTINUE;
+            return;
         }
 
         Joystick& device = g_Joysticks.m_Devices[slot];
-        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance->guidInstance, &device.m_Direct, 0)))
+        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &device.m_Direct, 0)))
         {
-            return DIENUM_CONTINUE;
+            return;
         }
 
         if (FAILED(device.m_Direct->SetDataFormat(&c_dfDIJoystick2)) ||
             FAILED(device.m_Direct->SetCooperativeLevel(g_Joysticks.m_Listener, DISCL_BACKGROUND | DISCL_NONEXCLUSIVE)) ||
             FAILED(device.m_Direct->EnumObjects(CollectControl, &device, DIDFT_AXIS | DIDFT_BUTTON | DIDFT_POV)) ||
-            !WideCharToMultiByte(CP_UTF8, 0, instance->tszInstanceName, -1, device.m_Name, sizeof(device.m_Name), 0, 0))
+            !WideCharToMultiByte(CP_UTF8, 0, instance.tszInstanceName, -1, device.m_Name, sizeof(device.m_Name), 0, 0))
         {
             Disconnect(slot, false);
-            return DIENUM_CONTINUE;
+            return;
         }
 
-        if (memcmp(instance->guidProduct.Data4 + 2, "PIDVID", 6) == 0)
+        if (memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) == 0)
         {
-            HardwareGuid(device.m_Guid, LOWORD(instance->guidProduct.Data1), HIWORD(instance->guidProduct.Data1));
+            HardwareGuid(device.m_Guid, LOWORD(instance.guidProduct.Data1), HIWORD(instance.guidProduct.Data1));
         }
         else
         {
@@ -339,63 +293,10 @@ namespace dmPlatform
             }
         }
 
-        device.m_Instance = instance->guidInstance;
+        device.m_Instance = instance.guidInstance;
+        device.m_LastHardwareId = instance.guidProduct.Data1;
         device.m_Direct->Acquire();
-        Connect(slot, false);
-        return DIENUM_CONTINUE;
-    }
-
-    static void PollDevice(int slot, bool notify)
-    {
-        Joystick& device = g_Joysticks.m_Devices[slot];
-        if (device.m_Direct)
-        {
-            DIJOYSTATE2 state;
-            device.m_Direct->Poll();
-            HRESULT hr = device.m_Direct->GetDeviceState(sizeof(state), &state);
-            if (hr == DIERR_NOTACQUIRED || hr == DIERR_INPUTLOST)
-            {
-                device.m_Direct->Acquire();
-                device.m_Direct->Poll();
-                hr = device.m_Direct->GetDeviceState(sizeof(state), &state);
-            }
-
-            device.m_Packet.m_InputLost = FAILED(hr);
-            if (!device.m_Packet.m_InputLost)
-            {
-                DecodeWin32DirectInput(state, device.m_Controls, &device.m_Packet);
-            }
-            // DI_NOTATTACHED is S_FALSE, so only DI_OK confirms a connection.
-            else if (g_Joysticks.m_Drivers.m_Direct->GetDeviceStatus(device.m_Instance) != DI_OK)
-            {
-                Disconnect(slot, notify);
-            }
-            else
-            {
-                // Keep the layout. A cleared axis needs the lost-input flag to distinguish it from a real midpoint.
-                memset(device.m_Packet.m_Axes, 0, sizeof(device.m_Packet.m_Axes));
-                memset(device.m_Packet.m_Buttons, 0, sizeof(device.m_Packet.m_Buttons));
-                memset(device.m_Packet.m_Hats, 0, sizeof(device.m_Packet.m_Hats));
-            }
-        }
-        else
-        {
-            XINPUT_STATE state;
-            DWORD result = g_Joysticks.m_Drivers.m_State(device.m_User, &state);
-            if (result == ERROR_SUCCESS)
-            {
-                DecodeWin32XInput(state.Gamepad, &device.m_Packet);
-            }
-            else if (result == ERROR_DEVICE_NOT_CONNECTED)
-            {
-                Disconnect(slot, notify);
-            }
-            else
-            {
-                // Decode an idle pad so released triggers keep their native -1 axis value.
-                DecodeWin32XInput(XINPUT_GAMEPAD(), &device.m_Packet);
-            }
-        }
+        Connect(slot);
     }
 
     void Win32JoysticksChanged()
@@ -423,7 +324,508 @@ namespace dmPlatform
         Win32JoysticksChanged();
     }
 
-    void Win32PollJoysticks(bool initialize)
+    enum RawInputProduct
+    {
+        RAW_INPUT_UNKNOWN,
+        RAW_INPUT_DIRECT,
+        RAW_INPUT_XINPUT
+    };
+
+    struct RawInputDevice
+    {
+        DWORD           m_Product;
+        RawInputProduct m_Type;
+    };
+
+    // Use one view of the hardware throughout a scan, even if a device arrives mid-enumeration.
+    static void ReadRawInput(dmArray<RawInputDevice>& products)
+    {
+        const Win32JoystickDrivers& drivers = g_Joysticks.m_Drivers;
+        UINT capacity = 0;
+        if (drivers.m_GetRawInputDeviceList(0, &capacity, sizeof(RAWINPUTDEVICELIST)) != 0 || !capacity)
+        {
+            return;
+        }
+
+        // Windows updates capacity if another device arrives between calls.
+        dmArray<RAWINPUTDEVICELIST> devices;
+        UINT count;
+        do
+        {
+            devices.SetCapacity(capacity);
+            count = drivers.m_GetRawInputDeviceList(devices.Begin(), &capacity, sizeof(RAWINPUTDEVICELIST));
+        } while (count == (UINT)-1 && GetLastError() == ERROR_INSUFFICIENT_BUFFER && capacity > devices.Capacity());
+
+        if (count == (UINT)-1)
+        {
+            return;
+        }
+
+        devices.SetSize(count);
+        products.SetCapacity(count);
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const RAWINPUTDEVICELIST& device = devices[i];
+            RID_DEVICE_INFO info = { sizeof(info) };
+            UINT size = sizeof(info);
+            if (device.dwType != RIM_TYPEHID || drivers.m_GetRawInputDeviceInfo(device.hDevice, RIDI_DEVICEINFO, &info, &size) == (UINT)-1)
+            {
+                continue;
+            }
+
+            wchar_t path[1024] = {};
+            size = DM_ARRAY_SIZE(path);
+            if (drivers.m_GetRawInputDeviceInfo(device.hDevice, RIDI_DEVICENAME, path, &size) != (UINT)-1 && path[0])
+            {
+                RawInputDevice product;
+                product.m_Product = MAKELONG(info.hid.dwVendorId, info.hid.dwProductId);
+                product.m_Type = wcsstr(path, L"IG_") ? RAW_INPUT_XINPUT : RAW_INPUT_DIRECT;
+                products.Push(product);
+            }
+        }
+    }
+
+    static RawInputProduct GetRawInputProduct(const dmArray<RawInputDevice>& products, DWORD product)
+    {
+        RawInputProduct result = RAW_INPUT_UNKNOWN;
+        for (unsigned i = 0; i < products.Size(); ++i)
+        {
+            if (products[i].m_Product == product)
+            {
+                if (products[i].m_Type == RAW_INPUT_XINPUT)
+                {
+                    return RAW_INPUT_XINPUT;
+                }
+
+                result = RAW_INPUT_DIRECT;
+            }
+        }
+
+        return result;
+    }
+
+    struct XInputUser
+    {
+        const DIDEVICEINSTANCEW* m_Filtered;
+        const char*              m_Name;
+        XINPUT_STATE             m_State;
+        DWORD                    m_StateResult;
+        DWORD                    m_HardwareId;
+        int                      m_Slot;
+        int                      m_DirectSlot;
+        BYTE                     m_SubType;
+        bool                     m_Deferred;
+    };
+
+    static void QueryXInput(DWORD user, bool rescan, XInputUser& input)
+    {
+        input.m_Slot = -1;
+        input.m_DirectSlot = -1;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+        {
+            const Joystick& existing = g_Joysticks.m_Devices[i];
+            if (existing.m_Connected && !existing.m_Direct && existing.m_User == user)
+            {
+                input.m_Slot = i;
+                input.m_StateResult = existing.m_Packet.m_InputLost ? ERROR_NOT_READY : ERROR_SUCCESS;
+                if (!rescan && !existing.m_RetryIdentity)
+                {
+                    input.m_Name = existing.m_Name;
+                    input.m_HardwareId = existing.m_LastHardwareId;
+                    return;
+                }
+
+                break;
+            }
+        }
+
+        XINPUT_CAPABILITIES caps = {};
+        if (g_Joysticks.m_Drivers.m_Capabilities(user, 0, &caps) != ERROR_SUCCESS)
+        {
+            if (input.m_Slot >= 0)
+            {
+                g_Joysticks.m_Devices[input.m_Slot].m_RetryIdentity = true;
+            }
+
+            return;
+        }
+
+        if (input.m_Slot < 0)
+        {
+            // Read each new user once before deciding whether any DirectInput slots can be retired.
+            input.m_StateResult = g_Joysticks.m_Drivers.m_State(user, &input.m_State);
+        }
+
+        input.m_Name = XInputName(caps);
+        input.m_SubType = caps.SubType;
+        Win32XInputCapabilities ex = {};
+        if (g_Joysticks.m_Drivers.m_Extended &&
+            g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex) == ERROR_SUCCESS &&
+            ex.m_Vendor && ex.m_Product)
+        {
+            input.m_HardwareId = MAKELONG(ex.m_Vendor, ex.m_Product);
+        }
+    }
+
+    static BOOL CALLBACK CollectDirectInput(const DIDEVICEINSTANCEW* instance, void* data)
+    {
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+        {
+            const Joystick& device = g_Joysticks.m_Devices[i];
+            if (device.m_Direct && IsEqualGUID(device.m_Instance, instance->guidInstance))
+            {
+                return DIENUM_CONTINUE;
+            }
+        }
+
+        // Even at capacity a new instance may be the second interface of a connected pad.
+        dmArray<DIDEVICEINSTANCEW>& devices = *(dmArray<DIDEVICEINSTANCEW>*)data;
+        if (devices.Full())
+        {
+            devices.OffsetCapacity(XUSER_MAX_COUNT);
+        }
+
+        devices.Push(*instance);
+        return DIENUM_CONTINUE;
+    }
+
+    static bool WasFiltered(const GUID& instance)
+    {
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+            if (alias.m_Product && IsEqualGUID(alias.m_Instance, instance))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A previous ID can keep an interface paired if the current query failed.
+    // Prefer a product match, then an already connected user without an ID.
+    static XInputUser* FindFilteredOwner(XInputUser* users, DWORD product, bool connected_only)
+    {
+        XInputUser* fallback = 0;
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            XInputUser& input = users[i];
+            if (input.m_Filtered || input.m_DirectSlot >= 0 || (input.m_Slot < 0 && (connected_only || !input.m_Name)))
+            {
+                continue;
+            }
+
+            DWORD id = input.m_HardwareId;
+            if (!id && input.m_Slot >= 0)
+            {
+                id = g_Joysticks.m_Devices[input.m_Slot].m_LastHardwareId;
+            }
+
+            if (id && id != product)
+            {
+                continue;
+            }
+
+            if (id && input.m_Slot >= 0)
+            {
+                return &input;
+            }
+
+            if (!fallback || (!fallback->m_HardwareId && (id || input.m_Slot >= 0)))
+            {
+                fallback = &input;
+            }
+        }
+
+        return fallback;
+    }
+
+    static bool CanMatch(const XInputUser& input, DWORD product)
+    {
+        return input.m_Name && !input.m_Filtered && (!input.m_HardwareId || input.m_HardwareId == product);
+    }
+
+    // New interfaces take precedence over a working DirectInput pad of the same model.
+    static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
+    {
+        for (unsigned i = 0; i < devices.Size(); ++i)
+        {
+            const DIDEVICEINSTANCEW& device = devices[i];
+            if (WasFiltered(device.guidInstance) || GetRawInputProduct(products, device.guidProduct.Data1) == RAW_INPUT_XINPUT)
+            {
+                XInputUser* owner = FindFilteredOwner(users, device.guidProduct.Data1, false);
+                if (owner)
+                {
+                    owner->m_Filtered = &device;
+                }
+            }
+        }
+
+        // Two users can share a product ID. An incomplete set of interfaces
+        // cannot tell us which user owns the slot that was already working.
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            XInputUser& input = users[i];
+            if (input.m_Slot < 0 && input.m_Filtered)
+            {
+                for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
+                {
+                    if (users[j].m_Slot < 0 && CanMatch(users[j], input.m_Filtered->guidProduct.Data1))
+                    {
+                        input.m_Filtered = 0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // A group of indistinguishable controllers must switch together. Until then
+    // keep the DirectInput slots working and do not publish their XInput duplicates.
+    static void MatchActiveDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
+    {
+        // Without hardware IDs, even an unreadable new interface could belong
+        // to an existing user instead of the slot we are about to replace.
+        bool missing_path = false;
+        if (!g_Joysticks.m_Drivers.m_Extended)
+        {
+            for (unsigned i = 0; i < devices.Size(); ++i)
+            {
+                missing_path |= !WasFiltered(devices[i].guidInstance) && GetRawInputProduct(products, devices[i].guidProduct.Data1) == RAW_INPUT_UNKNOWN;
+            }
+        }
+
+        uint32_t candidates = 0;
+        uint32_t deferred = 0;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+        {
+            const Joystick& device = g_Joysticks.m_Devices[i];
+            if (!device.m_Direct)
+            {
+                continue;
+            }
+
+            DWORD product = device.m_LastHardwareId;
+            RawInputProduct type = GetRawInputProduct(products, product);
+            if (type == RAW_INPUT_DIRECT)
+            {
+                continue;
+            }
+
+            bool ready = type == RAW_INPUT_XINPUT && !missing_path;
+            uint32_t group = 0;
+            XInputUser* owner = 0;
+            for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
+            {
+                XInputUser& input = users[j];
+                if (CanMatch(input, product))
+                {
+                    group |= 1u << j;
+                    ready &= input.m_StateResult == ERROR_SUCCESS;
+                    if (!owner && input.m_DirectSlot < 0 && (input.m_HardwareId || !g_Joysticks.m_Drivers.m_Extended))
+                    {
+                        owner = &input;
+                    }
+                }
+            }
+
+            candidates |= group;
+            if (owner && ready)
+            {
+                owner->m_DirectSlot = i;
+            }
+            else
+            {
+                deferred |= group;
+            }
+        }
+
+        // A new user waiting for its optional ID could own any unresolved slot.
+        if (deferred && g_Joysticks.m_Drivers.m_Extended)
+        {
+            for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+            {
+                if (users[i].m_Name && users[i].m_Slot < 0 && !users[i].m_HardwareId)
+                {
+                    deferred = candidates;
+                    break;
+                }
+            }
+        }
+
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            users[i].m_Deferred = (deferred & (1u << i)) != 0;
+        }
+    }
+
+    static void PublishXInput(DWORD user, XInputUser& input)
+    {
+        int slot = input.m_Slot;
+        if (!input.m_Name || (slot < 0 && (input.m_Deferred || input.m_StateResult == ERROR_DEVICE_NOT_CONNECTED)))
+        {
+            return;
+        }
+
+        if (input.m_DirectSlot >= 0 && !input.m_Deferred)
+        {
+            const Joystick& direct = g_Joysticks.m_Devices[input.m_DirectSlot];
+            DirectInputAlias& alias = g_Joysticks.m_Aliases[user];
+            alias.m_Instance = direct.m_Instance;
+            alias.m_Product = direct.m_LastHardwareId;
+            Disconnect(input.m_DirectSlot, true);
+            if (slot < 0)
+            {
+                slot = input.m_DirectSlot;
+            }
+        }
+
+        if (slot < 0)
+        {
+            slot = FreeIndex();
+            if (slot < 0)
+            {
+                return;
+            }
+        }
+
+        Joystick& device = g_Joysticks.m_Devices[slot];
+        device.m_RetryIdentity = g_Joysticks.m_Drivers.m_Extended && !input.m_HardwareId;
+        if (!device.m_Connected)
+        {
+            SetXInputSample(device, input.m_StateResult, input.m_State);
+        }
+        else
+        {
+            // Learning the ID late must not change the GUID used to choose the mapping.
+            bool replaced = input.m_HardwareId && device.m_LastHardwareId && input.m_HardwareId != device.m_LastHardwareId;
+            if (!replaced && strcmp(device.m_Name, input.m_Name) == 0)
+            {
+                if (input.m_HardwareId)
+                {
+                    device.m_LastHardwareId = input.m_HardwareId;
+                }
+
+                return;
+            }
+
+            device.m_Connected = false;
+            Win32NotifyGamepad(slot, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+        }
+
+        device.m_User = user;
+        device.m_LastHardwareId = input.m_HardwareId;
+        dmStrlCpy(device.m_Name, input.m_Name, sizeof(device.m_Name));
+        if (input.m_HardwareId)
+        {
+            HardwareGuid(device.m_Guid, LOWORD(input.m_HardwareId), HIWORD(input.m_HardwareId));
+        }
+        else
+        {
+            dmSnPrintf(device.m_Guid, sizeof(device.m_Guid), "78696e707574%02x000000000000000000", input.m_SubType);
+        }
+
+        Connect(slot);
+        input.m_Slot = slot;
+    }
+
+    // Gather both APIs before assigning slots. DirectInput enumeration order and
+    // XInput user numbers are independent, even for pads of the same model.
+    static void DiscoverJoysticks(bool rescan, bool active_direct)
+    {
+        XInputUser users[XUSER_MAX_COUNT] = {};
+        bool scan_direct = rescan;
+        bool check_interfaces = false;
+
+        if (g_Joysticks.m_Drivers.m_State)
+        {
+            for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+            {
+                XInputUser& input = users[i];
+                QueryXInput(i, rescan, input);
+                DWORD product = g_Joysticks.m_Aliases[i].m_Product;
+                if (product && (input.m_Slot < 0 || (input.m_HardwareId && input.m_HardwareId != product)))
+                {
+                    // A removed or replaced user may have released a DirectInput instance.
+                    scan_direct = true;
+                    product = 0;
+                }
+
+                // Once paired, timer polls only need to read the XInput state.
+                if (!product && input.m_Name && input.m_StateResult != ERROR_DEVICE_NOT_CONNECTED && (active_direct || input.m_Slot < 0))
+                {
+                    check_interfaces = true;
+                }
+            }
+        }
+
+        dmArray<DIDEVICEINSTANCEW> devices;
+        dmArray<RawInputDevice> products;
+        IDirectInput8W* direct = g_Joysticks.m_Drivers.m_Direct;
+        bool enumerated = direct && (scan_direct || check_interfaces) &&
+                          SUCCEEDED(direct->EnumDevices(DI8DEVCLASS_GAMECTRL, CollectDirectInput, &devices, DIEDFL_ATTACHEDONLY));
+        if (enumerated && g_Joysticks.m_Drivers.m_State && (devices.Size() || active_direct))
+        {
+            ReadRawInput(products);
+            MatchFilteredDevices(users, devices, products);
+        }
+
+        if (active_direct && (check_interfaces || scan_direct) && g_Joysticks.m_Drivers.m_State)
+        {
+            // With no complete enumeration, all interfaces remain unconfirmed.
+            MatchActiveDevices(users, devices, products);
+        }
+
+        if (enumerated)
+        {
+            memset(g_Joysticks.m_Aliases, 0, sizeof(g_Joysticks.m_Aliases));
+        }
+
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            PublishXInput(i, users[i]);
+            if (users[i].m_Filtered && users[i].m_Slot >= 0)
+            {
+                const DIDEVICEINSTANCEW& device = *users[i].m_Filtered;
+                g_Joysticks.m_Aliases[i].m_Instance = device.guidInstance;
+                g_Joysticks.m_Aliases[i].m_Product = device.guidProduct.Data1;
+            }
+        }
+
+        if (!enumerated)
+        {
+            return;
+        }
+
+        for (unsigned i = 0; i < devices.Size(); ++i)
+        {
+            const DIDEVICEINSTANCEW& device = devices[i];
+            if (WasFiltered(device.guidInstance))
+            {
+                continue;
+            }
+
+            if (GetRawInputProduct(products, device.guidProduct.Data1) == RAW_INPUT_XINPUT)
+            {
+                // A handover can resolve ambiguous ownership after the first pass.
+                XInputUser* owner = FindFilteredOwner(users, device.guidProduct.Data1, true);
+                if (owner)
+                {
+                    owner->m_Filtered = &device;
+                    DirectInputAlias& alias = g_Joysticks.m_Aliases[owner - users];
+                    alias.m_Instance = device.guidInstance;
+                    alias.m_Product = device.guidProduct.Data1;
+                }
+            }
+            else if (scan_direct)
+            {
+                OpenDirectInput(device);
+            }
+        }
+    }
+
+    void Win32PollJoysticks(bool initialize, DWORD now_ms)
     {
         // A callback can pump events. Finish notifying all windows before polling again.
         if (Win32JoystickDispatch::IsActive())
@@ -441,36 +843,31 @@ namespace dmPlatform
             InitJoysticks();
         }
 
-        for (int i = 0; i < 16; ++i)
+        bool active_direct = false;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
             if (g_Joysticks.m_Devices[i].m_Connected)
             {
                 PollDevice(i, true);
+                active_direct |= g_Joysticks.m_Devices[i].m_Direct != 0;
             }
         }
 
-        if (g_Joysticks.m_Rescan)
+        // A device notification can arrive before XInput has a sample or a hardware ID.
+        const bool rescan = g_Joysticks.m_Rescan;
+        const DWORD retry_ms = 3000;
+        if (rescan || (g_Joysticks.m_Drivers.m_State && now_ms - g_Joysticks.m_LastXInputScan >= retry_ms))
         {
             Win32JoystickDispatch dispatch;
             g_Joysticks.m_Rescan = false;
-            if (g_Joysticks.m_Drivers.m_State)
-            {
-                for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user)
-                {
-                    DetectXInput(user);
-                }
-            }
-
-            if (g_Joysticks.m_Drivers.m_Direct)
-            {
-                g_Joysticks.m_Drivers.m_Direct->EnumDevices(DI8DEVCLASS_GAMECTRL, DetectDirectInput, 0, DIEDFL_ATTACHEDONLY);
-            }
+            g_Joysticks.m_LastXInputScan = now_ms;
+            DiscoverJoysticks(rescan, active_direct);
         }
     }
 
     void Win32ShutdownJoysticks()
     {
-        for (int i = 0; i < 16; ++i)
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
             Disconnect(i, false);
         }
@@ -517,7 +914,7 @@ namespace dmPlatform
 
         if (!g_Joysticks.m_Initialized)
         {
-            Win32PollJoysticks(true);
+            Win32PollJoysticks(true, GetTickCount());
         }
 
         // Inside a callback, queries must see the sample that triggered the event.

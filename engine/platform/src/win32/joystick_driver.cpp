@@ -40,6 +40,8 @@ namespace dmPlatform
             FreeLibrary(dll);
         }
 
+        drivers->m_GetRawInputDeviceList = GetRawInputDeviceList;
+        drivers->m_GetRawInputDeviceInfo = GetRawInputDeviceInfoW;
         DirectInput8Create(instance, DIRECTINPUT_VERSION, IID_IDirectInput8W, (void**)&drivers->m_Direct, 0);
     }
 

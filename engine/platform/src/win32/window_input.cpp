@@ -693,6 +693,12 @@ namespace dmPlatform
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* data)
     {
+        if (window->m_Callbacks.m_Gamepad != cb || window->m_Callbacks.m_GamepadData != data)
+        {
+            window->m_Callbacks.m_PendingGamepadDisconnects = 0;
+            window->m_Callbacks.m_PendingGamepadConnects = 0;
+        }
+
         window->m_Callbacks.m_Gamepad = cb;
         window->m_Callbacks.m_GamepadData = data;
     }

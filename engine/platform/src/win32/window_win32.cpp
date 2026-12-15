@@ -446,6 +446,20 @@ namespace dmPlatform
         }
     }
 
+    static void DispatchPendingGamepads(HWindow window, uint16_t& slots, WindowGamepadEvent event)
+    {
+        // Clear each bit before calling out. A callback can close or reopen the window again.
+        for (unsigned index = 0; index < sizeof(slots) * 8 && slots && window->m_Ready; ++index)
+        {
+            const uint16_t bit = 1u << index;
+            if (slots & bit)
+            {
+                slots &= ~bit;
+                window->m_Callbacks.m_Gamepad(window->m_Callbacks.m_GamepadData, index, event);
+            }
+        }
+    }
+
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
         if (window->m_Window)
@@ -558,7 +572,14 @@ namespace dmPlatform
 
         if (window->m_Callbacks.m_Gamepad)
         {
-            Win32PollJoysticks(true);
+            Win32PollJoysticks(true, GetTickCount());
+            if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window)
+            {
+                // Another window may have polled while this one was closed. Release old mappings before reusing a slot.
+                Win32JoystickDispatch dispatch;
+                DispatchPendingGamepads(window, window->m_Callbacks.m_PendingGamepadDisconnects, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+                DispatchPendingGamepads(window, window->m_Callbacks.m_PendingGamepadConnects, WINDOW_GAMEPAD_EVENT_CONNECTED);
+            }
         }
 
         SelectConsoleWindow();
@@ -792,7 +813,7 @@ namespace dmPlatform
             Win32CenterCursor(cursor_owner);
         }
 
-        Win32PollJoysticks(poll_gamepads);
+        Win32PollJoysticks(poll_gamepads, GetTickCount());
     }
 
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
@@ -1052,9 +1073,31 @@ namespace dmPlatform
         Win32JoystickDispatch dispatch;
         for (HWindow window = g_Windows; window; window = window->m_Next)
         {
-            if (window->m_Ready && window->m_Callbacks.m_Gamepad)
+            Win32InputCallbacks& callbacks = window->m_Callbacks;
+            if (!callbacks.m_Gamepad)
             {
-                window->m_Callbacks.m_Gamepad(window->m_Callbacks.m_GamepadData, index, event);
+                continue;
+            }
+
+            if (window->m_Ready && !callbacks.m_PendingGamepadDisconnects && !callbacks.m_PendingGamepadConnects)
+            {
+                callbacks.m_Gamepad(callbacks.m_GamepadData, index, event);
+                continue;
+            }
+
+            // Fold changes while closed and during the first poll on reopen. A short-lived arrival cancels out.
+            const uint16_t bit = 1u << index;
+            if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
+            {
+                callbacks.m_PendingGamepadConnects |= bit;
+            }
+            else if (callbacks.m_PendingGamepadConnects & bit)
+            {
+                callbacks.m_PendingGamepadConnects &= ~bit;
+            }
+            else
+            {
+                callbacks.m_PendingGamepadDisconnects |= bit;
             }
         }
     }
