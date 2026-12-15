@@ -132,30 +132,60 @@ struct VectorGlyphPadding
     float m_Y;
 };
 
-static VectorGlyphPadding GetVectorGlyphPadding(const Matrix4& clip, float half_width, float half_height, float x, float y)
+// Maximum change of a projected line equation over a one-pixel offset in either axis.
+static float PixelExtent(const Vector3& line)
 {
-    // Project the two glyph axes into framebuffer pixels at the glyph position.
-    const Vector4 dx = clip.getCol0();
-    const Vector4 dy = clip.getCol1();
-    const Vector4 p = clip.getCol3() + dx * x + dy * y;
-    const float w = p.getW();
-    const float xx = half_width  * (dx.getX() * w - p.getX() * dx.getW());
-    const float xy = half_height * (dx.getY() * w - p.getY() * dx.getW());
-    const float yx = half_width  * (dy.getX() * w - p.getX() * dy.getW());
-    const float yy = half_height * (dy.getY() * w - p.getY() * dy.getW());
-    const float det = fabsf(xx * yy - xy * yx);
+    return fabsf(line.getX()) + fabsf(line.getY());
+}
+
+static VectorGlyphPadding GetVectorGlyphPadding(const Matrix4& clip, float half_width, float half_height,
+                                                float x = 0, float y = 0, float width = 0, float height = 0)
+{
+    // Map the glyph plane into homogeneous framebuffer coordinates (X, Y, W).
+    const Vector4 p = clip.getCol3() + clip.getCol0() * x + clip.getCol1() * y;
+    const Vector3 origin(p.getX() * half_width, p.getY() * half_height, p.getW());
+    const Vector3 dx(clip.getCol0().getX() * half_width, clip.getCol0().getY() * half_height, clip.getCol0().getW());
+    const Vector3 dy(clip.getCol1().getX() * half_width, clip.getCol1().getY() * half_height, clip.getCol1().getW());
+
+    // These are the rows of the inverse projection before dividing by its determinant.
+    const Vector3 left = cross(dy, origin);
+    const Vector3 bottom = cross(origin, dx);
+    const Vector3 divisor = cross(dx, dy);
+    const float det = fabsf(dot(divisor, origin));
     VectorGlyphPadding padding = {};
     if (det > 0.0f)
     {
-        // The inverse maps a pixel back into glyph space. Slug's coverage ramp
-        // extends half a pixel and MSAA samples can lie another half pixel out.
-        // The perspective divide contributes 1/w^2 to each projected axis.
-        const float scale = w * w / det;
-        padding.m_X = (fabsf(yy) + fabsf(yx)) * scale;
-        padding.m_Y = (fabsf(xx) + fabsf(xy)) * scale;
+        // Slug's coverage ramp extends half a pixel and MSAA samples can lie
+        // another half pixel out. Use the largest |W| of the four corners
+        // and account for the change in the inverse denominator over a pixel.
+        const float dw = dx.getZ() * width;
+        const float dh = dy.getZ() * height;
+        const float max_w = fabsf(p.getW() + (dw + dh) * 0.5f) + (fabsf(dw) + fabsf(dh)) * 0.5f;
+        const float denominator = det - max_w * PixelExtent(divisor);
+        // If the pixel crosses the projection horizon, use the local derivative.
+        const float scale = max_w / (denominator > 0.0f ? denominator : det);
+        // The opposite edges are at x = width and y = height in this local frame.
+        padding.m_X = dmMath::Max(PixelExtent(left), PixelExtent(left - divisor * width)) * scale;
+        padding.m_Y = dmMath::Max(PixelExtent(bottom), PixelExtent(bottom - divisor * height)) * scale;
     }
 
     return padding;
+}
+
+// Legacy gradients interpolate the four packed colors on two triangles. Their
+// shared diagonal runs from top left to bottom right through the glyph center.
+static void ExtendVectorCornerColors(GlyphVertex* vertices, float margin)
+{
+    for (uint32_t channel = 0; channel < 4; ++channel)
+    {
+        const int diagonal = vertices[1].m_VectorColor[channel] + vertices[2].m_VectorColor[channel];
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            // Extrapolate from the center. The correction can be negative, so
+            // carry it in the floating-point face stream instead of clamping it.
+            vertices[i].m_FaceColor[channel] = (2 * vertices[i].m_VectorColor[channel] - diagonal) * (margin / 255.0f);
+        }
+    }
 }
 
 // The caller clears the planned vertex range, including missing glyphs.
@@ -365,7 +395,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
     const float half_height = 0.5f * viewport_height;
     const Matrix4& view_proj = GetViewProjectionMatrix(GetMaterialRenderContext(material));
     Matrix4 clip = view_proj * te.m_Transform;
-    VectorGlyphPadding padding = GetVectorGlyphPadding(clip, half_width, half_height, 0.0f, 0.0f);
+    VectorGlyphPadding padding = GetVectorGlyphPadding(clip, half_width, half_height);
 
     for (uint32_t i = 0; i < line_count; ++i)
     {
@@ -398,7 +428,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 }
                 cluster_transform = te.m_Transform * cluster_transform;
                 clip = view_proj * cluster_transform;
-                padding = GetVectorGlyphPadding(clip, half_width, half_height, 0.0f, 0.0f);
+                padding = GetVectorGlyphPadding(clip, half_width, half_height);
             }
             if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(g->m_Codepoint))
                 continue;
@@ -577,23 +607,33 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 const float bearing = glyph->m_Outline.m_LeftBearing * font_scale;
                 if (clip.getCol0().getW() != 0.0f || clip.getCol1().getW() != 0.0f)
                 {
-                    // Under perspective the pixel footprint varies along the line.
-                    padding = GetVectorGlyphPadding(clip, half_width, half_height, x + bearing + glyph_width * 0.5f, y + (ascent - descent) * 0.5f);
+                    padding = GetVectorGlyphPadding(clip, half_width, half_height, x + bearing, y - descent, glyph_width, ascent + descent);
                 }
 
-                const float du = padding.m_X / glyph_width;
-                const float dv = padding.m_Y / dmMath::Max(0.0001f, ascent + descent);
                 uint32_t colors[4];
                 FontPackGlyphFaceColors(render_data.m_FaceColors, colors);
+                const bool varies_x = colors[0] != colors[1] || colors[2] != colors[3];
+                const bool varies_y = colors[0] != colors[2] || colors[1] != colors[3];
+                VectorGlyphPadding margin = padding;
+                float du = padding.m_X / glyph_width;
+                float dv = padding.m_Y / dmMath::Max(0.0001f, ascent + descent);
+                if (varies_x && varies_y)
+                {
+                    // Keep the triangle diagonal fixed in glyph space.
+                    du = dv = dmMath::Max(du, dv);
+                    margin.m_X = du * glyph_width;
+                    margin.m_Y = dv * (ascent + descent);
+                }
+
                 OutputGlyphVector(glyph_face_vertexindex,
                                   cluster_transform,
                                   x,
                                   y,
-                                  glyph_width + 2.0f * padding.m_X,
+                                  glyph_width + 2.0f * margin.m_X,
                                   glyph->m_Outline.m_Width * font_scale,
                                   bearing,
-                                  ascent + padding.m_Y,
-                                  descent + padding.m_Y,
+                                  ascent + margin.m_Y,
+                                  descent + margin.m_Y,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
@@ -609,12 +649,16 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   face_color,
                                   colors,
                                   vertices);
+                if (varies_x || varies_y)
+                {
+                    ExtendVectorCornerColors(vertices + glyph_face_vertexindex, varies_x ? du : dv);
+                }
 
                 const float              origin_x = x - render_data.m_OffsetX;
                 const float              origin_y = y - render_data.m_OffsetY;
                 const float              left = origin_x + bearing;
                 const TextGradientBounds bounds = { left, origin_y - descent, left + glyph_width, origin_y + ascent };
-                const TextGradientBounds quad = { left - padding.m_X, origin_y - descent - padding.m_Y, left + glyph_width + padding.m_X, origin_y + ascent + padding.m_Y };
+                const TextGradientBounds quad = { left - margin.m_X, origin_y - descent - margin.m_Y, left + glyph_width + margin.m_X, origin_y + ascent + margin.m_Y };
                 ApplyVectorSpatialGradient(config, line, *g, bounds, quad, &spatial_cache, vertices + glyph_face_vertexindex);
             }
         }

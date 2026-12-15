@@ -5562,6 +5562,27 @@ TEST_F(VectorFontTest, FacePaddingFollowsProjectedAxes)
     ASSERT_NEAR(1.0f + pad_y / 3.0f, vertices[5].m_VectorTexcoord[1], EPSILON);
 }
 
+// The far edge under steep perspective needs more padding than the glyph center (#14000).
+TEST_F(VectorFontTest, FacePaddingCoversForeshortenedEdge)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const float left = vertices[0].m_Position[0] - vertices[0].m_VectorTexcoord[0];
+    const Matrix4 projection = Matrix4::perspective(dmMath::DegToRad(110.0f), 1.0f, 0.1f, 10.0f) *
+                               Matrix4::translation(Vector3(0, 0, -0.65f)) * Matrix4::rotationY(dmMath::DegToRad(74.0f)) *
+                               Matrix4::translation(Vector3(-left - 0.5f, 0, 0));
+    dmRender::SetProjectionMatrix(m_Context, projection);
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const Vector4 edge = projection * Vector4(left + 1.0f, 0, 0, 1);
+    const Vector4 padded = projection * Vector4(vertices[2].m_Position[0], 0, 0, 1);
+    const float pixels = 0.5f * width * (padded.getX() / padded.getW() - edge.getX() / edge.getW());
+    EXPECT_NEAR(1.0f, pixels, EPSILON);
+}
+
 // Vector rich-text spans apply their own font size and color to generated vertices.
 TEST_F(VectorFontTest, RichTextUsesSpanSizeAndColor)
 {

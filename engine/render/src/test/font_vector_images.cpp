@@ -149,7 +149,7 @@ struct VectorImageResources
     VectorImageBank                m_Bank;
 };
 
-static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources)
+static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources, dmArray<uint8_t>* readback)
 {
     const bool  baked = strstr(c.m_Source, "_bank") != 0;
     const bool  color = strstr(c.m_Name, "_color") != 0;
@@ -568,6 +568,11 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmGraphics::DisableProgram(context);
     dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
     dmGraphics::Flip(context);
+    if (readback)
+    {
+        readback->Swap(pixels);
+        return;
+    }
     char metadata[512];
     dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"opengl\",\"renderer\":\"vector-slug\",\"generation\":\"%s\",\"glyphs\":%u,\"vertices\":%u,\"curve_count\":%u,\"outline_data\":%s,\"shadow_data\":%s,\"baked_size\":40,\"font_size\":%.9g}", baked ? "fontc-glyph-bank" : "runtime", TextLayoutGetGlyphCount(layout), count, map->m_SlugData->m_CurveCount, outline ? "true" : "false", shadow ? "true" : "false", c.m_Size);
     // Inspect the actual BGRA readback, independently of optional baselines.
@@ -818,10 +823,8 @@ static void TestVectorRootEligibility(dmGraphics::HContext context)
     }
 }
 
-void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
+static void CaptureVectorImage(const FontImageCase& c, dmGraphics::HContext context, dmArray<uint8_t>* readback)
 {
-    if (strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
-        TestVectorRootEligibility(context);
     VectorImageResources    resources = {};
     dmScript::ContextParams script_params = {};
     script_params.m_GraphicsContext = context;
@@ -831,7 +834,7 @@ void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
     render_params.m_MaxCharacters = 512;
     render_params.m_MaxBatches = 8;
     resources.m_Render = dmRender::NewRenderContext(context, render_params);
-    RenderFontVectorImage(c, context, resources);
+    RenderFontVectorImage(c, context, resources, readback);
     if (resources.m_Declaration)
         dmGraphics::DeleteVertexDeclaration(resources.m_Declaration);
     if (resources.m_Buffer)
@@ -859,4 +862,48 @@ void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
         FontcDestroy(resources.m_Bank.m_Compiler);
     if (resources.m_Source)
         FontDestroy(resources.m_Source);
+}
+
+// Padding must not stretch the legacy red-to-blue gradient across a narrow I.
+static void TestVectorCornerGradient(const FontImageCase& c, dmGraphics::HContext context)
+{
+    FontImageCase glyph = c;
+    glyph.m_Size = 40;
+    dmArray<uint8_t> legacy, spatial;
+    glyph.m_Text = "<gradient tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>I</gradient>";
+    CaptureVectorImage(glyph, context, &legacy);
+    glyph.m_Text = "<gradient type=four-corner tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>I</gradient>";
+    CaptureVectorImage(glyph, context, &spatial);
+    ASSERT_GT(legacy.Size(), 0u);
+    ASSERT_EQ(legacy.Size(), spatial.Size());
+    int max_error = 0;
+    int peak = 0;
+    for (uint32_t i = 0; i < legacy.Size(); ++i)
+    {
+        if (i % 4 == 3)
+        {
+            continue;
+        }
+
+        peak = dmMath::Max(peak, (int)spatial[i]);
+        max_error = dmMath::Max(max_error, abs((int)legacy[i] - (int)spatial[i]));
+    }
+
+    ASSERT_GT(peak, 0);
+    ASSERT_LE(max_error, 1);
+}
+
+void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
+{
+    if (strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
+    {
+        TestVectorRootEligibility(context);
+    }
+
+    if (strcmp(c.m_Name, "ttf_vector_multi_gradient_linear") == 0)
+    {
+        TestVectorCornerGradient(c, context);
+    }
+
+    CaptureVectorImage(c, context, 0);
 }

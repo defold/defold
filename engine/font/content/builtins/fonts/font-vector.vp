@@ -35,6 +35,9 @@ void main()
     var_mode = texcoord.w;
     var_effect = effect;
     var_color = font_effect_vertex_color(var_effect, color);
+    // Regular faces use this stream for the signed gradient extension to the padded vertices.
+    if (var_mode < 0.5)
+        var_color += face_color;
     var_banding = effect_params;
     var_glyph = ivec4(header & 4095, header >> 12, band_max, band_max);
     var_curve_count = texcoord.z;
