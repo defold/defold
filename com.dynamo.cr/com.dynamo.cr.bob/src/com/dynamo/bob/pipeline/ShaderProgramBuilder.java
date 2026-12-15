@@ -52,6 +52,10 @@ import com.dynamo.graphics.proto.Graphics.ShaderDesc;
         })
 public class ShaderProgramBuilder extends Builder {
 
+    // The shader author defines DM_USE_INSTANCE_TRANSFORM_BUFFER to opt in to fetching
+    // world matrices by visible instance ID. Bob and the editor define
+    // DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER only when compiling that variant.
+    // See "GPU model culling" in engine/docs/RENDERER_FRAME.md for a GLSL example and fallback rules.
     private static final Pattern VISIBLE_INSTANCE_DEFINE = Pattern.compile("(?m)^\\h*#\\h*define\\h+DM_USE_INSTANCE_TRANSFORM_BUFFER(?:\\h|$)");
     private static final String VISIBLE_INSTANCE_VARIANT_DEFINE = "DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER=1";
     private static final int VISIBLE_INSTANCE_DESCRIPTOR_SET = 3;
