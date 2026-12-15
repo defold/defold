@@ -1455,6 +1455,8 @@ namespace dmGraphics
     static void DX12Clear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         DX12Context* context = (DX12Context*) _context;
+
+        BeginRenderPass(context, context->m_CurrentRenderTarget);
         RenderTarget* current_rt = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
 
         const float r = ((float)red) / 255.0f;
@@ -1474,9 +1476,15 @@ namespace dmGraphics
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (!current_rt->m_TextureColor[i])
+            {
                 continue;
+            }
+
             if (flags & color_flags[i])
+            {
                 context->m_CommandList->ClearRenderTargetView(color_handle, clearColor, 0, NULL);
+            }
+
             color_handle.Offset(1, stride);
         }
 
@@ -2322,7 +2330,14 @@ namespace dmGraphics
             copy_src.PlacedFootprint             = layers[i].m_Footprint;
 
             cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, full_mip ? NULL : &box);
-            TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_GENERIC_READ, subresource_index, 1);
+
+            // A bound attachment can be cleared or drawn to again without restarting the render pass.
+            D3D12_RESOURCE_STATES post_upload_state = D3D12_RESOURCE_STATE_GENERIC_READ;
+            if (layers[i].m_PreviousState == D3D12_RESOURCE_STATE_RENDER_TARGET)
+            {
+                post_upload_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            }
+            TransitionTexture(cmd_list, texture, post_upload_state, subresource_index, 1);
         }
 
         // Submit command list if needed

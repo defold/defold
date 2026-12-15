@@ -282,6 +282,7 @@ namespace dmGraphics
         MTL::RenderCommandEncoder* m_RenderCommandEncoder;
         MTL::Texture*              m_MSAAColorTexture;
         MTL::Texture*              m_MSAADepthTexture;
+        uint8_t                    m_DeferredColorStoreMask;
         uint8_t                    m_InFlight;
     };
 

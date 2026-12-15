@@ -163,6 +163,7 @@ struct Engine
     uint32_t                                    m_PendingWindowResizeWidth;
     uint32_t                                    m_PendingWindowResizeHeight;
     bool                                        m_HasPendingWindowResize;
+    bool                                        m_WindowDrawable;
     float                                       m_MaxTimeStep;
 
     float                                       m_ThrottleCooldownMax;
@@ -256,6 +257,10 @@ namespace dmEngine
     // Applies a requested update frequency. Exposed for deterministic unit testing
     // without advancing the frame pacer or depending on wall-clock deadlines.
     void SetUpdateFrequency(HEngine engine, int32_t frequency);
+
+    // Selects the fallback timer rate for variable-rate graphical engines.
+    // Returns zero when presentation paces the frame or the loop is uncapped.
+    uint32_t CalcVariableFramePacingFrequency(HEngine engine, bool can_vsync);
 
     // Advances a deadline by one rational frame period without accumulating
     // integer microsecond rounding error. Exposed here for unit testing.

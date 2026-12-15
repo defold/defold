@@ -27,6 +27,9 @@ namespace dmGameObject
         HContextRegistry m_ContextRegistry;
     };
 
+    // Called after an existing collection's component socket has been recreated.
+    typedef void (*FWorldReattached)(HComponentWorld world, dmMessage::HSocket socket);
+
     /*#
      * Collection of component registration data.
      */
@@ -64,6 +67,7 @@ namespace dmGameObject
         uint32_t                m_ReadsTransforms : 1;
         uint32_t                m_Reserved : 14;
         uint16_t                m_UpdateOrderPrio;
+        FWorldReattached        m_OnWorldReattached;
     };
 
     /*#

@@ -21,6 +21,7 @@
 
 #include <graphics/graphics.h>
 #include <script/script.h>
+#include <script/script_instance.h>
 
 #include "render.h"
 #include "render_command.h"
@@ -57,6 +58,7 @@ namespace dmRender
     static const uint32_t MAX_PREDICATE_COUNT = 64;
     struct RenderScriptInstance
     {
+        dmScript::ScriptInstance      m_ScriptInstance;
         // Borrowed view into the active frame; never owns command or operand memory.
         dmArray<Command>              m_CommandBuffer;
         dmHashTable64<RenderResource> m_RenderResources;
@@ -85,6 +87,10 @@ namespace dmRender
 
     void InitializeRenderScriptCameraContext(HRenderContext render_context, dmScript::HContext script_context);
     void FinalizeRenderScriptCameraContext(HRenderContext render_context);
+
+    // Advance timers after message dispatch on a skipped frame. Drawing commands and
+    // camera selection changes are discarded even if a callback restores the window.
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt);
 }
 
 #endif // DMRENDER_RENDER_SCRIPT_H

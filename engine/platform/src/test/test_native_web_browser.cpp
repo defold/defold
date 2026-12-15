@@ -30,6 +30,12 @@ static int g_Focused;
 static void OnResize(void* user_data, uint32_t width, uint32_t height)
 {
     ++g_ResizeCount;
+    EM_ASM({
+        if (Module['rewriteCanvasOnResize'])
+        {
+            Module['canvas'].width = $0;
+        }
+    }, width);
 }
 
 static void OnFocus(void* user_data, uint32_t focused)
@@ -116,6 +122,11 @@ extern "C"
         dmPlatform::SwapBuffers(g_Window);
     }
 
+    EMSCRIPTEN_KEEPALIVE void TestSetWindowSize(int width, int height)
+    {
+        dmPlatform::SetWindowSize(g_Window, width, height);
+    }
+
     EMSCRIPTEN_KEEPALIVE int TestRender()
     {
         if (!glGetString(GL_VERSION))
@@ -137,7 +148,8 @@ extern "C"
             Module['testState'] = ({
                 opened: $0, width: $1, height: $2, scale: $3, key: $4, button: $5,
                 x: $6, y: $7, locked: $8, fullscreen: DefoldPlatform.isFullscreen,
-                resizes: $9, focuses: $10, closes: $11, characters: $12, lastChar: $13, focused: $14
+                resizes: $9, focuses: $10, closes: $11, characters: $12, lastChar: $13, focused: $14,
+                resizeGeneration: $15
             });
         }, g_Window ? dmPlatform::GetWindowStateParam(g_Window, WINDOW_STATE_OPENED) : 0,
            g_Window ? dmPlatform::GetWindowWidth(g_Window) : 0,
@@ -146,7 +158,8 @@ extern "C"
            g_Window ? dmPlatform::GetKey(g_Window, 'A') : 0,
            g_Window ? dmPlatform::GetMouseButton(g_Window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT) : 0,
            x, y, g_Window ? dmPlatform::GetDeviceState(g_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK) : 0,
-           g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused);
+           g_ResizeCount, g_FocusCount, g_CloseCount, g_CharCount, g_LastChar, g_Focused,
+           g_Window ? dmPlatform::GetWindowResizeGeneration(g_Window) : 0);
     }
 
     EMSCRIPTEN_KEEPALIVE void TestFullscreen()

@@ -392,12 +392,6 @@ static int GetText(lua_State* L)
 
     dmLogOnceWarning(dmScript::DEPRECATION_FUNCTION_FMT, "label", "get_text", "go", "get");
 
-    CheckGoInstance(L);
-
-    dmMessage::URL receiver;
-    dmMessage::URL sender;
-    dmScript::ResolveURL(L, 1, &receiver, &sender);
-
     dmGameSystem::LabelComponent* component = 0;
     dmScript::GetComponentFromLua(L, 1, LABEL_EXT, 0, (dmGameObject::HComponent*)&component, 0);
 
@@ -433,7 +427,6 @@ static int GetText(lua_State* L)
 static int SetCurve(lua_State* L)
 {
     DM_LUA_STACK_CHECK(L, 0);
-    CheckGoInstance(L);
     dmGameSystem::LabelComponent* component = 0;
     dmScript::GetComponentFromLua(L, 1, LABEL_EXT, 0, (dmGameObject::HComponent*)&component, 0);
     HFontTextCurve curve = dmScript::CheckTextCurve(L, 2, 3);
@@ -494,7 +487,6 @@ static int GetLayoutObjects(lua_State* L)
 {
     DM_LUA_STACK_CHECK(L, 1);
 
-    CheckGoInstance(L);
     dmGameSystem::LabelComponent* component = 0;
     dmScript::GetComponentFromLua(L, 1, LABEL_EXT, 0, (dmGameObject::HComponent*)&component, 0);
 
