@@ -5,7 +5,7 @@ platforms:
         context:
             defines: ["DM_DEBUG"]
             symbols: ["EnginePlatform"]
-
+@EXTENDER_DEBUG_EXCLUSIONS@
     osx:
         context:
             symbols: ["EngineRecord", "ScriptScreenshot", "ScreenshotService"]

@@ -351,6 +351,41 @@ add_subdirectory("${DEFOLD_HOME}/engine/render/src/test" render)
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
 
+    # Reconfiguring an SDK must keep Extender's debug link inputs in sync with the screenshot feature.
+    def test_extender_screenshot_exclusions(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(extender_test LANGUAGES NONE)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
+''')
+            extender = root / 'build/extender'
+            libraries = {'screenshot', 'screenshot_script', 'screenshot_service'}
+            symbols = {'Screenshot', 'ScriptScreenshot', 'ScreenshotService'}
+            for disabled, exclude in (('', False), ('font_gen,screenshot', True), ('font_gen', False)):
+                result = self.configure_project(root, TARGET_PLATFORM='x86_64-linux', DEFOLD_DISABLE_FEATURES=disabled)
+                self.assertEqual(0, result.returncode, result.stdout)
+                subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
+                config = yaml.safe_load((extender / 'build.yml').read_text())
+                debug = yaml.safe_load((extender / 'variants/debug.appmanifest').read_text())['platforms']
+                common = debug['common']['context']
+                for platform in ('osx', 'win32', 'linux'):
+                    with self.subTest(disabled=disabled, platform=platform):
+                        linked = set(config['platforms'][platform]['context']['engineLibs'])
+                        linked.difference_update(common.get('excludeLibs', []))
+                        registered = set(config['context']['symbols'] + debug[platform]['context']['symbols'])
+                        registered.difference_update(common.get('excludeSymbols', []))
+                        self.assertEqual(set() if exclude else libraries, linked & libraries)
+                        self.assertEqual(set() if exclude else symbols, registered & symbols)
+                        self.assertIn('record', linked)
+                        self.assertIn('ScriptRecord', registered)
+
     # Apple consumers must omit mbedTLS by default, including dependencies propagated by dlib.
     def test_mbedtls_linking_matches_crypto_backend(self):
         apple_platforms = ('arm64-macos', 'x86_64-macos', 'arm64-ios', 'arm64_sim-ios')
