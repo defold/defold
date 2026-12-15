@@ -2616,6 +2616,36 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
 
 /* Collection factory dynamic and static loading */
 
+static bool WaitForCollectionFactoryLoad(lua_State* L, dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context)
+{
+    // The test can run thousands of updates before the resource worker gets scheduled.
+    const uint32_t timeout_seconds = 5;
+    const uint64_t deadline = dmTime::GetMonotonicTime() + timeout_seconds * 1000000;
+    bool tests_done = false;
+    while (!tests_done)
+    {
+        if (dmTime::GetMonotonicTime() >= deadline)
+        {
+            dmLogError("Timed out after %u seconds waiting for the collection factory load callback.", timeout_seconds);
+            break;
+        }
+
+        if (!dmGameObject::Update(collection, update_context) || !dmGameObject::PostUpdate(collection))
+        {
+            dmLogError("Failed to update the collection while waiting for the factory to load.");
+            break;
+        }
+
+        lua_getglobal(L, "tests_done");
+        tests_done = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    }
+
+    // A fatal assertion skips TearDown and leaves the resource socket registered.
+    EXPECT_TRUE(tests_done);
+    return tests_done;
+}
+
 TEST_P(CollectionFactoryTest, Test)
 {
     const char* resource_path[] = {
@@ -2697,7 +2727,12 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
+
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2776,7 +2811,11 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
 
             // The factory holds the prototype resource
             ASSERT_EQ(3, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2867,7 +2906,11 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[1])));
