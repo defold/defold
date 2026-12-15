@@ -2112,6 +2112,7 @@ namespace dmGraphics
 
         QueueFamily selected_queue_family;
         LogicalDevice logical_device;
+        PFN_vkWaitForPresentKHR wait_for_present;
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         if (!requested.width)
         {
@@ -2130,13 +2131,13 @@ namespace dmGraphics
         }
 
         context->m_LogicalDevice    = logical_device;
-        context->m_WaitForPresent   = (PFN_vkWaitForPresentKHR) vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
+        wait_for_present            = (PFN_vkWaitForPresentKHR) vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
         SetupVulkanAdapterInfo(context);
         vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, buffer_flags, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
         // Create swap chain
         InitializeVulkanTexture(&context->m_ResolveTexture);
-        context->m_SwapChain = new SwapChain(context->m_WindowSurface, vk_closest_multisample_flag, context->m_SwapChainCapabilities, selected_queue_family, &context->m_ResolveTexture, context->m_WaitForPresent);
+        context->m_SwapChain = new SwapChain(context->m_WindowSurface, vk_closest_multisample_flag, context->m_SwapChainCapabilities, selected_queue_family, &context->m_ResolveTexture, wait_for_present);
 
         res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &requested.width, &requested.height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
         if (res != VK_SUCCESS)
@@ -2306,6 +2307,14 @@ namespace dmGraphics
 
     static void VulkanDeleteContext(HContext context);
 
+    static void RetirePresentBeforeWindowClose(void* user_data)
+    {
+        VulkanContext* context = (VulkanContext*)user_data;
+        // The hook is consumed. The handle can be deleted or reopened before graphics teardown.
+        context->m_WindowCloseCallbackInstalled = 0;
+        context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+    }
+
     static HContext VulkanNewContext(const ContextParams& params)
     {
         if (g_VulkanContext == 0x0)
@@ -2348,10 +2357,15 @@ namespace dmGraphics
 
             if (NativeInitializeContext((HContext) g_VulkanContext))
             {
+                if (g_VulkanContext->m_SwapChain->m_WaitForPresent)
+                {
+                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, { RetirePresentBeforeWindowClose, g_VulkanContext });
+                    g_VulkanContext->m_WindowCloseCallbackInstalled = 1;
+                }
+
                 return (HContext) g_VulkanContext;
             }
 
-            VulkanCloseWindow((HContext) g_VulkanContext);
             VulkanDeleteContext((HContext) g_VulkanContext);
         }
 
@@ -2363,16 +2377,11 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         if (context != 0x0)
         {
-            VulkanStopAsyncProcessing(context);
+            VulkanCloseWindow(_context);
 
             for (uint32_t i = 0; i < DM_MAX_FRAMES_IN_FLIGHT; ++i)
             {
                 delete context->m_MainResourcesToDestroy[i];
-            }
-
-            if (context->m_Instance != VK_NULL_HANDLE)
-            {
-                DestroyInstance(&context->m_Instance);
             }
 
             ResetSetTextureAsyncState(context->m_SetTextureAsyncState);
@@ -2620,33 +2629,7 @@ namespace dmGraphics
             context->m_SubmittedFrameSerial[frameInFlight] = context->m_FrameSerial;
         }
 
-        // Present the swapchain image
-        VkPresentInfoKHR presentInfo = {};
-        presentInfo.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores    = &renderFinishedSemaphore;
-        presentInfo.swapchainCount     = 1;
-        presentInfo.pSwapchains        = &context->m_SwapChain->m_SwapChain;
-        presentInfo.pImageIndices      = &swapchainImageIndex;
-        presentInfo.pResults           = nullptr;
-
-        VkPresentIdKHR present_id_info = {};
-        uint64_t present_id = 0;
-        if (context->m_WaitForPresent)
-        {
-            present_id = context->m_SwapChain->m_LastPresentId + 1;
-            present_id_info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
-            present_id_info.swapchainCount = 1;
-            present_id_info.pPresentIds = &present_id;
-            presentInfo.pNext = &present_id_info;
-        }
-
-        res = QueuePresent(&context->m_LogicalDevice, &presentInfo);
-        if ((res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) && present_id != 0)
-        {
-            context->m_SwapChain->m_LastPresentId = present_id;
-        }
-
+        res = context->m_SwapChain->Present(&context->m_LogicalDevice);
         if (res == VK_ERROR_SURFACE_LOST_KHR)
         {
             context->m_WindowSurfaceNeedsReplacement = 1;
