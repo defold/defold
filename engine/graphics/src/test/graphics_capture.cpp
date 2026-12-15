@@ -933,7 +933,10 @@ static void DrawCaptureTexture(HContext context, const CaptureResources& resourc
 static void RenderCapture(HContext context, const CaptureResources& resources, const char* name, uint32_t stencil_clear = 0, uint32_t clear_flags = BUFFER_TYPE_STENCIL_BIT)
 {
     SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
-    SetViewport(context, 0, 0, CAPTURE_SIZE, CAPTURE_SIZE);
+    // A scaled window can have more pixels than the fixed-size capture target.
+    const uint32_t width = resources.m_Target ? CAPTURE_SIZE : GetWindowWidth(context);
+    const uint32_t height = resources.m_Target ? CAPTURE_SIZE : GetWindowHeight(context);
+    SetViewport(context, 0, 0, width, height);
     DisableState(context, STATE_BLEND);
     DisableState(context, STATE_DEPTH_TEST);
     DisableState(context, STATE_CULL_FACE);
@@ -1662,7 +1665,9 @@ static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& res
     backbuffer.m_Target = 0;
     RenderCapture(context, backbuffer, "triangle");
     if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
-        return CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, 0);
+    {
+        return CheckReadPixelsRegions(context, GetWindowWidth(context), GetWindowHeight(context), 0);
+    }
 
     uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
     const LogSeverity log_level = dmLogGetLevel();
@@ -1718,7 +1723,7 @@ static bool CheckColorOnlyBackbuffer(HContext context, const CaptureResources& r
         uint8_t pixel[4] = {};
         if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
         {
-            ReadPixels(context, CAPTURE_SIZE / 2, CAPTURE_SIZE / 2, 1, 1, pixel, sizeof(pixel));
+            ReadPixels(context, GetWindowWidth(context) / 2, GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
             if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 || pixel[3] != 255)
             {
                 dmLogError("Expected a white pixel on the color-only backbuffer with the %s test enabled, got RGBA (%u, %u, %u, %u).",
@@ -1729,6 +1734,7 @@ static bool CheckColorOnlyBackbuffer(HContext context, const CaptureResources& r
 
         // Rebind without enabling the test again.
         SetRenderTarget(context, resources.m_Target, RenderTargetBindingParams());
+        SetViewport(context, 0, 0, CAPTURE_SIZE, CAPTURE_SIZE);
         Clear(context, BUFFER_TYPE_COLOR0_BIT, 37, 73, 109, 255, 1.0f, 0);
         DrawRectangle(context, RECT_ORANGE);
         ReadPixels(context, CAPTURE_SIZE / 2, CAPTURE_SIZE / 2, 1, 1, pixel, sizeof(pixel));
