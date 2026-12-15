@@ -49,6 +49,21 @@ final class ShaderCompilePipelineGles100 {
         this.gles100Sources = compileGles100Loops();
     }
 
+    static CompileExceptionError compileError(ShaderModule module, String reason) {
+        String stage = switch (module.desc.type) {
+            case SHADER_TYPE_VERTEX -> "vertex";
+            case SHADER_TYPE_FRAGMENT -> "fragment";
+            case SHADER_TYPE_COMPUTE -> "compute";
+        };
+        String path = module.desc.resourcePath;
+        String resource = path == null || path.isBlank() ? "" : " '" + path + "'";
+        return new CompileExceptionError("Failed to compile " + stage + " shader" + resource
+                + "\nfor OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00).\n\n"
+                + reason.strip()
+                + "\n\nTo disable support for these graphics APIs, enable\n"
+                + "Shader > Exclude GLES 2.0 in game.project. This sets shader.exclude_gles_sm100 to 1.");
+    }
+
     Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
         byte[] source = gles100Sources.get(stage);
         if (source == null) {
@@ -116,7 +131,7 @@ final class ShaderCompilePipelineGles100 {
         // Prefer -O: it can remove disabled operations even when they use active
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
-        Map<ShaderDesc.ShaderType, Result> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
+        Map<ShaderDesc.ShaderType, String> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
         File config = null;
         for (ShaderModule module : pipeline.shaderModules) {
             if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
@@ -127,11 +142,11 @@ final class ShaderCompilePipelineGles100 {
                 config = createGles100Config(module.desc.resourcePath);
             }
             Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
-            Result validation = validateGles100(config, module, regular.data);
-            if (validation.ret == 0) {
+            String error = getValidationError(config, module, regular.data);
+            if (error == null) {
                 sources.put(module.desc.type, regular.data);
             } else {
-                failures.put(module.desc.type, validation);
+                failures.put(module.desc.type, error);
             }
         }
         if (failures.isEmpty()) {
@@ -146,7 +161,7 @@ final class ShaderCompilePipelineGles100 {
             for (ShaderModule original : pipeline.shaderModules) {
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
-                Result failure = failures.get(original.desc.type);
+                String failure = failures.get(original.desc.type);
                 File file = failure == null ? original.preRemapSpirv
                         : variant.optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, GLES100_LOOP_PASSES);
                 ShaderCompilePipeline.loadSpirv(module, file);
@@ -167,7 +182,10 @@ final class ShaderCompilePipelineGles100 {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
                 if (failures.containsKey(stage) || sources.containsKey(stage)) {
-                    pipeline.checkResult(module.desc.resourcePath, validateGles100(config, module, retry.data));
+                    String error = getValidationError(config, module, retry.data);
+                    if (error != null) {
+                        throw compileError(module, error);
+                    }
                 }
                 sources.put(stage, retry.data);
             }
@@ -186,14 +204,12 @@ final class ShaderCompilePipelineGles100 {
         return module.spirvReflector;
     }
 
-    private void checkBindings(ShaderModule original, Result failure, String kind,
-                               List<Shaderc.ShaderResource> reflected, List<Shaderc.ShaderResource> retry) throws CompileExceptionError {
+    private static void checkBindings(ShaderModule original, String failure, String kind,
+                                      List<Shaderc.ShaderResource> reflected, List<Shaderc.ShaderResource> retry) throws CompileExceptionError {
         for (Shaderc.ShaderResource binding : retry) {
             if (reflected.stream().noneMatch(r -> r.nameHash == binding.nameHash)) {
-                String error = pipeline.intermediateResourceToProjectPath(
-                        new String(failure.stdOutErr, StandardCharsets.UTF_8), original.desc.resourcePath);
-                throw new CompileExceptionError("The GLSL ES 1.00 fallback requires " + kind + " '" + binding.name
-                        + "', which is missing from this stage's reflection.\n" + error);
+                throw compileError(original, "The GLSL ES 1.00 fallback requires " + kind + " '" + binding.name
+                        + "', which is missing from this stage's reflection.\n" + failure);
             }
         }
     }
@@ -222,7 +238,7 @@ final class ShaderCompilePipelineGles100 {
         return config;
     }
 
-    private Result validateGles100(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+    private String getValidationError(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
         File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
         String glsl = new String(source, StandardCharsets.UTF_8);
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
@@ -247,6 +263,11 @@ final class ShaderCompilePipelineGles100 {
             }
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        return Exec.execResult(glslangExe, "-l", config.getAbsolutePath(), shader.getAbsolutePath());
+        Result result = Exec.execResult(glslangExe, "--quiet", "-l", config.getAbsolutePath(), shader.getAbsolutePath());
+        if (result.ret == 0) {
+            return null;
+        }
+        // glslang's line numbers refer to the generated ES 1.00 source, not the project file.
+        return new String(result.stdOutErr, StandardCharsets.UTF_8).replace(shader.getAbsolutePath() + ":", "generated shader line ");
     }
 }

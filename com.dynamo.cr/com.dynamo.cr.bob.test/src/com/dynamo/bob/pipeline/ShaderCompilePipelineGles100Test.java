@@ -38,7 +38,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 public class ShaderCompilePipelineGles100Test {
 
@@ -59,20 +58,29 @@ public class ShaderCompilePipelineGles100Test {
     private String compileProgram(String vs, String fs) throws Exception {
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("gles100");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            var modules = toShaderDescs(vs, fs);
+            modules.get(0).resourcePath = "/test/lighting.vp";
+            modules.get(1).resourcePath = "/test/lighting.fp";
+            ShaderCompilePipeline.createShaderPipeline(pipeline, modules, new ShaderCompilePipeline.Options());
             return compileAndValidateGles100Fragment(pipeline);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
     }
 
-    private void assertRejectedProgram(String vs, String fs, String reason) throws Exception {
+    private String assertRejectedProgram(String vs, String fs, String reason) throws Exception {
         try {
             compileProgram(vs, fs);
-            fail("Expected Bob to reject the GLSL ES 1.00 program with " + reason);
         } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains(reason));
+            String message = e.getMessage();
+            assertTrue(message, message.contains("for OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)."));
+            assertTrue(message, message.contains(reason));
+            assertTrue(message, message.contains("generated shader line "));
+            assertTrue(message, message.contains("To disable support for these graphics APIs, enable\nShader > Exclude GLES 2.0 in game.project."));
+            assertTrue(message, message.contains("shader.exclude_gles_sm100"));
+            return message;
         }
+        throw new AssertionError("Expected Bob to reject the GLSL ES 1.00 program with " + reason);
     }
 
     private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
@@ -193,7 +201,7 @@ public class ShaderCompilePipelineGles100Test {
     // Checks that Bob rejects a dynamic vertex index into a struct member, which fails WebGL 1 validation.
     @Test
     public void testGles100RejectsDynamicVertexStructIndex() throws Exception {
-        assertRejectedProgram("""
+        String message = assertRejectedProgram("""
                 #version 140
                 in vec4 position;
                 in vec4 indices;
@@ -205,17 +213,20 @@ public class ShaderCompilePipelineGles100Test {
                     }
                 }
                 """, COLOR_FRAGMENT, "Non-constant-index-expression");
+        assertTrue(message, message.startsWith("Failed to compile vertex shader '/test/lighting.vp'"));
     }
 
-    // Checks that a fragment shader cannot bypass indexing validation by omitting loops.
+    // Report the failing fragment even when validation runs during the vertex request and the shader has no loops.
     @Test
     public void testGles100RejectsDynamicIndexWithoutLoop() throws Exception {
-        assertRejectedProgram(POSITION_VERTEX, """
+        String message = assertRejectedProgram(POSITION_VERTEX, """
                 #version 140
                 uniform Palette { vec4 colors[4]; };
                 out vec4 color;
                 void main() { color = colors[int(gl_FragCoord.x)]; }
                 """, "Non-constant-index-expression");
+        assertTrue(message, message.startsWith("Failed to compile fragment shader '/test/lighting.fp'"));
+        assertFalse(message, message.contains("/test/lighting.fp:"));
     }
 
     // Checks that a dynamic vector subscript cannot pass through a WebGL 1 loop.
