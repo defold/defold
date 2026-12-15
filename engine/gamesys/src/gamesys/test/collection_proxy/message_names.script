@@ -1,0 +1,16 @@
+-- Record the reverse-hashed names before any hash() call could register them.
+issue_13128_proxy_loaded_name = nil
+issue_13128_proxy_unloaded_name = nil
+
+function init(self)
+    msg.post("#collectionproxy", "load")
+end
+
+function on_message(self, message_id, message, sender)
+    if not issue_13128_proxy_loaded_name then
+        issue_13128_proxy_loaded_name = tostring(message_id)
+        msg.post("#collectionproxy", "unload")
+    else
+        issue_13128_proxy_unloaded_name = tostring(message_id)
+    end
+end
