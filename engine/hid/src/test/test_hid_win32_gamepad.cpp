@@ -170,6 +170,31 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
     EXPECT_EQ(0U, packet.m_Buttons[0]);
 }
 
+// A failed reacquisition clears controls without disconnecting. The next valid sample restores them.
+TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
+{
+    ConnectDirectInput();
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    ASSERT_FALSE(packet.m_InputLost);
+    ASSERT_EQ(1.0f, packet.m_Axis[0]);
+
+    g_DirectRead = DIERR_INPUTLOST;
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_TRUE(packet.m_InputLost);
+    EXPECT_FALSE(packet.m_GamepadDisconnected);
+    EXPECT_EQ(0.0f, packet.m_Axis[0]);
+
+    g_DirectRead = DI_OK;
+    g_DirectState.lX = -32768;
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_FALSE(packet.m_InputLost);
+    EXPECT_EQ(-1.0f, packet.m_Axis[0]);
+}
+
 // The automatic button layout is shorter. It must not expose the old legacy face buttons in raw packets.
 TEST_F(Win32GamepadTest, SwitchLayoutWithHeldButton)
 {

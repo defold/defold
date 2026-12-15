@@ -287,6 +287,7 @@ namespace dmHID
         gamepad->m_HatCount = 0;
         gamepad->m_ButtonCount = 0;
         GamepadPacket& packet = gamepad->m_Packet;
+        packet.m_InputLost = false;
         memset(packet.m_Axis, 0, sizeof(packet.m_Axis));
         if (device->m_RemapStrategy == GAMEPAD_REMAP_STRATEGY_LEGACY_XINPUT)
         {
@@ -586,6 +587,7 @@ namespace dmHID
 
         DM_STATIC_ASSERT(sizeof(packet.m_Axis) >= sizeof(sample->m_Axes), win32_axes_must_fit);
         DM_STATIC_ASSERT(sizeof(packet.m_Hat) >= sizeof(sample->m_Hats), win32_hats_must_fit);
+        packet.m_InputLost = sample->m_InputLost;
         gamepad->m_AxisCount = sample->m_AxisCount;
         gamepad->m_HatCount = sample->m_HatCount;
         gamepad->m_ButtonCount = dmMath::Min((uint32_t)sample->m_ButtonCount, MAX_GAMEPAD_BUTTON_COUNT);

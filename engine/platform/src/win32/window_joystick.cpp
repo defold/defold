@@ -358,7 +358,8 @@ namespace dmPlatform
                 hr = device.m_Direct->GetDeviceState(sizeof(state), &state);
             }
 
-            if (SUCCEEDED(hr))
+            device.m_Packet.m_InputLost = FAILED(hr);
+            if (!device.m_Packet.m_InputLost)
             {
                 DecodeWin32DirectInput(state, device.m_Controls, &device.m_Packet);
             }
@@ -369,7 +370,7 @@ namespace dmPlatform
             }
             else
             {
-                // Input can be released while acquisition is lost. Keep the layout and report neutral controls until the next sample.
+                // Keep the layout. A cleared axis needs the lost-input flag to distinguish it from a real midpoint.
                 memset(device.m_Packet.m_Axes, 0, sizeof(device.m_Packet.m_Axes));
                 memset(device.m_Packet.m_Buttons, 0, sizeof(device.m_Packet.m_Buttons));
                 memset(device.m_Packet.m_Hats, 0, sizeof(device.m_Packet.m_Hats));

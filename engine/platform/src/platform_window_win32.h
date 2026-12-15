@@ -28,6 +28,7 @@ namespace dmPlatform
         uint8_t m_Buttons[128 + 4 * 4];
         uint8_t m_AxisCount, m_HatCount, m_ButtonCount;
         bool    m_IsXInput;
+        bool    m_InputLost;
     };
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.

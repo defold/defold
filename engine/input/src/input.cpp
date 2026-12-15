@@ -1231,6 +1231,8 @@ namespace dmInput
                             }
                         }
 
+                        // Scaling a cleared axis would turn it into a half-pressed trigger.
+                        const bool controls_available = connected && !packet->m_InputLost;
                         const dmArray<GamepadTrigger>& triggers = gamepad_binding->m_Triggers;
                         for (uint32_t i = 0; i < triggers.Size(); ++i)
                         {
@@ -1280,7 +1282,7 @@ namespace dmInput
                             {
                                 if (input.m_Index != INVALID_INDEX)
                                 {
-                                    float v = ApplyGamepadModifiers(packet, input);
+                                    float v = controls_available ? ApplyGamepadModifiers(packet, input) : 0.0f;
                                     Action* action = gamepad_binding->m_Actions.Get(trigger.m_ActionId);
                                     if (action != 0x0)
                                     {
