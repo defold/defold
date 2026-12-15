@@ -19,6 +19,12 @@
 (def ^:private line-sub-regions-pattern (var-get #'console/line-sub-regions-pattern))
 (def ^:private line-sub-regions-pattern-partial (var-get #'console/line-sub-regions-pattern-partial))
 
+(deftest toggle-highlighted-row-test
+  (let [toggle-highlighted-row @#'console/toggle-highlighted-row]
+    (is (= 3 (toggle-highlighted-row nil 3)))
+    (is (= 5 (toggle-highlighted-row 3 5)))
+    (is (nil? (toggle-highlighted-row 3 3)))))
+
 (deftest line-sub-regions-pattern-test
   (are [line matches]
     (= matches (next (re-find line-sub-regions-pattern line)))
