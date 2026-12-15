@@ -414,9 +414,10 @@ namespace dmScreenshot
         delete job;
     }
 
-    bool CancelPendingBufferCapture()
+    bool CancelPendingCapture(Output output, void* context)
     {
-        if (!g_Job || g_Job->m_Params.m_Output != OUTPUT_RGBA_BUFFER || g_Job->m_Worker || dmAtomicLoadAcquire32(&g_Job->m_Done))
+        if (!g_Job || g_Job->m_Params.m_Output != output || g_Job->m_Context != context ||
+            g_Job->m_Worker || dmAtomicLoadAcquire32(&g_Job->m_Done))
         {
             return false;
         }

@@ -83,8 +83,8 @@ namespace dmScreenshot
     // All calls run on the engine thread. Completion runs in Update with the slot
     // already released, so a callback may immediately request another capture.
     Result      Capture(const CaptureParams& params, FComplete complete, void* context);
-    // Cancel a Lua buffer request before readback without invoking its completion callback.
-    bool        CancelPendingBufferCapture();
+    // Cancel the matching request before readback without invoking its completion callback.
+    bool        CancelPendingCapture(Output output, void* context);
     bool        IsBackbufferReadbackSupported();
     const char* GetResultString(Result result);
     uint32_t    GetCompletedFrameCount();

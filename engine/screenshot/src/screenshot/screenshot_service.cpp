@@ -187,6 +187,11 @@ namespace dmScreenshot
         SendJson(request, status, body, status == 202 ? "Location" : 0, url);
     }
 
+    static Output GetCaptureOutput(bool raw)
+    {
+        return raw ? OUTPUT_RGBA_BYTES : OUTPUT_PNG_FILE;
+    }
+
     static void StartCapture(dmWebServer::Request* request, CaptureParams& params, bool raw)
     {
         if (g_Files.Size() >= 128 || g_Sequence == UINT32_MAX)
@@ -219,7 +224,7 @@ namespace dmScreenshot
             params.m_Path = file->m_Path;
         }
 
-        params.m_Output = raw ? OUTPUT_RGBA_BYTES : OUTPUT_PNG_FILE;
+        params.m_Output = GetCaptureOutput(raw);
         params.m_ComputeHash = true;
         Result result = Capture(params, OnCaptureComplete, file);
         if (result != RESULT_OK)
@@ -383,7 +388,7 @@ namespace dmScreenshot
     static void FileRequest(dmWebServer::Request* request, uint32_t index, bool deleting)
     {
         File* file = g_Files[index];
-        if (file->m_Pending)
+        if (file->m_Pending && (!deleting || !CancelPendingCapture(GetCaptureOutput(file->m_Raw), file)))
         {
             Error(request, 409, "file_pending", "The screenshot is pending");
             return;

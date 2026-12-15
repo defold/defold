@@ -221,6 +221,33 @@ def test_png_scanlines(executable, fixture, directory):
                 assert image.mode == "RGBA" and image.tobytes() == pixels
 
 
+# A far-future HTTP request must release the shared slot on DELETE, but an active encoder must keep it.
+def test_cancel_capture(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        for output in ("png", "rgba8"):
+            receipt = host.capture(frame=4294967295, format=output)
+            url = f"/screenshot/files/{receipt['capture_id']}"
+            host.request("GET", url, 409)
+            host.request("DELETE", url, 410, instance="old")
+            host.capture(expected=409)
+
+            host.request("DELETE", url, 204, instance=host.instance)
+            host.request("GET", receipt["status_url"], 410)
+            assert host.request("GET", "/test/lua-raw") == b"accepted"
+            host.request("DELETE", url, 410, instance=host.instance)
+            host.frame()
+            assert host.wait("/test/lua-state", b"pending") == b"complete"
+
+        receipt = host.capture()
+        host.request("GET", "/test/hold-encoder")
+        host.frame()
+        url = f"/screenshot/files/{receipt['capture_id']}"
+        error = host.request("DELETE", url, 409, instance=host.instance)
+        assert error["error"]["code"] == "file_pending"
+        assert host.request("GET", receipt["status_url"])["state"] == "pending"
+    assert not list(directory.iterdir())
+
+
 # Verifies absolute frame scheduling for both APIs and guards against reading a later frame after a missed render.
 def test_exact_frame(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
@@ -477,6 +504,8 @@ if __name__ == "__main__":
         test_png_allocation_failure(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_png_scanlines(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_cancel_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_exact_frame(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

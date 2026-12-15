@@ -68,13 +68,13 @@ The registered endpoints appear in the engine's `/openapi.json`.
 | `POST /screenshot/capture` | Defaults to a full-size window PNG. Optional fields include `frame` or `after_frames`, `resolution_multiplier`, `format` (`"png"` or `"rgba8"`) and `render_target` (a loaded resource path such as `"/scene.render_targetc"`). Returns HTTP 202 with `capture_id`, `accepted_frame` and `status_url`. |
 | `GET /screenshot/status/{id}` | Reports `pending`, `complete` or `failed`. Completed and failed requests include `engine_frame`. Successful receipts include the output dimensions, format, download URL, byte size and SHA-256. |
 | `GET /screenshot/files/{id}` | Streams a PNG as `image/png` or top-down RGBA8 bytes as `application/octet-stream`. |
-| `DELETE /screenshot/files/{id}` | Releases a terminal receipt and its captured data, returning HTTP 204. |
+| `DELETE /screenshot/files/{id}` | Cancels a request waiting for its frame or deletes a finished capture and its data. Returns HTTP 204. |
 
 `accepted_frame` is the completed frame count from the engine's `/state` counter when the request was accepted. For example, a request accepted at 40 that skips one frame captures frame 42 if rendering continues uninterrupted. Both `accepted_frame` and `engine_frame` wrap at 32 bits.
 
 Send `{"frame": 100}` to capture exactly frame 100. If frame 100 has already finished, the service returns HTTP 409 with code `frame_passed`. Combining `frame` with `after_frames`, even zero, returns HTTP 400. If rendering skips an accepted frame, the receipt reports `failed` with the requested `engine_frame` and no file.
 
-Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE. GET requests for a receipt or file also accept this header to detect an engine restart. A stale instance or deleted receipt returns HTTP 410. A second capture or a request for a pending file returns HTTP 409. Delete receipts as they are consumed. The service retains up to 128 receipts and 256 MiB of raw pixel data. Raw downloads are served from memory. The service releases retained data at shutdown. Downloads already in progress can finish after deletion.
+Send the `instance_id` as the `X-Screenshot-Instance` header on POST and DELETE. GET requests for a receipt or file also accept this header to detect an engine restart. A stale instance or deleted receipt returns HTTP 410. A second capture or a GET for a pending file returns HTTP 409. To cancel a request before readback starts, send DELETE using the `capture_id` from the POST response. This immediately frees the slot for Lua or HTTP. After readback starts, DELETE returns HTTP 409 until the capture completes or fails. Delete receipts as they are consumed. The service retains up to 128 receipts and 256 MiB of raw pixel data. Raw downloads are served from memory. The service releases retained data at shutdown. Downloads already in progress can finish after deletion.
 
 ## Implementation and tests
 

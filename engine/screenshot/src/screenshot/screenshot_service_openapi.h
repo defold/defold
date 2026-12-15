@@ -270,7 +270,7 @@ namespace dmScreenshot
       }
     },
     "delete": {
-      "summary": "Delete a terminal capture and its service-owned file",
+      "summary": "Cancel a capture before readback or delete a finished capture and its data",
       "parameters": [
         {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1, "maximum": 4294967295}},
         {
@@ -282,9 +282,9 @@ namespace dmScreenshot
         }
       ],
       "responses": {
-        "204": {"description": "Deleted"},
+        "204": {"description": "Capture canceled or deleted"},
         "400": {"description": "Missing instance"},
-        "409": {"description": "Capture is pending"},
+        "409": {"description": "Readback has started and the capture is still pending"},
         "410": {"description": "Stale capture or instance"},
         "default": {
           "description": "Error with a machine-readable code and a message.",

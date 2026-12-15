@@ -196,7 +196,7 @@ namespace dmScreenshot
     static dmExtension::Result UpdateScript(dmExtension::Params*)
     {
         // A buffer has no recipient once its script is deleted. File captures can still finish.
-        if (g_Callback && !dmScript::IsCallbackValid(g_Callback) && CancelPendingBufferCapture())
+        if (g_Callback && !dmScript::IsCallbackValid(g_Callback) && CancelPendingCapture(OUTPUT_RGBA_BUFFER, 0))
         {
             dmScript::DestroyCallback(g_Callback);
             g_Callback = 0;
