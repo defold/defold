@@ -239,6 +239,8 @@
     :texture-format-rg16f
     :texture-format-r32f
     :texture-format-rg32f
+    :texture-format-r32ui
+    :texture-format-rgba32ui
     :texture-format-r-bc4
     :texture-format-rg-bc5
     :texture-format-rgb-bc1

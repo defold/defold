@@ -72,6 +72,9 @@ static IDXGIAdapter1* CreateDeviceAdapter(IDXGIFactory4* factory)
     if (!factory) return 0;
     IDXGIAdapter1* adapter = 0;
 
+#if defined(DM_TEST_DX12_WARP)
+    return SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))) ? adapter : 0;
+#else
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i)
     {
         DXGI_ADAPTER_DESC1 desc = {};
@@ -85,6 +88,7 @@ static IDXGIAdapter1* CreateDeviceAdapter(IDXGIFactory4* factory)
         adapter->Release();
     }
     return 0;
+#endif
 }
 
 static bool DX12IsTearingSupported(IDXGIFactory4* factory)
