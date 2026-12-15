@@ -491,6 +491,26 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // The full optimizer removes both false assignments. The loop retry can
+    // retain the conditional and bring back a binding absent from reflection.
+    private static String loopWithDisabledBinding(String declarations, String writeResult) {
+        return """
+                #version 140
+                uniform LightBuffer { vec4 lights[8]; vec4 info; };
+                %s
+                void main() {
+                    bool enabled = false;
+                    if (info.x > 0.5) enabled = false;
+                    vec4 total = info;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(info.w)) break;
+                        total += lights[i];
+                    }
+                    %s
+                }
+                """.formatted(declarations, writeResult);
+    }
+
     // Checks that an ES 1.00 retry cannot reintroduce a disabled block that conflicts with a vertex uniform.
     @Test
     public void testGles100RejectsUnreflectedUniformBlock() throws Exception {
@@ -500,29 +520,28 @@ public class ShaderCompilePipelineGles100Test {
                 uniform VertexParams { mat4 vp; } params;
                 void main() { gl_Position = params.vp * position; }
                 """;
-        String fs = """
-                #version 140
-                uniform LightBuffer { vec4 lights[8]; vec4 info; };
-                uniform FragmentParams { vec4 dead; } params;
-                out vec4 color;
-                void main() {
-                    bool enabled = false;
-                    if (info.x > 0.5) enabled = false;
-                    vec4 total = info;
-                    for (int i = 0; i < 8; ++i) {
-                        if (i >= int(info.w)) break;
-                        total += lights[i];
-                    }
-                    color = total;
-                    if (enabled) color *= params.dead;
-                }
-                """;
-        try {
-            compileProgram(vs, fs);
-            fail("Expected Bob to reject the unreflected FragmentParams block");
-        } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("FragmentParams"));
-        }
+        String fs = loopWithDisabledBinding(
+                "uniform FragmentParams { vec4 dead; } params; out vec4 color;",
+                "color = total; if (enabled) color *= params.dead;");
+        assertRejectedProgram(vs, fs, "uniform block 'FragmentParams'");
+    }
+
+    // Checks that the retry cannot add a fragment varying with no matching vertex output.
+    @Test
+    public void testGles100RejectsUnreflectedFragmentInput() throws Exception {
+        String fs = loopWithDisabledBinding(
+                "in vec4 optional; out vec4 color;",
+                "color = total; if (enabled) color *= optional;");
+        assertRejectedProgram(POSITION_VERTEX, fs, "fragment input 'optional'");
+    }
+
+    // Checks that a retry cannot add a vertex attribute missing from the material's reflection.
+    @Test
+    public void testGles100RejectsUnreflectedVertexAttribute() throws Exception {
+        String vs = loopWithDisabledBinding(
+                "in vec4 position; in vec4 optional;",
+                "gl_Position = position * total; if (enabled) gl_Position *= optional;");
+        assertRejectedProgram(vs, COLOR_FRAGMENT, "vertex attribute 'optional'");
     }
 
     // Checks that the ES 1.00 fragment retry sees shared blocks removed from merged fragment reflection.

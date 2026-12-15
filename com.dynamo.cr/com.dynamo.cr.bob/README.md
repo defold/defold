@@ -122,7 +122,8 @@ If a stage fails validation, Bob reruns `spirv-opt` on that stage's original
 SPIR-V. The ES 2.0 passes keep function inlining for uniform array indexing and
 omit `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
 increment. Bob rejects a retry that still fails validation or introduces a
-sampler or uniform block missing from the stage's original reflection.
+vertex attribute, fragment input, sampler or uniform block missing from the
+stage's original reflection.
 Other shader targets and shared reflection continue to use `-O`.
 
 ## Android resource shrinking

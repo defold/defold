@@ -154,6 +154,9 @@ final class ShaderCompilePipelineGles100 {
                 // in the other stage but was optimized out of this one.
                 if (failure != null) {
                     SPIRVReflector reflected = getStageReflection(original);
+                    String inputKind = original.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX
+                            ? "vertex attribute" : "fragment input";
+                    checkBindings(original, failure, inputKind, reflected.getInputs(), module.spirvReflector.getInputs());
                     checkBindings(original, failure, "sampler", reflected.getTextures(), module.spirvReflector.getTextures());
                     checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
                 }
@@ -189,7 +192,7 @@ final class ShaderCompilePipelineGles100 {
             if (reflected.stream().noneMatch(r -> r.nameHash == binding.nameHash)) {
                 String error = pipeline.intermediateResourceToProjectPath(
                         new String(failure.stdOutErr, StandardCharsets.UTF_8), original.desc.resourcePath);
-                throw new CompileExceptionError("The GLSL ES 1.00 loop fallback requires " + kind + " '" + binding.name
+                throw new CompileExceptionError("The GLSL ES 1.00 fallback requires " + kind + " '" + binding.name
                         + "', which is missing from this stage's reflection.\n" + error);
             }
         }
