@@ -146,6 +146,9 @@ namespace dmRender
 
     static void CreateVertexDeclarations(dmGraphics::HContext graphics_context, Material* m)
     {
+        // Material storage can be reconstructed in place or reused by the allocator.
+        // Allocate versions outside that storage, including for worker-created materials.
+        m->m_VertexLayoutVersion = (uint32_t)dmAtomicIncrement32(&m->m_RenderContext->m_NextVertexLayoutVersion);
         if (m->m_VertexDeclarationShared != 0)
         {
             dmGraphics::DeleteVertexDeclaration(m->m_VertexDeclarationShared);
@@ -600,6 +603,11 @@ namespace dmRender
             return true;
         }
         return false;
+    }
+
+    uint32_t GetMaterialVertexLayoutVersion(HMaterial material)
+    {
+        return material->m_VertexLayoutVersion;
     }
 
     dmGraphics::HProgram GetMaterialProgram(HMaterial material)
