@@ -37,7 +37,7 @@ defold_target_link_socket(test_platform "${TARGET_PLATFORM}" PRIVATE)
 
 add_dependencies(test_platform platform_null)
 
-if(PLATFORM_USE_COCOA)
+if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32)
     target_sources(test_platform PRIVATE test_window_egl.cpp)
 endif()
 if(PLATFORM_USE_COCOA)
@@ -54,18 +54,19 @@ defold_target_link_libraries(test_platform_vendor "${TARGET_PLATFORM}" dlib prof
 defold_target_link_socket(test_platform_vendor "${TARGET_PLATFORM}" PRIVATE)
 defold_register_test_target(test_platform_vendor ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
-if(PLATFORM_USE_COCOA OR PLATFORM_USE_GLFW3)
+if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3)
     target_sources(test_platform PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/test_window_state.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_state.cpp")
 
 endif()
 
-if(PLATFORM_USE_GLFW3)
-    # Exercise the real persistence code with deterministic Win32 DPI transitions.
+if(PLATFORM_USE_WIN32 OR PLATFORM_USE_GLFW3)
+    # Exercise the native Windows placement code with deterministic DPI transitions.
     defold_add_executable(test_window_placement_dpi
         "${CMAKE_CURRENT_LIST_DIR}/test_window_placement_dpi.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/../platform_window_glfw3_state.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../win32/window_placement.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../window_placement.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../window_state.cpp")
     target_compile_definitions(test_window_placement_dpi PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
     defold_target_link_libraries(test_window_placement_dpi "${TARGET_PLATFORM}" dlib profile_null testmain)
@@ -89,7 +90,7 @@ if(PLATFORM_USE_GLFW3)
     defold_register_test_target(test_window_placement FALSE)
 endif()
 
-if(PLATFORM_USE_COCOA)
+if(PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32)
     defold_add_executable(test_window_placement "${CMAKE_CURRENT_LIST_DIR}/test_window_placement.cpp")
     defold_target_link_libraries(test_window_placement "${TARGET_PLATFORM}" dlib profile_null testmain platform)
     defold_target_link_opengl(test_window_placement "${TARGET_PLATFORM}" PRIVATE)
@@ -99,6 +100,9 @@ if(PLATFORM_USE_COCOA)
         target_sources(test_window_placement PRIVATE test_window_placement_cocoa.mm test_window_cocoa.mm)
         target_compile_options(test_window_placement PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fno-rtti>")
         target_link_libraries(test_window_placement PRIVATE "-framework Cocoa" "-framework IOKit" "-framework CoreVideo" "-framework CoreGraphics")
+    elseif(TARGET_PLATFORM_OS STREQUAL "win32")
+        target_sources(test_window_placement PRIVATE test_window_placement_win32.cpp test_window_opengl_win32.cpp)
+        target_link_libraries(test_window_placement PRIVATE user32 gdi32 shell32)
     endif()
     # Requires a desktop session; the geometry/codec tests above also run headless.
     defold_register_test_target(test_window_placement FALSE)
@@ -140,6 +144,11 @@ endif()
 defold_register_test_target(test_platform ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
 if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+    defold_add_executable(test_win32_joystick test_win32_joystick.cpp)
+    defold_target_link_libraries(test_win32_joystick "${TARGET_PLATFORM}" platform dlib profile_null testmain)
+    defold_target_link_socket(test_win32_joystick "${TARGET_PLATFORM}")
+    defold_register_test_target(test_win32_joystick ON "${CMAKE_CURRENT_LIST_DIR}/../..")
+
     defold_add_executable(test_platform_win32
         "${CMAKE_CURRENT_LIST_DIR}/test_platform_win32.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../../../engine/src/engine.rc")
@@ -149,7 +158,6 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
         dlib profile_null testmain platform)
     target_link_libraries(test_platform_win32 PRIVATE user32 gdi32 shell32)
     defold_target_link_opengl(test_platform_win32 "${TARGET_PLATFORM}")
-    defold_target_link_glfw(test_platform_win32 "${TARGET_PLATFORM}")
     defold_target_link_socket(test_platform_win32 "${TARGET_PLATFORM}")
     defold_register_test_target(test_platform_win32 ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 endif()
@@ -316,7 +324,7 @@ if (NOT (TARGET_PLATFORM MATCHES "wasm-web|wasm_pthread-web|x86_64-xbone"))
 
     defold_target_link_platform(test_platform_app "${TARGET_PLATFORM}" PRIVATE)
     get_target_property(_window_libraries test_platform_app LINK_LIBRARIES)
-    if((PLATFORM_USE_COCOA) AND "platform_vulkan" IN_LIST _window_libraries)
+    if((PLATFORM_USE_COCOA OR PLATFORM_USE_WIN32) AND "platform_vulkan" IN_LIST _window_libraries)
         target_compile_definitions(test_platform_app PRIVATE DM_TEST_PLATFORM_VULKAN)
         if(PLATFORM_USE_COCOA)
             target_sources(test_platform_app PRIVATE test_window_vulkan_cocoa.mm)

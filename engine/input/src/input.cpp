@@ -127,7 +127,7 @@ namespace dmInput
         memset(&action, 0, sizeof(Action));
         action.m_IsGamepad = 1;
         action.m_Source = dmHID::INPUT_SOURCE_GAMEPAD;
-        action.m_GamepadUnknown = gamepad_binding->m_Unknown;
+        action.m_GamepadUnknown = gamepad_binding->m_DeviceId == UNKNOWN_GAMEPAD_CONFIG_ID;
 
         gamepad_binding->m_Index = gamepad_index;
 
@@ -467,7 +467,6 @@ namespace dmInput
                 char device_name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
                 dmHID::GetGamepadDeviceName(binding->m_Context->m_HidContext, gamepad, device_name);
                 dmLogWarning("No gamepad map found for gamepad %d (%s). The raw gamepad map will be used.", gamepad_index, device_name);
-                gamepad_binding->m_Unknown = 1;
             }
             if (gamepad_binding->m_Connected)
             {
@@ -614,6 +613,7 @@ namespace dmInput
         if (binding->m_DDFGamepadTriggersData) {
             DeleteGamepadTrigger(binding->m_DDFGamepadTriggersData, binding->m_DDFGamepadTriggersCount);
         }
+        binding->m_PendingGamepadActions.SetSize(0);
         binding->m_DDFGamepadTriggersData = NULL;
         binding->m_DDFGamepadTriggersCount = ddf->m_GamepadTrigger.m_Count;
         if (ddf->m_GamepadTrigger.m_Count > 0)
@@ -941,6 +941,11 @@ namespace dmInput
         // Active inputs replace the source; the final release keeps the previous source.
         action->m_PrevValue = action->m_Value;
         action->m_Value = 0.0f;
+        // Disconnected gamepads skip the trigger update that normally replaces these flags.
+        action->m_Pressed = 0;
+        action->m_Released = 0;
+        action->m_Repeated = 0;
+        action->m_Dirty = 0;
         action->m_PositionSet = 0;
         action->m_AccelerationSet = 0;
         action->m_Count = 0;
@@ -1162,7 +1167,13 @@ namespace dmInput
                         gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
                         if (selected_config)
                         {
-                            gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
+                            // Polling can discover a new mapping without a connection callback.
+                            if (gamepad_binding->m_DeviceId != selected_config->m_DeviceId)
+                            {
+                                gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
+                                ResetGamepadBindings(binding, gamepad_binding, gamepad_binding->m_Index);
+                            }
+
                             ConfigureGamepadPacketLayout(binding, gamepad, selected_config);
                             LogGamepadMapping(binding, gamepad_binding->m_Index, gamepad, selected_config, device_name_out);
                         }
@@ -1221,6 +1232,8 @@ namespace dmInput
                             }
                         }
 
+                        // Scaling a cleared axis would turn it into a half-pressed trigger.
+                        const bool controls_available = connected && !packet->m_InputLost;
                         const dmArray<GamepadTrigger>& triggers = gamepad_binding->m_Triggers;
                         for (uint32_t i = 0; i < triggers.Size(); ++i)
                         {
@@ -1270,7 +1283,7 @@ namespace dmInput
                             {
                                 if (input.m_Index != INVALID_INDEX)
                                 {
-                                    float v = ApplyGamepadModifiers(packet, input);
+                                    float v = controls_available ? ApplyGamepadModifiers(packet, input) : 0.0f;
                                     Action* action = gamepad_binding->m_Actions.Get(trigger.m_ActionId);
                                     if (action != 0x0)
                                     {
@@ -1517,12 +1530,13 @@ namespace dmInput
 
     struct CollectInputContext
     {
-        HBinding m_Binding;
-        float    m_WidthRatio;
-        float    m_HeightRatio;
-        float    m_Height;
-        float    m_ScreenHeight;
-        bool     m_ConvertPosition;
+        HBinding              m_Binding;
+        dmArray<InputAction>* m_Actions;
+        float                 m_WidthRatio;
+        float                 m_HeightRatio;
+        float                 m_Height;
+        float                 m_ScreenHeight;
+        bool                  m_ConvertPosition;
     };
 
     static Position TransformPosition(float x, float y, float dx, float dy, const CollectInputContext* data)
@@ -1543,7 +1557,7 @@ namespace dmInput
     static void CollectInputAction(dmhash_t id, Action* source, void* user_data)
     {
         CollectInputContext* data = (CollectInputContext*)user_data;
-        dmArray<InputAction>& actions = data->m_Binding->m_Context->m_InputActions;
+        dmArray<InputAction>& actions = *data->m_Actions;
         if (actions.Full())
         {
             actions.OffsetCapacity(64);
@@ -1614,9 +1628,16 @@ namespace dmInput
 
     static void CollectInputActions(HBinding binding, const WindowMetrics* window_metrics)
     {
-        binding->m_Context->m_InputActions.SetSize(0);
+        dmArray<InputAction>& actions = binding->m_Context->m_InputActions;
+        actions.SetSize(0);
+        if (!binding->m_PendingGamepadActions.Empty())
+        {
+            actions.Swap(binding->m_PendingGamepadActions);
+        }
+
         CollectInputContext data;
         data.m_Binding = binding;
+        data.m_Actions = &actions;
         data.m_ConvertPosition = window_metrics != 0;
         if (window_metrics)
         {
@@ -1802,6 +1823,34 @@ namespace dmInput
         MOUSE_BUTTON_MAP[dmInputDDF::MOUSE_BUTTON_8] = dmHID::MOUSE_BUTTON_8;
     }
 
+    static void QueueGamepadDisconnect(Binding* binding, GamepadBinding* gamepad)
+    {
+        // The replacement can hold the same button. Save the old releases and name before resetting the binding.
+        gamepad->m_Actions.Iterate<void>(ClearAction, 0);
+        for (uint32_t i = 0; i < gamepad->m_Triggers.Size(); ++i)
+        {
+            const GamepadTrigger& trigger = gamepad->m_Triggers[i];
+            Action* action = gamepad->m_Actions.Get(trigger.m_ActionId);
+            if (trigger.m_Input == dmInputDDF::GAMEPAD_DISCONNECTED)
+            {
+                action->m_GamepadDisconnected = 1;
+            }
+
+            if (action->m_PrevValue != 0.0f)
+            {
+                action->m_Dirty = 1;
+                UpdateActionPressedReleasedRepeated(action, binding->m_Context, 0.0f);
+            }
+        }
+
+        CollectInputContext data = {};
+        data.m_Binding = binding;
+        data.m_Actions = &binding->m_PendingGamepadActions;
+        CallbackData callback = { CollectInputAction, &data, false };
+        gamepad->m_Actions.Iterate<CallbackData>(ForEachActiveCallback, &callback);
+        gamepad->m_Connected = 0;
+    }
+
     static void MapGamePad(Binding* binding, uint32_t gamepad_index, bool connected)
     {
         if (connected)
@@ -1821,6 +1870,12 @@ namespace dmInput
             // If this is an old binding, reset it, otherwise create a new one.
             if (gamepad_binding)
             {
+                // HID still reports the disconnect during the reconnect callback. The binding last saw the old pad.
+                if (gamepad_binding->m_Connected && !dmHID::IsGamepadConnected(gamepad_binding->m_Gamepad))
+                {
+                    QueueGamepadDisconnect(binding, gamepad_binding);
+                }
+
                 // Apply the mapping before HID captures the first reconnect packet.
                 char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH];
                 GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad_binding->m_Gamepad, device_name_out);

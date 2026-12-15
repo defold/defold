@@ -523,6 +523,8 @@ namespace dmGraphics
             VulkanTexture*               resolveTexture,
             PFN_vkWaitForPresentKHR      wait_for_present);
 
+        void WaitForLastPresent(VkDevice device);
+
         dmArray<VkImage>      m_Images;
         dmArray<VkImageView>  m_ImageViews;
         dmArray<VkSemaphore>  m_RenderFinishedSemaphores;

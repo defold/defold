@@ -74,6 +74,24 @@ class ColorEmojiTest(unittest.TestCase):
                 images.append(image.convert("RGB"))
         return images
 
+    # UTF-8 paths from the Windows command line must reach both file readers and the PNG writer intact.
+    def test_unicode_paths(self):
+        directory = pathlib.Path(self.directory.name)
+        font = directory / "Café 字.ttf"
+        text = directory / "Texte å.txt"
+        output = directory / "Bild 漢.png"
+        font.write_bytes((ROOT / "engine/font/src/test/data/color-test.ttf").read_bytes())
+        text.write_text("A", encoding="utf-8")
+        result = subprocess.run(
+            [str(VIEWER), "-f", str(font), "-tf", str(text), "-sz", "48", "--mode", "vector", "-o", str(output)],
+            cwd=ROOT, capture_output=True, timeout=60,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        expected = self.render("A", font="color-test.ttf")[0]
+        with Image.open(output) as image:
+            self.assertEqual(expected.size, image.size)
+            self.assertIsNone(ImageChops.difference(expected, image.convert("RGB")).getbbox())
+
     def test_unsupported_color_glyph_keeps_surrounding_text(self):
         normal = self.render("Hello 😀 world")[0]
         for flag in ("🇸🇪", "🇺🇸"):

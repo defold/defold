@@ -528,7 +528,8 @@ namespace dmHID
         uint8_t m_Hat[MAX_GAMEPAD_HAT_COUNT];
         uint8_t m_GamepadDisconnected:1;
         uint8_t m_GamepadConnected:1;
-        uint8_t :6;
+        uint8_t m_InputLost:1;
+        uint8_t :5;
     };
 
     /*#

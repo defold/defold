@@ -100,6 +100,7 @@ namespace dmHID
         if (!driver->m_Initialize(context, driver))
         {
             dmLogError("Unable to initialize gamepad driver '%s'", driver_name);
+            driver->m_Destroy(context, driver);
             return;
         }
 
@@ -223,6 +224,13 @@ namespace dmHID
             NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
             if (user_data)
             {
+                // Other windows can keep pumping events after this HID context goes away.
+                dmPlatform::SetKeyboardCharCallback(context->m_Window, 0, 0);
+                dmPlatform::SetKeyboardMarkedTextCallback(context->m_Window, 0, 0);
+#if !defined(__APPLE__)
+                dmPlatform::SetKeyboardDeviceChangedCallback(context->m_Window, 0, 0);
+#endif
+
                 for (int i = 0; i < user_data->m_GamepadDrivers.Size(); ++i)
                 {
                     user_data->m_GamepadDrivers[i]->m_Destroy(context, user_data->m_GamepadDrivers[i]);
