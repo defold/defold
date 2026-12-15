@@ -1805,6 +1805,25 @@
       (is (true? (g/node-value node :exclude-record)))
       (is (false? (g/node-value node :exclude-screenshots))))))
 
+;; Toggling Exclude Screenshots must preserve lib-prefixed Windows exclusions.
+(deftest preserve-custom-windows-screenshot-exclusions-test
+  (let [path [:platforms :x86_64-win32 :context :excludeLibs]
+
+        exclusions
+        ["libscreenshot" "libscreenshot_script" "libscreenshot_service"]
+
+        manifest (assoc-in {} path exclusions)
+        initial-content (yaml/dump manifest)]
+    (test-util/with-temp-project-content
+      {"/custom.appmanifest" (data/string->lines initial-content)}
+      (let [node (test-util/resource-node project "/custom.appmanifest")]
+        (g/set-property! node :exclude-screenshots true)
+        (g/set-property! node :exclude-screenshots false)
+        (let [save-data (g/node-value node :save-data)
+              content (resource-node/save-data-content save-data)
+              saved (yaml/load content keyword)]
+          (is (= exclusions (get-in saved path))))))))
+
 (deftest modification-test
   (test-util/with-loaded-project
     (let [manifest (test-util/resource-node project "/app_manifest/default.appmanifest")
