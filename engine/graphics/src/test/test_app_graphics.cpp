@@ -573,7 +573,7 @@ struct WebGPURenderingTest : ClearBackbufferTest
         }
     }
 
-    // A clear cancelled by a resize and one skipped after a resize must both preserve the discard.
+    // Cancelled and skipped clears preserve the discard until a subsequent frame writes the color.
     void CheckDiscardedColor(dmGraphics::HContext context, uint32_t frame)
     {
         using namespace dmGraphics;
@@ -609,9 +609,27 @@ struct WebGPURenderingTest : ClearBackbufferTest
                 ClearDiscardedTarget(context);
                 ASSERT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, m_DiscardedTarget, sample, &pixel, sizeof(pixel)));
                 ASSERT_EQ(0xff00ff00u, pixel);
-                DeleteRenderTarget(context, m_DiscardedTarget);
                 EXPECT_EQ(0u, context->m_DiscardedColor0Count);
             }
+        }
+        else if (frame == 8)
+        {
+            // Cancel a window clear with an ordinary offscreen target bound at Flip.
+            RenderTargetBindingParams transient = {};
+            transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+            SetRenderTarget(context, 0, transient);
+            SetRenderTarget(context, 0, RenderTargetBindingParams());
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+            SetRenderTarget(context, m_DiscardedTarget, RenderTargetBindingParams());
+        }
+        else if (frame == 9)
+        {
+            // BeginFrame implicitly restored the window before this frame's clear.
+            ReadbackParams sample = { 0, 0, 1, 1 };
+            uint32_t pixel = 0;
+            EXPECT_EQ(READBACK_RESULT_OK, GetRenderTargetPixels(context, 0, sample, &pixel, sizeof(pixel)));
+            EXPECT_EQ(0u, context->m_DiscardedColor0Count);
+            DeleteRenderTarget(context, m_DiscardedTarget);
         }
     }
 
@@ -867,7 +885,10 @@ struct WebGPURenderingTest : ClearBackbufferTest
             dmGraphics::ReadPixels(context, 0, 0, 1, 1, &pixel, sizeof(pixel));
             ASSERT_EQ(0x12345678u, pixel);
             dmGraphics::ReadbackParams sample = { 0, 0, 1, 1 };
-            ASSERT_EQ(dmGraphics::READBACK_RESULT_ERROR, dmGraphics::GetRenderTargetPixels(context, 0, sample, &pixel, sizeof(pixel)));
+            // An intermediate flush already cancelled frame 8's clear and restored the window discard.
+            const bool discarded = engine->m_WasRun == 8 && HasArgument("zero-size-flush");
+            ASSERT_EQ(discarded ? dmGraphics::READBACK_RESULT_UNSUPPORTED : dmGraphics::READBACK_RESULT_ERROR,
+                      dmGraphics::GetRenderTargetPixels(context, 0, sample, &pixel, sizeof(pixel)));
             ASSERT_EQ(0x12345678u, pixel);
         }
 
@@ -905,6 +926,11 @@ struct WebGPURenderingTest : ClearBackbufferTest
             ASSERT_EQ((dmGraphics::WebGPURenderTarget*) 0, context->m_CurrentRenderTarget);
             ASSERT_EQ(m_ZeroSizeLastSubmittedPass, context->m_LastSubmittedRenderPass);
             ASSERT_TRUE(context->m_SurfaceNeedsConfigure);
+            if (engine->m_WasRun == 8)
+            {
+                ASSERT_TRUE(context->m_BaseContext.m_BackbufferColor0Discarded);
+            }
+
             dmGraphics::HTexture surface_texture = context->m_MainRenderTarget->m_Multisample == 1 ? context->m_MainRenderTarget->m_Base.m_TextureColor[0] : context->m_MainRenderTarget->m_TextureResolve[0];
             dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, surface_texture);
             ASSERT_EQ((WGPUTexture) 0, texture->m_Texture);

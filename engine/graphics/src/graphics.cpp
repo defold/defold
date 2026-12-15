@@ -3216,10 +3216,8 @@ namespace dmGraphics
         if (!submitted && context->m_BackbufferColor0Restored && !context->m_BackbufferColor0Discarded)
         {
             DiscardBackbufferColor0(context);
-            if (!context->m_OffscreenTargetBound)
-            {
-                SetColorWriteTracking(context, true);
-            }
+            // BeginFrame can rebind the window even if cancellation happened offscreen.
+            SetColorWriteTracking(context, !context->m_OffscreenTargetBound || context->m_Color0RestoreTarget);
         }
 
         context->m_BackbufferColor0Restored = 0;
