@@ -1563,6 +1563,12 @@ TEST_F(DX12Test, EmptyWindowScissorAcrossPassBreak)
     Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
     EnableState(context, STATE_SCISSOR_TEST);
     SetScissor(context, 0, 0, 0, 0);
+    // The debug layer warns when an intentionally empty scissor clips a nonempty viewport.
+    D3D12_MESSAGE_ID expected = D3D12_MESSAGE_ID_DRAW_EMPTY_SCISSOR_RECTANGLE;
+    D3D12_INFO_QUEUE_FILTER filter = {};
+    filter.DenyList.NumIDs = 1;
+    filter.DenyList.pIDList = &expected;
+    RequireHR(m_Info->PushStorageFilter(&filter));
     for (uint32_t i = 0; i < 2; ++i)
     {
         Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
@@ -1571,6 +1577,7 @@ TEST_F(DX12Test, EmptyWindowScissorAcrossPassBreak)
         EXPECT_EQ(0xff0000ffu, pixel);
     }
 
+    m_Info->PopStorageFilter();
     DisableState(context, STATE_SCISSOR_TEST);
     Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
     uint32_t pixel = 0;
