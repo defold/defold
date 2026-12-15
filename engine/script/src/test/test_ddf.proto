@@ -76,6 +76,7 @@ message NestedDefaults
         optional string name = 2;
         optional Leaf leaf = 3;
         repeated string values = 4;
+        optional PointerDefaultChild pointer = 5;
     }
 
     optional uint32 id = 1;
@@ -93,7 +94,6 @@ message NativeDefaults
     message Child
     {
         required uint32 priority = 1 [ default = 12 ];
-        optional double distance = 2;
         optional Settings settings = 3;
     }
 

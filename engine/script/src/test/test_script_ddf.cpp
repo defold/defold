@@ -602,28 +602,39 @@ TEST_F(ScriptDDFTest, OmittedTableDefaults)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
-static void CheckOmittedChildDefaults(char* buffer, uint32_t size)
+static void CheckOmittedChildDefaults(lua_State* L, char* buffer, uint32_t size)
 {
+    const dmDDF::Descriptor* descriptor = TestScript::NestedDefaults::m_DDFDescriptor;
     const TestScript::NestedDefaults* message = (const TestScript::NestedDefaults*)buffer;
     ASSERT_EQ(0u, message->m_Child.m_Flag);
+    ASSERT_EQ((void*)0, message->m_Child.m_Pointer);
     ASSERT_EQ(0u, message->m_Child.m_Values.m_Count);
     ASSERT_EQ((uintptr_t)0, (uintptr_t)message->m_Child.m_Values.m_Data);
     ASSERT_GE((uintptr_t)message->m_Child.m_Name, sizeof(*message));
     ASSERT_LT((uintptr_t)message->m_Child.m_Name, size);
     ASSERT_GE((uintptr_t)message->m_Child.m_Leaf.m_Title, sizeof(*message));
     ASSERT_LT((uintptr_t)message->m_Child.m_Leaf.m_Title, size);
-    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(TestScript::NestedDefaults::m_DDFDescriptor, buffer));
+
+    dmScript::PushDDF(L, descriptor, buffer, true);
+    lua_getfield(L, -1, "child");
+    ASSERT_TRUE(lua_istable(L, -1));
+    lua_getfield(L, -1, "pointer");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 3);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, buffer));
+    ASSERT_EQ((void*)0, message->m_Child.m_Pointer);
     ASSERT_STREQ("", message->m_Child.m_Name);
     ASSERT_STREQ("abc", message->m_Child.m_Leaf.m_Title);
 }
 
-// An omitted payload must initialize both implicit values and the nested string default.
+// An omitted payload must initialize inline defaults and leave the nested pointer absent.
 TEST_F(ScriptDDFTest, OmittedChildDefaults)
 {
     char DM_ALIGNED(16) buffer[128];
     memset(buffer, 0x55, sizeof(buffer));
     uint32_t size = dmScript::CheckDDFDefaults(L, TestScript::NestedDefaults::m_DDFDescriptor, buffer, sizeof(buffer));
-    CheckOmittedChildDefaults(buffer, size);
+    CheckOmittedChildDefaults(L, buffer, size);
 }
 
 // An explicit empty Lua table must supply the same values in nonzero storage.
@@ -634,7 +645,7 @@ TEST_F(ScriptDDFTest, EmptyTableChildDefaults)
     lua_newtable(L);
     uint32_t size = dmScript::CheckDDF(L, TestScript::NestedDefaults::m_DDFDescriptor, buffer, sizeof(buffer), -1);
     lua_pop(L, 1);
-    CheckOmittedChildDefaults(buffer, size);
+    CheckOmittedChildDefaults(L, buffer, size);
 }
 
 // An omitted forward-declared child must decode as absent without reading the pointer slot as a message.

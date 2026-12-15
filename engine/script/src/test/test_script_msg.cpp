@@ -1032,22 +1032,22 @@ TEST_F(ScriptMsgTest, TypedPostPayloads)
     ASSERT_EQ(10u, value);
 }
 
-// Unsupported numeric defaults and bytes must fail in msg.post before a receiver attempts Lua decoding.
-// A supplied child still needs its required field.
+// Both omitted payloads and empty tables must reach settings.scale and fail before dispatch.
+// Supplying the child still requires its priority field.
 TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
 {
     const char* script =
-        "local ok, err = pcall(msg.post, '.', 'settings')\n"
-        "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "ok, err = pcall(msg.post, '.', 'native_int64_defaults')\n"
-        "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "ok, err = pcall(msg.post, '.', 'native_defaults')\n"
-        "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "ok, err = pcall(msg.post, '.', 'native_defaults', {})\n"
-        "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "ok, err = pcall(msg.post, '.', 'unsupported_omitted_child')\n"
-        "assert(not ok and err:find('Unsupported type', 1, true))\n"
-        "ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
+        "local function check_unsupported(id, field, ...)\n"
+        "    local ok, err = pcall(msg.post, '.', id, ...)\n"
+        "    assert(not ok, 'msg.post accepted an unsupported field in ' .. id)\n"
+        "    assert(err:find('Unsupported type', 1, true) and err:find('field ' .. field, 1, true), err)\n"
+        "end\n"
+        "check_unsupported('settings', 'scale')\n"
+        "check_unsupported('native_int64_defaults', 'offset')\n"
+        "check_unsupported('native_defaults', 'scale')\n"
+        "check_unsupported('native_defaults', 'scale', {})\n"
+        "check_unsupported('unsupported_omitted_child', 'data')\n"
+        "local ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
         "assert(not ok and err:find('Field priority not specified in table', 1, true))";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     ASSERT_EQ(0u, dmMessage::Consume(m_DefaultURL.m_Socket));
