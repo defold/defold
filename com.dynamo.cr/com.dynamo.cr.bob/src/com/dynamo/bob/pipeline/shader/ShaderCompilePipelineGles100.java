@@ -225,9 +225,18 @@ final class ShaderCompilePipelineGles100 {
     private Result validateGles100(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
         File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
         String glsl = new String(source, StandardCharsets.UTF_8);
-        // glslang accepts gl_FragData directly but rejects the draw-buffers
-        // directive required by WebGL 1. Omit it only from this validation copy.
-        glsl = glsl.replace("#extension GL_EXT_draw_buffers : require", "");
+        // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
+        // An ordinary array applies the ES 1.00 constant-index rules to the same
+        // subscripts, including rejection of arbitrary runtime indices.
+        String drawBuffers = "#extension GL_EXT_draw_buffers : require";
+        if (glsl.contains(drawBuffers)) {
+            String outputs = "dm_FragData";
+            while (glsl.contains(outputs)) {
+                outputs += "0";
+            }
+            glsl = glsl.replace(drawBuffers, "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];")
+                    .replaceAll("\\bgl_FragData\\b", outputs);
+        }
         // The build and editor paths convert arrays after cross-compilation.
         // Validate the same page samplers while leaving their variant metadata intact.
         if (glsl.contains("sampler2DArray")) {

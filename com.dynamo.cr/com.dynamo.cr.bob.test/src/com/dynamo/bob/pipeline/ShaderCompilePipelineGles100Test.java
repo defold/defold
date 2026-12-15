@@ -101,9 +101,15 @@ public class ShaderCompilePipelineGles100Test {
         Path fragment = temporary.newFile("lighting.frag").toPath();
         Files.writeString(config, limits);
         Files.write(vertex, vertexSource);
-        // glslang supports gl_FragData but does not recognize this WebGL extension.
-        Files.writeString(fragment, new String(fragmentSource, StandardCharsets.UTF_8)
-                .replace("#extension GL_EXT_draw_buffers : require", ""));
+        // glslang lacks EXT_draw_buffers and disallows loop indices on gl_FragData.
+        // Apply its ES 1.00 array indexing checks to the generated subscripts.
+        String fragmentText = new String(fragmentSource, StandardCharsets.UTF_8);
+        String drawBuffers = "#extension GL_EXT_draw_buffers : require";
+        if (fragmentText.contains(drawBuffers)) {
+            fragmentText = fragmentText.replace(drawBuffers, "mediump vec4 testOutputs[gl_MaxDrawBuffers];")
+                    .replaceAll("\\bgl_FragData\\b", "testOutputs");
+        }
+        Files.writeString(fragment, fragmentText);
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
     }
@@ -267,6 +273,33 @@ public class ShaderCompilePipelineGles100Test {
                 """);
         assertTrue(fragment, fragment.contains("#extension GL_EXT_draw_buffers : require"));
         assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+    }
+
+    // Checks that a constant-bound loop can select draw buffers without changing the shipped WebGL shader.
+    @Test
+    public void testGles100LoopIndexedDrawBuffers() throws Exception {
+        String fragment = compileProgram(POSITION_VERTEX, """
+                #version 140
+                out vec4 color[2];
+                void main() {
+                    for (int i = 0; i < 2; ++i) {
+                        if (gl_FragCoord.x > float(i)) color[i] = vec4(float(i));
+                        else color[i] = vec4(0.0);
+                    }
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#extension GL_EXT_draw_buffers : require"));
+        assertTrue(fragment, fragment.contains("gl_FragData["));
+    }
+
+    // Checks that validating draw buffers as an array still rejects arbitrary runtime indices.
+    @Test
+    public void testGles100RejectsDynamicDrawBufferIndex() throws Exception {
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                out vec4 color[2];
+                void main() { color[int(gl_FragCoord.x)] = vec4(1.0); }
+                """, "Non-constant-index-expression");
     }
 
     // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).
@@ -480,15 +513,25 @@ public class ShaderCompilePipelineGles100Test {
         assertDisabledOperationRemoved("texelFetch(col, ivec2(0), 0)");
     }
 
-    // Checks that Bob rejects a fallback with an invalid ES 1.00 loop increment before it reaches WebGL.
+    // Checks that the retry cannot restore a disabled sampler missing from shared reflection.
+    @Test
+    public void testGles100RejectsUnreflectedSampler() throws Exception {
+        String fs = disabledSamplerFragment("bool useMap = false; if (info.x > 0.5) useMap = false;", "total += lights[i];");
+        assertRejectedProgram(POSITION_VERTEX, fs, "sampler 'optionalMap'");
+    }
+
+    // Checks that Bob rejects a multiplicative loop increment even after retrying without SSA rewriting.
     @Test
     public void testGles100RejectsInvalidLoopFallback() throws Exception {
-        try {
-            assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "total += lights[i];");
-            fail("Expected the ES 1.00 compiler to reject the fallback loop increment");
-        } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("loop-index"));
-        }
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                out vec4 color;
+                void main() {
+                    vec4 total = gl_FragCoord;
+                    for (int i = 1; i < 8; i *= 2) total *= vec4(float(i));
+                    color = total;
+                }
+                """, "loop-index");
     }
 
     // The full optimizer removes both false assignments. The loop retry can
