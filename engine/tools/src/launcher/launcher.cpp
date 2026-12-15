@@ -103,8 +103,9 @@ static const char* GetFallbackLocaleVariable()
 
 static bool TrySetLocaleVariable(const char* variable, const char* locale_name)
 {
-    // setenv accepts any string, so verify the locale is usable before setting it.
-    return IsUsableLocale(LC_ALL_MASK, locale_name) && setenv(variable, locale_name, 1) == 0;
+    // setenv accepts any string. Only the categories this variable overrides need to be installed.
+    const int category_mask = strcmp(variable, "LC_CTYPE") == 0 ? LC_CTYPE_MASK : LC_ALL_MASK;
+    return IsUsableLocale(category_mask, locale_name) && setenv(variable, locale_name, 1) == 0;
 }
 
 // Prepares the Linux editor JVM's environment for non-ASCII filenames.

@@ -9,6 +9,18 @@ import tempfile
 import unittest
 
 
+def find_utf8_locale(category, env):
+    probe = ("import locale, sys\n"
+             "locale.setlocale(getattr(locale, sys.argv[1]), sys.argv[2])\n"
+             "print(locale.nl_langinfo(locale.CODESET))")
+    for candidate in ("C.UTF-8", "en_US.UTF-8"):
+        result = subprocess.run([sys.executable, "-c", probe, category, candidate], env=env,
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode == 0 and result.stdout.strip() == "UTF-8":
+            return candidate
+    return None
+
+
 class LauncherTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="defold-launcher-linux-")
@@ -68,7 +80,7 @@ class LauncherTest(unittest.TestCase):
     def test_relative_path_entry(self):
         self.check_relaunch("Defold", os.path.relpath(self.install, self.working))
 
-    # Java must see UTF-8 in an ASCII or invalid locale while preserving other working settings.
+    # A UTF-8 fallback must work for the category being set, even on a partial locale installation.
     def test_filename_locale(self):
         (self.install / "Java Stub").write_text(
             "#!/bin/sh\n"
@@ -76,26 +88,32 @@ class LauncherTest(unittest.TestCase):
             'echo "LC_ALL=$LC_ALL LC_CTYPE=$LC_CTYPE"\n')
         env = {key: value for key, value in os.environ.items()
                if key != "LANG" and not key.startswith("LC_")}
-        for utf8 in ("C.UTF-8", "en_US.UTF-8"):
-            probe = subprocess.run(["locale", "charmap"], env={**env, "LC_ALL": utf8},
-                                   capture_output=True, text=True)
-            if probe.stdout.strip() == "UTF-8":
-                break
-        else:
-            self.skipTest("Requires an installed UTF-8 fallback locale")
-        for variables, lc_all, lc_ctype in (
-                ({}, "", utf8),
-                ({"LANG": utf8, "LC_ALL": "C"}, utf8, ""),
-                ({"LANG": "missing_Defold_locale"}, utf8, ""),
-                ({"LANG": utf8, "LC_MESSAGES": "missing_Defold_locale"}, utf8, ""),
-                ({"LANG": utf8, "LC_CTYPE": "POSIX"}, "", utf8),
-                ({"LANG": utf8, "LC_CTYPE": "missing_Defold_locale"}, "", utf8),
-                ({"LANG": utf8}, "", "")):
+        ctype_fallback = find_utf8_locale("LC_CTYPE", env)
+        all_fallback = find_utf8_locale("LC_ALL", env)
+        valid_lang = all_fallback or "C"
+        cases = [
+            ({}, "", ctype_fallback),
+            ({"LANG": valid_lang, "LC_ALL": "C"}, all_fallback, ""),
+            ({"LANG": "missing_Defold_locale"}, all_fallback, ""),
+            ({"LANG": valid_lang, "LC_MESSAGES": "missing_Defold_locale"}, all_fallback, ""),
+            ({"LANG": valid_lang, "LC_CTYPE": "POSIX"}, "", ctype_fallback),
+            ({"LANG": valid_lang, "LC_CTYPE": "missing_Defold_locale"}, "", ctype_fallback),
+        ]
+        if all_fallback is not None:
+            cases.append(({"LANG": all_fallback}, "", ""))
+
+        for variables, lc_all, lc_ctype in cases:
             with self.subTest(variables=variables):
                 output = subprocess.check_output([self.launcher], cwd=self.working, env={**env, **variables},
-                                                 stderr=subprocess.STDOUT, text=True, timeout=15).splitlines()
-                self.assertIn("UTF-8", output)
-                self.assertIn(f"LC_ALL={lc_all} LC_CTYPE={lc_ctype}", output)
+                                                 stderr=subprocess.STDOUT, text=True, timeout=15)
+                lines = output.splitlines()
+                if lc_all is None or lc_ctype is None:
+                    self.assertIn("Failed to configure a UTF-8 locale for editor filenames", output)
+                    lc_all = variables.get("LC_ALL", "")
+                    lc_ctype = variables.get("LC_CTYPE", "")
+                else:
+                    self.assertIn("UTF-8", lines)
+                self.assertIn(f"LC_ALL={lc_all} LC_CTYPE={lc_ctype}", lines)
 
 
 if __name__ == "__main__":
