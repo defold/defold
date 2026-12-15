@@ -1535,6 +1535,54 @@ TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
     DeleteRenderTarget(GetContext(), other);
 }
 
+// An empty window scissor must suppress draws before and after a read restarts the pass.
+TEST_F(DX12Test, EmptyWindowScissorAcrossPassBreak)
+{
+    HContext context = GetContext();
+    HRenderTarget window = CreateTestRenderTarget(8, 8, BUFFER_TYPE_COLOR0_BIT, 1);
+    DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, window);
+    // Use the target's descriptors for frame zero without a swap chain.
+    rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
+    m_Context->m_MainRenderTarget = window;
+    m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
+    SetRenderTarget(context, 0, RenderTargetBindingParams());
+
+    TestProgram red;
+    red.AddShaderStage(FULLSCREEN_VS, ShaderDesc::SHADER_TYPE_VERTEX);
+    red.AddShaderStage("float4 main():SV_Target{return float4(1,0,0,1);}", ShaderDesc::SHADER_TYPE_FRAGMENT);
+    red.SetRootSignature("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)");
+    HProgram program = red.CreateProgram(context);
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(context, program);
+    DisableState(context, STATE_CULL_FACE);
+    DisableState(context, STATE_DEPTH_TEST);
+    SetViewport(context, 0, 0, 8, 8);
+    // Prime the native scissor with a full-window draw. Some drivers keep
+    // rasterizing through the previous rectangle when sent all zeroes.
+    Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 0, 0);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint32_t pixel = 0;
+        ReadPixels(context, 4, 4, 1, 1, &pixel, sizeof(pixel));
+        EXPECT_EQ(0xff0000ffu, pixel);
+    }
+
+    DisableState(context, STATE_SCISSOR_TEST);
+    Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    uint32_t pixel = 0;
+    ReadPixels(context, 4, 4, 1, 1, &pixel, sizeof(pixel));
+    EXPECT_EQ(0xffff0000u, pixel);
+
+    SubmitAndWait();
+    m_Context->m_RtvDescriptorHeap = 0;
+    DeleteProgram(context, program);
+    DeleteRenderTarget(context, window);
+}
+
 // Verifies shader reload, line rendering, depth bias and scissor survive pipeline changes.
 TEST_F(DX12Test, ShaderReloadLinesBiasAndScissor)
 {
