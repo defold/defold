@@ -205,8 +205,7 @@ test("canvas mutation notifications are consumed once", async ({ page }) => {
     await page.evaluate(() => Module._TestClose());
 });
 
-// A CSS-only resize must update the pointer scale before a zero-sized buffer prevents further measurements.
-test("pointer release uses the last CSS size when the buffer is zero", async ({ page }) => {
+async function holdMouseThroughCanvasResize(page) {
     await openWindow(page);
     const canvas = page.locator("#canvas");
     await canvas.focus();
@@ -233,7 +232,22 @@ test("pointer release uses the last CSS size when the buffer is zero", async ({ 
         Module.canvas.height = 0;
         Module._TestFrame();
     });
+    return box;
+}
+
+// A release without a mousemove must refresh the polled position using the last valid scale.
+test("stationary pointer release uses the last CSS size when the buffer is zero", async ({ page }) => {
+    await holdMouseThroughCanvasResize(page);
+    await page.mouse.up();
+    expect(await state(page)).toMatchObject({ width: 0, height: 0, button: 0, x: 64, y: 48 });
+    await page.evaluate(() => Module._TestClose());
+});
+
+// A CSS-only resize must update the pointer scale before a zero-sized buffer prevents further measurements.
+test("moving pointer release uses the last CSS size when the buffer is zero", async ({ page }) => {
+    const box = await holdMouseThroughCanvasResize(page);
     await page.mouse.move(box.x + 80, box.y + 60);
+    expect(await state(page)).toMatchObject({ button: 1, x: 80, y: 60 });
     await page.mouse.up();
     expect(await state(page)).toMatchObject({ width: 0, height: 0, button: 0, x: 80, y: 60 });
     await page.evaluate(() => Module._TestClose());

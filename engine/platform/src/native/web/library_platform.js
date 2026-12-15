@@ -354,14 +354,11 @@ var LibraryDefoldPlatform = {
     onMouseButtonChanged: function(event, status) {
       if (!DefoldPlatform.isCanvasActive(event)) { return; }
 
-      if (DefoldPlatform.mouseButtonFunc == null) {
-        return;
-      }
-
+      // The engine polls the mouse position even without a button callback.
       DefoldPlatform.calculateMouseEvent(event);
       DefoldPlatform.mousePositionFromTouch = false;
 
-      if (event.target != Module["canvas"]) {
+      if (DefoldPlatform.mouseButtonFunc == null || event.target != Module["canvas"]) {
         return;
       }
 
