@@ -174,6 +174,9 @@ function(defold_target_link_libraries target platform)
 
     if(_vendor_libs_found)
       list(APPEND _LIBS ${_vendor_libs})
+    elseif(_lib STREQUAL "image")
+      # Resolve image for the final consumer so graphics, render and resource respect its choice.
+      list(APPEND _LIBS "$<IF:$<BOOL:$<TARGET_PROPERTY:DEFOLD_USE_IMAGE_NULL>>,image_null,image>")
     elseif(_lib STREQUAL "graphics" AND DEFINED DEFOLD_PLATFORM_GRAPHICS_LIBS)
       list(APPEND _LIBS ${DEFOLD_PLATFORM_GRAPHICS_LIBS})
     elseif(_lib STREQUAL "graphics" AND platform MATCHES "android$" AND WITH_VULKAN AND NOT WITH_OPENGL)

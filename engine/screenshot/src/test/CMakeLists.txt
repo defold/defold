@@ -15,11 +15,13 @@ defold_add_executable(screenshot_test_host screenshot_test_host.cpp screenshot_t
 set_source_files_properties(../screenshot/screenshot.cpp PROPERTIES COMPILE_DEFINITIONS "dmThread=dmScreenshotTestThread;DM_SCREENSHOT_TEST")
 target_include_directories(screenshot_test_host PRIVATE "${DEFOLD_HOME}/engine/gamesys/src" "${FPNG_DIR}")
 target_compile_definitions(screenshot_test_host PRIVATE DLIB_LOG_DOMAIN="SCREENSHOT_TEST")
+# Match Exclude Image for the host and its transitive dependencies.
+set_property(TARGET screenshot_test_host PROPERTY DEFOLD_USE_IMAGE_NULL ON)
 # The ScriptLibContext constructor pulls in the gamesys script registrations on Windows and Linux.
 defold_target_link_libraries(screenshot_test_host "${TARGET_PLATFORM}"
   screenshot_script screenshot_service screenshot gamesys gamesys_model_null gamesys_rig_null
   physics_null font_gen graphics_transcoder_null
-  script resource extension ddf graphics_null platform_null image zip mbedtls dlib profile_null)
+  script resource extension ddf graphics_null platform_null image_null zip mbedtls dlib profile_null)
 defold_target_link_lua(screenshot_test_host "${TARGET_PLATFORM}")
 defold_target_link_socket(screenshot_test_host "${TARGET_PLATFORM}")
 defold_target_link_app(screenshot_test_host "${TARGET_PLATFORM}")
