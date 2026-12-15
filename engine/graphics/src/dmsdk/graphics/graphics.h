@@ -1275,7 +1275,7 @@ namespace dmGraphics
      * @name ReadbackResult
      * @member READBACK_RESULT_OK The pixels were read successfully.
      * @member READBACK_RESULT_INVALID_ARGUMENT Invalid render target, region or destination.
-     * @member READBACK_RESULT_UNSUPPORTED The selected source cannot be read in this format.
+     * @member READBACK_RESULT_UNSUPPORTED The adapter cannot read this source, format or attachment state.
      * @member READBACK_RESULT_ERROR The graphics adapter failed to read the pixels.
      */
     enum ReadbackResult
@@ -1306,9 +1306,22 @@ namespace dmGraphics
      * Reads the first color attachment, or the window when render_target is zero.
      * An explicit offscreen source must have a stored RGBA8/BGRA8 first color attachment.
      * A transient or discarded attachment returns READBACK_RESULT_UNSUPPORTED.
-     * Rebinding it without a color clear or draw leaves it unreadable.
-     * Uses the same region, byte layout and timing as [ref:ReadPixels].
-     * Subsequent draws continue on the previously bound target.
+     * Rebinding for storage alone leaves it unreadable. A color clear (including
+     * a render pass load clear) or a draw submitted with color writes enabled
+     * and enough vertices for a primitive makes the attachment readable again.
+     * This applies to the whole attachment or cubemap face. A draw can still
+     * leave pixels untouched. Clear the attachment first if every pixel must
+     * have a defined value.
+     *
+     * For a cubemap, reads the face most recently selected for that target with
+     * [ref:SetRenderTarget]. Subsequent draws continue on the previously bound target.
+     *
+     * Uses the same region, byte layout and timing as [ref:ReadPixels]. Coordinates
+     * start at the bottom left of the attachment. The top row of the region comes first.
+     * Metal, Vulkan, WebGPU and DirectX 12 invert offscreen rendering vertically
+     * relative to the window. To match a window crop on an equally sized offscreen
+     * target on those adapters, read at `attachment_height - y - height` and reverse
+     * the returned rows.
      * @name GetRenderTargetPixels
      * @param context [type:dmGraphics::HContext] graphics context
      * @param render_target [type:dmGraphics::HRenderTarget] source target, or zero for the window

@@ -3177,6 +3177,28 @@ TEST_F(dmGraphicsTest, IncompletePrimitivesKeepColorDiscarded)
     DeleteIndexBuffer(ib);
 }
 
+// Readability follows a complete draw with color writes enabled, even if
+// blending preserves the destination and no pixel changes.
+TEST_F(dmGraphicsTest, ReadbackTracksDrawsWithoutPredictingPixelValues)
+{
+    using namespace dmGraphics;
+    SetContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK);
+    BeginFrame(m_Context);
+    RenderTargetBindingParams transient = {};
+    transient.m_TransientBufferTypes = BUFFER_TYPE_COLOR0_BIT;
+    SetRenderTarget(m_Context, 0, transient);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    EnableState(m_Context, STATE_BLEND);
+    SetBlendFunc(m_Context, BLEND_FACTOR_ZERO, BLEND_FACTOR_ONE);
+    SetColorMask(m_Context, false, false, false, false);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READBACK_RESULT_UNSUPPORTED, ValidateReadbackSource(m_Context, 0, true));
+    SetColorMask(m_Context, true, true, true, true);
+    Draw(m_Context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    ASSERT_EQ(READBACK_RESULT_OK, ValidateReadbackSource(m_Context, 0, true));
+    Flip(m_Context);
+}
+
 // A discarded cubemap face needs a color write of its own. Drawing another
 // face or a draw with all color channels masked must not restore it.
 TEST_F(dmGraphicsTest, DiscardedColorReadbackPerFace)

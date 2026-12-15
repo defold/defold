@@ -2221,11 +2221,11 @@ static void LogFrameBufferError(GLenum status)
         return context->m_PipelineStateDirty;
     }
 
-    // Both draws and clears obey the native color mask and scissor. Query them
-    // only while waiting for the first write to a discarded attachment.
-    static bool OpenGLCanWriteColor(HContext, bool)
+    // A native extension can override the color mask. Only clears need a
+    // scissor check here, since draw tracking does not predict coverage.
+    static bool OpenGLCanWriteColor(HContext, bool clear)
     {
-        if (glIsEnabled(GL_SCISSOR_TEST))
+        if (clear && glIsEnabled(GL_SCISSOR_TEST))
         {
             GLint box[4];
             glGetIntegerv(GL_SCISSOR_BOX, box);
