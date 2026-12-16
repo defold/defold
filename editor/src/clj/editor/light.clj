@@ -325,7 +325,7 @@
         (graphics.types/vertex-description-element-types vertex-description)
 
         attribute-buffer
-        (scratch/attribute-buffer
+        (scratch/attribute-buffer!
           element-types
           :stream
           put-light-icon-vertices!

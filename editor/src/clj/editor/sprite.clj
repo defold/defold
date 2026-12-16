@@ -134,12 +134,12 @@
         (conj-outline-slice9-quad! buf line-data world-transform tmp-point color-floats)))
     (.flip buf)))
 
-(defn- make-vertex-binding [vertex-description put-vertices! num-vertices renderables]
+(defn- make-vertex-binding! [vertex-description put-vertices! num-vertices renderables]
   (let [element-types
         (graphics.types/vertex-description-element-types vertex-description)
 
         attribute-buffer
-        (scratch/attribute-buffer
+        (scratch/attribute-buffer!
           element-types
           :stream
           put-vertices!
@@ -206,7 +206,7 @@
             (graphics.types/make-vertex-description combined-attribute-infos)
 
             vertex-binding
-            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+            (make-vertex-binding! vertex-description put-vertex-buffer! num-vertices renderable-datas)]
         (gl/with-gl-bindings gl render-args [shader vertex-binding]
           (doseq [{:keys [gpu-texture sampler]} scene-infos]
             (gl/bind gl gpu-texture render-args)
@@ -231,7 +231,7 @@
             vertex-description (shaders/vertex-description id-shader)
 
             vertex-binding
-            (make-vertex-binding vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+            (make-vertex-binding! vertex-description put-vertex-buffer! num-vertices renderable-datas)]
         (gl/with-gl-bindings gl render-args [id-shader vertex-binding gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
@@ -247,7 +247,7 @@
         vertex-description (shaders/vertex-description outline-shader)
 
         vertex-binding
-        (make-vertex-binding vertex-description put-outline-vertex-buffer! num-vertices renderables)]
+        (make-vertex-binding! vertex-description put-outline-vertex-buffer! num-vertices renderables)]
     (gl/with-gl-bindings gl render-args [outline-shader vertex-binding]
       (gl/gl-draw-arrays gl GL/GL_LINES 0 num-vertices))))
 

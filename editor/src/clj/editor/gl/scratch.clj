@@ -37,8 +37,8 @@
 (defn prepare-vertex-buffer!
   "Prepares a scratch ByteBuffer for writing up to vertex-capacity vertices.
 
-  Reuses the buffer supplied by attribute-buffer if the vertices fit. Flip
-  the returned buffer after writing to upload only the vertices emitted."
+  Reuses the supplied buffer if the vertices fit. Flip the returned buffer after
+  writing to upload only the vertices emitted."
   ^ByteBuffer [^ByteBuffer buffer vertex-description vertex-capacity]
   (let [byte-size (* (long (:size vertex-description)) (long vertex-capacity))]
     (if (< (.capacity buffer) byte-size)
@@ -47,7 +47,7 @@
         (.clear)
         (.limit byte-size)))))
 
-(defn attribute-buffer
+(defn attribute-buffer!
   "Supplies scratch storage for the requested vertex layout to update-data-fn.
 
   All layouts and usages share one writable, direct ByteBuffer in native byte
@@ -99,7 +99,7 @@
                                     (buffers/make-buffer-data data 0)
                                     usage)))
 
-(defn index-buffer
+(defn index-buffer!
   "Supplies scratch storage of the requested index type to update-data-fn.
 
   Calls update-data-fn with the current index buffer followed by args. The first
