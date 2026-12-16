@@ -180,6 +180,48 @@ public class ShaderCompilePipelineGles100Test {
                 """, "missing");
     }
 
+    // ES 1.00 counts a read in an uncalled helper as static use, even when glslang drops the function.
+    @Test
+    public void testGles100LinksUncalledHelperVarying() throws Exception {
+        assertLinkError(LEGACY_VERTEX, """
+                varying vec4 missing;
+                vec4 shade() { return missing; }
+                void main() { gl_FragColor = vec4(1.0); }
+                """, "missing");
+    }
+
+    // The array bound is not a vertex output even though its name occurs in a varying declaration.
+    @Test
+    public void testGles100RejectsArrayBoundAsVarying() throws Exception {
+        assertLinkError("""
+                attribute vec4 position;
+                const int count = 2;
+                varying vec4 uvs[count];
+                void main() { gl_Position = position; uvs[0] = position; }
+                """, """
+                varying vec4 count;
+                void main() { gl_FragColor = count; }
+                """, "count");
+    }
+
+    // WebGL 1 requires the same invariance in both stages, including separate invariant declarations.
+    @Test
+    public void testGles100LinksInvariantVaryings() throws Exception {
+        String vertex = """
+                attribute vec4 position;
+                varying vec4 tint;
+                invariant tint;
+                void main() { gl_Position = position; tint = position; }
+                """;
+        String fragment = """
+                varying vec4 tint;
+                void main() { gl_FragColor = tint; }
+                """;
+        assertLinkError(vertex, fragment, "invariant");
+        assertLinkError(vertex.replace("invariant tint;", ""), "invariant " + fragment, "invariant");
+        compileWebProgram(vertex, "invariant " + fragment);
+    }
+
     // Unused fragment varyings do not need a matching vertex output. Built-ins are supplied by GL.
     @Test
     public void testGles100IgnoresUnusedFragmentVarying() throws Exception {

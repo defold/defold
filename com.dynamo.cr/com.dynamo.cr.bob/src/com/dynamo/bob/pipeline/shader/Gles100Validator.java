@@ -48,11 +48,12 @@ final class Gles100Validator {
             "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod)\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
+    private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
 
     record Validation(Map<ShaderType, String> failures, String linkError) {}
-    private record Stage(String error, Set<String> varyings, String preamble) {
+    private record Stage(String error, Set<String> varyings, Set<String> invariants, String preamble) {
         static Stage failed(String error) {
-            return new Stage(error, Set.of(), null);
+            return new Stage(error, Set.of(), Set.of(), null);
         }
     }
 
@@ -174,7 +175,7 @@ final class Gles100Validator {
         if (vert != null && vert.error != null) failures.put(VERTEX, context + vert.error);
         if (frag != null && frag.error != null) failures.put(FRAGMENT, context + frag.error);
         if (failures.isEmpty() && vert != null && frag != null) {
-            String error = link(vert, frag, vs, !unavailable.contains(DRAW_BUFFERS));
+            String error = link(vert, frag);
             if (error != null) return new Validation(failures, context + error);
         }
         return new Validation(failures, null);
@@ -241,11 +242,22 @@ final class Gles100Validator {
         List<String> args = linkArguments(preamble);
         args.add("-q");
         args.add("--reflect-intermediate-io");
+        // A declared vertex output is enough, even if unwritten. Fragment
+        // inputs count only when read, including reads in uncalled functions.
+        args.add(shader == vertex ? "--reflect-all-io-variables" : "--keep-uncalled");
+        // Only glslang's syntax tree includes the resolved invariant qualifier.
+        boolean checkInvariance = glsl.contains("invariant");
+        if (checkInvariance) args.add("-i");
         args.add(shader.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
         if (result.ret != 0) return Stage.failed(validationError(result));
         String reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
-        return new Stage(null, activeVaryings(reflection, shader == vertex), preamble);
+        Set<String> invariants = new HashSet<>();
+        if (checkInvariance) {
+            var symbols = INVARIANT_SYMBOL.matcher(reflection);
+            while (symbols.find()) invariants.add(symbols.group(1));
+        }
+        return new Stage(null, reflectedVaryings(reflection, shader == vertex), invariants, preamble);
     }
 
     private List<String> linkArguments(String preamble) {
@@ -258,8 +270,8 @@ final class Gles100Validator {
     }
 
     // glslang checks types and uniform precision at link time but permits
-    // missing vertex outputs. Its per-stage reflection lists active varyings.
-    private static Set<String> activeVaryings(String reflection, boolean vertex) {
+    // missing vertex outputs and mismatched invariant qualifiers.
+    private static Set<String> reflectedVaryings(String reflection, boolean vertex) {
         String section = vertex ? "Pipeline output reflection:" : "Pipeline input reflection:";
         Set<String> names = new HashSet<>();
         boolean found = false;
@@ -275,33 +287,29 @@ final class Gles100Validator {
         return names;
     }
 
-    private String link(Stage vert, Stage frag, String vs, boolean drawBuffersSupported) throws IOException {
+    private String link(Stage vert, Stage frag) throws IOException {
         List<String> args = linkArguments(frag.preamble);
         args.add(vertex.getAbsolutePath());
         args.add(fragment.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
         if (result.ret != 0) return validationError(result);
 
-        String declarations = null;
         for (String input : frag.varyings) {
-            if (vert.varyings.contains(input)) continue;
-            // A declared but unwritten output is absent from glslang reflection.
-            // Check the active declarations, including macro-generated names.
-            if (declarations == null) {
-                Result expanded = preprocess(vertex, vs, drawBuffersSupported);
-                if (expanded.ret != 0) return validationError(expanded);
-                declarations = new String(expanded.stdOutErr, StandardCharsets.UTF_8);
-            }
-            if (!Pattern.compile("\\bvarying\\b[^;]*\\b" + Pattern.quote(input) + "\\b").matcher(declarations).find()) {
+            if (!vert.varyings.contains(input)) {
                 return "Fragment varying '" + input + "' has no matching vertex output.";
+            }
+            if (vert.invariants.contains(input) != frag.invariants.contains(input)) {
+                return "Varying '" + input + "' must have the same invariant qualifier in both stages.";
             }
         }
         return null;
     }
 
     private String validationError(Result result) {
-        // Reflection follows the diagnostics on stdout, even when compilation fails.
+        // glslang also prints the syntax tree and reflection on failure.
         String message = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        int tree = message.indexOf("Shader version:");
+        if (tree >= 0) message = message.substring(0, tree);
         int reflection = message.indexOf("Uniform reflection:");
         if (reflection >= 0) message = message.substring(0, reflection);
         return message.replace(vertex.getAbsolutePath() + ":", "generated shader line ")

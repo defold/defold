@@ -118,8 +118,9 @@ a struct, ANGLE requires constant index expressions for its array members.
 validates copies with the same texture page samplers Bob emits for WebGL 1.
 When both stages are present, Bob links the final pair, including after a
 retry. This catches conflicting generated uniform names and mismatched
-precision. Bob also checks that active fragment varyings have matching
-vertex outputs because glslang allows missing outputs at link time.
+precision. Each fragment varying read, even in an uncalled function, needs
+a declared vertex output with the same `invariant` qualifier. Unused fragment
+declarations need no matching output.
 When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives` or
 `GL_EXT_shader_texture_lod`, Bob checks both stages with each combination
 of those extensions present or absent. An active `#extension ... : require`
