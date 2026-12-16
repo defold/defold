@@ -300,6 +300,8 @@ namespace dmRender
         params->m_Range = light->m_Range;
         params->m_InnerConeAngle = light->m_InnerConeAngle;
         params->m_OuterConeAngle = light->m_OuterConeAngle;
+        params->m_Width = light->m_Width;
+        params->m_Height = light->m_Height;
         return true;
     }
 

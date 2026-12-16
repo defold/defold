@@ -27,6 +27,7 @@
 #include <graphics/graphics.h>
 #include <graphics/graphics_test_sanitizers.h>
 #include <render/material_ddf.h>
+#include <render/render_private.h>
 
 using namespace dmGraphics;
 
@@ -123,10 +124,35 @@ static void SaveCapture(const char* name, const uint8_t* pixels, uint32_t width,
 }
 
 
+static const char* PROBE_CASES[] = { "unlit_factor", "base_color_texture", "ambient_lighting", "rotated_nonuniform", "bone_nonuniform", "reflected_scale" };
+
+struct AreaLightProbe
+{
+    const char* m_Name;
+    float       m_CenterX;
+    float       m_Width;
+    float       m_Range;
+    bool        m_Flipped;
+    bool        m_ExpectDark;
+};
+
+// The plane is at z = -1. A half turn around Y exposes the back face.
+// In the last case the center is below the tilted normal's horizon, but
+// part of the wide rectangle must still illuminate the surface.
+static const AreaLightProbe AREA_LIGHT_PROBES[] = {
+    { "area_front",      0, 2, 8, false, false },
+    { "area_back",       0, 2, 8, true,  true  },
+    { "area_zero_width", 0, 0, 8, false, true  },
+    { "area_zero_range", 0, 2, 0, false, true  },
+    { "area_horizon",   -4, 6, 8, false, false },
+};
+
+static const uint32_t PROBE_COUNT = DM_ARRAY_SIZE(PROBE_CASES) + DM_ARRAY_SIZE(AREA_LIGHT_PROBES);
+
 // Compare all four production shaders on a hidden render target. The first
 // variant supplies reference pixels; the others must preserve its transforms,
 // normal lighting, material factors and texture decoding with packed instances.
-static bool RunProbes(HContext context, HProgram program, const char* name, bool skinned, bool instanced, uint8_t reference[6][4])
+static bool RunProbes(HContext context, HProgram program, const char* name, bool skinned, bool instanced, uint8_t reference[PROBE_COUNT][4])
 {
     uint32_t slots = 0;
     bool packed_normal = false;
@@ -204,6 +230,7 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
     upload.m_MinFilter = upload.m_MagFilter = TEXTURE_FILTER_NEAREST;
     SetTexture(context, texture, upload);
 
+    HTexture ltc = dmRender::NewGgxLtcTexture(context);
     HTexture pose = 0;
     if (skinned)
     {
@@ -236,7 +263,10 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
             continue;
         }
         SetSampler(context, uniform.m_Location, textures);
-        EnableTexture(context, textures++, 0, strstr(uniform.m_Name, "pose_matrix_cache") ? pose : texture);
+        HTexture binding = strstr(uniform.m_Name, "pose_matrix_cache") ? pose : texture;
+        if (uniform.m_NameHash == dmRender::SAMPLER_GGX_LTC)
+            binding = ltc;
+        EnableTexture(context, textures++, 0, binding);
     }
 
     const dmVMath::Matrix4 identity = dmVMath::Matrix4::identity();
@@ -253,13 +283,13 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
     SetVector(context, program, "lights.color", dmVMath::Vector4(1, 0.75f, 0.5f, 1));
     SetVector(context, program, "lights.params", dmVMath::Vector4(0, 1, 0, 0));
 
-    const char* cases[] = { "unlit_factor", "base_color_texture", "ambient_lighting", "rotated_nonuniform", "bone_nonuniform", "reflected_scale" };
     bool success = true;
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(cases); ++i)
+    for (uint32_t i = 0; i < PROBE_COUNT; ++i)
     {
+        const AreaLightProbe* area = i < DM_ARRAY_SIZE(PROBE_CASES) ? 0 : &AREA_LIGHT_PROBES[i - DM_ARRAY_SIZE(PROBE_CASES)];
         dmVMath::Matrix4 world = identity;
         dmVMath::Vector3 bone_scale(1);
-        if (i >= 3)
+        if (i >= 3 && !area)
         {
             world = dmVMath::Matrix4::rotationZ(0.35f) * dmVMath::Matrix4::scale(dmVMath::Vector3(i == 5 ? -2 : 2, 3, 4));
         }
@@ -292,7 +322,16 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
         SetVector(context, program, "pbrMetallicRoughness.metallicRoughnessTextures", dmVMath::Vector4(i == 1 ? 1 : 0, 0, 0, 0));
         SetVector(context, program, "pbrAlphaCutoffAndDoubleSidedAndIsUnlit", dmVMath::Vector4(0.5f, 1, unlit ? 1 : 0, 0));
         SetVector(context, program, "light_info", dmVMath::Vector4(i == 2 ? 0.5f : 0, i == 2 ? 0.5f : 0, i == 2 ? 0.5f : 0, i >= 3 ? 1 : 0));
-        SetVector(context, program, "lights.direction_range", dmVMath::Vector4(0, 0, i == 5 ? 1 : -1, 0));
+        if (area)
+        {
+            SetVector(context, program, "lights.position", dmVMath::Vector4(area->m_CenterX, 0, 0, area->m_Flipped ? 0 : 1));
+            SetVector(context, program, "lights.direction_range", dmVMath::Vector4(0, area->m_Flipped ? 1 : 0, 0, area->m_Range));
+            SetVector(context, program, "lights.params", dmVMath::Vector4(4, 1, area->m_Width, 2));
+        }
+        else
+        {
+            SetVector(context, program, "lights.direction_range", dmVMath::Vector4(0, 0, i == 5 ? 1 : -1, 0));
+        }
         Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 255, 0, 1, 0);
         Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
         uint8_t pixels[size * size * 4];
@@ -310,6 +349,10 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
                     passed &= abs((int)pixel[2 - c] - expected[i][c]) <= 1;
                 }
             }
+            else if (area && area->m_ExpectDark)
+            {
+                passed &= pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0;
+            }
             else
             {
                 passed &= pixel[0] > 0 && pixel[1] > 0 && pixel[2] > 0;
@@ -323,9 +366,66 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
             }
         }
         char capture_name[128];
-        dmSnPrintf(capture_name, sizeof(capture_name), "%s_%s", name, cases[i]);
+        dmSnPrintf(capture_name, sizeof(capture_name), "%s_%s", name, area ? area->m_Name : PROBE_CASES[i]);
         SaveCapture(capture_name, pixels, size, size);
         printf("%s: %s (%u,%u,%u,%u)\n", capture_name, passed ? "PASS" : "FAIL", pixel[2], pixel[1], pixel[0], pixel[3]);
+        success &= passed;
+    }
+
+    // A metal has no diffuse response. At z = -1 each mirror ray hits the
+    // emitter plane at twice the pixel's xy. The 2x1 rectangle therefore
+    // covers the middle 8x4 pixels, including all four corners.
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(vertices); ++i)
+    {
+        vertices[i].m_Normal[0] = vertices[i].m_Normal[1] = 0;
+        vertices[i].m_Normal[2] = 1;
+    }
+    SetVertexBufferData(buffer, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    SetProbeTransform(context, program, instance_buffer, identity, identity);
+    SetVector(context, program, "lights.color", dmVMath::Vector4(1));
+    SetVector(context, program, "lights.params", dmVMath::Vector4(4, 1, 2, 1));
+    SetVector(context, program, "pbrMetallicRoughness.baseColorFactor", dmVMath::Vector4(0.5f, 0.5f, 0.5f, 1));
+    SetVector(context, program, "light_info", dmVMath::Vector4(0, 0, 0, 1));
+    const char* reflections[] = { "polished", "rotated", "rough" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(reflections); ++i)
+    {
+        bool rotated = i == 1;
+        bool rough = i == 2;
+        SetVector(context, program, "lights.position", dmVMath::Vector4(0, 0, 0, rotated ? 0.70710678f : 1));
+        SetVector(context, program, "lights.direction_range", dmVMath::Vector4(0, 0, rotated ? 0.70710678f : 0, 8));
+        SetVector(context, program, "pbrMetallicRoughness.metallicAndRoughnessFactor", dmVMath::Vector4(1, rough ? 0.55f : 0.06f, 0, 0));
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 255, 0, 1, 0);
+        Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint8_t pixels[size * size * 4];
+        ReadPixels(context, 0, 0, size, size, pixels, sizeof(pixels));
+        const uint8_t* center = pixels + ((size / 2) * size + size / 2) * 4;
+        uint8_t along = center[(rotated ? size : 1) * 8 + 2];
+        uint8_t across = center[(rotated ? 1 : size) * 8 + 2];
+        bool passed = true;
+        if (rough)
+        {
+            // Roughness spreads energy across the edge and dims the center.
+            passed = center[2] < 150 && across > 20 && across < along;
+        }
+        else
+        {
+            // Polished metal reflects 0.5 * (1 - 1/8)^2, or 166 in sRGB.
+            for (uint32_t y = 0; y < size; ++y)
+            {
+                for (uint32_t x = 0; x < size; ++x)
+                {
+                    uint32_t u = rotated ? y : x;
+                    uint32_t v = rotated ? x : y;
+                    bool inside = u >= 4 && u < 12 && v >= 6 && v < 10;
+                    uint8_t red = pixels[(y * size + x) * 4 + 2];
+                    passed &= inside ? abs(red - 166) <= 4 : red < 20;
+                }
+            }
+        }
+        char capture_name[128];
+        dmSnPrintf(capture_name, sizeof(capture_name), "%s_area_%s", name, reflections[i]);
+        SaveCapture(capture_name, pixels, size, size);
+        printf("%s: %s (center=%u, along=%u, across=%u)\n", capture_name, passed ? "PASS" : "FAIL", center[2], along, across);
         success &= passed;
     }
 
@@ -352,6 +452,7 @@ static bool RunProbes(HContext context, HProgram program, const char* name, bool
     }
     DeleteRenderTarget(context, target);
     DeleteTexture(context, texture);
+    DeleteTexture(context, ltc);
     if (pose)
     {
         DeleteTexture(context, pose);
@@ -458,7 +559,7 @@ int main(int argc, char** argv)
     bool success = context != 0;
     if (context)
     {
-        uint8_t reference[6][4];
+        uint8_t reference[PROBE_COUNT][4];
         const char* shaders[] = { DM_TEST_GLTF_SHADER, DM_TEST_GLTF_SKIN_SHADER, DM_TEST_GLTF_INSTANCE_SHADER, DM_TEST_GLTF_SKIN_INSTANCE_SHADER };
         const char* names[] = { "gltf", "gltf_skinned", "gltf_instanced", "gltf_skinned_instanced" };
         uint64_t start = dmTime::GetMonotonicTime();

@@ -1342,6 +1342,46 @@ static dmGraphics::HProgram MakeSparseTextureProgram(dmGraphics::HContext contex
     return dmGraphics::NewProgram(context, builder.Get(), 0, 0);
 }
 
+// Materials share one lazily uploaded LTC atlas, even when preceding maps are absent.
+TEST_F(dmRenderTest, AreaLightAtlas)
+{
+    const char* source = "uniform sampler2D base_color;\nuniform sampler2D defold_ggx_ltc;\n";
+    dmGraphics::ShaderDescBuilder builder;
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, source, strlen(source));
+    builder.AddTexture("base_color", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    builder.AddTexture("defold_ggx_ltc", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, builder.Get(), 0, 0);
+    dmRender::RenderObject object;
+    object.m_VertexDeclaration = dmGraphics::NewVertexDeclaration(m_GraphicsContext, 0, 0);
+    object.m_VertexBuffer = dmGraphics::NewVertexBuffer(m_GraphicsContext, 0, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    object.m_VertexCount = 1;
+    ASSERT_EQ((dmGraphics::HTexture)0, m_Context->m_GgxLtcTexture);
+    dmGraphics::HTexture atlas = 0;
+    for (uint32_t unit = 0; unit < 2; ++unit)
+    {
+        object.m_Material = dmRender::NewMaterial(m_Context, program);
+        ASSERT_TRUE(dmRender::SetMaterialSampler(object.m_Material, dmRender::SAMPLER_GGX_LTC, unit,
+                                                 dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                                 dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+        if (unit == 0)
+            atlas = m_Context->m_GgxLtcTexture;
+        ASSERT_NE((dmGraphics::HTexture)0, atlas);
+        ASSERT_EQ(atlas, m_Context->m_GgxLtcTexture);
+        ASSERT_EQ(dmGraphics::TEXTURE_FORMAT_RGBA16F, dmGraphics::TestGetTextureFormat(m_GraphicsContext, atlas));
+        ASSERT_EQ(64u, dmGraphics::GetTextureWidth(m_GraphicsContext, atlas));
+        ASSERT_EQ(128u, dmGraphics::GetTextureHeight(m_GraphicsContext, atlas));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+        ASSERT_EQ((int32_t)unit, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, atlas, 0));
+        dmRender::ClearRenderObjects(m_Context);
+        dmRender::DeleteMaterial(m_Context, object.m_Material);
+    }
+    dmGraphics::DeleteVertexBuffer(object.m_VertexBuffer);
+    dmGraphics::DeleteVertexDeclaration(object.m_VertexDeclaration);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 // Keeps scene AO at sampler 5 when optional material maps are absent, including material overrides and later unbinding.
 TEST_F(dmRenderTest, TestSparseNamedTextureBindings)
 {
@@ -7419,6 +7459,94 @@ TEST_F(dmRenderTest, LightBufferTestSetLightInstanceUpdates)
     dmVMath::Vector3 rotated_direction = dmVMath::Rotate(rot_y, dmVMath::Vector3(0.0f, 0.0f, -1.0f));
     ASSERT_VEC4(dmVMath::Vector4(rotated_direction, params.m_Range), render_ctx->m_LightBufferScratch[0].m_DirectionRange);
 
+    dmRender::DeleteLightInstance(m_Context, instance);
+    dmRender::DeleteLightPrototype(m_Context, prototype);
+}
+
+// Verifies area dimensions and complete rotation fit the existing light-buffer layout.
+TEST_F(dmRenderTest, AreaLightBufferPacking)
+{
+    dmRender::LightPrototypeParams params;
+    ASSERT_EQ(1.0f, params.m_Width);
+    ASSERT_EQ(1.0f, params.m_Height);
+    params.m_Type = dmRender::LIGHT_TYPE_AREA;
+    params.m_Width = 2.0f;
+    params.m_Height = 3.0f;
+    params.m_Range = 8.0f;
+    params.m_Intensity = 4.0f;
+    params.m_Color = dmVMath::Vector4(0.2f, 0.4f, 0.8f, 0.5f);
+    dmRender::HLightPrototype prototype = dmRender::NewLightPrototype(m_Context, params);
+    dmRender::HLightInstance instance = dmRender::NewLightInstance(m_Context, prototype);
+    ASSERT_NE((dmRender::HLightInstance)0, instance);
+
+    dmRender::RenderContext* render_ctx = (dmRender::RenderContext*) m_Context;
+    ASSERT_EQ(64u, sizeof(dmRender::LightSTD140));
+    const dmVMath::Quat rotation = dmVMath::Normalize(dmVMath::Quat(1.0f, 2.0f, 3.0f, 4.0f));
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(1.0f, 2.0f, 3.0f), rotation * 2.0f, dmVMath::Vector3(-2.0f, 3.0f, 4.0f));
+    const dmRender::LightSTD140& light = render_ctx->m_LightBufferScratch[0];
+    ASSERT_VEC4(dmVMath::Vector4(1.0f, 2.0f, 3.0f, rotation.getW()), light.m_Position);
+    ASSERT_VEC4(params.m_Color, light.m_Color);
+    ASSERT_VEC4(dmVMath::Vector4(rotation.getX(), rotation.getY(), rotation.getZ(), 16.0f), light.m_DirectionRange);
+    ASSERT_VEC4(dmVMath::Vector4(4.0f, 4.0f, 4.0f, 9.0f), light.m_Params);
+
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(0.0f), dmVMath::Quat::identity(), dmVMath::Vector3(0.0f, 3.0f, 4.0f));
+    ASSERT_VEC4(dmVMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f), light.m_DirectionRange);
+    ASSERT_VEC4(dmVMath::Vector4(4.0f, 4.0f, 0.0f, 9.0f), light.m_Params);
+
+    // Scalar callers retain uniform scaling, including clamping negative scale to zero.
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(0.0f), dmVMath::Quat::identity(), -1.0f);
+    ASSERT_VEC4(dmVMath::Vector4(4.0f, 4.0f, 0.0f, 0.0f), light.m_Params);
+    dmRender::DeleteLightInstance(m_Context, instance);
+    dmRender::DeleteLightPrototype(m_Context, prototype);
+}
+
+// Guards against losing roll-only changes or stale dimensions after a prototype reload.
+TEST_F(dmRenderTest, AreaLightRotationAndPrototypeUpdates)
+{
+    dmRender::LightPrototypeParams params;
+    params.m_Type = dmRender::LIGHT_TYPE_AREA;
+    dmRender::HLightPrototype prototype = dmRender::NewLightPrototype(m_Context, params);
+    dmRender::HLightInstance instance = dmRender::NewLightInstance(m_Context, prototype);
+    ASSERT_NE((dmRender::HLightInstance)0, instance);
+    dmRender::RenderContext* render_ctx = (dmRender::RenderContext*) m_Context;
+    const dmRender::LightSTD140& light = render_ctx->m_LightBufferScratch[0];
+    const float half_angle = M_PI_4;
+    const dmVMath::Quat rotation(0.0f, 0.0f, sinf(half_angle), cosf(half_angle));
+    render_ctx->m_LightBufferDirty = 0;
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(0.0f), rotation, 1.0f);
+    ASSERT_TRUE(render_ctx->m_LightBufferDirty);
+    ASSERT_NEAR(rotation.getZ(), light.m_DirectionRange.getZ(), 0.0001f);
+    ASSERT_NEAR(rotation.getW(), light.m_Position.getW(), 0.0001f);
+
+    render_ctx->m_LightBufferDirty = 0;
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(0.0f), -rotation, 1.0f);
+    ASSERT_FALSE(render_ctx->m_LightBufferDirty);
+
+    params.m_Width = 5.0f;
+    params.m_Height = 7.0f;
+    dmRender::SetLightPrototype(m_Context, prototype, params);
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(0.0f), rotation, 1.0f);
+    ASSERT_TRUE(render_ctx->m_LightBufferDirty);
+    ASSERT_VEC4(dmVMath::Vector4(4.0f, 1.0f, 5.0f, 7.0f), light.m_Params);
+    dmRender::DeleteLightInstance(m_Context, instance);
+    dmRender::DeleteLightPrototype(m_Context, prototype);
+}
+
+// Verifies vector scaling preserves the existing spot-light encoding and minimum-axis range.
+TEST_F(dmRenderTest, LightVectorScalePreservesPunctualEncoding)
+{
+    dmRender::LightPrototypeParams params;
+    params.m_Type = dmRender::LIGHT_TYPE_SPOT;
+    params.m_InnerConeAngle = 0.2f;
+    params.m_OuterConeAngle = 0.8f;
+    dmRender::HLightPrototype prototype = dmRender::NewLightPrototype(m_Context, params);
+    dmRender::HLightInstance instance = dmRender::NewLightInstance(m_Context, prototype);
+    dmRender::SetLightInstance(m_Context, instance, dmVMath::Point3(1.0f, 2.0f, 3.0f), dmVMath::Quat::identity(), dmVMath::Vector3(-2.0f, 3.0f, 4.0f));
+    dmRender::RenderContext* render_ctx = (dmRender::RenderContext*) m_Context;
+    const dmRender::LightSTD140& light = render_ctx->m_LightBufferScratch[0];
+    ASSERT_VEC4(dmVMath::Vector4(1.0f, 2.0f, 3.0f, 1.0f), light.m_Position);
+    ASSERT_VEC4(dmVMath::Vector4(0.0f, 0.0f, -1.0f, 20.0f), light.m_DirectionRange);
+    ASSERT_VEC4(dmVMath::Vector4(2.0f, 1.0f, 0.2f, 0.8f), light.m_Params);
     dmRender::DeleteLightInstance(m_Context, instance);
     dmRender::DeleteLightPrototype(m_Context, prototype);
 }

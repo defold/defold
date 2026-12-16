@@ -1401,6 +1401,58 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(expected, source);
     }
 
+    // Verifies the production Lambert shader and its area-light clipping arrays cross-compile.
+    @Test
+    public void testAreaLightingShaderLanguages() throws Exception {
+        Path materials = Path.of("../../engine/engine/content/builtins/materials");
+        for (String include : new String[] {"lighting.glsl", "area_lighting.glsl"}) {
+            addFile("/builtins/materials/" + include, Files.readAllBytes(materials.resolve(include)));
+        }
+
+        ShaderDesc.Language[] languages = {
+            ShaderDesc.Language.LANGUAGE_GLSL_SM120,
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330,
+            ShaderDesc.Language.LANGUAGE_GLES_SM100,
+            ShaderDesc.Language.LANGUAGE_GLES_SM300,
+            ShaderDesc.Language.LANGUAGE_MSL_22,
+            ShaderDesc.Language.LANGUAGE_SPIRV,
+            ShaderDesc.Language.LANGUAGE_HLSL_60,
+            ShaderDesc.Language.LANGUAGE_WGSL
+        };
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.forceIncludeShaderLanguages.addAll(Arrays.asList(languages));
+        ShaderDesc shader = addAndBuildShaderDescs(
+            createShaderModules(new String[] {"/builtins/materials/model_lit.fp"}, options),
+            new String[] {Files.readString(materials.resolve("model_lit.fp"))}, "/area_lighting.shbundle");
+        checkExpectedLanguages(shader, languages);
+    }
+
+    // Check the production LTC sampler, matrix transform and polygon clipping on all modern targets.
+    @Test
+    public void testGltfAreaLightingShaderLanguages() throws Exception {
+        Path materials = Path.of("../../engine/engine/content/builtins/materials");
+        for (String include : new String[] {"lighting", "area_lighting", "gltf_sampling", "gltf_lighting", "gltf_inputs",
+                                            "gltf_material", "gltf_types", "gltf_common", "gltf_brdf", "gltf_ltc"}) {
+            addFile("/builtins/materials/" + include + ".glsl", Files.readAllBytes(materials.resolve(include + ".glsl")));
+        }
+
+        ShaderDesc.Language[] languages = {
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330,
+            ShaderDesc.Language.LANGUAGE_GLES_SM300,
+            ShaderDesc.Language.LANGUAGE_SPIRV,
+            ShaderDesc.Language.LANGUAGE_HLSL_60,
+            ShaderDesc.Language.LANGUAGE_MSL_22,
+            ShaderDesc.Language.LANGUAGE_WGSL
+        };
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.forceIncludeShaderLanguages.addAll(Arrays.asList(languages));
+        options.excludeGlesSm100 = true;
+        ShaderDesc shader = addAndBuildShaderDescs(
+            createShaderModules(new String[] {"/builtins/materials/gltf.fp"}, options),
+            new String[] {Files.readString(materials.resolve("gltf.fp"))}, "/gltf_area_lighting.shbundle");
+        checkExpectedLanguages(shader, languages);
+    }
+
     @Test
     public void testIncludes() throws Exception {
         getProject().getProjectProperties().putBooleanValue("shader", "output_glsl", true);

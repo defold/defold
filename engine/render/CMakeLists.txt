@@ -79,7 +79,14 @@ else()
   list(APPEND RENDER_SOURCES "${RENDER_SRC_DIR}/platform/renderer_common.cpp")
 endif()
 
-defold_add_library(render STATIC ${RENDER_SOURCES})
+# Keep the half-float coefficients independent of game texture profiles.
+defold_embed_to_header(
+  INPUT "${RENDER_ROOT}/../engine/content/builtins/materials/ggx_ltc.bin"
+  OUTPUT_HEADER "${RENDER_GEN_DIR}/ggx_ltc.embed.h"
+  OUTPUT_CPP "${RENDER_GEN_DIR}/ggx_ltc.embed.cpp"
+  SYMBOL DM_GGX_LTC)
+defold_add_library(render STATIC ${RENDER_SOURCES}
+  "${RENDER_GEN_DIR}/ggx_ltc.embed.h" "${RENDER_GEN_DIR}/ggx_ltc.embed.cpp")
 target_include_directories(render PUBLIC
   "${RENDER_SRC_DIR}"
   "${RENDER_PROTO_ROOT}"
