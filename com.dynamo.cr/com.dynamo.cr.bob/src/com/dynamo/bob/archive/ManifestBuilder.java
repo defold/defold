@@ -19,7 +19,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -121,7 +120,6 @@ public class ManifestBuilder {
     private byte[] archiveIdentifier = new byte[ArchiveBuilder.MD5_HASH_DIGEST_BYTE_LENGTH];
     private HashMap<ResourceNode, HashSet<ResourceNode>> pathToDependants = new HashMap<>();
     private HashMap<String, ResourceEntry> urlToResource = new HashMap<>();
-    private Set<String> supportedEngineVersions = new HashSet<String>();
     private Set<ResourceEntry> resourceEntries = new TreeSet<ResourceEntry>(new Comparator<ResourceEntry>() {
         public int compare(ResourceEntry s1, ResourceEntry s2) {
             // We want a set sorted on hashes, so we can do binary search at runtime.
@@ -189,11 +187,6 @@ public class ManifestBuilder {
         if (archiveIdentifier.length == ArchiveBuilder.MD5_HASH_DIGEST_BYTE_LENGTH) {
             this.archiveIdentifier = archiveIdentifier;
         }
-    }
-
-    public void addSupportedEngineVersion(String version) {
-        version = version.replaceAll("^\"|\"$", "");
-        this.supportedEngineVersions.add(version);
     }
 
     public void addResourceEntry(String url, byte[] data, int size, int compressedSize, int flags) throws IOException {
@@ -313,21 +306,6 @@ public class ManifestBuilder {
 
         List<ResourceEntry> manifestEntries = getManifestEntries(stripExcludedEntries);
         buildUrlToResourceMap(manifestEntries);
-
-        List<String> sortedEngineVersions = new ArrayList<>(this.supportedEngineVersions);
-        Collections.sort(sortedEngineVersions);
-        for (String version : sortedEngineVersions) {
-            try {
-                byte[] hashBytes = CryptographicOperations.hash(version.getBytes(), HashAlgorithm.HASH_SHA1);
-                HashDigest.Builder digestBuilder = HashDigest.newBuilder();
-                digestBuilder.setData(ByteString.copyFrom(hashBytes));
-                builder.addEngineVersions(digestBuilder.build());
-            } catch (NoSuchAlgorithmException e) {
-                System.out.println("Algorithm not found when adding supported engine versions to manifest, msg: " + e.getMessage());
-            } catch (Exception e) {
-                System.out.println("Failed to add supported engine versions to manifest, msg: " + e.getMessage());
-            }
-        }
 
         for (ResourceEntry entry : manifestEntries) {
             String url = entry.getUrl();

@@ -620,40 +620,40 @@
 
 (handler/register-menu! :toolbar
   [{:id :select
-    :tooltip "Select tool"
+    :tooltip (localization/message "toolbar.select-tool")
     :icon "icons/45/Icons_T_01_Select.png"
     :command :scene.select-select-tool}
    {:id :move
-    :tooltip "Move tool"
+    :tooltip (localization/message "toolbar.move-tool")
     :icon "icons/45/Icons_T_02_Move.png"
     :command :scene.select-move-tool}
    {:id :rotate
-    :tooltip "Rotate tool"
+    :tooltip (localization/message "toolbar.rotate-tool")
     :icon "icons/45/Icons_T_03_Rotate.png"
     :command :scene.select-rotate-tool}
    {:id :scale
-    :tooltip "Scale tool"
+    :tooltip (localization/message "toolbar.scale-tool")
     :icon "icons/45/Icons_T_04_Scale.png"
     :command :scene.select-scale-tool}
    menu-items/separator
    {:id :grid
-    :tooltip "Grid"
+    :tooltip (localization/message "command.scene.visibility.toggle-grid")
     :graphic-fn (partial icons/make-svg-icon-graphic grid-svg-path)
     :command :scene.visibility.toggle-grid
     :more {:id :show-grid-settings
            :command :scene.grid.show-settings}}
    {:id :2d-mode
-    :tooltip "2d mode"
+    :tooltip (localization/message "toolbar.2d-mode")
     :graphic-fn (partial icons/make-svg-icon-graphic mode-2d-svg-path)
     :command :scene.toggle-interaction-mode}
    {:id :perspective-camera
-    :tooltip "Perspective camera"
+    :tooltip (localization/message "command.scene.set-camera-type.option.perspective")
     :graphic-fn (partial icons/make-svg-icon-graphic perspective-icon-svg-path)
     :command :scene.toggle-camera-type
     :more {:id :show-perspective-camera-settings
            :command :scene.perspective-camera.show-settings}}
    {:id :visibility-settings
-    :tooltip "Visibility settings"
+    :tooltip (localization/message "toolbar.visibility-settings")
     :graphic-fn make-visibility-settings-graphic
     :command :scene.visibility.show-settings}])
 
@@ -3083,7 +3083,7 @@
         (open-resource! app-view prefs localization project resource {:selected-view-type view-type
                                                                       :use-custom-editor false})))))
 
-(defn- async-save!
+(defn async-save!
   ([app-view changes-view project prefs save-data-fn]
    (async-save! app-view changes-view project prefs save-data-fn nil))
   ([app-view changes-view project prefs save-data-fn callback!]
@@ -3096,11 +3096,11 @@
          render-save-progress! (make-render-task-progress :save-all)
          save! (fn save! []
                  (disk/async-save! render-reload-progress! render-save-progress! save-data-fn project changes-view
-                                   (fn [successful?]
-                                     (when successful?
+                                   (fn [successful]
+                                     (when successful
                                        (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true))
                                      (when callback!
-                                       (callback! successful? render-reload-progress! render-save-progress!)))))]
+                                       (callback! successful render-reload-progress! render-save-progress!)))))]
      (if-not (prefs/get prefs [:code :format-on-save])
        (save!)
        (do
@@ -3621,16 +3621,22 @@
                          (doseq [line (string/split-lines string)]
                            (console/append-console-entry! console-type (str prefix line)))))
     :save! (fn save! []
-             (let [f (future/make)
-                   render-reload-progress! (make-render-task-progress :resource-sync)
-                   render-save-progress! (make-render-task-progress :save-all)]
-               (disk/async-save! render-reload-progress! render-save-progress! project/dirty-save-data project changes-view
-                                 (fn [successful?]
-                                   (if successful?
-                                     (do (ui/user-data! (g/node-value app-view :scene) ::ui/refresh-requested? true)
-                                         (future/complete! f nil))
-                                     (future/fail! f (Exception. "Save failed")))))
-               f))
+             (let [save-future (future/make)]
+               (ui/run-later
+                 (try
+                   (async-save!
+                     app-view
+                     changes-view
+                     project
+                     prefs
+                     project/dirty-save-data
+                     (fn save-completed! [successful _render-reload-progress! _render-save-progress!]
+                       (if successful
+                         (future/complete! save-future nil)
+                         (future/fail! save-future (Exception. "Save failed")))))
+                   (catch Throwable error
+                     (future/fail! save-future error))))
+               save-future))
     :open-resource! (fn ext-open-resource! [resource opts]
                       (let [f (future/make)]
                         (ui/run-later

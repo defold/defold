@@ -140,6 +140,7 @@ set(DLIB_MBEDTLS_INCLUDE_DIRS
 file(GLOB DLIB_BASE_SOURCES CONFIGURE_DEPENDS
      "${DLIB_CORE_DIR}/*.cpp"
      "${DLIB_CORE_DIR}/http/*.cpp"
+     "${DLIB_CORE_DIR}/simd/simd.cpp"
      "${DLIB_SRC_DIR}/zlib/*.c")
 
 set(DLIB_FEATURE_SOURCES)
@@ -240,15 +241,32 @@ if(DM_MBEDTLS_CUSTOM_NET)
   dlib_remove_matching(DLIB_MBEDTLS_SOURCES "/net_sockets\\.c$")
 endif()
 
-defold_add_library(mbedtls STATIC ${DLIB_MBEDTLS_SOURCES})
-set_target_properties(mbedtls PROPERTIES OUTPUT_NAME dmbedtls)
-target_include_directories(mbedtls PUBLIC ${DLIB_MBEDTLS_INCLUDE_DIRS})
-target_compile_definitions(mbedtls PUBLIC ${DLIB_MBEDTLS_DEFINES})
+# Share objects between the engine and host tool archives when both use the same flags.
+function(dlib_add_static_variants target out_targets)
+  set(_sources ${ARGN})
+  set(_targets ${target} ${target}_noasan)
+  if(NOT _DEFOLD_ACTIVE_SANITIZER)
+    set(_archive_source "")
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+      # Xcode needs a Sources build phase on each final target to run the archiver.
+      list(POP_FRONT _sources _archive_source)
+    endif()
+    defold_add_library(${target}_objects OBJECT ${_sources})
+    list(APPEND _targets ${target}_objects)
+    set(_sources ${_archive_source} $<TARGET_OBJECTS:${target}_objects>)
+  endif()
+  defold_add_library(${target} STATIC ${_sources})
+  defold_add_library(${target}_noasan STATIC ${_sources})
+  set(${out_targets} ${_targets} PARENT_SCOPE)
+endfunction()
 
-defold_add_library(mbedtls_noasan STATIC ${DLIB_MBEDTLS_SOURCES})
+dlib_add_static_variants(mbedtls _mbedtls_targets ${DLIB_MBEDTLS_SOURCES})
+set_target_properties(mbedtls PROPERTIES OUTPUT_NAME dmbedtls)
 set_target_properties(mbedtls_noasan PROPERTIES OUTPUT_NAME dmbedtls_noasan)
-target_include_directories(mbedtls_noasan PUBLIC ${DLIB_MBEDTLS_INCLUDE_DIRS})
-target_compile_definitions(mbedtls_noasan PUBLIC ${DLIB_MBEDTLS_DEFINES})
+foreach(_mbedtls_target IN LISTS _mbedtls_targets)
+  target_include_directories(${_mbedtls_target} PUBLIC ${DLIB_MBEDTLS_INCLUDE_DIRS})
+  target_compile_definitions(${_mbedtls_target} PUBLIC ${DLIB_MBEDTLS_DEFINES})
+endforeach()
 
 # Keep the LZ4 wrapper's compression and decompression independently removable.
 if(NOT MSVC_CL)
@@ -256,30 +274,24 @@ if(NOT MSVC_CL)
     COMPILE_OPTIONS "-ffunction-sections;-fdata-sections")
 endif()
 
-defold_add_library(dlib STATIC ${DLIB_SOURCES})
-target_include_directories(dlib PUBLIC ${DLIB_PUBLIC_INCLUDE_DIRS})
-target_compile_definitions(dlib
-  PUBLIC ${DLIB_EXTRA_DEFINES} ${DLIB_MBEDTLS_DEFINES}
-  PRIVATE "DLIB_LOG_DOMAIN=\"DLIB\"")
-defold_target_link_libraries(dlib "${TARGET_PLATFORM}" SCOPE PUBLIC ${DLIB_DEPENDENCIES})
-defold_target_link_socket(dlib "${TARGET_PLATFORM}" SCOPE PUBLIC)
-if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$")
-  foreach(_fw IN ITEMS CFNetwork Security)
-    target_link_options(dlib PUBLIC "-Wl,-framework,${_fw}")
-  endforeach()
+dlib_add_static_variants(dlib _dlib_targets ${DLIB_SOURCES})
+if(TARGET dlib_objects)
+  defold_target_link_libraries(dlib_objects "${TARGET_PLATFORM}" ${DLIB_DEPENDENCIES})
 endif()
-
-defold_add_library(dlib_noasan STATIC ${DLIB_SOURCES})
-target_include_directories(dlib_noasan PUBLIC ${DLIB_PUBLIC_INCLUDE_DIRS})
-target_compile_definitions(dlib_noasan
-  PUBLIC ${DLIB_EXTRA_DEFINES} ${DLIB_MBEDTLS_DEFINES}
-  PRIVATE "DLIB_LOG_DOMAIN=\"DLIB\"")
+defold_target_link_libraries(dlib "${TARGET_PLATFORM}" SCOPE PUBLIC ${DLIB_DEPENDENCIES})
 defold_target_link_libraries(dlib_noasan "${TARGET_PLATFORM}" SCOPE PUBLIC ${DLIB_NOASAN_DEPENDENCIES})
 set_target_properties(dlib_noasan PROPERTIES DEFOLD_SDK_HEADERS_TARGET dlib_sdk_headers)
-defold_target_link_socket(dlib_noasan "${TARGET_PLATFORM}" SCOPE PUBLIC)
+
+foreach(_dlib_target IN LISTS _dlib_targets)
+  target_include_directories(${_dlib_target} PUBLIC ${DLIB_PUBLIC_INCLUDE_DIRS})
+  target_compile_definitions(${_dlib_target}
+    PUBLIC ${DLIB_EXTRA_DEFINES} ${DLIB_MBEDTLS_DEFINES}
+    PRIVATE "DLIB_LOG_DOMAIN=\"DLIB\"")
+  defold_target_link_socket(${_dlib_target} "${TARGET_PLATFORM}" SCOPE PUBLIC)
+endforeach()
 if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$")
-  foreach(_fw IN ITEMS CFNetwork Security)
-    target_link_options(dlib_noasan PUBLIC "-Wl,-framework,${_fw}")
+  foreach(_dlib_target IN ITEMS dlib dlib_noasan)
+    target_link_options(${_dlib_target} PUBLIC "-Wl,-framework,CFNetwork" "-Wl,-framework,Security")
   endforeach()
 endif()
 
@@ -451,10 +463,22 @@ defold_add_sdk_headers_target(dlib_profile_sdk_headers
   FILES "${DLIB_CORE_DIR}/profile/profile.h"
   DEPENDS dlib)
 
+set(DLIB_SIMD_SDK_HEADERS
+  "${DLIB_CORE_DIR}/simd/simd.h"
+  "${DLIB_CORE_DIR}/simd/simd_neon.h"
+  "${DLIB_CORE_DIR}/simd/simd_scalar.h"
+  "${DLIB_CORE_DIR}/simd/simd_sse3.h"
+  "${DLIB_CORE_DIR}/simd/simd_wasm.h")
+defold_add_sdk_headers_target(dlib_simd_sdk_headers
+  DESTINATION include/dlib/simd
+  FILES ${DLIB_SIMD_SDK_HEADERS}
+  DEPENDS dlib)
+
 set(DLIB_SDK_HEADER_TARGETS
   dlib_public_sdk_headers
   dlib_http_sdk_headers
   dlib_profile_sdk_headers
+  dlib_simd_sdk_headers
   dlib_dmsdk_sdk_headers)
 defold_add_sdk_headers_target(dlib_dmsdk_sdk_headers
   DESTINATION sdk/include/dmsdk
@@ -467,6 +491,7 @@ add_custom_target(dlib_sdk_headers
 
 install(FILES ${DLIB_PUBLIC_HEADERS} DESTINATION include/dlib)
 install(FILES ${DLIB_HTTP_PUBLIC_HEADERS} DESTINATION include/dlib/http)
+install(FILES ${DLIB_SIMD_SDK_HEADERS} DESTINATION include/dlib/simd)
 
 install(FILES "${DLIB_CORE_DIR}/profile/profile.h" DESTINATION include/dlib/profile)
 install(DIRECTORY "${DLIB_SRC_DIR}/stb/" DESTINATION ext/include/stb FILES_MATCHING PATTERN "*.h")

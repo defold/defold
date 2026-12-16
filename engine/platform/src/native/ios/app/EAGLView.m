@@ -64,6 +64,12 @@ static void LogGLError(GLint err)
 
 
 @implementation EAGLView
+{
+    CGSize _framebufferBoundsSize;
+    CGFloat _framebufferScale;
+    NSDictionary* _framebufferProperties;
+    BOOL _canReuseFramebuffer;
+}
 
 @synthesize context;
 @synthesize auxContext;
@@ -157,7 +163,10 @@ static void LogGLError(GLint err)
 
     const GLenum discards[]  = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
     glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
-    glDiscardFramebufferEXT(GL_FRAMEBUFFER, 2, discards);
+    if (depthStencilRenderbuffer)
+    {
+        glDiscardFramebufferEXT(GL_FRAMEBUFFER, 2, discards);
+    }
 
     glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
     [context presentRenderbuffer:GL_RENDERBUFFER];
@@ -171,17 +180,58 @@ static void LogGLError(GLint err)
     [EAGLContext setCurrentContext: context];
 }
 
+- (void)didMoveToWindow
+{
+    // A reattached layer can need fresh storage even at the same pixel size.
+    _canReuseFramebuffer = NO;
+    [super didMoveToWindow];
+}
+
 - (void)layoutSubviews
 {
     [EAGLContext setCurrentContext:context];
+
+    // An inset-only layout must not present a blank frame. Compare the allocation
+    // inputs directly since EAGL chooses how to round fractional pixel sizes.
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    NSDictionary* properties = layer.drawableProperties;
+    if (_canReuseFramebuffer && CGSizeEqualToSize(layer.bounds.size, _framebufferBoundsSize) &&
+        layer.contentsScale == _framebufferScale &&
+        (properties == _framebufferProperties || [properties isEqual:_framebufferProperties]))
+    {
+        return;
+    }
+
     [self destroyFramebuffer];
-    [self createFramebuffer];
-    [self swapBuffers];
+    if ([self createFramebuffer])
+    {
+        [self swapBuffers];
+    }
 }
 
 - (GLuint) getViewFramebuffer
 {
     return viewFramebuffer;
+}
+
+- (void)updateDepthStencilAttachment
+{
+    if (dmNativeWin.depthBits && !depthStencilRenderbuffer)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
+        // Setup packed depth and stencil buffers
+        glGenRenderbuffers(1, &depthStencilRenderbuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, depthStencilRenderbuffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, [self getWindowWidth], [self getWindowHeight]);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthStencilRenderbuffer);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthStencilRenderbuffer);
+    }
+    else if (!dmNativeWin.depthBits && depthStencilRenderbuffer)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
+        glDeleteRenderbuffers(1, &depthStencilRenderbuffer);
+        depthStencilRenderbuffer = 0;
+    }
 }
 
 - (BOOL)createFramebuffer
@@ -191,7 +241,11 @@ static void LogGLError(GLint err)
 
     glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
     glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
-    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:(CAEAGLLayer*)self.layer];
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    _framebufferBoundsSize = layer.bounds.size;
+    _framebufferScale = layer.contentsScale;
+    _framebufferProperties = [layer.drawableProperties copy];
+    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, viewRenderbuffer);
 
     GLint backingWidth;
@@ -207,12 +261,7 @@ static void LogGLError(GLint err)
         dmNativeWin.windowSizeCallback( backingWidth, backingHeight );
     }
 
-    // Setup packed depth and stencil buffers
-    glGenRenderbuffers(1, &depthStencilRenderbuffer);
-    glBindRenderbuffer(GL_RENDERBUFFER, depthStencilRenderbuffer);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, backingWidth, backingHeight);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthStencilRenderbuffer);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthStencilRenderbuffer);
+    [self updateDepthStencilAttachment];
 
     if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
     {
@@ -220,11 +269,16 @@ static void LogGLError(GLint err)
         return NO;
     }
     CHECK_GL_ERROR
+    _canReuseFramebuffer = YES;
     return YES;
 }
 
 - (void)destroyFramebuffer
 {
+    _canReuseFramebuffer = NO;
+    [_framebufferProperties release];
+    _framebufferProperties = nil;
+
     if (viewFramebuffer)
     {
         glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
@@ -309,6 +363,9 @@ int  dmNativeOSOpenWindowOpenGL( int width, int height,
     {
         return GL_FALSE;
     }
+
+    // UIKit can create the view before the engine has read the window settings.
+    [g_EAGLView updateDepthStencilAttachment];
 
     // Width and height are set by the EAGLView
     dmNativeWin.width = [g_EAGLView getWindowWidth];

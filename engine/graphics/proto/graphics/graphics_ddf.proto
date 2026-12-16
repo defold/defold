@@ -222,6 +222,9 @@ message TextureImage
         TEXTURE_FORMAT_RGBA_ASTC_10X10   = 36;
         TEXTURE_FORMAT_RGBA_ASTC_12X10   = 37;
         TEXTURE_FORMAT_RGBA_ASTC_12X12   = 38;
+
+        TEXTURE_FORMAT_R32UI             = 39;
+        TEXTURE_FORMAT_RGBA32UI          = 40;
     }
 
     message Image
@@ -459,6 +462,10 @@ message ShaderDesc
         // Slot in the compiled HLSL root signature, after merging shared stage bindings.
         // Resource reflection order can differ from root parameter order.
         required uint32 root_parameter_index = 4;
+        // DXC's D3D_SRV_DIMENSION and D3D_RESOURCE_RETURN_TYPE for texture SRVs.
+        // Older binaries omit these fields (dimension zero is D3D_SRV_DIMENSION_UNKNOWN).
+        optional uint32 srv_dimension = 5;
+        optional uint32 srv_return_type = 6;
     }
 
     message HLSLShaderOutput

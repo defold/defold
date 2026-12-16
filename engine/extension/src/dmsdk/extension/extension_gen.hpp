@@ -111,10 +111,12 @@ namespace dmExtension
      * @name Param
      * @language C++
      * @member  PARAM_DT engine update delta time
+     * @member  PARAM_TIME accumulated engine simulation time
      */
     enum Param
     {
         PARAM_DT,
+        PARAM_TIME,
     };
 
     /*# 
@@ -284,6 +286,10 @@ namespace dmExtension
      * | Parameter | Description |
      * | --------- | ----------- |
      * | `PARAM_DT` | Current engine update delta in seconds, before collection-proxy time scaling. Zero outside the extension update callback. |
+     * | `PARAM_TIME` | Accumulated engine simulation time in seconds, including the current update, before collection-proxy time scaling. Matches the time supplied to shaders. Zero outside the extension update callback. |
+     *
+     * Simulation time follows the engine's timestep handling, including pauses and
+     * timestep clamping; it is not wall-clock elapsed time.
      * @name ParamsGetFloat
      * @language C++
      * @param params [type:const Params*] valid parameters for the current callback
@@ -984,6 +990,7 @@ namespace dmExtension
  * @name ExtensionParam
  * @language C
  * @member  EXTENSION_PARAM_DT engine update delta time
+ * @member  EXTENSION_PARAM_TIME accumulated engine simulation time
  */
 
 /*#
@@ -1010,6 +1017,10 @@ namespace dmExtension
  * | Parameter | Description |
  * | --------- | ----------- |
  * | `EXTENSION_PARAM_DT` | Current engine update delta in seconds, before collection-proxy time scaling. Zero outside the extension update callback. |
+ * | `EXTENSION_PARAM_TIME` | Accumulated engine simulation time in seconds, including the current update, before collection-proxy time scaling. Matches the time supplied to shaders. Zero outside the extension update callback. |
+ *
+ * Simulation time follows the engine's timestep handling, including pauses and
+ * timestep clamping; it is not wall-clock elapsed time.
  * @name ExtensionParamsGetFloat
  * @language C
  * @param params [type:const ExtensionParams*] valid parameters for the current callback

@@ -244,7 +244,7 @@ const float EPSILON = 0.000001f;
 
 using namespace dmVMath;
 
-template<bool ASYNCHRONOUS, uint32_t WORKER_COUNT = 1>
+template <bool ASYNCHRONOUS, uint32_t WORKER_COUNT = 1, bool DISABLE_DEPTH_STENCIL = false>
 class dmGraphicsTestT : public jc_test_base_class
 {
 public:
@@ -297,6 +297,7 @@ public:
         params.m_Fullscreen = false;
         params.m_PrintDeviceInfo = false;
         params.m_ContextAlphabits = 8;
+        params.m_DisableDepthStencil = DISABLE_DEPTH_STENCIL;
 
         m_Window = dmPlatform::NewWindow();
         dmPlatform::OpenWindow(m_Window, params);
@@ -312,6 +313,7 @@ public:
         dmGraphics::ContextParams context_params = dmGraphics::ContextParams();
         context_params.m_Window                  = m_Window;
         context_params.m_JobContext              = m_JobContext;
+        context_params.m_DisableDepthStencil     = params.m_DisableDepthStencil;
 
         m_Context = dmGraphics::NewContext(context_params);
         m_NullContext = (dmGraphics::NullContext*) m_Context;
@@ -339,6 +341,17 @@ class dmGraphicsSynchronousTest : public dmGraphicsTestT<false>
 {
 };
 
+#if !defined(DM_PLATFORM_VENDOR)
+// Headless engines must accept the HLSL shaders produced by default Windows builds.
+TEST_F(dmGraphicsTest, WindowsDefaultShaderLanguage)
+{
+    ASSERT_TRUE(dmGraphics::IsShaderLanguageSupported(m_Context, dmGraphics::ShaderDesc::LANGUAGE_HLSL_60, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX));
+    ASSERT_TRUE(dmGraphics::IsShaderLanguageSupported(m_Context, dmGraphics::ShaderDesc::LANGUAGE_HLSL_60, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT));
+    ASSERT_TRUE(dmGraphics::IsShaderLanguageSupported(m_Context, dmGraphics::ShaderDesc::LANGUAGE_HLSL_60, dmGraphics::ShaderDesc::SHADER_TYPE_COMPUTE));
+}
+
+#endif
+
 TEST_F(dmGraphicsTest, NewDeleteContext)
 {
     ASSERT_NE((void*)0, m_Context);
@@ -361,6 +374,48 @@ TEST_F(dmGraphicsTest, TestWindowState)
     ASSERT_TRUE(dmGraphics::GetWindowStateParam(m_Context, WINDOW_STATE_OPENED) ? true : false);
     dmGraphics::CloseWindow(m_Context);
     ASSERT_FALSE(dmGraphics::GetWindowStateParam(m_Context, WINDOW_STATE_OPENED));
+}
+
+// Zero-size requests expose the reported size while preserving backend buffers and reference dimensions.
+TEST_F(dmGraphicsTest, ZeroSizeWindowResize)
+{
+    uint32_t width = dmGraphics::GetWidth(m_Context);
+    uint32_t height = dmGraphics::GetHeight(m_Context);
+    void* color_buffer = m_NullContext->m_MainFrameBuffer.m_ColorBuffer[0];
+    const uint32_t sizes[][2] = { { 0, 0 }, { WIDTH, 0 }, { 0, HEIGHT } };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+    {
+        dmGraphics::SetWindowSize(m_Context, sizes[i][0], sizes[i][1]);
+        ASSERT_EQ(sizes[i][0], dmGraphics::GetWindowWidth(m_Context));
+        ASSERT_EQ(sizes[i][1], dmGraphics::GetWindowHeight(m_Context));
+        ASSERT_EQ(width, dmGraphics::GetWidth(m_Context));
+        ASSERT_EQ(height, dmGraphics::GetHeight(m_Context));
+        ASSERT_EQ(color_buffer, m_NullContext->m_MainFrameBuffer.m_ColorBuffer[0]);
+        dmGraphics::ResizeWindow(m_Context, sizes[i][0], sizes[i][1]);
+        ASSERT_EQ(sizes[i][0], m_ResizeData.m_Width);
+        ASSERT_EQ(sizes[i][1], m_ResizeData.m_Height);
+    }
+
+    dmGraphics::SetWindowSize(m_Context, WIDTH * 2, HEIGHT * 2);
+    ASSERT_EQ(WIDTH * 2, dmGraphics::GetWindowWidth(m_Context));
+    ASSERT_EQ(HEIGHT * 2, dmGraphics::GetWindowHeight(m_Context));
+}
+
+// Resize generations retain a zero-size interval even when the window returns to identical dimensions.
+TEST_F(dmGraphicsTest, WindowResizeGeneration)
+{
+    uint32_t original = dmPlatform::GetWindowResizeGeneration(m_Window);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
+    uint32_t invalid = dmPlatform::GetWindowResizeGeneration(m_Window);
+    ASSERT_NE(original, invalid);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
+    ASSERT_EQ(invalid, dmPlatform::GetWindowResizeGeneration(m_Window));
+    dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
+    uint32_t restored = dmPlatform::GetWindowResizeGeneration(m_Window);
+    ASSERT_NE(invalid, restored);
+    ASSERT_NE(original, restored);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
+    ASSERT_EQ(restored, dmPlatform::GetWindowResizeGeneration(m_Window));
 }
 
 TEST_F(dmGraphicsTest, TestWindowSize)
@@ -391,10 +446,14 @@ TEST_F(dmGraphicsTest, Flip)
     dmGraphics::Flip(m_Context);
 }
 
+// The default framebuffer stores all three clear values when no setting is supplied.
 TEST_F(dmGraphicsTest, Clear)
 {
+    ASSERT_FALSE(dmGraphics::ContextParams().m_DisableDepthStencil);
     const uint32_t flags = dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT;
     dmGraphics::Clear(m_Context, flags, 1, 1, 1, 1, 1.0f, 1);
+    ASSERT_EQ(1.0f, ((const float*)m_NullContext->m_MainFrameBuffer.m_DepthBuffer)[0]);
+    ASSERT_EQ(1u, ((const uint32_t*)m_NullContext->m_MainFrameBuffer.m_StencilBuffer)[0]);
     uint32_t width = WIDTH;
     uint32_t height = HEIGHT;
     uint32_t data_size = sizeof(uint32_t) * width * height;
@@ -571,9 +630,119 @@ TEST_F(dmGraphicsTest, HashInitializedVertexDeclarations)
     ASSERT_EQ(hashes[0], hashes[1]);
     ASSERT_NE(hashes[1], hashes[2]);
 
+    const uint32_t offsets[] = { 0, 16 };
+    dmGraphics::HVertexDeclaration padded = dmGraphics::NewVertexDeclaration(m_Context, stream_declaration, 24, offsets);
+    ASSERT_EQ(16u, padded->m_Streams[1].m_Offset);
+    ASSERT_EQ(24u, padded->m_Stride);
+    HashState32 state;
+    dmHashInit32(&state, false);
+    dmGraphics::HashVertexDeclaration(&state, padded);
+    ASSERT_EQ(hashes[2], dmHashFinal32(&state));
+    dmGraphics::DeleteVertexDeclaration(padded);
+
     dmGraphics::DeleteVertexDeclaration(declarations[0]);
     dmGraphics::DeleteVertexDeclaration(declarations[1]);
     dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
+}
+
+static dmGraphics::ShaderResourceBinding VertexInput(const char* name, uint16_t binding)
+{
+    dmGraphics::ShaderResourceBinding input = {};
+    input.m_NameHash = dmHashString64(name);
+    input.m_Binding = binding;
+    input.m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_VERTEX;
+    return input;
+}
+
+// Pipeline keys must distinguish reordered attributes, packed colors, normalization and instance stepping.
+TEST_F(dmGraphicsTest, VertexLayoutPipelineHash)
+{
+    using namespace dmGraphics;
+    struct Layout
+    {
+        const char*        m_First;
+        const char*        m_Second;
+        Type               m_Type;
+        uint32_t           m_Components;
+        bool               m_Normalize;
+        VertexStepFunction m_Step;
+    };
+    const Layout layouts[] = {
+        { "color", "tint",  TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "tint",  "color", TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_FLOAT,         3, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_UNSIGNED_BYTE, 4, false, VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_UNSIGNED_BYTE, 4, true,  VERTEX_STEP_FUNCTION_VERTEX },
+        { "color", "tint",  TYPE_FLOAT,         4, false, VERTEX_STEP_FUNCTION_INSTANCE },
+    };
+    dmArray<ShaderResourceBinding> inputs;
+    inputs.SetCapacity(2);
+    inputs.Push(VertexInput("color", 0));
+    inputs.Push(VertexInput("tint", 1));
+    dmArray<VertexDeclaration::Stream> resolved_streams;
+    dmhash_t hashes[DM_ARRAY_SIZE(layouts)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(layouts); ++i)
+    {
+        const Layout& layout = layouts[i];
+        HVertexStreamDeclaration streams = NewVertexStreamDeclaration(m_Context, layout.m_Step);
+        AddVertexStream(streams, layout.m_First, 4, TYPE_FLOAT, false);
+        AddVertexStream(streams, layout.m_Second, layout.m_Components, layout.m_Type, layout.m_Normalize);
+        HVertexDeclaration declaration = NewVertexDeclaration(m_Context, streams, 32);
+        VertexDeclaration resolved;
+        ResolveVertexDeclaration(declaration, inputs, resolved_streams, &resolved);
+        hashes[i] = resolved.m_PipelineHash;
+        for (uint32_t j = 0; j < i; ++j)
+        {
+            ASSERT_NE(hashes[j], hashes[i]);
+        }
+
+        DeleteVertexDeclaration(declaration);
+        DeleteVertexStreamDeclaration(streams);
+    }
+}
+
+// Trailing data must affect fixed-stride pipelines only through stride, even when declared as an unused stream.
+TEST_F(dmGraphicsTest, VertexLayoutPipelineStride)
+{
+    using namespace dmGraphics;
+    HVertexStreamDeclaration streams = NewVertexStreamDeclaration(m_Context);
+    AddVertexStream(streams, "position", 3, TYPE_FLOAT, false);
+    HVertexDeclaration declarations[4] = {
+        NewVertexDeclaration(m_Context, streams),
+        NewVertexDeclaration(m_Context, streams, 12),
+        NewVertexDeclaration(m_Context, streams, 16),
+    };
+    AddVertexStream(streams, "unused", 1, TYPE_FLOAT, false);
+    declarations[3] = NewVertexDeclaration(m_Context, streams);
+    dmArray<ShaderResourceBinding> inputs;
+    inputs.SetCapacity(1);
+    inputs.Push(VertexInput("position", 0));
+    dmArray<VertexDeclaration::Stream> resolved_streams;
+    dmhash_t layout_hashes[DM_ARRAY_SIZE(declarations)];
+    dmhash_t hashes[DM_ARRAY_SIZE(declarations)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        VertexDeclaration resolved;
+        ResolveVertexDeclaration(declarations[i], inputs, resolved_streams, &resolved);
+        layout_hashes[i] = resolved.m_PipelineHash;
+        HashState64 state;
+        dmHashInit64(&state, false);
+        HashVertexDeclarationWithStride(&state, &resolved);
+        hashes[i] = dmHashFinal64(&state);
+    }
+
+    ASSERT_EQ(hashes[0], hashes[1]);
+    ASSERT_NE(hashes[0], hashes[2]);
+    ASSERT_EQ(layout_hashes[0], layout_hashes[1]);
+    ASSERT_EQ(layout_hashes[0], layout_hashes[2]);
+    ASSERT_EQ(layout_hashes[2], layout_hashes[3]);
+    ASSERT_EQ(hashes[2], hashes[3]);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(declarations); ++i)
+    {
+        DeleteVertexDeclaration(declarations[i]);
+    }
+
+    DeleteVertexStreamDeclaration(streams);
 }
 
 // Each stream field must affect batching, including the upper bits of its name hash.
@@ -2852,6 +3021,50 @@ static inline dmGraphics::RenderTargetCreationParams InitializeRenderTargetParam
     SET_PARAM_DIM(p.m_StencilBufferParams, p.m_StencilBufferCreationParams);
     #undef SET_PARAM_DIM
     return p;
+}
+
+class ColorOnlyBackbufferTest : public dmGraphicsTestT<false, 1, true>
+{
+};
+
+// A mixed clear still writes color after resize, and a stencil-only clear preserves those pixels.
+TEST_F(ColorOnlyBackbufferTest, ClearAfterResize)
+{
+    using namespace dmGraphics;
+    SetWindowSize(m_Context, 13, 7);
+    const FrameBuffer& main = m_NullContext->m_MainFrameBuffer;
+    ASSERT_EQ((void*)0, main.m_DepthBuffer);
+    ASSERT_EQ((void*)0, main.m_StencilBuffer);
+    const uint32_t flags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    Clear(m_Context, flags, 12, 34, 56, 255, 0.25f, 3);
+    Clear(m_Context, BUFFER_TYPE_STENCIL_BIT, 0, 0, 0, 0, 0, 7);
+    ASSERT_EQ(0x0c2238ffu, ((const uint32_t*)main.m_ColorBuffer[0])[13 * 7 - 1]);
+}
+
+// Depth and stencil clears still reach an explicitly bound offscreen target, including after a round trip to the backbuffer.
+TEST_F(ColorOnlyBackbufferTest, OffscreenDepthStencil)
+{
+    using namespace dmGraphics;
+    RenderTargetCreationParams params = InitializeRenderTargetParams(2, 2);
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
+    params.m_DepthTexture = 1;
+    params.m_StencilTexture = 1;
+    const uint32_t flags = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    HRenderTarget target = NewRenderTarget(m_Context, flags, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    for (uint32_t i = 1; i <= 2; ++i)
+    {
+        SetRenderTarget(m_Context, target, RenderTargetBindingParams());
+        Clear(m_Context, flags, 0, 0, 0, 0, 0.25f * i, i);
+        const FrameBuffer* fb = m_NullContext->m_CurrentFrameBuffer;
+        SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+        Clear(m_Context, flags, 0, 0, 0, 0, 1.0f, 0);
+        ASSERT_EQ(0.25f * i, ((const float*)fb->m_DepthTextureBuffer)[3]);
+        ASSERT_EQ(i, ((const uint32_t*)fb->m_StencilTextureBuffer)[3]);
+    }
+
+    DeleteRenderTarget(m_Context, target);
 }
 
 TEST_F(dmGraphicsTest, TestRenderTargetSampleCountConformance)

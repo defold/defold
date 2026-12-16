@@ -28,7 +28,6 @@ import com.dynamo.liveupdate.proto.Manifest.PackageMetadata;
 import com.dynamo.liveupdate.proto.Manifest.ResourceEntry;
 import com.dynamo.liveupdate.proto.Manifest.ResourceEntryFlag;
 import com.dynamo.liveupdate.proto.Manifest.SignAlgorithm;
-import com.google.protobuf.ByteString;
 import org.apache.commons.io.FileUtils;
 import org.junit.Test;
 
@@ -52,7 +51,6 @@ public class ManifestTest {
     private static class ManifestInstance {
 
         public final String projectIdentifier = "Defold test";
-        public final String[] supportedEngineVersions = { "alpha", "beta", "gamma", "delta" };
         public final String[][] resources;
         public final ResourceGraph resourceGraph;
 
@@ -72,10 +70,6 @@ public class ManifestTest {
             manifestBuilder.setSignatureSignAlgorithm(SignAlgorithm.SIGN_RSA);
             manifestBuilder.setProjectIdentifier(projectIdentifier);
             manifestBuilder.setResourceGraph(this.resourceGraph);
-
-            for (String supportedEngineVersion : this.supportedEngineVersions) {
-                manifestBuilder.addSupportedEngineVersion(supportedEngineVersion);
-            }
 
             for (String[] entry : this.resources) {
                 byte[] data = entry[1].getBytes();
@@ -152,16 +146,6 @@ public class ManifestTest {
                 return ManifestBuilder.CryptographicOperations.createHashDigest(projectIdentifier.getBytes(), HashAlgorithm.HASH_SHA1);
             } catch (Exception exception) {
                 throw new RuntimeException("Unable to create hash for project identifier", exception);
-            }
-        }
-
-        public HashDigest supportedEngineVersionHash(int index) {
-            try {
-                HashDigest.Builder builder = HashDigest.newBuilder();
-                byte[] hash = ManifestBuilder.CryptographicOperations.hash(this.supportedEngineVersions[index].getBytes(), HashAlgorithm.HASH_SHA1);
-                return builder.setData(ByteString.copyFrom(hash)).build();
-            } catch (Exception exception) {
-                throw new RuntimeException("Unable to create hash for engine version", exception);
             }
         }
     }
@@ -272,9 +256,6 @@ public class ManifestTest {
         manifestBuilder.setSignatureHashAlgorithm(HashAlgorithm.HASH_SHA1);
         manifestBuilder.setSignatureSignAlgorithm(SignAlgorithm.SIGN_RSA);
         manifestBuilder.setResourceGraph(instance.resourceGraph);
-        for (String version : instance.supportedEngineVersions) {
-            manifestBuilder.addSupportedEngineVersion(version);
-        }
         for (String[] entry : instance.resources) {
             byte[] data = entry[1].getBytes();
             manifestBuilder.addResourceEntry(entry[0], data, data.length, data.length, ResourceEntryFlag.BUNDLED.getNumber());
@@ -296,27 +277,6 @@ public class ManifestTest {
         assertEquals(HashAlgorithm.HASH_SHA1, header.getSignatureHashAlgorithm());
         assertEquals(SignAlgorithm.SIGN_RSA, header.getSignatureSignAlgorithm());
         assertEquals(instance.projectIdentifierHash(), header.getProjectIdentifier());
-    }
-
-    @Test
-    public void testBuildManifest_SupportedEngineVersions() throws IOException {
-        ManifestInstance instance = new ManifestInstance();
-        ManifestData data = instance.manifestData;
-
-        assertEquals(4, data.getEngineVersionsCount());
-
-        for (int i = 0; i < instance.supportedEngineVersions.length; ++i) {
-            boolean foundMatch = false;
-            HashDigest expected = instance.supportedEngineVersionHash(i);
-            for (HashDigest candidate : data.getEngineVersionsList()) {
-                if (expected.equals(candidate)) {
-                    foundMatch = true;
-                    break;
-                }
-            }
-
-            assertTrue(foundMatch);
-        }
     }
 
     private void printDeps(ManifestData data, ResourceEntry searchFor) {

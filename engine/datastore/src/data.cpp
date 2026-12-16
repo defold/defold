@@ -441,22 +441,24 @@ HDataStoreContext DataStoreCreate(const DataStoreCreateParams* params)
 
 DataStoreResult DataStoreDestroy(HDataStoreContext store)
 {
-    dmMutex::Lock(store->m_Mutex);
-    if (store->m_ScheduleActive || store->m_ActiveQueries.Size())
     {
-        dmMutex::Unlock(store->m_Mutex);
-        return DATASTORE_RESULT_LOCKED;
+        DM_MUTEX_SCOPED_LOCK(store->m_Mutex);
+        if (store->m_ScheduleActive || store->m_ActiveQueries.Size())
+        {
+            return DATASTORE_RESULT_LOCKED;
+        }
+
+        assert(store->m_Queries.Empty());
+        while (store->m_Pools)
+        {
+            DeleteBlobPool(store->m_Pools);
+        }
+
+        for (uint32_t i = 0; i < store->m_Tables.Size(); ++i)
+        {
+            DeleteTable(store, store->m_Tables[i]);
+        }
     }
-    assert(store->m_Queries.Empty());
-    while (store->m_Pools)
-    {
-        DeleteBlobPool(store->m_Pools);
-    }
-    for (uint32_t i = 0; i < store->m_Tables.Size(); ++i)
-    {
-        DeleteTable(store, store->m_Tables[i]);
-    }
-    dmMutex::Unlock(store->m_Mutex);
     dmMutex::Delete(store->m_Mutex);
     DeleteRowPages(store);
     delete store;

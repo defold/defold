@@ -170,10 +170,13 @@
                           (if (acc k)
                             acc
                             (assoc! acc k (try
-                                            (let [mf (MessageFormat. v u-locale)]
+                                            (let [formatter
+                                                  (MessageFormat. v u-locale)]
                                               (fn format-message [arg]
                                                 (try
-                                                  (.format mf arg)
+                                                  ;; ICU formatters are mutable.
+                                                  (locking formatter
+                                                    (.format formatter arg))
                                                   (catch Exception e
                                                     (if (system/defold-dev?)
                                                       (str "!" k "! " (or (ex-message e) (.getSimpleName (class e))))
@@ -558,7 +561,9 @@
 (defonce/record Date [date]
   MessagePattern
   (format [_ state]
-    (.format ^DateFormat (.-date ^LocalizationState state) date)))
+    (let [^DateFormat formatter (.-date ^LocalizationState state)]
+      (locking formatter
+        (.format formatter date)))))
 
 (defn date
   "Create a date message pattern (e.g. 2025-09-17 or 09/17/25)

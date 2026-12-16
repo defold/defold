@@ -12,6 +12,10 @@ local divided_vector4 = vmath.vector4(1, 2, 3, 4) / 2
 
 local transform = vmath.matrix4_translation(position)
 
+-- Matrix4 material constants must be accepted by go.set without a type mismatch (#13988).
+go.set("#model", "matrix4_constant", transform)
+go.set("#model", "matrix4_constant", transform, {index = 1})
+
 ---@type matrix4
 local combined_transform = transform * vmath.matrix4()
 

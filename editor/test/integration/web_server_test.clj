@@ -45,6 +45,7 @@
             [util.http-server.types :as http-server.types]
             [util.path :as path])
   (:import [java.io BufferedReader ByteArrayInputStream ByteArrayOutputStream InputStreamReader OutputStream]
+           [java.lang ProcessHandle]
            [java.nio.charset StandardCharsets]
            [javafx.scene Scene]
            [javafx.scene.layout Region]
@@ -394,6 +395,13 @@
               (is (= "text/html; charset=utf-8" (get headers "content-type")))
               (is (string/includes? body "Defold Editor HTTP Server"))
               (is (string/includes? body "/openapi.json")))
+            (let [{:keys [status headers body]} @(http/request (str url "/info") :as :string)
+                  json-body (json/read-str body)]
+              (is (= 200 status))
+              (is (= "application/json" (get headers "content-type")))
+              (is (= (.pid (ProcessHandle/current)) (get json-body "pid")))
+              (is (contains? json-body "project_title"))
+              (is (not (contains? json-body "targets"))))
             (let [{:keys [status headers body]} @(http/request (str url "/openapi.json") :as :string)]
               (is (= 200 status))
               (is (= "application/json" (get headers "content-type")))
@@ -404,6 +412,7 @@
                 (is (contains? (get json-body "paths") "/console"))
                 (is (contains? (get json-body "paths") "/console/stream"))
                 (is (contains? (get json-body "paths") "/preview/{path}"))
+                (is (get-in json-body ["paths" "/info" "get" "responses" "200"]))
                 (let [get-ref (get-in json-body ["paths" "/ref" "get"])
                       param-names (into #{} (map #(get % "name")) (get get-ref "parameters"))]
                   (is get-ref)

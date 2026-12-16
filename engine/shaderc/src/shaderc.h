@@ -266,6 +266,10 @@ namespace dmShaderc
         // These point to a resource from one of the ShaderReflection list
         uint8_t     m_ShaderResourceSet;
         uint8_t     m_ShaderResourceBinding;
+
+        // D3D_SRV_DIMENSION and D3D_RESOURCE_RETURN_TYPE of a reflected texture SRV.
+        uint8_t     m_SrvDimension;
+        uint8_t     m_SrvReturnType;
     };
 
     struct MSLResourceMapping

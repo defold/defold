@@ -13,12 +13,13 @@
 # CONDITIONS OF ANY KIND, either express or implied. See the License for the
 # specific language governing permissions and limitations under the License.
 
-"""Render fontviewer's rendering modes and COLR/Slug demo. Requires a desktop GL context and Pillow.
+"""Render fontviewer's rendering modes and COLR/Slug demo. Requires a desktop graphics context and Pillow.
 
 Usage: python3 src/test/test_fontviewer_color.py /path/to/fontviewer
 """
 
 import argparse
+import os
 import pathlib
 import subprocess
 import sys
@@ -29,6 +30,19 @@ from PIL import Image, ImageChops
 
 VIEWER = None
 ROOT = pathlib.Path(__file__).resolve().parents[4]
+
+
+class FontViewerWindowTest(unittest.TestCase):
+    # Closing after rendering must leave the context available for graphics cleanup.
+    def test_deferred_window_close(self):
+        if VIEWER is None:
+            self.skipTest("Pass a fontviewer executable to run desktop window checks")
+        with tempfile.TemporaryDirectory(prefix="fontviewer-window-") as directory:
+            result = subprocess.run(
+                [str(VIEWER), "-t", "Window close"], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                env={**os.environ, "DEFOLD_TEST_AUTO_EXIT": "1", "DM_WINDOW_STATE": os.path.join(directory, "window")},
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class ColorEmojiTest(unittest.TestCase):
@@ -42,16 +56,21 @@ class ColorEmojiTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.serial = 0
 
-    def render(self, text, size=48, frames=None, mode="vector", font=None):
+    def render(self, text, size=48, frames=None, mode="vector", font=None, canvas=None):
         self.serial += 1
         output = pathlib.Path(self.directory.name) / f"{self.serial}.png"
-        command = [str(VIEWER), "-t", text, "-sz", str(size), "-o", str(output)]
+        # Windows narrow command-line arguments can lose emoji and other Unicode text.
+        source = output.with_suffix(".txt")
+        source.write_bytes(text.encode("utf-8"))
+        command = [str(VIEWER), "-tf", str(source), "-sz", str(size), "-o", str(output)]
         if font is not None:
             command += ["-f", str(ROOT / "engine/font/src/test/data" / font)]
         if mode is not None:
             command += ["--mode", mode]
         if frames is not None:
             command += ["--frames", str(frames)]
+        if canvas is not None:
+            command += ["--canvas", canvas]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         images = []
@@ -59,6 +78,11 @@ class ColorEmojiTest(unittest.TestCase):
             with Image.open(path) as image:
                 images.append(image.convert("RGB"))
         return images
+
+    # A small hidden window must still allow an export the size of the full layout.
+    def test_full_size_export(self):
+        image = self.render("Hello", canvas="1280x900")[0]
+        self.assertEqual((1280, 900), image.size)
 
     def test_unsupported_color_glyph_keeps_surrounding_text(self):
         normal = self.render("Hello 😀 world")[0]
@@ -251,7 +275,7 @@ class ColorEmojiTest(unittest.TestCase):
         self.assertGreater(blue_pixels(wide), blue_pixels(mixed))
 
     def test_rich_text_demo(self):
-        markup = (ROOT / "engine/font/src/test/data/markup.txt").read_text()
+        markup = (ROOT / "engine/font/src/test/data/markup.txt").read_text(encoding="utf-8")
         for mode in ("sdf", "bitmap", "vector"):
             with self.subTest(mode=mode):
                 images = self.render(markup, 20, frames=2, mode=mode)

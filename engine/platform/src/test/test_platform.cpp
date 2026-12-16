@@ -275,6 +275,7 @@ TEST(AndroidPlatform, LinkPlatformWindowAndroidSymbols)
 {
     ReferenceAndroidSymbol(&dmPlatform::AndroidVerifySurface);
     ReferenceAndroidSymbol(&dmPlatform::AndroidBeginFrame);
+    ReferenceAndroidSymbol(&dmPlatform::AndroidEndFrame);
     ReferenceAndroidSymbol(&dmPlatform::GetAndroidEGLContext);
     ReferenceAndroidSymbol(&dmPlatform::GetAndroidEGLSurface);
     ReferenceAndroidSymbol(&dmPlatform::GetAndroidJavaVM);

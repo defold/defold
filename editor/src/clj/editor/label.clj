@@ -90,13 +90,21 @@
 (defn- gen-render-data [^GL3 gl renderables render-args material-shader]
   (let [user-data (get-in renderables [0 :user-data])
         font-data (get-in user-data [:text-data :font-data])
-        text-entries (mapv (fn [r] (let [text-data (get-in r [:user-data :text-data])
-                                         alpha (get-in text-data [:color 3])]
-                                     (-> text-data
-                                         (assoc :world-transform (:world-transform r))
-                                         (update-in [:outline 3] * alpha)
-                                         (update-in [:shadow 3] * alpha))))
-                           renderables)
+
+        text-entries
+        (mapv (fn [renderable]
+                (let [text-data (get-in renderable [:user-data :text-data])
+                      alpha (get-in text-data [:color 3])
+
+                      animation-time
+                      (get-in renderable [:updatable :state :t] 0.0)]
+                  (-> text-data
+                      (assoc :world-transform (:world-transform renderable)
+                             :animation-time animation-time)
+                      (update-in [:outline 3] * alpha)
+                      (update-in [:shadow 3] * alpha))))
+              renderables)
+
         node-ids (into #{} (map :node-id) renderables)]
     (when font-data
       (font/request-render-data gl node-ids font-data text-entries render-args material-shader))))
@@ -181,8 +189,12 @@
 
 (g/defnk produce-scene
   [_node-id aabb size gpu-texture material-shader blend-mode pivot text-data arc-data arc-active]
-  (let [scene {:node-id _node-id
-               :aabb aabb}
+  (let [scene
+        {:node-id _node-id
+         :aabb aabb
+         :updatable (font/make-text-animation-updatable
+                      _node-id "Label" (:text-layout text-data))}
+
         font-map (get-in text-data [:font-data :font-map])
         material-shader (cond-> material-shader
                           (get-in text-data [:font-data :vector?]) font/with-vector-samplers)
@@ -221,14 +233,14 @@
         pb (reduce #(assoc %1 (first %2) (second %2)) pb (map (fn [[label res]] [label (resource/proj-path (get dep-resources res))]) (:dep-resources user-data)))]
     {:resource resource :content (protobuf/map->bytes Label$LabelDesc pb)}))
 
-(defn- font-size-error [node-id font-map font-size]
-  (when (:vector? font-map)
+(defn- font-size-error [node-id font-style-info font-size]
+  (when (:vector? font-style-info)
     (validation/prop-error :fatal node-id :font-size validation/prop-zero-or-below? font-size (properties/label-message :label :font-size))))
 
-(g/defnk produce-build-targets [_node-id resource font material save-value dep-build-targets font-map ^:try markup-error style font-size arc-error]
+(g/defnk produce-build-targets [_node-id resource font material save-value dep-build-targets font-style-info ^:try markup-error style font-size arc-error]
   (or arc-error
-      (font-size-error _node-id font-map font-size)
-      (font/style-error _node-id font-map style)
+      (font-size-error _node-id font-style-info font-size)
+      (font/style-error _node-id font-style-info style)
       (when (g/error-fatal? markup-error) markup-error)
       (when-let [errors (->> [[font :font font-message]
                               [material :material material-message]]
@@ -278,21 +290,25 @@
             (dynamic label (properties/label-dynamic :label :arc-angle))
             (dynamic tooltip (properties/tooltip-dynamic :label :arc-angle)))
   (property font-size g/Num (default (protobuf/default Label$LabelDesc :font-size))
-            (dynamic visible (g/fnk [font-data] (:vector? font-data)))
-            (dynamic error (g/fnk [_node-id font-size font-map]
-                             (font-size-error _node-id font-map font-size)))
+            (dynamic visible (g/fnk [^:try font-style-info]
+                               (and (not (g/error-value? font-style-info))
+                                    (boolean (:vector? font-style-info)))))
+            (dynamic error (g/fnk [_node-id font-size font-style-info]
+                             (font-size-error _node-id font-style-info font-size)))
             (dynamic label (properties/label-dynamic :label :font-size)))
   (property color types/Color (default (protobuf/default Label$LabelDesc :color))
             (dynamic label (properties/label-dynamic :label :color))
             (dynamic tooltip (properties/tooltip-dynamic :label :color)))
   (property outline types/Color (default (protobuf/default Label$LabelDesc :outline))
-            (dynamic read-only? (g/fnk [^:try font-map]
-                                  (not (font/supports-effect? font-map :outline))))
+            (dynamic read-only? (g/fnk [^:try font-style-info]
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :outline)))))
             (dynamic label (properties/label-dynamic :label :outline))
             (dynamic tooltip (properties/tooltip-dynamic :label :outline)))
   (property shadow types/Color (default (protobuf/default Label$LabelDesc :shadow))
-            (dynamic read-only? (g/fnk [^:try font-map]
-                                  (not (font/supports-effect? font-map :shadow))))
+            (dynamic read-only? (g/fnk [^:try font-style-info]
+                                  (or (g/error-value? font-style-info)
+                                      (not (font/supports-effect? font-style-info :shadow)))))
             (dynamic label (properties/label-dynamic :label :shadow))
             (dynamic tooltip (properties/tooltip-dynamic :label :shadow)))
   (property leading g/Num (default (protobuf/default Label$LabelDesc :leading))
@@ -314,8 +330,12 @@
   (property style g/Str (default "default")
             (dynamic label (properties/label-dynamic :font :style))
             (dynamic tooltip (properties/tooltip-dynamic :font :style))
-            (dynamic edit-type (g/fnk [font-map] (font/style-choices font-map)))
-            (dynamic error (g/fnk [_node-id font-map style] (font/style-error _node-id font-map style))))
+            (dynamic edit-type (g/fnk [^:try font-style-info]
+                                 (font/style-choices
+                                   (when-not (g/error-value? font-style-info)
+                                     font-style-info))))
+            (dynamic error (g/fnk [_node-id font-style-info style]
+                             (font/style-error _node-id font-style-info style))))
   (property font resource/Resource ; Always assigned in load-fn.
             (value (gu/passthrough font-resource))
             (set (fn [evaluation-context self old-value new-value]
@@ -323,6 +343,7 @@
                                             [:resource :font-resource]
                                             [:gpu-texture :gpu-texture]
                                             [:font-map :font-map]
+                                            [:font-style-info :font-style-info]
                                             [:font-data :font-data]
                                             [:build-targets :dep-build-targets])))
             (dynamic error (g/fnk [_node-id font]
@@ -353,6 +374,7 @@
   (input dep-build-targets g/Any :array)
   (input gpu-texture g/Any)
   (input font-map g/Any)
+  (input font-style-info g/Any)
   (input font-data font/FontData)
   (input material-shader ShaderLifecycle)
   (input material-samplers g/Any)
@@ -363,9 +385,9 @@
                               (and (not (g/error-value? arc-error))
                                    (not (zero? (double arc-angle))))))
   (output save-value g/Any :cached produce-save-value)
-  (output markup-error g/Any :cached (g/fnk [_node-id ^:try font-map text]
-                                       (when-not (g/error-value? font-map)
-                                         (font/markup-error _node-id :text font-map text))))
+  (output markup-error g/Any :cached (g/fnk [_node-id ^:try font-style-info text]
+                                       (when-not (g/error-value? font-style-info)
+                                         (font/markup-error _node-id :text font-style-info text))))
   (output text-layout g/Any :cached (g/fnk [size font-map font-data font-size text line-break leading tracking style arc-radius arc-angle ^:try arc-error]
                                       (font/layout-text (some-> font-map
                                                                 (assoc :style style)

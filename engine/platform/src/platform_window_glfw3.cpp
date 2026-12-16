@@ -15,6 +15,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include "window_desktop.h"
 #include "window.hpp"
 #include "platform_window_constants.h"
 #include "platform_window_glfw3.h"
@@ -30,18 +31,35 @@
 
 namespace dmPlatform
 {
-    // Gamepad callbacks are shared across all windows, so we need a
-    // shared struct to store 'global' data
     static struct PlatformContext
     {
+        dmArray<HWindow>            m_PendingCloseRequests;
+        HWindow                     m_GamepadCallbackWindow;
         FWindowGamepadEventCallback m_GamepadEventCallback;
         void*                      m_GamepadEventCallbackUserData;
+        uint32_t                    m_WindowCount;
     } g_GLFW3Context;
+
+    static void UpdateMouseScale(HWindow window)
+    {
+        if (window->m_Width > 0 && window->m_Height > 0 && window->m_WidthScreen > 0 && window->m_HeightScreen > 0)
+        {
+            window->m_MouseScaleX = (float) window->m_Width / (float) window->m_WidthScreen;
+            window->m_MouseScaleY = (float) window->m_Height / (float) window->m_HeightScreen;
+        }
+    }
 
     static void UpdateWindowSize(HWindow window)
     {
+        int width = window->m_Width;
+        int height = window->m_Height;
         glfwGetFramebufferSize(window->m_Window, &window->m_Width, &window->m_Height);
         glfwGetWindowSize(window->m_Window, &window->m_WidthScreen, &window->m_HeightScreen);
+        UpdateMouseScale(window);
+        if (width != window->m_Width || height != window->m_Height)
+        {
+            ++window->m_ResizeGeneration;
+        }
     }
 
     static void OnError(int error, const char* description)
@@ -73,14 +91,56 @@ namespace dmPlatform
         }
     }
 
+    static void CancelCloseRequest(HWindow window)
+    {
+        if (window->m_CloseRequestValid)
+        {
+            *window->m_CloseRequestValid = false;
+            window->m_CloseRequestValid = 0;
+        }
+
+        for (uint32_t i = 0; i < g_GLFW3Context.m_PendingCloseRequests.Size(); ++i)
+        {
+            if (g_GLFW3Context.m_PendingCloseRequests[i] == window)
+            {
+                g_GLFW3Context.m_PendingCloseRequests[i] = 0;
+            }
+        }
+    }
+
+    void RequestClose(HWindow window)
+    {
+        if (!window->m_Window || window->m_CloseRequestValid)
+        {
+            return;
+        }
+
+        CancelCloseRequest(window);
+        // Closing or deleting the original window invalidates this request, even if its handle is reused.
+        bool valid = true;
+        window->m_CloseRequestValid = &valid;
+        glfwSetWindowShouldClose(window->m_Window, GLFW_FALSE);
+        UpdateWindowPlacement(window, true);
+        const bool accepted = valid && TriggerCloseCallback(window);
+        if (valid)
+        {
+            window->m_CloseRequestValid = 0;
+            if (accepted)
+            {
+                CloseWindow(window);
+            }
+        }
+    }
+
     static void OnWindowClose(GLFWwindow* glfw_window)
     {
-        HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
-        UpdateWindowPlacement(window, true);
-        if (window->m_CloseCallback != 0x0)
+        // GLFW forbids destroying a window from inside its native event callback.
+        if (g_GLFW3Context.m_PendingCloseRequests.Full())
         {
-            window->m_CloseCallback(window->m_CloseCallbackUserData);
+            g_GLFW3Context.m_PendingCloseRequests.OffsetCapacity(4);
         }
+
+        g_GLFW3Context.m_PendingCloseRequests.Push((HWindow) glfwGetWindowUserPointer(glfw_window));
     }
 
     static void OnWindowPosition(GLFWwindow* glfw_window, int, int)
@@ -169,7 +229,7 @@ namespace dmPlatform
         }
     }
 
-    HWindow NewWindow()
+    bool InitGLFW()
     {
         glfwSetErrorCallback(OnError);
 
@@ -185,32 +245,47 @@ namespace dmPlatform
             if (glfwInit() == GL_FALSE)
             {
                 dmLogError("Could not initialize glfw.");
-                return 0;
+                return false;
             }
         }
     #else
         if (glfwInit() == GL_FALSE)
         {
             dmLogError("Could not initialize glfw.");
-            return 0;
+            return false;
         }
     #endif
 
+        return true;
+    }
+
+    HWindow NewWindow()
+    {
+        if (!InitGLFW())
+        {
+            return 0;
+        }
+
         dmWindow* wnd = new dmWindow;
         memset(wnd, 0, sizeof(dmWindow));
+        wnd->m_MouseScaleX = 1.0f;
+        wnd->m_MouseScaleY = 1.0f;
         glfwSetMonitorCallback(OnMonitor);
 
-        // Reset context
-        memset(&g_GLFW3Context, 0, sizeof(PlatformContext));
-
+        ++g_GLFW3Context.m_WindowCount;
         return wnd;
     }
 
     void DeleteWindow(HWindow window)
     {
-        DeleteWindowPlacement(window);
+        SetGamepadEventCallback(window, 0, 0);
+        CloseWindow(window);
         delete window;
-        glfwTerminate();
+        if (--g_GLFW3Context.m_WindowCount == 0)
+        {
+            glfwTerminate();
+            g_GLFW3Context.m_PendingCloseRequests.SetCapacity(0);
+        }
     }
 
     GLFWwindow* GetGLFWWindow(HWindow window)
@@ -258,6 +333,12 @@ namespace dmPlatform
 
     static WindowResult OpenWindowOpenGL(dmWindow* wnd, const WindowCreateParams& params)
     {
+        if (params.m_DisableDepthStencil)
+        {
+            glfwWindowHint(GLFW_DEPTH_BITS, 0);
+            glfwWindowHint(GLFW_STENCIL_BITS, 0);
+        }
+
         glfwWindowHint(GLFW_SAMPLES, params.m_Samples);
         WindowModeParams mode_params = GetWindowModeParams(params);
 
@@ -384,6 +465,11 @@ namespace dmPlatform
             case WINDOW_GRAPHICS_API_WEBGPU:
                 res = OpenWindowNoApi(window, params);
                 break;
+            case WINDOW_GRAPHICS_API_NULL:
+            {
+                // The null adapter requires the headless window backend.
+                return WINDOW_RESULT_WINDOW_OPEN_ERROR;
+            }
             default: assert(0);
         }
 
@@ -468,16 +554,28 @@ namespace dmPlatform
         return (uintptr_t) glfwGetProcAddress(proc_name);
     }
 
+    void SetWindowWillCloseCallback(HWindow window, WindowWillCloseCallback callback)
+    {
+        window->m_WillCloseCallback = callback;
+    }
+
     void CloseWindow(HWindow window)
     {
+        CancelCloseRequest(window);
         UpdateWindowPlacement(window, true);
         DeleteWindowPlacement(window);
-        UninstallWindowCloseHandlerNative(window);
-        glfwDestroyWindow(window->m_Window);
+        if (window->m_Window)
+        {
+            window->m_WillCloseCallback.Run();
+            UninstallWindowCloseHandlerNative(window);
+            glfwDestroyWindow(window->m_Window);
+        }
+
         if (window->m_AuxWindow)
         {
             glfwDestroyWindow(window->m_AuxWindow);
         }
+
         window->m_Window = 0;
         window->m_AuxWindow = 0;
         window->m_WindowOpened = 0;
@@ -487,6 +585,15 @@ namespace dmPlatform
     {
         glfwPollEvents();
         UpdateWindowPlacement(window, false);
+        for (uint32_t i = 0; i < g_GLFW3Context.m_PendingCloseRequests.Size(); ++i)
+        {
+            if (g_GLFW3Context.m_PendingCloseRequests[i])
+            {
+                RequestClose(g_GLFW3Context.m_PendingCloseRequests[i]);
+            }
+        }
+
+        g_GLFW3Context.m_PendingCloseRequests.SetSize(0);
     }
 
     void ShowWindow(HWindow window)
@@ -517,6 +624,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return (uint32_t) window->m_Height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
@@ -794,11 +906,10 @@ namespace dmPlatform
         // when we output input actions we do a similar scaling (see engine.cpp -> GOActionCallback)
         // And it seems like GLFW3 has changed the coordinate system into "screen coordinates"
         // instead of pixel coordinates.
-        float w_scale = (float) window->m_Width / (float) window->m_WidthScreen;
-        float h_scale = (float) window->m_Height / (float) window->m_HeightScreen;
+        UpdateMouseScale(window);
 
-        *x = (int32_t) (xpos * w_scale);
-        *y = (int32_t) (ypos * h_scale);
+        *x = (int32_t) (xpos * window->m_MouseScaleX);
+        *y = (int32_t) (ypos * window->m_MouseScaleY);
     }
 
     bool GetDeviceState(HWindow window, WindowDeviceState state, int32_t op1)
@@ -916,8 +1027,14 @@ namespace dmPlatform
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* user_data)
     {
+        if (!cb && g_GLFW3Context.m_GamepadCallbackWindow != window)
+        {
+            return;
+        }
+
+        g_GLFW3Context.m_GamepadCallbackWindow        = cb ? window : 0;
         g_GLFW3Context.m_GamepadEventCallback         = cb;
-        g_GLFW3Context.m_GamepadEventCallbackUserData = user_data;
+        g_GLFW3Context.m_GamepadEventCallbackUserData = cb ? user_data : 0;
     }
 
     int32_t TriggerCloseCallback(HWindow window)
@@ -929,92 +1046,4 @@ namespace dmPlatform
 
         return 1;
     }
-
-    const int PLATFORM_KEY_START           = 32;
-    const int PLATFORM_JOYSTICK_LAST       = GLFW_JOYSTICK_LAST;
-    const int PLATFORM_KEY_ESC             = GLFW_KEY_ESCAPE;
-    const int PLATFORM_KEY_F1              = GLFW_KEY_F1;
-    const int PLATFORM_KEY_F2              = GLFW_KEY_F2;
-    const int PLATFORM_KEY_F3              = GLFW_KEY_F3;
-    const int PLATFORM_KEY_F4              = GLFW_KEY_F4;
-    const int PLATFORM_KEY_F5              = GLFW_KEY_F5;
-    const int PLATFORM_KEY_F6              = GLFW_KEY_F6;
-    const int PLATFORM_KEY_F7              = GLFW_KEY_F7;
-    const int PLATFORM_KEY_F8              = GLFW_KEY_F8;
-    const int PLATFORM_KEY_F9              = GLFW_KEY_F9;
-    const int PLATFORM_KEY_F10             = GLFW_KEY_F10;
-    const int PLATFORM_KEY_F11             = GLFW_KEY_F11;
-    const int PLATFORM_KEY_F12             = GLFW_KEY_F12;
-    const int PLATFORM_KEY_UP              = GLFW_KEY_UP;
-    const int PLATFORM_KEY_DOWN            = GLFW_KEY_DOWN;
-    const int PLATFORM_KEY_LEFT            = GLFW_KEY_LEFT;
-    const int PLATFORM_KEY_RIGHT           = GLFW_KEY_RIGHT;
-    const int PLATFORM_KEY_LSHIFT          = GLFW_KEY_LEFT_SHIFT;
-    const int PLATFORM_KEY_RSHIFT          = GLFW_KEY_RIGHT_SHIFT;
-    const int PLATFORM_KEY_LCTRL           = GLFW_KEY_LEFT_CONTROL;
-    const int PLATFORM_KEY_RCTRL           = GLFW_KEY_RIGHT_CONTROL;
-    const int PLATFORM_KEY_LALT            = GLFW_KEY_LEFT_ALT;
-    const int PLATFORM_KEY_RALT            = GLFW_KEY_RIGHT_ALT;
-    const int PLATFORM_KEY_TAB             = GLFW_KEY_TAB;
-    const int PLATFORM_KEY_ENTER           = GLFW_KEY_ENTER;
-    const int PLATFORM_KEY_BACKSPACE       = GLFW_KEY_BACKSPACE;
-    const int PLATFORM_KEY_INSERT          = GLFW_KEY_INSERT;
-    const int PLATFORM_KEY_DEL             = GLFW_KEY_DELETE;
-    const int PLATFORM_KEY_PAGEUP          = GLFW_KEY_PAGE_UP;
-    const int PLATFORM_KEY_PAGEDOWN        = GLFW_KEY_PAGE_DOWN;
-    const int PLATFORM_KEY_HOME            = GLFW_KEY_HOME;
-    const int PLATFORM_KEY_END             = GLFW_KEY_END;
-    const int PLATFORM_KEY_KP_0            = GLFW_KEY_KP_0;
-    const int PLATFORM_KEY_KP_1            = GLFW_KEY_KP_1;
-    const int PLATFORM_KEY_KP_2            = GLFW_KEY_KP_2;
-    const int PLATFORM_KEY_KP_3            = GLFW_KEY_KP_3;
-    const int PLATFORM_KEY_KP_4            = GLFW_KEY_KP_4;
-    const int PLATFORM_KEY_KP_5            = GLFW_KEY_KP_5;
-    const int PLATFORM_KEY_KP_6            = GLFW_KEY_KP_6;
-    const int PLATFORM_KEY_KP_7            = GLFW_KEY_KP_7;
-    const int PLATFORM_KEY_KP_8            = GLFW_KEY_KP_8;
-    const int PLATFORM_KEY_KP_9            = GLFW_KEY_KP_9;
-    const int PLATFORM_KEY_KP_DIVIDE       = GLFW_KEY_KP_DIVIDE;
-    const int PLATFORM_KEY_KP_MULTIPLY     = GLFW_KEY_KP_MULTIPLY;
-    const int PLATFORM_KEY_KP_SUBTRACT     = GLFW_KEY_KP_SUBTRACT;
-    const int PLATFORM_KEY_KP_ADD          = GLFW_KEY_KP_ADD;
-    const int PLATFORM_KEY_KP_DECIMAL      = GLFW_KEY_KP_DECIMAL;
-    const int PLATFORM_KEY_KP_EQUAL        = GLFW_KEY_KP_EQUAL;
-    const int PLATFORM_KEY_KP_ENTER        = GLFW_KEY_KP_ENTER;
-    const int PLATFORM_KEY_KP_NUM_LOCK     = GLFW_KEY_NUM_LOCK;
-    const int PLATFORM_KEY_CAPS_LOCK       = GLFW_KEY_CAPS_LOCK;
-    const int PLATFORM_KEY_SCROLL_LOCK     = GLFW_KEY_SCROLL_LOCK;
-    const int PLATFORM_KEY_PAUSE           = GLFW_KEY_PAUSE;
-    const int PLATFORM_KEY_LSUPER          = GLFW_KEY_LEFT_SUPER;
-    const int PLATFORM_KEY_RSUPER          = GLFW_KEY_RIGHT_SUPER;
-    const int PLATFORM_KEY_MENU            = GLFW_KEY_MENU;
-    const int PLATFORM_KEY_BACK            = -1; // Android only - back button support
-    const int PLATFORM_MOUSE_BUTTON_LEFT   = GLFW_MOUSE_BUTTON_LEFT;
-    const int PLATFORM_MOUSE_BUTTON_MIDDLE = GLFW_MOUSE_BUTTON_MIDDLE;
-    const int PLATFORM_MOUSE_BUTTON_RIGHT  = GLFW_MOUSE_BUTTON_RIGHT;
-    const int PLATFORM_MOUSE_BUTTON_1      = GLFW_MOUSE_BUTTON_1;
-    const int PLATFORM_MOUSE_BUTTON_2      = GLFW_MOUSE_BUTTON_2;
-    const int PLATFORM_MOUSE_BUTTON_3      = GLFW_MOUSE_BUTTON_3;
-    const int PLATFORM_MOUSE_BUTTON_4      = GLFW_MOUSE_BUTTON_4;
-    const int PLATFORM_MOUSE_BUTTON_5      = GLFW_MOUSE_BUTTON_5;
-    const int PLATFORM_MOUSE_BUTTON_6      = GLFW_MOUSE_BUTTON_6;
-    const int PLATFORM_MOUSE_BUTTON_7      = GLFW_MOUSE_BUTTON_7;
-    const int PLATFORM_MOUSE_BUTTON_8      = GLFW_MOUSE_BUTTON_8;
-
-    const int PLATFORM_JOYSTICK_1          = GLFW_JOYSTICK_1;
-    const int PLATFORM_JOYSTICK_2          = GLFW_JOYSTICK_2;
-    const int PLATFORM_JOYSTICK_3          = GLFW_JOYSTICK_3;
-    const int PLATFORM_JOYSTICK_4          = GLFW_JOYSTICK_4;
-    const int PLATFORM_JOYSTICK_5          = GLFW_JOYSTICK_5;
-    const int PLATFORM_JOYSTICK_6          = GLFW_JOYSTICK_6;
-    const int PLATFORM_JOYSTICK_7          = GLFW_JOYSTICK_7;
-    const int PLATFORM_JOYSTICK_8          = GLFW_JOYSTICK_8;
-    const int PLATFORM_JOYSTICK_9          = GLFW_JOYSTICK_9;
-    const int PLATFORM_JOYSTICK_10         = GLFW_JOYSTICK_10;
-    const int PLATFORM_JOYSTICK_11         = GLFW_JOYSTICK_11;
-    const int PLATFORM_JOYSTICK_12         = GLFW_JOYSTICK_12;
-    const int PLATFORM_JOYSTICK_13         = GLFW_JOYSTICK_13;
-    const int PLATFORM_JOYSTICK_14         = GLFW_JOYSTICK_14;
-    const int PLATFORM_JOYSTICK_15         = GLFW_JOYSTICK_15;
-    const int PLATFORM_JOYSTICK_16         = GLFW_JOYSTICK_16;
 }

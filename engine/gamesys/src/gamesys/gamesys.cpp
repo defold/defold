@@ -119,6 +119,12 @@ namespace dmGameSystem
     const dmhash_t PROP_TILE_SOURCE = dmHashString64("tile_source");
     const dmhash_t PROP_ANIMATION   = dmHashString64("animation");
 
+    static bool IsRenderResourceDestroyOwner(void* context)
+    {
+        dmRender::HRenderExecution execution = dmRender::GetRenderExecution((dmRender::HRenderContext)context);
+        return dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER);
+    }
+
     dmResource::Result RegisterResourceTypes(dmResource::HFactory factory, dmRender::HRenderContext render_context, dmInput::HContext input_context, PhysicsContext* physics_context, ModelContext* model_context)
     {
         dmResource::Result e;
@@ -170,6 +176,20 @@ namespace dmGameSystem
         REGISTER_RESOURCE_TYPE("display_profilesc", render_context, 0, ResDisplayProfilesCreate, 0, ResDisplayProfilesDestroy, ResDisplayProfilesRecreate);
 
 #undef REGISTER_RESOURCE_TYPE
+
+        // Final release clears inherited bindings on the inline render owner.
+        const char* bound_types[] = { MATERIAL_EXT, "computec", RENDER_TARGET_EXT };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(bound_types); ++i)
+        {
+            HResourceType type;
+            e = dmResource::GetTypeFromExtension(factory, bound_types[i], &type);
+            if (e != dmResource::RESULT_OK)
+            {
+                return e;
+            }
+
+            dmResource::SetResourceDestroyOwner(type, IsRenderResourceDestroyOwner);
+        }
 
         return e;
     }
@@ -339,9 +359,10 @@ namespace dmGameSystem
             sprite_context, collection_proxy_context, factory_context, collectionfactory_context, model_context, label_context);
     }
 
-    bool Initialize(HContext context, dmConfigFile::HConfig config)
+    bool Initialize(HContext context, const InitializeParams& init_params)
     {
         const ContextParams& params = context->m_Params;
+        dmConfigFile::HConfig config = init_params.m_Config;
         context->m_SpriteContext.m_RenderContext = params.m_RenderContext;
         context->m_SpriteContext.m_Factory = params.m_Factory;
         context->m_SpriteContext.m_MaxSpriteCount = dmConfigFile::GetInt(config, "sprite.max_count", 128);
@@ -361,20 +382,20 @@ namespace dmGameSystem
         context->m_CollectionProxyContext.m_MaxCollectionProxyCount = dmConfigFile::GetInt(config, COLLECTION_PROXY_MAX_COUNT_KEY, 8);
 
         context->m_FactoryContext.m_Factory = params.m_Factory;
-        context->m_FactoryContext.m_ScriptContext = params.m_ScriptContext;
+        context->m_FactoryContext.m_ScriptContext = init_params.m_ScriptContext;
         context->m_FactoryContext.m_MaxFactoryCount = dmConfigFile::GetInt(config, FACTORY_MAX_COUNT_KEY, 128);
 
         context->m_CollectionFactoryContext.m_Factory = params.m_Factory;
-        context->m_CollectionFactoryContext.m_ScriptContext = params.m_ScriptContext;
+        context->m_CollectionFactoryContext.m_ScriptContext = init_params.m_ScriptContext;
         context->m_CollectionFactoryContext.m_MaxCollectionFactoryCount = dmConfigFile::GetInt(config, COLLECTION_FACTORY_MAX_COUNT_KEY, 128);
 
         dmResource::Result resource_result = RegisterResourceTypes(params.m_Factory, params.m_RenderContext,
-            params.m_InputContext, params.m_PhysicsContext, &context->m_ModelContext);
+            init_params.m_InputContext, init_params.m_PhysicsContext, &context->m_ModelContext);
         if (resource_result != dmResource::RESULT_OK)
             return false;
 
         dmGameObject::Result component_result = RegisterComponentTypesInternal(context, params.m_Factory,
-            params.m_Register, params.m_RenderContext, params.m_PhysicsContext, &context->m_SpriteContext,
+            params.m_Register, params.m_RenderContext, init_params.m_PhysicsContext, &context->m_SpriteContext,
             &context->m_CollectionProxyContext, &context->m_FactoryContext, &context->m_CollectionFactoryContext,
             &context->m_ModelContext, &context->m_LabelContext);
         if (component_result != dmGameObject::RESULT_OK)

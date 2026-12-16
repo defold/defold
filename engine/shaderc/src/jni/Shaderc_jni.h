@@ -98,6 +98,8 @@ struct HLSLResourceMappingJNI {
     jfieldID rootParameterIndex;
     jfieldID shaderResourceSet;
     jfieldID shaderResourceBinding;
+    jfieldID srvDimension;
+    jfieldID srvReturnType;
 };
 struct MSLResourceMappingJNI {
     jclass cls;

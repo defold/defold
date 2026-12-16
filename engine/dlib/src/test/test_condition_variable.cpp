@@ -29,7 +29,7 @@ TEST(dmConditionVariable, NotifyWithoutWaiters)
     dmConditionVariable::Delete(condition);
 }
 
-#if !defined(DM_NO_THREAD_SUPPORT)
+#if defined(DM_HAS_THREADS)
 struct ThreadArg
 {
     dmMutex::HMutex m_Mutex;

@@ -51,6 +51,22 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(0, quality['actual']['edge_rmse'])
         self.assertLess(quality['actual']['edge_rmse'], quality['stable']['edge_rmse'])
 
+    # Sharing a fixture must keep fonts and scales separate and measure every new capture.
+    def test_quality_checks_each_capture_against_its_own_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for source, scale in (('ttf', .5), ('otf', .5), ('ttf', 1), ('ttf', .5)):
+                with self.subTest(source=source, scale=scale):
+                    case = {'source': source + '_sdf', 'edge_scale': scale, 'size': 32}
+                    oracle = font_coverage.reference(source, scale)
+                    shifted = ImageChops.offset(oracle, 8, 0)
+                    quality, failures = font_coverage.compare_quality(shifted, oracle, case, Path(directory))
+                    self.assertTrue(failures)
+                    self.assertEqual(0, quality['stable']['centroid_error_pixels'])
+                    self.assertAlmostEqual(1, quality['actual']['centroid_error_pixels'])
+                    quality, failures = font_coverage.compare_quality(oracle, shifted, case, Path(directory))
+                    self.assertEqual([], failures)
+                    self.assertEqual(0, quality['actual']['edge_rmse'])
+
     def test_quality_rejects_lost_opacity_blur_and_displacement(self):
         oracle = font_coverage.reference('ttf', 1)
         case = {'source': 'ttf_sdf', 'edge_scale': 1, 'size': 32}
@@ -195,7 +211,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], destination, {})
         stable.unlink()
         for page in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            contents = page.read_text()
+            contents = page.read_text(encoding="utf-8")
             self.assertEqual(3, contents.count('<img '))
             self.assertIn('<figcaption>Actual</figcaption>', contents)
             self.assertIn('<figcaption>Reference</figcaption>', contents)
@@ -224,7 +240,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], output, {})
         case_page = next((output / 'cases').glob('*/index.html'))
         for page in (output / 'index.html', case_page):
-            html = page.read_text()
+            html = page.read_text(encoding="utf-8")
             self.assertEqual(3, html.count('class="zoomed" style="width: 512px"'))
             self.assertIn('image-rendering: pixelated', html)
             self.assertIn('Reference · native', html)
@@ -242,7 +258,7 @@ class ReportTest(unittest.TestCase):
         destination = self.root / 'quality-failure'
         report.build_report([result], destination, {})
         for path in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            page = path.read_text()
+            page = path.read_text(encoding="utf-8")
             self.assertEqual(3, page.count('<img '))
             self.assertIn('Independent coverage quality: FAIL', page)
             self.assertIn('Error (lower is better)', page)
@@ -836,6 +852,28 @@ class FontImageReportTest(unittest.TestCase):
                 self.assertIn('--case '+case['id'],page.read_text(encoding="utf-8"))
                 self.assertTrue((page.parent/'actual.png').exists())
                 self.assertTrue((page.parent/'difference.png').exists())
+
+    # Interrupted captures must flag only the broken metadata and still report the next valid backend.
+    def test_incomplete_capture_metadata(self):
+        case = report.cases(False, False)[0]
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            for configuration, data in [('legacy-plain', ''), ('legacy-rich', '{"backend":"dx12"}'),
+                                        ('full-plain', '{"backend":'), ('full-rich', '{"backend":"dx12"}')]:
+                image = root/'images'/configuration/(case['id']+'.png')
+                reference = root/'src/test/data/reference'/configuration/image.name
+                image.parent.mkdir(parents=True)
+                reference.parent.mkdir(parents=True)
+                Image.new('RGB', (8, 8), 'white').save(image)
+                shutil.copyfile(image, reference)
+                image.with_suffix('.json').write_text(data, encoding='utf-8')
+            with mock.patch.object(report, 'FONT_ROOT', root), mock.patch.object(report, 'cases', return_value=[case]):
+                summary = report.build_reports(root/'images', root/'report', {}, False)
+            self.assertEqual(2, summary['errors'])
+            self.assertEqual(2, summary['passed'])
+            results = json.loads((root/'report/results.json').read_text(encoding='utf-8'))
+            self.assertEqual('dx12', results['metadata']['backend'])
+            self.assertIn('Invalid capture metadata', (root/'report/index.html').read_text(encoding='utf-8'))
 
     # Missing captures must fail every declared case instead of hiding absent output.
     def test_missing_images_finish_a_failure_report(self):

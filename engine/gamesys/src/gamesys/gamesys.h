@@ -42,6 +42,16 @@ namespace dmGameSystem
     typedef Context* HContext;
     struct ComponentRenderType;
 
+    /**
+     * Begin a synchronous resource change. Captured rendering waits for accepted frames
+     * to finish, but rejects changes after capture has already started in this frame.
+     * Legacy inline setters still take effect immediately. Call EndResourceMutation after success.
+     */
+    dmResource::Result BeginResourceMutation(HContext context);
+
+    /** Finish a synchronous resource change and allow frame capture again. */
+    void EndResourceMutation(HContext context);
+
     /// Config key to use for tweaking maximum number of collision objects
     extern const char* PHYSICS_MAX_COLLISION_OBJECTS_KEY;
     /// Config key to use for tweaking maximum number of collisions reported
@@ -93,6 +103,7 @@ namespace dmGameSystem
         PHYSICS_ENGINE_NONE,
         PHYSICS_ENGINE_BOX2D,
         PHYSICS_ENGINE_BULLET3D,
+        PHYSICS_ENGINE_BOX3D,
     };
 
     struct CollisionWorld;
@@ -235,10 +246,10 @@ namespace dmGameSystem
 
     struct RenderScriptPrototype
     {
-        dmArray<void*>                  m_RenderResources;
-        dmhash_t                        m_NameHash;
-        dmRender::HRenderScriptInstance m_Instance;
-        dmRender::HRenderScript         m_Script;
+        dmArray<void*>                       m_RenderResources;
+        dmhash_t                             m_NameHash;
+        dmRender::HRenderScriptInstance      m_Instance;
+        dmRender::HRenderScript              m_Script;
     };
 
     struct SpriteContext
@@ -315,23 +326,31 @@ namespace dmGameSystem
     };
 
     /**
-     * Borrowed services for a game-system instance. The context owns its built-in
-     * component contexts and render bridge, not these services. Internal, not an SDK API.
+     * Services needed to create gamesys before scripting and extension initialization.
+     * The context borrows these services. Internal, not an SDK API.
      */
     struct ContextParams
     {
         dmResource::HFactory     m_Factory;
         dmGameObject::HRegister  m_Register;
         dmRender::HRenderContext m_RenderContext;
-        dmScript::HContext       m_ScriptContext;
-        dmInput::HContext        m_InputContext;
-        PhysicsContext*          m_PhysicsContext;
+    };
+
+    /** Services needed later, when registering built-in resource and component types. */
+    struct InitializeParams
+    {
+        dmConfigFile::HConfig m_Config;
+        dmScript::HContext    m_ScriptContext;
+        dmInput::HContext     m_InputContext;
+        PhysicsContext*       m_PhysicsContext;
     };
 
     /**
-     * Create game-system state on the game owner, before registering component types.
-     * Creates no production thread. A renderer allocates bounded complete-frame storage,
-     * including when no component opts into render-input capture yet.
+     * Create game-system state and connect resource loading to the graphics service.
+     * Call before extension initialization; scripting, input and physics are not needed
+     * yet. Creates frame storage but no production thread or built-in component types.
+     * Call Finalize and DeleteContext even if Initialize is never reached.
+     * The renderer must outlive the resource factory, including after Finalize.
      * @param params Borrowed services, kept alive through Finalize
      * @return New context, or null on render-bridge allocation failure
      */
@@ -343,10 +362,10 @@ namespace dmGameSystem
      * A failed initialization still requires Finalize and DeleteContext; the resource
      * factory and register retain any types already registered for normal shutdown.
      * @param context Game-system instance
-     * @param config Project configuration, read only during initialization
+     * @param params Later services used by built-in types; configuration is read only here
      * @return True on success, false on registration failure
      */
-    bool Initialize(HContext context, dmConfigFile::HConfig config);
+    bool Initialize(HContext context, const InitializeParams& params);
 
     /**
      * Register a component and optional render-input callbacks together, before worlds exist.
@@ -372,11 +391,15 @@ namespace dmGameSystem
      * before PreRender and component capture, following a successful BeginFrame.
      * With captured inputs, the frame currently being rendered is left unchanged.
      * Legacy inline rendering also updates the renderer's time and clears submitted lights.
+     * When present_inline is true, keep captured-resource changes blocked until
+     * PresentFrame finishes the inline frame. This call does not present the frame.
      * @param context Game-system instance with a renderer
      * @param time Accumulated simulation time
      * @param dt Simulation delta time
+     * @param present_inline True if the game owner will call PresentFrame; false if
+     *                       the render executor presents or no presentation is needed
      */
-    void BeginRender(HContext context, float time, float dt);
+    void BeginRender(HContext context, float time, float dt, bool present_inline);
 
     /**
      * Capture component inputs after final transforms and PreRender, before PostUpdate
@@ -420,6 +443,10 @@ namespace dmGameSystem
      * @param context Game-system instance with a renderer
      */
     void EndRender(HContext context);
+
+    /** Finish inline rendering and allow resource changes again. Flip only if
+     * graphics began a frame, even if the surface has since become invalid. */
+    void PresentFrame(HContext context, bool frame_begun);
 
     /**
      * Finish the frame after drawing, including frames where drawing was skipped. Performs

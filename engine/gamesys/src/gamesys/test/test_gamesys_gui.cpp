@@ -16,7 +16,9 @@
 #include <dlib/atomic.h>
 #include "../geometry.h"
 #include <dlib/thread.h>
+#include <dmsdk/gameobject/res_collection.h>
 #include <font/render/text_arc.h>
+#include <script/script_instance.h>
 
 using namespace dmVMath;
 
@@ -399,6 +401,118 @@ TEST_F(GuiTest, GetSetMaterialConstants)
 {
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/gui/get_set_material_constants.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
     ASSERT_NE(0, go);
+}
+
+// Each GUI world has its own collection before any GUI components are created.
+TEST_F(GuiTest, WorldCollectionBeforeComponentCreation)
+{
+    dmGameObject::HCollection second_collection = dmGameObject::NewCollection("second_gui", m_Factory, m_Register, 1, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, second_collection);
+
+    const dmGameObject::HCollection collections[] = { m_Collection, second_collection };
+    const uint32_t type_index = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(collections); ++i)
+    {
+        dmGameSystem::GuiWorld* world = (dmGameSystem::GuiWorld*)dmGameObject::GetWorld(collections[i], type_index);
+        ASSERT_NE((void*)0, world);
+        EXPECT_EQ(0u, world->m_Components.Size());
+        EXPECT_EQ(collections[i], world->m_Collection);
+    }
+
+    dmGameObject::DeleteCollection(second_collection);
+}
+
+// A GUI created before its owner is named must cache the assigned URL at init.
+TEST_F(GuiTest, ScriptURLWithLateOwnerIdentifier)
+{
+    dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/gui/valid_gui.goc");
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmGameSystem::GuiComponent* component = GetGuiComponent(m_Collection);
+    ASSERT_NE((void*)0, component);
+    dmScript::ScriptInstance* script = dmGui::GetSceneScriptInstance(component->m_Scene);
+    ASSERT_EQ(0, dmScript::GetURL(script).m_Socket);
+
+    dmhash_t id = dmHashString64("/panel");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, id));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const dmMessage::URL& url = dmScript::GetURL(script);
+    ASSERT_EQ(dmGameObject::GetMessageSocket(m_Collection), url.m_Socket);
+    ASSERT_EQ(id, url.m_Path);
+    ASSERT_EQ(dmHashString64("gui"), url.m_Fragment);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Reload callbacks must see the reattached GUI socket, including for a scene spawned into a finalized collection.
+TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
+{
+    dmGameObjectDDF::InstanceDesc panel = {};
+    panel.m_Id = "/panel";
+    panel.m_Prototype = "/gui/valid_gui.goc";
+    panel.m_Rotation = Quat::identity();
+    panel.m_Scale = 1.0f;
+    dmGameObjectDDF::CollectionDesc desc = {};
+    desc.m_Name = "original";
+    desc.m_Instances.m_Data = &panel;
+    desc.m_Instances.m_Count = 1;
+    dmArray<uint8_t> buffer;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, desc.m_DDFDescriptor, buffer));
+
+    const char* path = "/gui/reload.collectionc";
+    dmGameObject::CollectionResource* resource;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, path, buffer.Begin(), buffer.Size(), (void**)&resource));
+    dmGameObject::HCollection collection = dmGameObject::ResCollectionGetCollection(resource);
+    dmGui::HScene scene = GetGuiComponent(collection)->m_Scene;
+    const char code[] = "function on_reload(self) observed_gui_url = msg.url() end";
+    dmLuaDDF::LuaSource source = {};
+    source.m_Filename = "@/gui/valid.gui_script";
+    source.m_Script.m_Data = (uint8_t*)code;
+    source.m_Script.m_Count = sizeof(code) - 1;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(dmGui::GetSceneScript(scene), &source));
+
+    panel.m_Prototype = "/gui/missing.goc";
+    const char* names[] = { "before_init", "active", "after_final", "spawned" };
+    const char* owner = "/panel";
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(names); ++i)
+    {
+        if (i == 1)
+        {
+            ASSERT_TRUE(dmGameObject::Init(collection));
+        }
+        else if (i == 2)
+        {
+            ASSERT_TRUE(dmGameObject::Final(collection));
+        }
+        else if (i == 3)
+        {
+            owner = "/spawned";
+            dmGameObject::HInstance go = Spawn(m_Factory, collection, "/gui/valid_gui.goc", dmHashString64(owner));
+            ASSERT_NE((dmGameObject::HInstance)0, go);
+            uint32_t type;
+            dmGameObject::HComponent component;
+            ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("gui"), &type, &component, 0));
+            scene = ((dmGameSystem::GuiComponent*)component)->m_Scene;
+        }
+
+        // A GUI resource reload can run the scene's init even while its game object is inactive.
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/valid.guic", 0));
+        desc.m_Name = names[i];
+        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, desc.m_DDFDescriptor, buffer));
+        ASSERT_NE(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(path), buffer.Begin(), buffer.Size()));
+        ASSERT_EQ(collection, dmGameObject::ResCollectionGetCollection(resource));
+        ASSERT_EQ(dmHashString64(names[i]), dmGameObject::GetMessageSocket(collection));
+
+        ASSERT_EQ(dmGui::RESULT_OK, dmGui::ReloadScene(scene));
+        lua_getglobal(L, "observed_gui_url");
+        const dmMessage::URL* url = dmScript::ToURL(L, -1);
+        ASSERT_NE((void*)0, url);
+        EXPECT_EQ(dmHashString64(names[i]), url->m_Socket);
+        EXPECT_EQ(dmHashString64(owner), url->m_Path);
+        EXPECT_EQ(dmHashString64("gui"), url->m_Fragment);
+        lua_pop(L, 1);
+    }
+
+    dmResource::Release(m_Factory, resource);
 }
 
 // Tests the animation done message/callback

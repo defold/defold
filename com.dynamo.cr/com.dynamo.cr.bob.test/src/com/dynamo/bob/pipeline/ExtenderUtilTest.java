@@ -20,6 +20,7 @@ import com.dynamo.bob.Platform;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.fs.DefaultFileSystem;
 import com.dynamo.bob.fs.IResource;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -32,8 +33,10 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -242,6 +245,83 @@ public class ExtenderUtilTest {
             }
         } finally {
             r8Project.dispose();
+        }
+    }
+
+    // Bob uploads migrated exclusions while preserving the user's source manifest.
+    @Test
+    public void testLegacyWindowsVulkanMigratesBeforeUpload() throws Exception {
+        String yaml = "platforms:\n  x86_64-win32:\n    context:\n"
+                + "      libs: [graphics_vulkan.lib]\n      excludeLibs: [graphics]\n"
+                + "      symbols: [GraphicsAdapterVulkan]\n      excludeSymbols: [GraphicsAdapterOpenGL]\n";
+        byte[] original = yaml.getBytes(StandardCharsets.UTF_8);
+        createFile(fileSystem, "vulkan.appmanifest", original);
+        project.getProjectProperties().putStringValue("native_extension", "app_manifest", "vulkan.appmanifest");
+        byte[] migrated = findResource(ExtenderUtil.getExtensionSources(project, Platform.X86_64Win32, null),
+                ExtenderUtil.appManifestPath).getContent();
+        String expected = yaml.replace("graphics_vulkan.lib", "graphics_vulkan")
+                .replace("excludeLibs: [graphics]", "excludeLibs: [graphics, graphics_dx12]")
+                .replace("excludeSymbols: [GraphicsAdapterOpenGL]", "excludeSymbols: [GraphicsAdapterOpenGL, GraphicsAdapterDX12]");
+        assertEquals((Object) new Yaml().load(expected), (Object) new Yaml().load(new String(migrated, StandardCharsets.UTF_8)));
+        assertArrayEquals(original, project.getResource("vulkan.appmanifest").getContent());
+        createFile(fileSystem, "vulkan.appmanifest", migrated);
+        assertArrayEquals(migrated, findResource(ExtenderUtil.getExtensionSources(project, Platform.X86_64Win32, null),
+                ExtenderUtil.appManifestPath).getContent());
+    }
+
+    // Legacy Linux Vulkan selections must not restore mandatory loaders, change adapter choices, or edit the source manifest.
+    @Test
+    public void testLegacyLinuxVulkanLibrariesMigrateBeforeUpload() throws Exception {
+        for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
+            for (String section : List.of("linux", platform.getPair())) {
+                for (String key : List.of("libs", "engineLibs")) {
+                    String yaml = "platforms:\n  " + section + ":\n    context:\n"
+                            + "      " + key + ": [platform_vulkan, graphics_vulkan, X11-xcb, custom]\n"
+                            + "      dynamicLibs: [vulkan, custom_dynamic]\n"
+                            + "      symbols: [GraphicsAdapterVulkan]\n"
+                            + "      excludeLibs: [graphics]\n"
+                            + "      excludeSymbols: [GraphicsAdapterOpenGL]\n"
+                            + "      defines: [CUSTOM]\n";
+                    byte[] original = yaml.getBytes(StandardCharsets.UTF_8);
+                    createFile(fileSystem, "linux.appmanifest", original);
+                    project.getProjectProperties().putStringValue("native_extension", "app_manifest", "linux.appmanifest");
+                    byte[] migrated = findResource(ExtenderUtil.getExtensionSources(project, platform, null),
+                            ExtenderUtil.appManifestPath).getContent();
+                    String expected = yaml.replace("X11-xcb, ", "").replace("[vulkan, ", "[");
+                    assertEquals((Object) new Yaml().load(expected), (Object) new Yaml().load(new String(migrated, StandardCharsets.UTF_8)));
+                    assertArrayEquals(original, project.getResource("linux.appmanifest").getContent());
+                    createFile(fileSystem, "linux.appmanifest", migrated);
+                    assertArrayEquals(migrated, findResource(ExtenderUtil.getExtensionSources(project, platform, null),
+                            ExtenderUtil.appManifestPath).getContent());
+                }
+            }
+        }
+    }
+
+    // Loader migration is limited to Linux Vulkan selections and preserves custom dependencies and malformed settings.
+    @Test
+    public void testLinuxVulkanLibraryMigrationScope() throws Exception {
+        for (String selection : List.of("symbols: [GraphicsAdapterVulkan]", "libs: [graphics_vulkan]",
+                "engineLibs: [platform_vulkan]")) {
+            String context = "{" + selection + ", dynamicLibs: [vulkan, X11-xcb, custom, null, 42]}";
+            for (String platform : List.of("linux", "x86_64-linux", "arm64-linux", "common", "arm64-android", "x86_64-win32")) {
+                String yaml = "platforms: {" + platform + ": {context: " + context + "}}";
+                createFile(fileSystem, "scope.appmanifest", yaml.getBytes(StandardCharsets.UTF_8));
+                byte[] migrated = new ExtenderUtil.FSAppManifestResource(project.getResource("scope.appmanifest"),
+                        project.getRootDirectory(), ExtenderUtil.appManifestPath, null).getContent();
+                String expected = platform.endsWith("linux") ? yaml.replace("vulkan, X11-xcb, ", "") : yaml;
+                assertEquals((Object) new Yaml().load(expected), (Object) new Yaml().load(new String(migrated, StandardCharsets.UTF_8)));
+            }
+        }
+        for (String context : List.of("{dynamicLibs: [vulkan, X11-xcb]}",
+                "{symbols: [Custom], libs: [X11-xcb], dynamicLibs: [vulkan]}",
+                "{symbols: [GraphicsAdapterVulkan], libs: [custom], dynamicLibs: [custom_dynamic]}",
+                "{symbols: [GraphicsAdapterVulkan], dynamicLibs: invalid}",
+                "{libs: [null, 42, custom], dynamicLibs: [vulkan]}", "null", "[]")) {
+            byte[] original = ("# Preserve formatting\nplatforms: {linux: {context: " + context + "}}").getBytes(StandardCharsets.UTF_8);
+            createFile(fileSystem, "scope.appmanifest", original);
+            assertArrayEquals(original, new ExtenderUtil.FSAppManifestResource(project.getResource("scope.appmanifest"),
+                    project.getRootDirectory(), ExtenderUtil.appManifestPath, null).getContent());
         }
     }
 
@@ -550,9 +630,274 @@ public class ExtenderUtilTest {
         }
     }
 
+    // Old decoder exclusions and explicit selections must still link the intended engine before upload.
+    @Test
+    public void testLegacyVorbisManifest() throws Exception {
+        String source = """
+                context: {excludeSymbols: [AudioDecoderStbVorbis, AudioDecoderTremolo, ResourceTypeOgg], excludeLibs: [decoder_ogg, libtremolo.lib]}
+                platforms:
+                  osx: {context: {symbols: [AudioDecoderStbVorbis], excludeSymbols: [AudioDecoderTremolo], libs: [tremolo, custom]}}
+                  wasm-web: {context: {excludeSymbols: [AudioDecoderStbVorbis]}}
+                  arm64-linux: {context: {excludeSymbols_replace: ['DefaultSoundDevice|AudioDecoderVorbis']}}
+                """;
+        createFile(fileSystem, "vorbis.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("vorbis.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of("excludeSymbols", List.of("AudioDecoderVorbis", "ResourceTypeOgg"), "excludeLibs", List.of("decoder_ogg", "decoder_ogg_nosimd")),
+                manifest.get("context"));
+        assertEquals(Map.of(
+                "osx", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"), "excludeSymbols", List.of(), "libs", List.of("custom"))),
+                "wasm-web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "arm64-linux", Map.of("context", Map.of("excludeSymbols_replace", List.of("DefaultSoundDevice|AudioDecoderVorbis")))), manifest.get("platforms"));
+        createFile(fileSystem, "vorbis.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // Legacy archive selections must prefer scalar while allowing a narrower platform to opt into SIMD.
+    @Test
+    public void testLegacyVorbisArchiveSelection() throws Exception {
+        String source = """
+                platforms:
+                  web: {context: {libs: [custom, decoder_ogg]}}
+                  wasm_pthread-web: {context: {excludeLibs: [decoder_ogg_nosimd]}}
+                  win32: {context: {engineLibs: [libdecoder_ogg.lib]}}
+                """;
+        createFile(fileSystem, "archives.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("archives.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "web", Map.of("context", Map.of("libs", List.of("custom", "decoder_ogg_nosimd", "decoder_ogg"))),
+                "wasm_pthread-web", Map.of("context", Map.of("excludeLibs", List.of("decoder_ogg_nosimd"))),
+                "win32", Map.of("context", Map.of("engineLibs", List.of("decoder_ogg_nosimd", "decoder_ogg")))), manifest.get("platforms"));
+        createFile(fileSystem, "archives.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A legacy filter can discard scalar libraries while retaining the original Vorbis archive.
+    @Test
+    public void testVorbisArchiveFallbackForLegacyFilter() throws Exception {
+        String source = """
+                platforms:
+                  osx: {context: {excludeLibs: ['.*_nosimd']}}
+                  web: {context: {libs_replace: [sound, decoder_ogg], excludeLibs_replace: ['.*_nosimd']}}
+                  linux: {context: {excludeLibs: ['.*_nosimd', 'decoder_.*']}}
+                """;
+        createFile(fileSystem, "filters.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("filters.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "osx", Map.of("context", Map.of("excludeLibs", List.of(".*_nosimd"), "engineLibs", List.of("decoder_ogg"))),
+                "web", Map.of("context", Map.of("libs_replace", List.of("sound", "decoder_ogg"), "excludeLibs_replace", List.of(".*_nosimd"))),
+                "linux", Map.of("context", Map.of("excludeLibs", List.of(".*_nosimd", "decoder_.*")))), manifest.get("platforms"));
+        createFile(fileSystem, "filters.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A shared stb exclusion disabled Vorbis on stb-only targets and could combine with a target's Tremolo exclusion.
+    @Test
+    public void testInheritedVorbisExclusions() throws Exception {
+        String source = """
+                platforms:
+                  common: {context: {excludeSymbols: [AudioDecoderStbVorbis, KeepCommon]}}
+                  web: {context: {libs: [custom]}}
+                  arm64-ios: {context: {excludeSymbols: [AudioDecoderTremolo, KeepIos]}}
+                  osx: {context: {symbols: [AudioDecoderTremolo]}}
+                  android: {context: {symbols: [AudioDecoderStbVorbis]}}
+                  arm64-android: {context: {excludeSymbols: [AudioDecoderTremolo]}}
+                """;
+        createFile(fileSystem, "inherited.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("inherited.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        var expected = new HashMap<>(Map.of(
+                "common", Map.of("context", Map.of("excludeSymbols", List.of("KeepCommon"))),
+                "web", Map.of("context", Map.of("libs", List.of("custom"), "excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis", "KeepIos"))),
+                "osx", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
+                "android", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
+                "arm64-android", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis")))));
+        var tremoloTargets = Set.of(OS.OS_ID_OSX, OS.OS_ID_IOS, OS.OS_ID_ANDROID);
+        for (Platform platform : Platform.values()) {
+            if (!tremoloTargets.contains(platform.getOsID())) {
+                String family = platform.getExtenderPair().split("-", 2)[1];
+                expected.putIfAbsent(family, Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))));
+            }
+        }
+        assertEquals(expected, manifest.get("platforms"));
+        createFile(fileSystem, "inherited.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, List<String>> platformContext(Map<?, ?> platforms, String platform) {
+        return (Map<String, List<String>>) ((Map<?, ?>) platforms.get(platform)).get("context");
+    }
+
+    // Preserve regex filters for other symbols and the effective Vorbis selection on each target.
+    @Test
+    public void testRegexVorbisExclusions() throws Exception {
+        String source = """
+                platforms:
+                  common: {context: {excludeSymbols: ['AudioDecoderStb.*']}}
+                  linux: {context: {includeSymbols: ['AudioDecoderStb.*']}}
+                  ios: {context: {excludeSymbols: ['AudioDecoderTrem.*|{{env.custom}}|CustomDecoder']}}
+                  osx: {context: {excludeSymbols: ['AudioDecoder.*Vorbis']}}
+                  android: {context: {excludeSymbols: ['AudioDecoder.*']}}
+                """;
+        createFile(fileSystem, "regex.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("regex.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
+        for (String target : List.of("web", "win32", "nx64")) {
+            assertEquals(List.of("AudioDecoderVorbis"), platformContext(platforms, target).get("excludeSymbols"));
+        }
+        assertEquals(List.of("AudioDecoderStb.*"), platformContext(platforms, "linux").get("includeSymbols"));
+        String common = platformContext(platforms, "common").get("excludeSymbols").get(0);
+        assertTrue("AudioDecoderStbCustom".matches(common));
+        assertFalse("AudioDecoderVorbis".matches(common));
+        var ios = platformContext(platforms, "ios").get("excludeSymbols");
+        assertEquals("AudioDecoderVorbis", ios.get(1));
+        assertTrue(ios.get(0).contains("{{env.custom}}"));
+        assertTrue("CustomDecoder".matches(ios.get(0).replace("{{env.custom}}", "ExtensionSymbol")));
+        var osx = platformContext(platforms, "osx");
+        assertFalse(osx.containsKey("includeSymbols"));
+        assertFalse("AudioDecoderVorbis".matches(osx.get("excludeSymbols").get(0)));
+        assertTrue("AudioDecoderCustomVorbis".matches(osx.get("excludeSymbols").get(0)));
+        var android = platformContext(platforms, "android").get("excludeSymbols");
+        assertTrue(android.stream().anyMatch("AudioDecoderVorbis"::matches));
+        assertTrue(android.stream().anyMatch("AudioDecoderWav"::matches));
+        createFile(fileSystem, "regex.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A valid shared exclusion must still build on targets where Tremolo survived it.
+    @Test
+    public void testSharedVorbisRegexUsesOnlyExclusions() throws Exception {
+        String source = """
+                platforms:
+                  common: {context: {excludeSymbols_replace: ['(?x)AudioDecoder.*Vorbis|CustomDecoder#legacy']}}
+                """;
+        createFile(fileSystem, "shared.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        var resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("shared.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
+        for (Object platform : platforms.keySet()) {
+            var context = platformContext(platforms, (String) platform);
+            assertTrue(context.keySet().stream().allMatch(key -> key.equals("excludeSymbols") || key.equals("excludeSymbols_replace")));
+        }
+        String common = platformContext(platforms, "common").get("excludeSymbols_replace").get(0);
+        assertTrue("CustomDecoder".matches(common));
+        assertTrue("AudioDecoderCustomVorbis".matches(common));
+        assertFalse("AudioDecoderVorbis".matches(common));
+        assertFalse(platforms.containsKey("osx"));
+        assertEquals(List.of("AudioDecoderVorbis"), platformContext(platforms, "web").get("excludeSymbols"));
+        createFile(fileSystem, "shared.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    @Test
+    public void testVorbisReplacementLists() throws Exception {
+        String source = """
+                platforms:
+                  osx: {context: {symbols_replace: [Custom, AudioDecoderStbVorbis, AudioDecoderTremolo], libs_replace: [custom, tremolo, decoder_ogg]}}
+                  nx64: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Keep], flags_replace: [-O2]}}
+                  web: {context: {excludeLibs_replace: [decoder_ogg]}}
+                  win32: {context: {engineLibs_replace: [libdecoder_ogg.lib]}}
+                  linux: {context: {libs_replace: [decoder_ogg], excludeLibs_replace: [decoder_ogg_nosimd]}}
+                  arm64-ios: {context: {excludeSymbols: [AudioDecoderTremolo], excludeSymbols_replace: [AudioDecoderStbVorbis, Keep]}}
+                  arm64-android: {context: {excludeSymbols_replace: [AudioDecoderStbVorbis, Keep], excludeSymbols: [AudioDecoderTremolo]}}
+                """;
+        createFile(fileSystem, "replace.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("replace.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "osx", Map.of("context", Map.of("symbols_replace", List.of("Custom", "AudioDecoderVorbis"),
+                        "libs_replace", List.of("custom", "decoder_ogg_nosimd", "decoder_ogg"))),
+                "nx64", Map.of("context", Map.of("excludeSymbols_replace", List.of("AudioDecoderVorbis", "Keep"), "flags_replace", List.of("-O2"))),
+                "web", Map.of("context", Map.of("excludeLibs_replace", List.of("decoder_ogg", "decoder_ogg_nosimd"))),
+                "win32", Map.of("context", Map.of("engineLibs_replace", List.of("decoder_ogg_nosimd", "decoder_ogg"))),
+                "linux", Map.of("context", Map.of("libs_replace", List.of("decoder_ogg"), "excludeLibs_replace", List.of("decoder_ogg_nosimd"))),
+                "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of(), "excludeSymbols_replace", List.of("Keep"))),
+                "arm64-android", Map.of("context", Map.of("excludeSymbols_replace", List.of("AudioDecoderVorbis", "Keep"), "excludeSymbols", List.of()))),
+                manifest.get("platforms"));
+        createFile(fileSystem, "replace.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A shared include regex must not enable an unregistered legacy decoder or lose its other matches.
+    @Test
+    public void testRegexVorbisIncludeOnStbOnlyPlatforms() throws Exception {
+        String source = """
+                platforms:
+                  common: {context: {includeSymbols: ['(?x)AudioDecoder(?:Tremolo|Vorbis)|CustomDecoder # retained extension']}}
+                  web: {context: {excludeSymbols: ['AudioDecoderStb.*']}}
+                  linux: {context: {excludeSymbols: ['AudioDecoderStb.*'], symbols: [AudioDecoderTremolo]}}
+                """;
+        createFile(fileSystem, "includes.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        ExtenderUtil.FSAppManifestResource resource = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("includes.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null);
+        byte[] migrated = resource.getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        Map<?, ?> platforms = (Map<?, ?>) manifest.get("platforms");
+        var common = platformContext(platforms, "common");
+        String include = common.get("includeSymbols").get(0);
+        assertTrue("CustomDecoder".matches(include));
+        assertTrue("AudioDecoderTremolo".matches(include));
+        assertFalse("AudioDecoderVorbis".matches(include));
+        var web = platformContext(platforms, "web");
+        assertTrue(web.get("excludeSymbols").contains("AudioDecoderVorbis"));
+        var linux = platformContext(platforms, "linux");
+        assertFalse(linux.containsKey("includeSymbols"));
+        assertEquals(List.of("AudioDecoderVorbis"), linux.get("symbols"));
+        assertFalse("AudioDecoderVorbis".matches(linux.get("excludeSymbols").get(0)));
+        createFile(fileSystem, "includes.appmanifest", migrated);
+        assertArrayEquals(migrated, resource.getContent());
+    }
+
+    // A YAML alias can apply the same stb exclusion to a single-decoder and a dual-decoder target.
+    @Test
+    public void testAliasedVorbisExclusions() throws Exception {
+        String source = """
+                platforms:
+                  web: &shared {context: {excludeSymbols: [AudioDecoderStbVorbis]}}
+                  ios: *shared
+                  arm64-ios: {context: {excludeSymbols: [AudioDecoderTremolo]}}
+                  linux: *shared
+                  arm64-linux: {context: {symbols: [AudioDecoderTremolo]}}
+                """;
+        createFile(fileSystem, "aliased.appmanifest", source.getBytes(StandardCharsets.UTF_8));
+        byte[] migrated = new ExtenderUtil.FSAppManifestResource(
+                project.getResource("aliased.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null).getContent();
+        Map<?, ?> manifest = new Yaml().load(new String(migrated, StandardCharsets.UTF_8));
+        assertEquals(Map.of(
+                "web", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "ios", Map.of("context", Map.of("excludeSymbols", List.of())),
+                "arm64-ios", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis"))),
+                "linux", Map.of("context", Map.of("excludeSymbols", List.of())),
+                "arm64-linux", Map.of("context", Map.of("symbols", List.of("AudioDecoderVorbis"))),
+                "x86_64-linux", Map.of("context", Map.of("excludeSymbols", List.of("AudioDecoderVorbis")))), manifest.get("platforms"));
+    }
+
     @Test
     public void testUnchangedAppManifestsPreserveTheirContent() throws Exception {
         for (String manifestYaml : List.of(
+                "platforms: {web: {context: {excludeSymbols: ['AudioDecoder.*']}}}",
+                "platforms: {web: {context: {excludeSymbols: ['(']}}}",
+                "platforms: {web: {context: {libs: [decoder_ogg], excludeLibs: [decoder_ogg_nosimd]}}}",
+                "platforms: {common: {context: {excludeLibs: [decoder_ogg]}}, web: {context: {libs: [decoder_ogg_nosimd]}}}",
                 "# Preserve comments and formatting\nplatforms: {win32: {context: {libs: [font_render, dmbedtls, libcustom.lib]}}}\n",
                 "platforms: [",
                 "platforms: {win32: {context: {libs: libmbedtls.lib}}, x86-win32: null, x86_64-win32: {context: {libs: [null, 42, libcustom.lib]}}}",

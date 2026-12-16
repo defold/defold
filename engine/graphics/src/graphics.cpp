@@ -44,12 +44,45 @@ namespace dmGraphics
     static GraphicsAdapter*             g_adapter = 0;
     static GraphicsAdapterFunctionTable g_functions;
 
+    #define GRAPHICS_ENUM_TO_STR_CASE(x) case x: return #x;
+
+    const char* GetAdapterFamilyLiteral(AdapterFamily family)
+    {
+        switch (family)
+        {
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_NONE);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_NULL);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_OPENGL);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_OPENGLES);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_VULKAN);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_VENDOR);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_WEBGPU);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_DIRECTX);
+        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_METAL);
+            default:
+            {
+                break;
+            }
+        }
+
+        return "<unknown dmGraphics::AdapterFamily>";
+    }
+
     void RegisterGraphicsAdapter(GraphicsAdapter* adapter,
                                  GraphicsAdapterIsSupportedCb              is_supported_cb,
                                  GraphicsAdapterRegisterFunctionsCb        register_functions_cb,
                                  GraphicsAdapterGetContextCb               get_context_cb,
                                  int8_t                                    priority)
     {
+        for (GraphicsAdapter* registered = g_adapter_list; registered; registered = registered->m_Next)
+        {
+            if (registered->m_Family == adapter->m_Family)
+            {
+                dmLogError("Cannot register graphics adapter '%s' because an adapter for this family is already registered.", GetAdapterFamilyLiteral(adapter->m_Family));
+                return;
+            }
+        }
+
         adapter->m_IsSupportedCb = is_supported_cb;
         adapter->m_RegisterCb    = register_functions_cb;
         adapter->m_GetContextCb  = get_context_cb;
@@ -131,30 +164,6 @@ namespace dmGraphics
 
         assert(0 && "Adapter type not supported?");
         return ADAPTER_FAMILY_NONE;
-    }
-
-    #define GRAPHICS_ENUM_TO_STR_CASE(x) case x: return #x;
-
-    const char* GetAdapterFamilyLiteral(AdapterFamily family)
-    {
-        switch (family)
-        {
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_NONE);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_NULL);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_OPENGL);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_OPENGLES);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_VULKAN);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_VENDOR);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_WEBGPU);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_DIRECTX);
-        GRAPHICS_ENUM_TO_STR_CASE(ADAPTER_FAMILY_METAL);
-            default:
-            {
-                break;
-            }
-        }
-
-        return "<unknown dmGraphics::AdapterFamily>";
     }
 
     const char* GetTextureTypeLiteral(TextureType texture_type)
@@ -318,6 +327,7 @@ namespace dmGraphics
     , m_VerifyGraphicsCalls(0)
     , m_PrintDeviceInfo(0)
     , m_UseValidationLayers(0)
+    , m_DisableDepthStencil(0)
     {
     }
 
@@ -997,6 +1007,53 @@ namespace dmGraphics
     {
         DM_STATIC_ASSERT(sizeof(VertexDeclaration::Stream) == sizeof(dmhash_t) + sizeof(Type) + 4 * sizeof(uint16_t) + sizeof(bool) + 3 * sizeof(uint8_t), Vertex_declaration_stream_has_padding);
         dmHashUpdateBuffer32(state, vertex_declaration->m_Streams, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
+    }
+
+    // Vulkan, Metal and WebGPU include buffer stride in the render pipeline.
+    void HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration)
+    {
+        dmHashUpdateBuffer64(state, &declaration->m_PipelineHash, sizeof(declaration->m_PipelineHash));
+        dmHashUpdateBuffer64(state, &declaration->m_Stride, sizeof(declaration->m_Stride));
+    }
+
+    void ResolveVertexDeclaration(const VertexDeclaration* declaration, const dmArray<ShaderResourceBinding>& inputs,
+                                  dmArray<VertexDeclaration::Stream>& streams, VertexDeclaration* resolved)
+    {
+        if (streams.Capacity() < declaration->m_StreamCount)
+        {
+            streams.SetCapacity(declaration->m_StreamCount);
+        }
+
+        streams.SetSize(0);
+
+        HashState64 state;
+        dmHashInit64(&state, false);
+        dmHashUpdateBuffer64(&state, &declaration->m_StepFunction, sizeof(declaration->m_StepFunction));
+        for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+        {
+            const VertexDeclaration::Stream& source = declaration->m_Streams[i];
+            for (uint32_t j = 0; j < inputs.Size(); ++j)
+            {
+                const ShaderResourceBinding& input = inputs[j];
+                if ((input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX) && input.m_NameHash == source.m_NameHash)
+                {
+                    VertexDeclaration::Stream stream = source;
+                    stream.m_Location = input.m_Binding;
+                    streams.Push(stream);
+
+                    const uint32_t layout[] = { input.m_Binding, source.m_Offset, source.m_Size, (uint32_t) source.m_Type, source.m_Normalize };
+                    dmHashUpdateBuffer64(&state, layout, sizeof(layout));
+                    break;
+                }
+            }
+        }
+
+        *resolved = {};
+        resolved->m_Streams      = streams.Begin();
+        resolved->m_StreamCount  = streams.Size();
+        resolved->m_Stride       = declaration->m_Stride;
+        resolved->m_StepFunction = declaration->m_StepFunction;
+        resolved->m_PipelineHash = dmHashFinal64(&state);
     }
 
     bool SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset)
@@ -2749,13 +2806,25 @@ namespace dmGraphics
             uint32_t index = GetBufferTypeIndex(buffer_type);
             return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
         }
-        else if (buffer_type == BUFFER_TYPE_DEPTH_BIT)
+        if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
-            return rt->m_TextureDepth ? rt->m_TextureDepth : rt->m_TextureDepthStencil;
-        }
-        else if (buffer_type == BUFFER_TYPE_STENCIL_BIT)
-        {
-            return rt->m_TextureStencil ? rt->m_TextureStencil : rt->m_TextureDepthStencil;
+            HTexture texture = buffer_type == BUFFER_TYPE_DEPTH_BIT ? rt->m_TextureDepth : rt->m_TextureStencil;
+            if (texture)
+            {
+                return texture;
+            }
+            if (rt->m_SampleCount > 1 && rt->m_TextureDepthStencil)
+            {
+                // A backend may keep a multisampled attachment here solely for depth/stencil tests.
+                // Expose its handle only if shaders can sample it, read it as an input attachment,
+                // or access it as a storage image.
+                const Texture* attachment = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, rt->m_TextureDepthStencil);
+                if (!attachment || !(attachment->m_UsageHintFlags & (TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE)))
+                {
+                    return 0;
+                }
+            }
+            return rt->m_TextureDepthStencil;
         }
 
         return 0;
@@ -2913,6 +2982,46 @@ namespace dmGraphics
         return info;
     }
 
+    bool IsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
+    {
+        const TextureInfo info = GetTextureInfo(context, texture);
+        if (info.m_Type != TEXTURE_TYPE_2D || info.m_Depth > 1 || info.m_PageCount > 1 || !info.m_Width || !info.m_Height)
+        {
+            return false;
+        }
+
+        if (!params.m_Width || !params.m_Height || params.m_Width > GetMaxTextureSize(context) || params.m_Height > GetMaxTextureSize(context))
+        {
+            return false;
+        }
+
+        // A full level-zero upload can resize the texture. Other uploads must fit
+        // the current size, including after an earlier queued resize.
+        if (params.m_SubUpdate || params.m_MipMap != 0)
+        {
+            if (params.m_MipMap >= GetMipmapCount(dmMath::Max(info.m_Width, info.m_Height)))
+            {
+                return false;
+            }
+
+            const uint32_t width = dmMath::Max(1u, (uint32_t)GetMipmapSize(info.m_Width, params.m_MipMap));
+            const uint32_t height = dmMath::Max(1u, (uint32_t)GetMipmapSize(info.m_Height, params.m_MipMap));
+            if (params.m_SubUpdate)
+            {
+                if (params.m_X > width || params.m_Width > width - params.m_X || params.m_Y > height || params.m_Height > height - params.m_Y)
+                {
+                    return false;
+                }
+            }
+            else if (params.m_Width != width || params.m_Height != height)
+            {
+                return false;
+            }
+        }
+
+        return g_functions.m_IsTextureUploadValid(context, texture, params);
+    }
+
     // SDK-friendly overload that preserves the Vector4-based adapter API.
     void SetConstantM4(HContext context, const dmVMath::Matrix4* data, int count, HUniformLocation base_location)
     {
@@ -2945,11 +3054,33 @@ namespace dmGraphics
 
     void SetWindowSize(HContext context, uint32_t width, uint32_t height)
     {
+        if (width == 0 || height == 0)
+        {
+            HWindow window = g_functions.m_GetWindow(context);
+            if (dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED))
+            {
+                dmPlatform::SetWindowSize(window, width, height);
+            }
+
+            return;
+        }
+
         g_functions.m_SetWindowSize(context, width, height);
     }
 
     void ResizeWindow(HContext context, uint32_t width, uint32_t height)
     {
+        if (width == 0 || height == 0)
+        {
+            HWindow window = g_functions.m_GetWindow(context);
+            if (dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED))
+            {
+                dmPlatform::SetWindowSize(window, width, height);
+            }
+
+            return;
+        }
+
         g_functions.m_ResizeWindow(context, width, height);
     }
 
@@ -2970,8 +3101,38 @@ namespace dmGraphics
         g_functions.m_Flip(context);
     }
 
+    static void WarnBackbufferDepthStencilDisabled(HContext context)
+    {
+        if (!context->m_DepthStencilWarningIssued)
+        {
+            dmLogWarning("Depth and stencil operations on the main framebuffer are ignored because 'graphics.depth_stencil_enable' is disabled.");
+            context->m_DepthStencilWarningIssued = 1;
+        }
+    }
+
+    static uint32_t FilterBackbufferFlags(HContext context, uint32_t flags)
+    {
+        const uint32_t depth_stencil = BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+        if (flags & depth_stencil)
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+            flags &= ~depth_stencil;
+        }
+
+        return flags;
+    }
+
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
+        {
+            flags = FilterBackbufferFlags(context, flags);
+            if (!flags)
+            {
+                return;
+            }
+        }
+
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
     }
 
@@ -3059,7 +3220,20 @@ namespace dmGraphics
 
     HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        return g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        return NewVertexDeclaration(context, stream_declaration, stride, 0);
+    }
+
+    HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride, const uint32_t* stream_offsets)
+    {
+        HVertexDeclaration declaration = g_functions.m_NewVertexDeclarationStride(context, stream_declaration, stride);
+        if (declaration && stream_offsets)
+        {
+            for (uint32_t i = 0; i < declaration->m_StreamCount; ++i)
+            {
+                declaration->m_Streams[i].m_Offset = (uint16_t) stream_offsets[i];
+            }
+        }
+        return declaration;
     }
 
     void EnableVertexDeclaration(HContext context, HVertexDeclaration vertex_declaration, uint32_t binding_index, uint32_t base_offset, HProgram program)
@@ -3202,6 +3376,11 @@ namespace dmGraphics
 
     void EnableState(HContext context, State state)
     {
+        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
+        {
+            WarnBackbufferDepthStencilDisabled(context);
+        }
+
         g_functions.m_EnableState(context, state);
     }
 
@@ -3316,7 +3495,13 @@ namespace dmGraphics
             return;
         }
 
-        g_functions.m_SetRenderTarget(context, render_target, params);
+        RenderTargetBindingParams binding = params;
+        if (context->m_DisableDepthStencil && !render_target)
+        {
+            binding.m_TransientBufferTypes = FilterBackbufferFlags(context, binding.m_TransientBufferTypes);
+        }
+
+        g_functions.m_SetRenderTarget(context, render_target, binding);
     }
 
     void SetRenderTargetSize(HContext context, HRenderTarget render_target, uint32_t width, uint32_t height)

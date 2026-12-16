@@ -17,19 +17,30 @@
 
 #include <stdint.h>
 
-#include "../graphics_vulkan_defines.h"
+#include <platform/window.hpp>
+#include "../graphics_vulkan_private.h"
 
 namespace dmGraphics
 {
-    struct VulkanContext;
+    static inline void NativeSyncWindowSize(VulkanContext* context)
+    {
+        const uint32_t width = context->m_SwapChain->m_ImageExtent.width;
+        const uint32_t height = context->m_SwapChain->m_ImageExtent.height;
+
+        context->m_WindowWidth = width;
+        context->m_WindowHeight = height;
+
+        if (dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window) != width ||
+            dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window) != height)
+        {
+            dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, width, height);
+        }
+    }
 
     void     AndroidVulkanBeginFrame(VulkanContext* context);
-    bool     AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, uint32_t window_width, uint32_t window_height);
-    void     AndroidVulkanInitializeContext(VulkanContext* context);
+    VkResult AndroidVulkanHandleWindowSurfaceChange(VulkanContext* context, VkExtent2D& window_extent);
     bool     AndroidVulkanIsRecommended(const VkPhysicalDeviceProperties* physical_device_properties);
-    void     SyncAndroidVulkanWindowSize(VulkanContext* context);
     void     DestroyAndroidWindowSurface(VkInstance instance, VkSurfaceKHR surface);
-    VkResult RecreateAndroidWindowSurface(void* ctx);
 }
 
 #endif // DM_GRAPHICS_VULKAN_ANDROID_H

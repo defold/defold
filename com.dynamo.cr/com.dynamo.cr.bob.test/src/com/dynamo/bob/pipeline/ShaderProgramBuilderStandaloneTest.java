@@ -83,6 +83,28 @@ public class ShaderProgramBuilderStandaloneTest {
         assertArrayEquals(expectedGreen, Files.readAllBytes(Path.of(green[2])));
     }
 
+    // An explicit language must exclude platform defaults, including Metal on the iOS simulator.
+    @Test
+    public void testBatchWithOneShaderLanguage() throws Exception {
+        String[] program = createProgram("integer texture", "1.0, 0.0, 0.0, 1.0");
+        Files.writeString(Path.of(program[1]), """
+                #version 450
+                uniform usampler2D bands;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = vec4(texelFetch(bands, ivec2(0), 0));
+                }
+                """);
+        for (String platform : new String[] {program[3], Platform.Arm64IosSim.getPair()}) {
+            compile(new String[] {"--language", "GLSL_SM330", "--batch", program[0], program[1], program[2], platform, program[4]});
+            ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(Path.of(program[2])));
+            assertEquals(2, desc.getShadersCount());
+            for (ShaderDesc.Shader shader : desc.getShadersList()) {
+                assertEquals(ShaderDesc.Language.LANGUAGE_GLSL_SM330, shader.getLanguage());
+            }
+        }
+    }
+
     // The original four-argument interface must still compile a single shader stage.
     @Test
     public void testSingleStageStandalone() throws Exception {

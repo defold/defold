@@ -360,6 +360,8 @@ TEST(Shaderc, SamplerlessIntegerTextureCompilesToHLSLBinary)
     ASSERT_GT(dst->m_Data.Size(), 0u);
     ASSERT_EQ(1u, dst->m_HLSLResourceMappings.Size());
     ASSERT_EQ(dmHashString64("band_texture"), dst->m_HLSLResourceMappings[0].m_NameHash);
+    ASSERT_EQ(D3D_SRV_DIMENSION_TEXTURE2D, dst->m_HLSLResourceMappings[0].m_SrvDimension);
+    ASSERT_EQ(D3D_RETURN_TYPE_UINT, dst->m_HLSLResourceMappings[0].m_SrvReturnType);
     ASSERT_EQ(0u, dst->m_HLSLResourceMappings[0].m_ShaderResourceSet);
     ASSERT_EQ(0u, dst->m_HLSLResourceMappings[0].m_ShaderResourceBinding);
     ASSERT_EQ(1u, dst->m_HLSLShaderOutputs.Size());
