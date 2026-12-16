@@ -786,9 +786,9 @@ public class ShaderCompilePipeline {
     private Shaderc.ShaderCompileResult crossCompileGles100(ShaderDesc.ShaderType shaderType) throws IOException, CompileExceptionError {
         if (gles100Sources == null) {
             Map<ShaderDesc.ShaderType, byte[]> sources = crossCompileGles100Stages();
-            Gles100CrossCompiler compiler = new Gles100CrossCompiler(options, glslangExe,
-                    createTempFile(pipelineName, ".conf"), createTempFile(pipelineName, ".glsl"));
-            gles100Sources = compiler.compile(shaderModules, sources);
+            Gles100Validator validator = new Gles100Validator(glslangExe, createTempFile(pipelineName, ".conf"),
+                    createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"));
+            gles100Sources = new Gles100CrossCompiler(options, validator).compile(shaderModules, sources);
         }
         byte[] source = gles100Sources.get(shaderType);
         if (source == null) {

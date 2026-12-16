@@ -114,7 +114,12 @@ uses glslang to validate every generated vertex and fragment shader, including
 legacy shaders and shaders without loops or dynamic indexing. A top-level vertex
 uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
 a struct, ANGLE requires constant index expressions for its array members.
-Bob validates a copy with the same texture page samplers it emits for WebGL 1.
+[Gles100Validator](src/com/dynamo/bob/pipeline/shader/Gles100Validator.java)
+validates copies with the same texture page samplers Bob emits for WebGL 1.
+When both stages are present, Bob links the final pair, including after a
+retry. This catches conflicting generated uniform names and mismatched
+precision. Bob also checks that active fragment varyings have matching
+vertex outputs because glslang allows missing outputs at link time.
 For shaders that require or enable multiple render targets, Bob defines
 `GL_EXT_draw_buffers` for glslang so it checks code inside extension guards.
 The validation copy redirects `gl_FragData` to a single array even when the

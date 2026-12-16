@@ -87,6 +87,19 @@ public class ShaderCompilePipelineGles100Test {
     }
 
     private String assertRejectedProgram(String vs, String fs, String reason) throws Exception {
+        String message = assertGles100Error(vs, fs, reason);
+        assertTrue(message, message.contains("generated shader line "));
+        return message;
+    }
+
+    private void assertLinkError(String vs, String fs, String reason) throws Exception {
+        String message = assertGles100Error(vs, fs, reason);
+        assertTrue(message, message.contains("Failed to link"));
+        assertTrue(message, message.contains("/test/lighting.vp"));
+        assertTrue(message, message.contains("/test/lighting.fp"));
+    }
+
+    private String assertGles100Error(String vs, String fs, String reason) throws Exception {
         var modules = toShaderDescs(vs, fs);
         modules.get(0).resourcePath = "/test/lighting.vp";
         modules.get(1).resourcePath = "/test/lighting.fp";
@@ -99,7 +112,6 @@ public class ShaderCompilePipelineGles100Test {
             String message = e.getMessage();
             assertTrue(message, message.contains("for OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)."));
             assertTrue(message, message.contains(reason));
-            assertTrue(message, message.contains("generated shader line "));
             assertTrue(message, message.contains("To disable support for these graphics APIs, enable\nShader > Exclude GLES 2.0 in game.project."));
             assertTrue(message, message.contains("shader.exclude_gles_sm100"));
             return message;
@@ -144,6 +156,93 @@ public class ShaderCompilePipelineGles100Test {
         Files.writeString(fragment, fragmentText);
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+    }
+
+    // Both stages compile separately, but WebGL 1 rejects different precisions on the same uniform.
+    @Test
+    public void testGles100LinksUniformPrecision() throws Exception {
+        assertLinkError("""
+                attribute vec4 position;
+                uniform highp vec4 tint;
+                void main() { gl_Position = position * tint; }
+                """, """
+                uniform mediump vec4 tint;
+                void main() { gl_FragColor = tint; }
+                """, "tint");
+    }
+
+    // glslang accepts an active fragment input without a matching vertex output, unlike WebGL 1.
+    @Test
+    public void testGles100RejectsMissingVarying() throws Exception {
+        assertLinkError(LEGACY_VERTEX, """
+                varying vec4 missing;
+                void main() { gl_FragColor = missing; }
+                """, "missing");
+    }
+
+    // Unused fragment varyings do not need a matching vertex output. Built-ins are supplied by GL.
+    @Test
+    public void testGles100IgnoresUnusedFragmentVarying() throws Exception {
+        compileWebProgram(LEGACY_VERTEX, """
+                varying vec4 unused;
+                void main() { gl_FragColor = gl_FragCoord; }
+                """);
+    }
+
+    // The linker accepts a matching declaration even if the vertex stage leaves its value undefined.
+    @Test
+    public void testGles100KeepsDeclaredVarying() throws Exception {
+        compileWebProgram("""
+                #define COLOR tint
+                attribute vec4 position;
+                varying vec4 COLOR;
+                void main() { gl_Position = position; }
+                """, """
+                varying vec4 tint;
+                void main() { gl_FragColor = tint; }
+                """);
+    }
+
+    // A standalone fragment has no vertex stage to link or compare inputs against.
+    @Test
+    public void testGles100StandaloneFragment() throws Exception {
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("fragmentOnly");
+        try {
+            var fragment = toShaderDescs(POSITION_VERTEX, """
+                    #version 140
+                    in vec4 tint;
+                    out vec4 color;
+                    void main() { color = tint; }
+                    """).get(1);
+            ShaderCompilePipeline.createShaderPipeline(pipeline, fragment, new ShaderCompilePipeline.Options());
+            byte[] result = pipeline.crossCompile(fragment.type, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+            assertTrue(new String(result, StandardCharsets.UTF_8).contains("tint"));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    // Check the final retried sources, where two different blocks can have the same instance name.
+    @Test
+    public void testGles100LinksRetriedShaderPair() throws Exception {
+        assertLinkError("""
+                #version 140
+                in vec4 position;
+                uniform V { vec4 shift; } sharedName;
+                void main() { gl_Position = position + sharedName.shift; }
+                """, """
+                #version 140
+                uniform Filter { vec4 taps[8]; vec4 info; } sharedName;
+                out vec4 color;
+                void main() {
+                    vec4 total = gl_FragCoord;
+                    for (int i = 0; i < 8; ++i) {
+                        if (i >= int(sharedName.info.w)) break;
+                        total += sharedName.taps[i];
+                    }
+                    color = total;
+                }
+                """, "sharedName");
     }
 
     // Forcing ES 1.00 must reject compute shaders in both the legacy and SPIR-V pipelines.
