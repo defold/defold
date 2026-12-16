@@ -23,6 +23,7 @@ import org.apache.commons.io.FileUtils;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -140,33 +141,34 @@ final class Gles100CrossCompiler {
             return sources;
         }
 
-        // Reconcile both stages together without modifying the shared reflection.
-        // Stages that didn't fail reuse the regular optimizer output.
+        // ES 1.00 links by name. Keep the successful source and check the final
+        // pair together without repeating the shared pipeline's binding remap.
+        Map<ShaderDesc.ShaderType, byte[]> retry = new EnumMap<>(sources);
         ShaderCompilePipeline variant = new ShaderCompilePipeline("gles100");
         variant.options = options;
         try {
             for (ShaderModule original : modules) {
+                ShaderDesc.ShaderType stage = original.desc.type;
+                String failure = failures.get(stage);
+                if (failure == null) continue;
+
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
-                String failure = failures.get(original.desc.type);
-                File file = failure == null ? original.preRemapSpirv : optimizeForRetry(variant, original);
-                ShaderCompilePipeline.loadSpirv(module, file);
-                // Check before merging, which can hide a binding that is active
-                // in the other stage but was optimized out of this one.
-                if (failure != null) {
-                    SPIRVReflector reflected = getStageReflection(original);
-                    String inputKind = original.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX
-                            ? "vertex attribute" : "fragment input";
-                    checkBindings(original, failure, inputKind, reflected.getInputs(), module.spirvReflector.getInputs());
-                    checkBindings(original, failure, "sampler", reflected.getTextures(), module.spirvReflector.getTextures());
-                    checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
-                }
+                ShaderCompilePipeline.loadSpirv(module, optimizeForRetry(variant, original));
+
+                SPIRVReflector reflected = getStageReflection(original);
+                String inputKind = stage == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX
+                        ? "vertex attribute" : "fragment input";
+                checkBindings(original, failure, inputKind, reflected.getInputs(), module.spirvReflector.getInputs());
+                checkBindings(original, failure, "sampler", reflected.getTextures(), module.spirvReflector.getTextures());
+                checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
+
                 module.shaderInfo = original.shaderInfo;
+                retry.put(stage, variant.crossCompileStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false).data);
             }
-            variant.postProcessGraphicsStages(true);
-            Map<ShaderDesc.ShaderType, byte[]> retry = variant.crossCompileGles100Stages();
-            Map<ShaderDesc.ShaderType, String> retryFailures = validate(variant.shaderModules, retry);
-            for (ShaderModule module : variant.shaderModules) {
+
+            Map<ShaderDesc.ShaderType, String> retryFailures = validate(modules, retry);
+            for (ShaderModule module : modules) {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 String error = retryFailures.get(stage);
                 if (error != null) {

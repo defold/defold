@@ -74,8 +74,7 @@ public class ShaderCompilePipeline {
     protected static class ShaderModule {
         ShaderModuleDesc desc;
         public File spirvFile;
-        // Keep both inputs for an ES 2.0 retry before stage bindings are remapped.
-        File preRemapSpirv;
+        // An ES 2.0 retry starts from the original SPIR-V, before optimization.
         File unoptimizedSpirv;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
@@ -411,8 +410,8 @@ public class ShaderCompilePipeline {
             generateSPIRv(module.desc.resourcePath, module.desc.type, fileInGLSL.getAbsolutePath(), fileOutSpv.getAbsolutePath());
 
             module.unoptimizedSpirv = fileOutSpv;
-            module.preRemapSpirv = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
-            loadSpirv(module, module.preRemapSpirv);
+            File optimized = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
+            loadSpirv(module, optimized);
             module.shaderInfo = ShaderUtil.Common.getShaderInfo(module.desc.source);
         }
 
@@ -773,8 +772,8 @@ public class ShaderCompilePipeline {
         return crossCompile(shaderType, shaderLanguage, null, false);
     }
 
-    // Compile the pair together so the retry can reconcile both stages before caching either one.
-    Map<ShaderDesc.ShaderType, byte[]> crossCompileGles100Stages() throws IOException, CompileExceptionError {
+    // Validate and link the final pair before caching either stage.
+    private Map<ShaderDesc.ShaderType, byte[]> crossCompileGles100Stages() throws IOException, CompileExceptionError {
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
         for (ShaderModule module : shaderModules) {
             Gles100CrossCompiler.requireGraphicsStage(module);
