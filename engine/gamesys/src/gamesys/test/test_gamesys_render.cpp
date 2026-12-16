@@ -2249,6 +2249,27 @@ TEST_F(ModelTest, ModelBuffersSkinData)
     dmResource::Release(m_Factory, model);
 }
 
+// Either GPU allocation can fail. The resource must remain unpublished and a subsequent load must succeed.
+TEST_F(ModelTest, ModelBuffersCreationFailure)
+{
+    dmGameSystem::ModelResource* model;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/valid.modelc", (void**)&model));
+    char path[dmResource::RESOURCE_PATH_MAX];
+    dmStrlCpy(path, model->m_Model->m_Buffers, sizeof(path));
+    dmResource::Release(m_Factory, model);
+
+    void* buffers = 0;
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, true, false);
+    EXPECT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, dmResource::Get(m_Factory, path, &buffers));
+    EXPECT_EQ((void*)0, buffers);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, true);
+    EXPECT_EQ(dmResource::RESULT_OUT_OF_RESOURCES, dmResource::Get(m_Factory, path, &buffers));
+    EXPECT_EQ((void*)0, buffers);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, false);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, &buffers));
+    dmResource::Release(m_Factory, buffers);
+}
+
 // Invalid magic, malformed offsets, unsupported versions and truncated geometry must fail before upload.
 TEST_F(ModelTest, ModelBuffersValidation)
 {
@@ -3199,6 +3220,98 @@ TEST_F(ModelTest, GltfPackedInstanceTransforms)
         dmResource::Release(m_Factory, models[i]);
         dmResource::Release(m_Factory, materials[i]);
     }
+}
+
+// A pose-only override must bind the same cache at unit 0 that a textured skinned material binds at unit 1.
+TEST_F(ModelTest, PoseOnlyMaterialOverride)
+{
+    dmGameSystem::MaterialResource* textured;
+    dmGameSystem::MaterialResource* pose_only;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/builtins/materials/model_skinned.materialc", (void**)&textured));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/pose_only.materialc", (void**)&pose_only));
+    ASSERT_EQ(1u, dmRender::GetMaterialSamplerUnit(textured->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_EQ(0u, dmRender::GetMaterialSamplerUnit(pose_only->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"), 0, Point3(0), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmRender::RenderListBegin(m_RenderContext);
+    dmGameObject::Render(m_Collection);
+    dmRender::RenderListEnd(m_RenderContext);
+
+    dmRender::TestSetMaterial(m_RenderContext, textured->m_Material);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+    const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, 0);
+    dmGraphics::HTexture pose_cache = ro->m_Textures[1];
+    ASSERT_NE((dmGraphics::HTexture)0, pose_cache);
+    ASSERT_NE((dmGraphics::HTexture)0, ro->m_Textures[0]);
+    ASSERT_NE(pose_cache, ro->m_Textures[0]);
+
+    dmRender::TestSetMaterial(m_RenderContext, pose_only->m_Material);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+    ASSERT_EQ(pose_cache, dmRender::TestGetRenderObject(m_RenderContext, 0)->m_Textures[0]);
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, pose_only);
+    dmResource::Release(m_Factory, textured);
+}
+
+// A rigid mesh's morph array wins over a component texture at the override's morph sampler.
+TEST_F(ModelTest, RigidMorphMaterialOverride)
+{
+    dmGameSystem::MaterialResource* material;
+    dmGameSystem::ModelResource* model;
+    dmGameSystem::TextureResource* diffuse;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/morph_pose_override.materialc", (void**)&material));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/morph_instanced_legacy.modelc", (void**)&model));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/fox_texture.texturec", (void**)&diffuse));
+    ASSERT_EQ(0u, dmRender::GetMaterialSamplerUnit(material->m_Material, dmRender::SAMPLER_MORPH_TARGETS));
+    ASSERT_EQ(1u, dmRender::GetMaterialSamplerUnit(material->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/morph_instanced_legacy.goc", dmHashString64("/morph"), 0, Point3(0), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetResourceProperty(instance, dmHashString64("model"), dmHashString64("texture0"), dmHashString64("/model/fox_texture.texturec")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmRender::TestSetMaterial(m_RenderContext, material->m_Material);
+    RenderCollection(m_RenderContext, m_Collection);
+    ASSERT_EQ(1u, model->m_Meshes.Size());
+    ASSERT_NE((void*)0, model->m_Meshes[0].m_MorphTargetTexture);
+    ASSERT_EQ(0, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, model->m_Meshes[0].m_MorphTargetTexture->m_Texture, 0));
+    ASSERT_EQ(-1, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, diffuse->m_Texture, 0));
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, diffuse);
+    dmResource::Release(m_Factory, model);
+    dmResource::Release(m_Factory, material);
+}
+
+// Shader-only pose samplers count toward the material limit on load and reload.
+TEST_F(ModelTest, PoseSamplerExceedsMaterialLimit)
+{
+    const char* over_limit_path = "/model/pose_sampler_over_limit.materialc";
+    dmGameSystem::MaterialResource* material = 0;
+    ASSERT_EQ(dmResource::RESULT_FORMAT_ERROR, dmResource::Get(m_Factory, over_limit_path, (void**)&material));
+
+    const char* valid_path = "/model/sampler_limit.materialc";
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, valid_path, (void**)&material));
+    dmRender::HMaterial original = material->m_Material;
+    ASSERT_EQ(15u, dmRender::GetMaterialSamplerUnit(original, dmRender::SAMPLER_MORPH_TARGETS));
+
+    void* bytes;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, over_limit_path, &bytes, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(valid_path), bytes, size);
+    free(bytes);
+    ASSERT_EQ(dmResource::RESULT_FORMAT_ERROR, result);
+    ASSERT_EQ(original, material->m_Material);
+    ASSERT_EQ(15u, dmRender::GetMaterialSamplerUnit(material->m_Material, dmRender::SAMPLER_MORPH_TARGETS));
+    dmResource::Release(m_Factory, material);
 }
 
 class ModelCustomInstanceSkinningTest : public ModelTest
@@ -4350,6 +4463,68 @@ TEST_F(ModelTest, DynamicVertexAttributes)
     }
 
     dmGraphics::UnmapVertexBuffer(m_GraphicsContext, vx_buffer);
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// In-place reloads of both the primary and secondary override must rebuild vertex data without growing the cache.
+TEST_F(ModelTest, MeshAttributeRenderDataOverrideReload)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat::identity(), Vector3(1, 1, 1));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("model"), &component_type, &component, &world));
+
+    const char* sources[] = { "/model/material_local_vertexspace.materialc", "/model/dynamic_vertex_attributes.materialc" };
+    const char* paths[] = { "/first.materialc", "/second.materialc" };
+    void* bytes[2];
+    uint32_t sizes[2];
+    dmGameSystem::MaterialResource* overrides[2];
+    dmRender::HMaterial handles[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, sources[i], &bytes[i], &sizes[i]));
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, paths[i], bytes[i], sizes[i], (void**)&overrides[i]));
+        handles[i] = overrides[i]->m_Material;
+    }
+
+    for (uint32_t pass = 0; pass < 3; ++pass)
+    {
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            uint32_t source = (i + pass) % 2;
+            if (pass)
+            {
+                ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(paths[i]), bytes[source], sizes[source]));
+                ASSERT_EQ(handles[i], overrides[i]->m_Material);
+            }
+
+            ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+            dmRender::ClearRenderObjects(m_RenderContext);
+            dmRender::RenderListBegin(m_RenderContext);
+            dmGameObject::Render(m_Collection);
+            dmRender::RenderListEnd(m_RenderContext);
+            dmRender::TestSetMaterial(m_RenderContext, handles[i]);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+            dmRender::TestSetMaterial(m_RenderContext, 0);
+            ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+            const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, 0);
+            ASSERT_EQ(source ? 4u : 1u, dmGraphics::GetVertexDeclarationStreamCount(ro->m_VertexDeclarations[1]));
+        }
+
+        uint32_t initialized_count = 0;
+        ASSERT_EQ(2u, dmGameSystem::GetModelComponentAttributeRenderDataCount(component, &initialized_count));
+        ASSERT_EQ(2u, initialized_count);
+    }
+
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmResource::Release(m_Factory, overrides[i]);
+        free(bytes[i]);
+    }
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }

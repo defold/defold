@@ -118,6 +118,22 @@ function test_success_mipmap()
     end
 end
 
+-- Both unsigned integer formats must survive creation and resize without falling back to a blank texture.
+local function test_integer_textures()
+    local function check(format, channels)
+        local params = { width = 2, height = 2, type = graphics.TEXTURE_TYPE_2D, format = format }
+        local data = buffer.create(4, {{ name = hash("data"), type = buffer.VALUE_TYPE_UINT32, count = channels }})
+        local id = resource.create_texture("/test_integer_" .. channels .. ".texturec", params, data)
+        assert(resource.get_texture_info(id).width == 2)
+        params.width, params.height = 4, 1
+        resource.set_texture(id, params, data)
+        assert(resource.get_texture_info(id).width == 4)
+        resource.release(id)
+    end
+    check(graphics.TEXTURE_FORMAT_R32UI, 1)
+    check(graphics.TEXTURE_FORMAT_RGBA32UI, 4)
+end
+
 local function test_slice_array()
     local t_param = {
         width          = 32,
@@ -169,6 +185,7 @@ function update(self, dt)
         test_fail_wrong_mipmap,
         test_success_compressed,
         test_success_mipmap,
+        test_integer_textures,
         test_slice_array,
         test_slice_idx_out_of_layer_count
     }

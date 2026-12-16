@@ -107,6 +107,7 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "issue-12703.ini"
   "physics/box3d_body_transform.ini"
   "render_script.ini"
+  "resource_mutation.ini"
   "script_modules.ini"
   "camera_acquire_input_focus.ini"
   "input_observer.ini"
@@ -321,6 +322,7 @@ target_include_directories(test_engine PRIVATE
   "${ENGINE_ROOT}"
   "${ENGINE_PROTO_DIR}"
   "${DEFOLD_HOME}/engine/dlib/src"
+  "${DEFOLD_HOME}/engine/platform/src/service"
   "${DEFOLD_HOME}/engine/resource/src"
   "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(test_engine PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTENT_ROOT}")
