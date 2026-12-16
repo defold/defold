@@ -369,22 +369,24 @@ namespace dmGameSystem
 
     dmResource::Result ResMeshRecreate(const dmResource::ResourceRecreateParams* params)
     {
-        if (params->m_IsContextRestore)
+        MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
+        if (params->m_IsGraphicsRestore)
         {
             // Keep the referenced resources: releasing the buffer would reload it from its file and
             // lose the edits made to it at runtime.
-            MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
-            BufferResource* br = mesh_resource->m_BufferResource;
-            if (mesh_resource->m_VertexBuffer && br->m_Buffer)
+            // A failed reload leaves no vertex buffer and released references.
+            if (!mesh_resource->m_VertexBuffer || !mesh_resource->m_BufferResource->m_Buffer)
             {
-                void* bytes;
-                uint32_t size;
-                if (dmBuffer::GetBytes(br->m_Buffer, &bytes, &size) != dmBuffer::RESULT_OK)
-                {
-                    return dmResource::RESULT_INVALID_DATA;
-                }
-                dmGraphics::SetVertexBufferData(mesh_resource->m_VertexBuffer, br->m_Stride * br->m_ElementCount, bytes, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+                return dmResource::RESULT_OK;
             }
+
+            void* bytes;
+            uint32_t size;
+            if (dmBuffer::GetBytes(mesh_resource->m_BufferResource->m_Buffer, &bytes, &size) != dmBuffer::RESULT_OK)
+            {
+                return dmResource::RESULT_INVALID_DATA;
+            }
+            dmGraphics::SetVertexBufferData(mesh_resource->m_VertexBuffer, size, bytes, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
             return dmResource::RESULT_OK;
         }
 
@@ -394,7 +396,6 @@ namespace dmGameSystem
         {
             return dmResource::RESULT_DDF_ERROR;
         }
-        MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, mesh_resource);
         mesh_resource->m_MeshDDF = ddf;
         return AcquireResources((dmGraphics::HContext) params->m_Context, params->m_Factory, mesh_resource, params->m_Filename);

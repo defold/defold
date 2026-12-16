@@ -387,18 +387,12 @@ namespace dmEngine
         dmGameSystem::OnWindowIconify(iconify != 0);
     }
 
-    // Forwards the graphics context restore to the component worlds, and the loss and the restore to
-    // extensions owning private GPU state (outside the engine's asset handles): CONTEXT_LOST right after
-    // rendering was paused; CONTEXT_RESTORED at the safe point where the context is usable again
-    // (see SetRenderContextEventListener).
+    // Forwards the graphics context loss and restore to extensions owning private GPU state (outside the
+    // engine's asset handles): CONTEXT_LOST right after rendering was paused; CONTEXT_RESTORED at the safe
+    // point where the context is usable again (see SetRenderContextEventListener).
     static void OnRenderContextEvent(void* user_data, dmRender::RenderContextEvent event_type)
     {
         Engine* engine = (Engine*)user_data;
-        if (event_type == dmRender::CONTEXT_RESTORED)
-        {
-            dmGameObject::DispatchGraphicsContextRestored(engine->m_Register);
-        }
-
         dmEngine::GraphicsContextEvent event;
         event.m_Type = event_type == dmRender::CONTEXT_LOST ? dmEngine::GRAPHICS_CONTEXT_EVENT_LOST
                                                             : dmEngine::GRAPHICS_CONTEXT_EVENT_RESTORED;
@@ -530,6 +524,7 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_ThrottleCooldownMax(0.0f)
 , m_ThrottleCooldown(0.0f)
 , m_ThrottleEnabled(false)
+, m_RestoredFramePending(false)
 {
     m_EngineService = engine_service;
     m_Register = dmGameObject::NewRegister();
@@ -2114,7 +2109,12 @@ bail:
             // render.reload_resources() recreation. Both must run every frame even while rendering is
             // paused (a WebGPU device is restored from here, and the reload un-pauses rendering).
             dmRender::UpdateContextEvents(engine->m_RenderContext);
+            const bool was_render_paused = dmRender::IsRenderPaused(engine->m_RenderContext);
             dmRender::UpdateResourceReload(engine->m_RenderContext, dt);
+            if (was_render_paused && !dmRender::IsRenderPaused(engine->m_RenderContext))
+            {
+                engine->m_RestoredFramePending = true;
+            }
 
             bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
             bool frame_rendered = false;
@@ -2129,8 +2129,12 @@ bail:
                     has_input = dmHID::Update(engine->m_HidContext);
                 }
 
+                // The restored frame is drawn as soon as it can be, without waiting for input
+                bool wake = engine->m_RestoredFramePending && do_render && IsDrawable(engine) &&
+                            !dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED);
+
                 // Check if we should skip this frame
-                if (UpdateFrameThrottle(engine, dt, has_input))
+                if (UpdateFrameThrottle(engine, dt, has_input || wake))
                 {
                     dmProfiler::EndFrame(profile);
                     return;
@@ -2341,6 +2345,7 @@ bail:
             do_render = do_render && frame_begun && IsDrawable(engine);
             if (do_render)
             {
+                engine->m_RestoredFramePending = false;
 #if !defined(DM_RELEASE)
                 dmProfiler::RenderProfiler(profile, engine->m_GraphicsContext, engine->m_RenderContext, ResFontGetHandle(engine->m_SystemFont));
 #endif

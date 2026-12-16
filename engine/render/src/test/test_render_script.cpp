@@ -2934,6 +2934,31 @@ TEST_F(dmRenderScriptTest, RecordedDrawSnapshotsCameraAfterLuaEdits)
     }
 }
 
+// The render script is not updated while rendering is paused, e.g. by a lost graphics context, but still gets its
+// messages. Verifies that commands recorded in on_message() are discarded then. Guards against a full command buffer
+// failing on_message() during a long pause.
+TEST_F(dmRenderScriptTest, MessageCommandsDiscardedWhileRenderPaused)
+{
+    const char* source = "function on_message(self) render.set_depth_mask(true) end\n";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(source));
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, script);
+    dmMessage::URL receiver;
+    dmMessage::ResetURL(&receiver);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::GetSocket(dmRender::RENDER_SOCKET_NAME, &receiver.m_Socket));
+
+    dmRender::SetRenderPause(m_Context, 1);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("paused"), 0, 0, 0, 0, 0));
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    EXPECT_EQ(0u, instance->m_CommandBuffer.Size());
+
+    dmRender::SetRenderPause(m_Context, 0);
+    EXPECT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmHashString64("resumed"), 0, 0, 0, 0, 0));
+    EXPECT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    EXPECT_EQ(1u, instance->m_CommandBuffer.Size());
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_Context, script);
+}
+
 // Message commands discarded at zero size must not change the camera or frustum inherited by the restored frame.
 TEST_F(dmRenderScriptTest, ZeroSizeMessagesPreserveCameraSelection)
 {

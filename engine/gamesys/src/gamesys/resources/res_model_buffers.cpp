@@ -384,7 +384,7 @@ namespace dmGameSystem
     dmResource::Result ResModelBuffersRecreate(const dmResource::ResourceRecreateParams* params)
     {
         // A geometry change produces a new content-addressed path.
-        if (!params->m_IsContextRestore)
+        if (!params->m_IsGraphicsRestore)
         {
             return dmResource::RESULT_NOT_SUPPORTED;
         }
@@ -395,7 +395,6 @@ namespace dmGameSystem
             return dmResource::RESULT_INVALID_DATA;
         }
 
-        UploadModelBuffers((dmGraphics::HContext)params->m_Context, resource, params->m_Buffer);
-        return dmResource::RESULT_OK;
+        return UploadModelBuffers((dmGraphics::HContext)params->m_Context, resource, params->m_Buffer) ? dmResource::RESULT_OK : dmResource::RESULT_OUT_OF_RESOURCES;
     }
 } // namespace dmGameSystem

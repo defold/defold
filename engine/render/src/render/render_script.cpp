@@ -3318,7 +3318,8 @@ namespace dmRender
     * Resources created at runtime from memory (for example textures made with
     * `resource.create_texture`) have no file to reload from: their handles stay valid, but the
     * application must upload the content again itself (e.g. with `resource.set_texture`) — the
-    * finish callback is a good place to trigger that.
+    * finish callback is a good place to trigger that. The same goes for resources loaded from files and
+    * changed at runtime (for example with `resource.set_texture`): they get the content of their file back.
     *
     * Resources are read again from the mounts that are present when they are recreated. If the game
     * loaded resources from Live Update archives, it must mount the same archives, in the same versions,
@@ -3965,9 +3966,9 @@ bail:
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
         dmMessage::Dispatch(instance->m_RenderContext->m_Socket, DispatchCallback, (void*)&context);
         dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
-        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        if (IsRenderPaused(instance->m_RenderContext) || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
-            // No update follows while the surface is unavailable, so release message command storage here.
+            // No update follows while rendering is paused or the surface is unavailable, so release message command storage here.
             ClearRenderScriptCommands(instance);
             if (instance->m_ScratchFrame)
             {

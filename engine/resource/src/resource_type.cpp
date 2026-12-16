@@ -88,13 +88,13 @@ void ResourceTypeSetRecreateFn(HResourceType type, FResourceRecreate fn)
 
 void ResourceTypeSetGraphicsRestoreOrder(HResourceType type, ResourceGraphicsRestoreOrder order)
 {
-    type->m_GraphicsRestoreOrder    = (uint8_t) order;
-    type->m_HasGraphicsRestoreOrder = 1;
+    type->m_GraphicsRestoreOrder = (uint8_t) order;
+    type->m_Flags |= RESOURCE_TYPE_FLAG_GRAPHICS;
 }
 
 bool ResourceTypeGetGraphicsRestoreOrder(HResourceType type, uint8_t* out_order)
 {
-    if (!type->m_HasGraphicsRestoreOrder)
+    if (!(type->m_Flags & RESOURCE_TYPE_FLAG_GRAPHICS))
         return false;
     *out_order = type->m_GraphicsRestoreOrder;
     return true;

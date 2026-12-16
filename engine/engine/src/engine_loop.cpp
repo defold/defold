@@ -68,6 +68,9 @@ namespace dmEngine
     {
         const RunLoopParams*    m_Params;
         void*                   m_Engine;
+        // The arguments of sys.reboot(), copied before the old engine is destroyed
+        int                     m_Argc;
+        char**                  m_Argv;
     };
 
     static void PerformStep(void* context);
@@ -101,6 +104,8 @@ namespace dmEngine
             StepContext ctx;
             ctx.m_Params = params;
             ctx.m_Engine = engine;
+            ctx.m_Argc = 0;
+            ctx.m_Argv = 0;
             // Won't return from this call
             emscripten_set_main_loop_arg(PerformStep, &ctx, 0, 1);
 #else
@@ -153,19 +158,13 @@ namespace dmEngine
 #if defined(__EMSCRIPTEN__)
     static int Reboot(StepContext* ctx)
     {
-        const RunLoopParams* params = ctx->m_Params;
+        ctx->m_Engine = ctx->m_Params->m_EngineCreate(ctx->m_Argc, ctx->m_Argv);
 
-        // Only request argc/argv when actually rebooting
-        int argc = 0;
-        char** argv = NULL;
-        params->m_EngineGetResult(0, NULL, NULL, &argc, &argv);
-
-        ctx->m_Engine = params->m_EngineCreate(argc, argv);
-
-        // Free argv allocated within dmEngineGetResult
-        for (int i = 0; i < argc; ++i)
-            free(argv[i]);
-        free(argv);
+        for (int i = 0; i < ctx->m_Argc; ++i)
+            free(ctx->m_Argv[i]);
+        free(ctx->m_Argv);
+        ctx->m_Argc = 0;
+        ctx->m_Argv = 0;
 
         if (!ctx->m_Engine)
         {
@@ -212,6 +211,11 @@ namespace dmEngine
             dmCrash::SetEnabled(false); // because emscripten_cancel_main_loop throws an 'unwind' exception (emscripten issue #11682)
             emscripten_pause_main_loop(); // stop further callbacks
             emscripten_cancel_main_loop(); // Causes an exception (emscripten issue #11682)
+
+            if (RESULT_REBOOT == result)
+            {
+                params->m_EngineGetResult(engine, NULL, NULL, &ctx->m_Argc, &ctx->m_Argv);
+            }
 
             params->m_EngineDestroy(engine);
             engine = 0;

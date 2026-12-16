@@ -85,6 +85,7 @@ namespace dmRender
         bool                    m_VectorBitmapEffects;
         bool                    m_SlugResetPending;
         uint32_t                m_SlugOverflowFrame;
+        uint32_t                m_GraphicsContextVersion; // The version the cache textures were uploaded with
         FontEffectCache*        m_EffectCache;
         HMaterial               m_Material;
         dmhash_t                m_NameHash;
@@ -146,7 +147,7 @@ namespace dmRender
         uint8_t                 :3;
     };
     // Apply deferred vector atlas changes before any render batch captures textures.
-    void PrepareVectorCache(HFontMap font_map, uint32_t frame);
+    void PrepareVectorCache(HFontMap font_map, uint32_t frame, uint32_t graphics_context_version);
 }
 
 #endif // #ifndef DM_FONTMAP_PRIVATE_H

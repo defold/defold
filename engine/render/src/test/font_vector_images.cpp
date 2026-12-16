@@ -292,7 +292,7 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         ASSERT_LE(glyph->m_Bitmap.m_Width, params.m_CacheCellWidth);
         ASSERT_LE(glyph->m_Bitmap.m_Height, params.m_CacheCellHeight);
     }
-    dmRender::UpdateCacheTexture(map);
+    dmRender::UpdateCacheTexture(map, dmRender::GetGraphicsContextVersion(render));
     const uint32_t      width = geometry.m_Width;
     const uint32_t height = geometry.m_Height;
     dmRender::TextEntry entry = {};
@@ -344,7 +344,7 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         // The same visible glyph set must eventually fit instead of starving.
         for (uint32_t frame = 2; frame <= 7 && map->m_SlugResetPending; ++frame)
         {
-            dmRender::PrepareVectorCache(map, frame);
+            dmRender::PrepareVectorCache(map, frame, dmRender::GetGraphicsContextVersion(render));
             count = dmRender::CreateFontVertexData(map, frame, "", entry, 1, 1, 1, (uint8_t*)vertices.Begin(), vertices.Size());
         }
     }

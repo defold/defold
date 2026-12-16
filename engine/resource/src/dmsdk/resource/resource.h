@@ -618,12 +618,12 @@ typedef enum ResourceGraphicsRestoreOrder
     RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS  = 2,
 } ResourceGraphicsRestoreOrder;
 
-/*# opt the type into GPU recreation after a graphics context restore
- * Resources of a type registered with this call are recreated by `render.reload_resources`
- * after a lost+restored graphics context. The type's recreate function is then called with
- * `ResourceRecreateParams.m_IsContextRestore` set: the source bytes are unchanged, and the
- * implementation must restore its GPU objects in place, keeping every handle and sub-object
- * pointer stable (re-uploading content through the regular dmGraphics set/reload calls).
+/*# opt the type into GPU data restore
+ * Resources of a type registered with this call are restored by `render.reload_resources`, with
+ * or without a preceding loss of the graphics context. The type's recreate function is then called
+ * with `ResourceRecreateParams.m_IsGraphicsRestore` set: the source bytes are unchanged, and the
+ * implementation must upload its GPU data again in place (through the regular dmGraphics set/reload
+ * calls), keeping its graphics handles, resource references and sub-object pointers valid.
  * Resources created from memory (ResourceCreateResource) have no file to read again and are
  * skipped: their owner restores their content, for example on ENGINE_GRAPHICS_CONTEXT_EVENT_RESTORED.
  * @name ResourceTypeSetGraphicsRestoreOrder
@@ -751,7 +751,7 @@ struct ResourcePostCreateParams
  * @member m_Message [type: const void*] Pointer holding a precreated message
  * @member m_Resource [type: HResourceDescriptor] The resource descriptor to update. Temporary, don't copy.
  * @member m_Type [type: HResourceType] The resource type
- * @member m_IsContextRestore [type: uint8_t] Set when re-creating GPU resources after a lost+restored graphics context. The source bytes are unchanged, so implementations should restore GPU objects in place (keeping handles and pointers stable) instead of destroying and re-creating sub-objects.
+ * @member m_IsGraphicsRestore [type: uint8_t] Set when the engine asks the resource to restore its GPU data in place. Keep existing graphics handles, resource references and sub-object pointers valid. This includes manual calls to `render.reload_resources()` without a preceding context loss. The flag is clear during ordinary hot reload and `resource.set()`.
  */
 struct ResourceRecreateParams
 {
@@ -766,7 +766,7 @@ struct ResourceRecreateParams
     const void*         m_Message;
     HResourceDescriptor m_Resource;
     HResourceType       m_Type;
-    uint8_t             m_IsContextRestore;
+    uint8_t             m_IsGraphicsRestore;
 };
 
 /*#

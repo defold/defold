@@ -5126,7 +5126,7 @@ TEST_F(dmRenderTest, SlugFontCachesNumericBandsAndRestoresLegacyMaterial)
     ASSERT_EQ(cached, dmRender::GetFromCache(m_SystemFontMap, 65, 2));
     ASSERT_EQ(0, memcmp(data->m_Bands.Begin(), dmGraphics::TestGetTextureData(m_GraphicsContext, bands), band_size * sizeof(uint32_t)));
     data->m_MaxTexels = max_texels;
-    dmRender::PrepareVectorCache(m_SystemFontMap, 3);
+    dmRender::PrepareVectorCache(m_SystemFontMap, 3, dmRender::GetGraphicsContextVersion(m_Context));
     ASSERT_EQ((dmRender::CacheGlyph*)0, dmRender::GetFromCache(m_SystemFontMap, 65, 3));
     ASSERT_FALSE(m_SystemFontMap->m_SlugResetPending);
     ASSERT_EQ(0u, data->m_Curves.Size());
@@ -5421,7 +5421,7 @@ TEST_F(VectorFontTest, AtlasGrowsBetweenFramesToFitVisibleGlyphs)
     uint32_t            cached_count = 0;
     for (uint32_t frame = 1; frame <= 4; ++frame)
     {
-        dmRender::PrepareVectorCache(m_SystemFontMap, frame);
+        dmRender::PrepareVectorCache(m_SystemFontMap, frame, dmRender::GetGraphicsContextVersion(m_Context));
         const dmGraphics::HTexture curves_texture = m_SystemFontMap->m_Texture;
         const dmGraphics::HTexture bands_texture = m_SystemFontMap->m_VectorBandTexture;
         cached_count = 0;
@@ -5432,7 +5432,7 @@ TEST_F(VectorFontTest, AtlasGrowsBetweenFramesToFitVisibleGlyphs)
                 cached = dmRender::AddGlyphToCache(m_SystemFontMap, frame, i, &glyph, 0);
             cached_count += cached != 0;
         }
-        dmRender::PrepareVectorCache(m_SystemFontMap, frame);
+        dmRender::PrepareVectorCache(m_SystemFontMap, frame, dmRender::GetGraphicsContextVersion(m_Context));
         ASSERT_EQ(curves_texture, m_SystemFontMap->m_Texture);
         ASSERT_EQ(bands_texture, m_SystemFontMap->m_VectorBandTexture);
         ASSERT_NE((dmRender::CacheGlyph*)0, dmRender::GetFromCache(m_SystemFontMap, 0, frame));
@@ -5469,7 +5469,7 @@ TEST_F(VectorFontTest, BandHeaderTexelsUseTwentyBits)
     for (uint32_t i = 0; i < 16 && m_SystemFontMap->m_SlugData->m_MaxTexels < max_texels; ++i)
     {
         m_SystemFontMap->m_SlugResetPending = true;
-        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame, dmRender::GetGraphicsContextVersion(m_Context));
     }
 
     FontVectorSlugData* data = m_SystemFontMap->m_SlugData;
@@ -5481,14 +5481,14 @@ TEST_F(VectorFontTest, BandHeaderTexelsUseTwentyBits)
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(texels); ++i)
     {
         m_SystemFontMap->m_SlugResetPending = true;
-        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame, dmRender::GetGraphicsContextVersion(m_Context));
         data->m_Bands.SetSize(texels[i]);
         dmRender::CacheGlyph* cached = dmRender::AddGlyphToCache(m_SystemFontMap, frame, 999, &glyph, 0);
         ASSERT_NE((dmRender::CacheGlyph*)0, cached);
         EXPECT_EQ(texels[i], cached->m_VectorCurveTexel);
 
         m_SystemFontMap->m_SlugResetPending = true;
-        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame, dmRender::GetGraphicsContextVersion(m_Context));
         data->m_Bands.SetSize(texels[i]);
         dmRender::FontDefaultVertex vertices[6];
         ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
@@ -6946,9 +6946,8 @@ static void DrawTextLayoutOnce(dmRender::HRenderContext context, dmRender::HFont
 }
 
 // A context loss empties the effect texture, while the cache keeps its records and would not upload
-// unchanged effects again. Verifies that invalidating the font map cache, as the font restore does,
-// uploads the records with the next text batch. Guards against gradient text drawn from an empty
-// effect texture after a context restore.
+// unchanged effects again. Verifies that a new graphics context version uploads the records with the next
+// text batch. Guards against gradient text drawn from an empty effect texture after a context restore.
 TEST_F(dmRenderTest, FontEffectTextureUploadedAfterContextRestore)
 {
     dmGraphics::NullContext*      null_context = (dmGraphics::NullContext*)m_GraphicsContext;
@@ -6981,7 +6980,7 @@ TEST_F(dmRenderTest, FontEffectTextureUploadedAfterContextRestore)
     dmGraphics::InvalidateGraphicsHandles(m_GraphicsContext);
     dmGraphics::RecreateGraphicsHandles(m_GraphicsContext);
     ASSERT_NE(null_context->m_GpuGeneration, null_texture->m_GpuGeneration);
-    dmRender::InvalidateFontMapCache(m_SystemFontMap);
+    ++m_Context->m_GraphicsContextVersion;
 
     DrawTextLayoutOnce(m_Context, m_SystemFontMap, material, layout);
     ASSERT_EQ(effect_texture, FontGetEffectTexture(m_SystemFontMap->m_EffectCache));
@@ -6990,6 +6989,46 @@ TEST_F(dmRenderTest, FontEffectTextureUploadedAfterContextRestore)
     TextLayoutRelease(layout);
     dmRender::DeleteMaterial(m_Context, material);
     dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// A vector font binds all its textures with every text, but uploads each only with the glyphs that need it. Verifies that
+// a new graphics context version uploads all of them, and the outlines again, with the next text batch, and that an atlas
+// which has grown keeps its size. Guards against text missing, or drawn with a lost texture, after a context restore.
+TEST_F(VectorFontTest, TexturesUploadedAfterContextRestore)
+{
+    TextLayoutSettings settings = {};
+    settings.m_Size = 16.0f;
+    settings.m_Leading = 1.0f;
+    HTextLayout layout = CreateTextLayout(m_SystemFontMap, "A", settings);
+    const uint32_t initial_texels = m_SystemFontMap->m_SlugData->m_MaxTexels;
+    m_SystemFontMap->m_SlugResetPending = true;
+    dmRender::PrepareVectorCache(m_SystemFontMap, m_SystemFontMap->m_SlugOverflowFrame + 1, dmRender::GetGraphicsContextVersion(m_Context));
+    const uint32_t grown_texels = m_SystemFontMap->m_SlugData->m_MaxTexels;
+    ASSERT_GT(grown_texels, initial_texels);
+    DrawTextLayoutOnce(m_Context, m_SystemFontMap, m_Material, layout);
+    dmArray<uint16_t>& curves = m_SystemFontMap->m_SlugData->m_Curves;
+    const uint32_t curves_size = curves.Size() * sizeof(uint16_t);
+    ASSERT_GT(curves_size, 0u);
+    uint16_t* expected_curves = (uint16_t*)malloc(curves_size);
+    memcpy(expected_curves, curves.Begin(), curves_size);
+
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    dmGraphics::InvalidateGraphicsHandles(m_GraphicsContext);
+    dmGraphics::RecreateGraphicsHandles(m_GraphicsContext);
+    ++m_Context->m_GraphicsContextVersion;
+    dmRender::UpdateCacheTexture(m_SystemFontMap, dmRender::GetGraphicsContextVersion(m_Context));
+    ASSERT_EQ(grown_texels, m_SystemFontMap->m_SlugData->m_MaxTexels);
+    dmGraphics::HTexture textures[] = { m_SystemFontMap->m_Texture, m_SystemFontMap->m_VectorBandTexture, m_SystemFontMap->m_VectorPaintTexture, m_SystemFontMap->m_VectorSdfTexture };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(textures); ++i)
+    {
+        ASSERT_EQ(null_context->m_GpuGeneration, dmGraphics::GetAssetFromContainer<dmGraphics::NullTexture>(null_context->m_BaseContext.m_AssetHandleContainer, textures[i])->m_GpuGeneration);
+    }
+
+    DrawTextLayoutOnce(m_Context, m_SystemFontMap, m_Material, layout);
+    ASSERT_EQ(curves_size, (uint32_t)(curves.Size() * sizeof(uint16_t)));
+    ASSERT_EQ(0, memcmp(expected_curves, curves.Begin(), curves_size));
+    free(expected_curves);
+    TextLayoutRelease(layout);
 }
 
 TEST_F(dmRenderTest, FontVertexDeclaration)
@@ -7295,7 +7334,7 @@ TEST_F(dmRenderTest, FontMapNegativeGlyphAscent)
     ASSERT_EQ(-3.0f, glyph->m_Ascent);
     ASSERT_TRUE(m_SystemFontMap->m_IsCacheSizeDirty);
 
-    dmRender::UpdateCacheTexture(m_SystemFontMap);
+    dmRender::UpdateCacheTexture(m_SystemFontMap, dmRender::GetGraphicsContextVersion(m_Context));
     ASSERT_EQ(-3, m_SystemFontMap->m_CacheCellMaxAscent);
     ASSERT_EQ(128, m_SystemFontMap->m_CacheCellHeight);
     ASSERT_FALSE(m_SystemFontMap->m_IsCacheSizeDirty);
@@ -7754,6 +7793,35 @@ TEST_F(dmRenderTest, ReloadedProgramTypesSamplersByName)
     ASSERT_EQ(dmGraphics::TEXTURE_TYPE_CUBE_MAP, material->m_Samplers[1].m_Type);
     ASSERT_EQ(dmGraphics::FindUniformLocation(program, tex_2d), material->m_Samplers[0].m_Location);
     ASSERT_EQ(dmGraphics::FindUniformLocation(program, tex_cube), material->m_Samplers[1].m_Location);
+
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// A program created while the graphics context is lost lists every sampler of the shader reflection, but the driver can
+// drop unused ones from the program its reload links. Verifies that such a sampler loses its location and keeps its
+// unit. Guards against the sampler being set through the location of another uniform after a context restore.
+TEST_F(dmRenderTest, ReloadedProgramDropsMissingSampler)
+{
+    dmGraphics::ShaderDescBuilder created_builder, reloaded_builder;
+    BuildSamplerOrderShader(created_builder, true);
+    reloaded_builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    reloaded_builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    reloaded_builder.AddTexture("tex_2d", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, created_builder.Get(), 0, 0);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmhash_t tex_2d = dmHashString64("tex_2d");
+    dmhash_t tex_cube = dmHashString64("tex_cube");
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, tex_cube, 0, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+    ASSERT_TRUE(dmRender::SetMaterialSampler(material, tex_2d, 1, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, program, reloaded_builder.Get(), 0, 0));
+    dmRender::RenderObject ro;
+    dmRender::ApplyMaterialConstants(m_Context, material, &ro);
+
+    ASSERT_EQ(1u, dmRender::GetMaterialSamplerUnit(material, tex_2d));
+    ASSERT_EQ(dmGraphics::FindUniformLocation(program, tex_2d), material->m_Samplers[1].m_Location);
+    ASSERT_EQ(dmGraphics::INVALID_UNIFORM_LOCATION, material->m_Samplers[0].m_Location);
 
     dmRender::DeleteMaterial(m_Context, material);
     dmGraphics::DeleteProgram(m_GraphicsContext, program);

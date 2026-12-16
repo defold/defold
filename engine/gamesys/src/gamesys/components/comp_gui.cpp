@@ -667,7 +667,7 @@ namespace dmGameSystem
         info.m_Normalize       = false;
     }
 
-    static void UploadWhiteTexture(dmGraphics::HContext graphics_context, dmGraphics::HTexture texture)
+    static void UploadWhiteTexture(dmRender::HRenderContext render_context, GuiWorld* gui_world)
     {
         uint8_t white_texture[] = { 0xff, 0xff, 0xff, 0xff,
                                     0xff, 0xff, 0xff, 0xff,
@@ -683,15 +683,8 @@ namespace dmGameSystem
         tex_params.m_Depth = 1;
         tex_params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
         tex_params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
-        dmGraphics::SetTexture(graphics_context, texture, tex_params);
-    }
-
-    // Nodes without a texture sample the white texture, which is not a resource
-    static void CompGuiOnGraphicsContextRestored(const dmGameObject::ComponentOnGraphicsContextRestoredParams& params)
-    {
-        GuiWorld* gui_world = (GuiWorld*)params.m_World;
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(gui_world->m_CompGuiContext->m_RenderContext);
-        UploadWhiteTexture(graphics_context, gui_world->m_WhiteTexture);
+        dmGraphics::SetTexture(dmRender::GetGraphicsContext(render_context), gui_world->m_WhiteTexture, tex_params);
+        gui_world->m_WhiteTextureContextVersion = dmRender::GetGraphicsContextVersion(render_context);
     }
 
     static dmGameObject::CreateResult CompGuiNewWorld(const dmGameObject::ComponentNewWorldParams& params)
@@ -761,7 +754,7 @@ namespace dmGameSystem
         tex_create_params.m_OriginalHeight = 2;
 
         gui_world->m_WhiteTexture = dmGraphics::NewTexture(graphics_context, tex_create_params);
-        UploadWhiteTexture(graphics_context, gui_world->m_WhiteTexture);
+        UploadWhiteTexture(gui_context->m_RenderContext, gui_world);
 
         // Grows automatically
         gui_world->m_GuiRenderObjects.SetCapacity(128);
@@ -3284,6 +3277,12 @@ namespace dmGameSystem
         GuiWorld* gui_world = (GuiWorld*)params.m_World;
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
 
+        // Nodes without a texture sample the white texture, which is not a resource
+        if (gui_world->m_WhiteTextureContextVersion != dmRender::GetGraphicsContextVersion(gui_context->m_RenderContext))
+        {
+            UploadWhiteTexture(gui_context->m_RenderContext, gui_world);
+        }
+
         dmGui::RenderSceneParams rp;
         rp.m_RenderNodes = &RenderNodes;
 
@@ -4040,7 +4039,6 @@ namespace dmGameSystem
         ComponentTypeSetOnMessageFn(type, CompGuiOnMessage);
         ComponentTypeSetOnInputFn(type, CompGuiOnInput);
         ComponentTypeSetOnReloadFn(type, CompGuiOnReload);
-        ComponentTypeSetOnGraphicsContextRestoredFn(type, CompGuiOnGraphicsContextRestored);
         ComponentTypeSetGetPropertyFn(type, CompGuiGetProperty);
         ComponentTypeSetSetPropertyFn(type, CompGuiSetProperty);
 

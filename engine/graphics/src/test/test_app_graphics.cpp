@@ -2028,6 +2028,79 @@ static void DrainGLErrors()
     }
 }
 
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
+// The platform GL headers don't declare functions newer than GL 1.1 everywhere
+template <typename T>
+static void LoadGLFunction(dmGraphics::HContext context, const char* name, T* function)
+{
+    *function = (T) dmPlatform::GetProcAddress(dmGraphics::GetWindow(context), name);
+    if (!*function)
+    {
+        dmLogFatal("Could not find GL function '%s'", name);
+        abort();
+    }
+}
+
+// Reads the first texel of a texture level. Use GL_TEXTURE_2D_ARRAY or GL_TEXTURE_3D to read from the first layer.
+static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture texture, GLenum target, GLint level, uint8_t pixel[4])
+{
+    void (APIENTRY* gen_framebuffers)(GLsizei, GLuint*);
+    void (APIENTRY* bind_framebuffer)(GLenum, GLuint);
+    void (APIENTRY* delete_framebuffers)(GLsizei, const GLuint*);
+    GLenum (APIENTRY* check_framebuffer_status)(GLenum);
+    LoadGLFunction(context, "glCheckFramebufferStatus", &check_framebuffer_status);
+    LoadGLFunction(context, "glGenFramebuffers", &gen_framebuffers);
+    LoadGLFunction(context, "glBindFramebuffer", &bind_framebuffer);
+    LoadGLFunction(context, "glDeleteFramebuffers", &delete_framebuffers);
+
+    void* handle = 0;
+    dmGraphics::GetTextureHandle(texture, &handle);
+    GLuint gl_texture = *(GLuint*) handle;
+
+    // Without all its mips, a texture can only be attached with its base level (Mesa checks it)
+    const bool is_cube = target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
+    const GLenum bind_target = is_cube ? GL_TEXTURE_CUBE_MAP : target;
+    GLint previous_texture = 0;
+    GLint previous_base_level = 0;
+    glGetIntegerv(is_cube ? GL_TEXTURE_BINDING_CUBE_MAP : target == GL_TEXTURE_2D_ARRAY ? GL_TEXTURE_BINDING_2D_ARRAY : target == GL_TEXTURE_3D ? GL_TEXTURE_BINDING_3D : GL_TEXTURE_BINDING_2D, &previous_texture);
+    glBindTexture(bind_target, gl_texture);
+    glGetTexParameteriv(bind_target, GL_TEXTURE_BASE_LEVEL, &previous_base_level);
+    glTexParameteri(bind_target, GL_TEXTURE_BASE_LEVEL, level);
+
+    GLuint fbo = 0;
+    GLint previous_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+    gen_framebuffers(1, &fbo);
+    bind_framebuffer(GL_FRAMEBUFFER, fbo);
+    if (target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D)
+    {
+        void (APIENTRY* framebuffer_texture_layer)(GLenum, GLenum, GLuint, GLint, GLint);
+        LoadGLFunction(context, "glFramebufferTextureLayer", &framebuffer_texture_layer);
+        framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, gl_texture, level, 0);
+    }
+    else
+    {
+        void (APIENTRY* framebuffer_texture_2d)(GLenum, GLenum, GLenum, GLuint, GLint);
+        LoadGLFunction(context, "glFramebufferTexture2D", &framebuffer_texture_2d);
+        framebuffer_texture_2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, gl_texture, level);
+    }
+    memset(pixel, 0, 4);
+    GLenum status = check_framebuffer_status(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        dmLogError("Can't read texture level %d: framebuffer status 0x%x", level, status);
+    }
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    bind_framebuffer(GL_FRAMEBUFFER, previous_fbo);
+    delete_framebuffers(1, &fbo);
+    glTexParameteri(bind_target, GL_TEXTURE_BASE_LEVEL, previous_base_level);
+    glBindTexture(bind_target, previous_texture);
+    DrainGLErrors();
+}
+
 // Run with "opengl pipeline-state-restore". A restored context starts with the GL default state, so blending
 // enabled before the loss must be enabled again before the first draw after the restore. Guards against the
 // applied state cache skipping glEnable(GL_BLEND), which drew transparent objects opaque after a WebGL restore.
@@ -2479,7 +2552,8 @@ struct ProgramCreatedWhileLostTest : ITest
     // The placeholder describes the sampler uniforms like the linked program, and a material built from it finds its
     // samplers again in the program the reload links
     static bool CheckSamplers(dmGraphics::HContext context, const char* label, const char* linked_fragment, const char* variant_fragment,
-                                 const char** names, const dmGraphics::ShaderDesc::ShaderDataType* types, const uint32_t* element_counts, uint32_t count)
+                                 const char** names, const dmGraphics::ShaderDesc::ShaderDataType* types, const uint32_t* element_counts, uint32_t count,
+                                 bool has_unused_page = false)
     {
         const char* vertex_source =
             "#version 330\n"
@@ -2525,7 +2599,8 @@ struct ProgramCreatedWhileLostTest : ITest
             dmArray<uint64_t> linked_description, placeholder_description;
             Describe(linked, linked_description);
             Describe(placeholder, placeholder_description);
-            if (!Equal(linked_description, placeholder_description))
+            // Some drivers drop the sampler of an unused page, which the placeholder can't know
+            if (!(has_unused_page ? Includes(placeholder_description, linked_description) : Equal(linked_description, placeholder_description)))
             {
                 dmLogError("Program created while lost (%s): the placeholder describes the uniforms differently from the linked program", label);
                 ok = false;
@@ -2557,7 +2632,7 @@ struct ProgramCreatedWhileLostTest : ITest
                     dmGraphics::GetUniform(placeholder, i, &uniform);
                     found |= uniform.m_NameHash == sampler_names[s] && uniform.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION;
                 }
-                if (!found)
+                if (!found && !has_unused_page)
                 {
                     dmLogError("Program created while lost (%s): sampler '%s' of the placeholder doesn't exist in the program its reload linked", label, dmHashReverseSafe64(sampler_names[s]));
                     ok = false;
@@ -2592,12 +2667,13 @@ struct ProgramCreatedWhileLostTest : ITest
         uint32_t array_counts[] = { 2, 2 };
         bool ok = CheckSamplers(context, "sampler array", array_fs, 0, array_names, array_types, array_counts, 2);
 
+        // The page comes from a varying: drivers can drop the samplers of the other pages when it's constant
         const char* base_fs =
             "#version 330\n"
             "uniform sampler2DArray tex;\n"
             "in vec2 var_uv;\n"
             "out vec4 out_color;\n"
-            "void main() { out_color = texture(tex, vec3(var_uv, 0.0)); }\n";
+            "void main() { out_color = texture(tex, var_uv.xyx); }\n";
         // What ShaderUtil.VariantTextureArrayFallback.transform makes of it with max_page_count 2 (with "texture", as for GLSL 330)
         const char* variant_fs =
             "#version 330\n"
@@ -2611,11 +2687,26 @@ struct ProgramCreatedWhileLostTest : ITest
             "    else if (page_index == 1) return texture(tex_1, dm_texture_array_args.st);\n"
             "   return vec4(0.0);\n"
             "}\n"
-            "void main() { out_color = texture2DArray_tex(vec3(var_uv, 0.0)); }\n";
+            "void main() { out_color = texture2DArray_tex(var_uv.xyx); }\n";
         const char* names[] = { "tex", "tex_separated" };
         SD::ShaderDataType types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_SAMPLER };
         uint32_t counts[] = { 1, 1 };
         ok = CheckSamplers(context, "texture array fallback (WebGL1)", base_fs, variant_fs, names, types, counts, 2) && ok;
+
+        const char* constant_page_variant_fs =
+            "#version 330\n"
+            "uniform sampler2D tex_0;\n"
+            "uniform sampler2D tex_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_tex(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(tex_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(tex_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_tex(vec3(var_uv, 0.0)); }\n";
+        ok = CheckSamplers(context, "texture array fallback with a constant page", base_fs, constant_page_variant_fs, names, types, counts, 2, true) && ok;
 
         // A sampler of the user named like a page of a texture array isn't a page
         const char* page_like_fs =
@@ -2652,7 +2743,7 @@ struct ProgramCreatedWhileLostTest : ITest
             "uniform sampler2DArray %s;\n"
             "in vec2 var_uv;\n"
             "out vec4 out_color;\n"
-            "void main() { out_color = texture(%s, vec3(var_uv, 0.0)); }\n", long_name, long_name);
+            "void main() { out_color = texture(%s, var_uv.xyx); }\n", long_name, long_name);
         char long_variant_fs[2048];
         snprintf(long_variant_fs, sizeof(long_variant_fs),
             "#version 330\n"
@@ -2666,7 +2757,7 @@ struct ProgramCreatedWhileLostTest : ITest
             "    else if (page_index == 1) return texture(%s_1, dm_texture_array_args.st);\n"
             "   return vec4(0.0);\n"
             "}\n"
-            "void main() { out_color = texture2DArray_x(vec3(var_uv, 0.0)); }\n", long_name, long_name, long_name, long_name);
+            "void main() { out_color = texture2DArray_x(var_uv.xyx); }\n", long_name, long_name, long_name, long_name);
         const char* long_names[] = { long_name };
         SD::ShaderDataType long_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY };
         uint32_t long_counts[] = { 1 };
@@ -3058,10 +3149,14 @@ struct ProgramCreatedWhileLostTest : ITest
             GLint pos_enabled = 0;
             if (pos_location >= 0)
             {
-                glDisableVertexAttribArray(pos_location);
+                void (APIENTRY* disable_vertex_attrib_array)(GLuint);
+                void (APIENTRY* get_vertex_attrib_iv)(GLuint, GLenum, GLint*);
+                LoadGLFunction(context, "glDisableVertexAttribArray", &disable_vertex_attrib_array);
+                LoadGLFunction(context, "glGetVertexAttribiv", &get_vertex_attrib_iv);
+                disable_vertex_attrib_array(pos_location);
                 dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
                 dmGraphics::EnableVertexDeclaration(context, vertex_declaration, 0, 0, placeholder);
-                glGetVertexAttribiv(pos_location, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &pos_enabled);
+                get_vertex_attrib_iv(pos_location, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &pos_enabled);
                 dmGraphics::DisableVertexDeclaration(context, vertex_declaration);
             }
             dmGraphics::DisableVertexBuffer(context, vertex_buffer);
@@ -3285,23 +3380,11 @@ struct TextureArrayLayerChangeTest : ITest
             dmGraphics::SetTexture(context, cube, cp);
             DrainGLErrors();
 
-            void* handle = 0;
-            dmGraphics::GetTextureHandle(cube, &handle);
-            GLuint fbo = 0;
-            GLint previous_fbo = 0;
-            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
-            glGenFramebuffers(1, &fbo);
-            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X, *(GLuint*) handle, 1);
-            uint8_t pixel[4] = {};
-            GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-            glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
-            glDeleteFramebuffers(1, &fbo);
-            DrainGLErrors();
+            uint8_t pixel[4];
+            ReadTextureLevel(context, cube, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 1, pixel);
             if (pixel[0] != 255)
             {
-                dmLogError("Texture array layer change: the sub-update of mip 1 of a cube map was skipped after a same-size full upload of mip 0 with layer count %u (fbo status 0x%x)", reset_layers, status);
+                dmLogError("Texture array layer change: the sub-update of mip 1 of a cube map was skipped after a same-size full upload of mip 0 with layer count %u", reset_layers);
                 engine->m_Failed = true;
             }
             dmGraphics::DeleteTexture(context, cube);
@@ -3391,24 +3474,9 @@ struct TextureArrayLayerChangeTest : ITest
             dmGraphics::SetTexture(context, ft, mp);
             DrainGLErrors();
 
-            void* handle = 0;
-            dmGraphics::GetTextureHandle(ft, &handle);
-            GLint level1_width = 0;
-            glBindTexture(GL_TEXTURE_2D, *(GLuint*) handle);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH, &level1_width);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            GLuint fbo = 0;
-            GLint previous_fbo = 0;
-            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
-            glGenFramebuffers(1, &fbo);
-            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *(GLuint*) handle, 1);
-            uint8_t pixel[4] = {};
-            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-            glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
-            glDeleteFramebuffers(1, &fbo);
-            DrainGLErrors();
-            if (sub_error == GL_NO_ERROR && level1_width == 2 && (!valid || pixel[0] != 255))
+            uint8_t pixel[4];
+            ReadTextureLevel(context, ft, GL_TEXTURE_2D, 1, pixel);
+            if (sub_error == GL_NO_ERROR && (!valid || pixel[0] != 255))
             {
                 dmLogError("Texture array layer change: the sub-update of mip 1 was skipped after a sub-update in another format and a full upload of mip 0 (valid %d, pixel %u)", valid, pixel[0]);
                 engine->m_Failed = true;
@@ -3516,32 +3584,10 @@ struct TextureArrayLayerChangeTest : ITest
                 GLenum error = glGetError();
                 DrainGLErrors();
 
-                void* handle = 0;
-                dmGraphics::GetTextureHandle(t, &handle);
                 GLenum target = is_3d ? GL_TEXTURE_3D : ((is_array && !c.m_Emulated) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
-                GLint w1 = 0;
-                glBindTexture(target, *(GLuint*) handle);
-                glGetTexLevelParameteriv(target, 1, GL_TEXTURE_WIDTH, &w1);
-                glBindTexture(target, 0);
-                GLuint fbo = 0;
-                GLint previous_fbo = 0;
-                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
-                glGenFramebuffers(1, &fbo);
-                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-                if (target == GL_TEXTURE_2D)
-                {
-                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *(GLuint*) handle, 1);
-                }
-                else
-                {
-                    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, *(GLuint*) handle, 1, 0);
-                }
-                uint8_t pixel[4] = {};
-                glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-                glBindFramebuffer(GL_FRAMEBUFFER, previous_fbo);
-                glDeleteFramebuffers(1, &fbo);
-                DrainGLErrors();
-                if (w1 == 2 && (pixel[0] != 255 || error != GL_NO_ERROR))
+                uint8_t pixel[4];
+                ReadTextureLevel(context, t, target, 1, pixel);
+                if (pixel[0] != 255 || error != GL_NO_ERROR)
                 {
                     dmLogError("Texture array layer change (%s): mip 1 has 2x2 storage but its sub-update was skipped (pixel %u) or raised GL error 0x%x", c.m_Label, pixel[0], error);
                     engine->m_Failed = true;
@@ -3778,7 +3824,8 @@ struct RenderTargetRestoreTest : ITest
         dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
         dmGraphics::DisableProgram(context);
 
-        // RGBA. The depth texture is sampled as its red channel, 0.25.
+        // RGBA. The depth texture is sampled as its red channel, 0.25; green and blue repeat it in a compatibility
+        // profile and aren't checked.
         const uint8_t expected[TARGET_COUNT][4] = { { 255, 255, 255, 255 }, { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 64, 0, 0, 255 } };
         for (uint32_t i = 0; i < TARGET_COUNT; ++i)
         {
@@ -3788,7 +3835,8 @@ struct RenderTargetRestoreTest : ITest
             bool match = true;
             for (uint32_t c = 0; c < 4; ++c)
             {
-                match = match && abs((int) rgba[c] - (int) expected[i][c]) <= 2;
+                const bool undefined = i == DEPTH_ONLY_TARGET && (c == 1 || c == 2);
+                match = match && (undefined || abs((int) rgba[c] - (int) expected[i][c]) <= 2);
             }
 
             if (!match)

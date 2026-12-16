@@ -546,6 +546,8 @@ namespace dmRender
         RenderContextEventListener  m_ContextEventListener;
         void*                       m_ContextEventListenerUserData;
 
+        uint32_t                    m_GraphicsContextVersion; // See GetGraphicsContextVersion (render.h)
+
         uint32_t                    m_LightBufferInfoWriteStart;
         uint32_t                    m_LightBufferDataWriteStart;
         // Full type for atomic access between context events and the graphics owner.

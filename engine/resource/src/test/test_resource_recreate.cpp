@@ -12,11 +12,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-// Focused, self-contained coverage for the production-safe recreation path added for the
-// graphics context-restore feature: dmResource::RecreateResource() addresses a loaded resource
-// by its content hash, reuses the existing resource handle, and (unlike ReloadResource) does NOT
-// invoke ResourceReloadedCallbacks. It also exercises dmResource::GetResourceTypeExtensionHash(),
-// which render.cpp uses to bucket GPU-backed resources.
+// Focused, self-contained coverage for the jobs that restore the GPU data of loaded resources after a graphics
+// context restore (dmResource::ReloadResourcesWithFlag).
 //
 // Kept apart from test_resource.cpp because that suite depends on generated DDF/embedded archives
 // and is not (yet) part of the CMake build; this test only needs the file provider and raw bytes.
@@ -26,6 +23,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <dlib/array.h>
+#include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
 #include <dlib/sys.h>
@@ -107,102 +106,6 @@ static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* p
     data->m_New = *((int*) ResourceDescriptorGetResource(params->m_Resource));
 }
 
-static bool CaptureResourceHash(const dmResource::IteratorResource& resource, void* user_ctx)
-{
-    *(dmhash_t*) user_ctx = resource.m_Id; // only one resource is loaded in the test below
-    return true;
-}
-
-TEST(RecreateByHashTest, RecreateByHash)
-{
-    dmResource::NewFactoryParams params;
-    params.m_MaxResources = 16;
-    params.m_Flags = RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT; // gives a reliable file lookup for this test
-    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
-    ASSERT_NE((void*) 0, factory);
-
-    // A reloaded callback that we expect RecreateResource to leave untouched.
-    ReloadData reload_data;
-    reload_data.m_Old = -1;
-    reload_data.m_New = -1;
-    dmResource::RegisterResourceReloadedCallback(factory, ResourceReloadedCallback, &reload_data);
-
-    dmResource::Result e = dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecreateResourceRecreate);
-    ASSERT_EQ(dmResource::RESULT_OK, e);
-
-    const char* resource_name = "/__testrecreatebyhash__.foo";
-    char host_name[512];
-    const char* path = dmTestUtil::MakeHostPathf(host_name, sizeof(host_name), "%s/%s", TMP_DIR, resource_name);
-
-    FILE* f = fopen(path, "wb");
-    ASSERT_NE((FILE*) 0, f);
-    fprintf(f, "123");
-    fclose(f);
-
-    int* resource;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, resource_name, (void**) &resource));
-    ASSERT_EQ(123, *resource);
-
-    // Obtain the resource's content hash via the same iteration the reload driver uses.
-    dmhash_t name_hash = 0;
-    dmResource::IterateResources(factory, CaptureResourceHash, &name_hash);
-    ASSERT_NE((dmhash_t) 0, name_hash);
-
-    // The type is reported by its extension hash (used to bucket GPU-backed resources).
-    ASSERT_EQ(dmHashString64("foo"), dmResource::GetResourceTypeExtensionHash(factory, name_hash));
-
-    // Change the bytes, then recreate by hash. The same resource handle (pointer) is reused.
-    f = fopen(path, "wb");
-    ASSERT_NE((FILE*) 0, f);
-    fprintf(f, "456");
-    fclose(f);
-
-    int* resource_before = resource;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, name_hash));
-    ASSERT_EQ(456, *resource);
-    ASSERT_EQ(resource_before, resource);
-
-    // RecreateResource must NOT invoke ResourceReloadedCallbacks (they are absent in release builds).
-    ASSERT_EQ(-1, reload_data.m_Old);
-    ASSERT_EQ(-1, reload_data.m_New);
-
-    // Unknown hash -> not found; type hash of an unknown resource -> 0.
-    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::RecreateResource(factory, dmHashString64("does/not/exist")));
-    ASSERT_EQ((dmhash_t) 0, dmResource::GetResourceTypeExtensionHash(factory, dmHashString64("does/not/exist")));
-
-    // A file-backed resource is not flagged as memory-created; neither is an unknown hash.
-    ASSERT_FALSE(dmResource::IsResourceCreatedFromMemory(factory, name_hash));
-    ASSERT_FALSE(dmResource::IsResourceCreatedFromMemory(factory, dmHashString64("does/not/exist")));
-
-    // Types take part in the context-restore worklist only after opting in with
-    // ResourceTypeSetGraphicsRestoreOrder (the mechanism extensions use for their own types).
-    uint8_t restore_order = 0xFF;
-    ASSERT_FALSE(dmResource::GetResourceTypeGraphicsRestoreOrder(factory, name_hash, &restore_order));
-    HResourceType foo_type;
-    ASSERT_EQ(RESOURCE_RESULT_OK, ResourceGetTypeFromExtension(factory, "foo", &foo_type));
-    ResourceTypeSetGraphicsRestoreOrder(foo_type, RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS);
-    ASSERT_TRUE(dmResource::GetResourceTypeGraphicsRestoreOrder(factory, name_hash, &restore_order));
-    ASSERT_EQ((uint8_t) RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS, restore_order);
-    ASSERT_FALSE(dmResource::GetResourceTypeGraphicsRestoreOrder(factory, dmHashString64("does/not/exist"), &restore_order));
-
-    // A resource created directly from an in-memory buffer IS flagged: it has no byte source in
-    // any mount, so the reload worklist must skip it (recreate-by-hash can never succeed).
-    const char* memory_resource_name = "/__testcreatedfrommemory__.foo";
-    const char* memory_bytes = "789";
-    int* memory_resource = 0;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(factory, memory_resource_name, (void*) memory_bytes, strlen(memory_bytes), (void**) &memory_resource));
-    ASSERT_EQ(789, *memory_resource);
-    dmhash_t memory_name_hash = dmHashString64(memory_resource_name);
-    ASSERT_TRUE(dmResource::IsResourceCreatedFromMemory(factory, memory_name_hash));
-    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::RecreateResource(factory, memory_name_hash));
-
-    dmSys::Unlink(path);
-    dmResource::UnregisterResourceReloadedCallback(factory, ResourceReloadedCallback, &reload_data);
-    dmResource::Release(factory, memory_resource);
-    dmResource::Release(factory, resource);
-    dmResource::DeleteFactory(factory);
-}
-
 static void WriteResourceFile(const char* path, const char* content)
 {
     FILE* f = fopen(path, "wb");
@@ -211,10 +114,281 @@ static void WriteResourceFile(const char* path, const char* content)
     fclose(f);
 }
 
+static void EnableGraphicsRestore(dmResource::HFactory factory, const char* extension, ResourceGraphicsRestoreOrder order)
+{
+    HResourceType type;
+    ASSERT_EQ(RESOURCE_RESULT_OK, ResourceGetTypeFromExtension(factory, extension, &type));
+    ResourceTypeSetGraphicsRestoreOrder(type, order);
+}
+
+// Returns the number of resources in the job
+static uint32_t RunReloadJob(dmResource::HReloadJob job)
+{
+    uint32_t done = 0;
+    uint32_t total = 0;
+    while (!dmResource::UpdateReloadJob(job, 1000000, &done, &total))
+    {
+    }
+    dmResource::DeleteReloadJob(job);
+    return total;
+}
+
+static uint32_t RestoreGraphicsResources(dmResource::HFactory factory)
+{
+    return RunReloadJob(dmResource::ReloadResourcesWithFlag(factory, RESOURCE_TYPE_FLAG_GRAPHICS));
+}
+
+// Verifies that a restore reads the file again into the same resource without invoking the reload callbacks, and
+// that it leaves out types that didn't opt in and resources created from memory. Guards against restoring through
+// the hot reload path, which release builds don't have, and against looking for files that never existed.
+TEST(ReloadJobTest, RestoresFileResourcesOfOptedInTypes)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    params.m_Flags = RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+
+    ReloadData reload_data;
+    reload_data.m_Old = -1;
+    reload_data.m_New = -1;
+    dmResource::RegisterResourceReloadedCallback(factory, ResourceReloadedCallback, &reload_data);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecreateResourceRecreate));
+
+    const char* resource_name = "/__testreloadjob__.foo";
+    char host_name[512];
+    const char* path = dmTestUtil::MakeHostPathf(host_name, sizeof(host_name), "%s/%s", TMP_DIR, resource_name);
+    WriteResourceFile(path, "123");
+
+    int* resource;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, resource_name, (void**) &resource));
+    const char* memory_bytes = "789";
+    int* memory_resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(factory, "/__testreloadjobmemory__.foo", (void*) memory_bytes, strlen(memory_bytes), (void**) &memory_resource));
+
+    WriteResourceFile(path, "456");
+    ASSERT_EQ(0u, RestoreGraphicsResources(factory));
+    ASSERT_EQ(123, *resource);
+
+    EnableGraphicsRestore(factory, "foo", RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS);
+    int* resource_before = resource;
+    ASSERT_EQ(1u, RestoreGraphicsResources(factory));
+    ASSERT_EQ(456, *resource);
+    ASSERT_EQ(resource_before, resource);
+    ASSERT_EQ(789, *memory_resource);
+    ASSERT_EQ(-1, reload_data.m_Old);
+    ASSERT_EQ(-1, reload_data.m_New);
+
+    dmSys::Unlink(path);
+    dmResource::UnregisterResourceReloadedCallback(factory, ResourceReloadedCallback, &reload_data);
+    dmResource::Release(factory, memory_resource);
+    dmResource::Release(factory, resource);
+    dmResource::DeleteFactory(factory);
+}
+
+static dmArray<dmhash_t> g_RecreatedResources;
+
+static dmResource::Result RecordRecreate(const dmResource::ResourceRecreateParams* params)
+{
+    if (g_RecreatedResources.Full())
+    {
+        g_RecreatedResources.OffsetCapacity(8);
+    }
+    g_RecreatedResources.Push(params->m_FilenameHash);
+    return RecreateResourceRecreate(params);
+}
+
+// Verifies that the types are restored in their registered order, one resource per update when the time budget is
+// spent, that a missing file doesn't stop the rest, and that a job can be deleted half way. Guards against losing
+// the order, the frame budget or the remaining resources.
+TEST(ReloadJobTest, RestoresInOrderWithinBudget)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+
+    const char* extensions[] = { "buf", "tex", "prg" };
+    const ResourceGraphicsRestoreOrder orders[] = { RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS, RESOURCE_GRAPHICS_RESTORE_ORDER_TEXTURES, RESOURCE_GRAPHICS_RESTORE_ORDER_PROGRAMS };
+    char names[3][64];
+    char paths[3][512];
+    int* resources[3];
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, extensions[i], 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecordRecreate));
+        EnableGraphicsRestore(factory, extensions[i], orders[i]);
+        dmSnPrintf(names[i], sizeof(names[i]), "/__testreloadorder__.%s", extensions[i]);
+        dmTestUtil::MakeHostPathf(paths[i], sizeof(paths[i]), "%s/%s", TMP_DIR, names[i]);
+        WriteResourceFile(paths[i], "1");
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, names[i], (void**) &resources[i]));
+    }
+
+    g_RecreatedResources.SetSize(0);
+    dmResource::HReloadJob job = dmResource::ReloadResourcesWithFlag(factory, RESOURCE_TYPE_FLAG_GRAPHICS);
+    uint32_t done;
+    uint32_t total;
+    ASSERT_FALSE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    ASSERT_EQ(1u, done);
+    ASSERT_EQ(3u, total);
+    ASSERT_FALSE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    ASSERT_TRUE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    ASSERT_EQ(3u, done);
+    dmResource::DeleteReloadJob(job);
+    ASSERT_EQ(3u, g_RecreatedResources.Size());
+    ASSERT_EQ(dmHashString64(names[1]), g_RecreatedResources[0]);
+    ASSERT_EQ(dmHashString64(names[2]), g_RecreatedResources[1]);
+    ASSERT_EQ(dmHashString64(names[0]), g_RecreatedResources[2]);
+
+    g_RecreatedResources.SetSize(0);
+    dmSys::Unlink(paths[1]);
+    ASSERT_EQ(3u, RestoreGraphicsResources(factory));
+    ASSERT_EQ(2u, g_RecreatedResources.Size());
+
+    job = dmResource::ReloadResourcesWithFlag(factory, RESOURCE_TYPE_FLAG_GRAPHICS);
+    ASSERT_FALSE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    dmResource::DeleteReloadJob(job);
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        dmSys::Unlink(paths[i]);
+        dmResource::Release(factory, resources[i]);
+    }
+    dmResource::DeleteFactory(factory);
+}
+
+// The game can release or replace resources between the start of a restore and the update that reaches them. Verifies
+// that a resource released, created from memory or loaded again at the same path since then is left alone. Guards
+// against overwriting the new resource with the file of the old one.
+TEST(ReloadJobTest, SkipsReplacedResources)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecordRecreate));
+    EnableGraphicsRestore(factory, "foo", RESOURCE_GRAPHICS_RESTORE_ORDER_TEXTURES);
+
+    const char* names[] = { "/__testreplacedmemory__.foo", "/__testreplacedfile__.foo", "/__testreleased__.foo", "/__testkept__.foo" };
+    char paths[4][512];
+    int* resources[4];
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        dmTestUtil::MakeHostPathf(paths[i], sizeof(paths[i]), "%s/%s", TMP_DIR, names[i]);
+        WriteResourceFile(paths[i], "1");
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, names[i], (void**) &resources[i]));
+    }
+
+    g_RecreatedResources.SetSize(0);
+    dmResource::HReloadJob job = dmResource::ReloadResourcesWithFlag(factory, RESOURCE_TYPE_FLAG_GRAPHICS);
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        dmResource::Release(factory, resources[i]);
+    }
+    const char* memory_bytes = "789";
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(factory, names[0], (void*) memory_bytes, strlen(memory_bytes), (void**) &resources[0]));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, names[1], (void**) &resources[1]));
+
+    ASSERT_EQ(4u, RunReloadJob(job));
+    ASSERT_EQ(1u, g_RecreatedResources.Size());
+    ASSERT_EQ(dmHashString64(names[3]), g_RecreatedResources[0]);
+    ASSERT_EQ(789, *resources[0]);
+
+    dmResource::Release(factory, resources[0]);
+    dmResource::Release(factory, resources[1]);
+    dmResource::Release(factory, resources[3]);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        dmSys::Unlink(paths[i]);
+    }
+    dmResource::DeleteFactory(factory);
+}
+
+static dmResource::Result BeginMutation(void* context)
+{
+    return *(dmResource::Result*) context;
+}
+
+static void EndMutation(void*)
+{
+}
+
+// Verifies that a job waits for a resource that can't be recreated yet and restores it in a later update. Guards
+// against dropping resources from the restore while the render thread or a hot reload holds them.
+TEST(ReloadJobTest, RetriesPendingResource)
+{
+    dmResource::Result begin_result = dmResource::RESULT_OK;
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    params.m_BeginMutation = BeginMutation;
+    params.m_EndMutation = EndMutation;
+    params.m_MutationContext = &begin_result;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &RecordRecreate));
+    EnableGraphicsRestore(factory, "foo", RESOURCE_GRAPHICS_RESTORE_ORDER_TEXTURES);
+
+    const char* name = "/__testpending__.foo";
+    char path[512];
+    int* resource;
+    dmTestUtil::MakeHostPathf(path, sizeof(path), "%s/%s", TMP_DIR, name);
+    WriteResourceFile(path, "1");
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, name, (void**) &resource));
+    WriteResourceFile(path, "2");
+
+    uint32_t done, total;
+    dmResource::HReloadJob job = dmResource::ReloadResourcesWithFlag(factory, RESOURCE_TYPE_FLAG_GRAPHICS);
+    begin_result = dmResource::RESULT_PENDING;
+    ASSERT_FALSE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    ASSERT_EQ(0u, done);
+    ASSERT_EQ(1u, total);
+    begin_result = dmResource::RESULT_OK;
+    ASSERT_TRUE(dmResource::UpdateReloadJob(job, 0, &done, &total));
+    ASSERT_EQ(1u, done);
+    ASSERT_EQ(2, *resource);
+
+    dmResource::DeleteReloadJob(job);
+    dmResource::Release(factory, resource);
+    dmSys::Unlink(path);
+    dmResource::DeleteFactory(factory);
+}
+
+static dmResource::Result EmptyResourceRecreate(const dmResource::ResourceRecreateParams* params)
+{
+    return params->m_Buffer && params->m_BufferSize == 0 ? RecordRecreate(params) : dmResource::RESULT_INVALID_DATA;
+}
+
+// Verifies that the restore of an empty file passes a valid buffer pointer, as loading it does. Guards against
+// decoders that require one getting a null pointer.
+TEST(ReloadJobTest, EmptyFileHasBuffer)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+    dmResource::HFactory factory = dmResource::NewFactory(&params, MOUNT_DIR);
+    ASSERT_NE((void*) 0, factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(factory, "foo", 0, 0, &RecreateResourceCreate, 0, &RecreateResourceDestroy, &EmptyResourceRecreate));
+    EnableGraphicsRestore(factory, "foo", RESOURCE_GRAPHICS_RESTORE_ORDER_TEXTURES);
+
+    const char* resource_name = "/__testreloadempty__.foo";
+    char host_name[512];
+    const char* path = dmTestUtil::MakeHostPathf(host_name, sizeof(host_name), "%s/%s", TMP_DIR, resource_name);
+    WriteResourceFile(path, "");
+    int* resource;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, resource_name, (void**) &resource));
+
+    g_RecreatedResources.SetSize(0);
+    ASSERT_EQ(1u, RestoreGraphicsResources(factory));
+    ASSERT_EQ(1u, g_RecreatedResources.Size());
+
+    dmSys::Unlink(path);
+    dmResource::Release(factory, resource);
+    dmResource::DeleteFactory(factory);
+}
+
 // A file mount reads by path. Verifies that a context restore finds the path of a loaded resource without the
 // reload filename table and the reverse hashes, as in release builds. Guards against restored resources
 // being looked up as "<unknown>" and skipped as missing from the mounts.
-TEST(RecreateByHashTest, RecreateFindsPathWithoutFilenameTable)
+TEST(ReloadJobTest, FindsPathWithoutFilenameTable)
 {
     dmHashEnableReverseHash(false);
     dmResource::NewFactoryParams params;
@@ -231,16 +405,11 @@ TEST(RecreateByHashTest, RecreateFindsPathWithoutFilenameTable)
 
     int* resource;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, resource_name, (void**) &resource));
-    const dmhash_t name_hash = dmHashString64(resource_name);
-    char loaded_path[dmResource::RESOURCE_PATH_MAX];
-    ASSERT_TRUE(dmResource::GetLoadedResourcePath(factory, name_hash, loaded_path, sizeof(loaded_path)));
-    ASSERT_STREQ(resource_name, loaded_path);
+    EnableGraphicsRestore(factory, "foo", RESOURCE_GRAPHICS_RESTORE_ORDER_TEXTURES);
 
     WriteResourceFile(path, "456");
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, name_hash));
+    ASSERT_EQ(1u, RestoreGraphicsResources(factory));
     ASSERT_EQ(456, *resource);
-
-    ASSERT_FALSE(dmResource::GetLoadedResourcePath(factory, dmHashString64("/does/not/exist"), loaded_path, sizeof(loaded_path)));
 
     dmSys::Unlink(path);
     dmResource::Release(factory, resource);
@@ -293,7 +462,7 @@ static dmResource::Result RestoreParentDestroy(const dmResource::ResourceDestroy
 // Restored in place, keeping the reference to the child, as the mesh and font types do
 static dmResource::Result RestoreParentRecreate(const dmResource::ResourceRecreateParams* params)
 {
-    return params->m_IsContextRestore ? dmResource::RESULT_OK : dmResource::RESULT_NOT_SUPPORTED;
+    return params->m_IsGraphicsRestore ? dmResource::RESULT_OK : dmResource::RESULT_NOT_SUPPORTED;
 }
 
 static dmResource::Result RestoreChildRecreate(const dmResource::ResourceRecreateParams* params)
@@ -311,7 +480,7 @@ static dmResource::Result RestoreChildRecreate(const dmResource::ResourceRecreat
 // The dependency is observed through loop detection: the child can't take its parent while the parent depends
 // on it. Guards against a restore dropping the dependencies of resources restored in place, after which the
 // loader no longer propagated the failures and readiness of their dependencies.
-TEST(RecreateByHashTest, RestoreKeepsDependencies)
+TEST(ReloadJobTest, KeepsDependencies)
 {
     dmResource::NewFactoryParams params;
     params.m_MaxResources = 16;
@@ -330,7 +499,8 @@ TEST(RecreateByHashTest, RestoreKeepsDependencies)
 
     void* parent = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, RESTORE_PARENT_NAME, &parent));
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, dmHashString64(RESTORE_PARENT_NAME)));
+    EnableGraphicsRestore(factory, "par", RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS);
+    ASSERT_EQ(1u, RestoreGraphicsResources(factory));
 
     g_ChildGetParentResult = dmResource::RESULT_OK;
     dmResource::ReloadResource(factory, RESTORE_CHILD_NAME, 0);
@@ -360,7 +530,7 @@ static dmResource::Result PreloadParentPreload(const dmResource::ResourcePreload
 // A context restore runs while a load is in flight, after the parent is created
 // and before its child finishes PostCreate. Verifies that the child's failure still fails the load. Guards against
 // the restore dropping the parent's dependencies, after which the load reported success.
-TEST(RecreateByHashTest, RestoreDuringPreloadKeepsChildFailure)
+TEST(ReloadJobTest, RestoreDuringPreloadKeepsChildFailure)
 {
     dmResource::NewFactoryParams params;
     params.m_MaxResources = 16;
@@ -384,16 +554,17 @@ TEST(RecreateByHashTest, RestoreDuringPreloadKeepsChildFailure)
     // The files are loaded on another thread, so wait by time rather than by update count
     uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
     while (r == dmResource::RESULT_PENDING
-            && (dmResource::GetResourceTypeExtensionHash(factory, parent_hash) == 0 || g_ChildPostCreateCount == 0)
+            && (dmResource::GetRefCount(factory, parent_hash) == 0 || g_ChildPostCreateCount == 0)
             && dmTime::GetMonotonicTime() < deadline)
     {
         r = dmResource::UpdatePreloader(preloader, 0, 0, 1000);
     }
     ASSERT_EQ(dmResource::RESULT_PENDING, r);
-    ASSERT_NE((dmhash_t) 0, dmResource::GetResourceTypeExtensionHash(factory, parent_hash));
+    ASSERT_NE(0u, dmResource::GetRefCount(factory, parent_hash));
     ASSERT_LT(0u, g_ChildPostCreateCount);
 
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(factory, parent_hash));
+    EnableGraphicsRestore(factory, "ppa", RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS);
+    ASSERT_EQ(1u, RestoreGraphicsResources(factory));
     g_FailChildPostCreate = true;
     deadline = dmTime::GetMonotonicTime() + 5000000;
     while (r == dmResource::RESULT_PENDING && dmTime::GetMonotonicTime() < deadline)

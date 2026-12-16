@@ -30,6 +30,11 @@ struct ResourceDescriptor;
 
 static const uint32_t RESOURCE_INVALID_PRELOAD_SIZE = 0xFFFFFFFF;
 
+enum ResourceTypeFlag
+{
+    RESOURCE_TYPE_FLAG_GRAPHICS = 1 << 0, // Owns GPU data that is restored with the graphics context
+};
+
 typedef struct ResourcePreloader* HResourcePreloader;
 
 namespace dmResourceArchive
@@ -58,6 +63,8 @@ namespace dmResource
     const uint32_t RESOURCE_PATH_MAX = 1024;
 
     const uint16_t RESOURCE_VERSION_INVALID = 0xFFFF;
+
+    typedef struct ReloadJob* HReloadJob;
 
     /**
      * Configuration key used to tweak the max number of resources allowed.
@@ -297,58 +304,28 @@ namespace dmResource
     dmMessage::Result PostReloadMessage(dmMessage::HSocket socket, dmResourceDDF::Reload* reload);
 
     /**
-     * Recreate a single, already loaded resource from its original bytes, addressed by its name hash.
-     * Unlike ReloadResource(), this does not require the hash->filename table (RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT)
-     * and does not invoke ResourceReloadedCallbacks, so it works in release/production builds.
-     * The original bytes are read by content hash from the mounts (bundled archive is hash-keyed).
-     * The resource type's recreate function is invoked, reusing the existing resource handle.
-     * Intended for graphics context-loss recovery (recreating GPU objects in place).
+     * Start a job that recreates all loaded resources of the types with the flag from their original bytes, keeping
+     * the resource handles. Resources created from memory are left out, as they have no bytes to read again.
+     * ResourceReloadedCallbacks are not invoked, so the job works without RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT.
+     * The resources are collected in this call and recreated in UpdateReloadJob. One that is released, reloaded
+     * or created again in between is skipped. Changes made with SetResource() don't count, they are overwritten.
      * @param factory Resource factory
-     * @param name_hash Hashed canonical name of the resource (as used as the key in the resource table, e.g. IteratorResource::m_Id)
-     * @return RESULT_OK on success, RESULT_RESOURCE_NOT_FOUND if not loaded, RESULT_NOT_SUPPORTED if the type has no recreate function
+     * @param type_flag Types to recreate
+     * @return The job. Delete it with DeleteReloadJob, also before it is finished to cancel it.
      */
-    Result RecreateResource(HFactory factory, dmhash_t name_hash);
+    HReloadJob ReloadResourcesWithFlag(HFactory factory, ResourceTypeFlag type_flag);
 
     /**
-     * Get the canonical path of an already loaded resource. Works without the hash->filename table
-     * (RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT), so also in release builds.
-     * @param factory Resource factory
-     * @param name_hash Hashed canonical name of the resource
-     * @param buffer (out) The path, or the reverse hashed name if the loader has no path for it
-     * @param buffer_size Size of the buffer
-     * @return true if the loader has the path of the resource
+     * Recreate the next resources of the job, at least one. A resource that can't be recreated is logged and skipped.
+     * @param job The job
+     * @param budget_us Time after which no more resources are started in this call
+     * @param done (out) Number of resources processed so far
+     * @param total (out) Number of resources in the job
+     * @return true when all resources are processed
      */
-    bool GetLoadedResourcePath(HFactory factory, dmhash_t name_hash, char* buffer, uint32_t buffer_size);
+    bool UpdateReloadJob(HReloadJob job, uint64_t budget_us, uint32_t* done, uint32_t* total);
 
-    /**
-     * Get the registered type's extension hash for an already loaded resource, addressed by its name hash.
-     * Useful for classifying resources during iteration without depending on concrete resource types.
-     * @param factory Resource factory
-     * @param name_hash Hashed canonical name of the resource
-     * @return The type extension hash (e.g. dmHashString64("texturec")), or 0 if the resource is not loaded
-     */
-    dmhash_t GetResourceTypeExtensionHash(HFactory factory, dmhash_t name_hash);
-
-    /**
-     * Check if an already loaded resource was created directly from an in-memory buffer
-     * (dmResource::CreateResource). Such resources have no source bytes in any mount, so
-     * RecreateResource() can never succeed for them.
-     * @param factory Resource factory
-     * @param name_hash Hashed canonical name of the resource
-     * @return true if the resource exists and was created from memory
-     */
-    bool IsResourceCreatedFromMemory(HFactory factory, dmhash_t name_hash);
-
-    /**
-     * Get the graphics restore order (recreation bucket) of an already loaded resource's type,
-     * see ResourceTypeSetGraphicsRestoreOrder. Used by the render reload driver to build the
-     * recreation worklist after a graphics context restore.
-     * @param factory Resource factory
-     * @param name_hash Hashed canonical name of the resource
-     * @param out_order (out) The recreation bucket, set on success
-     * @return true if the resource is loaded and its type has opted into graphics restore
-     */
-    bool GetResourceTypeGraphicsRestoreOrder(HFactory factory, dmhash_t name_hash, uint8_t* out_order);
+    void DeleteReloadJob(HReloadJob job);
 
     /**
      * Get type for resource

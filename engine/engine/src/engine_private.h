@@ -169,6 +169,7 @@ struct Engine
     float                                       m_ThrottleCooldownMax;
     float                                       m_ThrottleCooldown;
     bool                                        m_ThrottleEnabled;
+    bool                                        m_RestoredFramePending; // The graphics resources were reloaded, but nothing was drawn since
 
     void*                                       m_DependenciesJsonResource;
     uint32_t                                    m_DependenciesJsonSize;

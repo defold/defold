@@ -3042,7 +3042,7 @@ TEST_F(MeshVertexBufferTest, ReloadLocalSpace)
 TEST_F(MeshVertexBufferTest, GraphicsContextRestored)
 {
     uint8_t order;
-    ASSERT_FALSE(dmResource::GetResourceTypeGraphicsRestoreOrder(m_Factory, m_Mesh->m_BufferResource->m_NameHash, &order));
+    ASSERT_FALSE(GetGraphicsRestoreOrder(m_Factory, "bufferc", &order));
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/mesh/profile_counts.goc", dmHashString64("mesh")));
     Update();
     Render(1, m_Mesh->m_BufferResource);
@@ -3065,9 +3065,40 @@ TEST_F(MeshVertexBufferTest, GraphicsContextRestored)
     ASSERT_EQ(0, memcmp(zeros, dmGraphics::TestGetVertexBufferData(buffer), size));
     free(zeros);
 
-    dmGameObject::DispatchGraphicsContextRestored(m_Register);
+    LoseAndRestoreGraphicsContext(m_RenderContext);
     Update();
     Render(1, m_Mesh->m_BufferResource);
+}
+
+// A mesh enabled after the update, e.g. from late_update(), is drawn before its next update. Verifies that drawing it
+// after a restore uploads its vertex buffer then, but not in the next frames. Guards against a frame drawn from a lost
+// vertex buffer.
+TEST_F(MeshVertexBufferTest, GraphicsContextRestoredBeforeUpdate)
+{
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/mesh/profile_counts.goc", dmHashString64("mesh")));
+    Update();
+    Render(1, m_Mesh->m_BufferResource);
+
+    dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
+    dmRender::RenderListBegin(m_RenderContext);
+    ASSERT_TRUE(dmGameObject::Render(m_Collection));
+    dmRender::RenderListEnd(m_RenderContext);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+    ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(context));
+    dmGraphics::HVertexBuffer buffer = (dmGraphics::HVertexBuffer)dmRender::TestGetRenderObject(context, 0)->m_VertexBuffer;
+    const uint32_t size = dmGraphics::GetVertexBufferSize(buffer);
+    uint8_t* zeros = (uint8_t*)calloc(size, 1);
+    dmGraphics::SetVertexBufferData(buffer, size, zeros, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    Render(1, m_Mesh->m_BufferResource);
+
+    dmGraphics::SetVertexBufferData(buffer, size, zeros, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+    Render(1);
+    Update();
+    Render(1);
+    ASSERT_EQ(0, memcmp(zeros, dmGraphics::TestGetVertexBufferData(buffer), size));
+    free(zeros);
 }
 
 // The mesh restore after a lost graphics context must restore the mesh in place, keep the edits made to
@@ -3088,7 +3119,7 @@ TEST_F(MeshVertexBufferTest, GraphicsContextRestoreKeepsBufferEdits)
     memcpy(bytes, &position, sizeof(position));
     ASSERT_EQ(dmBuffer::RESULT_OK, dmBuffer::UpdateContentVersion(buffer->m_Buffer));
 
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RecreateResource(m_Factory, dmHashString64("/mesh/triangle.meshc")));
+    LoseAndRestoreGraphicsContext(m_RenderContext);
     ASSERT_EQ(ddf, m_Mesh->m_MeshDDF);
     ASSERT_EQ(material, m_Mesh->m_Material);
     ASSERT_EQ(buffer, m_Mesh->m_BufferResource);

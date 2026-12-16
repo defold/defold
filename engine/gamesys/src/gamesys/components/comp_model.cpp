@@ -101,10 +101,10 @@ namespace dmGameSystem
         dmGraphics::HVertexDeclaration m_InstanceVertexDeclaration;
         dmRender::HMaterial            m_Material;          // Material this was set up for; re-setup when effective material changes
         uint32_t                       m_VertexLayoutVersion;
+        uint32_t                       m_GraphicsContextVersion; // The version the vertex buffer was uploaded with
         uint16_t                       m_RenderItemIndex;   // Index into ModelComponent::m_RenderItems this data belongs to
         uint8_t                        m_LastUsedFrame;      // Last frame (ModelWorld::m_CurrentFrameTick) this entry was used
         uint8_t                        m_Initialized   : 1;
-        uint8_t                        m_UploadPending : 1;  // Its vertex buffer lost the data with the graphics context
     };
 
     struct MeshRenderItem
@@ -1017,13 +1017,6 @@ namespace dmGameSystem
         return dmGraphics::WriteAttributes(write_ptr, 0, vertex_count, params);
     }
 
-    // A render item keeps a vertex buffer per material it's drawn with, and an attribute change marks the item while a
-    // context restore marks each buffer
-    static inline bool NeedsAttributeUpload(const MeshRenderItem* render_item, const MeshAttributeRenderData* rd)
-    {
-        return render_item->m_DynamicVertexAttributesDirty || rd->m_UploadPending;
-    }
-
     static void SetMeshAttributeRenderData(ModelWorld* world, ModelComponent* component, dmRender::HRenderContext render_context, const dmGraphics::VertexAttributeInfos* material_infos, const dmGraphics::VertexAttributeInfos* attribute_infos, MeshRenderItem* render_item, dmGraphics::VertexAttribute* model_attributes, uint32_t model_attribute_count, MeshAttributeRenderData* rd)
     {
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
@@ -1058,7 +1051,7 @@ namespace dmGameSystem
             }
         }
 
-        rd->m_UploadPending = 0;
+        rd->m_GraphicsContextVersion = dmRender::GetGraphicsContextVersion(render_context);
 
         // Instance-only layouts reuse the mesh's existing vertex buffer.
         if (non_default_attribute->m_NumInfos == 0)
@@ -1145,6 +1138,16 @@ namespace dmGameSystem
         rd->m_RenderItemIndex = (uint16_t) render_item_index;
     }
 
+    static MeshAttributeRenderData* ReuseMeshAttributeRenderData(ModelWorld* world, dmRender::HRenderContext render_context, MeshRenderItem* render_item, MeshAttributeRenderData* rd)
+    {
+        rd->m_LastUsedFrame = world->m_CurrentFrameTick;
+        if (rd->m_GraphicsContextVersion != dmRender::GetGraphicsContextVersion(render_context))
+        {
+            render_item->m_DynamicVertexAttributesDirty = 1;
+        }
+        return rd;
+    }
+
     static MeshAttributeRenderData* GetOrCreateMeshAttributeRenderDataForMaterial(ModelWorld* world,
         ModelComponent* component,
         MeshRenderItem* render_item,
@@ -1164,8 +1167,7 @@ namespace dmGameSystem
             attribute_rd->m_VertexLayoutVersion == layout_version &&
             attribute_rd->m_RenderItemIndex == render_item_index)
         {
-            attribute_rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-            return attribute_rd;
+            return ReuseMeshAttributeRenderData(world, render_context, render_item, attribute_rd);
         }
 
         // Look for an existing entry for this render item + material combination,
@@ -1187,8 +1189,7 @@ namespace dmGameSystem
             {
                 if (rd->m_VertexLayoutVersion == layout_version)
                 {
-                    rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-                    return rd;
+                    return ReuseMeshAttributeRenderData(world, render_context, render_item, rd);
                 }
 
                 // Rebuild this override in its own slot instead of growing the cache on each reload.
@@ -1888,7 +1889,7 @@ namespace dmGameSystem
                                                                                  instance_component->m_Resource->m_Materials[material_index].m_AttributeCount,
                                                                                  attribute_rd);
 
-                    if (!use_transform_layout || NeedsAttributeUpload(instance_render_item, attribute_rd))
+                    if (!use_transform_layout || instance_render_item->m_DynamicVertexAttributesDirty)
                     {
                         FillMaterialAttributeInfos(render_material, attribute_rd->m_InstanceVertexDeclaration, &material_infos);
 
@@ -1905,7 +1906,7 @@ namespace dmGameSystem
                                            attribute_infos,
                                            GetRenderMaterialCoordinateSpace(render_material));
 
-                        if (NeedsAttributeUpload(instance_render_item, attribute_rd))
+                        if (instance_render_item->m_DynamicVertexAttributesDirty)
                         {
                             SetMeshAttributeRenderData(world, instance_component, render_context, &material_infos, attribute_infos, instance_render_item, instance_component->m_Resource->m_Materials[material_index].m_Attributes, instance_component->m_Resource->m_Materials[material_index].m_AttributeCount, attribute_rd);
 
@@ -2125,7 +2126,7 @@ namespace dmGameSystem
                         component->m_Resource->m_Materials[material_index].m_AttributeCount,
                         attribute_rd);
 
-                if (NeedsAttributeUpload(render_item, attribute_rd))
+                if (render_item->m_DynamicVertexAttributesDirty)
                 {
                     SetMeshAttributeRenderData(world, component,
                         render_context,
@@ -2724,23 +2725,6 @@ namespace dmGameSystem
             }
         }
         return false;
-    }
-
-    // The custom vertex attribute buffers are uploaded once and then only on attribute changes.
-    // Their source data is CPU-side, so marking every buffer makes the existing dispatch path upload
-    // it again into the same buffer handles the next time it is drawn with its material.
-    void CompModelOnGraphicsContextRestored(const dmGameObject::ComponentOnGraphicsContextRestoredParams& params)
-    {
-        ModelWorld* world = (ModelWorld*)params.m_World;
-        const dmArray<ModelComponent*>& components = world->m_Components.GetRawObjects();
-        for (uint32_t i = 0; i < components.Size(); ++i)
-        {
-            dmArray<MeshAttributeRenderData>& render_datas = components[i]->m_MeshAttributeRenderDatas;
-            for (uint32_t j = 0; j < render_datas.Size(); ++j)
-            {
-                render_datas[j].m_UploadPending = render_datas[j].m_Initialized;
-            }
-        }
     }
 
     dmGameObject::UpdateResult CompModelUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)

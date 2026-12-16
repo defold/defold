@@ -569,9 +569,14 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       # Automatic hosted CI coverage is Linux/Vulkan and the iOS simulator. The manual target
       # above always remains available, regardless of this policy.
       set(_graphics_ci_command ${_graphics_image_command})
+      set(_graphics_buffer_available ${_graphics_available})
+      if(TARGET_PLATFORM STREQUAL "x86_64-linux" AND NOT WITH_ASAN AND NOT WITH_TSAN)
+        # The context restore modes need OpenGL. The image matrix covers only Vulkan here.
+        list(APPEND _graphics_buffer_available opengl)
+      endif()
       set(_graphics_buffer_command ${_graphics_test_command} "${_graphics_python}" "${GRAPHICS_TEST_SRC_DIR}/run_graphics_buffer_replacement.py"
         --executable "$<TARGET_FILE:test_app_graphics>" --target-platform "${TARGET_PLATFORM}"
-        --available ${_graphics_available})
+        --available ${_graphics_buffer_available})
       if(DEFINED ENV{GITHUB_ACTIONS} AND NOT TARGET_PLATFORM MATCHES "linux$|^arm64_sim-ios$")
         list(APPEND _graphics_ci_command --skip-all "Hosted CI graphics captures explicitly disabled for ${TARGET_PLATFORM}")
         list(APPEND _graphics_buffer_command --skip-all "Hosted CI graphics tests explicitly disabled for ${TARGET_PLATFORM}")

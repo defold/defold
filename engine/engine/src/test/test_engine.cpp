@@ -150,8 +150,6 @@ struct GraphicsContextEventObservations
 {
     dmEngine::GraphicsContextEventType m_Types[4];
     uint32_t                           m_Count;
-    uint32_t                           m_ComponentRestores;
-    uint32_t                           m_CountAtComponentRestore;
     bool                               m_PayloadValid;
 };
 static GraphicsContextEventObservations g_GraphicsContextEvents = {};
@@ -165,16 +163,6 @@ static void RecordGraphicsContextEvent(const void* data, uint32_t data_size)
     if (valid)
     {
         events.m_Types[events.m_Count++] = ((const dmEngine::GraphicsContextEvent*)data)->m_Type;
-    }
-}
-
-static void RecordComponentGraphicsContextRestored(const dmGameObject::ComponentOnGraphicsContextRestoredParams& params)
-{
-    GraphicsContextEventObservations& events = g_GraphicsContextEvents;
-    events.m_PayloadValid &= params.m_Collection != 0 && params.m_World != 0;
-    if (events.m_ComponentRestores++ == 0)
-    {
-        events.m_CountAtComponentRestore = events.m_Count;
     }
 }
 
@@ -3605,9 +3593,8 @@ TEST_F(EngineTest, GenericEngineDeleteAfterInitializationFailure)
     ASSERT_TRUE(events.m_WindowClearedAtAppFinalize);
 }
 
-// A graphics context loss detected by the graphics adapter must reach extensions as a lost event. The
-// restore waits for the resource reload, where it must reach the component worlds before extensions get
-// the restored event. Guards the engine forwarding of the render context events.
+// A graphics context loss detected by the graphics adapter must reach extensions as a lost event, and the
+// start of the resource reload as a restored event. Guards the engine forwarding of the render context events.
 TEST_F(EngineTest, GraphicsContextEvents)
 {
     InitializeTestEngine();
@@ -3619,17 +3606,10 @@ TEST_F(EngineTest, GraphicsContextEvents)
 
     memset(&g_GraphicsContextEvents, 0, sizeof(g_GraphicsContextEvents));
     g_GraphicsContextEvents.m_PayloadValid = true;
-    dmGameObject::ComponentType* script_type = 0;
     uint32_t count_after_loss = 0;
     uint32_t count_after_platform_restore = 0;
-    HResourceType resource_type;
-    if (initialized && dmResource::GetTypeFromExtension(engine->m_Factory, "scriptc", &resource_type) == dmResource::RESULT_OK)
+    if (initialized)
     {
-        script_type = dmGameObject::FindComponentType(engine->m_Register, resource_type, 0);
-    }
-    if (script_type)
-    {
-        dmGameObject::ComponentTypeSetOnGraphicsContextRestoredFn(script_type, RecordComponentGraphicsContextRestored);
         g_ObserveGraphicsContextEvents = true;
 
         dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
@@ -3647,15 +3627,12 @@ TEST_F(EngineTest, GraphicsContextEvents)
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
-    ASSERT_NE((dmGameObject::ComponentType*)0, script_type);
     ASSERT_TRUE(events.m_PayloadValid);
     ASSERT_EQ(1u, count_after_loss);
     ASSERT_EQ(dmEngine::GRAPHICS_CONTEXT_EVENT_LOST, events.m_Types[0]);
     ASSERT_EQ(2u, count_after_platform_restore);
     ASSERT_EQ(2u, events.m_Count);
     ASSERT_EQ(dmEngine::GRAPHICS_CONTEXT_EVENT_RESTORED, events.m_Types[1]);
-    ASSERT_LT(0u, events.m_ComponentRestores);
-    ASSERT_EQ(1u, events.m_CountAtComponentRestore);
 }
 
 static bool InitBuiltinRenderScriptTestEngine(dmEngine::HEngine engine)
@@ -3742,6 +3719,80 @@ TEST_F(EngineTest, DefaultRenderScriptResumesAfterRestore)
     ASSERT_TRUE(initialized);
     ASSERT_TRUE(paused_while_lost);
     ASSERT_TRUE(resumed);
+}
+
+static void GetThrottledFrameCounts(dmEngine::HEngine engine, uint32_t steps, uint32_t* updates, uint32_t* draws)
+{
+    dmEngine::StepFrames(engine, 1.0f / 60.0f, steps);
+    *updates = engine->m_Stats.m_FrameCount;
+    *draws = ((dmGraphics::NullContext*)engine->m_GraphicsContext)->m_FlipCount;
+}
+
+// A throttled engine skips frames until there is input. Verifies that after a context restore it still draws, also when
+// that isn't possible until later, and that it is idle before and after that. Guards against a blank window until the
+// player's next input, and against a context loss or a frame that can't be drawn keeping the engine awake.
+TEST_F(EngineTest, ThrottledEngineDrawsAfterRestore)
+{
+    enum { DRAWABLE, RENDERING_DISABLED, ZERO_SIZE, ICONIFIED, CONDITION_COUNT };
+    for (uint32_t condition = 0; condition < CONDITION_COUNT; ++condition)
+    {
+        InitializeTestEngine();
+        dmEngine::HEngine engine = dmEngine::New(0);
+        bool initialized = InitBuiltinRenderScriptTestEngine(engine);
+
+        bool resumed = false;
+        uint32_t updates[6] = {};
+        uint32_t draws[6] = {};
+        if (initialized)
+        {
+            dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
+            const uint32_t width = dmPlatform::GetWindowWidth(engine->m_Window);
+            const uint32_t height = dmPlatform::GetWindowHeight(engine->m_Window);
+            engine->m_RunWhileIconified = true;
+            dmEngine::Step(engine);
+            dmEngine::SetEngineThrottle(engine, true, 0.0f);
+            GetThrottledFrameCounts(engine, 5, &updates[0], &draws[0]);
+
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+            GetThrottledFrameCounts(engine, 5, &updates[1], &draws[1]);
+
+            if (condition == RENDERING_DISABLED)
+                dmEngine::SetRenderEnabled(false);
+            else if (condition == ZERO_SIZE)
+                dmPlatform::SetWindowSize(engine->m_Window, 0, 0);
+            else if (condition == ICONIFIED)
+                dmGraphics::IconifyWindow(engine->m_GraphicsContext);
+            graphics->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+            StepWhileRenderPaused(engine);
+            resumed = !dmRender::IsRenderPaused(engine->m_RenderContext);
+            GetThrottledFrameCounts(engine, 5, &updates[2], &draws[2]);
+            GetThrottledFrameCounts(engine, 5, &updates[3], &draws[3]);
+
+            if (condition == RENDERING_DISABLED)
+                dmEngine::SetRenderEnabled(true);
+            else if (condition == ZERO_SIZE)
+                dmPlatform::SetWindowSize(engine->m_Window, width, height);
+            else if (condition == ICONIFIED)
+                dmPlatform::ShowWindow(engine->m_Window);
+            GetThrottledFrameCounts(engine, 5, &updates[4], &draws[4]);
+            GetThrottledFrameCounts(engine, 5, &updates[5], &draws[5]);
+        }
+        dmEngine::SetRenderEnabled(true);
+        dmEngine::Delete(engine);
+        dmEngineFinalize();
+
+        ASSERT_TRUE(initialized);
+        ASSERT_TRUE(resumed);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(updates); i += 2)
+        {
+            ASSERT_EQ(updates[i], updates[i + 1]);
+            ASSERT_EQ(draws[i], draws[i + 1]);
+        }
+        const uint32_t drawn = condition == DRAWABLE ? 2 : 4;
+        ASSERT_EQ(updates[1], updates[drawn - 1]);
+        ASSERT_LT(draws[1], draws[drawn]);
+        ASSERT_EQ(draws[drawn], draws[5]);
+    }
 }
 
 // On iOS the app is killed for GPU work in the background. Verifies that a render.reload_resources() reload
@@ -3838,6 +3889,8 @@ struct ContextEventRecorder
     void*                                m_ForwardUserData;
     char                                 m_Sequence[16];
     uint32_t                             m_Length;
+    dmRender::HRenderContext             m_RenderContext;
+    uint32_t                             m_VersionAtRestore;
 };
 static ContextEventRecorder g_ContextEventRecorder;
 
@@ -3848,6 +3901,10 @@ static void RecordContextEvent(void* user_data, dmRender::RenderContextEvent eve
     {
         recorder->m_Sequence[recorder->m_Length++] = event_type == dmRender::CONTEXT_LOST ? 'L' : 'R';
     }
+    if (event_type == dmRender::CONTEXT_RESTORED)
+    {
+        recorder->m_VersionAtRestore = dmRender::GetGraphicsContextVersion(recorder->m_RenderContext);
+    }
     recorder->m_Forward(recorder->m_ForwardUserData, event_type);
 }
 
@@ -3855,7 +3912,8 @@ static void RecordContextEvent(void* user_data, dmRender::RenderContextEvent eve
 // a game can reload the resources without a loss. Verifies that the engine and the extensions get the lost and
 // restored events alternately, and that the reload cancelled by the second loss leaks no Lua references. Guards
 // against extensions seeing two losses in a row, or a restore of a context that wasn't lost, which would make them
-// recreate GPU objects that are still alive.
+// recreate GPU objects that are still alive. The graphics context version follows the restored events, and is
+// already new when a listener gets one.
 TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
 {
     InitializeTestEngine();
@@ -3864,6 +3922,8 @@ TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
 
     int refs_before = 0;
     int refs_after = 0;
+    uint32_t version_before = 0;
+    uint32_t version_after = 0;
     bool resumed_when_shown = false;
     memset(&g_ContextEventRecorder, 0, sizeof(g_ContextEventRecorder));
     if (initialized)
@@ -3871,7 +3931,9 @@ TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
         dmGraphics::NullContext* graphics = (dmGraphics::NullContext*)engine->m_GraphicsContext;
         g_ContextEventRecorder.m_Forward         = engine->m_RenderContext->m_ContextEventListener;
         g_ContextEventRecorder.m_ForwardUserData = engine->m_RenderContext->m_ContextEventListenerUserData;
+        g_ContextEventRecorder.m_RenderContext   = engine->m_RenderContext;
         dmRender::SetRenderContextEventListener(engine->m_RenderContext, RecordContextEvent, 0);
+        version_before = dmRender::GetGraphicsContextVersion(engine->m_RenderContext);
 
         dmEngine::Step(engine);
         refs_before = dmScript::GetLuaRefCount();
@@ -3890,6 +3952,7 @@ TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
         dmRender::StartResourceReload(engine->m_RenderContext, 0, 0);
         StepWhileRenderPaused(engine);
         refs_after = dmScript::GetLuaRefCount();
+        version_after = dmRender::GetGraphicsContextVersion(engine->m_RenderContext);
         dmRender::SetRenderContextEventListener(engine->m_RenderContext, g_ContextEventRecorder.m_Forward, g_ContextEventRecorder.m_ForwardUserData);
     }
     dmEngine::Delete(engine);
@@ -3899,6 +3962,8 @@ TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
     ASSERT_TRUE(resumed_when_shown);
     ASSERT_STREQ("LR", g_ContextEventRecorder.m_Sequence);
     ASSERT_EQ(refs_before, refs_after);
+    ASSERT_EQ(version_before + 1, version_after);
+    ASSERT_EQ(version_after, g_ContextEventRecorder.m_VersionAtRestore);
 }
 
 // Nothing is rendered while the graphics context is lost. Verifies that the render script still receives
