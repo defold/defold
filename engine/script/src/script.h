@@ -696,7 +696,7 @@ namespace dmScript
         lua_State* m_L;
         int        m_ContextTableRef;
         int        m_Callback;
-        int        m_Self;
+        uint32_t   m_ContextTableId;
         uint32_t   m_UniqueScriptId;
     };
 

@@ -357,6 +357,17 @@ TEST_F(SoundBroadcastTest, SenderReplacedBeforeCompletion)
     RunWithReplacedSender(true);
 }
 
+// Reloading a GUI must release the old sound callback without invoking it or losing the new one.
+TEST_F(SoundBroadcastTest, GuiReloadReleasesCallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/callback_reload.goc", dmHashString64("/player")));
+    dmMessage::HSocket socket = dmGameObject::GetMessageSocket(m_Collection);
+    ASSERT_TRUE(dmGameObject::DispatchMessages(m_Collection, &socket, 1));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/sound/callback_reload.guic", 0));
+    WaitForTestsDone(20, false, 0);
+}
+
 TEST_F(SoundTest, DelayedSoundStoppedBeforePlay)
 {
     // import 'resource' lua api among others

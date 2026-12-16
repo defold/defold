@@ -1,6 +1,7 @@
 /sound/broadcast.go
 /sound/broadcast_controller.go
 /sound/callback_owner.go
+/sound/callback_reload.go
 /sound/delayed_sound_stopped_before_play.go
 /sound/luacallback.go
 /sound/play_relay.go

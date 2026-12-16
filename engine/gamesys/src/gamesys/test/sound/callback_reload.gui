@@ -1,0 +1,2 @@
+script: "/sound/callback_reload.gui_script"
+material: "/gui/gui.material"
