@@ -251,6 +251,7 @@ union SaveLoadBuffer
 
         if (dmSys::Rename(filename, tmp_filename) != dmSys::RESULT_OK)
         {
+            dmSys::Unlink(tmp_filename);
             return luaL_error(L, "Could not rename %s to the file %s.", tmp_filename, filename);
         }
 
