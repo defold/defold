@@ -25,8 +25,12 @@ import org.apache.commons.io.FileUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -92,6 +96,75 @@ final class ShaderCompilePipelineGles100 {
             // Local propagation can expose more dead branches and unused resources.
             "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
 
+    private record Branch(int block, int onTrue, int onFalse) {}
+
+    // Both modules come from our SPIR-V tools. Match the block and both successors
+    // so we only copy a decision for the same branch, never an SSA loop variable.
+    private static final class SpirvBranches {
+        private static final int OP_CONSTANT_TRUE = 41;
+        private static final int OP_CONSTANT_FALSE = 42;
+        private static final int OP_LABEL = 248;
+        private static final int OP_BRANCH_CONDITIONAL = 250;
+
+        final IntBuffer words;
+        final Map<Integer, Boolean> booleanConstants = new HashMap<>();
+        final Map<Branch, Integer> conditionOffsets = new HashMap<>();
+
+        SpirvBranches(byte[] spirv) throws IOException {
+            words = ByteBuffer.wrap(spirv).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+            int block = 0;
+            // Skip the five-word header. Each instruction starts with word count and opcode.
+            for (int i = 5; i < words.limit();) {
+                int count = words.get(i) >>> 16;
+                int opcode = words.get(i) & 0xffff;
+                if (count == 0 || count > words.limit() - i) {
+                    throw new IOException("Invalid SPIR-V instruction length at word " + i);
+                }
+                switch (opcode) {
+                    case OP_CONSTANT_TRUE, OP_CONSTANT_FALSE -> booleanConstants.put(words.get(i + 2), opcode == OP_CONSTANT_TRUE);
+                    case OP_LABEL -> block = words.get(i + 1);
+                    case OP_BRANCH_CONDITIONAL -> conditionOffsets.put(new Branch(block, words.get(i + 2), words.get(i + 3)), i + 1);
+                }
+                i += count;
+            }
+        }
+    }
+
+    // The local passes cannot prove that a flag assigned false on multiple paths
+    // stays false. Use SSA for analysis only, so dead operations cannot restore
+    // extension requirements and loop accumulators stay in the loop body.
+    private static File foldConstantBranches(ShaderCompilePipeline variant, ShaderModule module) throws IOException, CompileExceptionError {
+        byte[] spirv = FileUtils.readFileToByteArray(module.unoptimizedSpirv);
+        SpirvBranches original = new SpirvBranches(spirv);
+        if (original.booleanConstants.isEmpty() || original.conditionOffsets.isEmpty()) {
+            return module.unoptimizedSpirv;
+        }
+
+        File analysis = variant.optimizeSpirv(module.desc.resourcePath, module.unoptimizedSpirv, List.of("--ssa-rewrite", "--ccp"));
+        SpirvBranches folded = new SpirvBranches(FileUtils.readFileToByteArray(analysis));
+        boolean changed = false;
+        for (var entry : original.conditionOffsets.entrySet()) {
+            Integer offset = folded.conditionOffsets.get(entry.getKey());
+            if (offset == null) {
+                continue;
+            }
+            int condition = folded.words.get(offset);
+            // Only reuse a constant if its ID and value exist in both modules.
+            Boolean constant = original.booleanConstants.get(condition);
+            int originalOffset = entry.getValue();
+            if (constant != null && constant.equals(folded.booleanConstants.get(condition)) && condition != original.words.get(originalOffset)) {
+                original.words.put(originalOffset, condition);
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return module.unoptimizedSpirv;
+        }
+        File output = variant.createTempFile(variant.pipelineName, ".branches.spv");
+        FileUtils.writeByteArrayToFile(output, spirv);
+        return output;
+    }
+
     private Map<ShaderDesc.ShaderType, byte[]> compileStages() throws IOException, CompileExceptionError {
         // Prefer -O: it can remove disabled operations even when they use active
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
@@ -120,7 +193,7 @@ final class ShaderCompilePipelineGles100 {
                 variant.shaderModules.add(module);
                 String failure = failures.get(original.desc.type);
                 File file = failure == null ? original.preRemapSpirv
-                        : variant.optimizeSpirv(original.desc.resourcePath, original.unoptimizedSpirv, GLES100_LOOP_PASSES);
+                        : variant.optimizeSpirv(original.desc.resourcePath, foldConstantBranches(variant, original), GLES100_LOOP_PASSES);
                 ShaderCompilePipeline.loadSpirv(module, file);
                 // Check before merging, which can hide a binding that is active
                 // in the other stage but was optimized out of this one.
