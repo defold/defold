@@ -16,8 +16,11 @@
 #include <string.h>
 
 #if defined(__linux__)
+#include <dirent.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "script.h"
@@ -101,6 +104,53 @@ TEST_F(ScriptSysTest, SaveWriteFailurePreservesExistingFile)
     ASSERT_STREQ(original_contents, contents);
 
     remove(filename);
+}
+
+// Verifies that a failed rename over an existing directory removes the temporary save file,
+// keeping the destination directory intact and preventing temporary files from being persisted (#13909).
+TEST_F(ScriptSysTest, SaveRenameFailureRemovesTemporaryFile)
+{
+    const char* dirname = "save_rename_failure_dir";
+    const char* marker_filename = "save_rename_failure_dir/marker";
+    const char* marker_contents = "directory-marker";
+    remove(marker_filename);
+    rmdir(dirname);
+
+    ASSERT_EQ(0, mkdir(dirname, 0700));
+    FILE* file = fopen(marker_filename, "wb");
+    ASSERT_TRUE(file != 0);
+    ASSERT_EQ(strlen(marker_contents), fwrite(marker_contents, 1, strlen(marker_contents), file));
+    ASSERT_EQ(0, fclose(file));
+
+    bool result = RunString(L,
+                            "local ok = pcall(function() sys.save('save_rename_failure_dir', { value = 1 }) end)\n"
+                            "assert(not ok, 'expected sys.save to fail')\n");
+    ASSERT_TRUE(result);
+
+    file = fopen(marker_filename, "rb");
+    ASSERT_TRUE(file != 0);
+    char contents[64] = {};
+    size_t bytes_read = fread(contents, 1, sizeof(contents) - 1, file);
+    ASSERT_EQ(0, fclose(file));
+    ASSERT_EQ(strlen(marker_contents), bytes_read);
+    ASSERT_STREQ(marker_contents, contents);
+
+    DIR* directory = opendir(".");
+    ASSERT_TRUE(directory != 0);
+    bool temporary_file_exists = false;
+    while (struct dirent* entry = readdir(directory))
+    {
+        if (strstr(entry->d_name, ".defoldtmp_") != 0)
+        {
+            temporary_file_exists = true;
+        }
+    }
+
+    ASSERT_EQ(0, closedir(directory));
+    ASSERT_FALSE(temporary_file_exists);
+
+    remove(marker_filename);
+    rmdir(dirname);
 }
 #endif
 
