@@ -29,11 +29,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 // Both input pipelines validate OpenGL ES 2.0 / WebGL 1 output. Only shaders
 // generated from SPIR-V can retry with a different set of optimization passes.
 final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+    private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
+            "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*require\\b", Pattern.MULTILINE);
     private static String validationLimits;
 
     private final ShaderCompilePipeline.Options options;
@@ -226,13 +229,13 @@ final class Gles100CrossCompiler {
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
         // An ordinary array applies the ES 1.00 constant-index rules to the same
         // subscripts, including rejection of arbitrary runtime indices.
-        String drawBuffers = "#extension GL_EXT_draw_buffers : require";
-        if (glsl.contains(drawBuffers)) {
+        var drawBuffers = DRAW_BUFFERS_DIRECTIVE.matcher(glsl);
+        if (drawBuffers.find()) {
             String outputs = "dm_FragData";
             while (glsl.contains(outputs)) {
                 outputs += "0";
             }
-            glsl = glsl.replace(drawBuffers, "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];")
+            glsl = drawBuffers.replaceAll("mediump vec4 " + outputs + "[gl_MaxDrawBuffers];")
                     .replaceAll("\\bgl_FragData\\b", outputs);
         }
         // The build and editor paths convert arrays after cross-compilation.

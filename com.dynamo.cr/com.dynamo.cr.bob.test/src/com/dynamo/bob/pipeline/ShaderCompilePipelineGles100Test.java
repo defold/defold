@@ -53,6 +53,10 @@ public class ShaderCompilePipelineGles100Test {
             out vec4 color;
             void main() { color = vec4(1.0); }
             """;
+    private static final String LEGACY_VERTEX = """
+            attribute vec4 position;
+            void main() { gl_Position = position; }
+            """;
 
     @Rule
     public TemporaryFolder temporary = new TemporaryFolder();
@@ -65,6 +69,21 @@ public class ShaderCompilePipelineGles100Test {
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
+    }
+
+    private static ShaderDesc compileWebProgram(String vs, String fs) throws Exception {
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        var result = compiler.compile(toShaderDescs(vs, fs), "test.spc", new IShaderCompiler.CompileOptions());
+        return ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+    }
+
+    private static String shaderSource(ShaderDesc program, ShaderDesc.Language language, ShaderDesc.ShaderType stage) {
+        for (ShaderDesc.Shader shader : program.getShadersList()) {
+            if (shader.getLanguage() == language && shader.getShaderType() == stage) {
+                return shader.getSource().toStringUtf8();
+            }
+        }
+        throw new AssertionError("Missing " + language + " " + stage);
     }
 
     private String assertRejectedProgram(String vs, String fs, String reason) throws Exception {
@@ -278,10 +297,7 @@ public class ShaderCompilePipelineGles100Test {
     // Legacy shaders bypass SPIRV-Cross. The ES 1.00 output still needs to reject integer min().
     @Test
     public void testGles100ValidatesLegacyShader() throws Exception {
-        assertRejectedProgram("""
-                attribute vec4 position;
-                void main() { gl_Position = position; }
-                """, """
+        assertRejectedProgram(LEGACY_VERTEX, """
                 void main() { gl_FragColor = vec4(float(min(int(gl_FragCoord.x), 2))); }
                 """, "'min' : no matching overloaded function");
     }
@@ -353,6 +369,27 @@ public class ShaderCompilePipelineGles100Test {
     @Test
     public void testGles100RejectsDoWhile() throws Exception {
         assertUnsupportedLoop("int i = 0; do { color += vec4(float(i)); i++; } while (i < 4);");
+    }
+
+    // Whitespace around the colon must not reject a valid legacy extension or change its packaged spelling.
+    @Test
+    public void testGles100LegacyDrawBuffersWhitespace() throws Exception {
+        for (String separator : List.of(": ", ":", " : ", "\t:\t")) {
+            String directive = "#extension GL_EXT_draw_buffers" + separator + "require";
+            ShaderDesc program = compileWebProgram(LEGACY_VERTEX, """
+                    #if defined(GL_ES) && __VERSION__ < 300
+                    %s
+                    #endif
+                    void main() {
+                        gl_FragData[0] = vec4(0.0);
+                        gl_FragData[1] = vec4(1.0);
+                    }
+                    """.formatted(directive));
+            String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+            assertTrue(fragment, fragment.contains(directive));
+            assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+            assertFalse(fragment, fragment.contains("dm_FragData"));
+        }
     }
 
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
