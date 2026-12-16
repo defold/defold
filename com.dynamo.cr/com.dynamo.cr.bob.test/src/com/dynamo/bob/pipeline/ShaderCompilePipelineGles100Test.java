@@ -556,6 +556,61 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("gl_FragData[i]"));
     }
 
+    // The warn behavior permits the same outputs as enable when the extension is available.
+    @Test
+    public void testGles100KeepsDrawBuffersWarn() throws Exception {
+        for (String extension : List.of("GL_EXT_draw_buffers", "all")) {
+            String directive = "#extension " + extension + " : warn";
+            String fragment = compileLegacyFragment("""
+                    #ifdef GL_EXT_draw_buffers
+                    %s
+                    #endif
+                    uniform vec4 colors[2];
+                    void main() {
+                        #ifdef GL_EXT_draw_buffers
+                        gl_FragData[0] = colors[0];
+                        gl_FragData[1] = colors[1];
+                        #else
+                        gl_FragColor = colors[0];
+                        #endif
+                    }
+                    """.formatted(directive));
+            assertTrue(fragment, fragment.contains(directive));
+            assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+            assertTrue(fragment, fragment.contains("gl_FragColor = colors[0]"));
+        }
+    }
+
+    // The validation array must not collide with a vertex uniform when linking a draw-buffer pair.
+    @Test
+    public void testGles100DrawBuffersAvoidsVertexNameCollision() throws Exception {
+        compileWebProgram("""
+                attribute vec4 position;
+                uniform vec4 dm_FragData;
+                void main() { gl_Position = position * dm_FragData; }
+                """, """
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension all : warn
+                #endif
+                void main() {
+                    gl_FragData[0] = vec4(1.0);
+                    gl_FragData[1] = vec4(0.0);
+                }
+                """);
+    }
+
+    // Switching off draw buffers after warn restores the one-output restriction.
+    @Test
+    public void testGles100DisablesDrawBuffersAfterWarn() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_draw_buffers : warn
+                #extension GL_EXT_draw_buffers : disable
+                #endif
+                void main() { gl_FragData[1] = vec4(1.0); }
+                """, "array index out of range");
+    }
+
     // A guard around the extension must leave the unconditional first output available to glslang.
     @Test
     public void testGles100LegacyConditionalDrawBuffers() throws Exception {

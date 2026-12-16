@@ -41,7 +41,7 @@ final class Gles100Validator {
     private static final ShaderType FRAGMENT = ShaderType.SHADER_TYPE_FRAGMENT;
     private static final String DRAW_BUFFERS = "GL_EXT_draw_buffers";
     private static final Pattern EXTENSION_DIRECTIVE = Pattern.compile(
-            "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|disable)\\b", Pattern.MULTILINE);
+            "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|warn|disable)\\b", Pattern.MULTILINE);
     private static final Pattern GUARD = Pattern.compile(
             "^\\h*#\\h*(?:if|ifdef|ifndef|elif|define)\\b.*", Pattern.MULTILINE);
     private static final Pattern OPTIONAL_EXTENSION = Pattern.compile(
@@ -164,8 +164,8 @@ final class Gles100Validator {
     // are retried. Link the same files after both stages pass their checks.
     private Validation validateProgram(String vs, String fs, List<String> unavailable) throws IOException {
         Map<ShaderType, String> failures = new EnumMap<>(ShaderType.class);
-        Stage vert = vs == null ? null : validateStage(vertex, vs, unavailable);
-        Stage frag = fs == null ? null : validateStage(fragment, fs, unavailable);
+        Stage vert = vs == null ? null : validateStage(vertex, vs, unavailable, null);
+        Stage frag = fs == null ? null : validateStage(fragment, fs, unavailable, vs);
         // An explicit extension requirement excludes this device configuration.
         if ((vs != null && vert == null) || (fs != null && frag == null)) {
             return new Validation(failures, null);
@@ -188,11 +188,13 @@ final class Gles100Validator {
         return Exec.execResult(args.toArray(new String[0]));
     }
 
-    private Stage validateStage(File shader, String glsl, List<String> unavailable) throws IOException {
+    private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource) throws IOException {
         // Only active directives and outputs count. Expand macros before emulating
         // the extension, since glslang cannot detect mixed outputs after renaming.
         boolean drawBuffers = false;
-        if (glsl.contains(DRAW_BUFFERS) || (!unavailable.isEmpty() && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
+        // "all : warn" enables supported extensions without naming them individually.
+        boolean checkDirectives = !unavailable.isEmpty() || glsl.contains("warn");
+        if (glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
             Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
             if (result.ret != 0) {
                 return Stage.failed(validationError(result));
@@ -207,7 +209,7 @@ final class Gles100Validator {
                     drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
                 }
             }
-            // An enable alone cannot make an unavailable extension work.
+            // Neither enable nor warn can make an unavailable extension work.
             glsl = directives.replaceAll(match -> match.group(1).equals(DRAW_BUFFERS)
                     || unavailable.contains(match.group(1)) ? "" : match.group());
         }
@@ -222,8 +224,9 @@ final class Gles100Validator {
             }
             // glslang rejects loop indices on the built-in array. Validate the
             // same subscripts on an ordinary array without shifting line numbers.
+            // glslang applies the link preamble to both stages.
             String outputs = "dm_FragData";
-            while (glsl.contains(outputs)) {
+            while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
                 outputs += "0";
             }
             preamble = "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";

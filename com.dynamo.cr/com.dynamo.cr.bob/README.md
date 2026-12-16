@@ -124,10 +124,12 @@ When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives` or
 `GL_EXT_shader_texture_lod`, Bob checks both stages with each combination
 of those extensions present or absent. An active `#extension ... : require`
 excludes configurations that lack the required extension.
-The validation copy redirects `gl_FragData` to a single array even when the
-directive appears several times. This lets glslang accept constant-bound
-loop indices and reject runtime indices. The packaged shader keeps the
-original directives and `gl_FragData`.
+When draw buffers are available, `require`, `enable` and `warn` all allow
+multiple outputs. The validation copy redirects `gl_FragData` to a single
+array even when the directive appears several times. This lets glslang
+accept constant-bound loop indices and reject runtime indices. Without an
+active directive, only `gl_FragData[0]` is available. The packaged shader
+keeps the original directives and `gl_FragData`.
 
 For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
 updates in `for` loops to the postfix form required by glslang. The loop
