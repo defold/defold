@@ -508,6 +508,48 @@ public class ShaderCompilePipelineGles100Test {
                 """, "Non-constant-index-expression");
     }
 
+    // Both extension modes must also validate the single-output branch used without draw buffers.
+    @Test
+    public void testGles100RejectsInvalidDrawBufferFallback() throws Exception {
+        for (String behavior : List.of("enable", "require")) {
+            String message = assertRejectedProgram(LEGACY_VERTEX, """
+                    #ifdef GL_EXT_draw_buffers
+                    #extension GL_EXT_draw_buffers : %s
+                    #endif
+                    uniform vec4 colors[4];
+                    void main() {
+                        #if defined(GL_EXT_draw_buffers)
+                        gl_FragData[0] = colors[0];
+                        gl_FragData[1] = colors[1];
+                        #else
+                        gl_FragColor = colors[int(gl_FragCoord.x)];
+                        #endif
+                    }
+                    """.formatted(behavior), "Non-constant-index-expression");
+            assertTrue(message, message.contains("without GL_EXT_draw_buffers"));
+        }
+    }
+
+    // The two output styles are legal in mutually exclusive branches and must stay in the shipped shader.
+    @Test
+    public void testGles100KeepsValidDrawBufferFallback() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #ifdef GL_EXT_draw_buffers
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                void main() {
+                    #ifndef GL_EXT_draw_buffers
+                    gl_FragColor = vec4(1.0);
+                    #else
+                    gl_FragData[0] = vec4(1.0);
+                    gl_FragData[1] = vec4(0.0);
+                    #endif
+                }
+                """);
+        assertTrue(fragment, fragment.contains("gl_FragColor = vec4(1.0)"));
+        assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+    }
+
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
     @Test
     public void testGles100LoopWithMultipleRenderTargets() throws Exception {

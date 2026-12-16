@@ -38,6 +38,8 @@ final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
     private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*(?:require|enable)\\b", Pattern.MULTILINE);
+    private static final Pattern DRAW_BUFFERS_GUARD = Pattern.compile(
+            "^\\h*#\\h*(?:if|ifdef|ifndef|elif)\\b.*\\bGL_EXT_draw_buffers\\b", Pattern.MULTILINE);
     private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
             "(\\bfor\\s*\\([^;{}]*;[^;{}]*;\\s*)(\\+\\+|--)(\\s*[a-zA-Z_]\\w*)(?=\\s*\\))");
     private static String validationLimits;
@@ -237,6 +239,28 @@ final class Gles100CrossCompiler {
     private String getValidationError(ShaderModule module, byte[] source) throws IOException {
         String glsl = new String(source, StandardCharsets.UTF_8);
         String stage = ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type);
+        // The build and editor paths convert arrays after cross-compilation.
+        // Validate the same page samplers while leaving their variant metadata intact.
+        if (glsl.contains("sampler2DArray")) {
+            ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
+                    glsl, options.maxPageCount, LANGUAGE);
+            if (lowered != null) {
+                glsl = lowered.source;
+            }
+        }
+
+        // Only a shader that tests extension availability has a second path to check.
+        // Let glslang preprocess each path so nested guards and macros remain effective.
+        if (glsl.contains("GL_EXT_draw_buffers") && DRAW_BUFFERS_GUARD.matcher(glsl).find()) {
+            String error = validate(stage, glsl, false);
+            if (error != null) {
+                return "Invalid shader without GL_EXT_draw_buffers:\n" + error;
+            }
+        }
+        return validate(stage, glsl, true);
+    }
+
+    private String validate(String stage, String glsl, boolean drawBuffersSupported) throws IOException {
         List<String> args = new ArrayList<>(List.of(glslangExe, "--quiet", "-l", "-S", stage));
 
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
@@ -248,19 +272,12 @@ final class Gles100CrossCompiler {
             while (glsl.contains(outputs)) {
                 outputs += "0";
             }
-            args.add("-DGL_EXT_draw_buffers=1");
             args.add("--preamble-text");
             args.add("mediump vec4 " + outputs + "[gl_MaxDrawBuffers];");
             glsl = drawBuffers.replaceAll("#define gl_FragData " + outputs);
         }
-        // The build and editor paths convert arrays after cross-compilation.
-        // Validate the same page samplers while leaving their variant metadata intact.
-        if (glsl.contains("sampler2DArray")) {
-            ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
-                    glsl, options.maxPageCount, LANGUAGE);
-            if (lowered != null) {
-                glsl = lowered.source;
-            }
+        if (drawBuffersSupported && glsl.contains("GL_EXT_draw_buffers")) {
+            args.add("-DGL_EXT_draw_buffers=1");
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
         args.add(config.getAbsolutePath());
