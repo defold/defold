@@ -29,6 +29,7 @@ import org.apache.commons.io.filefilter.WildcardFileFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.bridge.SLF4JBridgeHandler;
+import sun.misc.Signal;
 
 import java.awt.Desktop;
 import java.io.File;
@@ -40,6 +41,7 @@ import java.util.Collection;
 public class Start extends Application {
 
     private static Logger logger = LoggerFactory.getLogger(Start.class);
+    private static volatile int exitCode = 0;
 
     private void kickLoading(Splash splash) throws ClassNotFoundException {
         boolean headless = Boolean.getBoolean("defold.headless");
@@ -214,6 +216,7 @@ public class Start extends Application {
 
             if (headless) {
                 Runtime.getRuntime().addShutdownHook(new Thread(Shutdown::runShutdownActions, "headless-shutdown"));
+                handleExitSignals();
                 Platform.setImplicitExit(false);
                 kickLoading(null);
                 return;
@@ -236,6 +239,28 @@ public class Start extends Application {
             logger.error("failed start", t);
             throw t;
         }
+    }
+
+    private static void handleExitSignals() {
+        for (String name : new String[] {"INT", "TERM"}) {
+            try {
+                Signal.handle(new Signal(name), Start::exitOnSignal);
+            } catch (IllegalArgumentException e) {
+                logger.warn("could not handle SIG" + name, e);
+            }
+        }
+    }
+
+    private static void exitOnSignal(Signal signal) {
+        exitCode = 128 + signal.getNumber();
+        Platform.exit();
+        try {
+            Thread.sleep(10000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        logger.warn("JavaFX did not exit within 10 seconds of SIG" + signal.getName());
+        System.exit(exitCode);
     }
 
     @Override
@@ -265,7 +290,7 @@ public class Start extends Application {
         // JavaFX performs toolkit cleanup, including flushing the Windows clipboard,
         // after stop() returns. Wait for launch() to return before forcing the JVM
         // to exit despite remaining non-daemon threads, such as Clojure agents.
-        System.exit(0);
+        System.exit(exitCode);
     }
 
     private static void initializeLogging() throws IOException {
