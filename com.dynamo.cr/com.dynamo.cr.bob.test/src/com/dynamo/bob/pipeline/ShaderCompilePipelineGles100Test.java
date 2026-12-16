@@ -417,12 +417,17 @@ public class ShaderCompilePipelineGles100Test {
                 """, "inductive-loop");
     }
 
+    private static String compileLegacyFragment(String source) throws Exception {
+        ShaderDesc program = compileWebProgram(LEGACY_VERTEX, source);
+        return shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+    }
+
     // Whitespace around the colon must not reject a valid legacy extension or change its packaged spelling.
     @Test
     public void testGles100LegacyDrawBuffersWhitespace() throws Exception {
         for (String separator : List.of(": ", ":", " : ", "\t:\t")) {
             String directive = "#extension GL_EXT_draw_buffers" + separator + "require";
-            ShaderDesc program = compileWebProgram(LEGACY_VERTEX, """
+            String fragment = compileLegacyFragment("""
                     #if defined(GL_ES) && __VERSION__ < 300
                     %s
                     #endif
@@ -431,11 +436,76 @@ public class ShaderCompilePipelineGles100Test {
                         gl_FragData[1] = vec4(1.0);
                     }
                     """.formatted(directive));
-            String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
             assertTrue(fragment, fragment.contains(directive));
             assertTrue(fragment, fragment.contains("gl_FragData[1]"));
             assertFalse(fragment, fragment.contains("dm_FragData"));
         }
+    }
+
+    // Enabling draw buffers permits the same constant-bound loop indices as requiring them.
+    @Test
+    public void testGles100LegacyDrawBuffersEnable() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_draw_buffers : enable
+                #endif
+                void main() {
+                    for (int i = 0; i < 2; i++) gl_FragData[i] = vec4(float(i));
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#extension GL_EXT_draw_buffers : enable"));
+        assertTrue(fragment, fragment.contains("gl_FragData[i]"));
+    }
+
+    // A guard around the extension must leave the unconditional first output available to glslang.
+    @Test
+    public void testGles100LegacyConditionalDrawBuffers() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #ifdef GL_EXT_draw_buffers
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                void main() {
+                    gl_FragData[0] = vec4(0.0);
+                    #ifdef GL_EXT_draw_buffers
+                    gl_FragData[1] = vec4(1.0);
+                    #endif
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#ifdef GL_EXT_draw_buffers"));
+        assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+    }
+
+    // Repeated extension directives must not redeclare the temporary validation array.
+    @Test
+    public void testGles100LegacyRepeatedDrawBuffers() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_draw_buffers : require
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                void main() {
+                    gl_FragData[0] = vec4(0.0);
+                    gl_FragData[1] = vec4(1.0);
+                }
+                """);
+        assertEquals(2, fragment.lines().filter(line -> line.equals("#extension GL_EXT_draw_buffers : require")).count());
+    }
+
+    // Validate the extension-enabled path even though glslang does not define GL_EXT_draw_buffers itself.
+    @Test
+    public void testGles100RejectsGuardedDynamicDrawBufferIndex() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                #ifdef GL_EXT_draw_buffers
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                void main() {
+                    #ifdef GL_EXT_draw_buffers
+                    gl_FragData[int(gl_FragCoord.x)] = vec4(1.0);
+                    #else
+                    gl_FragColor = vec4(1.0);
+                    #endif
+                }
+                """, "Non-constant-index-expression");
     }
 
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.

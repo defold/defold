@@ -26,6 +26,7 @@ import org.apache.commons.io.FileUtils;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +37,7 @@ import java.util.regex.Pattern;
 final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
     private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
-            "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*require\\b", Pattern.MULTILINE);
+            "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*(?:require|enable)\\b", Pattern.MULTILINE);
     private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
             "(\\bfor\\s*\\([^;{}]*;[^;{}]*;\\s*)(\\+\\+|--)(\\s*[a-zA-Z_]\\w*)(?=\\s*\\))");
     private static String validationLimits;
@@ -235,17 +236,22 @@ final class Gles100CrossCompiler {
 
     private String getValidationError(ShaderModule module, byte[] source) throws IOException {
         String glsl = new String(source, StandardCharsets.UTF_8);
+        String stage = ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type);
+        List<String> args = new ArrayList<>(List.of(glslangExe, "--quiet", "-l", "-S", stage));
+
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
-        // An ordinary array applies the ES 1.00 constant-index rules to the same
-        // subscripts, including rejection of arbitrary runtime indices.
+        // Declare one ordinary array after #version so repeated or conditional
+        // directives can share it without shifting the reported shader lines.
         var drawBuffers = DRAW_BUFFERS_DIRECTIVE.matcher(glsl);
         if (drawBuffers.find()) {
             String outputs = "dm_FragData";
             while (glsl.contains(outputs)) {
                 outputs += "0";
             }
-            glsl = drawBuffers.replaceAll("mediump vec4 " + outputs + "[gl_MaxDrawBuffers];")
-                    .replaceAll("\\bgl_FragData\\b", outputs);
+            args.add("-DGL_EXT_draw_buffers=1");
+            args.add("--preamble-text");
+            args.add("mediump vec4 " + outputs + "[gl_MaxDrawBuffers];");
+            glsl = drawBuffers.replaceAll("#define gl_FragData " + outputs);
         }
         // The build and editor paths convert arrays after cross-compilation.
         // Validate the same page samplers while leaving their variant metadata intact.
@@ -257,8 +263,9 @@ final class Gles100CrossCompiler {
             }
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        String stage = ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type);
-        Result result = Exec.execResult(glslangExe, "--quiet", "-l", "-S", stage, config.getAbsolutePath(), shader.getAbsolutePath());
+        args.add(config.getAbsolutePath());
+        args.add(shader.getAbsolutePath());
+        Result result = Exec.execResult(args.toArray(new String[0]));
         if (result.ret == 0) {
             return null;
         }

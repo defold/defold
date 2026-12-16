@@ -115,10 +115,12 @@ legacy shaders and shaders without loops or dynamic indexing. A top-level vertex
 uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
 a struct, ANGLE requires constant index expressions for its array members.
 Bob validates a copy with the same texture page samplers it emits for WebGL 1.
-For multiple render targets, the validation copy uses an ordinary array in
-place of `gl_FragData` so glslang accepts constant-bound loop indices and
-rejects runtime indices. The packaged shader keeps `GL_EXT_draw_buffers`
-and `gl_FragData`.
+For shaders that require or enable multiple render targets, Bob defines
+`GL_EXT_draw_buffers` for glslang so it checks code inside extension guards.
+The validation copy redirects `gl_FragData` to a single array even when the
+directive appears several times. This lets glslang accept constant-bound
+loop indices and reject runtime indices. The packaged shader keeps the
+original directives and `gl_FragData`.
 
 For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
 updates in `for` loops to the postfix form required by glslang. The loop
