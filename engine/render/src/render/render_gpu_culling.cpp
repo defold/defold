@@ -123,13 +123,20 @@ namespace dmRender
 
     static void DeleteGpuRenderBatch(HRenderContext context, HGpuRenderBatch batch);
 
+    void TrimGpuRenderBatches(HRenderContext context, uint32_t count)
+    {
+        dmArray<HGpuRenderBatch>& batches = context->m_GpuCullingContext.m_Batches;
+        while (batches.Size() > count)
+        {
+            DeleteGpuRenderBatch(context, batches.Back());
+            batches.Pop();
+        }
+    }
+
     void FinalizeGpuIndirect(HRenderContext context)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
-        for (uint32_t i = 0; i < gpu.m_Batches.Size(); ++i)
-        {
-            DeleteGpuRenderBatch(context, gpu.m_Batches[i]);
-        }
+        TrimGpuRenderBatches(context, 0);
 
         for (uint32_t i = 0; i < gpu.m_DrawCaches.Size(); ++i)
         {

@@ -980,6 +980,52 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
+// Two static views must retain independent counts. Moving one camera should
+// only recompute its own output, and removing it should release that output.
+TEST_F(GpuIndirectTest, ReuseCameraOutputs)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
+    dmRender::SetBoundingSphere(m_Render, item, Point3(0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+    dmRender::Enable(m_Render, item, true);
+
+    dmRender::GpuCullingContext& gpu = m_Render->m_GpuCullingContext;
+    dmRender::RenderObject objects[2];
+    dmRender::FrustumOptions options;
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    uint32_t slot = (uint32_t)item;
+    for (uint32_t frame = 0; frame < 4; ++frame)
+    {
+        BeginPreparedFrame(m_Render, dispatch, 0);
+        uint32_t views = frame == 3 ? 1 : 2;
+        for (uint32_t view = 0; view < views; ++view)
+        {
+            float x = view == 1 && frame < 2 ? 5.0f : 0.0f;
+            options.m_Matrix = Matrix4::orthographic(x - 1, x + 1, -1, 1, -1, 1);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+            objects[view].m_VertexCount = 3;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &objects[view], &slot, 1, WORLD_LAYOUT));
+            dmRender::HGpuRenderBatch batch = gpu.GetRenderBatch(0);
+            ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+            ASSERT_EQ(frame == 0 || (frame == 2 && view == 1), batch->m_StatisticsDirty != 0);
+            batch->m_StatisticsDirty = 0;
+        }
+
+        dmRender::ClearRenderObjects(m_Render);
+        ASSERT_EQ(views, gpu.m_Batches.Size());
+        for (uint32_t view = 0; view < views; ++view)
+        {
+            uint32_t arguments[5];
+            ASSERT_TRUE(ReadBuffer(m_Graphics, gpu.m_Batches[view]->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
+            ASSERT_EQ(view == 1 && frame < 2 ? 0u : 1u, arguments[1]);
+        }
+    }
+
+    dmRender::DeleteRenderItem(m_Render, item);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
 // Verifies compacted mixed bounds against CPU visibility and checks every matrix;
 // guards against omitted workgroups, stale instance data and duplicate instances.
 TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)

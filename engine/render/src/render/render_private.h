@@ -550,7 +550,8 @@ namespace dmRender
         // Dense GPU slot -> renderer slot. Items retain the reverse mapping.
         dmArray<uint32_t>            m_RenderSlots;
         dmArray<uint32_t>            m_UploadSlots;
-        // The context owns reusable outputs for GPU instance submissions.
+        // Outputs are indexed by GPU submission order across all views in a
+        // frame. Each view retains its own frustum, visible instances and count.
         dmArray<HGpuRenderBatch>     m_Batches;
         // Indexed by render object, populated only up to the last indirect draw.
         dmArray<HGpuRenderBatch>     m_RenderBatches;
@@ -586,6 +587,7 @@ namespace dmRender
     // Persistent GPU inputs used only by eligible model draws.
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params);
     void FinalizeGpuIndirect(HRenderContext context);
+    void TrimGpuRenderBatches(HRenderContext context, uint32_t count);
     void MarkGpuWorldDirty(HRenderContext context, uint32_t slot);
     void MarkGpuBoundsDirty(HRenderContext context, uint32_t slot);
 

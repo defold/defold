@@ -406,6 +406,7 @@ namespace dmRender
         // submission; captured-frame consumers reset it on the render owner.
         ++render_context->m_GpuCullingContext.m_Frame;
         render_context->m_GpuCullingContext.m_DrawCursor = 0;
+        render_context->m_GpuCullingContext.m_BatchCursor = 0;
         render_context->m_GpuCullingContext.m_DrawCache = 0;
         render_context->m_RenderList.SetSize(render_context->m_PersistentRenderItems.Size());
         render_context->m_TransientRenderList.SetSize(0);
@@ -618,12 +619,15 @@ namespace dmRender
     {
         context->m_RenderObjects.SetSize(0);
         context->m_GpuCullingContext.m_RenderBatches.SetSize(0);
-        context->m_GpuCullingContext.m_BatchCursor = 0;
     }
 
     Result ClearRenderObjects(HRenderContext context)
     {
         ResetRenderObjects(context);
+        // Keep the outputs used by this frame's views. Release trailing
+        // batches when a camera or a render pass is removed.
+        TrimGpuRenderBatches(context, context->m_GpuCullingContext.m_BatchCursor);
+        context->m_GpuCullingContext.m_BatchCursor = 0;
         ClearDebugRenderObjects(context);
 
         // Should probably be moved and/or refactored, see case 2261
