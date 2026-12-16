@@ -756,6 +756,26 @@ namespace dmGraphics
         context->m_DsvDescriptorSize = context->m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     }
 
+    // Resolve the capability before the renderer chooses GPU batches. Once an
+    // indirect draw is queued the CPU has no packed instance data to fall back to.
+    void SetupIndirectDraw(DX12Context* context)
+    {
+        D3D12_INDIRECT_ARGUMENT_DESC argument = {};
+        argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+        D3D12_COMMAND_SIGNATURE_DESC signature = {};
+        signature.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+        signature.NumArgumentDescs = 1;
+        signature.pArgumentDescs = &argument;
+        HRESULT hr = context->m_Device->CreateCommandSignature(&signature, NULL, DM_IID_PPV_ARGS(&context->m_DrawIndexedSignature));
+        if (FAILED(hr))
+        {
+            dmLogWarning("Failed to create the DX12 indexed draw signature: HRESULT 0x%08x. Using direct draws.", (unsigned int)hr);
+            return;
+        }
+
+        SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
+    }
+
     static bool DX12Initialize(HContext _context)
     {
         DX12Context* context = (DX12Context*)_context;
@@ -773,6 +793,7 @@ namespace dmGraphics
         context->m_MSAASampleCount = GetClosestMultiSamplingCount(context->m_Device, color_format, depth_format, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
         SetupSupportedTextureFormats(context);
+        SetupIndirectDraw(context);
 
         CreateDescriptorHeaps(context);
 
@@ -4058,25 +4079,9 @@ namespace dmGraphics
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
 
         DX12Context* context = (DX12Context*)_context;
-        if (!ValidateStorageBufferAliases(context))
+        if (!context->m_DrawIndexedSignature || !ValidateStorageBufferAliases(context))
         {
             return;
-        }
-
-        if (!context->m_DrawIndexedSignature)
-        {
-            D3D12_INDIRECT_ARGUMENT_DESC argument = {};
-            argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-            D3D12_COMMAND_SIGNATURE_DESC signature = {};
-            signature.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
-            signature.NumArgumentDescs = 1;
-            signature.pArgumentDescs = &argument;
-            HRESULT hr = context->m_Device->CreateCommandSignature(&signature, NULL, DM_IID_PPV_ARGS(&context->m_DrawIndexedSignature));
-            if (FAILED(hr))
-            {
-                dmLogOnceError("DX12 skipped an indirect draw. Could not create the command signature (HRESULT 0x%08x).", (unsigned int)hr);
-                return;
-            }
         }
 
         DX12DeviceBuffer& argument_buffer = ((DX12StorageBuffer*)arguments)->m_DeviceBuffer;

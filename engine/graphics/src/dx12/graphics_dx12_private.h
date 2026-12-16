@@ -395,6 +395,7 @@ namespace dmGraphics
 
     bool            CommonInitialize(DX12Context* context);
     void            SetupSupportedTextureFormats(DX12Context* context);
+    void            SetupIndirectDraw(DX12Context* context);
     void            WaitForDX12Idle(DX12Context* context);
     void            ResizeSwapChain(DX12Context* context, uint32_t width, uint32_t height);
     int32_t         CreateTextureSampler(DX12Context* context, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, uint8_t maxLod, float max_anisotropy);

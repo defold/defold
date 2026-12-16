@@ -248,7 +248,7 @@ struct DX12Test : public jc_test_base_class
         GetFrame().m_FenceValue = 1;
         GetFrame().m_CommandAllocator = m_Allocator.Get();
         SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
-        SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
+        SetupIndirectDraw(m_Context);
         m_Context->m_BaseContext.m_Limits.m_MaxStorageBufferRange = 128ull * 1024 * 1024;
         m_Context->m_BaseContext.m_DefaultTextureMinFilter = TEXTURE_FILTER_NEAREST;
         m_Context->m_BaseContext.m_DefaultTextureMagFilter = TEXTURE_FILTER_NEAREST;
@@ -2327,6 +2327,8 @@ TEST_F(DX12Test, StorageBufferReadbackSnapshots)
 // Verifies compute-generated draws, zero instances, indexed offsets and rebinding the direct index buffer.
 TEST_F(DX12Test, ComputeToIndirectInstancedDraw)
 {
+    ASSERT_TRUE(IsContextFeatureSupported(GetContext(), CONTEXT_FEATURE_INDIRECT_DRAW));
+    ASSERT_NE((ID3D12CommandSignature*)0, m_Context->m_DrawIndexedSignature);
     TestProgram compute;
     compute.AddShaderStage(
         "RWByteAddressBuffer arguments:register(u0);"
