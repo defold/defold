@@ -5928,16 +5928,17 @@ namespace dmGraphics
         return (HAsyncBufferReadback)request;
     }
 
-    static bool MetalPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+    static BufferReadbackStatus MetalPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
     {
         MetalAsyncBufferReadback* request = (MetalAsyncBufferReadback*)handle;
-        if (request->m_CommandBuffer->status() != MTL::CommandBufferStatusCompleted)
+        MTL::CommandBufferStatus status = request->m_CommandBuffer->status();
+        if (status != MTL::CommandBufferStatusCompleted)
         {
-            return false;
+            return status == MTL::CommandBufferStatusError ? BUFFER_READBACK_FAILED : BUFFER_READBACK_PENDING;
         }
 
         memcpy(data, request->m_Buffer->contents(), request->m_Size);
-        return true;
+        return BUFFER_READBACK_READY;
     }
 
     static void MetalDeleteStorageBufferReadback(HAsyncBufferReadback handle)

@@ -18,6 +18,7 @@
 #include "../../../graphics/src/vulkan/graphics_vulkan_private.h"
 #elif defined(DM_TEST_GPU_WEBGPU)
 #include <dmsdk/graphics/graphics_webgpu.h>
+#include "../../../graphics/src/webgpu/graphics_webgpu_private.h"
 #else
 #include <QuartzCore/QuartzCore.h>
 #include <objc/runtime.h>
@@ -389,7 +390,8 @@ class GpuIndirectTest : public jc_test_base_class
         // Completion is signaled by the mapping callback. The deadline only
         // prevents a broken callback from hanging the native test runner.
         uint64_t deadline = dmTime::GetMonotonicTime() + 30000000;
-        while (!dmGraphics::PollStorageBufferReadback(snapshot, data))
+        dmGraphics::BufferReadbackStatus status;
+        while ((status = dmGraphics::PollStorageBufferReadback(snapshot, data)) == dmGraphics::BUFFER_READBACK_PENDING)
         {
             if (dmTime::GetMonotonicTime() > deadline)
             {
@@ -399,9 +401,9 @@ class GpuIndirectTest : public jc_test_base_class
             wgpuInstanceProcessEvents(dmGraphics::WebGPUGetInstance(m_Graphics));
         }
 
-        return true;
+        return status == dmGraphics::BUFFER_READBACK_READY;
 #else
-        return dmGraphics::PollStorageBufferReadback(snapshot, data);
+        return dmGraphics::PollStorageBufferReadback(snapshot, data) == dmGraphics::BUFFER_READBACK_READY;
 #endif
     }
 
@@ -1133,7 +1135,7 @@ TEST_F(GpuIndirectTest, CompactionAndInstanceMatrices)
         ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, WORLD_NORMAL_LAYOUT));
         batch = m_Render->m_GpuCullingContext.m_Batches[0];
         uint32_t arguments[5];
-        ASSERT_FALSE(dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
+        ASSERT_EQ(dmGraphics::BUFFER_READBACK_PENDING, dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
         ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
         uint32_t snapshot[5];
         ASSERT_TRUE(ReadSnapshot(batch->m_Readback, snapshot));
@@ -1331,7 +1333,7 @@ TEST_F(GpuIndirectTest, OptionalVisibilityStatistics)
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, WORLD_LAYOUT));
     batch = m_Render->m_GpuCullingContext.m_Batches[0];
     ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
-    ASSERT_FALSE(dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
+    ASSERT_EQ(dmGraphics::BUFFER_READBACK_PENDING, dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
     dmGraphics::HAsyncBufferReadback first = batch->m_Readback;
     dmRender::Enable(m_Render, item, false);
     dmRender::ClearRenderObjects(m_Render);
@@ -1452,6 +1454,52 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
 }
 #endif
 
+#if defined(DM_TEST_GPU_WEBGPU)
+// A failed map must release its request and retry even for a stationary view.
+TEST_F(GpuIndirectTest, OptionalStatisticsMapFailure)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
+    dmRender::SetBoundingOBB(m_Render, item, Vector3(-0.5f), Vector3(0.5f));
+    dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+    dmRender::Enable(m_Render, item, true);
+    dmRender::GpuCullingContext& gpu = m_Render->m_GpuCullingContext;
+    gpu.m_StatisticsEnabled = 1;
+
+    dmRender::RenderObject object;
+    object.m_VertexCount = 36;
+    uint32_t slot = (uint32_t)item;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, WORLD_LAYOUT));
+    dmRender::HGpuRenderBatch batch = gpu.m_Batches[0];
+    ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+    CompleteFrame();
+    dmGraphics::BeginFrame(m_Graphics);
+
+    // Simulate the callback's failure result before the first poll. No real
+    // mapping is in flight, so this does not depend on GPU completion timing.
+    dmGraphics::WebGPUAsyncBufferReadback* request = (dmGraphics::WebGPUAsyncBufferReadback*)batch->m_Readback;
+    request->m_MapStarted = true;
+    dmAtomicStore32(&request->m_Status, dmGraphics::BUFFER_READBACK_FAILED);
+    uint32_t arguments[5];
+    ASSERT_EQ(dmGraphics::BUFFER_READBACK_FAILED, dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments));
+    ASSERT_FALSE(batch->m_StatisticsDirty);
+
+    dmRender::ClearRenderObjects(m_Render);
+    dmRender::RenderListBegin(m_Render);
+    dmRender::RenderListEnd(m_Render);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, WORLD_LAYOUT));
+    ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, batch->m_Readback);
+    ASSERT_EQ(gpu.m_Frame, batch->m_ReadbackFrame);
+    ASSERT_EQ(0u, batch->m_StatisticsCandidates);
+    CompleteFrame();
+    ASSERT_TRUE(ReadSnapshot(batch->m_Readback, arguments));
+    ASSERT_EQ(1u, arguments[1]);
+    dmGraphics::BeginFrame(m_Graphics);
+    dmRender::DeleteRenderItem(m_Render, item);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+#endif
+
 // Checks that asynchronous readback captures the requested GPU ordering point,
 // rather than reading a source buffer subsequently overwritten by another draw.
 TEST_F(GpuIndirectTest, AsynchronousSnapshot)
@@ -1461,7 +1509,7 @@ TEST_F(GpuIndirectTest, AsynchronousSnapshot)
     uint32_t                         result[5];
     dmGraphics::HStorageBuffer       buffer = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(before), before, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
     dmGraphics::HAsyncBufferReadback snapshot = dmGraphics::RequestStorageBufferReadback(m_Graphics, buffer, 0, sizeof(before));
-    ASSERT_FALSE(dmGraphics::PollStorageBufferReadback(snapshot, result));
+    ASSERT_EQ(dmGraphics::BUFFER_READBACK_PENDING, dmGraphics::PollStorageBufferReadback(snapshot, result));
     dmGraphics::SetStorageBufferSubData(m_Graphics, buffer, 0, sizeof(after), after);
     ASSERT_TRUE(ReadBuffer(m_Graphics, buffer, 0, sizeof(result), result));
     ASSERT_EQ(0u, result[1]);

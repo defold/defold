@@ -130,6 +130,13 @@ namespace dmGraphics
     // Caller-owned snapshot request, released with DeleteStorageBufferReadback.
     typedef struct AsyncBufferReadback* HAsyncBufferReadback;
 
+    enum BufferReadbackStatus
+    {
+        BUFFER_READBACK_PENDING,
+        BUFFER_READBACK_READY,
+        BUFFER_READBACK_FAILED,
+    };
+
     // Translation table to translate RenderTargetAttachment to BufferType
     struct AttachmentToBufferType
     {
@@ -521,9 +528,9 @@ namespace dmGraphics
     // Returns zero for unsupported requests, invalid ranges or allocation failure.
     // Caller owns the request and must delete it, including after a failed read.
     HAsyncBufferReadback RequestStorageBufferReadback(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size);
-    // Returns true only once the snapshot is ready. Never waits; data must have
-    // room for the request's byte count and stays owned by the caller.
-    bool PollStorageBufferReadback(HAsyncBufferReadback request, void* data);
+    // Never waits. Only READY writes the requested byte count to data.
+    // Poll again only while PENDING. A failed request must be discarded.
+    BufferReadbackStatus PollStorageBufferReadback(HAsyncBufferReadback request, void* data);
     // Releases the request even if the snapshot is still pending.
     void DeleteStorageBufferReadback(HAsyncBufferReadback request);
 

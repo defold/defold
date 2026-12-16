@@ -4366,7 +4366,7 @@ namespace dmGraphics
         return (HAsyncBufferReadback)request;
     }
 
-    static bool VulkanPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+    static BufferReadbackStatus VulkanPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
     {
         VulkanAsyncBufferReadback* request = (VulkanAsyncBufferReadback*)handle;
         VulkanContext* context = request->m_Context;
@@ -4376,15 +4376,20 @@ namespace dmGraphics
         if (allocation.m_LastUsedSerial > context->m_CompletedFrameSerial)
         {
             uint8_t slot = allocation.m_LastUsedFrameSlot;
-            if (context->m_SubmittedFrameSerial[slot] != allocation.m_LastUsedSerial ||
-                vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[slot].m_SubmitFence) != VK_SUCCESS)
+            if (context->m_SubmittedFrameSerial[slot] != allocation.m_LastUsedSerial)
             {
-                return false;
+                return BUFFER_READBACK_PENDING;
+            }
+
+            VkResult result = vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[slot].m_SubmitFence);
+            if (result != VK_SUCCESS)
+            {
+                return result == VK_NOT_READY ? BUFFER_READBACK_PENDING : BUFFER_READBACK_FAILED;
             }
         }
 
         memcpy(data, request->m_Buffer.m_Allocation.m_MappedDataPtr, request->m_Size);
-        return true;
+        return BUFFER_READBACK_READY;
     }
 
     static void VulkanDeleteStorageBufferReadback(HAsyncBufferReadback handle)

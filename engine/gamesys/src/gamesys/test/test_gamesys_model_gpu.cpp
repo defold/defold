@@ -218,7 +218,7 @@ class ModelGpuTest : public ModelTest
         for (uint32_t i = 0; i < snapshots.Size(); ++i)
         {
             uint32_t arguments[5];
-            ASSERT_TRUE(dmGraphics::PollStorageBufferReadback(snapshots[i], arguments));
+            ASSERT_EQ(dmGraphics::BUFFER_READBACK_READY, dmGraphics::PollStorageBufferReadback(snapshots[i], arguments));
             gpu_instances += arguments[1];
             dmGraphics::DeleteStorageBufferReadback(snapshots[i]);
         }

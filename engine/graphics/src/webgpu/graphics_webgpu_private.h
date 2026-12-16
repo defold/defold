@@ -20,6 +20,7 @@
 
 #include <dlib/hashtable.h>
 #include <dlib/object_pool.h>
+#include <dmsdk/dlib/atomic.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/opaque_handle_container.h>
 
@@ -234,6 +235,17 @@ namespace dmGraphics
     };
 
     struct WebGPUContext;
+
+    struct WebGPUAsyncBufferReadback
+    {
+        WebGPUContext* m_Context;
+        WGPUBuffer     m_Buffer;
+        uint64_t       m_Submission;
+        uint32_t       m_Size;
+        int32_atomic_t m_References;
+        int32_atomic_t m_Status;
+        bool           m_MapStarted;
+    };
 
     struct WebGPUStencilClearPipelineRequest
     {

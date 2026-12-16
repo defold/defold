@@ -4137,25 +4137,32 @@ namespace dmGraphics
         return (HAsyncBufferReadback)request;
     }
 
-    static bool DX12PollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+    static BufferReadbackStatus DX12PollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
     {
         DX12AsyncBufferReadback* request = (DX12AsyncBufferReadback*)handle;
-        if (request->m_Fence->GetCompletedValue() < request->m_FenceValue)
+        uint64_t completed = request->m_Fence->GetCompletedValue();
+        // A removed device signals UINT64_MAX on its fences.
+        if (completed == UINT64_MAX)
         {
-            return false;
+            return BUFFER_READBACK_FAILED;
+        }
+
+        if (completed < request->m_FenceValue)
+        {
+            return BUFFER_READBACK_PENDING;
         }
 
         void*       mapped = 0;
         D3D12_RANGE read_range = { 0, request->m_Size };
         if (FAILED(request->m_Buffer.m_Resource->Map(0, &read_range, &mapped)))
         {
-            return false;
+            return BUFFER_READBACK_FAILED;
         }
 
         memcpy(data, mapped, request->m_Size);
         D3D12_RANGE written_range = { 0, 0 };
         request->m_Buffer.m_Resource->Unmap(0, &written_range);
-        return true;
+        return BUFFER_READBACK_READY;
     }
 
     static void DX12DeleteStorageBufferReadback(HAsyncBufferReadback handle)

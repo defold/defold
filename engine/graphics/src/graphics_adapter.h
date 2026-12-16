@@ -152,7 +152,7 @@ namespace dmGraphics
     typedef HVertexBuffer (*GetStorageBufferVertexViewFn)(HContext context, HStorageBuffer buffer);
     typedef void (*DrawElementsIndirectFn)(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset);
     typedef HAsyncBufferReadback (*RequestStorageBufferReadbackFn)(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size);
-    typedef bool (*PollStorageBufferReadbackFn)(HAsyncBufferReadback request, void* data);
+    typedef BufferReadbackStatus (*PollStorageBufferReadbackFn)(HAsyncBufferReadback request, void* data);
     typedef void (*DeleteStorageBufferReadbackFn)(HAsyncBufferReadback request);
 
     struct GraphicsAdapterFunctionTable

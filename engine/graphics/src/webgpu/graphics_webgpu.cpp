@@ -23,7 +23,6 @@
 #include <dlib/thread.h>
 #include <dlib/time.h>
 #include <dlib/hash.h>
-#include <dmsdk/dlib/atomic.h>
 
 #include <platform/window.hpp>
 
@@ -4756,18 +4755,6 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     // draw creates an encoder and reloads this target without clearing it.
 }
 
-struct WebGPUAsyncBufferReadback
-{
-    WebGPUContext* m_Context;
-    WGPUBuffer     m_Buffer;
-    uint64_t       m_Submission;
-    uint32_t       m_Size;
-    int32_atomic_t m_References;
-    int32_atomic_t m_Done;
-    bool           m_MapStarted;
-    bool           m_Success;
-};
-
 static void WebGPUReleaseReadback(WebGPUAsyncBufferReadback* request)
 {
     if (dmAtomicDecrement32(&request->m_References) == 1)
@@ -4785,11 +4772,11 @@ static void WebGPUAsyncReadbackMapped(WGPUBufferMapAsyncStatus status, void* use
 {
     WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)userdata;
 #if defined(DM_GRAPHICS_WEBGPU2)
-    request->m_Success = status == WGPUMapAsyncStatus_Success;
+    bool success = status == WGPUMapAsyncStatus_Success;
 #else
-    request->m_Success = status == WGPUBufferMapAsyncStatus_Success;
+    bool success = status == WGPUBufferMapAsyncStatus_Success;
 #endif
-    dmAtomicStore32(&request->m_Done, 1);
+    dmAtomicStore32(&request->m_Status, success ? BUFFER_READBACK_READY : BUFFER_READBACK_FAILED);
     WebGPUReleaseReadback(request);
 }
 
@@ -4801,9 +4788,8 @@ static HAsyncBufferReadback WebGPURequestStorageBufferReadback(HContext _context
     request->m_Submission = context->m_Submissions;
     request->m_Size = size;
     request->m_References = 1;
-    request->m_Done = 0;
+    request->m_Status = BUFFER_READBACK_PENDING;
     request->m_MapStarted = false;
-    request->m_Success = false;
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
 #else
@@ -4819,14 +4805,14 @@ static HAsyncBufferReadback WebGPURequestStorageBufferReadback(HContext _context
     return (HAsyncBufferReadback)request;
 }
 
-static bool WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+static BufferReadbackStatus WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
 {
     WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)handle;
     // Mapping before this copy is submitted would make its destination unusable
     // by the GPU. Polling must not submit or wait for pending draw commands.
     if (request->m_Submission == request->m_Context->m_Submissions)
     {
-        return false;
+        return BUFFER_READBACK_PENDING;
     }
 
     if (!request->m_MapStarted)
@@ -4847,19 +4833,26 @@ static bool WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* d
 #if !defined(__EMSCRIPTEN__)
     wgpuInstanceProcessEvents(request->m_Context->m_Instance);
 #endif
-    if (!dmAtomicGet32(&request->m_Done) || !request->m_Success)
+    BufferReadbackStatus status = (BufferReadbackStatus)dmAtomicGet32(&request->m_Status);
+    if (status != BUFFER_READBACK_READY)
     {
-        return false;
+        return status;
     }
 
-    memcpy(data, wgpuBufferGetConstMappedRange(request->m_Buffer, 0, request->m_Size), request->m_Size);
-    return true;
+    const void* mapped = wgpuBufferGetConstMappedRange(request->m_Buffer, 0, request->m_Size);
+    if (!mapped)
+    {
+        return BUFFER_READBACK_FAILED;
+    }
+
+    memcpy(data, mapped, request->m_Size);
+    return BUFFER_READBACK_READY;
 }
 
 static void WebGPUDeleteStorageBufferReadback(HAsyncBufferReadback handle)
 {
     WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)handle;
-    if (request->m_MapStarted)
+    if (request->m_MapStarted && dmAtomicGet32(&request->m_Status) != BUFFER_READBACK_FAILED)
     {
         wgpuBufferUnmap(request->m_Buffer);
     }

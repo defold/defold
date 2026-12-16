@@ -3930,9 +3930,14 @@ namespace dmGraphics
         return g_functions.m_RequestStorageBufferReadback(context, buffer, offset, size);
     }
 
-    bool PollStorageBufferReadback(HAsyncBufferReadback request, void* data)
+    BufferReadbackStatus PollStorageBufferReadback(HAsyncBufferReadback request, void* data)
     {
-        return g_functions.m_PollStorageBufferReadback && g_functions.m_PollStorageBufferReadback(request, data);
+        if (!request || !g_functions.m_PollStorageBufferReadback)
+        {
+            return BUFFER_READBACK_FAILED;
+        }
+
+        return g_functions.m_PollStorageBufferReadback(request, data);
     }
 
     void DeleteStorageBufferReadback(HAsyncBufferReadback request)

@@ -682,11 +682,21 @@ namespace dmRender
         if (batch->m_Readback)
         {
             uint32_t arguments[ARGUMENT_WORDS];
-            if (dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments))
+            dmGraphics::BufferReadbackStatus status = dmGraphics::PollStorageBufferReadback(batch->m_Readback, arguments);
+            if (status == dmGraphics::BUFFER_READBACK_READY)
             {
                 batch->m_StatisticsCandidates = batch->m_ReadbackCandidates;
                 batch->m_StatisticsVisible = arguments[1];
                 batch->m_StatisticsFrame = batch->m_ReadbackFrame;
+            }
+            else if (status == dmGraphics::BUFFER_READBACK_FAILED)
+            {
+                // Retry the count even if the cached draw needs no new culling.
+                batch->m_StatisticsDirty = 1;
+            }
+
+            if (status != dmGraphics::BUFFER_READBACK_PENDING)
+            {
                 dmGraphics::DeleteStorageBufferReadback(batch->m_Readback);
                 batch->m_Readback = 0;
             }
