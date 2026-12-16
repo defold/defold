@@ -108,6 +108,7 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "physics/box3d_body_transform.ini"
   "render_script.ini"
   "script_modules.ini"
+  "sound_device_failure.ini"
   "camera_acquire_input_focus.ini"
   "input_observer.ini"
   "service/runtime.ini"
@@ -222,6 +223,26 @@ if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
 endif()
 
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  # Exercise the software mixer without registering a device. The regular headless
+  # engine links sound_null, which always accepts new voices.
+  block()
+    list(REMOVE_ITEM ENGINE_NULL_GRAPHICS_EXECUTABLE_DEPENDENCIES sound_null)
+    list(APPEND ENGINE_NULL_GRAPHICS_EXECUTABLE_DEPENDENCIES sound decoder_wav)
+    set(_sound_exports "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_sound_device_failure.cpp")
+    defold_create_exported_symbols_file("${_sound_exports}" "${ENGINE_HEADLESS_SYMBOLS};AudioDecoderWav")
+    engine_add_binary(test_sound_device_failure ${ENGINE_MAIN_SOURCES} "${_sound_exports}")
+    engine_configure_executable(test_sound_device_failure headless engine engine_service null "${ENGINE_PROFILE_LIBS}" "${ENGINE_PROFILE_SYMBOLS}")
+    set(_sound_command "${CMAKE_COMMAND}"
+      "-DENGINE=$<TARGET_FILE:test_sound_device_failure>"
+      "-DCONTENT_ROOT=${ENGINE_TEST_RUNTIME_ROOT}/build/default"
+      -P "${ENGINE_TEST_ROOT}/test_sound_device_failure.cmake")
+    add_custom_target(run_test_sound_device_failure COMMAND ${_sound_command}
+      DEPENDS test_sound_device_failure engine_test_content VERBATIM)
+    add_dependencies(build_tests test_sound_device_failure engine_test_content)
+    defold_add_to_run_tests(run_test_sound_device_failure SEQUENTIAL_NAME sound_device_failure
+      COMMAND ${_sound_command} DEPENDS test_sound_device_failure engine_test_content)
+  endblock()
+
   foreach(_engine_variant IN ITEMS dmengine dmengine_release)
     set(_script_modules_command
       "${CMAKE_COMMAND}"

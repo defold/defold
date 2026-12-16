@@ -458,6 +458,13 @@ namespace dmGameSystem
      *
      * [icon:attention] A sound will continue to play even if the game object the sound component belonged to is deleted. You can call `sound.stop()` to stop the sound.
      *
+     * The returned `play_id` identifies the request even if playback cannot start. If no voice
+     * starts because the audio device is unavailable or all voices are in use, the completion
+     * function is never called.
+     *
+     * If the URL targets a game object with several sound components, the completion function
+     * is called once, when the first voice from this request finishes or is stopped.
+     *
      * @note Sounds are panned using a constant power panning (non linear fade). 0 means left/right channels are balanced at 71%/71% each.
      * At -1 (full left) the channels are at 100%/0%, and 1 they're at 0%/100%.
      *
@@ -478,7 +485,7 @@ namespace dmGameSystem
      * `sender`
      * : [type:url] The invoker of the callback: the sound component.
      *
-     * @return play_id [type:number] The identifier for the sound voice
+     * @return play_id [type:number] The identifier for the playback request
      *
      * @examples
      *
@@ -508,7 +515,7 @@ namespace dmGameSystem
         DM_LUA_STACK_CHECK(L, 1);
         int top = lua_gettop(L);
 
-        (void)CheckGoInstance(L); // left to check that it's not called from incorrect context.
+        dmGameObject::HInstance instance = CheckGoInstance(L);
 
         dmMessage::URL receiver;
         dmMessage::URL sender;
@@ -560,8 +567,20 @@ namespace dmGameSystem
 
         uint32_t play_id = dmSound::GetAndIncreasePlayCounter();
 
+        // Only collection sockets drain their queued sound callbacks before Lua shuts down.
+        bool wants_callback = top > 2 && lua_isfunction(L, 3);
+        if (wants_callback && receiver.m_Socket != sender.m_Socket)
+        {
+            dmGameObject::HRegister regist = dmGameObject::GetRegister(dmGameObject::GetCollection(instance));
+            if (!dmGameObject::GetCollectionByHash(regist, receiver.m_Socket))
+            {
+                lua_pushnumber(L, (double)play_id);
+                return 1;
+            }
+        }
+
         dmScript::CallbackRef callback;
-        bool has_callback = top > 2 && lua_isfunction(L, 3) && dmScript::CreateCallbackRef(L, 3, &callback);
+        bool has_callback = wants_callback && dmScript::CreateCallbackRef(L, 3, &callback);
 
         dmGameSystemDDF::PlaySound msg;
         msg.m_Delay  = delay;
