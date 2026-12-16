@@ -25,6 +25,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -398,6 +399,50 @@ public class ShaderCompilePipelineGles100Test {
                 out vec4 color[2];
                 void main() { color[int(gl_FragCoord.x)] = vec4(1.0); }
                 """, "Non-constant-index-expression");
+    }
+
+    // Both stages should compile once per program. Caller edits and pipeline reuse must not leak cached bytes.
+    @Test
+    public void testGles100StageCacheLifetime() throws Exception {
+        class CountingPipeline extends ShaderCompilePipeline {
+            int compilations;
+
+            CountingPipeline() throws IOException {
+                super("cachedStages");
+            }
+
+            @Override
+            protected Shaderc.ShaderCompileResult generateCrossCompiledShader(CrossCompileOptions options) throws CompileExceptionError {
+                ++compilations;
+                return super.generateCrossCompiledShader(options);
+            }
+        }
+
+        CountingPipeline pipeline = new CountingPipeline();
+        ShaderDesc.Language target = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+        ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
+        byte[] expected;
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, COLOR_FRAGMENT), new ShaderCompilePipeline.Options());
+            byte[] source = pipeline.crossCompile(fragment, target).data;
+            assertEquals(2, pipeline.compilations);
+            expected = source.clone();
+            source[0] = 0;
+            pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, target);
+            assertArrayEquals(expected, pipeline.crossCompile(fragment, target).data);
+            assertEquals(2, pipeline.compilations);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+
+        try {
+            String next = COLOR_FRAGMENT.replace("vec4(1.0)", "vec4(0.0)");
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, next), new ShaderCompilePipeline.Options());
+            assertFalse(java.util.Arrays.equals(expected, pipeline.crossCompile(fragment, target).data));
+            assertEquals(4, pipeline.compilations);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
     }
 
     // Checks that ES 1.00 keeps a valid light loop with an early break and an inlined array lookup (#12866).

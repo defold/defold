@@ -109,7 +109,7 @@ Bob compiles GLSL with glslang's optimizer disabled (`-Od`) and runs
 preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
-For OpenGL ES 2.0 and WebGL 1 output, [ShaderCompilePipelineGles100](src/com/dynamo/bob/pipeline/shader/ShaderCompilePipelineGles100.java)
+For OpenGL ES 2.0 and WebGL 1 output, [Gles100CrossCompiler](src/com/dynamo/bob/pipeline/shader/Gles100CrossCompiler.java)
 uses glslang to validate every generated vertex and fragment shader, including
 legacy shaders and shaders without loops or dynamic indexing. A top-level vertex
 uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as

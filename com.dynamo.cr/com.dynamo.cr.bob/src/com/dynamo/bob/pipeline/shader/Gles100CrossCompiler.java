@@ -36,19 +36,20 @@ import java.util.Map;
 
 // Both input pipelines validate OpenGL ES 2.0 / WebGL 1 output. Only shaders
 // generated from SPIR-V can retry with a different set of optimization passes.
-final class ShaderCompilePipelineGles100 {
+final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
     private static String validationLimits;
 
-    private final ShaderCompilePipeline pipeline;
+    private final ShaderCompilePipeline.Options options;
     private final String glslangExe;
     private final File config;
-    private Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
+    private final File shader;
 
-    ShaderCompilePipelineGles100(ShaderCompilePipeline pipeline, String glslangExe) throws IOException, CompileExceptionError {
-        this.pipeline = pipeline;
+    Gles100CrossCompiler(ShaderCompilePipeline.Options options, String glslangExe, File config, File shader) throws IOException, CompileExceptionError {
+        this.options = options;
         this.glslangExe = glslangExe;
-        this.config = pipeline.createTempFile(pipeline.pipelineName, ".conf");
+        this.config = config;
+        this.shader = shader;
         FileUtils.writeStringToFile(config, getValidationLimits(glslangExe), StandardCharsets.UTF_8);
     }
 
@@ -71,21 +72,6 @@ final class ShaderCompilePipelineGles100 {
                 + reason.strip()
                 + "\n\nTo disable support for these graphics APIs, enable\n"
                 + "Shader > Exclude GLES 2.0 in game.project. This sets shader.exclude_gles_sm100 to 1.");
-    }
-
-    Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
-        if (gles100Sources == null) {
-            gles100Sources = compileStages();
-        }
-        byte[] source = gles100Sources.get(stage);
-        if (source == null) {
-            throw new CompileExceptionError("No module found for " + stage);
-        }
-        // Callers can replace the source when converting texture arrays.
-        Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
-        result.data = source.clone();
-        result.lastError = "";
-        return result;
     }
 
     // GLSL ES 1.00 Appendix A only allows the index update in a for-loop increment.
@@ -171,17 +157,16 @@ final class ShaderCompilePipelineGles100 {
         return output;
     }
 
-    private Map<ShaderDesc.ShaderType, byte[]> compileStages() throws IOException, CompileExceptionError {
-        // Prefer -O: it can remove disabled operations even when they use active
-        // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
-        Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
+    Map<ShaderDesc.ShaderType, byte[]> compile(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, byte[]> sources)
+            throws IOException, CompileExceptionError {
         Map<ShaderDesc.ShaderType, String> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
-        for (ShaderModule module : pipeline.shaderModules) {
-            Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
-            String error = getValidationError(module, regular.data);
-            if (error == null) {
-                sources.put(module.desc.type, regular.data);
-            } else {
+        for (ShaderModule module : modules) {
+            String error = getValidationError(module, sources.get(module.desc.type));
+            if (error != null) {
+                // Legacy GLSL has no SPIR-V input for a retry.
+                if (module.unoptimizedSpirv == null) {
+                    throw compileError(module, error);
+                }
                 failures.put(module.desc.type, error);
             }
         }
@@ -191,10 +176,10 @@ final class ShaderCompilePipelineGles100 {
 
         // Reconcile both stages together without modifying the shared reflection.
         // Stages that didn't fail reuse the regular optimizer output.
-        ShaderCompilePipeline variant = new ShaderCompilePipeline(pipeline.pipelineName);
-        variant.options = pipeline.options;
+        ShaderCompilePipeline variant = new ShaderCompilePipeline("gles100");
+        variant.options = options;
         try {
-            for (ShaderModule original : pipeline.shaderModules) {
+            for (ShaderModule original : modules) {
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
                 String failure = failures.get(original.desc.type);
@@ -214,13 +199,14 @@ final class ShaderCompilePipelineGles100 {
                 module.shaderInfo = original.shaderInfo;
             }
             variant.postProcessGraphicsStages(true);
+            Map<ShaderDesc.ShaderType, byte[]> retry = variant.crossCompileGles100Stages();
             for (ShaderModule module : variant.shaderModules) {
-                ShaderDesc.ShaderType stage = module.desc.type;
-                Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
-                validate(module, retry.data);
-                sources.put(stage, retry.data);
+                String error = getValidationError(module, retry.get(module.desc.type));
+                if (error != null) {
+                    throw compileError(module, error);
+                }
             }
-            return sources;
+            return retry;
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(variant);
         }
@@ -275,15 +261,7 @@ final class ShaderCompilePipelineGles100 {
         return validationLimits;
     }
 
-    void validate(ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
-        String error = getValidationError(module, source);
-        if (error != null) {
-            throw compileError(module, error);
-        }
-    }
-
     private String getValidationError(ShaderModule module, byte[] source) throws IOException {
-        File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
         String glsl = new String(source, StandardCharsets.UTF_8);
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
         // An ordinary array applies the ES 1.00 constant-index rules to the same
@@ -301,13 +279,14 @@ final class ShaderCompilePipelineGles100 {
         // Validate the same page samplers while leaving their variant metadata intact.
         if (glsl.contains("sampler2DArray")) {
             ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
-                    glsl, pipeline.options.maxPageCount, LANGUAGE);
+                    glsl, options.maxPageCount, LANGUAGE);
             if (lowered != null) {
                 glsl = lowered.source;
             }
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        Result result = Exec.execResult(glslangExe, "--quiet", "-l", config.getAbsolutePath(), shader.getAbsolutePath());
+        String stage = ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type);
+        Result result = Exec.execResult(glslangExe, "--quiet", "-l", "-S", stage, config.getAbsolutePath(), shader.getAbsolutePath());
         if (result.ret == 0) {
             return null;
         }

@@ -231,10 +231,10 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
     }
 
     @Override
-    public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws CompileExceptionError, IOException {
+    Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws CompileExceptionError, IOException {
         // HLSL recompilation uses the shared SPIR-V path, as the specialized entry points did.
         if (rootSignatureOverride != null || hLSLMoveSVPositionToFront) {
-            return super.crossCompile(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
+            return super.crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
         }
 
         ShaderModuleLegacy module = getShaderModule(shaderType);
@@ -260,9 +260,6 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
             }
             return result;
         } else if (CanBeCrossCompiled(shaderLanguage)) {
-            if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-                ShaderCompilePipelineGles100.requireGraphicsStage(module);
-            }
             String compileResult = ShaderUtil.Common.compileGLSL(
                     module.desc.source,
                     shaderType,
@@ -274,9 +271,6 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
                     this.options.glslEsDefaultIntPrecision);
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = compileResult.getBytes();
-            if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-                getGles100Pipeline().validate(module, result.data);
-            }
             return result;
         }
 
