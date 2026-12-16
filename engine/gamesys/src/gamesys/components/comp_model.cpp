@@ -139,15 +139,9 @@ namespace dmGameSystem
 
     struct ModelComponent
     {
-        TextureResource*                     m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
-        dmTransform::Transform               m_Transform;
+        // Keep the fields scanned by CompModelUpdate and UpdateTransforms together.
         dmArray<MeshAttributeRenderData>     m_MeshAttributeRenderDatas;
         dmArray<MeshRenderItem>              m_RenderItems;
-        /// Node instances corresponding to the bones
-        dmArray<dmGameObject::HInstance>     m_NodeInstances;
-        /// Script morph weights - applied in ApplyMorphWeights.
-        dmArray<float>                       m_BlendWeightsOverride;
-        dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
 
         dmGameObject::HInstance              m_Instance;
         HComponentRenderConstants            m_RenderConstants;
@@ -163,6 +157,14 @@ namespace dmGameSystem
         uint8_t                              m_BlendWeightsOverrideActive : 1;
         uint8_t                              m_TransformIsIdentity : 1;
         uint8_t                              m_RenderItemsDirty : 1;
+
+        dmTransform::Transform               m_Transform;
+        /// Node instances corresponding to the bones
+        dmArray<dmGameObject::HInstance>     m_NodeInstances;
+        /// Script morph weights - applied in ApplyMorphWeights.
+        dmArray<float>                       m_BlendWeightsOverride;
+        dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
+        TextureResource*                     m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
     };
 
     struct ModelSkinnedAnimationData
