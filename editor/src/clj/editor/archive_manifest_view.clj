@@ -33,6 +33,7 @@
             [editor.archive-manifest :as manifest]
             [editor.build :as build]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.fs :as fs]
             [editor.fxui :as fxui]
             [editor.localization :as localization]
@@ -113,23 +114,25 @@
           {}
           targets))
 
-(defn- raw-source-dependencies [project read-opts {:keys [basis-ref] :as evaluation-context} path]
+(defn- raw-source-dependency-proj-paths [project proj-path evaluation-context]
   (check-cancelled!)
   ;; Transpiled sources have targets without project resource nodes.
-  (when-let [node (project/get-resource-node project path evaluation-context)]
-    (let [source (g/node-value node :resource evaluation-context)
-          resource-type (resource/resource-type source @basis-ref)]
-      (when-let [dependencies-fn (:dependencies-fn resource-type)]
-        ;; The preview's read options exclude editor-only dependencies.
-        (let [value
-              (g/node-value node :non-materializing-save-value evaluation-context)
+  (when-let [node-id (project/get-resource-node project proj-path evaluation-context)]
+    (let [dependency-classifications
+          (g/valid-node-value node-id :dependency-classifications evaluation-context)
 
-              dependencies (dependencies-fn read-opts source value)]
-          (if (not= "collection" (resource/type-ext source))
-            dependencies
-            ;; Collection instances are flattened from compiled collections.
-            (let [instances (coll/into-> (:collection-instances value) #{} (map :collection))]
-              (coll/into-> dependencies [] (remove instances)))))))))
+          ;; Collection instances are flattened from compiled collections.
+          collection-instance-proj-paths
+          (if (not= "collection" (resource/filename->type-ext proj-path))
+            #{}
+            (let [collection-desc ; GameObject$CollectionDesc in map format.
+                  (g/node-value node-id :non-materializing-save-value evaluation-context)]
+              (coll/into-> (:collection-instances collection-desc) #{}
+                (map :collection))))]
+      (-> dependency-classifications
+          (dependency-classifications/select :dependency)
+          (coll/into-> []
+            (remove collection-instance-proj-paths))))))
 
 (defn- resolve-graph [project manifest-node transpiled-targets {:keys [basis-ref initial-basis] :as evaluation-context}]
   (let [_ (check-cancelled!)
@@ -212,8 +215,10 @@
                           (or (resource/proj-path (:resource (:resource target)))
                               (some-> (resource-node/owner-resource @basis-ref (:node-id target)) resource/proj-path)))
 
-            read-opts (workspace/make-read-opts @basis-ref workspace)
-            source-dependencies (memoize (partial raw-source-dependencies project read-opts evaluation-context))
+            source-dependencies
+            (fn/memoize
+              #(raw-source-dependency-proj-paths project % evaluation-context))
+
             ;; Follow program owners so shared shader targets retain every
             ;; source and include, without attributing material outputs to them.
             shader-inputs (shader-input-outputs @basis-ref targets)

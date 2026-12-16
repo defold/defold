@@ -19,6 +19,7 @@
             [editor.animation-set :as animation-set]
             [editor.build-target :as bt]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.dialogs :as dialogs]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
@@ -963,17 +964,26 @@
                                                :sampler (.intern (str "tex" i))
                                                :texture tex-name)))))]))))
 
-(defn model-prerequisites [read-opts owner-resource model-desc]
+(def ^:private default-model-dependencies-fn (resource-node/make-ddf-dependencies-fn ModelProto$ModelDesc))
+
+(defn- model-dependencies [read-opts owner-resource model-desc]
   ;; Mesh selection evaluates the imported scene. Migration checks resolve
   ;; material sampler names. Both use settings supplied by game.project.
-  (let [resolve-proj-path (:resolve-proj-path-fn read-opts)]
-    (into []
-          (comp (remove coll/empty?)
-                (map #(resolve-proj-path owner-resource %))
-                (distinct))
-          (e/concat ["/game.project" (:mesh model-desc)]
-                    (e/map :material
-                           (:materials model-desc))))))
+  (let [{:keys [resolve-proj-path-fn]} read-opts
+
+        material-references
+        (coll/into-> (:materials model-desc) :eduction
+          (map :material))
+
+        prerequisite-proj-paths
+        (coll/into-> [["/game.project" (:mesh model-desc)] material-references] :eduction
+          cat
+          (remove coll/empty?)
+          (map #(resolve-proj-path-fn owner-resource %)))]
+    (dependency-classifications/add
+      (default-model-dependencies-fn read-opts owner-resource model-desc)
+      :prerequisite
+      prerequisite-proj-paths)))
 
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
@@ -982,7 +992,7 @@
     :node-type ModelNode
     :ddf-type ModelProto$ModelDesc
     :load-fn load-model
-    :prerequisites-fn model-prerequisites
+    :dependencies-fn model-dependencies
     :sanitize-fn sanitize-model
     :icon model-icon
     :icon-class :design

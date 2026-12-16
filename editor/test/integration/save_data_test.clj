@@ -1753,13 +1753,8 @@
             (and (= project (gt/target-id arc))
                  (= :save-data (gt/target-label arc))))
 
-          proj-path->dependency-proj-paths
-          (coll/into-> node-load-infos {}
-            (keep (fn [node-load-info]
-                    (let [dependency-proj-paths (:dependency-proj-paths node-load-info)]
-                      (when-not (coll/empty? dependency-proj-paths)
-                        (let [proj-path (resource/proj-path (:resource node-load-info))]
-                          (pair proj-path (set dependency-proj-paths))))))))
+          proj-path->dependency-classifications
+          (coll/pair-map-by (comp resource/proj-path :resource) :dependency-classifications node-load-infos)
 
           connection-rule-violations
           (g/with-auto-evaluation-context evaluation-context
@@ -1793,12 +1788,17 @@
                                       target-label (gt/target-label arc)]
                                   (if-let [source-resource (resource-node/as-resource @basis-ref source-id)]
                                     (if-let [target-owner-resource (resource-node/owner-resource @basis-ref target-id)]
-                                      (let [target-owner-proj-path (resource/proj-path target-owner-resource)
-                                            target-owner-dependency-proj-paths (proj-path->dependency-proj-paths target-owner-proj-path)
-                                            source-proj-path (resource/proj-path source-resource)]
-                                        (when-not (contains? target-owner-dependency-proj-paths source-proj-path)
+                                      (let [target-owner-proj-path
+                                            (resource/proj-path target-owner-resource)
+
+                                            source-proj-path
+                                            (resource/proj-path source-resource)
+
+                                            classifications
+                                            (get-in proj-path->dependency-classifications [target-owner-proj-path source-proj-path])]
+                                        (when-not (or (:dependency classifications) (:editor-dependency classifications))
                                           {:problem "The target resource does not report the source resource as a dependency."
-                                           :solution "Ensure the :dependency-fn for the target resource-type reports the source resource as a dependency."
+                                           :solution "Ensure the :dependencies-fn for the target resource-type reports the source resource as a dependency."
                                            :referenced-file source-proj-path
                                            :referenced-from target-owner-proj-path
                                            :source (label-info source-id source-label)

@@ -484,10 +484,10 @@
               (remove (comp overridden-paths :path))
               (keep :default))]
 
-        (coll/into-> values []
+        (coll/into-> values {}
           (remove coll/empty?)
           (keep #(resolve-proj-path-fn owner-resource %))
-          (distinct))))))
+          (coll/pair-map-by identity (constantly #{:dependency})))))))
 
 (defmulti render-raw-setting-value (fn [meta-setting value] (:type meta-setting)))
 

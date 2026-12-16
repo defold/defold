@@ -17,6 +17,7 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.localization :as localization]
             [editor.placeholder-resource :as placeholder-resource]
             [editor.progress :as progress]
@@ -63,22 +64,27 @@
             (test-util/write-defunload-patterns! project-path ["/prerequisite.sync" "/unloaded.sync" "/added.sync"]))
           (with-clean-system
             (let [workspace (test-util/setup-workspace! project-path)
-                  read-paths (atom [])
-                  loaded-paths (atom [])]
+                  read-proj-paths (atom [])
+                  loaded-proj-paths (atom [])]
               (g/transact
                 (workspace/register-resource-type workspace
                   :ext "sync"
                   :node-type BNode
                   :read-fn (fn read-sync-resource [_read-opts resource readable]
-                             (swap! read-paths conj (resource/proj-path resource))
+                             (swap! read-proj-paths conj (resource/proj-path resource))
                              (read-string (slurp readable)))
                   :write-fn pr-str
-                  :dependencies-fn (fn sync-dependencies [_read-opts _resource source-value]
-                                     (:dependencies source-value))
-                  :prerequisites-fn (fn sync-prerequisites [_read-opts _resource source-value]
-                                      (:prerequisites source-value))
+                  :dependencies-fn
+                  (fn sync-dependencies [_read-opts _resource source-value]
+                    (-> {}
+                        (dependency-classifications/add
+                          :dependency
+                          (:dependencies source-value))
+                        (dependency-classifications/add
+                          :prerequisite
+                          (:prerequisites source-value))))
                   :load-fn (fn load-sync-resource [_load-opts {:keys [node-id resource source-value]}]
-                             (swap! loaded-paths conj (resource/proj-path resource))
+                             (swap! loaded-proj-paths conj (resource/proj-path resource))
                              (g/set-property node-id :value (:value source-value)))))
               (let [project (test-util/setup-project! workspace)]
                 (doseq [proj-path ["/loaded.sync" "/unloaded.sync"]]
@@ -86,11 +92,11 @@
                 (when (not= :added prerequisite-change)
                   (test-util/write-file-resource! workspace "/prerequisite.sync" {:value "initial"}))
                 (workspace/resource-sync! workspace)
-                (is (coll/empty? @read-paths))
-                (is (coll/empty? @loaded-paths))
+                (is (coll/empty? @read-proj-paths))
+                (is (coll/empty? @loaded-proj-paths))
                 (let [node-id (project/get-resource-node project "/loaded.sync")]
                   (is (= "initial" (g/node-value node-id :value))))
-                (is (= ["/loaded.sync"] @loaded-paths))
+                (is (= ["/loaded.sync"] @loaded-proj-paths))
                 (test-util/write-file-resource! workspace "/loaded.sync"
                   {:value "updated"
                    :dependencies ["/prerequisite.sync" "/added.sync"]
@@ -99,13 +105,13 @@
                   (test-util/write-file-resource! workspace proj-path {:value "updated"}))
                 (when (not= :unchanged prerequisite-change)
                   (test-util/write-file-resource! workspace "/prerequisite.sync" {:value "updated"}))
-                (reset! read-paths [])
-                (reset! loaded-paths [])
+                (reset! read-proj-paths [])
+                (reset! loaded-proj-paths [])
                 (binding [project/report-defunload-issues! (fn/make-call-logger)]
                   (workspace/resource-sync! workspace))
                 (is (= #{"/loaded.sync" "/prerequisite.sync"}
-                       (set @read-paths)))
-                (is (= ["/prerequisite.sync" "/loaded.sync"] @loaded-paths))
+                       (set @read-proj-paths)))
+                (is (= ["/prerequisite.sync" "/loaded.sync"] @loaded-proj-paths))
                 (let [node-id (project/get-resource-node project "/loaded.sync")]
                   (is (= "updated" (g/node-value node-id :value))))
                 (doseq [proj-path ["/unloaded.sync" "/added.sync"]]
@@ -267,7 +273,7 @@
 
             dependencies-a
             (fn dependencies-a [_read-opts _owner-resource source-value]
-              (keep source-value [:b]))
+              {(:b source-value) #{:dependency :prerequisite}})
 
             connect-a
             (fn connect-a [project self _resource]
@@ -280,8 +286,8 @@
               (swap! seen-load-opts conj load-opts)
               (is (= {:b "/b.type_b"} source-value))
               (is (= (resource/resource->sha256-hex resource) (:disk-sha256 node-load-info)))
-              (is (= [(:b source-value)] (:dependency-proj-paths node-load-info)))
-              (is (= [(:b source-value)] (:prerequisite-proj-paths node-load-info)))
+              (is (= {(:b source-value) #{:dependency :prerequisite}}
+                     (:dependency-classifications node-load-info)))
               (let [source-resource (workspace/resolve-resource owner-resource (:b source-value))]
                 (e/concat
                   (g/callback-ec
@@ -313,7 +319,6 @@
                                                  :node-type ANode
                                                  :read-fn (fn [read-opts owner-resource readable]
                                                             (sanitize-a read-opts owner-resource (read-a read-opts owner-resource readable)))
-                                                 :prerequisites-fn dependencies-a
                                                  :dependencies-fn dependencies-a
                                                  :connect-fn connect-a
                                                  :load-fn load-a
@@ -391,7 +396,6 @@
           [:connect-fn
            :dependencies-fn
            :load-fn
-           :prerequisites-fn
            :read-fn]
 
           [failure exception-type invalid-fn]
@@ -449,29 +453,14 @@
                        :severity (:severity error-value)
                        :message (:message error-value)})))))]
 
-        (cond
-          (and (= :illegal-argument failure)
-               (= :connect-fn function-key))
+        (if (and (= :illegal-argument failure)
+                 (= :connect-fn function-key))
           ;; Not caught.
           (is (thrown-with-msg?
                 IllegalArgumentException
                 #"Intentional illegal argument"
                 (load-project)))
 
-          (and (= :illegal-argument failure)
-               (= :dependencies-fn function-key))
-          ;; Caught and ignored. Reports no dependencies.
-          (is (= {:defective false
-                  :error-value false
-                  :exception-type nil
-                  :applied-load-tx-count 1
-                  :save-data-connected true
-                  :save-data-error false
-                  :severity nil
-                  :message nil}
-                 (load-project)))
-
-          :else
           ;; Caught and marks the node defective.
           (is (= {:defective true
                   :error-value true
@@ -623,16 +612,19 @@
                   (is (coll/every? #(= project (:project (first %))) @loaded))
                   (is (coll/every? #(identical? (ffirst @loaded) (first %)) @loaded)))))))))))
 
+;; Verifies prerequisite-only loading and transactional disk state, guarding
+;; against materialization retaining the old graph user-data storage.
 (deftest materialization-follows-only-prerequisites
-  ;; Verifies prerequisite-only loading and transactional disk state, guarding
-  ;; against materialization retaining the old graph user-data storage.
-  (doseq [follow-prerequisites [false true]]
-    (testing (str "follow prerequisites: " follow-prerequisites)
+  (doseq [[classifications follow-prerequisites]
+          [[#{:dependency} false]
+           [#{:editor-dependency} false]
+           [#{:dependency :prerequisite} true]
+           [#{:editor-prerequisite} true]]]
+    (testing (str classifications)
       (with-clean-system
         (test-util/with-ui-run-later-rebound
           (let [workspace (workspace/make-workspace (.getAbsolutePath (io/file "test/resources/load_project")) {} {} test-util/localization)
                 loaded (atom [])
-                dependencies-fn (fn [_read-opts _resource source-value] [(:b source-value)])
 
                 load-fn
                 (fn load-resource [_load-opts {:keys [node-id resource source-value]}]
@@ -645,8 +637,8 @@
                  :node-type BNode
                  :read-fn (fn [_read-opts _resource readable] (read-string (slurp readable)))
                  :write-fn pr-str
-                 :dependencies-fn dependencies-fn
-                 :prerequisites-fn (if follow-prerequisites dependencies-fn (constantly []))
+                 :dependencies-fn (fn dependencies [_read-opts _resource source-value]
+                                    {(:b source-value) classifications})
                  :load-fn load-fn)
                (workspace/register-resource-type workspace
                  :ext "type_b"

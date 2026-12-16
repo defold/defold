@@ -34,11 +34,11 @@ The workspace is represented by nodes in the graph alongside the project model. 
 
 Whenever an operation may have modified the files in the project folder, we trigger what is known as a `resource-sync`. During a `resource-sync`, the workspace figures out what has happened and updates the project model in the graph to reflect the new state. Files may have been added or deleted, moved to new locations, or changed their contents entirely. In response to this we might re-create parts of the graph related to the modified resources from scratch.
 
-Every file in the project has a corresponding `ResourceNode` in the graph. We create new `ResourceNodes` for all new or modified `Resources`, based on the `:node-type` associated with the `resource-type` registered for the file extension. We then use the `:read-fn` associated with the `resource-type` to read the contents of the `Resource` into its `save-value` representation.
+Every file in the project has a corresponding `ResourceNode` in the graph. The editor creates a shell for each new or modified resource using the `:node-type` registered for its file extension. When the editor needs the file contents, it calls the resource type's `:read-fn` to obtain the `source-value`.
 
 It is possible to register fully custom `resource-types`, but for most cases you would use one of the helper functions to register either a Protobuf-based, `ini`-style settings-based, or code-style text-based `resource-type`.
 
-The `save-value` representation varies by `resource-type`, but commonly, Protobuf-based resources are read as Clojure maps, code resources as read as a vector of line strings, and so on. The `:node-type` associated with the `resource-type` is expected to have a `save-value` output that produces a new `save-value` that includes any edits to its data.
+The `source-value` representation varies by resource type. Protobuf resources typically use Clojure maps, while code resources use vectors of lines. The node's `save-value` output uses the same representation and includes any unsaved edits.
 
 When the project is saved, we compare the value produced by the `save-value` output to the value that was returned by the `:read-fn` at load time. If they differ, the file is considered dirty, and we will feed the updated `save-value` into the `:write-fn` associated with the `resource-type` to obtain a textual representation of the edited data, and write it to disk.
 
@@ -48,11 +48,23 @@ Specifically for Protobuf-based `resource-types`, you can specify whether or not
 
 If your Protobuf-based `resource-type` reads defaults, the `save-value` output of its associated `:node-type` must include defaults, and conversely exclude defaults if it does not. To help with this, you should use `protobuf/make-map-with-defaults` or `protobuf/make-map-without-defaults` respectively in your `save-value` output. You must also ensure your `:load-fn` produces a fully-formed graph node in the absence of `optional` field values, typically by declaring `(default (protobuf/default PbClass :pb-field))` for any node `properties` backed by `optional` Protobuf fields. The node property default must match the Protobuf backing field default, because the property will not be written to disk when it is set to the default value, so your `:load-fn` will never see it.
 
-Back to the loading procedure, we have a newly created node in the graph for each `Resource` in the project, but nothing has been loaded into those nodes yet, and no connections have been established. Before we can start loading data into the graph, we must establish a load order. Certain `Resources` may reference data inside other `Resources`, and we want the referenced `Resources` to be loaded before the referencing `Resources`.
+Some resources need data from other nodes before they can load. The editor discovers these references when it reads a batch of files or materializes a shell.
 
-This load order is established by the `:dependencies-fn` associated with the `resource-type`. For Protobuf-based resources, the default `:dependencies-fn` finds references to other `Resources` by doing a recursive search for fields tagged `[(resource) = true]`, but some `Resources` that embed internal `Resources` as strings have specific implementations of the `:dependencies-fn`. The `:dependencies-fn` takes the `save-value` representation returned by the `:read-fn` and returns a vector of distinct `proj-path` strings that are referenced by the `Resource`. The editor collects this information from all the `Resources` we're about to load to produce a sorted list where all the referenced `Resources` precede their referencing `Resources`.
+The resource type's `:dependencies-fn` takes `read-opts`, the owning resource and the source value. It returns a map from each referenced `proj-path` to a set of classifications. A `proj-path` starts with `/` at the project root. For example, if `/levels/main.collection` references `player.go`, the scanner resolves that relative reference against the owning collection and reports `{"/levels/player.go" #{:dependency :prerequisite}}`.
 
-Once the correct load order has been determined, we load the data into the graph. For each node in order, we run the `:load-fn` associated with its `resource-type`, supplying it the `node-id` of the `Project` node, the `node-id` of the `ResourceNode` we're loading, the `Resource` the data is read from, and the `save-value` representation returned by the `:read-fn`. The `:load-fn` should return a sequence of `transaction-steps` that load the node into the graph. These `transaction-steps` can do various things, like set properties, establish connections, create sub-nodes owned by the `ResourceNode` we're loading, and so on.
+The default Protobuf scanner finds dependencies in fields tagged `[(resource) = true]`. Scanners for resources with embedded content merge the classifications for each `proj-path`.
+
+The editor uses `:dependency` and `:editor-dependency` to order resources already selected for loading. A `:prerequisite` or `:editor-prerequisite` must load before its consumer, even if it would otherwise stay unloaded. The editor-specific classifications cover references such as shader includes that do not appear as separate resources in the built game. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
+
+Batch reads store the map in `:dependency-classifications` on the `node-load-info`. The cached `:dependency-classifications` output on a `ResourceNode` uses its current `save-value` or reads the `source-value` of an unloaded node without materializing it.
+
+The `editor.dependency-classifications` namespace provides helpers for working with these maps.
+
+- `(dependency-classifications/add classifications :prerequisite proj-paths)` adds `:prerequisite` to each supplied `proj-path`, preserving its existing classifications.
+- `(dependency-classifications/scan read-opts dependencies-fn owner-resource source-value)` calls a resource type's scanner and validates its result before you merge it with other classifications.
+- `(dependency-classifications/select classifications :dependency :editor-dependency)` returns an eduction of the `proj-paths` with either classification.
+
+The editor calls each resource type's `:load-fn` in load order, passing the shared `load-opts` and that resource's `node-load-info`. The loader returns transaction steps that can set properties, establish connections and create sub-nodes owned by the `ResourceNode`. If dependency discovery fails, the editor records a `:dependency-error` and skips the loader because its prerequisites are unknown.
 
 In addition to the `transaction-steps` returned by the `:load-fn`, the editor will add a `transaction-step` to connect the populated node to the `save-data` input on the `Project` node if it represents a file in the project and provides a `:write-fn`.
 

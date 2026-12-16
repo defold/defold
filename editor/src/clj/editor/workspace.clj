@@ -21,6 +21,7 @@ ordinary paths."
             [clojure.string :as string]
             [dynamo.graph :as g]
             [editor.code.preprocessors :as code.preprocessors]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.dialogs :as dialogs]
             [editor.fs :as fs]
             [editor.graph-util :as gu]
@@ -260,15 +261,19 @@ ordinary paths."
                         for common values; defaults to \"plaintext\"
     :build-ext          file extension of a built resource, defaults to :ext's
                         value with appended \"c\"
-    :dependencies-fn    a function from read-opts, owner-resource and a node's
-                        source-value output to a collection of proj-paths that
-                        this node depends on. Determines the order in which nodes
-                        are loaded into the graph. See make-read-opts for details.
-    :prerequisites-fn   same signature as :dependencies-fn, but reports only
-                        resources whose node structure must be loaded before
-                        this resource (for example, override sources). Used to
-                        materialize prerequisites alongside an unloaded node.
-                        Omitted means no additional nodes must be materialized.
+    :dependencies-fn    a function of read-opts, owner-resource and source-value
+                        returning a map of proj-paths to classification sets.
+                        Resolve relative references against owner-resource
+                        using :resolve-proj-path-fn from read-opts.
+                        :dependency and :editor-dependency order resources
+                        selected for loading. :prerequisite and
+                        :editor-prerequisite require the referenced node
+                        to load first, even if it would otherwise remain a
+                        shell. Editor classifications describe references
+                        needed only by the editor. Each proj-path can have any
+                        combination of classifications. See make-read-opts.
+    :editor-dependencies a vector of proj-paths to add as :editor-dependency
+                        alongside the results of :dependencies-fn.
     :connect-fn         a function from project, new node id and resource to
                         connection transaction steps, invoked when the resource
                         shell is added to the project and before any resource
@@ -346,9 +351,24 @@ ordinary paths."
     :auto-connect-save-data?    whether changes to the resource are saved
                                 to disc (this can also be enabled in load-fn)
                                 when there is a :write-fn, default true"
-  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn prerequisites-fn dependencies-fn search-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]}]
-  {:pre [(or (nil? icon-class) (resource/icon-class->style-class icon-class))]}
-  (let [view-types (mapv canonical-view-type-id view-types)
+  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn editor-dependencies search-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]}]
+  {:pre [(or (nil? icon-class) (resource/icon-class->style-class icon-class))
+         (or (nil? editor-dependencies)
+             (and (vector? editor-dependencies)
+                  (coll/every? resource/proj-path? editor-dependencies)))]}
+  (let [dependencies-fn
+        (if (coll/empty? editor-dependencies)
+          dependencies-fn
+          (let [editor-classifications
+                (dependency-classifications/add {} :editor-dependency editor-dependencies)]
+            (if-not dependencies-fn
+              (constantly editor-classifications)
+              (fn with-editor-dependencies [read-opts owner-resource source-value]
+                (let [dependency-classifications
+                      (dependency-classifications/scan read-opts dependencies-fn owner-resource source-value)]
+                  (coll/merge-with into dependency-classifications editor-classifications))))))
+
+        view-types (mapv canonical-view-type-id view-types)
         editable (if (nil? editable) true (boolean editable))
         textual (true? textual?)
         resource-type {:textual? textual
@@ -358,7 +378,6 @@ ordinary paths."
                        :node-type node-type
                        :connect-fn connect-fn
                        :load-fn load-fn
-                       :prerequisites-fn prerequisites-fn
                        :dependencies-fn dependencies-fn
                        :write-fn write-fn
                        :read-fn read-fn
@@ -616,11 +635,12 @@ ordinary paths."
       :template-resource-fn template-resource-fn)))
 
 (defn evaluation-context-read-opts!
-  "Returns the evaluation context's shared read options, including editor
-  dependencies. :tx-cache/replace captures a fresh workspace snapshot."
+  "Returns the evaluation context's shared read options.
+
+  :tx-cache/replace captures a fresh workspace snapshot."
   [workspace {:keys [basis-ref] :as evaluation-context} tx-cache-policy]
   (g/tx-cached-value! evaluation-context [:read-opts]
-    (make-read-opts @basis-ref workspace :include-editor-dependencies true)
+    (make-read-opts @basis-ref workspace)
     tx-cache-policy))
 
 (defn template-resource [basis workspace resource-type consider-user-resource]

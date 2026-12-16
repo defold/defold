@@ -21,6 +21,7 @@
             [editor.data :as data]
             [editor.defold-project :as project]
             [editor.defold-project-search :as project-search]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.fs :as fs]
             [editor.localization :as localization]
             [editor.progress :as progress]
@@ -337,25 +338,68 @@
             (test-util/write-file-resource! workspace (str "/" directory "/test." ext) save-value))
           (workspace/resource-sync! workspace)
           (let [basis (g/now)
-                read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies true)
+                read-opts (workspace/make-read-opts basis workspace)
                 proj-path->resource (:proj-path->resource read-opts)]
             (doseq [directory ["editable" "non-editable"]
                     :let [resources (mapv #(proj-path->resource (str "/" directory "/test." (first %))) cases)
                           node-load-infos (read-node-load-infos-without-graph-queries read-opts resources)]
                     [[ext _ data-path] node-load-info] (mapv pair cases node-load-infos)]
               (testing (str directory "/test." ext)
-                (let [components
-                      (get-in (:source-value node-load-info) data-path)
+                (let [{:keys [dependency-classifications dependency-error read-error source-value]}
+                      node-load-info
 
-                      dependencies
-                      (set (:dependency-proj-paths node-load-info))]
-                  (is (= nil
-                         (:read-error node-load-info)
-                         (:dependency-error node-load-info)))
+                      components (get-in source-value data-path)]
+                  (is (= nil read-error dependency-error))
                   (is (= :type-box (get-in components [0 :data :nodes 0 :type])))
                   (is (= 2.0 (get-in components [1 :data :data "intensity"])))
-                  (is (contains? dependencies (str "/" directory "/nested.gui_script")))
-                  (is (contains? dependencies "/builtins/fonts/default.font")))))))))))
+                  (is (= #{:dependency}
+                         (get dependency-classifications (str "/" directory "/nested.gui_script"))))
+                  (is (= #{:editor-dependency}
+                         (get dependency-classifications "/builtins/fonts/default.font"))))))))))))
+
+;; A collection and an embedded component can classify the same proj-path in
+;; different ways. Both the shell and the batch reader must retain all four.
+(deftest overlapping-dependency-classifications-test
+  (test-util/with-temp-project-content
+    {}
+    (g/transact
+      (workspace/register-resource-type workspace
+        :ext "classified"
+        :node-type resource-node/ResourceNode
+        :stateless? false
+        :read-fn (fn read-fn [_read-opts _resource input]
+                   (edn/read-string (slurp input)))
+        :write-fn pr-str
+        :editor-dependencies ["/nested/target.go"]
+        :dependencies-fn
+        (fn dependencies-fn [{:keys [resolve-proj-path-fn]} owner-resource {:keys [path]}]
+          {(resolve-proj-path-fn owner-resource path) #{:editor-prerequisite}})))
+    (test-util/write-file-resource! workspace "/nested/container.collection"
+      {:name "container"
+       :instances [{:id "target" :prototype "/nested/target.go"}]
+       :embedded-instances [{:id "embedded"
+                             :data {:embedded-components [{:id "component"
+                                                           :type "classified"
+                                                           :data {:path "target.go"}}]}}]})
+    (workspace/resource-sync! workspace)
+    (let [node-id
+          (test-util/resource-node project "/nested/container.collection")
+
+          resource (resource-node/resource node-id)
+          read-opts (workspace/make-read-opts (g/now) workspace)
+
+          node-load-info
+          (project/read-node-load-info read-opts node-id resource)
+
+          expected
+          {"/nested/target.go" #{:dependency :prerequisite :editor-dependency :editor-prerequisite}}]
+      (is (= expected (:dependency-classifications node-load-info)))
+      (is (= expected (g/node-value node-id :dependency-classifications)))
+      (is (g/shell-node? (g/node-by-id node-id)))
+      (g/with-auto-evaluation-context evaluation-context
+        (doseq [purview [:all-dependencies :only-prerequisites]]
+          (is (= ["/nested/target.go"]
+                 (vec (resource-node/referenced-proj-paths purview node-id resource evaluation-context)))))))))
 
 ;; Registered templates produce truthy source-value entries without graph
 ;; queries, as required by disk-state initialization.
@@ -389,9 +433,14 @@
                                     proj-path)))))))))]
           (workspace/resource-sync! workspace)
           (let [basis (g/now)
-                {:keys [proj-path->resource] :as read-opts} (workspace/make-read-opts basis workspace :include-editor-dependencies true)
+
+                {:keys [proj-path->resource] :as read-opts}
+                (workspace/make-read-opts basis workspace)
+
                 resources (mapv proj-path->resource proj-paths)
-                node-load-infos (read-node-load-infos-without-graph-queries read-opts resources)]
+
+                node-load-infos
+                (read-node-load-infos-without-graph-queries read-opts resources)]
             (is (= (count proj-paths) (count node-load-infos)))
             (doseq [[proj-path node-load-info] (mapv pair proj-paths node-load-infos)]
               (testing proj-path
@@ -415,9 +464,10 @@
               :stateless? false
               :node-type resource-node/ResourceNode
               :template "/extension.graphfree"
-              :dependencies-fn (fn [read-opts owner-resource source-value]
-                                 [((:resolve-proj-path-fn read-opts) owner-resource
-                                                                     (get-in source-value [:data "dependency"]))])))
+              :dependencies-fn
+              (fn dependencies-fn [{:keys [resolve-proj-path-fn]} owner-resource source-value]
+                (let [path (get-in source-value [:data "dependency"])]
+                  {(resolve-proj-path-fn owner-resource path) #{:dependency}}))))
           (let [resource-type (workspace/get-resource-type workspace "graphfree")
                 write-fn (:write-fn resource-type)
                 default-data {"default" "extension" "kept" true "dependency" "dependency.graphfree"}]
@@ -436,19 +486,29 @@
                        (resource/proj-path (template-resource-fn resource-type false)))))
               (let [node-load-info (first (read-node-load-infos-without-graph-queries read-opts resources))]
                 (is (= {:data (assoc default-data "value" "read")} (:source-value node-load-info)))
-                (is (= ["/dependency.graphfree"] (:dependency-proj-paths node-load-info))))
+                (is (= {"/dependency.graphfree" #{:dependency}} (:dependency-classifications node-load-info))))
               (test-support/write-until-new-mtime template-file "invalid template")
               (test-support/write-until-new-mtime source-file "")
               (let [node-load-info (first (read-node-load-infos-without-graph-queries read-opts resources))]
                 (is (= {:data default-data} (:source-value node-load-info)))
-                (is (= ["/dependency.graphfree"] (:dependency-proj-paths node-load-info)))))))))))
+                (is (= {"/dependency.graphfree" #{:dependency}} (:dependency-classifications node-load-info)))))))))))
 
 (g/defnode PrerequisiteResource
   (inherits resource-node/ResourceNode)
   (property value g/Int (default 0))
   (output result g/Int :cached (g/fnk [value] value)))
 
-(defn- call-with-prerequisite-project [contents prerequisites-fn test-fn]
+(defn- test-dependencies-fn [_read-opts _resource {:keys [dependencies prerequisites editor-prerequisites fail]}]
+  (when fail
+    (throw (ex-info "Failed to discover dependencies." {})))
+  (-> {}
+      (dependency-classifications/add
+        :dependency
+        (or dependencies prerequisites))
+      (dependency-classifications/add :prerequisite prerequisites)
+      (dependency-classifications/add :editor-prerequisite editor-prerequisites)))
+
+(defn- call-with-prerequisite-project [contents dependencies-fn test-fn]
   (let [project-path (test-util/make-temp-project-copy! "test/resources/empty_project")]
     (with-open [_ (test-util/make-directory-deleter project-path)]
       (with-clean-system
@@ -460,12 +520,11 @@
               :node-type PrerequisiteResource
               :textual? true
               :auto-connect-save-data? false
-              :read-fn (fn [_read-opts _resource input] (edn/read-string (slurp input)))
+              :read-fn (fn read-fn [_read-opts _resource input]
+                         (edn/read-string (slurp input)))
               :write-fn pr-str
-              :prerequisites-fn prerequisites-fn
-              :dependencies-fn (fn [_read-opts _resource source-value]
-                                 (:dependencies source-value (:prerequisites source-value)))
-              :load-fn (fn [_load-opts {:keys [node-id resource source-value]}]
+              :dependencies-fn dependencies-fn
+              :load-fn (fn load-fn [_load-opts {:keys [node-id resource source-value]}]
                          (swap! load-fn-calls conj (resource/proj-path resource))
                          (g/set-property node-id :value (:value source-value 1)))))
           (doseq [[proj-path source-value] contents]
@@ -492,8 +551,7 @@
          "/shell.prereq" {:value 5 :prerequisites ["/shell-prerequisite.prereq"]}
          "/shell-prerequisite.prereq" {:value 6}
          "/z-dependency.prereq" {:value 7}}
-        (fn resource-prerequisites [_read-opts _resource source-value]
-          (:prerequisites source-value))
+        test-dependencies-fn
         (fn check-reload [project workspace load-fn-calls]
           (let [old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path)]
             (is (= 1 (g/node-value (old-node-ids-by-proj-path "/a-consumer.prereq") :result)))
@@ -564,8 +622,7 @@
     (call-with-prerequisite-project
       {"/consumer.prereq" {:value 1}
        "/before.prereq" {:value 42}}
-      (fn prerequisites [_read-opts _resource value]
-        (:prerequisites value))
+      test-dependencies-fn
       (fn check-reload [project workspace load-fn-calls]
         (let [prerequisite (test-util/resource-node project "/before.prereq")
               source (test-util/file workspace "/before.prereq")
@@ -597,8 +654,7 @@
      "/shared.prereq" {:dependencies ["/root.prereq"]}
      "/prerequisite.prereq" {}
      "/unrelated.prereq" {}}
-    (fn build-prerequisites [_read-opts _owner-resource value]
-      (:prerequisites value))
+    test-dependencies-fn
     (fn check-build-load [project _workspace load-fn-calls]
       (let [proj-path->node-id (g/node-value project :nodes-by-resource-path)
             reports (atom [])
@@ -629,7 +685,7 @@
 (deftest evaluate-or-read-save-value-test
   (call-with-prerequisite-project
     {"/value.prereq" {:value 42}}
-    fn/constantly-nil
+    test-dependencies-fn
     (fn check-save-value [project _workspace _load-fn-calls]
       (g/with-auto-evaluation-context evaluation-context
         (let [{:keys [basis-ref]} evaluation-context
@@ -655,10 +711,7 @@
      "/mixed-chain.prereq" {:dependencies [] :prerequisites ["/dependency-only.prereq"]}
      "/unrelated.prereq" {:value 1}
      "/broken.prereq" {:fail true}}
-    (fn test-prerequisites [_read-opts _resource source-value]
-      (if (:fail source-value)
-        (throw (ex-info "Failed to discover prerequisites." {}))
-        (:prerequisites source-value)))
+    test-dependencies-fn
     (fn check-materialized-referencers [project _workspace load-fn-calls]
       (let [target-resource (resource-node/resource (test-util/resource-node project "/target.prereq"))]
         (is (= [] @load-fn-calls))
@@ -680,41 +733,38 @@
   (property value g/Any)
   (output save-value g/Any (g/fnk [value] value)))
 
-(g/defnode ResourceWithPathOutputs
+(g/defnode ResourceWithDependencyClassifications
   (inherits CachedReadResource)
-  (output dependency-proj-paths g/Any :cached :non-materializing
-          (g/fnk [non-materializing-save-value] (:dependencies non-materializing-save-value)))
-  (output prerequisite-proj-paths g/Any :cached :non-materializing
-          (g/fnk [non-materializing-save-value] (:prerequisites non-materializing-save-value))))
+  (output dependency-classifications g/Any :cached :non-materializing
+          (g/fnk [non-materializing-save-value] non-materializing-save-value)))
 
-;; Nodes can define their own path outputs without registering callbacks. A
-;; cold materialization uses those outputs and shares the read with the loader.
-(deftest custom-resource-path-outputs-test
+;; Nodes can define their own dependency classifications without a callback.
+;; A cold materialization uses that output and shares the read with the loader.
+(deftest custom-dependency-classifications-test
   (let [project-path
         (test-util/make-temp-project-copy! "test/resources/empty_project")]
     (with-open [_ (test-util/make-directory-deleter project-path)]
       (with-clean-system
         (let [workspace (test-util/setup-workspace! project-path)
-              dependencies ["/dependency.custompaths"]
-              prerequisites ["/prerequisite.custompaths"]
 
-              references
-              {:dependencies dependencies :prerequisites prerequisites}
+              dependency-classifications
+              {"/dependency.custompaths" #{:editor-dependency}
+               "/prerequisite.custompaths" #{:editor-prerequisite}}
 
               reads (atom [])
               loads (atom [])]
           (g/transact
             (workspace/register-resource-type workspace
               :ext "custompaths"
-              :node-type ResourceWithPathOutputs
-              :read-fn (fn read-paths [_read-opts resource input]
+              :node-type ResourceWithDependencyClassifications
+              :read-fn (fn read-fn [_read-opts resource input]
                          (swap! reads conj (resource/proj-path resource))
                          (edn/read-string (slurp input)))
               :write-fn pr-str
-              :load-fn (fn load-paths [_load-opts {:keys [node-id resource source-value]}]
+              :load-fn (fn load-fn [_load-opts {:keys [node-id resource source-value]}]
                          (swap! loads conj (resource/proj-path resource))
                          (g/set-property node-id :value source-value))))
-          (doseq [[proj-path value] {"/cold.custompaths" references
+          (doseq [[proj-path value] {"/cold.custompaths" dependency-classifications
                                      "/prerequisite.custompaths" {}
                                      "/dependency.custompaths" {}}]
             (test-util/write-file-resource! workspace proj-path value))
@@ -727,60 +777,54 @@
             (is (= ["/prerequisite.custompaths" "/cold.custompaths"] @loads))
             (is (g/shell-node? (g/node-by-id (test-util/resource-node project "/dependency.custompaths"))))
             (g/with-auto-evaluation-context evaluation-context
-              (is (= prerequisites (vec (resource-node/referenced-proj-paths :only-prerequisites node-id resource evaluation-context))))
-              (is (= (into dependencies prerequisites)
-                     (vec (resource-node/referenced-proj-paths :all-dependencies node-id resource evaluation-context)))))))))))
+              (is (= ["/prerequisite.custompaths"]
+                     (vec (resource-node/referenced-proj-paths :only-prerequisites node-id resource evaluation-context))))
+              (is (= #{"/dependency.custompaths" "/prerequisite.custompaths"}
+                     (into #{} (resource-node/referenced-proj-paths :all-dependencies node-id resource evaluation-context)))))))))))
 
-;; Unrelated file changes preserve both path caches. Editing the source
+;; Unrelated file changes preserve the combined cache. Editing the source
 ;; discovers its new references using the current workspace snapshot.
-(deftest cached-dependency-and-prerequisite-paths-test
+(deftest cached-dependency-classifications-test
   (let [project-path
         (test-util/make-temp-project-copy! "test/resources/empty_project")]
     (with-open [_ (test-util/make-directory-deleter project-path)]
       (with-clean-system
         (let [workspace (test-util/setup-workspace! project-path)
-              calls (atom [])
-
-              paths-fn
-              (fn paths-fn [label]
-                (fn find-existing-paths [{:keys [existing-proj-path-fn]} _resource paths]
-                  (swap! calls conj label)
-                  (coll/into-> paths [] (keep existing-proj-path-fn))))]
+              calls (atom [])]
           (g/transact
             (workspace/register-resource-type workspace
               :ext "pathcache"
               :node-type CachedReadResource
-              :read-fn (fn read-paths [_read-opts _resource input]
+              :read-fn (fn read-fn [_read-opts _resource input]
                          (edn/read-string (slurp input)))
               :write-fn pr-str
-              :dependencies-fn (paths-fn :dependencies)
-              :prerequisites-fn (paths-fn :prerequisites)
-              :load-fn (fn load-paths [_load-opts {:keys [node-id source-value]}]
+              :dependencies-fn
+              (fn dependencies-fn [{:keys [existing-proj-path-fn]} _resource proj-paths]
+                (swap! calls conj proj-paths)
+                (coll/into-> proj-paths {}
+                  (keep existing-proj-path-fn)
+                  (coll/pair-map-by identity (constantly #{:dependency :prerequisite}))))
+              :load-fn (fn load-fn [_load-opts {:keys [node-id source-value]}]
                          (g/set-property node-id :value source-value))))
           (test-util/write-file-resource! workspace "/refs.pathcache" ["/optional.txt"])
           (workspace/resource-sync! workspace)
           (let [project (test-util/setup-project! workspace)
                 node-id (test-util/resource-node project "/refs.pathcache")]
             (dotimes [_ 2]
-              (is (nil? (g/node-value node-id :prerequisite-proj-paths))))
-            (is (= [:prerequisites] @calls))
-            (dotimes [_ 2]
-              (is (nil? (g/node-value node-id :dependency-proj-paths))))
-            (is (= [:prerequisites :dependencies] @calls))
+              (is (= {} (g/node-value node-id :dependency-classifications))))
+            (is (= [["/optional.txt"]] @calls))
             (is (g/shell-node? (g/node-by-id node-id)))
 
             (test-util/write-file-resource! workspace "/unrelated.txt" "")
             (workspace/resource-sync! workspace)
-            (is (nil? (g/node-value node-id :dependency-proj-paths)))
-            (is (nil? (g/node-value node-id :prerequisite-proj-paths)))
-            (is (= [:prerequisites :dependencies] @calls))
+            (is (= {} (g/node-value node-id :dependency-classifications)))
+            (is (= [["/optional.txt"]] @calls))
             (is (g/shell-node? (g/node-by-id node-id)))
 
             (io/delete-file (test-util/file workspace "/unrelated.txt"))
             (workspace/resource-sync! workspace)
-            (is (nil? (g/node-value node-id :dependency-proj-paths)))
-            (is (nil? (g/node-value node-id :prerequisite-proj-paths)))
-            (is (= [:prerequisites :dependencies] @calls))
+            (is (= {} (g/node-value node-id :dependency-classifications)))
+            (is (= [["/optional.txt"]] @calls))
 
             (let [calls-before-load @calls]
               (g/materialize-node! node-id)
@@ -788,8 +832,8 @@
             (test-util/write-file-resource! workspace "/new-target.txt" "")
             (workspace/resource-sync! workspace)
             (g/set-property! node-id :value ["/new-target.txt"])
-            (is (= ["/new-target.txt"] (g/node-value node-id :dependency-proj-paths)))
-            (is (= ["/new-target.txt"] (g/node-value node-id :prerequisite-proj-paths)))))))))
+            (is (= {"/new-target.txt" #{:dependency :prerequisite}}
+                   (g/node-value node-id :dependency-classifications)))))))))
 
 ;; Bulk reads reuse cached source-value and disk-sha256 for requested shells and
 ;; recursive prerequisites, but replacement node IDs must read changed files.
@@ -809,14 +853,18 @@
               :node-type CachedReadResource
               :textual? true
               :auto-connect-save-data? false
-              :read-fn (fn read-bulk-resource [_read-opts resource input]
+              :read-fn (fn read-fn [_read-opts resource input]
                          (swap! reads update (resource/proj-path resource) (fnil inc 0))
                          (edn/read-string (slurp input)))
               :write-fn pr-str
               :search-fn resource-node/default-ddf-resource-search-fn
-              :prerequisites-fn (fn prerequisites [_read-opts _resource source-value]
-                                  (:prerequisites source-value))
-              :load-fn (fn load-bulk-resource [_load-opts {:keys [node-id source-value]}]
+              :dependencies-fn
+              (fn dependencies-fn [_read-opts _resource source-value]
+                (dependency-classifications/add
+                  {}
+                  :prerequisite
+                  (:prerequisites source-value)))
+              :load-fn (fn load-fn [_load-opts {:keys [node-id source-value]}]
                          (g/set-property node-id :value source-value))))
           (doseq [[proj-path source-value] contents]
             (test-util/write-file-resource! workspace proj-path source-value))
@@ -882,11 +930,11 @@
                   :editable editable
                   :node-type CachedReadResource
                   :auto-connect-save-data? false
-                  :read-fn (fn read-disk-state [_read-opts resource input]
+                  :read-fn (fn read-fn [_read-opts resource input]
                              (swap! reads update (resource/proj-path resource) (fnil inc 0))
                              (edn/read-string (slurp input)))
                   :write-fn pr-str
-                  :load-fn (fn load-disk-state [_load-opts {:keys [node-id source-value] :as node-load-info}]
+                  :load-fn (fn load-fn [_load-opts {:keys [node-id source-value] :as node-load-info}]
                              (is (contains? node-load-info :source-value))
                              (g/set-property node-id :value source-value))))
               (test-util/write-file-resource! workspace valid-proj-path {:value "needle"})
@@ -964,13 +1012,12 @@
                   :editable false
                   :node-type FailingLoadResource
                   :auto-connect-save-data? false
-                  :read-fn (fn read-failing-resource [_read-opts _resource input]
+                  :read-fn (fn read-fn [_read-opts _resource input]
                              (swap! reads inc)
                              (edn/read-string (slurp input)))
                   :write-fn pr-str
-                  :prerequisites-fn (constantly [])
                   :load-fn
-                  (fn load-failing-resource [_load-opts {:keys [node-id]}]
+                  (fn load-fn [_load-opts {:keys [node-id]}]
                     (swap! load-calls inc)
                     (g/make-nodes [child CachedReadResource]
                       (g/set-property node-id :value :partial)
@@ -1069,20 +1116,27 @@
                   :editable editable
                   :node-type CachedReadResource
                   :auto-connect-save-data? false
-                  :read-fn (fn read-cache-resource [_read-opts resource input]
+                  :read-fn (fn read-fn [_read-opts resource input]
                              (swap! reads update (resource/proj-path resource) (fnil inc 0))
                              (let [source-value (edn/read-string (slurp input))]
                                (if-not (:read-error source-value)
                                  source-value
                                  (throw (ex-info "Failed to read resource." {})))))
                   :write-fn pr-str
-                  :prerequisites-fn (fn prerequisites [_read-opts _resource source-value]
-                                      (if-not (:prerequisite-error source-value)
-                                        (:prerequisites source-value)
-                                        (throw (ex-info "Failed to discover prerequisites." {}))))
-                  :dependencies-fn (fn dependencies [_read-opts _resource source-value]
-                                     (:dependencies source-value))
-                  :load-fn (fn load-cache-resource [_load-opts {:keys [node-id resource source-value] :as node-load-info}]
+
+                  :dependencies-fn
+                  (fn dependencies-fn [_read-opts _resource source-value]
+                    (when (:prerequisite-error source-value)
+                      (throw (ex-info "Failed to discover dependencies." {})))
+                    (-> {}
+                        (dependency-classifications/add
+                          :dependency
+                          (:dependencies source-value))
+                        (dependency-classifications/add
+                          :prerequisite
+                          (:prerequisites source-value))))
+
+                  :load-fn (fn load-fn [_load-opts {:keys [node-id resource source-value] :as node-load-info}]
                              (swap! load-infos assoc (resource/proj-path resource) node-load-info)
                              (g/set-property node-id :value source-value))))
               (doseq [[proj-path source-value] contents]
@@ -1127,8 +1181,11 @@
                         (do
                           (is (= source-value (g/node-value node-id :save-value)))
                           (is (= source-value (:source-value (@load-infos proj-path))))
-                          (is (= (:dependencies source-value) (:dependency-proj-paths (@load-infos proj-path))))
-                          (is (= (:prerequisites source-value) (:prerequisite-proj-paths (@load-infos proj-path))))))
+                          (is (= (case proj-path
+                                   "/resources/referencer.readcache" {"/resources/target.readcache" #{:prerequisite}}
+                                   "/resources/unrelated.readcache" {"/resources/target.readcache" #{:dependency}}
+                                   {})
+                                 (:dependency-classifications (@load-infos proj-path))))))
                       (is (= (when (or editable blocked) source-value)
                              (g/node-value node-id :source-value)))
                       (is (= 1 (@reads proj-path))))))
@@ -1163,6 +1220,106 @@
         (resource-node/materialize-resource-referencers! :only-prerequisites project [replacement-resource] evaluation-context))
       (is (resource-node/loaded? container-node-id)))))
 
+;; A trailing slash must neither hide valid dependencies nor allow an existing
+;; prototype to satisfy the broken reference during a batch read.
+(deftest malformed-prototype-reference-test
+  (test-util/with-temp-project-content
+    {"/levels/main.collection" {:name "main"
+                                :instances [{:id "broken" :prototype "/levels/player.go/"}
+                                            {:id "player" :prototype "player.go"}]}
+     "/levels/player.go" {}}
+    (let [basis (g/now)
+          read-opts (workspace/make-read-opts basis workspace)
+          node-id (test-util/resource-node project "/levels/main.collection")
+          resource (resource-node/resource basis node-id)
+
+          expected
+          {"/levels/player.go/" #{:dependency :prerequisite}
+           "/levels/player.go" #{:dependency :prerequisite}}
+
+          node-load-info
+          (project/read-node-load-info read-opts node-id resource)]
+      (is (= expected (:dependency-classifications node-load-info)))
+      (is (= expected (g/node-value node-id :dependency-classifications)))
+      (let [node-load-infos
+            (project/read-nodes basis [(pair node-id resource)]
+              :old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path))
+
+            by-node-id (coll/pair-map-by :node-id identity node-load-infos)
+            player-node-id (test-util/resource-node project "/levels/player.go")
+
+            error-data
+            (get-in (by-node-id node-id) [:dependency-error :user-data])
+
+            exception-data (ex-data (:exception error-data))]
+        (is (= {} (:dependency-classifications (by-node-id player-node-id))))
+        (is (= :prerequisite-failed (:ex-type exception-data)))
+        (is (= "/levels/player.go/" (:prerequisite-proj-path exception-data)))
+        (is (= expected (:dependency-classifications error-data)))))))
+
+;; Reject malformed scanner results, including legacy vectors. A malformed
+;; reference that only affects load order must still allow loading.
+(deftest invalid-dependency-classifications-test
+  (let [invalid
+        {"/legacy.prereq" {:result ["/target.prereq"]}
+         "/relative.prereq" {:result {"target.prereq" #{:dependency}}}
+         "/empty.prereq" {:dependencies [""]}
+         "/non-string.prereq" {:dependencies [42]}
+         "/non-set.prereq" {:result {"/target.prereq" [:dependency]}}
+         "/unknown.prereq" {:result {"/target.prereq" #{:unknown}}}}]
+    (call-with-prerequisite-project
+      (assoc invalid "/valid.prereq" {:dependencies ["/objects/" "/target.prereq"]
+                                      :value 42})
+      (fn dependencies-fn [read-opts resource source-value]
+        (or (:result source-value)
+            (test-dependencies-fn read-opts resource source-value)))
+      (fn check-invalid-classifications [project _workspace load-fn-calls]
+        (doseq [[proj-path _] invalid]
+          (testing proj-path
+            (let [node-id (test-util/resource-node project proj-path)
+                  error (g/node-value node-id :dependency-classifications)]
+              (is (g/error-value? error))
+              (is (instance? IllegalArgumentException (get-in error [:user-data :exception])))
+              (is (g/error-value? (g/node-value node-id :result))))))
+        (let [node-id (test-util/resource-node project "/valid.prereq")]
+          (is (= {"/objects/" #{:dependency} "/target.prereq" #{:dependency}}
+                 (g/node-value node-id :dependency-classifications)))
+          (is (= 42 (g/node-value node-id :result))))
+        (is (= ["/valid.prereq"] @load-fn-calls))))))
+
+;; Validate each scanner's result before fixed editor dependencies or an
+;; enclosing game object can turn an invalid nil result into a valid map.
+(deftest invalid-merged-dependency-classifications-test
+  (test-util/with-temp-project-content {}
+    (doseq [[ext editor-dependencies] [["fixed" ["/fixed.go"]] ["embedded" nil]]]
+      (g/transact
+        (workspace/register-resource-type workspace
+          :ext ext
+          :node-type resource-node/ResourceNode
+          :stateless? false
+          :read-fn (fn read-fn [_read-opts _resource input]
+                     (edn/read-string (slurp input)))
+          :write-fn pr-str
+          :editor-dependencies editor-dependencies
+          :dependencies-fn (constantly nil))))
+    (test-util/write-file-resource! workspace "/bad.fixed" {})
+    (test-util/write-file-resource! workspace "/bad.go"
+      {:embedded-components [{:id "broken" :type "embedded" :data {}}]})
+    (test-util/write-file-resource! workspace "/good.go" {})
+    (workspace/resource-sync! workspace)
+    (let [read-opts (workspace/make-read-opts (g/now) workspace)
+
+          resources
+          (mapv (:proj-path->resource read-opts) ["/bad.fixed" "/bad.go" "/good.go"])
+
+          [fixed embedded good]
+          (read-node-load-infos-without-graph-queries read-opts resources)
+
+          exception-keys [:dependency-error :user-data :exception]]
+      (is (instance? IllegalArgumentException (get-in fixed exception-keys)))
+      (is (instance? IllegalArgumentException (ex-cause (get-in embedded exception-keys))))
+      (is (= {} (:dependency-classifications good))))))
+
 ;; Prerequisite discovery failures must prevent both the resource and its
 ;; dependents from loading.
 (deftest prerequisite-read-failure-blocks-dependent-load-operation-test
@@ -1170,10 +1327,7 @@
     {"/broken.prereq" {:fail true}
      "/dependent.prereq" {:prerequisites ["/broken.prereq"]}
      "/independent.prereq" {:value 42}}
-    (fn [_read-opts _resource source-value]
-      (if (:fail source-value)
-        (throw (ex-info "Failed to discover prerequisites." {}))
-        (:prerequisites source-value)))
+    test-dependencies-fn
     (fn [project workspace load-fn-calls]
       (let [broken (test-util/resource-node project "/broken.prereq")
             dependent (test-util/resource-node project "/dependent.prereq")
@@ -1190,7 +1344,7 @@
           (is (nil? (:read-error node-load-info)))
           (is (= {:fail true} (:source-value node-load-info)))
           (is (= (resource/resource->sha256-hex resource) (:disk-sha256 node-load-info)))
-          (is (not (contains? node-load-info :prerequisite-proj-paths))))
+          (is (not (contains? node-load-info :dependency-classifications))))
         (is (= 42 (g/node-value independent :result)))
         (is (= ["/independent.prereq"] @load-fn-calls))))))
 
@@ -1200,10 +1354,7 @@
   (call-with-prerequisite-project
     {"/broken.prereq" {:fail true}
      "/dependent.prereq" {:prerequisites ["/broken.prereq"]}}
-    (fn [_read-opts _resource source-value]
-      (if (:fail source-value)
-        (throw (ex-info "Failed to discover prerequisites." {}))
-        (:prerequisites source-value)))
+    test-dependencies-fn
     (fn [project workspace load-fn-calls]
       (is (g/error-value? (g/node-value (test-util/resource-node project "/dependent.prereq") :result)))
       (doseq [proj-path ["/dependent.prereq" "/broken.prereq"]]
@@ -1224,12 +1375,12 @@
       (call-with-prerequisite-project
         {"/a.prereq" {:prerequisites ["/b.prereq"]}
          "/b.prereq" {:prerequisites ["/a.prereq"]}}
-        (fn [_read-opts _resource source-value]
+        (fn dependencies-fn [read-opts resource source-value]
           (when entered
             (.countDown ^CountDownLatch entered)
             (when-not (.await ^CountDownLatch entered 10 TimeUnit/SECONDS)
               (throw (ex-info "Timed out starting prerequisite reads." {}))))
-          (:prerequisites source-value))
+          (test-dependencies-fn read-opts resource source-value))
         (fn [project _workspace load-fn-calls]
           (let [node-ids (mapv #(test-util/resource-node project %) ["/a.prereq" "/b.prereq"])
                 evaluation-contexts (mapv (fn [_] (g/make-evaluation-context)) node-ids)
@@ -1262,8 +1413,7 @@
 (deftest embedded-prerequisite-read-failure-blocks-load-operation-test
   (call-with-prerequisite-project
     {"/embedded.go" {:embedded-components [{:id "broken" :type "prereq" :data {:fail true}}]}}
-    (fn [_read-opts _resource _source-value]
-      (throw (ex-info "Failed to discover embedded prerequisites." {})))
+    test-dependencies-fn
     (fn [project _workspace load-fn-calls]
       (let [node-id (test-util/resource-node project "/embedded.go")
             save-value (g/node-value node-id :save-value)
@@ -1284,10 +1434,7 @@
      "/broken.prereq" {:fail true}
      "/broken-dependent.prereq" {:prerequisites ["/broken.prereq"]}
      "/independent.prereq" {:value 42}}
-    (fn [_read-opts _resource source-value]
-      (if (:fail source-value)
-        (throw (ex-info "Failed to discover prerequisites." {}))
-        (:prerequisites source-value)))
+    test-dependencies-fn
     (fn [project _workspace load-fn-calls]
       (g/let-ec [{:keys [basis-ref]} evaluation-context
                  old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path evaluation-context)
@@ -1326,11 +1473,11 @@
 ;; bulk load operations.
 (deftest bulk-read-prerequisite-order-test
   (call-with-prerequisite-project
-    {"/a.prereq" {:prerequisites ["/b.prereq" "/c.prereq"] :dependencies []}
+    {"/a.prereq" {:editor-prerequisites ["/b.prereq" "/c.prereq"]}
      "/b.prereq" {:prerequisites ["/d.prereq"] :dependencies []}
-     "/c.prereq" {:prerequisites ["/d.prereq"] :dependencies []}
+     "/c.prereq" {:editor-prerequisites ["/d.prereq"]}
      "/d.prereq" {:value 42}}
-    (fn [_read-opts _resource source-value] (:prerequisites source-value))
+    test-dependencies-fn
     (fn [project _workspace load-fn-calls]
       (g/let-ec [{:keys [basis-ref]} evaluation-context
                  old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path evaluation-context)
@@ -1353,14 +1500,16 @@
         (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
         (is (= 4 (count @load-fn-calls)))))))
 
-;; Missing paths must block both materialization and bulk reload paths and
-;; recover unchanged transitive dependents when created.
+;; Recover unchanged transitive dependents through both prerequisite kinds.
+;; Adding an ordinary dependency must not retry a blocked resource.
 (deftest missing-prerequisite-recovery-test
   (doseq [bulk [false true]]
     (call-with-prerequisite-project
-      {"/root.prereq" {:prerequisites ["/middle.prereq"] :value 5}
+      {"/root.prereq" {:editor-prerequisites ["/middle.prereq"]
+                       :dependencies ["/optional.prereq"]
+                       :value 5}
        "/middle.prereq" {:prerequisites ["/missing.prereq"] :value 2}}
-      (fn [_read-opts _resource source-value] (:prerequisites source-value))
+      test-dependencies-fn
       (fn [project workspace load-fn-calls]
         (let [old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path)
               root (old-node-ids-by-proj-path "/root.prereq")
@@ -1376,12 +1525,15 @@
             (is (coll/any? #(and (= :file-not-found (get-in % [:user-data :type]))
                                  (= "/missing.prereq" (some-> (get-in % [:user-data :resource]) resource/proj-path)))
                            (into [] (coll/tree-xf :causes :causes) [error]))))
-          (is (= {:prerequisites ["/middle.prereq"] :value 5} (g/node-value root :source-value)))
+          (is (= {:editor-prerequisites ["/middle.prereq"]
+                  :dependencies ["/optional.prereq"]
+                  :value 5}
+                 (g/node-value root :source-value)))
           (is (= {:prerequisites ["/missing.prereq"] :value 2} (g/node-value middle :source-value)))
           (is (= [] @load-fn-calls))
           (is (nil? (get (g/node-value project :nodes-by-resource-path) "/missing.prereq")))
 
-          (test-util/write-file-resource! workspace "/unrelated.prereq" {:value 9})
+          (test-util/write-file-resource! workspace "/optional.prereq" {:value 9})
           (workspace/resource-sync! workspace)
           (is (= root (test-util/resource-node project "/root.prereq")))
           (is (= middle (test-util/resource-node project "/middle.prereq")))
@@ -1411,10 +1563,10 @@
               :ext "searchvalue"
               :node-type resource-node/ResourceNode
               :textual? true
-              :read-fn (fn [_read-opts _resource input] (slurp input))
-              :load-fn (fn load-search-value [_load-opts _node-load-info] nil)
+              :read-fn (fn read-fn [_read-opts _resource input] (slurp input))
+              :load-fn (fn load-fn [_load-opts _node-load-info] nil)
               :write-fn identity
-              :prerequisites-fn (fn [_read-opts _resource _source-value] ["/missing.prereq"])))
+              :dependencies-fn (constantly {"/missing.prereq" #{:prerequisite}})))
           (doseq [directory ["editable" "non-editable"]]
             (test-util/write-file-resource! workspace (str "/" directory "/blocked.searchvalue") "needle"))
           (workspace/resource-sync! workspace)
@@ -1440,7 +1592,7 @@
   (doseq [bulk [false true]]
     (call-with-prerequisite-project
       {}
-      (fn [_read-opts _resource source-value] (:prerequisites source-value))
+      test-dependencies-fn
       (fn [_project workspace load-fn-calls]
         (let [project-directory (workspace/project-directory workspace)
               resources (mapv (fn [[filename contents]]
@@ -1480,10 +1632,7 @@
        "/b.prereq" (case failure
                      :discovery {:fail true}
                      :cycle {:prerequisites ["/a.prereq"]})}
-      (fn [_read-opts _resource source-value]
-        (if-not (:fail source-value)
-          (:prerequisites source-value)
-          (throw (ex-info "Failed to discover prerequisites." {}))))
+      test-dependencies-fn
       (fn [project workspace load-fn-calls]
         (when bulk
           (g/let-ec [{:keys [basis-ref]} evaluation-context

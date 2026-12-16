@@ -19,6 +19,7 @@
             [editor.buffers :as buffers]
             [editor.core :as core]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-extensions.node-types :as node-types]
             [editor.geom :as geom]
             [editor.gl :as gl]
@@ -1375,25 +1376,28 @@
 (defn- read-model-scene [_read-opts _owner-resource readable]
   (model-loader/read-external-buffer-uris readable))
 
-(defn- model-scene-dependencies [{:keys [include-editor-dependencies]} source-resource external-buffer-uris]
+(defn- model-scene-dependencies [_read-opts source-resource external-buffer-uris]
   (let [source-path (resource/path source-resource)
 
         external-buffer-proj-paths
-        (coll/into-> external-buffer-uris []
-          (keep #(gltf/uri->proj-path source-path %)))]
+        (coll/into-> external-buffer-uris :eduction
+          (keep #(gltf/uri->proj-path source-path %)))
 
-    (if-not include-editor-dependencies
-      external-buffer-proj-paths
-      (coll/into-> (resource/children source-resource)
-        (into external-buffer-proj-paths (gltf/external-image-proj-paths source-resource))
-        resource/xform-recursive-resources
-        (filter #(#{:material :image} (:kind (gltf/asset-info %))))
-        (map resource/proj-path)))))
+        external-image-proj-paths
+        (gltf/external-image-proj-paths source-resource)
 
-(defn- gltf-mesh-dependencies [{:keys [include-editor-dependencies]} mesh-resource _source-value]
-  (if include-editor-dependencies
-    [(resource/proj-path (:source mesh-resource))]
-    []))
+        preview-proj-paths
+        (coll/into-> (resource/children source-resource) :eduction
+          resource/xform-recursive-resources
+          (filter #(#{:material :image} (:kind (gltf/asset-info %))))
+          (map resource/proj-path))]
+    (-> {}
+        (dependency-classifications/add :dependency external-buffer-proj-paths)
+        (dependency-classifications/add :editor-dependency external-image-proj-paths)
+        (dependency-classifications/add :editor-dependency preview-proj-paths))))
+
+(defn- gltf-mesh-dependencies [_read-opts mesh-resource _source-value]
+  {(resource/proj-path (:source mesh-resource)) #{:editor-dependency}})
 
 (defn- gltf-metadata-nodes-getter [kind]
   (fn get-gltf-metadata-nodes [node evaluation-context]

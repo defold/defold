@@ -15,6 +15,7 @@
 (ns editor.resource-io
   (:require [clojure.java.io :as io]
             [dynamo.graph :as g]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.localization :as localization]
             [editor.resource :as resource]
             [service.log :as log]
@@ -114,53 +115,21 @@
                (not (resource/exists? resource)))
       (file-not-found-error node-id nil :fatal resource))))
 
-(defn dependency-proj-paths [read-opts node-id resource resource-type source-value]
-  (when (or (some? source-value)
-            (nil? (:read-fn resource-type)))
-    (when-let [dependencies-fn (:dependencies-fn resource-type)]
-      (try
-        (du/measuring (:resource-metrics read-opts) (resource/proj-path resource) :find-new-reload-dependencies
-          (coll/not-empty (vec (dependencies-fn read-opts resource source-value))))
-        (catch ArityException exception
-          (log/warn :msg (format "Unable to determine dependencies for resource '%s'" (resource/proj-path resource))
-                    :exception exception)
-          (resource-load-error node-id resource exception))
-        (catch Exception exception
-          (log/warn :msg (format "Unable to determine dependencies for resource '%s', assuming none." (resource/proj-path resource))
-                    :exception exception)
-          nil)))))
+(defn dependency-classifications
+  "Classifies references in a source-value or save-value.
 
-(defn prerequisite-proj-paths [read-opts node-id resource resource-type source-value]
-  (when (some? source-value)
-    (when-let [prerequisites-fn (:prerequisites-fn resource-type)]
+  Discovery failures block loading because the prerequisites are unknown."
+  [read-opts node-id resource resource-type source-value]
+  (let [{:keys [dependencies-fn read-fn]} resource-type]
+    (if-not (and dependencies-fn
+                 (or (some? source-value)
+                     (nil? read-fn)))
+      {}
       (try
         (du/measuring (:resource-metrics read-opts) (resource/proj-path resource) :find-new-reload-dependencies
-          (coll/not-empty (vec (prerequisites-fn read-opts resource source-value))))
+          (dependency-classifications/scan read-opts dependencies-fn resource source-value))
         (catch Exception exception
           (resource-load-error node-id resource exception))))))
-
-(defn dependency-results->dependency-info [dependencies prerequisites]
-  (cond
-    (g/error-value? dependencies)
-    {:dependency-error dependencies}
-
-    (g/error-value? prerequisites)
-    {:dependency-error prerequisites}
-
-    :else
-    (cond-> {}
-      dependencies (assoc :dependency-proj-paths dependencies)
-      prerequisites (assoc :prerequisite-proj-paths prerequisites))))
-
-(defn resource-load-dependencies
-  "Finds the resources referenced by a source-value or save-value.
-
-  Returns :prerequisite-proj-paths and :dependency-proj-paths when present.
-  Discovery failures are returned in :dependency-error."
-  [read-opts node-id resource resource-type source-value]
-  (dependency-results->dependency-info
-    (dependency-proj-paths read-opts node-id resource resource-type source-value)
-    (prerequisite-proj-paths read-opts node-id resource resource-type source-value)))
 
 (defn evaluate-or-read-save-value!
   "Returns the node's current save-value if it is materialized, or reads its

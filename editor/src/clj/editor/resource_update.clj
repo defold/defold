@@ -26,6 +26,7 @@
   * redirect - pairs of surviving node and new resource. Set their :resource
     before loading dependencies."
   (:require [dynamo.graph :as g]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.graph-util :as gu]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
@@ -301,31 +302,37 @@
   ;; might imply different resource node types
   (filterv #(= (resource/type-ext (first %)) (resource/type-ext (second %))) moved))
 
-(defn- blocked-dependent-resources [basis old-nodes-by-path changes]
+(defn- blocked-dependent-resources [basis old-node-ids-by-proj-path changes]
   (let [changed-proj-paths
         (into #{} (map resource/proj-path)
               (e/concat (:added changes) (:removed changes) (:changed changes)
                         (e/mapcat identity (:moved changes))))
 
-        prerequisite->dependents
-        (coll/reduce-kv-> old-nodes-by-path {}
+        prerequisite-proj-path->dependent-proj-paths
+        (coll/reduce-kv-> old-node-ids-by-proj-path {}
           (fn [result proj-path node-id]
             (let [errors (g/raw-property-value basis node-id :_output-jammers)
-                  prerequisites (coll/some #(get-in % [:user-data :prerequisite-proj-paths]) (coll/vals errors))]
-              (coll/reduce-> prerequisites result
-                (fn [result prerequisite]
-                  (update result prerequisite coll/conj-set proj-path))))))]
+
+                  dependency-classifications
+                  (coll/some #(get-in % [:user-data :dependency-classifications])
+                             (coll/vals errors))
+
+                  prerequisite-proj-paths
+                  (dependency-classifications/prerequisite-proj-paths dependency-classifications)]
+              (coll/reduce-> prerequisite-proj-paths result
+                (fn [result prerequisite-proj-path]
+                  (update result prerequisite-proj-path coll/conj-set proj-path))))))]
 
     ;; Failed resource load operations have no substructure or arcs to transfer.
-    ;; Follow their recorded paths, including dependents of other blocked
+    ;; Follow their recorded proj-paths, including dependents of other blocked
     ;; resources.
     (coll/into->
       (g/pre-traverse basis changed-proj-paths
         (fn [_basis proj-path]
-          (prerequisite->dependents proj-path)))
+          (prerequisite-proj-path->dependent-proj-paths proj-path)))
       []
       (remove changed-proj-paths)
-      (map old-nodes-by-path)
+      (map old-node-ids-by-proj-path)
       (map #(resource-node/resource basis %)))))
 
 (defn resource-change-plan [old-nodes-by-path old-node->old-disk-sha256 changes]

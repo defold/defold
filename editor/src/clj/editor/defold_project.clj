@@ -25,6 +25,7 @@
             [editor.code.script-intelligence :as si]
             [editor.code.transpilers :as code.transpilers]
             [editor.collision-groups :as collision-groups]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.dialogs :as dialogs]
             [editor.editor-localization-bundle :as editor-localization-bundle]
             [editor.game-project-core :as gpc]
@@ -203,13 +204,6 @@
    :resource-type resource-type
    :read-error (make-file-not-found-error node-id resource)})
 
-(defn resource-load-dependencies
-  "Given a source-value or a save-value, returns a map that may contain a vector
-  of :dependency-proj-paths alongside a vector of :prerequisite-proj-paths, or a
-  :dependency-error ErrorValue."
-  [read-opts node-id resource resource-type source-value]
-  (resource-io/resource-load-dependencies read-opts node-id resource resource-type source-value))
-
 (defn- make-node-load-info [read-opts node-id resource resource-type read-result shell-evaluation-context]
   (let [node-load-info
         {:node-id node-id
@@ -220,13 +214,16 @@
       (assoc node-load-info :read-error read-result)
       (let [[source-value disk-sha256] read-result
 
-            dependency-info
-            (if-not shell-evaluation-context
-              (resource-load-dependencies read-opts node-id resource resource-type source-value)
-              (resource-io/dependency-results->dependency-info
-                (g/node-value node-id :dependency-proj-paths shell-evaluation-context)
-                (g/node-value node-id :prerequisite-proj-paths shell-evaluation-context)))]
-        (cond-> (coll/merge node-load-info dependency-info)
+            dependency-classifications
+            (if shell-evaluation-context
+              (g/node-value node-id :dependency-classifications shell-evaluation-context)
+              (resource-io/dependency-classifications read-opts node-id resource resource-type source-value))
+
+            dependency-key
+            (if (g/error-value? dependency-classifications)
+              :dependency-error
+              :dependency-classifications)]
+        (cond-> (assoc node-load-info dependency-key dependency-classifications)
           read-result (assoc :source-value source-value
                              :disk-sha256 disk-sha256))))))
 
@@ -272,19 +269,12 @@
   :dependency-error (optional)
     An ErrorValue when dependency discovery or prerequisite validation failed.
     The successful disk read remains available for search and reload, but the
-    dependency fields below will be omitted.
+    :dependency-classifications entry will be omitted.
 
-  :dependency-proj-paths (optional)
-    When the resource-type specifies a :dependencies-fn, this will be a vector
-    of proj-paths reported as dependencies by the :dependencies-fn when we give
-    it the source-value returned by the :read-fn. Resource types without a
-    :read-fn pass nil as the source-value.
-
-  :prerequisite-proj-paths (optional)
-    When the resource-type specifies both a :read-fn and a :prerequisites-fn,
-    this will be a vector of proj-paths reported as prerequisites by the
-    :prerequisites-fn when we give it the source-value returned by the :read-fn.
-    Prerequisite resource nodes are guaranteed to be loaded before our node."
+  :dependency-classifications (optional)
+    A map from proj-path to the set of classifications reported by the
+    resource type's :dependencies-fn. See workspace/register-resource-type.
+    Resource types without a :read-fn pass nil as the source-value."
   [read-opts node-id resource]
   {:pre [(g/node-id? node-id)]}
   (let [resource-type
@@ -380,14 +370,13 @@
       destination proj-path can instead map to the source node-id. A supplied
       node-load-info takes precedence for its proj-path.
 
-    old-node-id->dependency-proj-paths
+    old-node-id->dependency-classifications
       A function from an old resource node-id in the old-node-ids-by-proj-path
-      map to any proj-paths it remains dependent on after the resource-sync. If
-      the node-id provided to it is unknown, or was deleted at earlier stage of
-      the resource-sync, it should return an empty sequence."
-  [node-load-infos old-node-ids-by-proj-path old-node-id->dependency-proj-paths]
+      map to its dependency-classifications after the resource-sync. Returns
+      nil for unknown or deleted nodes."
+  [node-load-infos old-node-ids-by-proj-path old-node-id->dependency-classifications]
   {:pre [(map? old-node-ids-by-proj-path)
-         (ifn? old-node-id->dependency-proj-paths)]}
+         (ifn? old-node-id->dependency-classifications)]}
   (let [[node-load-infos-by-node-id
          node-ids-by-proj-path]
         (iutil/into-multiple
@@ -399,22 +388,19 @@
                     (pair proj-path node-id))))]
           node-load-infos)
 
-        new-node-id->dependency-proj-paths
-        (fn new-node-id->dependency-proj-paths [node-id]
-          ;; We want to return nil if the node-id is not known to us, and an
-          ;; empty vector otherwise.
-          (when-let [node-load-info (node-load-infos-by-node-id node-id)]
-            (or (:dependency-proj-paths node-load-info) [])))
-
         node-id->dependency-node-ids
         (fn/memoize
           (fn node-id->dependency-node-ids [node-id]
-            ;; The returned dependency-node-ids will contain the new-node-id
-            ;; when the dependency-proj-path matches both an old and a new node.
-            (into []
-                  (keep node-ids-by-proj-path)
-                  (or (new-node-id->dependency-proj-paths node-id)
-                      (old-node-id->dependency-proj-paths node-id)))))
+            ;; A replacement takes precedence, even if it has no dependencies.
+            (let [dependency-classifications
+                  (if-let [node-load-info (node-load-infos-by-node-id node-id)]
+                    (:dependency-classifications node-load-info)
+                    (old-node-id->dependency-classifications node-id))
+
+                  dependency-proj-paths
+                  (dependency-classifications/select dependency-classifications :dependency :editor-dependency)]
+              (coll/into-> dependency-proj-paths []
+                (keep node-ids-by-proj-path)))))
 
         node-id-load-order
         (resource-node-load-order (coll/keys node-load-infos-by-node-id) node-id->dependency-node-ids)]
@@ -567,7 +553,7 @@
     (keep #(resource-node/owner-resource-node-id basis %))))
 
 (defn ^:dynamic report-defunload-issues! [workspace unsafe-dependency-proj-paths-by-referencing-proj-path loaded-undesired-proj-paths]
-  ;; A path outside the .defunload patterns is always safe to reference. An
+  ;; A proj-path outside the .defunload patterns is safe to reference. An
   ;; excluded resource can also be safe to reference if its type opts in to
   ;; :allow-unloaded-use. The type promises that its node can supply what a
   ;; consumer needs, such as build targets or scene data, even if its :load-fn
@@ -575,12 +561,12 @@
   ;;
   ;; A reference from a resource outside .defunload to an excluded resource is
   ;; unsafe if the referenced type does not declare :allow-unloaded-use. The
-  ;; caller groups those dependencies and prerequisites by the path of the
+  ;; caller groups those dependencies and prerequisites by the proj-path of the
   ;; referencing resource. This lets the user see which resources refer to the
-  ;; excluded paths when revising their patterns. The reference warrants a
+  ;; excluded proj-paths when revising their patterns. The reference warrants a
   ;; warning whether the referenced node is materialized or remains a ShellNode.
   ;;
-  ;; The report also lists "undesired" loads. These are paths selected for
+  ;; The report also lists "undesired" loads. These are proj-paths selected for
   ;; loading in this operation even though they match a .defunload pattern.
   ;; For example, a tilemap can warn about its excluded tilesource while the
   ;; tilesource remains a shell. The tilesource belongs in the list of
@@ -682,33 +668,48 @@
   (let [resource (val node-id+resource-pair)]
     (resource/proj-path resource)))
 
-(defn- node-load-info-dependency-error [{:keys [node-id resource prerequisite-proj-paths] :as node-load-info} exception causes]
+(defn- node-load-info-dependency-error [{:keys [node-id resource dependency-classifications] :as node-load-info} exception causes]
   (let [causes (into [] (distinct) causes)]
     (-> node-load-info
         ;; Preserve source-value and disk-sha256 from the successful read.
-        (dissoc :dependency-proj-paths :prerequisite-proj-paths)
+        (dissoc :dependency-classifications)
         (assoc :dependency-error
           (cond-> (resource-io/invalid-content-error node-id nil :fatal resource exception)
             (coll/not-empty causes) (assoc :causes causes)
             ;; Reload metadata must survive failed loading, even for cycles.
             ;; It is independent of executable materialization dependencies.
-            (coll/not-empty prerequisite-proj-paths)
-            (assoc-in [:user-data :prerequisite-proj-paths] (vec prerequisite-proj-paths)))))))
+            (coll/not-empty dependency-classifications)
+            (assoc-in [:user-data :dependency-classifications] dependency-classifications))))))
 
-(defn- check-missing-load-prerequisites [basis {:keys [node-id resource prerequisite-proj-paths] :as node-load-info} proj-path->resource]
-  (let [missing-resource
-        (coll/some (fn [proj-path]
-                     (let [prerequisite (or (proj-path->resource proj-path)
-                                            (workspace/resolve-resource basis resource proj-path))]
-                       (when-not (resource/exists? prerequisite)
-                         prerequisite)))
-                   prerequisite-proj-paths)]
-    (if-not missing-resource
+(defn- node-load-info->prerequisite-proj-paths [{:keys [dependency-classifications]}]
+  (dependency-classifications/prerequisite-proj-paths dependency-classifications))
+
+(defn- check-missing-load-prerequisites [basis {:keys [node-id resource] :as node-load-info} proj-path->resource]
+  (let [[missing-proj-path missing-resource]
+        (coll/some
+          (fn [prerequisite-proj-path]
+            ;; File strips trailing slashes. Resolving "/player.go/" could
+            ;; otherwise satisfy a malformed reference with "/player.go".
+            (let [prerequisite-resource
+                  (or (proj-path->resource prerequisite-proj-path)
+                      (when (resource/proj-path? prerequisite-proj-path)
+                        (workspace/resolve-resource basis resource prerequisite-proj-path)))]
+              (when-not (and prerequisite-resource
+                             (resource/exists? prerequisite-resource))
+                (pair prerequisite-proj-path prerequisite-resource))))
+          (node-load-info->prerequisite-proj-paths node-load-info))]
+    (if-not missing-proj-path
       node-load-info
-      (let [proj-path (resource/proj-path missing-resource)
-            exception (ex-info (str "Unable to load prerequisite '" proj-path "'.")
-                               {:ex-type :prerequisite-failed :prerequisite-proj-path proj-path})]
-        (node-load-info-dependency-error node-load-info exception [(make-file-not-found-error node-id missing-resource)])))))
+      (let [exception
+            (ex-info
+              (str "Unable to load prerequisite '" missing-proj-path "'.")
+              {:ex-type :prerequisite-failed
+               :prerequisite-proj-path missing-proj-path})
+
+            causes
+            (when missing-resource
+              [(make-file-not-found-error node-id missing-resource)])]
+        (node-load-info-dependency-error node-load-info exception causes)))))
 
 (defn- validate-and-sort-load-prerequisites [node-load-infos basis old-node-ids-by-proj-path old-node-id->new-resource]
   ;; Bulk reloads do not claim materialization promises. Validate their read
@@ -723,9 +724,10 @@
                                            (old-node-id->new-resource))))
         node-load-infos (mapv #(check-missing-load-prerequisites basis % proj-path->resource) node-load-infos)
         proj-path->info (coll/pair-map-by (comp resource/proj-path :resource) node-load-infos)
+
         failed-loaded-prerequisites
         (coll/into-> node-load-infos {}
-          (mapcat :prerequisite-proj-paths)
+          (mapcat node-load-info->prerequisite-proj-paths)
           (distinct)
           (remove #(contains? proj-path->info %))
           (keep (fn [proj-path]
@@ -736,13 +738,14 @@
                           (let [causes
                                 (coll/into-> (coll/vals errors) [] (distinct))]
                             (pair proj-path {:dependency-error (g/error-aggregate causes)})))))))))]
-    (loop [pending (mapv (comp vector resource/proj-path :resource) (rseq (vec node-load-infos)))
+    (loop [pending (mapv (comp vector resource/proj-path :resource)
+                         (rseq node-load-infos))
            checked failed-loaded-prerequisites
            load-order []]
       (if (coll/empty? pending)
         (mapv checked load-order)
-        (let [path (peek pending)
-              proj-path (peek path)
+        (let [proj-path-chain (peek pending)
+              proj-path (peek proj-path-chain)
               info (proj-path->info proj-path)]
           (cond
             (contains? checked proj-path)
@@ -752,19 +755,31 @@
             (recur (pop pending) (assoc checked proj-path info) (conj load-order proj-path))
 
             :else
-            (let [prerequisites (:prerequisite-proj-paths info)
-                  cycle-start (coll/first-where (set path) prerequisites)
+            (let [prerequisite-proj-paths
+                  (node-load-info->prerequisite-proj-paths info)
+
+                  cycle-start
+                  (coll/first-where (set proj-path-chain)
+                                    prerequisite-proj-paths)
 
                   failed-prerequisite
-                  (coll/first-where (comp node-load-error checked) prerequisites)
+                  (coll/first-where (comp node-load-error checked)
+                                    prerequisite-proj-paths)
 
-                  unread (into [] (comp (filter #(contains? proj-path->info %))
-                                        (remove #(contains? checked %))) prerequisites)]
+                  unread-proj-paths
+                  (coll/into-> prerequisite-proj-paths []
+                    (filter #(contains? proj-path->info %))
+                    (remove #(contains? checked %)))]
               (cond
                 cycle-start
-                (let [cycle (conj (into [] (drop-while #(not= cycle-start %)) path) cycle-start)
-                      exception (ex-info (str "Circular resource prerequisites: " (coll/join-to-string " -> " cycle))
-                                         {:ex-type :prerequisite-cycle :cycle-proj-paths cycle})]
+                (let [cycle-proj-paths
+                      (conj (coll/into-> proj-path-chain []
+                              (drop-while #(not= cycle-start %)))
+                            cycle-start)
+
+                      exception
+                      (ex-info (str "Circular resource prerequisites: " (coll/join-to-string " -> " cycle-proj-paths))
+                               {:ex-type :prerequisite-cycle :cycle-proj-paths cycle-proj-paths})]
                   (recur (pop pending) (assoc checked proj-path (node-load-info-dependency-error info exception nil))
                          (conj load-order proj-path)))
 
@@ -774,11 +789,14 @@
                   (recur (pop pending) (assoc checked proj-path (node-load-info-dependency-error info exception [(node-load-error (checked failed-prerequisite))]))
                          (conj load-order proj-path)))
 
-                (coll/empty? unread)
+                (coll/empty? unread-proj-paths)
                 (recur (pop pending) (assoc checked proj-path info) (conj load-order proj-path))
 
                 :else
-                (recur (into pending (map #(conj path %)) unread) checked load-order)))))))))
+                (recur (coll/into-> unread-proj-paths pending
+                         (map #(conj proj-path-chain %)))
+                       checked
+                       load-order)))))))))
 
 (defn- report-node-load-info-defunload-issues! [workspace unloaded-proj-path? proj-path->resource-type node-load-infos]
   (let [unsafe-unloaded-proj-path?
@@ -790,12 +808,11 @@
          loaded-undesired-proj-paths]
         (iutil/into-multiple
           [{} #{}]
-          [(keep (fn [{:keys [resource dependency-proj-paths prerequisite-proj-paths]}]
+          [(keep (fn [{:keys [resource dependency-classifications]}]
                    (let [proj-path (resource/proj-path resource)]
                      (when-not (unloaded-proj-path? proj-path)
                        (let [unsafe-proj-paths
-                             (coll/into-> [dependency-proj-paths prerequisite-proj-paths] #{}
-                               cat
+                             (coll/into-> (coll/keys dependency-classifications) #{}
                                (filter unsafe-unloaded-proj-path?))]
                          (when-not (coll/empty? unsafe-proj-paths)
                            (pair proj-path unsafe-proj-paths)))))))
@@ -817,7 +834,7 @@
   resource, the .defunload rules still apply to it. For example, its node
   is excluded from the project's automatic :save-data connections.
 
-  During resource-sync, an excluded path can have a previously loaded node.
+  During resource-sync, an excluded proj-path can have a previously loaded node.
   Read its requested replacement so that users of that node see external
   changes to the file. Also read prerequisites that need to be loaded before
   a selected resource's :load-fn can run, including their own prerequisites.
@@ -893,23 +910,22 @@
           The old node for the defunloaded resource had not ever been loaded
           before the resource-sync was triggered.
 
-    :old-node-id->dependency-proj-paths
+    :old-node-id->dependency-classifications
       Required for subsequent calls after the project has been loaded already.
       A function from an old resource node-id in the old-node-ids-by-proj-path
-      map to any proj-paths it remains dependent on after the resource-sync. If
-      the node-id provided to it is unknown, or was deleted at earlier stage of
-      the resource-sync, it should return an empty sequence."
+      map to its dependency classifications after the resource-sync. Returns
+      nil for unknown or deleted nodes."
   [basis new-node-id+resource-pairs
    & {:keys [read-opts
              force-read
              node-ids-to-read
-             old-node-id->dependency-proj-paths
+             old-node-id->dependency-classifications
              old-node-id->new-resource
              old-node-id->old-node-state
              old-node-ids-by-proj-path
              render-progress!
              resource-metrics]
-      :or {old-node-id->dependency-proj-paths fn/constantly-nil
+      :or {old-node-id->dependency-classifications fn/constantly-nil
            old-node-id->new-resource (partial resource-node/as-resource basis)
            old-node-ids-by-proj-path {}
            render-progress! progress/null-render-progress!}
@@ -918,7 +934,7 @@
          (or (nil? node-ids-to-read) (set? node-ids-to-read))
          (coll/every? #{:force-read
                         :node-ids-to-read
-                        :old-node-id->dependency-proj-paths
+                        :old-node-id->dependency-classifications
                         :old-node-id->new-resource
                         :old-node-id->old-node-state
                         :old-node-ids-by-proj-path
@@ -953,7 +969,6 @@
             (when workspace
               (workspace/make-read-opts
                 basis workspace
-                :include-editor-dependencies true
                 :resource-metrics resource-metrics)))
 
         read-node-load-info-fn
@@ -1006,7 +1021,7 @@
 
             prerequisite-node-id+resource-pairs
             (coll/into-> pending-node-load-infos []
-              (mapcat :prerequisite-proj-paths)
+              (mapcat node-load-info->prerequisite-proj-paths)
               (remove read-proj-paths)
               (distinct)
               (keep (fn [proj-path]
@@ -1044,7 +1059,7 @@
         (if (coll/empty? prerequisite-node-id+resource-pairs)
           (let [node-load-infos
                 (validate-and-sort-load-prerequisites
-                  (sort-node-load-infos-for-loading node-load-infos old-node-ids-by-proj-path old-node-id->dependency-proj-paths)
+                  (sort-node-load-infos-for-loading node-load-infos old-node-ids-by-proj-path old-node-id->dependency-classifications)
                   basis old-node-ids-by-proj-path old-node-id->new-resource)]
             (report-node-load-info-defunload-issues! workspace unloaded-proj-path? proj-path->resource-type node-load-infos)
             node-load-infos)
@@ -1223,7 +1238,7 @@
           node-load-info
           (try
             (let [prerequisite-node-ids
-                  (coll/into-> (:prerequisite-proj-paths node-load-info) #{}
+                  (coll/into-> (node-load-info->prerequisite-proj-paths node-load-info) #{}
                     (keep proj-path->resource-node-id))]
               ;; Each prerequisite shell declares and materializes its own
               ;; prerequisites before applying its load steps. Once this call
@@ -1690,23 +1705,33 @@
               total-progress (progress/make localization/empty-message total-progress-span 0)
               deleted-node-id? (set (:delete plan))
 
-              dependency-proj-path-after-move
-              (fn dependency-proj-path-after-move [old-proj-path]
-                (if-let [target-resource (target-resource-by-old-node-id (old-node-ids-by-proj-path old-proj-path))]
-                  (resource/proj-path target-resource)
-                  old-proj-path))
+              remap-dependency-classifications
+              (fn remap-dependency-classifications [dependency-classifications]
+                (if (coll/empty? target-resource-by-old-node-id)
+                  dependency-classifications
+                  (coll/reduce-kv-> dependency-classifications {}
+                    (fn [result proj-path classifications-set]
+                      (let [old-node-id (old-node-ids-by-proj-path proj-path)
 
-              old-node-id->dependency-proj-paths
+                            target-proj-path
+                            (if-let [target-resource
+                                     (target-resource-by-old-node-id old-node-id)]
+                              (resource/proj-path target-resource)
+                              proj-path)]
+                        ;; A move can merge two proj-paths.
+                        (update result target-proj-path coll/merge classifications-set))))))
+
+              old-node-id->dependency-classifications
               (fn/memoize
-                (fn old-node-id->dependency-proj-paths [old-node-id]
+                (fn old-node-id->dependency-classifications [old-node-id]
                   (when (and (not (deleted-node-id? old-node-id))
                              (resource-node/loaded? old-basis old-node-id))
                     (let [resource (g/valid-node-value old-node-id :resource old-evaluation-context)]
                       (du/measuring resource-metrics (resource/proj-path resource) :find-old-reload-dependencies
-                        (let [dependencies
-                              (g/node-value old-node-id :dependency-proj-paths old-evaluation-context)]
-                          (when-not (g/error? dependencies)
-                            (mapv dependency-proj-path-after-move dependencies))))))))
+                        (let [dependency-classifications
+                              (g/node-value old-node-id :dependency-classifications old-evaluation-context)]
+                          (when-not (g/error? dependency-classifications)
+                            (remap-dependency-classifications dependency-classifications))))))))
 
               node-load-infos
               (let [render-progress!
@@ -1728,7 +1753,7 @@
                 (du/measuring process-metrics :read-new-nodes
                   (read-nodes old-basis new-node-id+resource-pairs
                     :node-ids-to-read node-ids-to-read
-                    :old-node-id->dependency-proj-paths old-node-id->dependency-proj-paths
+                    :old-node-id->dependency-classifications old-node-id->dependency-classifications
                     :old-node-id->old-node-state old-node-id->old-node-state
                     :old-node-id->new-resource old-node-id->new-resource
                     :old-node-ids-by-proj-path old-node-ids-by-proj-path
@@ -2253,7 +2278,7 @@
      (:repaint-info :right-split-desc :scene-view-ids :tick-info)
      true
 
-     (:build-targets :dependency-proj-paths :prerequisite-proj-paths)
+     (:build-targets :dependency-classifications)
      (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
 
      (:save-data :save-value)
@@ -2266,7 +2291,7 @@
      (:repaint-info :right-split-desc :scene-view-ids :tick-info)
      true
 
-     (:build-targets :dependency-proj-paths :prerequisite-proj-paths)
+     (:build-targets :dependency-classifications)
      (project-resource-node? basis (g/endpoint-node-id endpoint))
 
      (:save-data :save-value)

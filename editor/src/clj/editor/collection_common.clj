@@ -15,6 +15,7 @@
 (ns editor.collection-common
   (:require [dynamo.graph :as g]
             [editor.build-target :as bt]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.game-object-common :as game-object-common]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
@@ -209,49 +210,38 @@
 
 (defn collection-dependencies-fn [read-opts owner-resource collection-desc]
   {:pre [(map? collection-desc)]} ; GameObject$CollectionDesc in map format.
-  (let [existing-proj-path-fn (:existing-proj-path-fn read-opts)
-        editable->type-ext->resource-type (:editable->type-ext->resource-type read-opts)
+  (let [{:keys [editable->type-ext->resource-type existing-proj-path-fn resolve-proj-path-fn]}
+        read-opts
+
         editable (resource/editable-resource? owner-resource)
         type-ext->resource-type (editable->type-ext->resource-type editable)
-        go-resource-type (type-ext->resource-type "go")
-        go-dependencies-fn (:dependencies-fn go-resource-type)]
-    (into []
-          (comp cat
-                (distinct))
-          [(default-collection-dependencies-fn read-opts owner-resource collection-desc)
-           (collection-desc->referenced-property-resources collection-desc existing-proj-path-fn)
-           (coll/into-> (:embedded-instances collection-desc) :eduction
-             (mapcat
-               (fn [{:keys [data] :as embedded-instance-desc}]
-                 ;; If sanitation failed (due to a corrupt file), the embedded
-                 ;; data might still be a string. In that case we report no
-                 ;; dependencies. The load-fn will eventually mark our resource
-                 ;; node as defective, so it doesn't matter.
-                 (when (map? data)
-                   (try
-                     (go-dependencies-fn read-opts owner-resource data)
-                     (catch Exception error
-                       (log/warn :msg (format "Couldn't determine dependencies for embedded instance %s" (:id embedded-instance-desc))
-                                 :exception error)
-                       nil))))))])))
+        go-dependencies-fn (:dependencies-fn (type-ext->resource-type "go"))
 
-(defn collection-prerequisites [read-opts owner-resource collection-desc]
-  (let [resolve-proj-path (:resolve-proj-path-fn read-opts)]
-    (into []
-          (comp cat
-                (distinct))
+        property-proj-paths
+        (collection-desc->referenced-property-resources collection-desc existing-proj-path-fn)
+
+        prerequisite-proj-paths
+        (coll/into->
           [(coll/into-> (:instances collection-desc) :eduction
-             (keep :prototype)
-             (remove coll/empty?)
-             (map #(resolve-proj-path owner-resource %)))
+             (keep :prototype))
            (coll/into-> (:collection-instances collection-desc) :eduction
-             (keep :collection)
-             (remove coll/empty?)
-             (map #(resolve-proj-path owner-resource %)))
-           (coll/into-> (:embedded-instances collection-desc) :eduction
-             (map :data)
-             (filter map?)
-             (mapcat #(game-object-common/game-object-prerequisites read-opts owner-resource %)))])))
+             (keep :collection))]
+          :eduction
+          cat
+          (remove coll/empty?)
+          (map #(resolve-proj-path-fn owner-resource %)))
+
+        dependency-classifications
+        (-> (default-collection-dependencies-fn read-opts owner-resource collection-desc)
+            (dependency-classifications/add :dependency property-proj-paths)
+            (dependency-classifications/add :prerequisite prerequisite-proj-paths))]
+    ;; If sanitation failed, the embedded data might still be a string. The
+    ;; load-fn will eventually mark the resource node as defective in that case.
+    (coll/reduce-> (:embedded-instances collection-desc) dependency-classifications
+      (map :data)
+      (filter map?)
+      (map #(dependency-classifications/scan read-opts go-dependencies-fn owner-resource %))
+      (partial coll/merge-with into))))
 
 (defn- go-prop-dep-build-targets
   [component-property-infos]

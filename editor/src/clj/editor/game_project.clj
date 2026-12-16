@@ -18,6 +18,7 @@
             [dynamo.graph :as g]
             [editor.build-target :as bt]
             [editor.code.lang.ini :as ini]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.form :as form]
             [editor.fs :as fs]
             [editor.game-project-core :as gpcore]
@@ -258,11 +259,20 @@
   (inherits resource-node/ResourceNode)
 
   (input game-properties-resources g/Any)
-  (output prerequisite-proj-paths g/Any :cached :non-materializing
-          (g/fnk [game-properties-resources]
-            (->> game-properties-resources
-                 (mapv resource/proj-path)
-                 (coll/not-empty))))
+  (output dependency-classifications g/Any :cached :non-materializing
+          (g/fnk [^:unsafe _evaluation-context _node-id resource ^:lazy non-materializing-save-value game-properties-resources]
+            ;; Resolve resource references in settings against the workspace
+            ;; snapshot. The graph input tracks added, moved and defective
+            ;; .properties resources.
+            (let [workspace (resource/workspace resource)
+
+                  read-opts
+                  (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)]
+              (resource-node/dependency-classifications
+                (assoc read-opts :game-properties-resources game-properties-resources)
+                _node-id
+                resource
+                non-materializing-save-value))))
 
   (input display-profiles-data g/Any)
   (output display-profiles-data g/Any (gu/passthrough display-profiles-data))
@@ -427,6 +437,29 @@
   ([game-project path evaluation-context]
    ((g/node-value game-project :settings-map evaluation-context) path)))
 
+(def ^:private settings-dependencies-fn (settings-core/make-settings-dependencies-fn gpcore/meta-settings))
+
+(defn- game-project-dependencies [read-opts owner-resource source-value]
+  (let [dependency-classifications
+        (settings-dependencies-fn read-opts owner-resource source-value)]
+    (if-not (root-game-project? owner-resource)
+      dependency-classifications
+      (let [;; Batch reads discover .properties prerequisites from the
+            ;; workspace before project connections are available.
+            properties-resources
+            (or (:game-properties-resources read-opts)
+                (coll/into-> (:proj-path->resource read-opts) :eduction
+                  (map val)
+                  (filter #(= "properties" (resource/type-ext %)))))
+
+            properties-proj-paths
+            (coll/into-> properties-resources :eduction
+              (map resource/proj-path))]
+        (dependency-classifications/add
+          dependency-classifications
+          :prerequisite
+          properties-proj-paths)))))
+
 (defn register-resource-types [workspace]
   (resource-node/register-settings-resource-type workspace
     :ext "project"
@@ -434,15 +467,8 @@
     :node-type GameProjectNode
     :connect-fn connect-game-project
     :load-fn load-game-project
-    ;; Batch reads discover /game.project's .properties prerequisites from
-    ;; the workspace before project connections are available.
-    :prerequisites-fn (fn game-project-prerequisites [read-opts owner-resource _source-value]
-                        (when (root-game-project? owner-resource)
-                          (coll/into-> (:proj-path->resource read-opts) []
-                            (keep (fn [[proj-path resource]]
-                                    (when (= "properties" (resource/type-ext resource))
-                                      proj-path))))))
-    :meta-settings (:settings gpcore/basic-meta-info)
+    :dependencies-fn game-project-dependencies
+    :meta-settings gpcore/meta-settings
     :icon game-project-icon
     :icon-class :property
     :view-types [:form :text]

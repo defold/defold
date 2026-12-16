@@ -367,7 +367,7 @@
                 (:tx-data (project/connect-resource-node evaluation-context project image-resource node-id connections))))))))
 
 (defn- embedded-image-dependencies [_read-opts resource _source-value]
-  [(:buffer-proj-path resource)])
+  {(:buffer-proj-path resource) #{:dependency}})
 
 (defn- expand
   "Discovers embedded assets and external references using only the container bytes."

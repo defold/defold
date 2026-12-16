@@ -984,7 +984,7 @@
     :read-fn read-manifest
     :write-fn (partial protobuf/map->str LiveUpdateManifest$ManifestDesc)
     :search-fn resource-node/default-ddf-resource-search-fn
-    :dependencies-fn (resource-node/make-ddf-dependencies-fn LiveUpdateManifest$ManifestDesc [])
+    :dependencies-fn (resource-node/make-ddf-dependencies-fn LiveUpdateManifest$ManifestDesc)
     :test-info {:type :ddf
                 :ddf-type LiveUpdateManifest$ManifestDesc
                 :read-defaults false

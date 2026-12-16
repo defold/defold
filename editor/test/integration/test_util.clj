@@ -1582,8 +1582,12 @@
             pb-map (protobuf/pb->map-without-defaults pb)
             ext (:ext resource-type)
             fake-source-resource (workspace/make-memory-resource workspace :editable ext pb-map)
-            dep-build-resource-paths (into (sorted-set)
-                                           (dependencies-fn read-opts fake-source-resource pb-map))]
+
+            dependency-classifications
+            (dependencies-fn read-opts fake-source-resource pb-map)
+
+            dep-build-resource-paths
+            (into (sorted-set) (coll/keys dependency-classifications))]
         (into (sorted-map
                 build-output-path
                 (assoc build-output-info
@@ -1607,7 +1611,7 @@
   {:pre [(string? build-output-path)
          (string/starts-with? build-output-path "/")]}
   (let [basis (g/now)
-        read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies false)
+        read-opts (workspace/make-read-opts basis workspace)
 
         resource-types-by-build-ext
         (into {}

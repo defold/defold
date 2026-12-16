@@ -29,6 +29,7 @@
             [editor.console :as console]
             [editor.curve-view :as curve-view]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.dialogs :as dialogs]
             [editor.fxui :as fxui]
             [editor.game-object :as game-object]
@@ -1411,14 +1412,15 @@
   ([node-load-infos-by-proj-path scan-resource?]
    (util/group-into
      (sorted-map) (sorted-set) key val
-     (eduction
+     (coll/into-> node-load-infos-by-proj-path :eduction
        (mapcat
-         (fn [[referencing-proj-path referencing-node-load-info]]
-           (when (scan-resource? (:resource referencing-node-load-info))
-             (e/map #(pair % referencing-proj-path)
-                    (:dependency-proj-paths referencing-node-load-info)))))
-       (distinct)
-       node-load-infos-by-proj-path))))
+         (fn [[referencing-proj-path {:keys [dependency-classifications resource]}]]
+           (when (scan-resource? resource)
+             (coll/into->
+               (dependency-classifications/select dependency-classifications :dependency :editor-dependency)
+               :eduction
+               (map #(pair % referencing-proj-path))))))
+       (distinct)))))
 
 (defn dependency-proj-path-sets-by-proj-path
   ([node-load-infos-by-proj-path recursive]
@@ -1459,7 +1461,10 @@
        (into (sorted-map)
              (keep
                (fn [[proj-path node-load-info]]
-                 (some->> (:dependency-proj-paths node-load-info)
+                 (some->> (dependency-classifications/select
+                            (:dependency-classifications node-load-info)
+                            :dependency
+                            :editor-dependency)
                           (into (sorted-set)
                                 (filter include-dependency-proj-path?))
                           (coll/not-empty)

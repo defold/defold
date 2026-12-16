@@ -21,6 +21,7 @@
             [dynamo.graph :as g]
             [editor.defold-project :as project]
             [editor.defold-project-search :as project-search]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
@@ -217,7 +218,6 @@
                   reads (atom {})
                   load-calls (atom [])
                   dependency-calls (atom [])
-                  prerequisite-calls (atom [])
                   search-errors (atom [])
 
                   contents
@@ -243,13 +243,12 @@
                   :write-fn pr-str
                   :search-fn resource-node/default-ddf-resource-search-fn
                   :dependencies-fn
-                  (fn dependencies [_read-opts resource _source-value]
+                  (fn dependencies [_read-opts resource source-value]
                     (swap! dependency-calls conj (resource/proj-path resource))
-                    [])
-                  :prerequisites-fn
-                  (fn prerequisites [_read-opts resource source-value]
-                    (swap! prerequisite-calls conj (resource/proj-path resource))
-                    (:prerequisites source-value))
+                    (dependency-classifications/add
+                      {}
+                      :prerequisite
+                      (:prerequisites source-value)))
                   :load-fn
                   (fn load-search-resource [_load-opts {:keys [node-id resource source-value]}]
                     (swap! load-calls conj (resource/proj-path resource))
@@ -286,7 +285,6 @@
                                  (:source-value+disk-sha256 node))))))
                     (is (= [] @load-calls))
                     (is (= [] @dependency-calls))
-                    (is (= [] @prerequisite-calls))
                     (is (= [] @search-errors))))
                 (let [node-id
                       (test-util/resource-node project "/resources/valid.searchcache")

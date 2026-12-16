@@ -17,6 +17,7 @@
             [dynamo.graph :as g]
             [editor.cljfx-form-view :as cljfx-form-view]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-extensions :as extensions]
             [editor.form :as form]
             [editor.protobuf :as protobuf]
@@ -342,37 +343,38 @@
            "vp"
            "wav"}
          (:ext resource-type))
-    (constantly [])))
+    (constantly {})))
 
+;; Resource types report ordinary and editor dependencies together, preserving
+;; both classifications when the same proj-path occurs in both groups.
 (deftest dependencies
   (with-clean-system
     (let [workspace (test-util/setup-workspace! project-path)
           project (test-util/setup-project! workspace)
           resource-nodes (g/node-value project :nodes-by-resource-path)
           basis (g/now)]
-      (doseq [[resource-path node-id] resource-nodes
-              :when (.startsWith resource-path "/test")]
+      (doseq [[proj-path node-id] resource-nodes
+              :when (.startsWith proj-path "/test")]
         (let [resource (resource-node/resource basis node-id)
               resource-type (resource/resource-type resource)
               dependencies-fn (or (:dependencies-fn resource-type) (fallback-dependencies-fn resource-type))
               save-value (g/node-value node-id :save-value)
-              expected-dependencies (expected-dependencies resource-path)
-              expected-editor-dependencies (expected-editor-dependencies resource-path)]
-          (is (some? dependencies-fn) (format "%s has no dependencies-fn" resource-path))
-          (is (some? expected-dependencies) resource-path)
-          (is (some? expected-editor-dependencies) resource-path)
+              read-opts (workspace/make-read-opts basis workspace)
+
+              dependency-classifications
+              (dependencies-fn read-opts resource save-value)
+
+              expected-dependencies (expected-dependencies proj-path)
+              expected-editor-dependencies (expected-editor-dependencies proj-path)]
+          (is (some? dependencies-fn) (format "%s has no dependencies-fn" proj-path))
+          (is (some? expected-dependencies) proj-path)
+          (is (some? expected-editor-dependencies) proj-path)
           (is (= (sort expected-dependencies)
-                 (sort (dependencies-fn
-                         (workspace/make-read-opts basis workspace :include-editor-dependencies false)
-                         resource
-                         save-value)))
-              resource-path)
-          (is (= (sort (set (concat expected-dependencies expected-editor-dependencies)))
-                 (sort (dependencies-fn
-                         (workspace/make-read-opts basis workspace :include-editor-dependencies true)
-                         resource
-                         save-value)))
-              resource-path))))))
+                 (sort (dependency-classifications/select dependency-classifications :dependency)))
+              proj-path)
+          (is (= (sort expected-editor-dependencies)
+                 (sort (dependency-classifications/select dependency-classifications :editor-dependency)))
+              proj-path))))))
 
 (deftest load-order-sanity
   (with-clean-system
@@ -392,9 +394,12 @@
                                [(resource/proj-path resource) node-index]))
                 node-load-infos)]
 
-      (doseq [[resource-path dependencies] (coll/merge-with into expected-dependencies expected-editor-dependencies)
-              dependency (distinct dependencies)]
-        (is (< (load-order dependency) (load-order resource-path)) (format "%s before %s" dependency resource-path))))))
+      (doseq [[proj-path dependency-proj-paths]
+              (coll/merge-with into expected-dependencies expected-editor-dependencies)
+
+              dependency-proj-path (set dependency-proj-paths)]
+        (is (< (load-order dependency-proj-path) (load-order proj-path))
+            (format "%s before %s" dependency-proj-path proj-path))))))
 
 (def non-broken-dependencies
   {"/broken_embedded_gos.collection" [] ; embedded instance broken, so no dependencies
@@ -422,17 +427,16 @@
               broken-collection (resource-nodes "/broken_embedded_gos.collection")]
           (doseq [node-id [broken-go broken-collection]]
             (let [resource (g/node-value node-id :resource)
-                  resource-path (resource/resource->proj-path resource)
+                  proj-path (resource/resource->proj-path resource)
                   resource-type (resource/resource-type resource)
                   dependencies-fn (or (:dependencies-fn resource-type) (fallback-dependencies-fn resource-type))
-                  read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies false)
+                  read-opts (workspace/make-read-opts basis workspace)
 
                   {:keys [source-value]}
                   (project/read-node-load-info read-opts node-id resource)]
-              (is (some? dependencies-fn) (format "%s has no dependencies-fn" resource-path))
-              (is (= (sort (non-broken-dependencies resource-path))
-                     (sort (dependencies-fn
-                             read-opts
-                             resource
-                             source-value)))
-                  resource-path))))))))
+              (is (some? dependencies-fn) (format "%s has no dependencies-fn" proj-path))
+              (is (= (sort (non-broken-dependencies proj-path))
+                     (sort (dependency-classifications/select
+                             (dependencies-fn read-opts resource source-value)
+                             :dependency)))
+                  proj-path))))))))

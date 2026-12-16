@@ -68,24 +68,40 @@
         (test-util/set-code-editor-source! script-node "require \"\"\"\"")
         (test-util/set-code-editor-source! script-node "require \"a.b.c\"\"")))))
 
-;; Looking up a Lua module's prerequisites leaves its shell unread. Dependencies
-;; stay cached across unrelated file changes and follow edits to require calls.
-(deftest cached-script-dependency-proj-paths-test
+;; Scanning a script leaves it unmaterialized. Cached classifications survive
+;; unrelated changes and follow edits to require calls.
+(deftest cached-script-dependency-classifications-test
   (test-util/with-temp-project-content
     {"/script.lua" "require 'other'"}
-    (let [script (test-util/resource-node project "/script.lua")]
-      (is (nil? (g/node-value script :prerequisite-proj-paths)))
-      (is (nil? (g/raw-property-value (g/now) script :source-value+disk-sha256)))
-      (let [script-dependencies (g/node-value script :dependency-proj-paths)]
-        (is (= ["/other.lua"] script-dependencies))
-        (test-util/write-file-resource! workspace "/unrelated.txt" "")
-        (workspace/resource-sync! workspace)
-        (is (identical? script-dependencies (g/node-value script :dependency-proj-paths)))
-        (is (g/shell-node? (g/node-by-id script))))
+    (let [script (test-util/resource-node project "/script.lua")
+          classifications (g/node-value script :dependency-classifications)]
+      (is (= {"/other.lua" #{:dependency}} classifications))
+      (is (g/shell-node? (g/node-by-id script)))
+      (test-util/write-file-resource! workspace "/unrelated.txt" "")
+      (workspace/resource-sync! workspace)
+      (is (identical? classifications (g/node-value script :dependency-classifications)))
+      (is (g/shell-node? (g/node-by-id script)))
       (test-util/set-code-editor-source! script "require 'replacement'")
-      (is (= ["/replacement.lua"] (g/node-value script :dependency-proj-paths))))))
+      (is (= {"/replacement.lua" #{:dependency}} (g/node-value script :dependency-classifications))))))
 
 (defn- lines [& args] (str (str/join "\n" args) "\n"))
+
+;; Unset resource properties have an empty string as their default. Scanning
+;; must skip them while retaining dependencies on explicitly named resources.
+(deftest script-property-dependency-classifications-test
+  (test-util/with-temp-project-content
+    {"/test.script" (lines "go.property('unset', resource.atlas())"
+                           "go.property('empty', resource.atlas(''))"
+                           "go.property('named', resource.atlas('/named.atlas'))")}
+    (let [node-id (test-util/resource-node project "/test.script")
+          read-opts (workspace/make-read-opts (g/now) workspace)
+          resource (workspace/find-resource workspace "/test.script")
+          expected {"/named.atlas" #{:dependency}}
+
+          node-load-info
+          (project/read-node-load-info read-opts node-id resource)]
+      (is (= expected (:dependency-classifications node-load-info)))
+      (is (= expected (g/node-value node-id :dependency-classifications))))))
 
 (deftest inexact-require-casing-produces-build-error
   (test-util/with-loaded-project "test/resources/empty_project"

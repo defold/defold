@@ -19,6 +19,7 @@
             [dynamo.graph :as g]
             [editor.code.util :as code.util]
             [editor.core :as core]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.localization :as localization]
             [editor.outline :as outline]
             [editor.protobuf :as protobuf]
@@ -30,7 +31,6 @@
             [internal.graph.types :as gt]
             [util.coll :as coll]
             [util.digest :as digest]
-            [util.eduction :as e]
             [util.fn :as fn]))
 
 (set! *warn-on-reflection* true)
@@ -103,7 +103,7 @@
                 (resource-io/read-source-value+disk-sha256 read-opts _node-id resource resource-type))]
           (if (:active-materialization _evaluation-context)
             ;; The loader installs the property in its transaction. Until then
-            ;; the load info and both path outputs must share this disk read.
+            ;; the loader and dependency scan must share this disk read.
             (g/tx-cached-value! _evaluation-context [::shell-read _node-id] (read-source) :tx-cache/reuse)
             (when-let [read-result (read-source)]
               (g/initialize-shell-properties! _node-id {:source-value+disk-sha256 read-result} _evaluation-context)
@@ -121,29 +121,26 @@
 (g/defnk produce-sha256 [save-data disk-sha256]
   (save-data-sha256 save-data disk-sha256))
 
-(defn- make-proj-paths-fnk [resource-type-fn-key resource-proj-paths-fn]
-  (g/fnk [^:unsafe _evaluation-context _node-id ^:lazy non-materializing-save-value resource]
-    ;; Share read options within the evaluation. The cache tracks the resource
-    ;; and its source. Hash references in .go and .collection files can stay
-    ;; stale when only the referenced file is added or removed.
-    (let [workspace (resource/workspace resource)
+(defn dependency-classifications [read-opts node-id resource non-materializing-save-value-ref]
+  (let [resource-type
+        (resource/lookup-resource-type resource (:editable->type-ext->resource-type read-opts))]
+    (if-not (:dependencies-fn resource-type)
+      {}
+      (let [source-value @non-materializing-save-value-ref]
+        (if (g/error-value? source-value)
+          source-value
+          (resource-io/dependency-classifications read-opts node-id resource resource-type source-value))))))
 
-          {:keys [editable->type-ext->resource-type] :as read-opts}
-          (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)
+(g/defnk produce-dependency-classifications
+  [^:unsafe _evaluation-context _node-id ^:lazy non-materializing-save-value resource]
+  ;; Share read options within the evaluation. The cache tracks the resource
+  ;; and its source. Hash references in .go and .collection files can stay
+  ;; stale when only the referenced file is added or removed.
+  (let [workspace (resource/workspace resource)
 
-          resource-type
-          (resource/lookup-resource-type resource editable->type-ext->resource-type)]
-      (when (resource-type-fn-key resource-type)
-        (let [source-value @non-materializing-save-value]
-          (if (g/error-value? source-value)
-            source-value
-            (resource-proj-paths-fn read-opts _node-id resource resource-type source-value)))))))
-
-(def ^:private produce-dependency-proj-paths
-  (make-proj-paths-fnk :dependencies-fn resource-io/dependency-proj-paths))
-
-(def ^:private produce-prerequisite-proj-paths
-  (make-proj-paths-fnk :prerequisites-fn resource-io/prerequisite-proj-paths))
+        read-opts
+        (workspace/evaluation-context-read-opts! workspace _evaluation-context :tx-cache/reuse)]
+    (dependency-classifications read-opts _node-id resource non-materializing-save-value)))
 
 (g/defnode ResourceNode
   (inherits core/Scope)
@@ -180,8 +177,7 @@
                     (g/shell-node? _this))
               source-value
               save-value)))
-  (output dependency-proj-paths g/Any :cached :non-materializing produce-dependency-proj-paths)
-  (output prerequisite-proj-paths g/Any :cached :non-materializing produce-prerequisite-proj-paths)
+  (output dependency-classifications g/Any :cached :non-materializing produce-dependency-classifications)
 
   (output save-data g/Any :cached produce-save-data)
   (output save-value g/Any (g/constantly nil))
@@ -264,42 +260,16 @@
   ([resource-node-id evaluation-context]
    (g/valid-node-value resource-node-id :dirty evaluation-context)))
 
-(defn- make-pb-class-dependencies-fn-raw [^Class pb-class]
+(defn- make-ddf-dependencies-fn-raw [^Class pb-class]
   {:pre [(protobuf/pb-class? pb-class)]}
-  (fn pb-class-dependencies-fn [read-opts owner-resource pb-map]
-    (let [resource-field-value-paths (protobuf/resource-field-value-paths pb-class pb-map)
-          resolve-proj-path-fn (:resolve-proj-path-fn read-opts)]
-      (coll/into-> resource-field-value-paths []
-        (map second) ; => seq of proj-path-or-relative-path
-        (remove coll/empty?)
-        (map #(resolve-proj-path-fn owner-resource %))
-        (distinct)))))
+  (fn ddf-dependencies-fn [{:keys [resolve-proj-path-fn]} owner-resource pb-map]
+    {:pre [(map? pb-map)]} ; pb-class instance in map format.
+    (coll/into-> (protobuf/resource-field-value-paths pb-class pb-map) {}
+      (map second) ; => seq of proj-path-or-relative-path
+      (remove coll/empty?)
+      (coll/pair-map-by #(resolve-proj-path-fn owner-resource %) (constantly #{:dependency})))))
 
-(def make-pb-class-dependencies-fn (fn/memoize make-pb-class-dependencies-fn-raw))
-
-(defn make-ddf-dependencies-fn
-  ([^Class pb-class]
-   (make-ddf-dependencies-fn pb-class []))
-  ([^Class pb-class editor-dependencies]
-   {:pre [(vector? editor-dependencies)
-          (coll/every? resource/proj-path? editor-dependencies)]}
-   (let [has-editor-dependencies (not (coll/empty? editor-dependencies))
-         pb-class-dependencies-fn (make-pb-class-dependencies-fn pb-class)]
-     (fn ddf-dependencies-fn [read-opts owner-resource pb-map]
-       {:pre [(map? pb-map)]} ; pb-class instance in map format.
-       (let [pb-class-dependencies (pb-class-dependencies-fn read-opts owner-resource pb-map)]
-         (cond
-           (or (not has-editor-dependencies)
-               (not (:include-editor-dependencies read-opts)))
-           pb-class-dependencies
-
-           (coll/empty? pb-class-dependencies)
-           editor-dependencies
-
-           :else
-           (coll/into-> [pb-class-dependencies editor-dependencies] []
-             cat
-             (distinct))))))))
+(def make-ddf-dependencies-fn (fn/memoize make-ddf-dependencies-fn-raw))
 
 (defn owner-resource-node-id
   ([node-id]
@@ -334,26 +304,24 @@
             (resource basis))))
 
 (defn referenced-proj-paths [dependency-purview node-id resource evaluation-context]
-  (let [evaluation-context
-        (g/live-run-evaluation-context evaluation-context)
+  (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
 
-        prerequisites
-        (resource-io/with-error-translation resource node-id :prerequisite-proj-paths
-          (g/node-value node-id :prerequisite-proj-paths evaluation-context))
+        dependency-classifications
+        (resource-io/with-error-translation resource node-id :dependency-classifications
+          (g/node-value node-id :dependency-classifications evaluation-context))]
+    (when-not (g/error? dependency-classifications)
+      (case dependency-purview
+        :only-prerequisites
+        (dependency-classifications/prerequisite-proj-paths dependency-classifications)
 
-        dependencies
-        (when (= :all-dependencies dependency-purview)
-          (resource-io/with-error-translation resource node-id :dependency-proj-paths
-            (g/node-value node-id :dependency-proj-paths evaluation-context)))]
-    (when-not (or (g/error? prerequisites) (g/error? dependencies))
-      (e/concat dependencies prerequisites))))
+        :all-dependencies
+        (coll/keys dependency-classifications)))))
 
 (defn materialize-resource-referencers!
   "Materializes direct and transitive referencers of the supplied resources.
 
-  :only-prerequisites follows :prerequisite-proj-paths.
-  :all-dependencies follows both :prerequisite-proj-paths and
-  :dependency-proj-paths."
+  :only-prerequisites follows both kinds of prerequisites.
+  :all-dependencies follows every classified reference."
   [dependency-purview project resources {:keys [basis-ref] :as evaluation-context}]
   {:pre [(#{:only-prerequisites :all-dependencies} dependency-purview)]}
   (when-not (coll/empty? resources)
@@ -436,12 +404,16 @@
            (coll/search-with-path pb-map init-path match-fn)))))
 
 (defn register-ddf-resource-type
-  "Registers a protobuf resource type. The optional :sanitize-fn receives
-  [read-opts owner-resource source-value] and returns the sanitized source-value.
-  The owner-resource is the containing resource, or nil for a template without
-  an owner. The same read-opts map is passed to :read-fn and :sanitize-fn. See
-  workspace/make-read-opts for details."
-  [workspace & {:keys [editable ext node-type ddf-type read-defaults load-fn dependencies-fn editor-dependencies sanitize-fn search-fn pb-encode-fn icon view-types tags tag-opts label built-pb-class] :as args}]
+  "Registers a protobuf resource type.
+
+  The optional :sanitize-fn receives [read-opts owner-resource source-value]
+  and returns the sanitized source-value. The owner-resource is the containing
+  resource, or nil for a template without an owner. The same read-opts map is
+  passed to :read-fn and :sanitize-fn. See workspace/make-read-opts for details.
+
+  By default, :dependencies-fn reports resource fields as dependencies. A custom
+  scanner can use make-ddf-dependencies-fn to include these references."
+  [workspace & {:keys [ddf-type read-defaults dependencies-fn sanitize-fn search-fn pb-encode-fn built-pb-class] :as args}]
   {:pre [(protobuf/pb-class? ddf-type)
          (or (nil? built-pb-class) (protobuf/pb-class? built-pb-class))]}
   (let [read-defaults (boolean read-defaults)
@@ -458,11 +430,10 @@
         write-fn (cond-> (partial protobuf/map->str ddf-type)
                    (some? pb-encode-fn) (comp pb-encode-fn))
         search-fn (or search-fn default-ddf-resource-search-fn)
-        editor-dependencies (or editor-dependencies [])
-        dependencies-fn (or dependencies-fn (make-ddf-dependencies-fn ddf-type editor-dependencies))
+        dependencies-fn (or dependencies-fn (make-ddf-dependencies-fn ddf-type))
         built-pb-class (or built-pb-class ddf-type)
         args (-> args
-                 (dissoc :editor-dependencies :read-defaults :pb-encode-fn)
+                 (dissoc :read-defaults :pb-encode-fn)
                  (assoc :textual? true
                         :dependencies-fn dependencies-fn
                         :read-fn read-fn
@@ -478,7 +449,7 @@
   (with-open [setting-reader (io/reader readable)]
     (settings-core/parse-settings setting-reader)))
 
-(defn register-settings-resource-type [workspace & {:keys [ext node-type load-fn meta-settings icon view-types tags tag-opts label] :as args}]
+(defn register-settings-resource-type [workspace & {:keys [meta-settings dependencies-fn] :as args}]
   {:pre [(seqable? meta-settings)]}
   (let [write-fn (comp #(settings-core/settings->str % meta-settings :multi-line-list)
                        settings-core/settings-with-value)
@@ -486,7 +457,7 @@
                :textual? true
                :read-fn read-settings
                :write-fn write-fn
-               :dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings)
+               :dependencies-fn (or dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings))
                :search-fn settings-core/raw-settings-search-fn
                :test-info {:type :settings
                            :meta-settings meta-settings})]

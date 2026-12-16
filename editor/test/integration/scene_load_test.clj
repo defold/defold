@@ -19,6 +19,7 @@
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-tab :as editor-tab]
             [editor.fs :as fs]
             [editor.geom :as geom]
@@ -98,7 +99,10 @@
 
                       :dependencies-fn
                       (fn scene-dependencies [_read-opts _resource source-value]
-                        (:dependencies source-value []))
+                        (dependency-classifications/add
+                          {}
+                          :dependency
+                          (:dependencies source-value)))
 
                       :load-fn
                       (fn load-scene [{:keys [proj-path->resource-node-id]} {:keys [node-id resource source-value]}]

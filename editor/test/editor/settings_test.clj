@@ -103,24 +103,24 @@
     (is (identical? default-resource
                     (settings-core/get-setting-or-default meta-settings [] ["section" "key"])))))
 
-;; Default resources are dependencies in every read mode unless the setting
+;; Default resources are dependencies unless the setting
 ;; has an explicit value, including an explicitly empty resource.
 (deftest settings-dependencies-use-unoverridden-defaults
   (with-clean-system
     (let [workspace (test-util/setup-workspace! "test/resources/empty_project")
           read-opts (workspace/make-read-opts (g/now) workspace)
           game-project (workspace/find-resource workspace "/game.project")
-          path ["bootstrap" "render"]
-          default-render "/builtins/render/default.render"
-          dependencies-fn (settings-core/make-settings-dependencies-fn
-                            [{:path path :type :resource :default default-render}])]
-      (doseq [read-opts [read-opts
-                         (assoc read-opts :include-editor-dependencies false)
-                         (assoc read-opts :include-editor-dependencies true)]]
-        (testing (str (select-keys read-opts [:include-editor-dependencies]))
-          (are [raw-settings expected] (= expected (dependencies-fn read-opts game-project raw-settings))
-            [] [default-render]
-            [{:path path}] [default-render]
-            [{:path path :value "custom.renderc"}] ["/custom.render"]
-            [{:path path :value ""}] []
-            [{:path path :value nil}] []))))))
+          setting-path ["bootstrap" "render"]
+          default-render-proj-path "/builtins/render/default.render"
+
+          dependencies-fn
+          (settings-core/make-settings-dependencies-fn
+            [{:path setting-path
+              :type :resource
+              :default default-render-proj-path}])]
+      (are [raw-settings expected] (= expected (dependencies-fn read-opts game-project raw-settings))
+        [] {default-render-proj-path #{:dependency}}
+        [{:path setting-path}] {default-render-proj-path #{:dependency}}
+        [{:path setting-path :value "custom.renderc"}] {"/custom.render" #{:dependency}}
+        [{:path setting-path :value ""}] {}
+        [{:path setting-path :value nil}] {}))))

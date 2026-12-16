@@ -22,6 +22,7 @@
             [editor.colors :as colors]
             [editor.core :as core]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-extensions.coerce :as coerce]
             [editor.editor-extensions.graph :as ext-graph]
             [editor.editor-extensions.node-types :as node-types]
@@ -4749,26 +4750,24 @@
 
 (defn gui-scene-dependencies [read-opts owner-resource scene-desc]
   {:pre [(map? scene-desc)]} ; Gui$SceneDesc in map format.
-  (let [default-dependencies (default-gui-scene-dependencies-fn read-opts owner-resource scene-desc)]
-    (if-not (or (:include-editor-dependencies read-opts)
-                (coll/any? scene-node-desc-uses-default-font?
-                           (:nodes scene-desc))
-                (coll/any? layout-node-desc-uses-default-font?
-                           (e/mapcat :nodes
-                                     (:layouts scene-desc))))
-      default-dependencies
-      (into []
-            (distinct)
-            (conj default-dependencies default-font-proj-path)))))
+  (let [resolve-proj-path-fn (:resolve-proj-path-fn read-opts)
 
-(defn gui-scene-prerequisites [read-opts owner-resource scene-desc]
-  (let [resolve-proj-path-fn (:resolve-proj-path-fn read-opts)]
-    (coll/into-> (:nodes scene-desc) []
-      (filter #(= :type-template (:type %)))
-      (keep :template)
-      (remove coll/empty?)
-      (map #(resolve-proj-path-fn owner-resource %))
-      (distinct))))
+        template-proj-paths
+        (coll/into-> (:nodes scene-desc) :eduction
+          (filter #(= :type-template (:type %)))
+          (keep :template)
+          (remove coll/empty?)
+          (map #(resolve-proj-path-fn owner-resource %)))
+
+        default-font-classifications
+        (if (or (coll/any? scene-node-desc-uses-default-font? (:nodes scene-desc))
+                (coll/any? layout-node-desc-uses-default-font?
+                           (e/mapcat :nodes (:layouts scene-desc))))
+          #{:dependency :editor-dependency}
+          #{:editor-dependency})]
+    (-> (default-gui-scene-dependencies-fn read-opts owner-resource scene-desc)
+        (dependency-classifications/add :prerequisite template-proj-paths)
+        (update default-font-proj-path coll/merge default-font-classifications))))
 
 (defn- register [workspace def]
   (let [ext (:ext def)
@@ -4781,7 +4780,6 @@
           :build-ext (:build-ext def)
           :node-type GuiSceneNode
           :ddf-type (:pb-class def)
-          :prerequisites-fn gui-scene-prerequisites
           :dependencies-fn gui-scene-dependencies
           :load-fn load-gui-scene
           :allow-unloaded-use false ; Sort of works, but disabled until we can fix the file formats to not include all nodes imported from templates.

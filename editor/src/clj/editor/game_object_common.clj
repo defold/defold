@@ -15,6 +15,7 @@
 (ns editor.game-object-common
   (:require [dynamo.graph :as g]
             [editor.build-target :as bt]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
             [editor.localization :as localization]
@@ -163,62 +164,53 @@
   (when (not-empty duplicate-ids)
     (g/->error node-id :build-targets :fatal nil (localization/message "error.non-unique-ids" {"ids" (localization/and-list (vec duplicate-ids))}))))
 
-(defn- embedded-component-desc->dependencies [dependencies-key type-ext->resource-type read-opts owner-resource {:keys [id type data] :as _embedded-component-desc}]
+(defn- embedded-component-desc->dependencies [type-ext->resource-type read-opts owner-resource {:keys [id type data] :as _embedded-component-desc}]
   ;; If sanitation failed (due to a corrupt file), the embedded data might still
   ;; be a string. In that case we report no dependencies. The load-fn will
   ;; eventually mark our resource node as defective, so it doesn't matter.
   (when (map? data)
-    (let [component-resource-type (type-ext->resource-type type)
-          component-dependencies-fn (dependencies-key component-resource-type)]
-      (when component-dependencies-fn
-        (try
-          (component-dependencies-fn read-opts owner-resource data)
-          (catch Exception error
-            (if (= :prerequisites-fn dependencies-key)
-              (throw (ex-info (format "Couldn't determine prerequisites for embedded component '%s'." id)
-                              {:embedded-component-id id}
-                              error))
-              (do
-                (log/warn :msg (format "Couldn't determine dependencies for embedded component '%s'." id) :exception error)
-                nil))))))))
+    (when-let [dependencies-fn (:dependencies-fn (type-ext->resource-type type))]
+      (try
+        (dependency-classifications/scan read-opts dependencies-fn owner-resource data)
+        (catch Exception error
+          (throw
+            (ex-info
+              (format "Couldn't determine dependencies for embedded component '%s'." id)
+              {:embedded-component-id id}
+              error)))))))
 
 (defonce ^:private default-game-object-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$PrototypeDesc))
 
 (defn game-object-dependencies-fn [read-opts owner-resource prototype-desc]
   {:pre [(map? prototype-desc)]} ; GameObject$PrototypeDesc in map format.
-  (let [existing-proj-path-fn (:existing-proj-path-fn read-opts)
-        editable->type-ext->resource-type (:editable->type-ext->resource-type read-opts)
-        editable (resource/editable-resource? owner-resource)
-        type-ext->resource-type (editable->type-ext->resource-type editable)]
-    (into []
-          (comp cat
-                (distinct))
-          [(default-game-object-dependencies-fn read-opts owner-resource prototype-desc)
-           (prototype-desc->referenced-property-resources prototype-desc existing-proj-path-fn)
-           (coll/into-> (:embedded-components prototype-desc) :eduction
-             (mapcat #(embedded-component-desc->dependencies :dependencies-fn type-ext->resource-type read-opts owner-resource %)))])))
+  (let [{:keys [editable->type-ext->resource-type existing-proj-path-fn proj-path->resource-type resolve-proj-path-fn]}
+        read-opts
 
-(defn game-object-prerequisites [read-opts owner-resource prototype-desc]
-  (let [resolve-proj-path (:resolve-proj-path-fn read-opts)
-        proj-path->resource-type (:proj-path->resource-type read-opts)
-        editable->type-ext->resource-type (:editable->type-ext->resource-type read-opts)
         editable (resource/editable-resource? owner-resource)
-        type-ext->resource-type (editable->type-ext->resource-type editable)]
-    (into []
-          (comp cat
-                (distinct))
-          [(coll/into-> (:components prototype-desc) :eduction
-             (keep :component)
-             (remove coll/empty?)
-             (map #(resolve-proj-path owner-resource %))
-             (filter (fn [proj-path]
-                       (let [resource-type (proj-path->resource-type proj-path)]
-                         (or (resource/overridable-resource-type? resource-type)
-                             ;; Migration hooks can read the referenced component,
-                             ;; such as the legacy scale stored in label resources.
-                             (get-in resource-type [:tag-opts :component :alter-referenced-component-fn]))))))
-           (coll/into-> (:embedded-components prototype-desc) :eduction
-             (mapcat #(embedded-component-desc->dependencies :prerequisites-fn type-ext->resource-type read-opts owner-resource %)))])))
+        type-ext->resource-type (editable->type-ext->resource-type editable)
+
+        property-proj-paths
+        (prototype-desc->referenced-property-resources prototype-desc existing-proj-path-fn)
+
+        prerequisite-proj-paths
+        (coll/into-> (:components prototype-desc) :eduction
+          (keep :component)
+          (remove coll/empty?)
+          (map #(resolve-proj-path-fn owner-resource %))
+          (filter (fn [proj-path]
+                    (let [resource-type (proj-path->resource-type proj-path)]
+                      (or (resource/overridable-resource-type? resource-type)
+                          ;; Migration hooks can read the referenced component,
+                          ;; such as the legacy scale stored in label resources.
+                          (get-in resource-type [:tag-opts :component :alter-referenced-component-fn]))))))
+
+        dependency-classifications
+        (-> (default-game-object-dependencies-fn read-opts owner-resource prototype-desc)
+            (dependency-classifications/add :dependency property-proj-paths)
+            (dependency-classifications/add :prerequisite prerequisite-proj-paths))]
+    (coll/reduce-> (:embedded-components prototype-desc) dependency-classifications
+      (keep #(embedded-component-desc->dependencies type-ext->resource-type read-opts owner-resource %))
+      (partial coll/merge-with into))))
 
 (defn embedded-component-instance-data [build-resource embedded-component-desc pose]
   {:pre [(workspace/build-resource? build-resource)

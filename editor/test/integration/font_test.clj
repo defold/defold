@@ -664,12 +664,12 @@
           digest (g/node-value node-id :disk-sha256)]
       (is (= (resource/resource->sha256-hex (resource-node/resource node-id)) digest))
       (is (= {:font-source-size 16 :texture-file-name "texture.png"} (g/node-value node-id :source-value)))
-      (is (= ["/texture.png"] (g/node-value node-id :dependency-proj-paths)))
+      (is (= {"/texture.png" #{:dependency}} (g/node-value node-id :dependency-classifications)))
       (is (g/shell-node? (g/node-by-id node-id)))
       (is (= 16 (g/node-value node-id :font-source-size)))
       (is (not (g/shell-node? (g/node-by-id node-id))))
-      (g/invalidate-outputs! [(g/endpoint node-id :dependency-proj-paths)])
-      (is (= ["/texture.png"] (g/node-value node-id :dependency-proj-paths)))
+      (g/invalidate-outputs! [(g/endpoint node-id :dependency-classifications)])
+      (is (= {"/texture.png" #{:dependency}} (g/node-value node-id :dependency-classifications)))
       (testing "We don't have the unneeded source-value, only the disk-sha256."
         (is (= (coll/pair nil digest)
                (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))))
@@ -678,7 +678,7 @@
             error (g/node-value node-id :disk-sha256)]
         (is (g/error-value? error))
         (is (= error (g/node-value node-id :source-value)))
-        (is (g/error-value? (g/node-value node-id :dependency-proj-paths)))
+        (is (g/error-value? (g/node-value node-id :dependency-classifications)))
         (is (g/shell-node? (g/node-by-id node-id)))))))
 
 ;; Bulk reads and shells report the same texture as the loaded bitmap font,
@@ -687,26 +687,31 @@
   (test-util/with-loaded-project "test/resources/reload_unchanged_project"
     (let [read-opts (workspace/make-read-opts (g/now) workspace)]
       (doseq [directory ["/editable" "/non-editable"]]
-        (let [font-path (str directory "/bitmap-font.fnt")
-              node-id (test-util/resource-node project font-path)
+        (let [font-proj-path (str directory "/bitmap-font.fnt")
+              node-id (test-util/resource-node project font-proj-path)
               font-resource (resource-node/resource node-id)
-              expected-paths [(str directory "/white.png")]
+
+              expected-classifications
+              {(str directory "/white.png") #{:dependency}}
 
               load-info
               (project/read-node-load-info read-opts node-id font-resource)]
-          (is (= expected-paths (:dependency-proj-paths load-info)))
-          (is (= expected-paths (g/node-value node-id :dependency-proj-paths)))
+          (is (= expected-classifications (:dependency-classifications load-info)))
+          (is (= expected-classifications (g/node-value node-id :dependency-classifications)))
           (is (g/shell-node? (g/node-by-id node-id)))
           (g/materialize-node! node-id)
-          (g/invalidate-outputs! [(g/endpoint node-id :dependency-proj-paths)])
-          (is (= expected-paths (g/node-value node-id :dependency-proj-paths))))))
+          (g/invalidate-outputs! [(g/endpoint node-id :dependency-classifications)])
+          (is (= expected-classifications (g/node-value node-id :dependency-classifications))))))
     (let [node-id (test-util/resource-node project "/editable/bitmap-font.fnt")
-          other-path "/non-editable/white.png"
-          other-texture (workspace/find-resource workspace other-path)]
+          other-texture-proj-path "/non-editable/white.png"
+
+          other-texture
+          (workspace/find-resource workspace other-texture-proj-path)]
       (prop! node-id :texture other-texture)
-      (is (= [other-path] (g/node-value node-id :dependency-proj-paths)))
+      (is (= {other-texture-proj-path #{:dependency}}
+             (g/node-value node-id :dependency-classifications)))
       (prop! node-id :texture nil)
-      (is (nil? (g/node-value node-id :dependency-proj-paths))))))
+      (is (= {} (g/node-value node-id :dependency-classifications))))))
 
 (deftest bmfont-uses-glyph-bank-native-rich-text-preview
   (test-util/with-loaded-project "test/resources/reload_unchanged_project"

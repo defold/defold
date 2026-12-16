@@ -92,31 +92,41 @@
                (mapv #(Byte/toUnsignedInt (.get rendered-pixel ^int %)) (range 4))))
         (is (= GL3/GL_NO_ERROR (.glGetError gl)))))))
 
-(defn- gui-scene-dependencies [workspace read-opts scene-desc]
+(defn- gui-scene-dependency-classifications [workspace read-opts scene-desc]
   (let [resource (workspace/make-memory-resource workspace :editable "gui" scene-desc)]
-    (vec
-      (sort
-        (gui/gui-scene-dependencies
-          read-opts
-          resource
-          scene-desc)))))
+    (gui/gui-scene-dependencies read-opts resource scene-desc)))
 
+;; The editor always needs the default font. A text node can also make it
+;; a dependency of the built scene, while templates are also prerequisites.
 (deftest gui-scene-editor-dependencies-test
   (test-util/with-loaded-project "test/resources/empty_project"
-    (let [basis (g/now)
-          read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies true)
-          gui-scene-dependencies (partial gui-scene-dependencies workspace read-opts)]
-      (testing "Empty scene depends on default resources needed by the editor."
-        (is (= ["/builtins/fonts/default.font"
-                "/builtins/materials/gui.material"]
-               (gui-scene-dependencies
-                 {})))))))
+    (let [read-opts (workspace/make-read-opts (g/now) workspace)
+
+          dependency-classifications
+          #(gui-scene-dependency-classifications workspace read-opts %)]
+      (is (= {"/builtins/fonts/default.font" #{:editor-dependency}
+              "/builtins/materials/gui.material" #{:dependency}}
+             (dependency-classifications {})))
+      (is (= {"/builtins/fonts/default.font" #{:dependency :editor-dependency}
+              "/builtins/materials/gui.material" #{:dependency}
+              "/template.gui" #{:dependency :prerequisite}}
+             (dependency-classifications
+               {:nodes [{:type :type-text}
+                        {:type :type-template :template "/template.gui"}]}))))))
 
 (deftest gui-scene-dependencies-test
   (test-util/with-loaded-project "test/resources/empty_project"
     (let [basis (g/now)
-          read-opts (workspace/make-read-opts basis workspace :include-editor-dependencies false)
-          gui-scene-dependencies (partial gui-scene-dependencies workspace read-opts)]
+          read-opts (workspace/make-read-opts basis workspace)
+
+          gui-scene-dependencies
+          (fn gui-scene-dependencies [scene-desc]
+            (->> (gui-scene-dependency-classifications workspace read-opts scene-desc)
+                 (keep (fn [[proj-path classifications]]
+                         (when (contains? classifications :dependency)
+                           proj-path)))
+                 (sort)
+                 (vec)))]
       (testing "Empty scene."
         (is (= ["/builtins/materials/gui.material"]
                (gui-scene-dependencies

@@ -20,6 +20,7 @@
             [editor.code.script-compilation :as script-compilation]
             [editor.code.script-intelligence :as script-intelligence]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.graph-util :as gu]
             [editor.localization :as localization]
             [editor.lsp :as lsp]
@@ -745,15 +746,16 @@
         script-property-resource-proj-paths
         (coll/into-> (:script-properties lua-info) :eduction
           (filter #(= :script-property-type-resource (:type %)))
-          (keep :value))
+          (map :value)
+          (filter resource/proj-path?))
 
         required-module-proj-paths
         (coll/into-> (:modules lua-info) :eduction
           xform-required-modules-to-proj-paths)]
 
-    (coll/into-> [required-module-proj-paths script-property-resource-proj-paths] []
-      cat
-      (distinct))))
+    (-> {}
+        (dependency-classifications/add :dependency required-module-proj-paths)
+        (dependency-classifications/add :dependency script-property-resource-proj-paths))))
 
 (defn- additional-load-fn [{:keys [code-preprocessor script-intelligence]} {self :node-id}]
   (e/concat

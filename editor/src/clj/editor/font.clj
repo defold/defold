@@ -1425,8 +1425,9 @@
 
 (defn- bitmap-font-source-dependencies
   [{:keys [resolve-proj-path-fn]} owner-resource {:keys [texture-file-name]}]
-  (when texture-file-name
-    [(resolve-proj-path-fn owner-resource texture-file-name)]))
+  (if texture-file-name
+    {(resolve-proj-path-fn owner-resource texture-file-name) #{:dependency}}
+    {}))
 
 (g/defnode BitmapFontSourceNode
   (inherits resource-node/ResourceNode)
@@ -2155,14 +2156,18 @@
         "id" (rt/->lua (id/gen "style" (g/node-value parent-node-id :style-names evaluation-context))))
       (ext-graph/attachment->set-tx-steps child-node-id rt project evaluation-context)))
 
-(defn font-prerequisites [read-opts owner-resource font-desc]
+(def ^:private default-font-dependencies-fn (resource-node/make-ddf-dependencies-fn Font$FontDesc))
+
+(defn- font-dependencies [read-opts owner-resource font-desc]
   ;; Bitmap fonts require the source BitmapFontSourceNode to be materialized
   ;; before the FontNode size property can be accessed.
   (let [{:keys [resolve-proj-path-fn]} read-opts
-        font-source-proj-path (resolve-proj-path-fn owner-resource (:font font-desc))
-        font-source-type-ext (resource/filename->type-ext font-source-proj-path)]
-    (when (= "fnt" font-source-type-ext)
-      [font-source-proj-path])))
+
+        font-source-proj-path
+        (resolve-proj-path-fn owner-resource (:font font-desc))]
+    (cond-> (default-font-dependencies-fn read-opts owner-resource font-desc)
+      (= "fnt" (resource/filename->type-ext font-source-proj-path))
+      (update font-source-proj-path coll/conj-set :prerequisite))))
 
 (defn register-resource-types [workspace]
   (into
@@ -2186,7 +2191,7 @@
        :node-type FontNode
        :ddf-type Font$FontDesc
        :editor-dependencies ["/builtins/fonts/font-vector.vp" "/builtins/fonts/font-vector.fp"]
-       :prerequisites-fn font-prerequisites
+       :dependencies-fn font-dependencies
        :load-fn load-font
        :sanitize-fn sanitize-font
        :icon font-icon

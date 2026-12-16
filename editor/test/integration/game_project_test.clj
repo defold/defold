@@ -17,6 +17,7 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.fs :as fs]
             [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
@@ -146,46 +147,62 @@
 
 ;; /game.project discovers non-defective .properties prerequisites without
 ;; reading their metadata. A deleted file can stay connected after sync.
-(deftest game-project-prerequisite-paths-test
+(deftest game-project-prerequisite-proj-paths-test
   (test-util/with-temp-project-content
     {"/broken.properties" "[sample]\nwrong.extra.more = 1"}
     (let [game-project (test-util/resource-node project "/game.project")
           broken (test-util/resource-node project "/broken.properties")
-          paths (g/node-value game-project :prerequisite-proj-paths)]
-      (is (= ["/broken.properties"] paths))
+
+          dependency-classifications
+          (g/node-value game-project :dependency-classifications)
+
+          prerequisite-proj-paths
+          (fn prerequisite-proj-paths []
+            (->> (g/node-value game-project :dependency-classifications)
+                 (dependency-classifications/prerequisite-proj-paths)
+                 (set)))]
+      (is (= #{:prerequisite}
+             (dependency-classifications "/broken.properties")))
+      (is (= #{:dependency}
+             (dependency-classifications "/builtins/render/default.render")))
       (doseq [node-id [game-project broken]]
-        (is (g/shell-node? (g/node-by-id node-id)))
-        (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))))
+        (is (g/shell-node? (g/node-by-id node-id))))
+      (is (nil? (g/raw-property-value (g/now) broken :source-value+disk-sha256)))
 
-      (test-util/write-file-resource! workspace "/unrelated.txt" "")
-      (workspace/resource-sync! workspace)
-      (is (identical? paths (g/node-value game-project :prerequisite-proj-paths)))
-
-      (g/node-value game-project :source-value)
+      (is (identical? dependency-classifications
+                      (g/node-value game-project :dependency-classifications)))
       (g/materialize-node! game-project)
       (is (resource-node/loaded? (g/now) broken))
       (is (g/error-value? (g/node-value broken :proj-path+meta-info)))
-      (is (= paths (g/node-value game-project :prerequisite-proj-paths)))
+      (is (= #{"/broken.properties"} (prerequisite-proj-paths)))
+
+      ;; Sync can materialize /game.project, so check cache reuse once its
+      ;; settings come from the connected settings node.
+      (let [loaded-dependency-classifications
+            (g/node-value game-project :dependency-classifications)]
+        (test-util/write-file-resource! workspace "/unrelated.txt" "")
+        (workspace/resource-sync! workspace)
+        (is (identical? loaded-dependency-classifications
+                        (g/node-value game-project :dependency-classifications))))
 
       (test-util/write-file-resource! workspace "/added.properties" "")
       (workspace/resource-sync! workspace)
-      (is (= #{"/broken.properties" "/added.properties"}
-             (set (g/node-value game-project :prerequisite-proj-paths))))
+      (is (= #{"/broken.properties" "/added.properties"} (prerequisite-proj-paths)))
       (test-util/move-file! workspace "/added.properties" "/renamed.properties")
       (io/delete-file (test-util/file workspace "/broken.properties"))
       (workspace/resource-sync! workspace)
       (is (g/defective? broken))
-      (is (= ["/renamed.properties"] (g/node-value game-project :prerequisite-proj-paths)))
+      (is (= #{"/renamed.properties"} (prerequisite-proj-paths)))
       (test-util/move-file! workspace "/renamed.properties" "/renamed.txt")
-      (is (nil? (g/node-value game-project :prerequisite-proj-paths)))
+      (is (= #{} (prerequisite-proj-paths)))
 
       (test-util/write-file-resource! workspace "/broken.properties" "")
       (workspace/resource-sync! workspace)
-      (is (= ["/broken.properties"] (g/node-value game-project :prerequisite-proj-paths)))
+      (is (= #{"/broken.properties"} (prerequisite-proj-paths)))
 
       (testing "A defective .properties file can still exist on disk."
         (g/mark-defective! (test-util/resource-node project "/broken.properties") (g/error-fatal "Read failed"))
-        (is (nil? (g/node-value game-project :prerequisite-proj-paths)))))))
+        (is (= #{} (prerequisite-proj-paths)))))))
 
 ;; Only /game.project preloads .properties in shell and batch loading.
 ;; Other .project files can still read their settings metadata on demand.
@@ -195,18 +212,23 @@
      "/nested/game.project" "[project]\ntitle = Nested"
      "/nested/game.properties" "[sample]\nlimit.type = integer\nlimit.default = 42"}
     (let [read-opts
-          (workspace/make-read-opts (g/now) workspace :include-editor-dependencies true)]
-      (doseq [[proj-path expected] [["/game.project" ["/nested/game.properties"]]
-                                    ["/other.project" nil]
-                                    ["/nested/game.project" nil]]]
+          (workspace/make-read-opts (g/now) workspace)]
+      (doseq [[proj-path expected]
+              [["/game.project" #{"/nested/game.properties"}]
+               ["/other.project" #{}]
+               ["/nested/game.project" #{}]]]
         (testing proj-path
           (let [node-id (test-util/resource-node project proj-path)
                 resource (resource-node/resource node-id)
 
                 node-load-info
-                (project/read-node-load-info read-opts node-id resource)]
-            (is (= expected (g/node-value node-id :prerequisite-proj-paths)))
-            (is (= expected (:prerequisite-proj-paths node-load-info)))))))
+                (project/read-node-load-info read-opts node-id resource)
+
+                dependency-classifications
+                (g/node-value node-id :dependency-classifications)]
+            (is (= expected
+                   (set (dependency-classifications/prerequisite-proj-paths dependency-classifications))))
+            (is (= dependency-classifications (:dependency-classifications node-load-info)))))))
     (let [nested-project
           (test-util/resource-node project "/nested/game.project")
 
