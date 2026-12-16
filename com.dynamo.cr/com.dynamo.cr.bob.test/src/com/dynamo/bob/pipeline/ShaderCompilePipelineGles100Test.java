@@ -689,7 +689,7 @@ public class ShaderCompilePipelineGles100Test {
         assertDisabledOperationRemoved("texelFetch(col, ivec2(0), 0)");
     }
 
-    private String compileLoopWithOptionalOperation(String enabled, String operation) throws Exception {
+    private String compileLoopWithOptionalOperation(String flag, String operation) throws Exception {
         // The accumulator forces the ES 1.00 retry. Keep col active even when the operation is dead.
         return compileProgram(POSITION_VERTEX, """
                 #version 140
@@ -697,23 +697,23 @@ public class ShaderCompilePipelineGles100Test {
                 uniform sampler2D col;
                 out vec4 color;
                 void main() {
-                    bool enabled = false;
-                    if (info.x > 0.5) enabled = %s;
+                    %s
                     vec4 total = texture(col, gl_FragCoord.xy);
                     for (int i = 0; i < 8; ++i) {
                         if (i >= int(info.w)) break;
                         total += taps[i];
                     }
                     color = total;
-                    if (enabled) color *= %s;
+                    %s
                 }
-                """.formatted(enabled, operation));
+                """.formatted(flag, operation));
     }
 
     // A disabled derivative must not require a WebGL 1 extension after the loop retry.
     @Test
     public void testGles100RetryRemovesDisabledDerivative() throws Exception {
-        String fragment = compileLoopWithOptionalOperation("false", "dFdx(gl_FragCoord.x)");
+        String fragment = compileLoopWithOptionalOperation("bool enabled = false; if (info.x > 0.5) enabled = false;",
+                "if (enabled) color *= dFdx(gl_FragCoord.x);");
         assertFalse(fragment, fragment.contains("GL_OES_standard_derivatives"));
         assertFalse(fragment, fragment.contains("dFdx"));
     }
@@ -721,16 +721,61 @@ public class ShaderCompilePipelineGles100Test {
     // A disabled textureLod on a live sampler must not add an extension during the retry.
     @Test
     public void testGles100RetryRemovesDisabledTextureLod() throws Exception {
-        String fragment = compileLoopWithOptionalOperation("false", "textureLod(col, gl_FragCoord.xy, 1.0)");
+        String fragment = compileLoopWithOptionalOperation("bool enabled = false; if (info.x > 0.5) enabled = false;",
+                "if (enabled) color *= textureLod(col, gl_FragCoord.xy, 1.0);");
         assertFalse(fragment, fragment.contains("GL_EXT_shader_texture_lod"));
         assertFalse(fragment, fragment.contains("texture2DLodEXT"));
+        assertTrue(fragment, fragment.contains("texture2D(col,"));
+    }
+
+    // The analysis creates a false constant when the original shader contains only true.
+    @Test
+    public void testGles100RetryFoldsNegatedFlag() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("bool disabled = true; if (info.x > 0.5) disabled = true;",
+                "if (!disabled) color *= textureLod(col, gl_FragCoord.xy, 1.0);");
+        assertFalse(fragment, fragment.contains("GL_EXT_shader_texture_lod"));
+        assertTrue(fragment, fragment.contains("texture2D(col,"));
+    }
+
+    // An integer flag needs no boolean literal in the original SPIR-V, but can still disable a derivative.
+    @Test
+    public void testGles100RetryFoldsIntegerFlag() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("int enabled = 0; if (info.x > 0.5) enabled = 0;",
+                "if (enabled != 0) color *= dFdx(gl_FragCoord.x);");
+        assertFalse(fragment, fragment.contains("GL_OES_standard_derivatives"));
+    }
+
+    // Both branch directions can become constant. A dead texelFetch must not fail compilation.
+    @Test
+    public void testGles100RetryFoldsBothDirections() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("int mode = 0; if (info.x > 0.5) mode = 0;",
+                "if (mode == 0) color *= info.y; else color *= texelFetch(col, ivec2(0), 0);\n" +
+                "if (mode != 0) color *= texelFetch(col, ivec2(1), 0);");
+        assertTrue(fragment, fragment.contains("info.y"));
+    }
+
+    // A constant boolean mask in mix selects a value without emitting a conditional branch.
+    @Test
+    public void testGles100RetryFoldsDisabledSelection() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("bool enabled = false; if (info.x > 0.5) enabled = false;",
+                "color = mix(total, textureLod(col, gl_FragCoord.xy, 1.0), bvec4(enabled));");
+        assertFalse(fragment, fragment.contains("GL_EXT_shader_texture_lod"));
+    }
+
+    // A mixed mask needs components from both inputs, even when the mask is constant.
+    @Test
+    public void testGles100RetryKeepsPartialSelection() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("bool enabled = false; if (info.x > 0.5) enabled = false;",
+                "color = mix(total, textureLod(col, gl_FragCoord.xy, 1.0), bvec4(enabled, true, enabled, true));");
+        assertTrue(fragment, fragment.contains("texture2DLodEXT"));
         assertTrue(fragment, fragment.contains("texture2D(col,"));
     }
 
     // A runtime flag can enable the operation, so the retry must preserve its extension.
     @Test
     public void testGles100RetryKeepsConditionalTextureLod() throws Exception {
-        String fragment = compileLoopWithOptionalOperation("true", "textureLod(col, gl_FragCoord.xy, 1.0)");
+        String fragment = compileLoopWithOptionalOperation("bool enabled = false; if (info.x > 0.5) enabled = true;",
+                "if (enabled) color *= textureLod(col, gl_FragCoord.xy, 1.0);");
         assertTrue(fragment, fragment.contains("GL_EXT_shader_texture_lod : require"));
         assertTrue(fragment, fragment.contains("texture2DLodEXT"));
     }
@@ -755,24 +800,25 @@ public class ShaderCompilePipelineGles100Test {
                 """, "loop-index");
     }
 
-    // Use a value selection instead of a branch to exercise the reflection
-    // guard even after the retry folds constant branch conditions.
-    private static String loopWithDisabledBinding(String declarations, String writeResult) {
+    // Both arms overwrite the initial value. Only the full optimizer removes
+    // the initial read, so this still exercises the retry's reflection guard.
+    private static String loopWithDisabledBinding(String declarations, String initialValue, String writeResult) {
         return """
                 #version 140
                 uniform LightBuffer { vec4 lights[8]; vec4 info; };
                 %s
                 void main() {
-                    bool enabled = false;
-                    if (info.x > 0.5) enabled = false;
+                    vec4 result = %s;
                     vec4 total = info;
                     for (int i = 0; i < 8; ++i) {
                         if (i >= int(info.w)) break;
                         total += lights[i];
                     }
+                    if (info.x > 0.5) result = total;
+                    else result = total.wzyx;
                     %s
                 }
-                """.formatted(declarations, writeResult);
+                """.formatted(declarations, initialValue, writeResult);
     }
 
     // Checks that the retry cannot restore a sampler missing from shared reflection.
@@ -780,7 +826,7 @@ public class ShaderCompilePipelineGles100Test {
     public void testGles100RejectsUnreflectedSampler() throws Exception {
         String fs = loopWithDisabledBinding(
                 "uniform sampler2D optionalMap; out vec4 color;",
-                "color = mix(total, texture(optionalMap, gl_FragCoord.xy), bvec4(enabled));");
+                "texture(optionalMap, gl_FragCoord.xy)", "color = result;");
         assertRejectedProgram(POSITION_VERTEX, fs, "sampler 'optionalMap'");
     }
 
@@ -795,7 +841,7 @@ public class ShaderCompilePipelineGles100Test {
                 """;
         String fs = loopWithDisabledBinding(
                 "uniform FragmentParams { vec4 dead; } params; out vec4 color;",
-                "color = mix(total, params.dead, bvec4(enabled));");
+                "params.dead", "color = result;");
         assertRejectedProgram(vs, fs, "uniform block 'FragmentParams'");
     }
 
@@ -804,7 +850,7 @@ public class ShaderCompilePipelineGles100Test {
     public void testGles100RejectsUnreflectedFragmentInput() throws Exception {
         String fs = loopWithDisabledBinding(
                 "in vec4 optional; out vec4 color;",
-                "color = mix(total, optional, bvec4(enabled));");
+                "optional", "color = result;");
         assertRejectedProgram(POSITION_VERTEX, fs, "fragment input 'optional'");
     }
 
@@ -813,7 +859,7 @@ public class ShaderCompilePipelineGles100Test {
     public void testGles100RejectsUnreflectedVertexAttribute() throws Exception {
         String vs = loopWithDisabledBinding(
                 "in vec4 position; in vec4 optional;",
-                "gl_Position = mix(position * total, optional, bvec4(enabled));");
+                "optional", "gl_Position = position * result;");
         assertRejectedProgram(vs, COLOR_FRAGMENT, "vertex attribute 'optional'");
     }
 

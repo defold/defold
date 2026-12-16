@@ -123,8 +123,8 @@ and `gl_FragData`.
 Bob reports validation errors in legacy GLSL immediately. For a failing stage
 generated from SPIR-V, Bob reruns `spirv-opt` on that stage's original SPIR-V.
 Bob uses `--ssa-rewrite` and `--ccp` on a separate copy to identify constant
-branches. It copies only proven boolean conditions back to the retry input so
-disabled operations do not add extension requirements. The ES 2.0 passes keep
+conditions. It applies the proven values to the original branches and selects
+so disabled operations do not add extension requirements. The ES 2.0 passes keep
 function inlining for uniform array indexing and omit `--ssa-rewrite` and
 `--merge-blocks` to keep assignments out of the loop increment.
 Bob rejects a retry that still fails validation or introduces a vertex attribute,
