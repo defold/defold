@@ -23,6 +23,7 @@
     #  include <errno.h>
     #elif defined(__EMSCRIPTEN__)
     #  include <unistd.h>
+    #  include <errno.h>
     #else
     #  include <errno.h>
     #endif
@@ -218,7 +219,6 @@ union SaveLoadBuffer
         }
         uint32_t n_used = CheckTable(L, buffer, table_size, 2);
 
-#if !defined(__EMSCRIPTEN__)
         FILE* file = fopen(tmp_filename, "wb");
         if (!file)
         {
@@ -252,34 +252,12 @@ union SaveLoadBuffer
 
         if (dmSys::Rename(filename, tmp_filename) != dmSys::RESULT_OK)
         {
+            dmSys::Unlink(tmp_filename);
             return luaL_error(L, "Could not rename %s to the file %s.", tmp_filename, filename);
         }
 
         lua_pushboolean(L, result);
         return 1;
-
-#else // __EMSCRIPTEN__
-
-        FILE* file = fopen(filename, "wb");
-        if (!file)
-        {
-            Sys_FreeTableSerializationBuffer(buffer);
-            return luaL_error(L, "Could not write to the file %s.", filename);
-        }
-
-        bool result = fwrite(buffer, 1, n_used, file) == n_used;
-        result = (fclose(file) == 0) && result;
-        Sys_FreeTableSerializationBuffer(buffer);
-
-        if (!result)
-        {
-            dmSys::Unlink(filename);
-            return luaL_error(L, "Could not write to the file %s.", filename);
-        }
-
-        lua_pushboolean(L, result);
-        return 1;
-#endif
     }
 
 

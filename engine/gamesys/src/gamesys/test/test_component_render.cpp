@@ -2464,7 +2464,10 @@ TEST(ComponentRender, AcceptedOverlappingFramesKeepSnapshotViewsIsolated)
         fixture.m_Probe.m_ReleaseDraw = true;
         dmConditionVariable::Broadcast(fixture.m_Probe.m_Changed);
         dmMutex::Unlock(fixture.m_Probe.m_Mutex);
-        ASSERT_EQ(dmRender::RENDER_FRAME_PUMP_CONSUMED, WaitPump(&executor));
+
+        // Wait for render-thread assertions to finish before accessing the shared jc_test fixture.
+        const dmRender::RenderFramePumpResult result = WaitPump(&executor);
+        ASSERT_EQ(dmRender::RENDER_FRAME_PUMP_CONSUMED, result);
 
         ASSERT_EQ(6 * (frame_index + 1), CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_DRAW));
         ASSERT_EQ(3 * (frame_index + 1), CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CULL));

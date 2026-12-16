@@ -139,7 +139,7 @@ static float PixelExtent(const Vector3& line)
 }
 
 static VectorGlyphPadding GetVectorGlyphPadding(const Matrix4& clip, float half_width, float half_height,
-                                                float x = 0, float y = 0, float width = 0, float height = 0)
+                                                float x, float y, float width, float height)
 {
     // Map the glyph plane into homogeneous framebuffer coordinates (X, Y, W).
     const Vector4 p = clip.getCol3() + clip.getCol0() * x + clip.getCol1() * y;
@@ -181,9 +181,9 @@ static void ExtendVectorCornerColors(GlyphVertex* vertices, float margin)
         const int diagonal = vertices[1].m_VectorColor[channel] + vertices[2].m_VectorColor[channel];
         for (uint32_t i = 0; i < 6; ++i)
         {
-            // Extrapolate from the center. The correction can be negative, so
-            // carry it in the floating-point face stream instead of clamping it.
-            vertices[i].m_FaceColor[channel] = (2 * vertices[i].m_VectorColor[channel] - diagonal) * (margin / 255.0f);
+            // Vector faces can reuse the bitmap outline stream for signed
+            // corrections. The face stream holds the glyph's band count.
+            vertices[i].m_OutlineColor[channel] = (2 * vertices[i].m_VectorColor[channel] - diagonal) * (margin / 255.0f);
         }
     }
 }
@@ -201,6 +201,7 @@ static void OutputGlyphVector(uint32_t vertexindex,
                               float curve_start,
                               float curve_count,
                               const float* banding,
+                              uint32_t band_count,
                               float u_min,
                               float v_min,
                               float u_max,
@@ -237,6 +238,7 @@ static void OutputGlyphVector(uint32_t vertexindex,
         v.m_VectorTexcoord[1] = vv; \
         v.m_VectorTexcoord[2] = curve_count; \
         v.m_VectorTexcoord[3] = layer_mode; \
+        v.m_FaceColor[0] = (float)band_count; \
         if (bitmap_effect) \
         { \
             v.m_VectorEffectParams[0] = sdf_outline; \
@@ -395,7 +397,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
     const float half_height = 0.5f * viewport_height;
     const Matrix4& view_proj = GetViewProjectionMatrix(GetMaterialRenderContext(material));
     Matrix4 clip = view_proj * te.m_Transform;
-    VectorGlyphPadding padding = GetVectorGlyphPadding(clip, half_width, half_height);
+    VectorGlyphPadding padding = GetVectorGlyphPadding(clip, half_width, half_height, 0, 0, 0, 0);
 
     for (uint32_t i = 0; i < line_count; ++i)
     {
@@ -428,7 +430,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 }
                 cluster_transform = te.m_Transform * cluster_transform;
                 clip = view_proj * cluster_transform;
-                padding = GetVectorGlyphPadding(clip, half_width, half_height);
+                padding = GetVectorGlyphPadding(clip, half_width, half_height, 0, 0, 0, 0);
             }
             if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(g->m_Codepoint))
                 continue;
@@ -557,6 +559,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
+                                  font_map->m_VectorFontBands,
                                   sdf_u0,
                                   sdf_v0,
                                   sdf_u1,
@@ -586,6 +589,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
+                                  font_map->m_VectorFontBands,
                                   sdf_u0,
                                   sdf_v0,
                                   sdf_u1,
@@ -637,6 +641,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
+                                  font_map->m_VectorFontBands,
                                   -du,
                                   -dv,
                                   1.0f + du,
