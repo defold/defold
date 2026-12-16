@@ -787,7 +787,8 @@ public class ShaderCompilePipeline {
         if (gles100Sources == null) {
             Map<ShaderDesc.ShaderType, byte[]> sources = crossCompileGles100Stages();
             Gles100Validator validator = new Gles100Validator(glslangExe, createTempFile(pipelineName, ".conf"),
-                    createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"));
+                    createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"),
+                    options.targetPlatform != null && options.targetPlatform.matchesOS(OS.OS_ID_WEB));
             gles100Sources = new Gles100CrossCompiler(options, validator).compile(shaderModules, sources);
         }
         byte[] source = gles100Sources.get(shaderType);

@@ -116,6 +116,8 @@ uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
 a struct, ANGLE requires constant index expressions for its array members.
 [Gles100Validator](src/com/dynamo/bob/pipeline/shader/Gles100Validator.java)
 validates copies with the same texture page samplers Bob emits for WebGL 1.
+For web targets, Bob also rejects identifiers starting with `webgl_` or
+`_webgl_` after preprocessing. Native GLES 2.0 allows these prefixes.
 When both stages are present, Bob links the final pair, including after a
 retry. This catches conflicting generated uniform names and mismatched
 precision. Each fragment varying read, even in an uncalled function, needs

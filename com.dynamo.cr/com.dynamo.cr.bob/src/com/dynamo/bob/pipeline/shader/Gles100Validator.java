@@ -49,6 +49,7 @@ final class Gles100Validator {
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
+    private static final Pattern WEBGL_RESERVED_NAME = Pattern.compile("\\b_?webgl_\\w*");
 
     record Validation(Map<ShaderType, String> failures, String linkError) {}
     private record Stage(String error, Set<String> varyings, Set<String> invariants, String preamble) {
@@ -65,13 +66,15 @@ final class Gles100Validator {
     private final File config;
     private final File vertex;
     private final File fragment;
+    private final boolean webGL;
     private String activeLimits;
 
-    Gles100Validator(String glslangExe, File config, File vertex, File fragment) throws IOException, CompileExceptionError {
+    Gles100Validator(String glslangExe, File config, File vertex, File fragment, boolean webGL) throws IOException, CompileExceptionError {
         this.glslangExe = glslangExe;
         this.config = config;
         this.vertex = vertex;
         this.fragment = fragment;
+        this.webGL = webGL;
         this.limits = getValidationLimits(glslangExe);
     }
 
@@ -189,13 +192,29 @@ final class Gles100Validator {
         return Exec.execResult(args.toArray(new String[0]));
     }
 
+    // WebGL reserves these prefixes in shader code, but permits macro names
+    // and inactive declarations that disappear during preprocessing.
+    private static String reservedWebGLNameError(String expanded) {
+        int line = 0;
+        for (String text : expanded.lines().toList()) {
+            ++line;
+            if (text.stripLeading().startsWith("#")) continue;
+            var name = WEBGL_RESERVED_NAME.matcher(text);
+            if (name.find()) {
+                return "ERROR: generated shader line " + line + ": Identifier '" + name.group() + "' is reserved by WebGL.";
+            }
+        }
+        return null;
+    }
+
     private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource) throws IOException {
         // Only active directives and outputs count. Expand macros before emulating
         // the extension, since glslang cannot detect mixed outputs after renaming.
         boolean drawBuffers = false;
         // "all : warn" enables supported extensions without naming them individually.
         boolean checkDirectives = !unavailable.isEmpty() || glsl.contains("warn");
-        if (glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
+        boolean checkNames = webGL && glsl.contains("webgl_");
+        if (checkNames || glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
             Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
             if (result.ret != 0) {
                 return Stage.failed(validationError(result));
@@ -223,6 +242,10 @@ final class Gles100Validator {
                     }
                     adjusted.append("\n#line ").append(glsl.substring(0, directives.end()).lines().count() + 1);
                 }
+            }
+            if (checkNames) {
+                String error = reservedWebGLNameError(glsl);
+                if (error != null) return Stage.failed(error);
             }
             glsl = directives.appendTail(adjusted).toString();
         }

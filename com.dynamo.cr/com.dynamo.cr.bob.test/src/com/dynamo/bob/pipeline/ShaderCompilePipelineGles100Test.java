@@ -158,6 +158,50 @@ public class ShaderCompilePipelineGles100Test {
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
     }
 
+    // Both WebGL prefixes are reserved in emitted code, including macro expansions and modern shader inputs.
+    @Test
+    public void testGles100RejectsWebGLReservedNames() throws Exception {
+        String fragment = assertRejectedProgram(LEGACY_VERTEX, """
+                #define TINT _webgl_tint
+                uniform vec4 TINT;
+                void main() { gl_FragColor = TINT; }
+                """, "_webgl_tint");
+        assertTrue(fragment, fragment.contains("reserved by WebGL"));
+        String vertex = assertRejectedProgram(POSITION_VERTEX.replace("position", "webgl_position"),
+                COLOR_FRAGMENT, "webgl_position");
+        assertTrue(vertex, vertex.contains("reserved by WebGL"));
+    }
+
+    // WebGL checks identifiers after preprocessing, so inactive declarations and macro names are valid.
+    @Test
+    public void testGles100AllowsUnexpandedWebGLNames() throws Exception {
+        compileWebProgram(LEGACY_VERTEX, """
+                #define webgl_value vec4(1.0)
+                void main() {
+                    #if 0
+                    vec4 webgl_unused;
+                    #endif
+                    vec4 my_webgl_value = webgl_value;
+                    gl_FragColor = my_webgl_value;
+                }
+                """);
+    }
+
+    // Native GLES 2.0 does not reserve WebGL identifiers and must retain the user's original uniforms.
+    @Test
+    public void testGles100AllowsWebGLNamesOnAndroid() throws Exception {
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64Android);
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.shaderAdapters = ShaderCompilers.SHADER_ADAPTER_OPENGLES;
+        var result = compiler.compile(toShaderDescs(LEGACY_VERTEX, """
+                uniform vec4 webgl_tint;
+                void main() { gl_FragColor = webgl_tint; }
+                """), "test.spc", options);
+        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+        String source = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(source, source.contains("uniform vec4 webgl_tint;"));
+    }
+
     // Both stages compile separately, but WebGL 1 rejects different precisions on the same uniform.
     @Test
     public void testGles100LinksUniformPrecision() throws Exception {
