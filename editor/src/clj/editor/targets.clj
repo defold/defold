@@ -102,6 +102,10 @@
 (defn- find-by-id [targets id]
   (coll/first-where #(= (:id %) id) targets))
 
+(defn latest [target]
+  (or (find-by-id @launched-targets (:id target))
+      target))
+
 (defn when-url-or-removed [id callback]
   (let [key (Object.)
         completed (atom false)
