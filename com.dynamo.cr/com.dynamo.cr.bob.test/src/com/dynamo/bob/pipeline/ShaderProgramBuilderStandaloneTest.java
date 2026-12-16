@@ -111,6 +111,39 @@ public class ShaderProgramBuilderStandaloneTest {
         }
     }
 
+    // ES 1.00 diagnostics must distinguish identically named shaders in different batch inputs.
+    @Test
+    public void testBatchGles100ErrorNamesFailingInput() throws Exception {
+        String[] first = createProgram("first", "1.0, 0.0, 0.0, 1.0");
+        String[] invalid = createProgram("second", "0.0, 1.0, 0.0, 1.0");
+        Files.writeString(Path.of(invalid[1]), """
+                #version 450
+                uniform Palette { vec4 colors[4]; };
+                out vec4 color;
+                void main() { color = colors[int(gl_FragCoord.x)]; }
+                """);
+        try {
+            compile(batch(first, invalid));
+            fail("Expected the second program to fail ES 1.00 validation");
+        } catch (com.dynamo.bob.CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Failed to compile fragment shader '" + invalid[1] + "'"));
+            assertTrue(e.getMessage(), e.getMessage().contains("GLSL ES 1.00"));
+        }
+    }
+
+    // Diagnostic paths must not make successful standalone programs depend on the checkout directory.
+    @Test
+    public void testStandaloneOutputIgnoresAbsoluteInputPaths() throws Exception {
+        String[] first = createProgram("first root", "1.0, 0.0, 0.0, 1.0");
+        String[] second = createProgram("second root", "1.0, 0.0, 0.0, 1.0");
+        compile(batch(first, second));
+        byte[] source = Files.readAllBytes(Path.of(first[2]));
+        assertArrayEquals(source, Files.readAllBytes(Path.of(second[2])));
+        ShaderDesc program = ShaderDesc.parseFrom(source);
+        assertFalse(program.hasVertexProgram());
+        assertFalse(program.hasFragmentProgram());
+    }
+
     // A shader compilation error must propagate before any later program is written.
     @Test
     public void testBatchStopsOnCompileFailure() throws Exception {

@@ -62,6 +62,8 @@ public class ShaderCompilePipeline {
     public static class ShaderModuleDesc {
         public String source;
         public String resourcePath;
+        // Standalone inputs can have absolute paths that must never be serialized into ShaderDesc.
+        public String diagnosticPath;
         public ShaderDesc.ShaderType type;
     }
 

@@ -65,7 +65,7 @@ final class Gles100CrossCompiler {
             case SHADER_TYPE_FRAGMENT -> "fragment";
             case SHADER_TYPE_COMPUTE -> "compute";
         };
-        String path = module.desc.resourcePath;
+        String path = module.desc.diagnosticPath != null ? module.desc.diagnosticPath : module.desc.resourcePath;
         String resource = path == null || path.isBlank() ? "" : " '" + path + "'";
         return new CompileExceptionError("Failed to compile " + stage + " shader" + resource
                 + "\nfor OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00).\n\n"

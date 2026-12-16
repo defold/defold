@@ -652,6 +652,7 @@ public class ShaderProgramBuilder extends Builder {
         ShaderDesc.ShaderType shaderType = parseShaderTypeFromPath(path);
         ShaderCompilePipeline.ShaderModuleDesc desc = new ShaderCompilePipeline.ShaderModuleDesc();
         desc.type = shaderType;
+        desc.diagnosticPath = path;
 
         try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(path))) {
             byte[] inBytes = new byte[is.available()];
