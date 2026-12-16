@@ -590,6 +590,57 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment300, fragment300.contains("-- k"));
     }
 
+    // WebGL 1 accepts prefix updates inside macros. A use of the same macro in the body needs the new value.
+    @Test
+    public void testGles100LegacyLoopUpdateMacro() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #define NEXT(i) (++i)
+                uniform vec4 cols[4];
+                void main() {
+                    int count = 0;
+                    vec4 total = vec4(0.0);
+                    for (int i = 0; i < 4; NEXT(i)) {
+                        total += cols[i] * float(NEXT(count));
+                    }
+                    gl_FragColor = total;
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#define NEXT(i) (++i)"));
+        assertTrue(fragment, fragment.contains("float(NEXT(count))"));
+    }
+
+    // Parentheses around a complete prefix update or its operand do not change the loop's meaning.
+    @Test
+    public void testGles100LegacyParenthesizedLoopUpdates() throws Exception {
+        compileWebProgram("""
+                #define PREV(i) (--(i))
+                attribute vec4 position;
+                void main() {
+                    gl_Position = vec4(0.0);
+                    for (int i = 3; i >= 0; PREV(i)) gl_Position += position;
+                }
+                """, """
+                void main() {
+                    vec4 total = vec4(0.0);
+                    for (int i = 0; i < 4; (++i)) total += vec4(0.1);
+                    gl_FragColor = total;
+                }
+                """);
+    }
+
+    // A macro must not turn a compound update into a legal ES 1.00 increment.
+    @Test
+    public void testGles100RejectsLegacyCompoundLoopMacro() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                #define NEXT(i) (++i), total += 1.0
+                void main() {
+                    float total = 0.0;
+                    for (int i = 0; i < 4; NEXT(i)) {}
+                    gl_FragColor = vec4(total);
+                }
+                """, "inductive-loop");
+    }
+
     // A prefix increment in a comma expression must still fail the ES 1.00 loop checks.
     @Test
     public void testGles100RejectsLegacyCompoundLoopUpdate() throws Exception {

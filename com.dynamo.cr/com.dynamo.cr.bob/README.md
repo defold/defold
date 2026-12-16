@@ -138,8 +138,10 @@ keeps the original directives and `gl_FragData`.
 
 For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
 updates in `for` loops to the postfix form required by glslang. The loop
-discards the update's value, so this preserves its behavior. Bob reports
-validation errors in legacy GLSL immediately.
+discards the update's value, so this preserves its behavior. For updates
+inside macros, Bob applies the rewrite to the expanded validation copy.
+The packaged macro keeps its original meaning in other expressions.
+Bob reports validation errors in legacy GLSL immediately.
 
 For a failing stage generated from SPIR-V, Bob reruns `spirv-opt` on that
 stage's original SPIR-V. It first inlines functions and splits local aggregates

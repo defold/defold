@@ -51,6 +51,9 @@ final class Gles100Validator {
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
     private static final Pattern WEBGL_RESERVED_NAME = Pattern.compile("\\b_?webgl_\\w*");
+    private static final Pattern DEFINE = Pattern.compile("^\\h*#\\h*define\\b", Pattern.MULTILINE);
+    private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
+            "(\\bfor\\s*\\([^;{}]*;[^;{}]*;[\\s(]*)(\\+\\+|--)([\\s(]*[a-zA-Z_]\\w*)([\\s)]*\\))");
 
     record Validation(Map<ShaderType, String> failures, String linkError) {}
     private record Stage(String error, Set<String> varyings, Set<String> invariants, String preamble) {
@@ -154,6 +157,18 @@ final class Gles100Validator {
                         name -> unavailable.contains(name.group()) ? undefined : name.group())));
     }
 
+    // glslang requires postfix updates for ES 1.00. The value is discarded
+    // only if the match reaches the closing parenthesis of the for header.
+    static String normalizeLegacyLoopUpdates(String source) {
+        return LEGACY_PREFIX_UPDATE.matcher(source).replaceAll(match -> {
+            String header = match.group();
+            if (header.chars().filter(c -> c == '(').count() != header.chars().filter(c -> c == ')').count()) {
+                return Matcher.quoteReplacement(header);
+            }
+            return "$1$3$2$4";
+        });
+    }
+
     private static String validationSource(byte[] source, int maxPageCount) {
         if (source == null) return null;
         String glsl = new String(source, StandardCharsets.UTF_8);
@@ -228,7 +243,9 @@ final class Gles100Validator {
         // "all : warn" enables supported extensions without naming them individually.
         boolean checkDirectives = !unavailable.isEmpty() || glsl.contains("warn");
         boolean checkNames = webGL && glsl.contains("webgl_");
-        if (checkNames || glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
+        boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
+                && DEFINE.matcher(glsl).find();
+        if (checkNames || checkLoopMacros || glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
             Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
             if (result.ret != 0) {
                 if (requiresUnavailableExtension(shader, glsl, unavailable)) return null;
@@ -263,6 +280,9 @@ final class Gles100Validator {
                 if (error != null) return Stage.failed(error);
             }
             glsl = directives.appendTail(adjusted).toString();
+            // Rewrite only expanded loop updates in the validation copy. The same
+            // macro may also appear in expressions that need the incremented value.
+            if (checkLoopMacros) glsl = normalizeLegacyLoopUpdates(glsl);
         }
 
         String preamble = null;

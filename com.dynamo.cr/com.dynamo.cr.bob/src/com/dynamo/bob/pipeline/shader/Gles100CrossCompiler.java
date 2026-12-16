@@ -32,8 +32,6 @@ import java.util.regex.Pattern;
 final class Gles100CrossCompiler {
     private static final Pattern REQUIRED_EXTENSION = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*require\\b", Pattern.MULTILINE);
-    private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
-            "(\\bfor\\s*\\([^;{}]*;[^;{}]*;\\s*)(\\+\\+|--)(\\s*[a-zA-Z_]\\w*)(?=\\s*\\))");
 
     private final ShaderCompilePipeline.Options options;
     private final Gles100Validator validator;
@@ -47,12 +45,6 @@ final class Gles100CrossCompiler {
         if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
             throw compileError(module, "Compute shaders require GLSL ES 3.10 or later.");
         }
-    }
-
-    // glslang requires postfix updates for ES 1.00. Rewrite only a complete
-    // update clause, where the loop discards the increment or decrement's value.
-    static String normalizeLegacyLoopUpdates(String source) {
-        return LEGACY_PREFIX_UPDATE.matcher(source).replaceAll("$1$3$2");
     }
 
     private static String shaderName(ShaderModule module) {
