@@ -209,7 +209,6 @@
         (assoc scene :renderable {:render-fn render-tris
                                   :tags #{:text}
                                   :batch-key {:blend-mode blend-mode :gpu-texture gpu-texture :material-shader material-shader}
-                                  :select-batch-key _node-id
                                   :user-data {:material-shader material-shader
                                               :blend-mode blend-mode
                                               :gpu-texture gpu-texture
