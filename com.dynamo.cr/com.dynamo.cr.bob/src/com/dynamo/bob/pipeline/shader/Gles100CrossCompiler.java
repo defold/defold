@@ -81,6 +81,21 @@ final class Gles100CrossCompiler {
                 + "Shader > Exclude GLES 2.0 in game.project. This sets shader.exclude_gles_sm100 to 1.");
     }
 
+    // Expose helper arguments, return values and struct fields before analyzing
+    // conditions. Both copies must use the same inlined blocks and result IDs.
+    private static final List<String> GLES100_PREPARE_PASSES = List.of(
+            "--wrap-opkill",                       // Isolate discard instructions that would prevent inlining.
+            "--eliminate-dead-branches",           // Discard unreachable paths before merging returns.
+            "--merge-return",                      // Give functions a single return point for inlining.
+            "--inline-entry-points-exhaustive",    // Keep uniform array indices tied to the loop variable (#12866).
+            "--eliminate-dead-functions",          // Remove functions made redundant by inlining.
+            "--eliminate-dead-code-aggressive",    // Drop unused computations and bindings.
+
+            "--private-to-local",                  // Move private variables used by one function into that function.
+            "--scalar-replacement=0",              // Split eligible local aggregates without a size limit.
+            "--convert-local-access-chains"        // Turn constant-index local accesses into extracts and inserts.
+    );
+
     // Analyze a copy without deleting branches or renumbering their blocks.
     private static final List<String> GLES100_CONDITION_PASSES = List.of(
             "--ssa-rewrite",                       // Track the value of each local across assignments and branches.
@@ -91,16 +106,7 @@ final class Gles100CrossCompiler {
     // Omit --ssa-rewrite here because it can move accumulator assignments there.
     // Omit --merge-blocks because it can fold the loop body into the continue block.
     private static final List<String> GLES100_LOOP_PASSES = List.of(
-            "--wrap-opkill",                       // Isolate discard instructions that would prevent inlining.
-            "--eliminate-dead-branches",           // Discard unreachable paths before merging returns.
-            "--merge-return",                      // Give functions a single return point for inlining.
-            "--inline-entry-points-exhaustive",    // Keep uniform array indices tied to the loop variable (#12866).
-            "--eliminate-dead-functions",          // Remove functions made redundant by inlining.
-            "--eliminate-dead-code-aggressive",    // Drop unused computations and bindings.
-
-            "--private-to-local",                  // Move private variables used by one function into that function.
-            "--scalar-replacement=0",              // Split eligible local aggregates without a size limit.
-            "--convert-local-access-chains",       // Turn constant-index local accesses into extracts and inserts.
+            "--eliminate-dead-branches",           // Drop branches disabled by the analysis before simplifying locals.
             "--eliminate-local-single-block",      // Reuse local values within each basic block.
             "--eliminate-local-single-store",      // Replace reads of a local assigned only once with its value.
             "--eliminate-dead-code-aggressive",    // Remove locals left unused by those replacements.
@@ -111,21 +117,17 @@ final class Gles100CrossCompiler {
             "--eliminate-dead-code-aggressive"     // Remove resources used only by the discarded branches.
     );
 
-    // Analyze a copy so that SSA can prove which operations are disabled
-    // without moving accumulator assignments into the loop increment.
-    private static File foldConstantConditions(ShaderCompilePipeline variant, ShaderModule module) throws IOException, CompileExceptionError {
-        Gles100SpirvConditions original = new Gles100SpirvConditions(FileUtils.readFileToByteArray(module.unoptimizedSpirv));
-        if (!original.hasConditions()) {
-            return module.unoptimizedSpirv;
+    private static File optimizeForRetry(ShaderCompilePipeline variant, ShaderModule module) throws IOException, CompileExceptionError {
+        String path = module.desc.getDiagnosticPath();
+        File prepared = variant.optimizeSpirv(path, module.unoptimizedSpirv, GLES100_PREPARE_PASSES);
+        Gles100SpirvConditions conditions = new Gles100SpirvConditions(FileUtils.readFileToByteArray(prepared));
+        if (conditions.hasConditions()) {
+            File analysis = variant.optimizeSpirv(path, prepared, GLES100_CONDITION_PASSES);
+            if (conditions.fold(new Gles100SpirvConditions(FileUtils.readFileToByteArray(analysis)))) {
+                FileUtils.writeByteArrayToFile(prepared, conditions.toByteArray());
+            }
         }
-
-        File analysis = variant.optimizeSpirv(module.desc.getDiagnosticPath(), module.unoptimizedSpirv, GLES100_CONDITION_PASSES);
-        if (!original.fold(new Gles100SpirvConditions(FileUtils.readFileToByteArray(analysis)))) {
-            return module.unoptimizedSpirv;
-        }
-        File output = variant.createTempFile(variant.pipelineName, ".branches.spv");
-        FileUtils.writeByteArrayToFile(output, original.toByteArray());
-        return output;
+        return variant.optimizeSpirv(path, prepared, GLES100_LOOP_PASSES);
     }
 
     Map<ShaderDesc.ShaderType, byte[]> compile(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, byte[]> sources)
@@ -154,8 +156,7 @@ final class Gles100CrossCompiler {
                 ShaderModule module = new ShaderModule(original.desc);
                 variant.shaderModules.add(module);
                 String failure = failures.get(original.desc.type);
-                File file = failure == null ? original.preRemapSpirv
-                        : variant.optimizeSpirv(original.desc.getDiagnosticPath(), foldConstantConditions(variant, original), GLES100_LOOP_PASSES);
+                File file = failure == null ? original.preRemapSpirv : optimizeForRetry(variant, original);
                 ShaderCompilePipeline.loadSpirv(module, file);
                 // Check before merging, which can hide a binding that is active
                 // in the other stage but was optimized out of this one.

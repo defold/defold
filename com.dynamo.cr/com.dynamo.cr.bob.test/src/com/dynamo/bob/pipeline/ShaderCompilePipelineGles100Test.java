@@ -773,12 +773,17 @@ public class ShaderCompilePipelineGles100Test {
     }
 
     private String compileLoopWithOptionalOperation(String flag, String operation) throws Exception {
+        return compileLoopWithOptionalOperation("", flag, operation);
+    }
+
+    private String compileLoopWithOptionalOperation(String declarations, String flag, String operation) throws Exception {
         // The accumulator forces the ES 1.00 retry. Keep col active even when the operation is dead.
         return compileProgram(POSITION_VERTEX, """
                 #version 140
                 uniform Filter { vec4 taps[8]; vec4 info; };
                 uniform sampler2D col;
                 out vec4 color;
+                %s
                 void main() {
                     %s
                     vec4 total = texture(col, gl_FragCoord.xy);
@@ -789,7 +794,7 @@ public class ShaderCompilePipelineGles100Test {
                     color = total;
                     %s
                 }
-                """.formatted(flag, operation));
+                """.formatted(declarations, flag, operation));
     }
 
     // A disabled derivative must not require a WebGL 1 extension after the loop retry.
@@ -809,6 +814,54 @@ public class ShaderCompilePipelineGles100Test {
         assertFalse(fragment, fragment.contains("GL_EXT_shader_texture_lod"));
         assertFalse(fragment, fragment.contains("texture2DLodEXT"));
         assertTrue(fragment, fragment.contains("texture2D(col,"));
+    }
+
+    private String compileLoopWithOptionalTextureLod(String flag) throws Exception {
+        return compileLoopWithOptionalOperation("""
+                vec4 optional(bool enabled) {
+                    if (enabled) return textureLod(col, gl_FragCoord.xy, 1.0);
+                    return vec4(1.0);
+                }
+                """, flag, "color *= optional(enabled);");
+    }
+
+    // A helper argument must disable the same texture lookup as a flag tested directly in main.
+    @Test
+    public void testGles100RetryFoldsHelperArgument() throws Exception {
+        String disabled = compileLoopWithOptionalTextureLod("bool enabled = false; if (info.x > 0.5) enabled = false;");
+        assertFalse(disabled, disabled.contains("GL_EXT_shader_texture_lod"));
+        assertFalse(disabled, disabled.contains("texture2DLodEXT"));
+        assertTrue(disabled, disabled.contains("texture2D(col,"));
+    }
+
+    // Inlining must keep the lookup and extension when the helper receives a runtime flag.
+    @Test
+    public void testGles100RetryKeepsDynamicHelperArgument() throws Exception {
+        String dynamic = compileLoopWithOptionalTextureLod("bool enabled = false; if (info.x > 0.5) enabled = true;");
+        assertTrue(dynamic, dynamic.contains("GL_EXT_shader_texture_lod : require"));
+        assertTrue(dynamic, dynamic.contains("texture2DLodEXT"));
+    }
+
+    // If both returns are false, an unreachable texelFetch must not fail the ES 1.00 retry.
+    @Test
+    public void testGles100RetryFoldsHelperReturn() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("""
+                bool useDetail() {
+                    if (info.x > 0.5) return false;
+                    return false;
+                }
+                """, "", "if (useDetail()) color *= texelFetch(col, ivec2(0), 0);");
+        assertTrue(fragment, fragment.contains("texture2D(col,"));
+    }
+
+    // A disabled flag in a struct must not add a derivative extension to the retried shader.
+    @Test
+    public void testGles100RetryFoldsStructFlag() throws Exception {
+        String fragment = compileLoopWithOptionalOperation("struct Options { bool enabled; };",
+                "Options opts; opts.enabled = false; if (info.x > 0.5) opts.enabled = false;",
+                "if (opts.enabled) color *= dFdx(gl_FragCoord.x);");
+        assertFalse(fragment, fragment.contains("GL_OES_standard_derivatives"));
+        assertFalse(fragment, fragment.contains("dFdx"));
     }
 
     // The analysis creates a false constant when the original shader contains only true.

@@ -126,12 +126,12 @@ discards the update's value, so this preserves its behavior. Bob reports
 validation errors in legacy GLSL immediately.
 
 For a failing stage generated from SPIR-V, Bob reruns `spirv-opt` on that
-stage's original SPIR-V.
-Bob uses `--ssa-rewrite` and `--ccp` on a separate copy to identify constant
-conditions. It applies the proven values to the original branches and selects
-so disabled operations do not add extension requirements. The ES 2.0 passes keep
-function inlining for uniform array indexing and omit `--ssa-rewrite` and
-`--merge-blocks` to keep assignments out of the loop increment.
+stage's original SPIR-V. It first inlines functions and splits local aggregates
+so the optimizer can follow flags through helpers and struct fields. Bob runs
+`--ssa-rewrite` and `--ccp` on a copy and applies the proven conditions to
+the prepared stage. This removes disabled operations that would otherwise
+require extensions. The final passes omit `--ssa-rewrite` and `--merge-blocks`
+to keep assignments out of the loop increment.
 Bob rejects a retry that still fails validation or introduces a vertex attribute,
 fragment input, sampler or uniform block missing from the stage's original
 reflection. Other shader targets and shared reflection continue to use `-O`.
