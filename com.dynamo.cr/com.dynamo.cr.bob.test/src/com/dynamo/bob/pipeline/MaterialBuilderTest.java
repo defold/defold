@@ -47,10 +47,15 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addTestFiles();
     }
 
+    private void configureGles100Project() throws Exception {
+        var project = getProject();
+        project.setOption("platform", "wasm-web");
+        project.setOption("exclude-gles-sm100", "false");
+        project.mount(new ClassLoaderResourceScanner());
+    }
+
     private List<String> getGles100Materials() throws Exception {
         var project = getProject();
-        project.mount(new ClassLoaderResourceScanner());
-
         Path root = Path.of("../../engine/gamesys/src/gamesys/test").toRealPath();
         var fixtures = new DefaultFileSystem();
         fixtures.setRootDirectory(root.toString());
@@ -87,13 +92,29 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
     // Checks that every supported built-in and gamesys test material emits both GLES 2.0 shader stages.
     @Test
     public void testGles100Materials() throws Exception {
-        var project = getProject();
-        project.setOption("platform", "wasm-web");
-        project.setOption("exclude-gles-sm100", "false");
+        configureGles100Project();
         List<String> materials = getGles100Materials();
         assertTrue(materials.contains("builtins/fonts/font-df.material"));
         assertTrue(materials.contains("material/material_constant_array_v140.material"));
+        assertGles100Stages(materials);
+    }
 
+    // Compile the actual glTF shader pair that reproduced #12866 without assuming runtime lighting support.
+    @Test
+    public void testGles100GltfCompilation() throws Exception {
+        configureGles100Project();
+        assertGles100Stages(List.of("builtins/materials/gltf.material"));
+    }
+
+    // Keep compile-time coverage of both model_lit stages separate from the WebGL 1 runtime support list.
+    @Test
+    public void testGles100ModelLitCompilation() throws Exception {
+        configureGles100Project();
+        assertGles100Stages(List.of("builtins/materials/model_lit.material"));
+    }
+
+    private void assertGles100Stages(List<String> materials) throws Exception {
+        var project = getProject();
         project.setInputs(materials);
         for (var result : project.build(Progress.discarding(), "build")) {
             assertTrue(result.toString(), result.isOk());
