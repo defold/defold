@@ -15,7 +15,7 @@
 #include <jc_test/jc_test.h>
 #include "../platform_window_win32.h"
 
-// WebGPU clients must receive an HWND without requiring a graphics context.
+// Dawn needs a live HWND and its HINSTANCE to create a WebGPU surface without a WGL context.
 TEST(Win32Desktop, WebGPUOpensWindow)
 {
     HWindow window = dmPlatform::NewWindow();
@@ -25,7 +25,14 @@ TEST(Win32Desktop, WebGPUOpensWindow)
     params.m_GraphicsApi = WINDOW_GRAPHICS_API_WEBGPU;
     params.m_Hidden = true;
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-    EXPECT_NE((HWND)0, dmPlatform::GetWindowsHWND(window));
+
+    HWND hwnd = dmPlatform::GetWindowsHWND(window);
+    EXPECT_TRUE(IsWindow(hwnd));
+    EXPECT_EQ(GetModuleHandleW(0), (HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
     EXPECT_EQ((HGLRC)0, dmPlatform::GetWindowsHGLRC(window));
+
+    dmPlatform::CloseWindow(window);
+    EXPECT_FALSE(IsWindow(hwnd));
+    EXPECT_EQ((HWND)0, dmPlatform::GetWindowsHWND(window));
     dmPlatform::DeleteWindow(window);
 }
