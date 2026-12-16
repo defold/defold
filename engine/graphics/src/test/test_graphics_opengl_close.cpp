@@ -144,6 +144,8 @@ static void CloseWithPendingTextures(bool update_jobs)
     EXPECT_GT(GetNumSupportedExtensions(context), 0u);
     if (async_uploads)
     {
+        EXPECT_EQ(0, first.m_Calls);
+        EXPECT_EQ(0, second.m_Calls);
         EXPECT_TRUE(gl->m_AuxContext != 0);
         EXPECT_TRUE(IsAssetHandleValid(context, first_texture));
         EXPECT_TRUE(IsAssetHandleValid(context, second_texture));
@@ -152,6 +154,9 @@ static void CloseWithPendingTextures(bool update_jobs)
     request.m_Accept = true;
     dmPlatform::RequestClose(window);
     EXPECT_FALSE(dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED));
+    EXPECT_EQ(1, first.m_Calls);
+    EXPECT_EQ(1, second.m_Calls);
+    EXPECT_EQ(0, unrelated_completions);
     EXPECT_TRUE(gl->m_AuxContext == 0);
     EXPECT_EQ(0u, GetNumSupportedExtensions(context));
     EXPECT_FALSE(IsAssetHandleValid(context, first_texture));
@@ -160,9 +165,8 @@ static void CloseWithPendingTextures(bool update_jobs)
     // The worker has released its GL context. Only the graphics owner's reference may remain.
     EXPECT_EQ(1, dmAtomicLoadAcquire32(&gl->m_References));
     DeleteContext(context);
-    const int calls_before_update = async_uploads ? 0 : 1;
-    EXPECT_EQ(calls_before_update, first.m_Calls);
-    EXPECT_EQ(calls_before_update, second.m_Calls);
+    EXPECT_EQ(1, first.m_Calls);
+    EXPECT_EQ(1, second.m_Calls);
     EXPECT_EQ(0, unrelated_completions);
     if (update_jobs)
     {
@@ -170,29 +174,25 @@ static void CloseWithPendingTextures(bool update_jobs)
     }
 
     JobSystemDestroy(worker);
-    const int expected_calls = update_jobs ? 1 : calls_before_update;
-    EXPECT_EQ(expected_calls, first.m_Calls);
-    EXPECT_EQ(expected_calls, second.m_Calls);
+    EXPECT_EQ(1, first.m_Calls);
+    EXPECT_EQ(1, second.m_Calls);
     EXPECT_EQ(update_jobs && async_uploads ? 1 : 0, unrelated_completions);
-    if (expected_calls)
-    {
-        EXPECT_EQ(first_texture, first.m_Texture);
-        EXPECT_EQ(second_texture, second.m_Texture);
-        EXPECT_TRUE(first.m_Callback == CountUpload);
-        EXPECT_TRUE(second.m_Callback == CountSecondUpload);
-    }
+    EXPECT_EQ(first_texture, first.m_Texture);
+    EXPECT_EQ(second_texture, second.m_Texture);
+    EXPECT_TRUE(first.m_Callback == CountUpload);
+    EXPECT_TRUE(second.m_Callback == CountSecondUpload);
 
     dmMutex::Delete(request.m_UploadGate);
     dmPlatform::DeleteWindow(window);
 }
 
-// Closing retires both textures before the drawable and leaves their distinct callbacks for the owner's next update.
+// Closing delivers both upload callbacks once and leaves unrelated callbacks for the owner's next update.
 TEST(OpenGLClose, NativeWindowWithPendingTexture)
 {
     CloseWithPendingTextures(true);
 }
 
-// Destroying the job queue without another update must discard notifications after all upload references are released.
+// Upload cleanup must also run when the job queue is destroyed without another update.
 TEST(OpenGLClose, DestroyJobsWithoutUpdate)
 {
     CloseWithPendingTextures(false);

@@ -62,6 +62,10 @@ public class ShaderCompilers {
     }
 
     private static List<String> getShaderAdaptersFromOptions(Platform platform, IShaderCompiler.CompileOptions compileOptions) {
+        // An explicitly empty adapter list compiles only the requested shader languages.
+        if ("".equals(compileOptions.shaderAdapters)) {
+            return List.of();
+        }
         if (platform == Platform.Arm64IosSim || compileOptions.shaderAdapters == null) {
             return getDefaultShaderAdapters(platform);
         }

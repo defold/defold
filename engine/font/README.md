@@ -63,9 +63,9 @@ bounded Slug atlas; it does not invalidate geometry already submitted in a frame
 Prebaked font banks and editor previews continue to use their existing monochrome
 payload; they do not yet serialize COLR paint graphs.
 
-The focused rendering checks require Pillow and a desktop OpenGL context.
-They run through `run_test_fontviewer_color` and the normal `run_tests` target
-on local desktops and native Linux CI. They export PNG frames, so no external
+The focused rendering checks require Pillow. They run through
+`run_test_fontviewer_color` and the normal `run_tests` target on local desktops
+and on native Linux and Windows CI. They export PNG frames, so no external
 WebP encoder is required. Run from `engine/font` in the build shell:
 
 ```sh
@@ -141,8 +141,12 @@ supported font matrix by default, sharing one graphics context. The ordinary
 `test_font` unit tests remain independent and require no graphics context.
 The matrix is enumerated in `src/test/make_report.py`.
 
-The tests use fontviewer's direct graphics approach: glyph atlas, font-library
-layout/vertex packing, and font shaders. One hidden OpenGL context per process
+Windows CI runs the image matrix, font effects and viewer color tests on DirectX 12
+using WARP. Configure with `-DDEFOLD_RUN_DX12_TESTS=ON` to reproduce this locally
+on Windows. Other desktop builds use OpenGL.
+
+The tests use fontviewer's glyph atlas, font-library layout and vertex packing,
+and font shaders compiled with Bob. One hidden graphics context per process
 renders directly into off-screen targets. Vector cases use the production
 render library cache, vertex backend, and Slug shader. There is no engine
 executable, generated project, component, frame delay or process per image. PNG output is normalized
