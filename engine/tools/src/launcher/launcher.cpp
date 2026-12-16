@@ -294,7 +294,14 @@ int Launch(int argc, char **argv) {
 
     args[i++] = (char*) main;
 #if defined(__MACH__)
-    char** fileList = ReceiveFileOpenEvent();
+    bool headless = false;
+    for (int j = 1; j < argc && strcmp(argv[j], "--") != 0; ++j) {
+        if (strcmp(argv[j], "--headless") == 0) {
+            headless = true;
+            break;
+        }
+    }
+    char** fileList = headless ? NULL : ReceiveFileOpenEvent();
     if(fileList) {
       char** p = fileList;
       while(*p && i < max_args - 1) {
