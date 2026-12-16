@@ -502,6 +502,7 @@ namespace dmRender
         dmArray<uint32_t>            m_Indices;
         dmArray<GpuRenderListBatch>  m_Batches;
         uint64_t                     m_Generation;
+        HMaterial                    m_OverrideMaterial; // Only compared between draws in the same frame.
         SortOrder                    m_SortOrder;
         bool                         m_Prepared;
         bool                         m_CheckBatchVisibility;
@@ -524,7 +525,7 @@ namespace dmRender
         uint64_t                         m_Revision;
         uint64_t                         m_SlotRevision;
         // Borrows the renderer's immutable candidate list during this draw.
-        const GpuRenderListCache*        m_ListCache;
+        GpuRenderListCache*              m_ListCache;
         const uint32_t*                  m_CachedSlots;
         uint64_t                         m_ListGeneration;
         uint32_t                         m_ReadbackCandidates;
@@ -537,6 +538,13 @@ namespace dmRender
         uint32_t                         m_FirstIndex;
         uint8_t                          m_Computed;
         uint8_t                          m_StatisticsDirty;
+
+        bool HasFrustum(const dmIntersection::Frustum& frustum) const
+        {
+            return m_Frustum.m_NumPlanes == frustum.m_NumPlanes &&
+                   memcmp(m_Frustum.m_Planes, frustum.m_Planes, frustum.m_NumPlanes * sizeof(dmVMath::Vector4)) == 0;
+        }
+
     };
 
     struct GpuCullingContext
@@ -550,8 +558,8 @@ namespace dmRender
         // Dense GPU slot -> renderer slot. Items retain the reverse mapping.
         dmArray<uint32_t>            m_RenderSlots;
         dmArray<uint32_t>            m_UploadSlots;
-        // Outputs are indexed by GPU submission order across all views in a
-        // frame. Each view retains its own frustum, visible instances and count.
+        // Distinct views retain outputs in GPU submission order. A repeated
+        // draw of the same view can reuse the preceding draw's outputs.
         dmArray<HGpuRenderBatch>     m_Batches;
         // Indexed by render object, populated only up to the last indirect draw.
         dmArray<HGpuRenderBatch>     m_RenderBatches;

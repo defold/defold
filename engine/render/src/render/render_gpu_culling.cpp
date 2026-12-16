@@ -762,8 +762,7 @@ namespace dmRender
                                  batch->m_IndexCount != object->m_VertexCount || batch->m_FirstIndex != first_index;
         bool layout_changed = memcmp(&batch->m_Layout, &output_layout, sizeof(output_layout)) != 0;
         bool recompute = membership_changed || layout_changed || arguments_changed ||
-                         batch->m_Frustum.m_NumPlanes != gpu.m_Frustum.m_NumPlanes ||
-                         memcmp(batch->m_Frustum.m_Planes, gpu.m_Frustum.m_Planes, gpu.m_Frustum.m_NumPlanes * sizeof(Vector4)) != 0 ||
+                         !batch->HasFrustum(gpu.m_Frustum) ||
                          (layout.m_NormalOffset >= 0 && memcmp(&batch->m_View, &context->m_View, sizeof(Matrix4)) != 0) ||
                          (!slots_changed && BatchInputsChanged(context, *batch));
         if (recompute)

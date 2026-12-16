@@ -2069,6 +2069,47 @@ namespace dmRender
         return (vertex_attributes & ~mesh_attributes) == 0 && CanUseGpuInstanceMaterial(material);
     }
 
+    // Consecutive draws of the same moving view can share compaction. Compare
+    // the persistent spans, which identify the sorted candidates without a
+    // per-instance scan. AddToRender still validates transforms and layout.
+    static GpuRenderListCache* ReuseGpuView(GpuCullingContext& gpu, GpuRenderListCache* cache)
+    {
+        uint32_t count = cache->m_Batches.Size();
+        if (count == 0 || count > gpu.m_BatchCursor)
+        {
+            return cache;
+        }
+
+        uint32_t first = gpu.m_BatchCursor - count;
+        HGpuRenderBatch batch = gpu.m_Batches[first];
+        GpuRenderListCache* previous = batch->m_ListCache;
+        // Only rewind a complete draw from this frame, never part of a view.
+        if (!previous || !previous->m_Prepared || previous->m_Batches.Size() != count ||
+            previous != gpu.m_Batches[gpu.m_BatchCursor - 1]->m_ListCache)
+        {
+            return cache;
+        }
+
+        if (!batch->HasFrustum(gpu.m_Frustum) || previous->m_OverrideMaterial != cache->m_OverrideMaterial ||
+            previous->m_SortOrder != cache->m_SortOrder || previous->m_Sources.Size() != cache->m_Sources.Size())
+        {
+            return cache;
+        }
+
+        for (uint32_t i = 0; i < cache->m_Sources.Size(); ++i)
+        {
+            const GpuRenderListSource& a = previous->m_Sources[i];
+            const GpuRenderListSource& b = cache->m_Sources[i];
+            if (a.m_Revision != b.m_Revision || a.m_TagListKey != b.m_TagListKey || a.m_FrameDispatch != b.m_FrameDispatch)
+            {
+                return cache;
+            }
+        }
+
+        gpu.m_BatchCursor = first;
+        return previous;
+    }
+
     // Build one view's draw order from renderer-owned items and the supplied pass
     // inputs. Owned command replay has already applied its captured camera here;
     // this preparation does not consult game components or recording state.
@@ -2157,6 +2198,12 @@ namespace dmRender
             {
                 return false;
             }
+        }
+
+        if (cache)
+        {
+            cache->m_OverrideMaterial = context->m_Material;
+            cache = ReuseGpuView(indirect, cache);
         }
 
         indirect.m_DrawCache = cache;

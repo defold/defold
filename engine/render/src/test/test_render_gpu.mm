@@ -2347,6 +2347,24 @@ void GpuIndirectTest::CheckOrderedPasses(const dmRender::RenderObject& object, d
             if (batch)
             {
                 ASSERT_NE((dmGraphics::HProgram)0, batch->m_VisibleInstanceProgram);
+                ASSERT_EQ(state == STENCIL ? 2u : 1u, m_Render->m_GpuCullingContext.m_BatchCursor);
+            }
+
+            // Repeat the same view in this frame. Its indirect draw should reuse
+            // the first pass's output without dispatching compaction again.
+            if (state == NO_DEPTH)
+            {
+                if (batch)
+                {
+                    batch->m_StatisticsDirty = 0;
+                }
+
+                ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+                ASSERT_EQ(batch, m_Render->m_GpuCullingContext.GetRenderBatch(0));
+                if (batch)
+                {
+                    ASSERT_FALSE(batch->m_StatisticsDirty);
+                }
             }
 
             dmGraphics::ReadPixels(m_Graphics, 0, 0, 64, 64, gpu ? actual : expected, sizeof(actual));
