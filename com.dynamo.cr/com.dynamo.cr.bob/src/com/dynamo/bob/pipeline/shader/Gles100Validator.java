@@ -42,6 +42,7 @@ final class Gles100Validator {
     private static final String DRAW_BUFFERS = "GL_EXT_draw_buffers";
     private static final Pattern EXTENSION_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|warn|disable)\\b", Pattern.MULTILINE);
+    private static final Pattern ERROR_DIRECTIVE = Pattern.compile("^\\h*#\\h*error\\b.*", Pattern.MULTILINE);
     private static final Pattern GUARD = Pattern.compile(
             "^\\h*#\\h*(?:if|ifdef|ifndef|elif|define)\\b.*", Pattern.MULTILINE);
     private static final Pattern OPTIONAL_EXTENSION = Pattern.compile(
@@ -192,6 +193,19 @@ final class Gles100Validator {
         return Exec.execResult(args.toArray(new String[0]));
     }
 
+    // On #error glslang discards all output, including active extension directives.
+    // Probe only for requirements. Never compile or package the probe's output.
+    private boolean requiresUnavailableExtension(File shader, String glsl, List<String> unavailable) throws IOException {
+        if (unavailable.isEmpty() || !glsl.contains("require")) return false;
+        String probe = ERROR_DIRECTIVE.matcher(glsl).replaceAll("");
+        if (probe.equals(glsl)) return false;
+        Result result = preprocess(shader, probe, !unavailable.contains(DRAW_BUFFERS));
+        if (result.ret != 0) return false;
+        String expanded = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        return EXTENSION_DIRECTIVE.matcher(expanded).results()
+                .anyMatch(d -> unavailable.contains(d.group(1)) && d.group(2).equals("require"));
+    }
+
     // WebGL reserves these prefixes in shader code, but permits macro names
     // and inactive declarations that disappear during preprocessing.
     private static String reservedWebGLNameError(String expanded) {
@@ -217,6 +231,7 @@ final class Gles100Validator {
         if (checkNames || glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
             Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
             if (result.ret != 0) {
+                if (requiresUnavailableExtension(shader, glsl, unavailable)) return null;
                 return Stage.failed(validationError(result));
             }
             glsl = new String(result.stdOutErr, StandardCharsets.UTF_8);

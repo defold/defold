@@ -1018,6 +1018,56 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("gl_FragData[1]"));
     }
 
+    // An active requirement excludes unsupported devices even when a following #error stops preprocessing.
+    @Test
+    public void testGles100KeepsRequiredExtensionWithErrorGuard() throws Exception {
+        for (String extension : List.of("GL_EXT_draw_buffers", "GL_OES_standard_derivatives",
+                "GL_EXT_shader_texture_lod", "GL_EXT_frag_depth")) {
+            String fragment = compileLegacyFragment("""
+                    #if defined(GL_ES) && __VERSION__ < 300
+                    #extension %1$s : require
+                    #ifndef %1$s
+                    #error Unsupported extension
+                    #endif
+                    #endif
+                    void main() { gl_FragColor = vec4(1.0); }
+                    """.formatted(extension));
+            assertTrue(fragment, fragment.contains("#extension " + extension + " : require"));
+            assertTrue(fragment, fragment.contains("#error Unsupported extension"));
+        }
+    }
+
+    // A requirement in an inactive branch cannot hide an error on devices using the fallback.
+    @Test
+    public void testGles100ReportsErrorWithInactiveRequirement() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ < 300
+                #ifdef GL_OES_standard_derivatives
+                #extension GL_OES_standard_derivatives : require
+                #else
+                #error Broken fallback
+                #endif
+                #endif
+                void main() { gl_FragColor = vec4(1.0); }
+                """, "Broken fallback");
+        assertTrue(message, message.contains("without GL_OES_standard_derivatives"));
+    }
+
+    // An available required extension does not excuse a missing fallback for a different optional extension.
+    @Test
+    public void testGles100ReportsErrorWithUnrelatedRequirement() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_frag_depth : require
+                #ifndef GL_OES_standard_derivatives
+                #error Missing derivatives
+                #endif
+                #endif
+                void main() { gl_FragColor = vec4(1.0); }
+                """, "Missing derivatives");
+        assertTrue(message, message.contains("without GL_OES_standard_derivatives"));
+    }
+
     // gl_FragData at a constant expression evaluating to zero is legal without an extension.
     @Test
     public void testGles100KeepsFirstDrawBufferWithoutExtension() throws Exception {
