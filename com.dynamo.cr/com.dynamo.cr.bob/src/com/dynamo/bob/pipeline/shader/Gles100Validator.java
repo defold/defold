@@ -221,74 +221,88 @@ final class Gles100Validator {
         return null;
     }
 
+    // A missing required extension excludes this configuration from validation.
+    // Other stage errors still have to be reported with the original shader path.
     private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource) throws IOException {
-        // Only active directives and outputs count. Expand macros before emulating
-        // the extension, since glslang cannot detect mixed outputs after renaming.
-        boolean drawBuffers = false;
-        // "all : warn" enables supported extensions without naming them individually.
-        boolean checkDirectives = !unavailable.isEmpty() || glsl.contains("warn");
         boolean checkNames = webGL && glsl.contains("webgl_");
         boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
                 && DEFINE.matcher(glsl).find();
-        if (checkNames || checkLoopMacros || glsl.contains(DRAW_BUFFERS) || (checkDirectives && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
-            Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
-            if (result.ret != 0) {
-                if (requiresUnavailableExtension(shader, glsl, unavailable)) return null;
-                return Stage.failed(validationError(result));
-            }
-            glsl = new String(result.stdOutErr, StandardCharsets.UTF_8);
-            var directives = EXTENSION_DIRECTIVE.matcher(glsl);
-            StringBuilder adjusted = new StringBuilder();
-            while (directives.find()) {
-                String name = directives.group(1);
-                String behavior = directives.group(2);
-                if (unavailable.contains(name) && behavior.equals("require")) return null;
-                if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
-                    drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
-                }
-                if (name.equals(DRAW_BUFFERS) || unavailable.contains(name)) {
-                    directives.appendReplacement(adjusted, "");
-                } else if (name.equals("all") && behavior.equals("warn") && !unavailable.isEmpty()) {
-                    // glslang enables every extension it supports. Disable just the ones
-                    // missing on this device and preserve line numbers for diagnostics.
-                    directives.appendReplacement(adjusted, "$0");
-                    for (String extension : unavailable) {
-                        if (!extension.equals(DRAW_BUFFERS)) {
-                            adjusted.append("\n#extension ").append(extension).append(" : disable");
-                        }
-                    }
-                    adjusted.append("\n#line ").append(glsl.substring(0, directives.end()).lines().count() + 1);
-                }
-            }
-            if (checkNames) {
-                String error = reservedWebGLNameError(glsl);
-                if (error != null) return Stage.failed(error);
-            }
-            glsl = directives.appendTail(adjusted).toString();
-            // Rewrite only expanded loop updates in the validation copy. The same
-            // macro may also appear in expressions that need the incremented value.
-            if (checkLoopMacros) glsl = normalizeLegacyLoopUpdates(glsl);
+        // "all : warn" can enable draw buffers without naming the extension.
+        boolean checkExtensions = glsl.contains(DRAW_BUFFERS)
+                || ((!unavailable.isEmpty() || glsl.contains("warn")) && EXTENSION_DIRECTIVE.matcher(glsl).find());
+        if (!checkNames && !checkLoopMacros && !checkExtensions) {
+            return compileStage(shader, glsl, limits.singleOutput(), null);
         }
 
-        String preamble = null;
-        if (shader == fragment && drawBuffers) {
-            var color = FRAG_COLOR.matcher(glsl);
-            var data = FRAG_DATA.matcher(glsl);
-            if (color.find() && data.find()) {
-                long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
-                return Stage.failed("ERROR: generated shader line " + line + ": Cannot use both gl_FragColor and gl_FragData.");
-            }
-            // glslang rejects loop indices on the built-in array. Validate the
-            // same subscripts on an ordinary array without shifting line numbers.
-            // glslang applies the link preamble to both stages.
-            String outputs = "dm_FragData";
-            while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
-                outputs += "0";
-            }
-            preamble = "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";
-            glsl = data.replaceAll(outputs);
+        // Only active declarations, directives and loop updates count.
+        Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
+        if (result.ret != 0) {
+            if (requiresUnavailableExtension(shader, glsl, unavailable)) return null;
+            return Stage.failed(validationError(result));
         }
-        String requiredLimits = drawBuffers ? limits.drawBuffers() : limits.singleOutput();
+        String expanded = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        Source source = applyExtensionDirectives(expanded, unavailable);
+        if (source == null) return null;
+        if (checkNames) {
+            String error = reservedWebGLNameError(expanded);
+            if (error != null) return Stage.failed(error);
+        }
+
+        // Only rewrite expanded loop updates. Other uses of the same macro may need its value.
+        String code = checkLoopMacros ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
+        if (shader == fragment && source.drawBuffers) return validateDrawBuffers(code, vertexSource);
+        return compileStage(shader, code, source.drawBuffers ? limits.drawBuffers() : limits.singleOutput(), null);
+    }
+
+    private record Source(String glsl, boolean drawBuffers) {}
+
+    // glslang does not implement GL_EXT_draw_buffers. Track it separately while
+    // removing directives for extensions that are absent on this device.
+    private static Source applyExtensionDirectives(String expanded, List<String> unavailable) {
+        boolean drawBuffers = false;
+        var directives = EXTENSION_DIRECTIVE.matcher(expanded);
+        StringBuilder adjusted = new StringBuilder();
+        while (directives.find()) {
+            String name = directives.group(1);
+            String behavior = directives.group(2);
+            if (unavailable.contains(name) && behavior.equals("require")) return null;
+            if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
+                drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
+            }
+            if (name.equals(DRAW_BUFFERS) || unavailable.contains(name)) {
+                directives.appendReplacement(adjusted, "");
+            } else if (name.equals("all") && behavior.equals("warn") && !unavailable.isEmpty()) {
+                // Undo "all : warn" for unavailable extensions and restore diagnostic line numbers.
+                directives.appendReplacement(adjusted, "$0");
+                for (String extension : unavailable) {
+                    if (!extension.equals(DRAW_BUFFERS)) {
+                        adjusted.append("\n#extension ").append(extension).append(" : disable");
+                    }
+                }
+                adjusted.append("\n#line ").append(expanded.substring(0, directives.end()).lines().count() + 1);
+            }
+        }
+        return new Source(directives.appendTail(adjusted).toString(), drawBuffers);
+    }
+
+    private Stage validateDrawBuffers(String glsl, String vertexSource) throws IOException {
+        var color = FRAG_COLOR.matcher(glsl);
+        var data = FRAG_DATA.matcher(glsl);
+        if (color.find() && data.find()) {
+            long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
+            return Stage.failed("ERROR: generated shader line " + line + ": Cannot use both gl_FragColor and gl_FragData.");
+        }
+        // glslang rejects loop indices on the built-in array. Validate the same
+        // subscripts on an ordinary array. The link preamble applies to both stages.
+        String outputs = "dm_FragData";
+        while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
+            outputs += "0";
+        }
+        String preamble = "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";
+        return compileStage(fragment, data.replaceAll(outputs), limits.drawBuffers(), preamble);
+    }
+
+    private Stage compileStage(File shader, String glsl, String requiredLimits, String preamble) throws IOException {
         if (!requiredLimits.equals(activeLimits)) {
             FileUtils.writeStringToFile(config, requiredLimits, StandardCharsets.UTF_8);
             activeLimits = requiredLimits;
@@ -306,13 +320,18 @@ final class Gles100Validator {
         args.add(shader.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
         if (result.ret != 0) return Stage.failed(validationError(result));
+
         String reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        Set<String> varyings = reflectedVaryings(reflection, shader == vertex);
+        Set<String> invariants = checkInvariance ? reflectedInvariants(reflection) : Set.of();
+        return new Stage(null, varyings, invariants, preamble);
+    }
+
+    private static Set<String> reflectedInvariants(String reflection) {
         Set<String> invariants = new HashSet<>();
-        if (checkInvariance) {
-            var symbols = INVARIANT_SYMBOL.matcher(reflection);
-            while (symbols.find()) invariants.add(symbols.group(1));
-        }
-        return new Stage(null, reflectedVaryings(reflection, shader == vertex), invariants, preamble);
+        var symbols = INVARIANT_SYMBOL.matcher(reflection);
+        while (symbols.find()) invariants.add(symbols.group(1));
+        return invariants;
     }
 
     private List<String> linkArguments(String preamble) {
