@@ -164,6 +164,14 @@ static bool ConfigGetString(ReplaceContext* context, const char* key, char* buf,
     return false;
 }
 
+#if defined(DM_LAUNCHER_CONSOLE)
+static BOOL WINAPI ConsoleControlHandler(DWORD ctrl_type)
+{
+    bool keep_waiting_for_editor = ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT;
+    return keep_waiting_for_editor;
+}
+#endif
+
 int Launch(int argc, char **argv) {
     char default_resources_path[DMPATH_MAX_PATH];
     char config_path[DMPATH_MAX_PATH];
@@ -349,10 +357,7 @@ int Launch(int argc, char **argv) {
 #if defined(DM_LAUNCHER_CONSOLE)
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     DWORD creation_flags = 0;
-    SetConsoleCtrlHandler([](DWORD ctrl_type) -> BOOL {
-        bool keep_waiting_for_editor = ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT;
-        return keep_waiting_for_editor;
-    }, TRUE);
+    SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
 #else
     DWORD creation_flags = CREATE_NO_WINDOW;
 #endif
