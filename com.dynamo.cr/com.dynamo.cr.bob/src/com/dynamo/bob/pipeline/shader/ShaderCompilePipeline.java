@@ -776,7 +776,12 @@ public class ShaderCompilePipeline {
     public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
-        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && shaderType != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+            ShaderModule module = getShaderModule(shaderType);
+            if (module == null) {
+                throw new CompileExceptionError("No module found for " + shaderType);
+            }
+            ShaderCompilePipelineGles100.requireGraphicsStage(module);
             return getGles100Pipeline().crossCompile(shaderType);
         }
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);

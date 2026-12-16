@@ -95,6 +95,22 @@ public class ShaderProgramBuilderStandaloneTest {
         }
     }
 
+    // The automatic standalone target list must not request ES 1.00 for a compute shader.
+    @Test
+    public void testStandaloneComputeSkipsGles100() throws Exception {
+        Path root = temporary.newFolder("compute").toPath();
+        Path input = root.resolve("shader.cp");
+        Path output = root.resolve("shader.spc");
+        Files.writeString(input, "layout(local_size_x = 1) in;\nvoid main() {}\n");
+        compile(new String[] {input.toString(), output.toString(), Platform.getHostPlatform().getPair(), root.toString()});
+        ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(output));
+        assertTrue(desc.getShadersCount() > 0);
+        for (ShaderDesc.Shader shader : desc.getShadersList()) {
+            assertEquals(ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE, shader.getShaderType());
+            assertFalse(shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100);
+        }
+    }
+
     // A shader compilation error must propagate before any later program is written.
     @Test
     public void testBatchStopsOnCompileFailure() throws Exception {

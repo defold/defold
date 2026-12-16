@@ -179,7 +179,8 @@ public class ShaderProgramBuilder extends Builder {
         if (getOutputGLSLFlag()) {
             ArrayList<ShaderDesc.Language> glslLanguages = ShaderCompilers.GetSupportedOpenGLVersionsForPlatform(this.project.getPlatform());
             for (ShaderDesc.Language glslLanguage : glslLanguages) {
-                if (compileOptions.excludeGlesSm100 && glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                if (glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 &&
+                        (compileOptions.excludeGlesSm100 || modulesDescs.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)) {
                     continue;
                 }
                 addUniqueShaderLanguage(glslLanguage);
@@ -699,7 +700,9 @@ public class ShaderProgramBuilder extends Builder {
             compileOptions.platform = platform;
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            if (modules.get(0).type != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            }
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
             if (Platform.getHostPlatform().isWindows()) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);

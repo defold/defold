@@ -52,6 +52,12 @@ final class ShaderCompilePipelineGles100 {
         FileUtils.writeStringToFile(config, getValidationLimits(glslangExe), StandardCharsets.UTF_8);
     }
 
+    static void requireGraphicsStage(ShaderModule module) throws CompileExceptionError {
+        if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+            throw compileError(module, "Compute shaders require GLSL ES 3.10 or later.");
+        }
+    }
+
     static CompileExceptionError compileError(ShaderModule module, String reason) {
         String stage = switch (module.desc.type) {
             case SHADER_TYPE_VERTEX -> "vertex";

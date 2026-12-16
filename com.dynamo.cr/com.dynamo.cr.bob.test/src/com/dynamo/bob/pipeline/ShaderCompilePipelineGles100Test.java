@@ -28,6 +28,7 @@ import org.junit.rules.TemporaryFolder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static com.dynamo.bob.pipeline.ShaderCompilePipelineTest.getShaderResource;
@@ -123,6 +124,27 @@ public class ShaderCompilePipelineGles100Test {
         Files.writeString(fragment, fragmentText);
         Exec.Result result = Exec.execResult(glslang, "-l", config.toString(), vertex.toString(), fragment.toString());
         assertEquals(new String(result.stdOutErr, StandardCharsets.UTF_8), 0, result.ret);
+    }
+
+    // Forcing ES 1.00 must reject compute shaders in both the legacy and SPIR-V pipelines.
+    @Test
+    public void testGles100RejectsComputeShaders() throws Exception {
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+        for (String version : List.of("", "#version 430\n")) {
+            var module = new ShaderCompilePipeline.ShaderModuleDesc();
+            module.type = ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE;
+            module.resourcePath = "/test.cp";
+            module.source = version + "layout(local_size_x = 1) in;\nvoid main() {}\n";
+            try {
+                compiler.compile(new ArrayList<>(List.of(module)), "test.spc", options);
+                throw new AssertionError("Expected Bob to reject a compute shader for GLSL ES 1.00");
+            } catch (CompileExceptionError e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("Failed to compile compute shader '/test.cp'"));
+                assertTrue(e.getMessage(), e.getMessage().contains("Compute shaders require GLSL ES 3.10 or later."));
+            }
+        }
     }
 
     // Checks that ES 1.00 keeps derived fragment array indices in terms of the loop index (#12866).
