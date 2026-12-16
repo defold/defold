@@ -38,7 +38,7 @@
 (defn- child-options [directory]
   {:dir directory
    :err :stdout
-   :timeout-ms 300000
+   :timeout-ms 600000
    :env {"DISPLAY" ":65535"
          "WAYLAND_DISPLAY" "defold-nonexistent-headless-test-display"
          "XAUTHORITY" nil

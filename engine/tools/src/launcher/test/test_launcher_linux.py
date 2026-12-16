@@ -75,10 +75,15 @@ exit 0
     def test_restart_survives_closed_output_pipe(self):
         pid_file = self.directory / "java.pid"
         env = dict(os.environ, LAUNCHER_TEST_PID_FILE=str(pid_file))
-        with subprocess.Popen([str(self.launcher)], env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              start_new_session=True) as process:
-            process.stdout.close()
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            process = subprocess.Popen([str(self.launcher)], env=env,
+                                       stdout=write_end, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        finally:
+            os.close(write_end)
+        with process:
             try:
                 code = process.wait(timeout=15)
             except subprocess.TimeoutExpired:
