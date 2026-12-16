@@ -17,7 +17,6 @@
 #include <string.h>
 #include <float.h>
 #include <math.h>
-#include <new>
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
@@ -27,7 +26,6 @@
 #include <dlib/dstrings.h>
 #include <dlib/object_pool.h>
 #include <dlib/math.h>
-#include <dlib/memory.h>
 #include <dmsdk/dlib/vmath.h>
 #include <graphics/graphics.h>
 #include <rig/rig.h>
@@ -63,8 +61,6 @@ namespace dmGameSystem
     using namespace dmGameSystemDDF;
 
     static const char* MODEL_MAX_COUNT_KEY = "model.max_count";
-    // Allocate components in contiguous blocks as the world grows. Existing pointers stay valid.
-    static const uint32_t MODEL_COMPONENT_CHUNK_SIZE = 64;
 
     static const uint16_t ATTRIBUTE_RENDER_DATA_INDEX_UNUSED   = 0xffff;
     static const uint8_t ATTRIBUTE_RENDER_DATA_MAX_FRAME_TICKS = 30;
@@ -126,7 +122,6 @@ namespace dmGameSystem
         uint16_t                    m_AttributeRenderDataIndex;
         uint16_t                    m_DynamicVertexAttributeIndex;
         uint8_t                     m_LocalTransformIsIdentity : 1;
-        uint8_t                     m_RigidBoneParented : 1;
         uint8_t                     m_PerInstanceCustomAttributes  : 1;
         uint8_t                     m_DynamicVertexAttributesDirty : 1;
         uint8_t                     m_Enabled                      : 1;
@@ -189,8 +184,6 @@ namespace dmGameSystem
         dmRender::HRenderContext         m_RenderContext;
         dmRender::HRenderItemDispatch    m_RenderDispatch;
         dmObjectPool<ModelComponent*>    m_Components;
-        // Chunks own component storage; live component addresses never change.
-        dmArray<ModelComponent*>         m_ComponentChunks;
         dmArray<dmRender::RenderObject>  m_RenderObjects;
         DynamicAttributePool             m_DynamicVertexAttributePool;
         dmGraphics::HVertexDeclaration   m_VertexDeclaration;
@@ -265,7 +258,6 @@ namespace dmGameSystem
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = 0;
 
         world->m_Components.SetCapacity(comp_count);
-        world->m_ComponentChunks.SetCapacity((comp_count + MODEL_COMPONENT_CHUNK_SIZE - 1) / MODEL_COMPONENT_CHUNK_SIZE);
         world->m_RenderObjects.SetCapacity(comp_count);
         // position, normal, tangent, color, texcoord0, texcoord1 * sizeof(float)
         DM_STATIC_ASSERT( sizeof(dmRig::RigModelVertex) == ((3+3+4+4+2+2)*4), Invalid_Struct_Size);
@@ -404,11 +396,6 @@ namespace dmGameSystem
         delete [] world->m_VertexBufferData;
         delete [] world->m_VertexBufferDispatchCounts;
         delete [] world->m_VertexBuffers;
-
-        for (uint32_t i = 0; i < world->m_ComponentChunks.Size(); ++i)
-        {
-            dmMemory::AlignedFree(world->m_ComponentChunks[i]);
-        }
 
         delete world;
 
@@ -1285,8 +1272,8 @@ namespace dmGameSystem
             item.m_DynamicVertexAttributeIndex = INVALID_DYNAMIC_ATTRIBUTE_INDEX;
             item.m_InstanceRenderHash = 0;
 
-            // This model is a child under a bone, but isn't actually skinned
-            if (item.m_Model->m_BoneId && bone_id_to_indices)
+            // Only rigid meshes need the bone pose here. Skinned meshes apply it in the vertex shader.
+            if (item.m_Model->m_BoneId && bone_id_to_indices && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC)
             {
                 uint32_t* idx = bone_id_to_indices->Get(item.m_Model->m_BoneId);
                 if (idx)
@@ -1294,10 +1281,6 @@ namespace dmGameSystem
                     item.m_BoneIndex = *idx;
                 }
             }
-
-            // True for a static mesh hung under a bone: world = bone_pose × node local. Skinned meshes omit the bone here since GPU skinning handles it.
-            // Otherwise static meshes parented under a bone would be transformed twice.
-            item.m_RigidBoneParented = item.m_BoneIndex != dmRig::INVALID_BONE_INDEX && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC;
 
             dmRender::HMaterial material = GetComponentMaterial(component, component->m_Resource, item.m_MaterialIndex);
 
@@ -1377,21 +1360,7 @@ namespace dmGameSystem
             return dmGameObject::CREATE_RESULT_TOO_MANY_COMPONENTS;
         }
         uint32_t index = world->m_Components.Alloc();
-        uint32_t chunk_index = index / MODEL_COMPONENT_CHUNK_SIZE;
-        if (chunk_index == world->m_ComponentChunks.Size())
-        {
-            uint32_t        count = dmMath::Min(MODEL_COMPONENT_CHUNK_SIZE, world->m_Components.Capacity() - chunk_index * MODEL_COMPONENT_CHUNK_SIZE);
-            ModelComponent* chunk;
-            if (dmMemory::AlignedMalloc((void**)&chunk, 128, count * sizeof(ModelComponent)) != dmMemory::RESULT_OK)
-            {
-                world->m_Components.Free(index, true);
-                return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
-            }
-
-            world->m_ComponentChunks.Push(chunk);
-        }
-
-        ModelComponent* component = new (world->m_ComponentChunks[chunk_index] + index % MODEL_COMPONENT_CHUNK_SIZE) ModelComponent;
+        ModelComponent* component = new ModelComponent;
         memset(component, 0, sizeof(ModelComponent));
         world->m_Components.Set(index, component);
         component->m_Instance = params.m_Instance;
@@ -1483,7 +1452,7 @@ namespace dmGameSystem
             FreeMaterialAttribute(world->m_DynamicVertexAttributePool, component->m_RenderItems[i].m_DynamicVertexAttributeIndex);
         }
 
-        component->~ModelComponent();
+        delete component;
         world->m_Components.Free(index, true);
     }
 
@@ -2598,7 +2567,7 @@ namespace dmGameSystem
             // For skinned models: bone hierarchy is applied in the vertex shader, not via bone_pose here.
             // For rigid meshes parented to a bone: apply bone_pose.m_World * node.local.
             // For non-skinned models without bone parent: m_Local contains node.world (flattened hierarchy).
-            if (item.m_RigidBoneParented)
+            if (item.m_BoneIndex != dmRig::INVALID_BONE_INDEX)
             {
                 dmRig::BonePose bone_pose = (*pose)[item.m_BoneIndex];
                 mesh_world = component_world * (dmTransform::ToMatrix4(bone_pose.m_World) * dmTransform::ToMatrix4(model->m_Local));
