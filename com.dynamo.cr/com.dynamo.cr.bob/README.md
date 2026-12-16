@@ -120,8 +120,13 @@ place of `gl_FragData` so glslang accepts constant-bound loop indices and
 rejects runtime indices. The packaged shader keeps `GL_EXT_draw_buffers`
 and `gl_FragData`.
 
-Bob reports validation errors in legacy GLSL immediately. For a failing stage
-generated from SPIR-V, Bob reruns `spirv-opt` on that stage's original SPIR-V.
+For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
+updates in `for` loops to the postfix form required by glslang. The loop
+discards the update's value, so this preserves its behavior. Bob reports
+validation errors in legacy GLSL immediately.
+
+For a failing stage generated from SPIR-V, Bob reruns `spirv-opt` on that
+stage's original SPIR-V.
 Bob uses `--ssa-rewrite` and `--ccp` on a separate copy to identify constant
 conditions. It applies the proven values to the original branches and selects
 so disabled operations do not add extension requirements. The ES 2.0 passes keep

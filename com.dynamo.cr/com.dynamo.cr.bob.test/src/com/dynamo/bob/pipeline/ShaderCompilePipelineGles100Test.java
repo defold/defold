@@ -371,6 +371,52 @@ public class ShaderCompilePipelineGles100Test {
         assertUnsupportedLoop("int i = 0; do { color += vec4(float(i)); i++; } while (i < 4);");
     }
 
+    // glslang's ES 1.00 loop checks require postfix updates. Only the standalone update discards its value.
+    @Test
+    public void testGles100LegacyPrefixLoopUpdates() throws Exception {
+        ShaderDesc program = compileWebProgram("""
+                attribute vec4 position;
+                uniform vec4 offsets[4];
+                void main() {
+                    gl_Position = position;
+                    for (int i = 0; i < 4; ++i) gl_Position += offsets[i];
+                }
+                """, """
+                uniform vec4 taps[4];
+                void main() {
+                    vec4 color = vec4(0.0);
+                    int count = 0;
+                    for (int k = 3; k >= 0; -- k) {
+                        color += taps[k] * float(++count);
+                    }
+                    gl_FragColor = color * float(--count);
+                }
+                """);
+        String vertex = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(vertex, vertex.contains("i++"));
+        assertTrue(fragment, fragment.contains("k--"));
+        assertTrue(fragment, fragment.contains("float(++count)"));
+        assertTrue(fragment, fragment.contains("float(--count)"));
+
+        String vertex300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        String fragment300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(vertex300, vertex300.contains("++i"));
+        assertTrue(fragment300, fragment300.contains("-- k"));
+    }
+
+    // A prefix increment in a comma expression must still fail the ES 1.00 loop checks.
+    @Test
+    public void testGles100RejectsLegacyCompoundLoopUpdate() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                void main() {
+                    float total = 0.0;
+                    for (int i = 0; i < 4; ++i, total += 1.0) {}
+                    gl_FragColor = vec4(total);
+                }
+                """, "inductive-loop");
+    }
+
     // Whitespace around the colon must not reject a valid legacy extension or change its packaged spelling.
     @Test
     public void testGles100LegacyDrawBuffersWhitespace() throws Exception {

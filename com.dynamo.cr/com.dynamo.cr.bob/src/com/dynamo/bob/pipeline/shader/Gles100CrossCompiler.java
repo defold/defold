@@ -37,6 +37,8 @@ final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
     private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*require\\b", Pattern.MULTILINE);
+    private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
+            "(\\bfor\\s*\\([^;{}]*;[^;{}]*;\\s*)(\\+\\+|--)(\\s*[a-zA-Z_]\\w*)(?=\\s*\\))");
     private static String validationLimits;
 
     private final ShaderCompilePipeline.Options options;
@@ -56,6 +58,12 @@ final class Gles100CrossCompiler {
         if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
             throw compileError(module, "Compute shaders require GLSL ES 3.10 or later.");
         }
+    }
+
+    // glslang requires postfix updates for ES 1.00. Rewrite only a complete
+    // update clause, where the loop discards the increment or decrement's value.
+    static String normalizeLegacyLoopUpdates(String source) {
+        return LEGACY_PREFIX_UPDATE.matcher(source).replaceAll("$1$3$2");
     }
 
     static CompileExceptionError compileError(ShaderModule module, String reason) {

@@ -269,6 +269,9 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
                     this.options.splitTextureSamplers,
                     this.options.glslEsDefaultFloatPrecision,
                     this.options.glslEsDefaultIntPrecision);
+            if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                compileResult = Gles100CrossCompiler.normalizeLegacyLoopUpdates(compileResult);
+            }
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = compileResult.getBytes();
             return result;
