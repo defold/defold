@@ -44,6 +44,7 @@
 #endif
 
 #ifdef __linux__
+#include <signal.h>
 #include <sys/auxv.h>
 #include <sys/sysinfo.h>
 #endif
@@ -394,7 +395,7 @@ int Launch(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-#if defined(__MACH__)
+#if defined(__MACH__) || defined(__linux__)
     // The updater may close our output pipes while exiting. Failed startup
     // log writes must not terminate the launcher before it starts the JVM.
     signal(SIGPIPE, SIG_IGN);
