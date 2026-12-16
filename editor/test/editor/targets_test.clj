@@ -188,6 +188,7 @@
 
 ;; /targets distinguishes multiple instances by name, keeps single launches
 ;; unnumbered and lists the child PID even before the engine reports its URL.
+;; The debugger endpoint appears when reported and disappears on reboot.
 (deftest launched-targets-endpoint-test
   (with-open [server (http-server/start!
                        (http-server/router-handler (web-server/built-in-routes nil)))]
@@ -199,8 +200,20 @@
             (is (= [{:name "dmengine" :pid pid}] (get-targets url)))
             (targets/update-launched-target!
               target
-              {:url (:url target) :log-port "12345" :debugger-port 8172})
+              {:url (:url target) :address "127.0.0.1" :log-port "12345"})
             (is (= [{:name "dmengine" :pid pid :url (:url target)}] (get-targets url)))
+            (targets/update-launched-target!
+              target
+              (engine/parse-launched-target-info "Lua DAP debugger listening on 127.0.0.1:49152"))
+            (let [expected
+                  {:name "dmengine"
+                   :pid pid
+                   :url (:url target)
+                   :debugger {:host "127.0.0.1" :port 49152}}]
+              (is (= [expected] (get-targets url)))
+              (is (= expected
+                     (web-server/target-info (targets/latest target)))))
+            (targets/update-launched-target! target {:debugger-port nil})
             (doseq [[instance-index expected-name] [[1 "dmengine (1)"]
                                                     [2 "dmengine (2)"]]]
               (targets/update-launched-target! target {:instance-index instance-index})

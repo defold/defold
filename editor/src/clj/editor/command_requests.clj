@@ -85,6 +85,7 @@
         (assoc
           :target
           (-> target
+              targets/latest
               (assoc :url target-url-result)
               web-server/target-info)))
       (if success 200 422))))

@@ -118,13 +118,16 @@
                           (g/node-value :settings evaluation-context)
                           (get ["project" "title"]))})))
 
-(defn target-info [{:keys [instance-index name ^Process process url] :as target}]
+(defn target-info [{:keys [address debugger-port instance-index name ^Process process url] :as target}]
   (if (targets/remote-target? target)
     (select-keys target [:name :url])
     (cond-> {:name (cond-> name (pos? instance-index) (str " (" instance-index ")"))
              :pid (.pid process)}
       url
-      (assoc :url url))))
+      (assoc :url url)
+
+      (and address debugger-port)
+      (assoc :debugger {:host address :port debugger-port}))))
 
 (defn- targets-response []
   (http-server/json-response
