@@ -221,6 +221,8 @@ namespace dmShaderc
         uint64_t        m_NameHash;
         ResourceType    m_Type;
         uint32_t        m_Offset;
+        uint32_t        m_ArrayStride;
+        bool            m_RowMajor;
     };
 
     struct ResourceTypeInfo

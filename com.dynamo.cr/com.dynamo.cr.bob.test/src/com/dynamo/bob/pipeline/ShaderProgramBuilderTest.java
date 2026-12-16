@@ -312,13 +312,10 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
         """;
 
-    // Both build entry points must reject variants that move material constants.
-    @Test
-    public void testVisibleInstanceEditorAndBobLayouts() throws Exception {
-        getProject().mount(new ClassLoaderResourceScanner());
-        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
+    private void assertVisibleInstanceVariant(String source, boolean compatible) throws Exception {
         ShaderCompilePipeline.ShaderModuleDesc vertex = new ShaderCompilePipeline.ShaderModuleDesc();
         vertex.type = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
+        vertex.source = source;
         vertex.resourcePath = "/layout.vp";
         ShaderCompilePipeline.ShaderModuleDesc fragment = new ShaderCompilePipeline.ShaderModuleDesc();
         fragment.type = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
@@ -335,8 +332,25 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         ShaderCompilePipeline.ShaderModuleDesc[] modules = { vertex, fragment };
         ShaderDesc.Language[] languages = { ShaderDesc.Language.LANGUAGE_MSL_22 };
         IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64MacOS);
+
+        ShaderDesc bob = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
+            compiler.compile(new ArrayList<>(Arrays.asList(modules)), "/layout.spc", new IShaderCompiler.CompileOptions())).shaderDesc;
+        ShaderDesc editor = ShaderProgramBuilderEditor.makeShaderDescWithVariants("/layout.spc", modules, languages, 0,
+            Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP).shaderDesc;
+        assertEquals(compatible, bob.hasVisibleInstanceProgram());
+        assertEquals(compatible, editor.hasVisibleInstanceProgram());
+        assertEquals(compatible, bob.hasVisibleInstanceAttribute());
+        assertEquals(compatible, editor.hasVisibleInstanceAttribute());
+        assertEquals(bob.getVisibleInstanceAttribute(), editor.getVisibleInstanceAttribute());
+    }
+
+    // Both build entry points must reject variants that move material constants.
+    @Test
+    public void testVisibleInstanceEditorAndBobLayouts() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
         for (boolean compatible : new boolean[] { true, false }) {
-            vertex.source = """
+            String source = """
                 #version 430
                 #define DM_USE_INSTANCE_TRANSFORM_BUFFER
                 %s
@@ -357,16 +371,50 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                     gl_Position = dm_instance_world() * (position * local_scale + local_offset);
                 }
                 """.formatted(helper, compatible ? 0 : 1);
-            ShaderDesc bob = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
-                compiler.compile(new ArrayList<>(Arrays.asList(modules)), "/layout.spc", new IShaderCompiler.CompileOptions())).shaderDesc;
-            ShaderDesc editor = ShaderProgramBuilderEditor.makeShaderDescWithVariants("/layout.spc", modules, languages, 0,
-                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP).shaderDesc;
-            assertEquals(compatible, bob.hasVisibleInstanceProgram());
-            assertEquals(compatible, editor.hasVisibleInstanceProgram());
-            assertEquals(compatible, bob.hasVisibleInstanceAttribute());
-            assertEquals(compatible, editor.hasVisibleInstanceAttribute());
-            assertEquals(bob.getVisibleInstanceAttribute(), editor.getVisibleInstanceAttribute());
+            assertVisibleInstanceVariant(source, compatible);
         }
+    }
+
+    // Both builders must keep the original shader when the variant needs a
+    // different mesh stream or cannot consume the renderer's two packed arrays.
+    @Test
+    public void testVisibleInstanceVertexLayout() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
+        String vertex = """
+            #version 430
+            #define DM_USE_INSTANCE_TRANSFORM_BUFFER
+            %s
+            in vec4 position;
+
+            void main()
+            {
+                gl_Position = dm_instance_world() * position;
+            }
+            """.formatted(helper);
+        String extraInput = """
+            #version 430
+            #define DM_USE_INSTANCE_TRANSFORM_BUFFER
+            %s
+            in vec4 position;
+            #ifdef DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER
+            in vec4 extra_color;
+            #endif
+
+            void main()
+            {
+                gl_Position = dm_instance_world() * position;
+            #ifdef DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER
+                gl_Position *= extra_color;
+            #endif
+            }
+            """.formatted(helper);
+        assertVisibleInstanceVariant(extraInput, false);
+        assertVisibleInstanceVariant(vertex.replace("uint _dm_instance_ids[]", "uvec4 _dm_instance_ids[]")
+                                          .replace("_dm_instance_ids[gl_InstanceIndex]", "_dm_instance_ids[gl_InstanceIndex].x"), false);
+        assertVisibleInstanceVariant(vertex.replace("std430", "std140"), false);
+        assertVisibleInstanceVariant(vertex.replace("std430", "std430, row_major"), false);
+        assertVisibleInstanceVariant(vertex.replace("readonly buffer", "buffer"), false);
     }
 
     // Explicitly opted-in shaders retain their uniform bindings and custom matrix

@@ -318,6 +318,8 @@ public class Shaderc {
         public long nameHash = 0;
         public ResourceType type;
         public int offset = 0;
+        public int arrayStride = 0;
+        public boolean rowMajor = false;
     };
     public static class ResourceTypeInfo {
         public String name;

@@ -60,6 +60,8 @@ struct ResourceMemberJNI {
     jfieldID nameHash;
     jfieldID type;
     jfieldID offset;
+    jfieldID arrayStride;
+    jfieldID rowMajor;
 };
 struct ResourceTypeInfoJNI {
     jclass cls;

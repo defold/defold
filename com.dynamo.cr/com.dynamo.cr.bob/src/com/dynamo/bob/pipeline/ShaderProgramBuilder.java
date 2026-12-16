@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -602,26 +603,78 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     private static boolean hasCompatibleBindings(ShaderDesc.ShaderReflection parent, ShaderDesc.ShaderReflection variant) {
-        // The renderer supplies the transforms and visible IDs in set 3.
+        // The vertex stage's two instance buffers were checked before cross-compilation.
         // All material buffers must keep their original bindings and order.
         ArrayList<ShaderDesc.ResourceBinding> storage = new ArrayList<>();
+        for (ShaderDesc.ResourceBinding buffer : variant.getStorageBuffersList()) {
+            if (buffer.getSet() != VISIBLE_INSTANCE_DESCRIPTOR_SET ||
+                buffer.getStageFlags() != Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()) {
+                storage.add(buffer);
+            }
+        }
+        return sameBindings(parent, parent.getUniformBuffersList(), variant, variant.getUniformBuffersList()) &&
+            sameBindings(parent, parent.getTexturesList(), variant, variant.getTexturesList()) &&
+            sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
+    }
+
+    // Removing the matrix may renumber locations. The mesh still supplies the
+    // same vertex attributes, matched by name in the graphics backend.
+    private static boolean hasCompatibleVertexInputs(SPIRVReflector parent, SPIRVReflector variant,
+                                                    long matrixNameHash) throws CompileExceptionError {
+        HashMap<Long, Shaderc.ShaderResource> expected = new HashMap<>();
+        for (Shaderc.ShaderResource input : parent.getInputs()) {
+            if (input.nameHash != matrixNameHash) {
+                expected.put(input.nameHash, input);
+            }
+        }
+        for (Shaderc.ShaderResource input : variant.getInputs()) {
+            Shaderc.ShaderResource original = expected.remove(input.nameHash);
+            if (original == null || !SPIRVReflector.AreResourceTypesEqual(parent, variant, original, input)) {
+                return false;
+            }
+        }
+        return expected.isEmpty();
+    }
+
+    // Validate the actual memory layout, including custom helpers. For example,
+    // a uint[] in std140 has a 16-byte stride, but the renderer writes 4-byte IDs.
+    private static boolean hasInstanceBuffers(SPIRVReflector vertex) {
         boolean transforms = false;
         boolean ids = false;
-        for (ShaderDesc.ResourceBinding buffer : variant.getStorageBuffersList()) {
-            if (buffer.getSet() != VISIBLE_INSTANCE_DESCRIPTOR_SET) {
-                storage.add(buffer);
-            } else if (buffer.getBinding() == 0) {
+        for (Shaderc.ShaderResource buffer : vertex.getSsbos()) {
+            if (buffer.set != VISIBLE_INSTANCE_DESCRIPTOR_SET) {
+                continue;
+            }
+            if (!buffer.type.useTypeIndex || buffer.type.arraySize != 1 ||
+                buffer.accessFlags != Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue()) {
+                return false;
+            }
+            Shaderc.ResourceMember[] members = vertex.getTypes().get(buffer.type.typeIndex).members;
+            if (members.length != 1) {
+                return false;
+            }
+            Shaderc.ResourceMember member = members[0];
+            Shaderc.ResourceType type = member.type;
+            if (member.offset != 0 || type.useTypeIndex || type.arraySize != 0) {
+                return false;
+            }
+            if (buffer.binding == 0) {
+                if (transforms || type.baseType != Shaderc.BaseType.BASE_TYPE_FP32 || type.vectorSize != 4 ||
+                    type.columnCount != 4 || member.rowMajor || member.arrayStride != 64) {
+                    return false;
+                }
                 transforms = true;
-            } else if (buffer.getBinding() == 1) {
+            } else if (buffer.binding == 1) {
+                if (ids || type.baseType != Shaderc.BaseType.BASE_TYPE_UINT32 || type.vectorSize != 1 ||
+                    type.columnCount != 1 || member.arrayStride != 4) {
+                    return false;
+                }
                 ids = true;
             } else {
                 return false;
             }
         }
-        return transforms && ids &&
-            sameBindings(parent, parent.getUniformBuffersList(), variant, variant.getUniformBuffersList()) &&
-            sameBindings(parent, parent.getTexturesList(), variant, variant.getTexturesList()) &&
-            sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
+        return transforms && ids;
     }
 
     private static Shaderc.ShaderResource getVisibleInstanceAttribute(List<ShaderCompilePipeline.ShaderModuleDesc> modules,
@@ -707,12 +760,11 @@ public class ShaderProgramBuilder extends Builder {
         ShaderCompilePipeline variant = null;
         try {
             variant = newShaderPipeline(resourcePath + ".visible-instance", modules, options);
-            // GLSL evaluates the opt-in normally. An inactive define or a shader
-            // that still reads the instance matrix cannot use visible-ID rendering.
-            for (Shaderc.ShaderResource input : variant.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX).getInputs()) {
-                if (input.nameHash == matrixInput.nameHash) {
-                    return;
-                }
+            SPIRVReflector parentVertex = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            SPIRVReflector variantVertex = variant.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            if (!hasCompatibleVertexInputs(parentVertex, variantVertex, matrixInput.nameHash) ||
+                !hasInstanceBuffers(variantVertex)) {
+                return;
             }
 
             ShaderCompileResult variantResult = new ShaderCompileResult();

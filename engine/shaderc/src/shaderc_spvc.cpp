@@ -180,6 +180,14 @@ namespace dmShaderc
             member.m_Name             = spvc_compiler_get_member_name(compiler, type_id, i);
             member.m_NameHash         = dmHashString64(member.m_Name);
             member.m_Type.m_ArraySize = 1;
+            member.m_RowMajor         = spvc_compiler_has_member_decoration(compiler, type_id, i, SpvDecorationRowMajor);
+
+            // A runtime array has no declared length. Its stride still determines
+            // whether a shader can read a buffer populated by the renderer.
+            if (num_array_dimensions == 1)
+            {
+                spvc_compiler_type_struct_member_array_stride(compiler, type, i, &member.m_ArrayStride);
+            }
 
             // TODO: We only support one array dimension right now
             if (num_array_dimensions > 0)
