@@ -1340,6 +1340,13 @@ namespace dmGameObject
 
             DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
 
+            const ComponentWorldCallbacks& callbacks = collection->m_Register->m_ComponentWorldCallbacks;
+            if (callbacks.m_CanCreate && !callbacks.m_CanCreate(callbacks.m_Context, component->m_TypeIndex))
+            {
+                r = CREATE_RESULT_UNKNOWN_ERROR;
+                break;
+            }
+
             uintptr_t* component_instance_data = 0;
             if (component_type->m_InstanceHasUserData)
             {

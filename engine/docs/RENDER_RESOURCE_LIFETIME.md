@@ -17,11 +17,13 @@ run on the same thread. See [The renderer frame](RENDERER_FRAME.md).
 
 ## Keeping resources alive
 
-When capturing a component, call
-`RetainComponentRenderResource(factory, frame, resource)` with the loaded
-resource that owns the data the frame will read. A handle or pointer into an
-array cannot keep its owner alive. Each call uses one reference slot in the
-frame, even for the same resource.
+During component capture, call `RetainComponentRenderResource(params, resource)`
+with the loaded resource that owns the data the frame will read. A handle or
+pointer into an array cannot keep its owner alive. Components and child
+collections that share a resource use one reference for the entire capture.
+The next frame takes its own reference, even if the previous frame is still
+being drawn. The lower-level overload taking a factory and frame retains a
+separate reference on each call.
 
 For example, if a draw samples a render-target attachment, retain the target
 too. A material can hold a texture resource (the *wrapper*) that refers to the
@@ -40,9 +42,8 @@ resource factory must stay alive until all those references have been released.
 
 ## Waiting for frames before changing a resource
 
-The barrier applies when the renderer prepares draw lists from captured data,
-when rendering runs on a separate thread, or when even one component has a
-capture callback. In legacy inline mode with no captured components, ordinary
+The barrier applies to captured frames, including inline execution.
+In the default build, gamesys uses the original render callbacks and ordinary
 Lua setters still take effect immediately in render scripts, extension render
 hooks and `PostUpdate` callbacks.
 
@@ -246,8 +247,8 @@ included a helper for queuing resource changes.
 | Focused gamesys integration tests | 21 passed | 21 passed |
 | Engine startup, mutation and shutdown tests | 12 passed | 2 startup/gate tests passed |
 
-Even with thread support enabled, the engine rejects production threaded startup
-until component migration is complete. Tests exercise native threads separately.
+At that revision the development build rejected engine startup. It now runs
+captured frames inline. Tests exercise native threads separately.
 The frame-queue, component-render and component-resource suites each passed 50
 times with thread support enabled.
 

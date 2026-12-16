@@ -43,10 +43,10 @@ namespace dmGameSystem
      * Does not create a thread. Supplying a renderer creates a frame queue even when
      * no components use captured inputs, so clear-only frames can still be submitted.
      * Legacy preparation supports components that have not migrated to captured inputs;
-     * it requires inline execution when a renderer is supplied.
+     * it requires inline execution.
      * @param regist Game-object register, which must outlive this context
      * @param execution Execution context, which must outlive this context
-     * @param limits Per-slot storage limits
+     * @param limits Initial storage per slot. Captured frames can grow beyond these sizes.
      * @param render_context Renderer, which must outlive this context; null for component-only tests
      * @param preparation Whether the render side or legacy game-side code prepares each frame
      * @return New context, or null if preparation is invalid, allocation fails or world callbacks cannot be installed
@@ -65,7 +65,7 @@ namespace dmGameSystem
     dmGameObject::Result RegisterComponentType(HComponentRenderContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type);
 
     /**
-     * Register component render callbacks on the game owner, before world creation or pumping.
+     * Register callbacks for an existing type in a capture context, before world creation or pumping.
      * The first successful registration allocates frame storage; failure releases provisional storage.
      * @param context Component rendering bridge
      * @param component_index Actual component registration index
@@ -95,8 +95,8 @@ namespace dmGameSystem
 
     /**
      * Capture components into the admitted frame without submitting it. Pass commands
-     * must be recorded before SubmitComponentRenderFrame. Legacy callbacks run only
-     * inline; they are rejected by the test-threaded path until migrated.
+     * must be recorded before SubmitComponentRenderFrame. Only legacy preparation
+     * calls the original component renderers.
      * @param context Component rendering bridge with an admitted frame
      * @param collection Root collection to render/capture
      * @return True on success; false on traversal, capture or renderer failure
@@ -162,10 +162,9 @@ namespace dmGameSystem
     dmRender::HRenderFrameQueue GetComponentRenderQueue(HComponentRenderContext context);
 
     /**
-     * Whether synchronous resource changes need to protect captured readers. Only
-     * legacy inline rendering without registered capture callbacks can bypass the barrier.
+     * Whether synchronous resource changes need to protect captured readers.
      * @param context Game-owned component bridge
-     * @return True for consumer preparation, threaded execution or captured components
+     * @return True for consumer preparation, including inline execution
      */
     bool RequiresComponentRenderResourceBarrier(HComponentRenderContext context);
 

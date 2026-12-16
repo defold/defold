@@ -21,6 +21,8 @@
 
 namespace dmGameSystem
 {
+    struct ComponentRenderContext;
+
     /**
      * Identifies the input tables for one component-world capture. Copy this structure
      * if draw callbacks need it later; do not store a pointer to the callback argument.
@@ -127,6 +129,7 @@ namespace dmGameSystem
     struct ComponentRenderCaptureParams
     {
         dmRender::HRenderFrameStorage m_Frame;
+        ComponentRenderContext*       m_CaptureContext;
         void*                         m_World;
         void*                         m_Context;
         dmGameObject::HCollection     m_Collection;
@@ -135,12 +138,21 @@ namespace dmGameSystem
     /**
      * Capture a snapshot of a component world's render inputs on the game owner.
      * Copy values and retain dependencies into the frame for later consumption by the
-     * render owner. UINT32_MAX is reserved by gamesys for dispatch tables; use other
-     * values for component input table types.
+     * render owner. Use one table per array of inputs. The five highest uint32_t
+     * table types are reserved for frame metadata and dispatch.
      * @param params Borrowed game state and building frame
      * @return RENDER_FRAME_OK on success; any error rejects the complete frame capture
      */
     typedef dmRender::RenderFrameResult (*FComponentRenderCapture)(const ComponentRenderCaptureParams& params);
+
+    /**
+     * Keep a resource alive until the frame is cancelled or retired. Components
+     * sharing a resource in the same capture only take one reference between them.
+     * @param params Current capture, including the collection that owns the resource
+     * @param resource Loaded resource owning the data used by the renderer
+     * @return Frame result, or an error that cancels the capture
+     */
+    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource);
 
     /**
      * Keep a loaded resource alive for captured component inputs. Call on the game owner;

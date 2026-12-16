@@ -1516,13 +1516,6 @@ namespace dmEngine
 
         // Establish the core context and graphics service before loading or extension setup.
         // Lua, text and debug rendering are initialized once the script context exists.
-        dmRender::ExecutionMode render_execution_mode = dmRender::EXECUTION_MODE_INLINE;
-
-        // TODO: Replace the development build selector with a render.use_thread project setting.
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-        render_execution_mode = dmRender::EXECUTION_MODE_THREADED;
-#endif
-
         dmRender::RenderContextParams render_params;
         render_params.m_MaxRenderTypes    = 16;
         render_params.m_MaxInstances      = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_draw_calls", 1024);
@@ -1539,7 +1532,7 @@ namespace dmEngine
         render_params.m_MaxDebugVertexCount = 0;
 #endif
 
-        engine->m_RenderContext = dmRender::NewRenderContext(engine->m_GraphicsContext, render_params, render_execution_mode, engine->m_RunWhileIconified);
+        engine->m_RenderContext = dmRender::NewRenderContext(engine->m_GraphicsContext, render_params, dmRender::EXECUTION_MODE_INLINE, engine->m_RunWhileIconified);
         if (!engine->m_RenderContext)
         {
             return false;
@@ -1588,7 +1581,14 @@ namespace dmEngine
         gamesys_params.m_Factory = engine->m_Factory;
         gamesys_params.m_Register = engine->m_Register;
         gamesys_params.m_RenderContext = engine->m_RenderContext;
-        engine->m_GameSystem = dmGameSystem::NewContext(gamesys_params);
+        // Exercise captured components inline during migration. Starting a render
+        // thread is a separate choice and requires a platform executor.
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
+        const dmRender::RenderFramePreparation preparation = dmRender::RENDER_FRAME_PREPARATION_CONSUMER;
+#else
+        const dmRender::RenderFramePreparation preparation = dmRender::RENDER_FRAME_PREPARATION_LEGACY;
+#endif
+        engine->m_GameSystem = dmGameSystem::NewContext(gamesys_params, preparation);
         if (!engine->m_GameSystem)
         {
             return false;

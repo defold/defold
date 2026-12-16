@@ -31,6 +31,7 @@ enum FrameAllocationFailure
     FRAME_ALLOCATION_FAILURE_NONE,
     FRAME_ALLOCATION_FAILURE_DESCRIPTOR,
     FRAME_ALLOCATION_FAILURE_PAYLOAD,
+    FRAME_ALLOCATION_FAILURE_METADATA,
 };
 
 static FrameAllocationFailure g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
@@ -45,6 +46,17 @@ extern "C" void* RenderFrameTestMalloc(size_t size)
         return 0;
     }
     return malloc(size);
+}
+
+extern "C" void* RenderFrameTestRealloc(void* ptr, size_t size)
+{
+    if (g_FrameAllocationFailure == FRAME_ALLOCATION_FAILURE_METADATA)
+    {
+        g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
+        return 0;
+    }
+
+    return realloc(ptr, size);
 }
 
 namespace dmMemory
@@ -71,6 +83,84 @@ static void ReleaseReference(void* context, void* resource)
 {
     ReleaseLog* log = (ReleaseLog*)context;
     log->m_Values[log->m_Count++] = *(uint32_t*)resource;
+}
+
+static void CountRelease(void* context, void*)
+{
+    ++*(uint32_t*)context;
+}
+
+// Grow both metadata arrays beyond the old component reserve. The first table,
+// its index and the bulk payload must survive growth and reuse without moving.
+TEST(RenderFrame, GrowableCaptureReusesPayloadAndMetadata)
+{
+    const RenderFrameLimits limits = { 256 * 1024, 1024, 1024 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, true);
+    uint32_t releases = 0;
+    void* previous = 0;
+    for (uint32_t pass = 0; pass < 2; ++pass)
+    {
+        BeginRenderFrame(frame, pass + 1);
+        uint32_t index;
+        void* first;
+        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 1, 1, sizeof(pass), 4, &pass, &index, &first));
+        ASSERT_EQ(0u, index);
+
+        void* transforms;
+        ASSERT_EQ(RENDER_FRAME_OK, AllocateRenderFrameTable(frame, 2, 10000, 64, 16, &index, &transforms));
+        memset(transforms, 0x5a, 10000 * 64);
+        for (uint32_t i = 0; i < 2048; ++i)
+        {
+            ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 3, 1, sizeof(i), 4, &i, &index));
+            ASSERT_EQ(RENDER_FRAME_OK, AddRenderFrameReference(frame, first, CountRelease, &releases));
+        }
+
+        ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
+        const RenderFrameView* view = GetRenderFrameView(frame);
+        ASSERT_EQ(2050u, view->m_Usage.m_TableCount);
+        ASSERT_EQ(2048u, view->m_Usage.m_ReferenceCount);
+        ASSERT_EQ(first, GetRenderFrameTableData(*view, 0));
+        ASSERT_EQ(pass, *(const uint32_t*)first);
+        ASSERT_EQ(transforms, GetRenderFrameTableData(*view, 1));
+        ASSERT_EQ(0x5a, ((uint8_t*)transforms)[10000 * 64 - 1]);
+        ASSERT_EQ(2047u, *(const uint32_t*)GetRenderFrameTableData(*view, index));
+        if (previous)
+        {
+            ASSERT_EQ(previous, transforms);
+            ASSERT_EQ(0u, view->m_Usage.m_DynamicAllocationCount);
+        }
+
+        previous = transforms;
+        ResetRenderFrame(frame);
+        ASSERT_EQ((pass + 1) * 2048, releases);
+    }
+
+    DeleteRenderFrame(frame);
+}
+
+// Failed growth must preserve previously adopted references for cancellation.
+// The rejected reference stays with its caller, and the slot can be used again.
+TEST(RenderFrame, MetadataGrowthFailureCancelsWholePacket)
+{
+    const RenderFrameLimits limits = { 0, 0, 1 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, true);
+    uint32_t releases = 0;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        BeginRenderFrame(frame, i + 1);
+        ASSERT_EQ(RENDER_FRAME_OK, AddRenderFrameReference(frame, &releases, CountRelease, &releases));
+        g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_METADATA;
+        uint32_t index;
+        RenderFrameResult result = i ? AddRenderFrameReference(frame, &releases, CountRelease, &releases)
+                                     : CopyRenderFrameTable(frame, 1, 1, sizeof(i), 4, &i, &index);
+        ASSERT_EQ(RENDER_FRAME_OUT_OF_MEMORY, result);
+        ASSERT_EQ(RENDER_FRAME_OUT_OF_MEMORY, SealRenderFrame(frame));
+        ASSERT_EQ((const RenderFrameView*)0, GetRenderFrameView(frame));
+        ResetRenderFrame(frame);
+        ASSERT_EQ(i + 1, releases);
+    }
+
+    DeleteRenderFrame(frame);
 }
 
 static void AssertUsage(const RenderFrameUsage& expected, const RenderFrameUsage& actual)

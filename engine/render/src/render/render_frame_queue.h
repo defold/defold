@@ -77,6 +77,8 @@ namespace dmRender
         void*               m_ConsumeContext;
         FRenderFrameService m_Service;
         void*               m_ServiceContext;
+        // Grow individual slots during capture without increasing the number of frames in flight.
+        uint8_t             m_AllowStorageGrowth : 1;
     };
 
     /** Game-owner diagnostic snapshot; revision supports event-driven waits without lost wakes. */
@@ -112,7 +114,7 @@ namespace dmRender
      * payload blocks grow on demand during capture and remain allocated for slot reuse.
      * Inline creates no queue mutex, condition variable or thread. Platform executors
      * own thread binding and scheduling.
-     * @param params Fixed capacities, execution and callbacks; copied at creation
+     * @param params Initial capacities, growth policy, execution and callbacks, copied at creation
      * @return Queue, or null for a missing consumer, invalid capacity or allocation failure
      */
     HRenderFrameQueue NewRenderFrameQueue(const RenderFrameQueueParams& params);

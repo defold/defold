@@ -1183,63 +1183,45 @@ TEST_F(EngineTest, ProjectFail)
     ProfileFinalize(); // Making sure it is cleaned up
 }
 
-// Verify the development build gate selects inline startup or rejection at render-context
-// creation, and both partial initialization and public engine creation clean up their contexts.
+// Both builds run inline. Only the migration build rejects a scene that creates
+// an unmigrated GUI component. An empty scene can still start and run a frame.
 TEST_F(EngineTest, RenderExecutionBuildGateStartupCleanup)
 {
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const bool uses_gui = i == 0;
+        char project_path[256];
+        const char* argv[] = {
+            "test_engine",
+            "--config=dmengine.unload_builtins=0",
+            uses_gui ? "--config=bootstrap.main_collection=/text_input/text_input.collectionc" :
+                       "--config=bootstrap.main_collection=/render_script/main.collectionc",
+            "--config=input.game_binding=/text_input/text_input.input_bindingc",
+            MAKE_PATH(project_path, "/game.projectc"),
+        };
+
+        InitializeTestEngine();
+        dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+        const bool created = engine != 0;
+        if (engine)
+        {
+            dmRender::HRenderExecution execution = dmRender::GetRenderExecution(engine->m_RenderContext);
+            EXPECT_EQ(dmRender::EXECUTION_MODE_INLINE, dmRender::GetRenderExecutionMode(execution));
+            EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME));
+            EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER));
+            dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+            dmEngineDestroy(engine);
+        }
+
+        bool graphics_cleaned = dmGraphics::GetInstalledContext() == 0;
+        dmEngineFinalize();
+
 #if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    const bool expected_success = false;
+        ASSERT_EQ(!uses_gui, created);
 #else
-    const bool expected_success = true;
+        ASSERT_TRUE(created);
 #endif
-    char project_path[256];
-    const char* argv[] = {
-        "test_engine",
-        "--config=dmengine.unload_builtins=0",
-        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
-        "--config=input.game_binding=/text_input/text_input.input_bindingc",
-        MAKE_PATH(project_path, "/game.projectc"),
-    };
-
-    InitializeTestEngine();
-
-    // Inspect a rejected partial initialization before Delete can clear its contexts.
-    bool rejected_at_render_context = true;
-    bool partial_graphics_cleaned = true;
-    if (!expected_success)
-    {
-        dmEngine::HEngine partial = dmEngine::New(0);
-        bool initialized = dmEngine::Init(partial, DM_ARRAY_SIZE(argv), (char**)argv, true);
-        // Earlier startup failures must not masquerade as execution-mode rejection.
-        rejected_at_render_context = !initialized && partial->m_Config && !partial->m_ConnectionAppMode && partial->m_Window &&
-                                     partial->m_GraphicsContext && !partial->m_Factory && !partial->m_ScriptContext && !partial->m_RenderContext && !partial->m_GameSystem;
-        dmEngine::Delete(partial);
-        partial_graphics_cleaned = dmGraphics::GetInstalledContext() == 0;
-    }
-
-    // Exercise the public creation path too: it owns cleanup on initialization failure.
-    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
-    bool created = engine != 0;
-    dmRender::HRenderExecution execution = engine && engine->m_RenderContext ? dmRender::GetRenderExecution(engine->m_RenderContext) : 0;
-    bool owns_all_roles = execution &&
-        dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME) &&
-        dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER);
-    bool has_game_system = engine && engine->m_GameSystem;
-
-    if (engine)
-        dmEngineDestroy(engine);
-
-    bool graphics_cleaned = dmGraphics::GetInstalledContext() == 0;
-    dmEngineFinalize();
-
-    ASSERT_EQ(expected_success, created);
-    ASSERT_TRUE(graphics_cleaned);
-    ASSERT_TRUE(rejected_at_render_context);
-    ASSERT_TRUE(partial_graphics_cleaned);
-    if (expected_success)
-    {
-        ASSERT_TRUE(owns_all_roles);
-        ASSERT_TRUE(has_game_system);
+        ASSERT_TRUE(graphics_cleaned);
     }
 }
 
@@ -1277,6 +1259,28 @@ static bool InitGraphicsServiceTestEngine(dmEngine::HEngine engine)
         "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")
     };
     return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
+}
+
+// Spawning checks the same component policy as collection loading. If the GUI is
+// rejected after the script was created, the collection's only slot must be free.
+TEST_F(EngineTest, ComponentRenderPolicyAtSpawn)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
+    dmGameObject::HCollection collection = dmGameObject::NewCollection("component_spawn", engine->m_Factory, engine->m_Register, 1, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    dmGameObject::HInstance instance = dmGameObject::New(collection, "/text_input/text_input.goc");
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
+    EXPECT_EQ((dmGameObject::HInstance)0, instance);
+    EXPECT_NE((dmGameObject::HInstance)0, dmGameObject::New(collection, 0));
+#else
+    EXPECT_NE((dmGameObject::HInstance)0, instance);
+#endif
+    dmGameObject::DeleteCollection(collection);
+    dmGameObject::PostUpdate(engine->m_Register);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
 }
 
 // Set while the compatibility test runs a frame so the test extension's PreRender
@@ -1477,7 +1481,7 @@ TEST_F(EngineTest, GraphicsServiceBeforeRendererSetup)
     gamesys_params.m_Factory = factory;
     gamesys_params.m_Register = component_register;
     gamesys_params.m_RenderContext = render;
-    dmGameSystem::HContext gamesys = dmGameSystem::NewContext(gamesys_params);
+    dmGameSystem::HContext gamesys = dmGameSystem::NewContext(gamesys_params, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
     ASSERT_NE((dmGameSystem::HContext)0, gamesys);
     ASSERT_EQ(0u, dmGameObject::GetNumComponentTypes(component_register));
 
@@ -1556,9 +1560,6 @@ TEST_F(EngineTest, GraphicsServiceBeforeRendererSetup)
 // extension Initialize, without moving built-in type registration earlier.
 TEST_F(EngineTest, GameSystemReadyBeforeExtensions)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    SKIP(); // The development gate rejects startup before gamesys is created.
-#endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     GraphicsServiceProbe probe = {};
@@ -1581,9 +1582,6 @@ TEST_F(EngineTest, GameSystemReadyBeforeExtensions)
 // work and delete the early context without finalizing drawing state that never existed.
 TEST_F(EngineTest, EarlyRenderContextStartupCleanup)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    SKIP(); // The development gate rejects startup before a render context is created.
-#endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     char project_path[512];
@@ -1618,9 +1616,6 @@ TEST_F(EngineTest, EarlyRenderContextStartupCleanup)
 // Verify service progress without simulation/presentation, and completion before engine teardown removes callback owners.
 TEST_F(EngineTest, GraphicsServiceWithoutRenderFrames)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    SKIP(); // The development gate rejects production threaded startup.
-#endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
@@ -1703,9 +1698,6 @@ static void CompleteRecurringGraphics(void* context, int32_t result, const void*
 // Shutdown notifies recurring producers before draining, so callbacks cannot postpone DELETE_BEGIN forever.
 TEST_F(EngineTest, GraphicsShutdownStopsProducersBeforeDraining)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    SKIP(); // Production threaded startup is still gated.
-#endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
@@ -1730,16 +1722,13 @@ TEST_F(EngineTest, GraphicsShutdownStopsProducersBeforeDraining)
 // Verify gamesys owns/configures the shared component/resource contexts, including cleanup after late startup failure.
 TEST_F(EngineTest, GameSystemContextStartupCleanup)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    return; // The development gate rejects startup before gamesys is created.
-#endif
     for (uint32_t attempt = 0; attempt < 2; ++attempt)
     {
         char project_path[256];
         const char* argv[] = {
             "test_engine",
             "--config=dmengine.unload_builtins=0",
-            attempt == 0 ? "--config=bootstrap.main_collection=/text_input/text_input.collectionc" :
+            attempt == 0 ? "--config=bootstrap.main_collection=/render_script/main.collectionc" :
                            "--config=bootstrap.main_collection=/missing_gamesys_test.collectionc",
             "--config=input.game_binding=/text_input/text_input.input_bindingc",
             "--config=sprite.max_count=73",
@@ -1990,7 +1979,7 @@ TEST_F(EngineTest, RenderScriptGraphicsFrameBoundary)
 TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
 {
 #if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    // Production threaded startup remains disabled until component migration.
+    // This test checks immediate setters during legacy callbacks. Captured frames guard mutations.
     SKIP();
 #endif
     InitializeTestEngine();
@@ -2030,9 +2019,6 @@ TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
 // The graphics service must still accept cleanup from the finalizer itself.
 TEST_F(EngineTest, GraphicsServiceDrainsExtensionCleanup)
 {
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    SKIP();
-#endif
     InitializeTestEngine();
     dmEngine::HEngine engine = dmEngine::New(0);
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));

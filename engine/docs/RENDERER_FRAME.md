@@ -38,7 +38,37 @@ same thread; the internal threaded tests run the same consumer on another thread
 Accepted packets are never dropped or replaced. Deleting a game world does not
 delete its renderer state while an accepted packet still refers to it.
 
-## Temporary inline compatibility
+## Choosing a component path during migration
+
+The engine uses one path for all components. Both builds run inline. The frame
+queue can also run the captured path on a separate thread in tests.
+
+| Build | Who prepares the render list | What happens when a component draws |
+| --- | --- | --- |
+| Default | Game owner | The original render callback reads its game world. |
+| `--with-threaded-rendering` | Render owner | The capture callback saves inputs. The consumer uses those inputs for every pass. |
+
+During migration, supply a `ComponentRenderType` alongside the original render
+callback in `REGISTER_COMPONENT_TYPE`. Gamesys selects the callbacks when the
+type is registered. Keep simulation and capture on the game owner. Create,
+update and destroy the component's renderer state on the render owner.
+
+Collections create worlds for every registered type. An unused legacy renderer
+therefore has an empty world that capture skips. Creating an instance that
+needs that renderer fails with the component type in the log, including when
+spawning at runtime. Scripts and other components without a render callback
+can run in both builds. A collection proxy only visits child collections, so
+their captures join the parent's frame.
+
+Use one frame table per input array. If the initial reserve fills up, captured
+frames can grow their table and reference arrays and allocate extra payload
+blocks. Table indices and payload addresses stay valid. A failed allocation
+cancels the frame. Later frames reuse the storage in that slot.
+
+Use `RetainComponentRenderResource(params, resource)` to
+[keep shared resources alive](RENDER_RESOURCE_LIFETIME.md) during capture.
+
+## Inline frame boundaries
 
 Unmigrated components still submit render data directly. The production gamesys
 context selects legacy preparation so their existing order remains unchanged:
@@ -52,8 +82,7 @@ failed or skipped drawing. Consumption preserves these inline submissions.
 
 Snapshot contexts instead use `BeginRender` only to set game-owned recording time,
 and `EndRender` does nothing. Their consumer owns renderer setup and cleanup.
-Legacy preparation cannot be combined with threaded execution; snapshot consumers
-reject component render callbacks that have not migrated.
+Legacy preparation requires inline execution.
 
 ## Render script
 

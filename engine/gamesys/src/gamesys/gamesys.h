@@ -31,6 +31,7 @@
 
 #include <input/input.h>
 #include <render/render.h>
+#include <render/render_frame.h>
 #include <physics/physics.h>
 #include <platform/window.h>
 
@@ -352,9 +353,10 @@ namespace dmGameSystem
      * Call Finalize and DeleteContext even if Initialize is never reached.
      * The renderer must outlive the resource factory, including after Finalize.
      * @param params Borrowed services, kept alive through Finalize
+     * @param preparation Choose legacy submissions or captured inputs for the whole engine
      * @return New context, or null on render-bridge allocation failure
      */
-    HContext NewContext(const ContextParams& params);
+    HContext NewContext(const ContextParams& params, dmRender::RenderFramePreparation preparation);
 
     /**
      * Configure built-in component contexts and register their resources/components once.
@@ -372,10 +374,11 @@ namespace dmGameSystem
      * Failure leaves neither a new game type nor a render binding registered.
      * @param context Game-system instance
      * @param type Game-side component registration
-     * @param render_type Optional owned-input capture and renderer callbacks; copied on success
+     * @param render_type Capture and renderer callbacks, or null for an unmigrated type.
+     *                    Legacy preparation keeps the original game-side render callback.
      * @return Game-object registration result
      */
-    dmGameObject::Result RegisterComponentType(HContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type = 0);
+    dmGameObject::Result RegisterComponentType(HContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type);
 
     /**
      * Begin a game-system frame before jobs, resource reloads, scripts and simulation.

@@ -59,20 +59,17 @@ namespace dmGameSystem
         EndResourceMutation(context);
     }
 
-    HContext NewContext(const ContextParams& params)
+    HContext NewContext(const ContextParams& params, dmRender::RenderFramePreparation preparation)
     {
-        // Component migration will size this reserve for captured workloads. Fixed pass
-        // storage is added from command capacity; constant snapshots grow separately.
+        // Initial component reserve per slot. Captured frames can grow beyond it.
         const dmRender::RenderFrameLimits component_limits = { 256 * 1024, 1024, 1024 };
         dmRender::RenderFrameLimits limits;
         if (dmRender::CalculateRenderFrameLimits(params.m_RenderContext, component_limits, &limits) != dmRender::RENDER_FRAME_OK)
         {
             return 0;
         }
-        // Legacy inline path (current production): built-in components still submit
-        // from live game data before frame consumption. Snapshot-only callers select
-        // consumer preparation through internal setup instead.
-        return NewContext(params, dmRender::GetRenderExecution(params.m_RenderContext), limits, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+
+        return NewContext(params, dmRender::GetRenderExecution(params.m_RenderContext), limits, preparation);
     }
 
     HContext NewContext(const ContextParams& params, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::RenderFramePreparation preparation)
@@ -124,8 +121,7 @@ namespace dmGameSystem
     static dmResource::Result BeginGameMutation(HContext context)
     {
         // Preserve synchronous setters in legacy inline callbacks, including render
-        // scripts and PostUpdate. Captured components must opt into the barrier even
-        // before their render-list preparation moves to the consumer.
+        // scripts and PostUpdate. Captured frames always use the barrier.
         if (!context->m_ComponentRenderContext || !RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
         {
             return dmResource::RESULT_OK;

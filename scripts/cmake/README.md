@@ -143,16 +143,22 @@ execution capability:
 This maps to `WITH_THREADED_RENDERING=ON` in CMake, which adds the engine compile
 definition `DM_THREADED_RENDERING=1`. Omitting the flag explicitly
 sets it to `OFF`, including on subsequent builds in the same directory. Direct
-CMake configuration remains available. This is a development gate, not a released engine feature.
-The build define alone selects inline (off) or threaded (on) startup; there is no
-runtime selector yet. Enabled builds currently reject startup because the threaded
-executor and component/resource migration are not available. This option
-does not enable Emscripten pthreads or select a different web binary.
+CMake configuration remains available.
+
+Both builds run the engine inline during component migration. The default build
+uses the original component render callbacks. The development build uses only
+captured components and enables the threaded test executors. A scene can load
+with unused legacy types registered, but creating a component that still needs
+its legacy render callback fails with the type name in the log. See
+[The renderer frame](../../engine/docs/RENDERER_FRAME.md) for the migration rules.
+There is no runtime selector. This option leaves Emscripten pthreads and web
+binary selection unchanged.
 
 Complete CPU frames use one slot for inline execution and two for threaded
 execution. Each slot preallocates the component capture reserve and fixed
 render-pass command, operand, and table storage derived from
-the command capacity. Variable constant-buffer snapshots use separate blocks
+the command capacity. Captured frames can grow their table and reference arrays.
+Additional payloads and variable constant-buffer snapshots use separate blocks
 owned by each slot. Capture allocates blocks on demand without moving earlier
 snapshots, so recorded pointers remain stable. Every draw and compute dispatch
 records its own snapshot, even when they use the same source buffer.
@@ -165,8 +171,7 @@ not automatically trimmed after a large frame. A published frame is immutable
 until its CPU consumer retires it; allocation failure cancels the whole frame
 without partial replay.
 CPU retirement does not track GPU completion: uploads or resources needed by the
-GPU after consumption require their own storage and lifetime management. The
-threaded startup gate above still applies independently of frame storage.
+GPU after consumption require their own storage and lifetime management.
 
 ## Invocation
 
