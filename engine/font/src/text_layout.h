@@ -279,6 +279,9 @@ struct TextLayout
     void*                    m_ObjectContext;
 };
 
+// Reports whether whitespace only advances layout and must not be rasterized.
+bool TextLayoutIsEmptyWhitespace(const TextGlyph& glyph);
+
 TextResult TextLayoutLegacyCreate(HFontCollection     collection,
                                   uint32_t*           codepoints,
                                   uint32_t            num_codepoints,

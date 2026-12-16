@@ -1146,7 +1146,7 @@ namespace dmRender
         for (uint32_t i = 0; i < TextLayoutGetGlyphCount(layout) && glyph_slot < max_glyph_count; ++i)
         {
             const TextGlyph& glyph = glyphs[i];
-            if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || dmUtf8::IsWhiteSpace(glyph.m_Codepoint))
+            if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || TextLayoutIsEmptyWhitespace(glyph))
                 continue;
             ++glyph_slot;
             if (!FontVectorPaintHasGlyph(glyph.m_Font, glyph.m_GlyphIndex))

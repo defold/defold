@@ -368,8 +368,10 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 }
                 cluster_transform = te.m_Transform * cluster_transform;
             }
-            if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(g->m_Codepoint))
+            if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || TextLayoutIsEmptyWhitespace(*g))
+            {
                 continue;
+            }
             if (glyph_slot == metrics.m_GlyphQuadCount)
                 continue;
 

@@ -174,10 +174,12 @@ enum TextLayoutType
  * @enum
  * @name TextGlyphFlags
  * @member TEXT_GLYPH_FLAG_OBJECT The glyph reserves inline layout space for a layout object and must not be rasterized as text.
+ * @member TEXT_GLYPH_FLAG_FALLBACK The original codepoint was missing and the glyph uses fallback metrics.
  */
 enum TextGlyphFlags
 {
-    TEXT_GLYPH_FLAG_OBJECT = 1 << 0,
+    TEXT_GLYPH_FLAG_OBJECT   = 1 << 0,
+    TEXT_GLYPH_FLAG_FALLBACK = 1 << 1,
 };
 
 /*#
