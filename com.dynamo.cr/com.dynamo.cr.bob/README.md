@@ -110,8 +110,8 @@ preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
 For OpenGL ES 2.0 and WebGL 1 output, [ShaderCompilePipelineGles100](src/com/dynamo/bob/pipeline/shader/ShaderCompilePipelineGles100.java)
-checks stages that still contain loops or dynamic indexing after `-O`. Bob uses
-glslang to enforce the WebGL 1 restrictions in both stages. A top-level vertex
+uses glslang to validate every generated vertex and fragment shader, including
+legacy shaders and shaders without loops or dynamic indexing. A top-level vertex
 uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
 a struct, ANGLE requires constant index expressions for its array members.
 Bob validates a copy with the same texture page samplers it emits for WebGL 1.
@@ -120,13 +120,13 @@ place of `gl_FragData` so glslang accepts constant-bound loop indices and
 rejects runtime indices. The packaged shader keeps `GL_EXT_draw_buffers`
 and `gl_FragData`.
 
-If a stage fails validation, Bob reruns `spirv-opt` on that stage's original
-SPIR-V. The ES 2.0 passes keep function inlining for uniform array indexing and
-omit `--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop
-increment. Bob rejects a retry that still fails validation or introduces a
-vertex attribute, fragment input, sampler or uniform block missing from the
-stage's original reflection.
-Other shader targets and shared reflection continue to use `-O`.
+Bob reports validation errors in legacy GLSL immediately. For a failing stage
+generated from SPIR-V, Bob reruns `spirv-opt` on that stage's original SPIR-V.
+The ES 2.0 passes keep function inlining for uniform array indexing and omit
+`--ssa-rewrite` and `--merge-blocks` to keep assignments out of the loop increment.
+Bob rejects a retry that still fails validation or introduces a vertex attribute,
+fragment input, sampler or uniform block missing from the stage's original
+reflection. Other shader targets and shared reflection continue to use `-O`.
 
 ## Android resource shrinking
 

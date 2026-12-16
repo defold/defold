@@ -189,7 +189,7 @@ public class ShaderCompilePipeline {
         return message;
     }
 
-    void checkResult(String resourcePath, Result result) throws CompileExceptionError {
+    private void checkResult(String resourcePath, Result result) throws CompileExceptionError {
         if (result.ret != 0) {
             String[] tokenizedResult = intermediateResourceToProjectPath(new String(result.stdOutErr), resourcePath).split(":", 2);
             String message = tokenizedResult[0];
@@ -766,14 +766,18 @@ public class ShaderCompilePipeline {
         return crossCompile(shaderType, shaderLanguage, null, false);
     }
 
+    ShaderCompilePipelineGles100 getGles100Pipeline() throws IOException, CompileExceptionError {
+        if (gles100 == null) {
+            gles100 = new ShaderCompilePipelineGles100(this, glslangExe);
+        }
+        return gles100;
+    }
+
     public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
-        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-            if (gles100 == null) {
-                gles100 = new ShaderCompilePipelineGles100(this, glslangExe);
-            }
-            return gles100.crossCompile(shaderType);
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && shaderType != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+            return getGles100Pipeline().crossCompile(shaderType);
         }
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
     }

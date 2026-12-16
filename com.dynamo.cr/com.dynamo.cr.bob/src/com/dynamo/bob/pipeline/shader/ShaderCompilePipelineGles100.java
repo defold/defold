@@ -25,28 +25,27 @@ import org.apache.commons.io.FileUtils;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
-// OpenGL ES 2.0 / WebGL 1 output for modern SPIR-V shaders. The legacy GLSL
-// input pipeline is independent and does not use this fallback.
+// Both input pipelines validate OpenGL ES 2.0 / WebGL 1 output. Only shaders
+// generated from SPIR-V can retry with a different set of optimization passes.
 final class ShaderCompilePipelineGles100 {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+    private static String validationLimits;
 
     private final ShaderCompilePipeline pipeline;
     private final String glslangExe;
-    private final Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
+    private final File config;
+    private Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
 
     ShaderCompilePipelineGles100(ShaderCompilePipeline pipeline, String glslangExe) throws IOException, CompileExceptionError {
         this.pipeline = pipeline;
         this.glslangExe = glslangExe;
-        this.gles100Sources = compileGles100Loops();
+        this.config = pipeline.createTempFile(pipeline.pipelineName, ".conf");
+        FileUtils.writeStringToFile(config, getValidationLimits(glslangExe), StandardCharsets.UTF_8);
     }
 
     static CompileExceptionError compileError(ShaderModule module, String reason) {
@@ -65,9 +64,12 @@ final class ShaderCompilePipelineGles100 {
     }
 
     Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType stage) throws IOException, CompileExceptionError {
+        if (gles100Sources == null) {
+            gles100Sources = compileStages();
+        }
         byte[] source = gles100Sources.get(stage);
         if (source == null) {
-            return pipeline.crossCompileStage(stage, LANGUAGE, null, false);
+            throw new CompileExceptionError("No module found for " + stage);
         }
         // Callers can replace the source when converting texture arrays.
         Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
@@ -90,59 +92,14 @@ final class ShaderCompilePipelineGles100 {
             // Local propagation can expose more dead branches and unused resources.
             "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
 
-    private static boolean needsGles100Validation(byte[] spirv) throws CompileExceptionError {
-        IntBuffer words = ByteBuffer.wrap(spirv).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-        BitSet constants = new BitSet();
-        // SPIR-V declares constants before functions. Track their result ids
-        // so an ordinary uniform member lookup does not trigger validation.
-        for (int offset = 5; offset < words.limit();) {
-            int instruction = words.get(offset);
-            int wordCount = instruction >>> 16;
-            if (wordCount == 0 || wordCount > words.limit() - offset) {
-                throw new CompileExceptionError("Invalid SPIR-V instruction length at word " + offset);
-            }
-            switch (instruction & 0xffff) {
-                case 246: // OpLoopMerge
-                case 77:  // OpVectorExtractDynamic
-                case 78:  // OpVectorInsertDynamic
-                    return true;
-                case 43:  // OpConstant
-                case 46:  // OpConstantNull
-                    constants.set(words.get(offset + 2));
-                    break;
-                case 65:  // OpAccessChain
-                case 66:  // OpInBoundsAccessChain
-                case 67:  // OpPtrAccessChain
-                case 70:  // OpInBoundsPtrAccessChain
-                    // The index ids follow the result type, result id and base.
-                    for (int i = offset + 4; i < offset + wordCount; ++i) {
-                        if (!constants.get(words.get(i))) {
-                            return true;
-                        }
-                    }
-                    break;
-            }
-            offset += wordCount;
-        }
-        return false;
-    }
-
-    private Map<ShaderDesc.ShaderType, byte[]> compileGles100Loops() throws IOException, CompileExceptionError {
+    private Map<ShaderDesc.ShaderType, byte[]> compileStages() throws IOException, CompileExceptionError {
         // Prefer -O: it can remove disabled operations even when they use active
         // samplers or no samplers at all. Retry only stages that fail ES 1.00 checks.
         Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
         Map<ShaderDesc.ShaderType, String> failures = new EnumMap<>(ShaderDesc.ShaderType.class);
-        File config = null;
         for (ShaderModule module : pipeline.shaderModules) {
-            if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE ||
-                    !needsGles100Validation(FileUtils.readFileToByteArray(module.preRemapSpirv))) {
-                continue;
-            }
-            if (config == null) {
-                config = createGles100Config(module.desc.resourcePath);
-            }
             Shaderc.ShaderCompileResult regular = pipeline.crossCompileStage(module.desc.type, LANGUAGE, null, false);
-            String error = getValidationError(config, module, regular.data);
+            String error = getValidationError(module, regular.data);
             if (error == null) {
                 sources.put(module.desc.type, regular.data);
             } else {
@@ -181,12 +138,7 @@ final class ShaderCompilePipelineGles100 {
             for (ShaderModule module : variant.shaderModules) {
                 ShaderDesc.ShaderType stage = module.desc.type;
                 Shaderc.ShaderCompileResult retry = variant.crossCompileStage(stage, LANGUAGE, null, false);
-                if (failures.containsKey(stage) || sources.containsKey(stage)) {
-                    String error = getValidationError(config, module, retry.data);
-                    if (error != null) {
-                        throw compileError(module, error);
-                    }
-                }
+                validate(module, retry.data);
                 sources.put(stage, retry.data);
             }
             return sources;
@@ -222,10 +174,17 @@ final class ShaderCompilePipelineGles100 {
         return limits;
     }
 
-    private File createGles100Config(String resourcePath) throws IOException, CompileExceptionError {
+    // The bundled glslang defaults are the same for every program. Query them once
+    // and keep the temporary config file local to each pipeline.
+    private static synchronized String getValidationLimits(String glslangExe) throws IOException, CompileExceptionError {
+        if (validationLimits != null) {
+            return validationLimits;
+        }
         Result defaults = Exec.execResult(glslangExe, "-c");
-        pipeline.checkResult(resourcePath, defaults);
         String limits = new String(defaults.stdOutErr, StandardCharsets.UTF_8);
+        if (defaults.ret != 0) {
+            throw new CompileExceptionError("Unable to read glslang limits for GLSL ES 1.00.\n" + limits);
+        }
         // ANGLE treats a uniform struct member like a variable in both stages.
         // glslang still permits dynamic indexing of a top-level vertex uniform array.
         for (String option : List.of("nonInductiveForLoops", "whileLoops", "doWhileLoops", "generalUniformIndexing",
@@ -233,12 +192,18 @@ final class ShaderCompilePipelineGles100 {
                 "generalVariableIndexing", "generalConstantMatrixVectorIndexing")) {
             limits = disableLimitOption(limits, option);
         }
-        File config = pipeline.createTempFile(pipeline.pipelineName, ".conf");
-        FileUtils.writeStringToFile(config, limits, StandardCharsets.UTF_8);
-        return config;
+        validationLimits = limits;
+        return validationLimits;
     }
 
-    private String getValidationError(File config, ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+    void validate(ShaderModule module, byte[] source) throws IOException, CompileExceptionError {
+        String error = getValidationError(module, source);
+        if (error != null) {
+            throw compileError(module, error);
+        }
+    }
+
+    private String getValidationError(ShaderModule module, byte[] source) throws IOException {
         File shader = pipeline.createTempFile(pipeline.pipelineName, "." + ShaderCompilePipeline.ShaderTypeToSpirvStage(module.desc.type));
         String glsl = new String(source, StandardCharsets.UTF_8);
         // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.

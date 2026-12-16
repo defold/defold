@@ -58,10 +58,7 @@ public class ShaderCompilePipelineGles100Test {
     private String compileProgram(String vs, String fs) throws Exception {
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("gles100");
         try {
-            var modules = toShaderDescs(vs, fs);
-            modules.get(0).resourcePath = "/test/lighting.vp";
-            modules.get(1).resourcePath = "/test/lighting.fp";
-            ShaderCompilePipeline.createShaderPipeline(pipeline, modules, new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
             return compileAndValidateGles100Fragment(pipeline);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
@@ -69,8 +66,14 @@ public class ShaderCompilePipelineGles100Test {
     }
 
     private String assertRejectedProgram(String vs, String fs, String reason) throws Exception {
+        var modules = toShaderDescs(vs, fs);
+        modules.get(0).resourcePath = "/test/lighting.vp";
+        modules.get(1).resourcePath = "/test/lighting.fp";
+        IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
+        options.maxPageCount = 2;
+        IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
         try {
-            compileProgram(vs, fs);
+            compiler.compile(modules, "lighting.spc", options);
         } catch (CompileExceptionError e) {
             String message = e.getMessage();
             assertTrue(message, message.contains("for OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)."));
@@ -196,6 +199,68 @@ public class ShaderCompilePipelineGles100Test {
                     }
                 }
                 """, COLOR_FRAGMENT);
+    }
+
+    // Check both stages without loops or dynamic indices. ES 1.00 reserves flat (#14071).
+    @Test
+    public void testGles100RejectsFlatVarying() throws Exception {
+        assertRejectedProgram("""
+                #version 140
+                in vec4 position;
+                in ivec4 ids;
+                flat out ivec4 var_ids;
+                void main() { var_ids = ids; gl_Position = position; }
+                """, """
+                #version 140
+                flat in ivec4 var_ids;
+                out vec4 color;
+                void main() { color = vec4(var_ids); }
+                """, "'flat'");
+    }
+
+    // A uvec2 lowered to a scalar must not leave an invalid swizzle in a straight-line shader (#14072).
+    @Test
+    public void testGles100RejectsScalarSwizzle() throws Exception {
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                uniform Params { uvec2 size; };
+                out vec4 color;
+                void main() { color = vec4(float(size.x + size.y)); }
+                """, "scalar swizzle");
+    }
+
+    // The texture array fallback must not leave a vertex lookup referencing the removed sampler (#14073).
+    @Test
+    public void testGles100RejectsUndeclaredVertexSampler() throws Exception {
+        assertRejectedProgram("""
+                #version 140
+                in vec4 position;
+                uniform sampler2DArray vtex;
+                void main() { gl_Position = position + texture(vtex, position.xyz); }
+                """, COLOR_FRAGMENT, "'vtex' : undeclared identifier");
+    }
+
+    // Check generated page sampler names against existing uniforms even without a loop (#14074).
+    @Test
+    public void testGles100RejectsPageSamplerCollision() throws Exception {
+        assertRejectedProgram(POSITION_VERTEX, """
+                #version 140
+                uniform sampler2DArray tex;
+                uniform sampler2D tex_1;
+                out vec4 color;
+                void main() { color = texture(tex, gl_FragCoord.xyz) + texture(tex_1, gl_FragCoord.xy); }
+                """, "'tex_1' : redefinition");
+    }
+
+    // Legacy shaders bypass SPIRV-Cross. The ES 1.00 output still needs to reject integer min().
+    @Test
+    public void testGles100ValidatesLegacyShader() throws Exception {
+        assertRejectedProgram("""
+                attribute vec4 position;
+                void main() { gl_Position = position; }
+                """, """
+                void main() { gl_FragColor = vec4(float(min(int(gl_FragCoord.x), 2))); }
+                """, "'min' : no matching overloaded function");
     }
 
     // Checks that Bob rejects a dynamic vertex index into a struct member, which fails WebGL 1 validation.

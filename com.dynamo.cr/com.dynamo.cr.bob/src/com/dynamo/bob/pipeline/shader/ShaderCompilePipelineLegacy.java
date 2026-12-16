@@ -271,6 +271,9 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
                     this.options.glslEsDefaultIntPrecision);
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = compileResult.getBytes();
+            if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && shaderType != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+                getGles100Pipeline().validate(module, result.data);
+            }
             return result;
         }
 
