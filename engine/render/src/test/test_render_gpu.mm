@@ -306,6 +306,8 @@ class GpuIndirectTest : public jc_test_base_class
 #endif
         window_params.m_Width = 64;
         window_params.m_Height = 64;
+        window_params.m_Hidden = true;
+        window_params.m_FocusOnShow = false;
         window_params.m_Title = "GPU culling test";
         m_Window = dmPlatform::NewWindow();
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window_params));

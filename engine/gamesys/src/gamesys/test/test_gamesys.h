@@ -634,6 +634,8 @@ void GamesysTest<T>::SetUp()
     win_params.m_GraphicsApi = WINDOW_GRAPHICS_API_METAL;
     win_params.m_Width = 64;
     win_params.m_Height = 64;
+    win_params.m_Hidden = true;
+    win_params.m_FocusOnShow = false;
 #endif
     m_Window = dmPlatform::NewWindow();
     dmPlatform::OpenWindow(m_Window, win_params);
