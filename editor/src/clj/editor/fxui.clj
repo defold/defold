@@ -90,9 +90,8 @@
                       (g/endpoint-label endpoint)
                       (ui/lifecycle-evaluation-context)))
 
-(defn- subscribe-graph-value! [endpoint value-ref]
-  (let [request-render!
-        #_{:clj-kondo/ignore [:unresolved-var]} fx.lifecycle/*request-render*]
+(defn- subscribe-graph-value! [endpoint value-ref opts]
+  (let [request-render! (:fx.opt/request-render opts)]
     (graph-observer/subscribe!
       endpoint
       (fn graph-value-changed [value]
@@ -110,7 +109,7 @@
     (create [_ {:keys [endpoint desc key] :or {key :value}} opts]
       (let [value (read-endpoint endpoint)
             value-ref (volatile! value)
-            unsubscribe! (subscribe-graph-value! endpoint value-ref)]
+            unsubscribe! (subscribe-graph-value! endpoint value-ref opts)]
         (try
           (with-meta
             {:endpoint endpoint
@@ -140,7 +139,7 @@
         (if-not endpoint-changed
           (assoc component :child next-child)
           (let [unsubscribe-next!
-                (subscribe-graph-value! next-endpoint value-ref)]
+                (subscribe-graph-value! next-endpoint value-ref opts)]
             (unsubscribe!)
             (vreset! value-ref value)
             (assoc component
@@ -396,21 +395,6 @@
             {:ensure-visible child-desc}
             {})
    :desc scroll-pane-desc})
-
-(def ext-set-opts
-  "Merges `:opts` into the cljfx options used by the wrapped `:desc`."
-  (reify fx.lifecycle/Lifecycle
-    (create [_ {:keys [desc] child-opts :opts} opts]
-      (with-meta
-        {:child (fx.lifecycle/create fx.lifecycle/dynamic desc (merge opts child-opts))
-         :opts child-opts}
-        ui/child-instance-meta))
-    (advance [_ {:keys [child] :as component} {:keys [desc] child-opts :opts} opts]
-      (assoc component
-        :child (fx.lifecycle/advance fx.lifecycle/dynamic child desc (merge opts child-opts))
-        :opts child-opts))
-    (delete [_ {:keys [child] child-opts :opts} opts]
-      (fx.lifecycle/delete fx.lifecycle/dynamic child (merge opts child-opts)))))
 
 (def ext-map-event-handler
   "Extension lifecycle that injects a map-event handler into wrapped desc

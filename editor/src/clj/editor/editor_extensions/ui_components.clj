@@ -827,7 +827,7 @@
           (fx/run-later
             (fxui/show-stateless-dialog-and-await-result!
               (fn [result-fn]
-                {:fx/type fxui/ext-set-opts
+                {:fx/type fx/ext-set-opts
                  :opts {:fx.opt/map-event-handler
                         (fn handle-map-event [event]
                           (when (contains? event :result)
@@ -1038,7 +1038,7 @@
                    :rt rt
                    :lua-fn lua-fn
                    :lua-props lua-props
-                   :request-render fx.lifecycle/*request-render*
+                   :request-render (:fx.opt/request-render opts)
                    :render-counter 0})
 
             desc
