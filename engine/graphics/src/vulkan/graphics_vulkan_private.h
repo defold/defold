@@ -644,6 +644,7 @@ namespace dmGraphics
         uint32_t                        m_NumFramesInFlight    : 2;
         uint32_t                        m_MainRTBegunThisFrame : 1;
         uint32_t                        m_RenderTargetBound    : 1;
+        uint32_t                        m_ComputeWritesPending : 1;
         uint32_t                        m_ViewportChanged      : 1;
         uint32_t                        m_CullFaceChanged      : 1;
         uint32_t                        m_PolygonOffsetChanged : 1;

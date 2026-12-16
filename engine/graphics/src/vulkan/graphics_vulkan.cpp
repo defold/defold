@@ -550,6 +550,29 @@ namespace dmGraphics
         }
     }
 
+    static const VkPipelineStageFlags INDIRECT_READ_STAGES = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                                                             VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+                                                             STORAGE_BUFFER_GRAPHICS_STAGES;
+
+    // All batches have been compacted by the time the first indirect draw
+    // reads its arguments. Make their counts, vertex streams and visible IDs
+    // available together so each subsequent draw can stay in the same pass.
+    static void PrepareIndirectDraws(VulkanContext* context, VkCommandBuffer command_buffer)
+    {
+        if (!context->m_ComputeWritesPending)
+        {
+            return;
+        }
+
+        SuspendRenderPass(context);
+        VkMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, INDIRECT_READ_STAGES, 0, 1, &barrier, 0, 0, 0, 0);
+        context->m_ComputeWritesPending = 0;
+    }
+
     static void PrepareStorageBufferAccess(VulkanContext* context, VkCommandBuffer command_buffer,
         DeviceBuffer* buffer, VkAccessFlags access, VkPipelineStageFlags stages)
     {
@@ -561,6 +584,13 @@ namespace dmGraphics
         if (writing)
         {
             sources |= buffer->m_StorageReadStages;
+        }
+        else if (sources == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && !context->m_ComputeWritesPending &&
+                 (stages & ~INDIRECT_READ_STAGES) == 0)
+        {
+            // PrepareIndirectDraws covered this read. Still track the reader
+            // below so later writes wait for it, including across frames.
+            sources = 0;
         }
 
         if (sources && (writing || (stages & ~buffer->m_StorageReadStages)))
@@ -580,6 +610,11 @@ namespace dmGraphics
 
         if (writing)
         {
+            if (stages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+            {
+                context->m_ComputeWritesPending = 1;
+            }
+
             buffer->m_StorageAccess = access & writes;
             buffer->m_StorageStages = stages;
             buffer->m_StorageReadStages = 0;
@@ -4373,6 +4408,7 @@ namespace dmGraphics
         uint8_t         frame = context->m_CurrentFrameInFlight;
         VkCommandBuffer commands = context->m_MainCommandBuffers[frame];
         DeviceBuffer*   buffer = (DeviceBuffer*)arguments;
+        PrepareIndirectDraws(context, commands);
         PrepareStorageBufferAccess(context, commands, buffer, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
         context->m_PipelineState.m_PrimtiveType = primitive;
         if (!DrawSetup(context, commands, &context->m_MainScratchBuffers[frame], (DeviceBuffer*)indices, index_type))
