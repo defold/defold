@@ -34,6 +34,13 @@
 #define DM_SHADERC_TEST_DATA_DIR "./build/src/test/data"
 #endif
 
+// DXC is not MSAN-instrumented, so its heap writes remain poisoned to MSAN.
+#if defined(DM_SHADERC_SKIP_DXC_TESTS)
+#define SKIP_DXC_TEST_IF_MSAN() SKIP()
+#else
+#define SKIP_DXC_TEST_IF_MSAN() do {} while (0)
+#endif
+
 static void* ReadFile(const char* path, uint32_t* file_size)
 {
     FILE* file = fopen(path, "rb");
@@ -317,6 +324,7 @@ TEST(Shaderc, SamplerlessIntegerTextureRetainsNativeResources)
 // Pixel output metadata preserves sparse target slots and numeric types, excluding depth.
 TEST(Shaderc, HLSLPixelOutputMetadata)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     const char* source =
         "struct Out { float4 color:SV_Target0; int2 signedValue:SV_Target2; uint3 unsignedValue:SV_Target5; float depth:SV_Depth; };"
         "Out main() { Out o; o.color=1; o.signedValue=int2(-1,2); o.unsignedValue=uint3(3,4,5); o.depth=0.5; return o; }";
@@ -347,6 +355,7 @@ TEST(Shaderc, HLSLPixelOutputMetadata)
 // HLSL binary compilation must succeed and preserve the samplerless texture binding.
 TEST(Shaderc, SamplerlessIntegerTextureCompilesToHLSLBinary)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/samplerless_uint.spv", &data_size);
     ASSERT_NE((void*)0, data);
@@ -750,6 +759,7 @@ TEST(Shaderc, Structs)
 
 TEST(Shaderc, TestHLSLSimple)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -798,6 +808,7 @@ TEST(Shaderc, HLSLPreservesCrossCompilationError)
 // Verifies DXC compiles dynamic texture-sampling loops without the FXC loop-unrolling workaround.
 TEST(Shaderc, HLSLCompilesDynamicSampleLoops)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/hlsl_dynamic_sample_loops.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -821,6 +832,7 @@ TEST(Shaderc, HLSLCompilesDynamicSampleLoops)
 // Verifies binary compilation returns its diagnostic through the public API instead of null.
 TEST(Shaderc, HLSLPreservesBinaryCompilationError)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -845,6 +857,7 @@ TEST(Shaderc, HLSLPreservesBinaryCompilationError)
 // Verifies full compiler diagnostics remain readable after blob cleanup, even beyond the log message limit.
 TEST(Shaderc, HLSLPreservesLongCompilerDiagnostic)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     char source[8192];
     uint32_t offset = dmSnPrintf(source, sizeof(source), "float4 main() : SV_Target {\n");
     for (uint32_t i = 0; i < 64; ++i)
@@ -1079,6 +1092,7 @@ TEST(Shaderc, TestHLSLStorageBuffersUseByteAddressResources)
 // Verifies readonly storage buffers retain their set, binding and root parameter index.
 TEST(Shaderc, TestHLSLStorageBufferResourceMapping)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/ssbo_readonly.spv", &data_size);
     ASSERT_NE((void*) 0, data);
