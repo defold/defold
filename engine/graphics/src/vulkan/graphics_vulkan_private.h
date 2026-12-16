@@ -177,6 +177,8 @@ namespace dmGraphics
     {
         VulkanTexture()
         : m_DeviceBuffer(0) // Holds image memory, so there are no VkBuffer usage flags.
+        , m_AsyncUploadCount(0)
+        , m_DeleteRequested(0)
         {
         }
 
@@ -195,6 +197,9 @@ namespace dmGraphics
         VkImageUsageFlags m_UsageFlags;
         DeviceBuffer      m_DeviceBuffer;
         HOpaqueHandle     m_PendingUpload;
+        // Protected by the asset mutex. Multiple jobs can target the same mip.
+        uint32_t          m_AsyncUploadCount;
+        uint16_t          m_DeleteRequested : 1;
         uint16_t          m_TextureSamplerIndex : 10;
         uint16_t          m_Destroyed           : 1;
         // Set for stencil reads or when the sampled depth format and tiling lack linear filtering.
