@@ -1429,9 +1429,38 @@ public class ShaderCompilePipelineGles100Test {
         }
         assertNotNull(vertex);
         assertNotNull(fragment);
+        assertFalse(vertex.hasVariantTextureArray());
         assertTrue(fragment.getVariantTextureArray());
         assertTrue(fragment.getSource().toStringUtf8().contains("sampler2D atlas_1;"));
         assertValidGles100Program(vertex.getSource().toByteArray(), fragment.getSource().toByteArray());
+    }
+
+    // The raw compiler API and the paged variant must share a cache without exposing its mutable data.
+    @Test
+    public void testGles100TextureArrayCache() throws Exception {
+        String fs = """
+                #version 140
+                uniform sampler2DArray atlas;
+                out vec4 color;
+                void main() { color = texture(atlas, gl_FragCoord.xyz); }
+                """;
+        var options = new ShaderCompilePipeline.Options();
+        options.maxPageCount = 2;
+        var type = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
+        var language = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+        ShaderCompilePipeline pipeline = new ShaderCompilePipeline("arrayCache");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), options);
+            var variant = pipeline.crossCompileTextureArrayVariant(type, language);
+            assertArrayEquals(new String[]{"atlas"}, variant.arraySamplers);
+            assertTrue(variant.source.contains("sampler2D atlas_1;"));
+            variant.arraySamplers[0] = "changed";
+            byte[] raw = pipeline.crossCompile(type, language).data;
+            assertTrue(new String(raw, StandardCharsets.UTF_8).contains("sampler2DArray atlas;"));
+            assertArrayEquals(new String[]{"atlas"}, pipeline.crossCompileTextureArrayVariant(type, language).arraySamplers);
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
     }
 
     private void assertDisabledOperationRemoved(String operation) throws Exception {

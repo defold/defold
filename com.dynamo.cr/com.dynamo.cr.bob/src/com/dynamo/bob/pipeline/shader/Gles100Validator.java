@@ -15,10 +15,8 @@
 package com.dynamo.bob.pipeline.shader;
 
 import com.dynamo.bob.CompileExceptionError;
-import com.dynamo.bob.pipeline.ShaderUtil;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
-import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc.ShaderType;
 import org.apache.commons.io.FileUtils;
 
@@ -114,9 +112,7 @@ final class Gles100Validator {
         return validationLimits;
     }
 
-    Validation validate(Map<ShaderType, byte[]> sources, int maxPageCount) throws IOException {
-        String vs = validationSource(sources.get(VERTEX), maxPageCount);
-        String fs = validationSource(sources.get(FRAGMENT), maxPageCount);
+    Validation validate(String vs, String fs) throws IOException {
         // Both stages see the same capabilities. Only branch for extensions
         // actually tested by this program, including mixed availability.
         List<String> guarded = new ArrayList<>();
@@ -167,17 +163,6 @@ final class Gles100Validator {
             }
             return "$1$3$2$4";
         });
-    }
-
-    private static String validationSource(byte[] source, int maxPageCount) {
-        if (source == null) return null;
-        String glsl = new String(source, StandardCharsets.UTF_8);
-        if (glsl.contains("sampler2DArray")) {
-            ShaderUtil.Common.GLSLCompileResult lowered = ShaderUtil.VariantTextureArrayFallback.transform(
-                    glsl, maxPageCount, ShaderDesc.Language.LANGUAGE_GLES_SM100);
-            if (lowered != null) return lowered.source;
-        }
-        return glsl;
     }
 
     // Keep individual stage diagnostics so only stages that fail compilation

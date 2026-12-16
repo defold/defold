@@ -590,6 +590,18 @@ public class ShaderProgramBuilder extends Builder {
         }
     }
 
+    static ShaderBuildResult buildTextureArrayVariant(ShaderCompilePipeline pipeline, ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        Common.GLSLCompileResult glsl = pipeline.crossCompileTextureArrayVariant(type, language);
+        ShaderDesc.Shader.Builder builder = ShaderDesc.Shader.newBuilder()
+                .setLanguage(language)
+                .setShaderType(type)
+                .setSource(ByteString.copyFromUtf8(glsl.source));
+        // Leave the optional field unset for shaders without paged textures.
+        if (glsl.arraySamplers.length > 0) builder.setVariantTextureArray(true);
+        return new ShaderBuildResult(builder);
+    }
+
     static public ShaderDesc.Shader.Builder makeShaderBuilder(Shaderc.ShaderCompileResult result, ShaderDesc.Language language, ShaderDesc.ShaderType type) {
         ShaderDesc.Shader.Builder builder = ShaderDesc.Shader.newBuilder();
         builder.setLanguage(language);

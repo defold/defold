@@ -90,7 +90,11 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options                       = null;
 
-    private Map<ShaderDesc.ShaderType, byte[]> gles100Sources;
+    // Keep raw crossCompile() output available to plugins. Validation, packaging
+    // and editor previews share the source with individual page samplers.
+    record GlslSource(byte[] original, String glsl, String[] arraySamplers) {}
+
+    private Map<ShaderDesc.ShaderType, GlslSource> gles100Sources;
 
     private static String tintExe = null;
     private static String glslangExe = null;
@@ -772,32 +776,42 @@ public class ShaderCompilePipeline {
         return crossCompile(shaderType, shaderLanguage, null, false);
     }
 
-    // Validate and link the final pair before caching either stage.
-    private Map<ShaderDesc.ShaderType, byte[]> crossCompileGles100Stages() throws IOException, CompileExceptionError {
-        Map<ShaderDesc.ShaderType, byte[]> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
-        for (ShaderModule module : shaderModules) {
-            Gles100CrossCompiler.requireGraphicsStage(module);
-            sources.put(module.desc.type, crossCompileStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false).data);
+    GlslSource crossCompileGlslStage(ShaderDesc.ShaderType type, ShaderDesc.Language language) throws IOException, CompileExceptionError {
+        byte[] original = crossCompileStage(type, language, null, false).data;
+        String glsl = new String(original, StandardCharsets.UTF_8);
+        if (glsl.contains("sampler2DArray")) {
+            var variant = ShaderUtil.VariantTextureArrayFallback.transform(glsl, options.maxPageCount, language);
+            if (variant != null) return new GlslSource(original, variant.source, variant.arraySamplers);
         }
-        return sources;
+        return new GlslSource(original, glsl, new String[0]);
     }
 
-    private Shaderc.ShaderCompileResult crossCompileGles100(ShaderDesc.ShaderType shaderType) throws IOException, CompileExceptionError {
+    // Validate and link the final pair before caching either stage.
+    private GlslSource crossCompileGles100(ShaderDesc.ShaderType shaderType) throws IOException, CompileExceptionError {
         if (gles100Sources == null) {
-            Map<ShaderDesc.ShaderType, byte[]> sources = crossCompileGles100Stages();
+            Map<ShaderDesc.ShaderType, GlslSource> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
+            for (ShaderModule module : shaderModules) {
+                Gles100CrossCompiler.requireGraphicsStage(module);
+                sources.put(module.desc.type, crossCompileGlslStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100));
+            }
             Gles100Validator validator = new Gles100Validator(glslangExe, createTempFile(pipelineName, ".conf"),
                     createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"),
                     options.targetPlatform != null && options.targetPlatform.matchesOS(OS.OS_ID_WEB));
             gles100Sources = new Gles100CrossCompiler(options, validator).compile(shaderModules, sources);
         }
-        byte[] source = gles100Sources.get(shaderType);
+        GlslSource source = gles100Sources.get(shaderType);
         if (source == null) {
             throw new CompileExceptionError("No module found for " + shaderType);
         }
-        // Callers can modify the returned source when converting texture arrays.
-        Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
-        result.data = source.clone();
-        result.lastError = "";
+        return source;
+    }
+
+    public ShaderUtil.Common.GLSLCompileResult crossCompileTextureArrayVariant(ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        GlslSource source = language == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                ? crossCompileGles100(type) : crossCompileGlslStage(type, language);
+        var result = new ShaderUtil.Common.GLSLCompileResult(source.glsl(), getReflectionData(type));
+        result.arraySamplers = source.arraySamplers().clone();
         return result;
     }
 
@@ -805,7 +819,10 @@ public class ShaderCompilePipeline {
         assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
-            return crossCompileGles100(shaderType);
+            Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
+            result.data = crossCompileGles100(shaderType).original().clone();
+            result.lastError = "";
+            return result;
         }
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
     }

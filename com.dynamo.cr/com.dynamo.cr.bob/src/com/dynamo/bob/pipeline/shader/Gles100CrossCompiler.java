@@ -16,6 +16,7 @@ package com.dynamo.bob.pipeline.shader;
 
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.pipeline.Shaderc;
+import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline.GlslSource;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline.ShaderModule;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import org.apache.commons.io.FileUtils;
@@ -120,16 +121,19 @@ final class Gles100CrossCompiler {
         return variant.optimizeSpirv(path, prepared, GLES100_LOOP_PASSES);
     }
 
-    private Map<ShaderDesc.ShaderType, String> validate(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, byte[]> sources)
+    private Map<ShaderDesc.ShaderType, String> validate(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
             throws IOException, CompileExceptionError {
-        Gles100Validator.Validation result = validator.validate(sources, options.maxPageCount);
+        GlslSource vertex = sources.get(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        GlslSource fragment = sources.get(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        Gles100Validator.Validation result = validator.validate(vertex == null ? null : vertex.glsl(),
+                                                               fragment == null ? null : fragment.glsl());
         if (result.linkError() != null) {
             throw shaderError("Failed to link " + shaderName(modules.get(0)) + " and " + shaderName(modules.get(1)), result.linkError());
         }
         return result.failures();
     }
 
-    Map<ShaderDesc.ShaderType, byte[]> compile(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, byte[]> sources)
+    Map<ShaderDesc.ShaderType, GlslSource> compile(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
             throws IOException, CompileExceptionError {
         Map<ShaderDesc.ShaderType, String> failures = validate(modules, sources);
         // Legacy GLSL has no SPIR-V input for a retry.
@@ -143,7 +147,7 @@ final class Gles100CrossCompiler {
 
         // ES 1.00 links by name. Keep the successful source and check the final
         // pair together without repeating the shared pipeline's binding remap.
-        Map<ShaderDesc.ShaderType, byte[]> retry = new EnumMap<>(sources);
+        Map<ShaderDesc.ShaderType, GlslSource> retry = new EnumMap<>(sources);
         ShaderCompilePipeline variant = new ShaderCompilePipeline("gles100");
         variant.options = options;
         try {
@@ -164,7 +168,7 @@ final class Gles100CrossCompiler {
                 checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
 
                 module.shaderInfo = original.shaderInfo;
-                retry.put(stage, variant.crossCompileStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100, null, false).data);
+                retry.put(stage, variant.crossCompileGlslStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100));
             }
 
             Map<ShaderDesc.ShaderType, String> retryFailures = validate(modules, retry);
@@ -175,7 +179,7 @@ final class Gles100CrossCompiler {
                     throw compileError(module, error);
                 }
                 if (failures.containsKey(stage)) {
-                    checkRequiredExtensions(module, failures.get(stage), sources.get(stage), retry.get(stage));
+                    checkRequiredExtensions(module, failures.get(stage), sources.get(stage).original(), retry.get(stage).original());
                 }
             }
             return retry;
