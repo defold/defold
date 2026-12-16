@@ -450,12 +450,12 @@ namespace dmRender
     {
         dmVMath::Matrix4 m_WorldTransform;
         // Last transform or bounds edit. Each camera's batch checks this independently.
-        uint64_t m_GpuRevision;
+        uint64_t         m_GpuRevision;
         // Sphere: center xyz and radius squared. Boxes: min xyz and max xyz.
-        float    m_Bounds[6];
-        uint32_t m_Generation;
+        float            m_Bounds[6];
+        uint32_t         m_Generation;
         // Index in the dense GPU buffers, or ~0u when the item is not GPU-driven.
-        uint32_t m_GpuSlot;
+        uint32_t         m_GpuSlot;
         union
         {
             uint32_t m_NextFree;     // Deleted slot
@@ -577,6 +577,7 @@ namespace dmRender
         {
             return index < m_RenderBatches.Size() ? m_RenderBatches[index] : 0;
         }
+
     };
 
     // Borrows the parent program's companion for a world-instance material.

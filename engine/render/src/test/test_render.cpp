@@ -7859,6 +7859,7 @@ TEST_F(dmRenderTest, GpuContextCapabilityFallback)
         {
             params.m_GpuDrivenInstancingEnabled = false;
         }
+
         dmRender::HRenderContext context = m_Context;
         context->m_GpuCullingContext.m_Frustum.m_NumPlanes = 6;
         dmRender::InitializeGpuIndirect(context, params);
