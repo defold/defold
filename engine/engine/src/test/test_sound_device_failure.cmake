@@ -1,7 +1,7 @@
 # A missing output device should cause one startup failure and no per-play errors.
 execute_process(
   COMMAND "${ENGINE}"
-    "--config=resource.uri=${CONTENT_ROOT}"
+    "--config=resource.uri=file:${CONTENT_ROOT}"
     --config=bootstrap.main_collection=/sound_device_failure/main.collectionc
     --config=bootstrap.debug_init_script=
     --config=sound.max_sound_instances=1
