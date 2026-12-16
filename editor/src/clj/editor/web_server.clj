@@ -118,32 +118,19 @@
                           (g/node-value :settings evaluation-context)
                           (get ["project" "title"]))})))
 
-(defn- target-info [target]
-  (let [{:keys [debugger-port instance-index log-port name ^Process process url]} target
-        log-port (some-> log-port parse-long)
-        launched (targets/launched-target? target)]
-    (cond-> {:type (if launched "launched" "remote")
-             :name name}
-
-      launched
-      (assoc :pid (.pid process)
-             :instance_index instance-index)
-
+(defn target-info [{:keys [instance-index name ^Process process url] :as target}]
+  (if (targets/remote-target? target)
+    (select-keys target [:name :url])
+    (cond-> {:name (cond-> name (pos? instance-index) (str " (" instance-index ")"))
+             :pid (.pid process)}
       url
-      (assoc :url url)
-
-      log-port
-      (assoc :log_port log-port)
-
-      debugger-port
-      (assoc :debugger_port debugger-port))))
+      (assoc :url url))))
 
 (defn- targets-response []
   (http-server/json-response
-    (into []
-          (comp (remove targets/all-launched-targets?)
-                (map target-info))
-          (targets/all-targets))))
+    (coll/into-> (targets/all-targets) []
+      (remove targets/all-launched-targets?)
+      (map target-info))))
 
 (defn built-in-routes [project]
   {"/" {"GET" (bound-fn [_] (index-response project))}
@@ -165,7 +152,7 @@
              {:summary "List launched and discovered game targets"
               :responses
               {"200"
-               {:description "Targets; launched ones include pid and instance_index"
+               {:description "Discovered engines may be idle or running another project."
                 :content {"application/json" {:schema {:type "array"
                                                        :items {:type "object"}}}}}}}})}
    "/openapi.json" {"GET" openapi-response}})
