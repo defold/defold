@@ -17,17 +17,58 @@ package com.dynamo.bob.util;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class LibraryTest {
+
+    // Even a 404 proves the host is reachable while other archives are still downloading.
+    @Test
+    public void testGetHeadersProtectDownloadsWhenProbeFails() {
+        var downloads = new Library.HostDownloads();
+        var download = new CompletableFuture<Library.Result>();
+        downloads.tasks.add(download);
+        var probe = CompletableFuture.failedFuture(new IOException("HEAD failed"));
+
+        record Response(int statusCode, HttpHeaders headers, HttpClient.Version version) implements HttpResponse.ResponseInfo {}
+        var response = new Response(404, HttpHeaders.of(Map.of(), (name, value) -> true), HttpClient.Version.HTTP_1_1);
+        var body = HttpResponse.BodySubscribers.discarding();
+        var handler = downloads.trackResponse(_ -> body);
+        assertSame(body, handler.apply(response));
+        downloads.awaitResponse(URI.create("http://localhost"), probe, 0);
+
+        assertFalse(body.getBody().toCompletableFuture().isDone());
+        assertFalse(download.isDone());
+    }
+
+    // A host that sends no headers must still have its stalled requests cancelled at the deadline.
+    @Test
+    public void testUnresponsiveHostCancelsPendingRequests() {
+        var downloads = new Library.HostDownloads();
+        var download = new CompletableFuture<Library.Result>();
+        downloads.tasks.add(download);
+        var probe = new CompletableFuture<Void>();
+
+        downloads.awaitResponse(URI.create("http://localhost"), probe, 0);
+
+        assertTrue(download.isCancelled());
+        assertTrue(probe.isCancelled());
+    }
 
     @Test
     public void testReadArchiveParsesIncludeDirs() throws Exception {

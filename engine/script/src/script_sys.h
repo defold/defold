@@ -23,6 +23,7 @@ extern "C"
 namespace dmScript
 {
     void InitializeSys(lua_State* L);
+    void FinalizeSys(lua_State* L);
 }
 
 #endif // DM_SCRIPT_SYS_H

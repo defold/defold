@@ -19,14 +19,11 @@
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include <graphics/graphics.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
 #include <font_ttf.h>
 #include <font_vector_paint.hpp>
 #include <font_vector_slug.h>
-#include "fontviewer_vector_font.vp.embed.h"
-#include "fontviewer_vector_font.fp.embed.h"
-#include "font-vector-slug.glsl.embed.h"
-#include "font-vector-paint.glsl.embed.h"
+#include "viewer_vector.spc.h"
 
 using dmVMath::Matrix4;
 using dmVMath::Vector4;
@@ -174,59 +171,16 @@ void FontViewerVectorFontPack(FontViewerVectorFont* cache, uint32_t index, float
 
 static bool CreateProgram(FontViewerVectorFont* cache)
 {
-    dmArray<char> slug;
-    slug.SetCapacity(FONTVIEWER_SLUG_SIZE + 1);
-    slug.SetSize(slug.Capacity());
-    memcpy(slug.Begin(), FONTVIEWER_SLUG, FONTVIEWER_SLUG_SIZE);
-    slug[FONTVIEWER_SLUG_SIZE] = 0;
-    // Standalone OpenGL requires a combined integer sampler.
-    char* texture_type = strstr(slug.Begin(), "utexture2D");
-    memcpy(texture_type, "usampler2D", 10);
-    const char*   source = (const char*)FONTVIEWER_VECTOR_FP;
-    const char*   include = strstr(source, "#include");
-    const char*   paint_include = strstr(include + 1, "#include");
-    const char*   suffix = strchr(paint_include, '\n');
-    uint32_t      prefix_size = include - source;
-    uint32_t      suffix_size = FONTVIEWER_VECTOR_FP_SIZE - (suffix - source);
-    dmArray<char> fragment;
-    fragment.SetCapacity(prefix_size + FONTVIEWER_SLUG_SIZE + FONTVIEWER_PAINT_SIZE + suffix_size + 1);
-    fragment.SetSize(fragment.Capacity());
-    memcpy(fragment.Begin(), source, prefix_size);
-    memcpy(fragment.Begin() + prefix_size, slug.Begin(), FONTVIEWER_SLUG_SIZE);
-    memcpy(fragment.Begin() + prefix_size + FONTVIEWER_SLUG_SIZE, FONTVIEWER_PAINT, FONTVIEWER_PAINT_SIZE);
-    memcpy(fragment.Begin() + prefix_size + FONTVIEWER_SLUG_SIZE + FONTVIEWER_PAINT_SIZE, suffix, suffix_size);
-    fragment[fragment.Size() - 1] = 0;
-    dmGraphics::ShaderDescBuilder shaders;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (const char*)FONTVIEWER_VECTOR_VP, FONTVIEWER_VECTOR_VP_SIZE);
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment.Begin(), fragment.Size() - 1);
-    const char*                                attributes[] = { "effect", "position", "color", "clip", "font_position", "paint" };
-    const uint32_t                             components[] = { 4, 4, 4, 4, 2, 1 };
-    const dmGraphics::ShaderDesc::ShaderDataType types[] = {
-        dmGraphics::ShaderDesc::SHADER_TYPE_VEC4,
-        dmGraphics::ShaderDesc::SHADER_TYPE_VEC4,
-        dmGraphics::ShaderDesc::SHADER_TYPE_VEC4,
-        dmGraphics::ShaderDesc::SHADER_TYPE_VEC4,
-        dmGraphics::ShaderDesc::SHADER_TYPE_VEC2,
-        dmGraphics::ShaderDesc::SHADER_TYPE_FLOAT
-    };
+    const char*    attributes[] = { "effect", "position", "color", "clip", "font_position", "paint" };
+    const uint32_t components[] = { 4, 4, 4, 4, 2, 1 };
     dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(cache->m_Context);
     for (uint32_t i = 0; i < 6; ++i)
     {
-        shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, attributes[i], i, types[i]);
         dmGraphics::AddVertexStream(streams, attributes[i], components[i], dmGraphics::TYPE_FLOAT, false);
     }
     cache->m_Declaration = dmGraphics::NewVertexDeclaration(cache->m_Context, streams, sizeof(FontViewerVectorVertex));
     dmGraphics::DeleteVertexStreamDeclaration(streams);
-    shaders.AddTexture("curve_texture", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    shaders.AddTexture("band_texture", 1, dmGraphics::ShaderDesc::SHADER_TYPE_UTEXTURE2D);
-    shaders.AddTexture("paint_texture", 2, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    shaders.AddTexture("font_effects", 3, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char error[1024] = {};
-    cache->m_Program = dmGraphics::NewProgram(cache->m_Context, shaders.Get(), error, sizeof(error));
-    if (!cache->m_Program)
-    {
-        dmLogError("Unable to create color Slug shader: %s", error);
-    }
+    cache->m_Program = NewFontTestProgram(cache->m_Context, VIEWER_VECTOR_SPC, VIEWER_VECTOR_SPC_SIZE);
     return cache->m_Program != 0;
 }
 

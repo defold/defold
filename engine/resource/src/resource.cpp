@@ -24,6 +24,7 @@
 #include <sys/param.h>
 #endif
 
+#include <dlib/atomic.h>
 #include <dlib/crypt.h>
 #include <dlib/dalloca.h>
 #include <dlib/dstrings.h>
@@ -92,6 +93,9 @@ struct ResourceFactory
     // with GetRaw (used for async threaded loading). Liveupdate, HttpClient, m_Buffer
     // m_BuiltinsManifest, m_Manifest
     dmMutex::HMutex                              m_LoadMutex;
+    dmArray<dmhash_t>                            m_DeferredReleases;
+    dmArray<ResourceDescriptor>                  m_DeferredUnpublished;
+    int32_atomic_t                               m_HasDeferredReleases;
 
     dmHttpCache::HCache                          m_HttpCache;
 
@@ -113,6 +117,9 @@ struct ResourceFactory
     dmResource::LoadContext*                     m_LoadContext;
     dmResource::FResourceService                 m_Service;
     void*                                        m_ServiceContext;
+    dmResource::FResourceBeginMutation           m_BeginMutation;
+    dmResource::FResourceEndMutation             m_EndMutation;
+    void*                                        m_MutationContext;
 
     // Serial version that increases per resource insertion
     uint16_t                                     m_Version;
@@ -143,6 +150,13 @@ void SetFactoryService(HFactory factory, FResourceService service, void* context
 {
     factory->m_Service = service;
     factory->m_ServiceContext = context;
+}
+
+void SetFactoryMutationCallbacks(HFactory factory, FResourceBeginMutation begin, FResourceEndMutation end, void* context)
+{
+    factory->m_BeginMutation = begin;
+    factory->m_EndMutation = end;
+    factory->m_MutationContext = context;
 }
 
 bool IsLoadProfilingEnabled(HFactory factory)
@@ -284,6 +298,12 @@ static Result AddBuiltinMount(HFactory factory, NewFactoryParams* params)
 
 HFactory NewFactory(NewFactoryParams* params, const char* uri)
 {
+    if ((params->m_BeginMutation != 0) != (params->m_EndMutation != 0))
+    {
+        dmLogError("Cannot create resource factory because mutation callbacks must include both begin and end.");
+        return 0;
+    }
+
     dmMessage::HSocket socket = 0;
 
     dmMessage::Result mr = dmMessage::NewSocket(RESOURCE_SOCKET_NAME, &socket);
@@ -330,6 +350,7 @@ HFactory NewFactory(NewFactoryParams* params, const char* uri)
     dmResourceProvider::InitializeLoaders(&archive_loader_params);
 
     factory->m_JobThreadContext = params->m_JobThreadContext;
+    SetFactoryMutationCallbacks(factory, params->m_BeginMutation, params->m_EndMutation, params->m_MutationContext);
 
     int num_mounted = 0;
     bool mount_unsupported = false;
@@ -424,8 +445,69 @@ static void ResourceIteratorCallback(void*, const dmhash_t* id, ResourceDescript
     dmLogError("Resource: %s  ref count: %u", dmHashReverseSafe64(*id), resource->m_ReferenceCount);
 }
 
+static void DestroyResourceDescriptor(HFactory factory, ResourceDescriptor* descriptor)
+{
+    ResourceType* type = descriptor->m_ResourceType;
+    ResourceDestroyParams params = {};
+    params.m_Factory = factory;
+    params.m_Type = type;
+    params.m_Context = type->m_Context;
+    params.m_Resource = descriptor;
+    DM_PROFILE("ResourceDestroy");
+    DM_PROFILE_DYN(type->m_Extension, 0);
+    type->m_DestroyFunction(&params);
+}
+
+void DestroyUnpublishedResource(HFactory factory, ResourceDescriptor* descriptor)
+{
+    ResourceType* type = descriptor->m_ResourceType;
+    if (type->m_IsDestroyOwner && !type->m_IsDestroyOwner(type->m_Context))
+    {
+        // The load node is about to be freed. This resource has no factory entry
+        // and a later load can publish a different resource under the same hash.
+        DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+        if (factory->m_DeferredUnpublished.Full())
+        {
+            factory->m_DeferredUnpublished.OffsetCapacity(4);
+        }
+        factory->m_DeferredUnpublished.Push(*descriptor);
+        dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 1);
+        return;
+    }
+    DestroyResourceDescriptor(factory, descriptor);
+}
+
+void ReleaseDeferredResources(HFactory factory)
+{
+    // Avoid contending with loaders on ordinary frames without worker releases.
+    if (!dmAtomicLoadAcquire32(&factory->m_HasDeferredReleases))
+    {
+        return;
+    }
+
+    dmArray<dmhash_t> pending;
+    dmArray<ResourceDescriptor> unpublished;
+    {
+        DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+        pending.Swap(factory->m_DeferredReleases);
+        unpublished.Swap(factory->m_DeferredUnpublished);
+        dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 0);
+    }
+
+    // Destruction may release dependencies. Never call it under the table lock.
+    for (uint32_t i = 0; i < pending.Size(); ++i)
+    {
+        ReleaseResourceReference(factory, pending[i]);
+    }
+    for (uint32_t i = 0; i < unpublished.Size(); ++i)
+    {
+        DestroyResourceDescriptor(factory, &unpublished[i]);
+    }
+}
+
 void DeleteFactory(HFactory factory)
 {
+    ReleaseDeferredResources(factory);
     DeleteLoadContext(factory->m_LoadContext);
     factory->m_LoadContext = 0;
     JobSystemDestroy(factory->m_PreloadJobContext);
@@ -526,6 +608,7 @@ static void Dispatch(dmMessage::Message* message, void* user_ptr)
 void UpdateFactory(HFactory factory)
 {
     DM_PROFILE(__FUNCTION__);
+    ReleaseDeferredResources(factory);
     dmMessage::Dispatch(factory->m_Socket, &Dispatch, factory);
     DM_PROPERTY_ADD_U32(rmtp_Resource, factory->m_Resources->Size());
 }
@@ -1067,7 +1150,7 @@ static Result LoadResourceByHash(HFactory factory, dmhash_t name_hash, const cha
 // and publication. Recreate may synchronously load a new dependency on any caller.
 // With context_restore set, the GPU resources are re-created from the unchanged original bytes after a
 // lost graphics context, so recreate functions may restore GPU objects in place.
-static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, bool context_restore)
+static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, bool context_restore)
 {
     RecreateContext* recreate = BeginResourceRecreate(GetLoadContext(factory), path_hash, context_restore);
     if (!recreate)
@@ -1196,6 +1279,39 @@ static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const cha
     // now has the reverse lookup, including when Recreate replaced the pointer.
     Release(factory, rd->m_Resource);
     EndResourceRecreate(recreate);
+    return result;
+}
+
+Result BeginResourceMutation(HFactory factory)
+{
+    return factory->m_BeginMutation ? factory->m_BeginMutation(factory->m_MutationContext) : RESULT_OK;
+}
+
+void EndResourceMutation(HFactory factory)
+{
+    if (factory->m_EndMutation)
+    {
+        factory->m_EndMutation(factory->m_MutationContext);
+    }
+}
+
+static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, bool context_restore)
+{
+    Result result = BeginResourceMutation(factory);
+    if (result != RESULT_OK)
+    {
+        if (out_descriptor)
+        {
+            *out_descriptor = 0;
+        }
+
+        return result;
+    }
+
+    // Keep nested loads, reload callbacks and old-resource destruction inside the
+    // scope. Enter before taking scheduler ownership so external readers can finish.
+    result = RecreateResource(factory, path_hash, filename, data, data_size, message, out_descriptor, context_restore);
+    EndResourceMutation(factory);
     return result;
 }
 
@@ -1464,6 +1580,20 @@ static void DoReleaseResource(HFactory factory, void* resource, dmhash_t hash)
         ResourceDescriptor* rd = factory->m_Resources->Get(hash);
         assert(rd && rd->m_ReferenceCount);
         resource = rd->m_Resource;
+        ResourceType* type = rd->m_ResourceType;
+        if (rd->m_ReferenceCount == 1 && type->m_IsDestroyOwner && !type->m_IsDestroyOwner(type->m_Context))
+        {
+            // Transfer the last reference without retiring the descriptor. A new
+            // Get can share it and a reload can replace its pointer before release.
+            if (factory->m_DeferredReleases.Full())
+            {
+                factory->m_DeferredReleases.OffsetCapacity(16);
+            }
+            factory->m_DeferredReleases.Push(hash);
+            dmAtomicStoreRelease32(&factory->m_HasDeferredReleases, 1);
+            return;
+        }
+
         if (--rd->m_ReferenceCount)
             return;
         if (RetainResourceLoadReference(factory->m_LoadContext, hash, resource))
@@ -1484,15 +1614,22 @@ static void DoReleaseResource(HFactory factory, void* resource, dmhash_t hash)
     }
     // Destroy may release dependencies or load another resource. Retire the
     // descriptor first and release the table lock before entering type callbacks.
-    ResourceType* type = descriptor.m_ResourceType;
-    ResourceDestroyParams params = {};
-    params.m_Factory = factory;
-    params.m_Type = type;
-    params.m_Context = type->m_Context;
-    params.m_Resource = &descriptor;
-    DM_PROFILE("ResourceDestroy");
-    DM_PROFILE_DYN(type->m_Extension, 0);
-    type->m_DestroyFunction(&params);
+    DestroyResourceDescriptor(factory, &descriptor);
+}
+
+bool ReleaseIfShared(HFactory factory, void* resource)
+{
+    DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+    uint64_t* hash = factory->m_ResourceToHash->Get((uintptr_t)resource);
+    assert(hash);
+    ResourceDescriptor* rd = factory->m_Resources->Get(*hash);
+    assert(rd && rd->m_ReferenceCount);
+    if (rd->m_ReferenceCount == 1)
+    {
+        return false;
+    }
+    --rd->m_ReferenceCount;
+    return true;
 }
 
 void Release(HFactory factory, void* resource)

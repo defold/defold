@@ -1144,7 +1144,6 @@ namespace dmResource
         LoadContext* context = request->m_Context;
         uint32_t index;
         LoadData* load;
-        HResourceType type;
         const char* path;
         dmhash_t path_hash;
         void* resource;
@@ -1160,7 +1159,6 @@ namespace dmResource
             // pending. Its owner will publish final readiness through the graph.
             result = result == RESULT_PENDING ? node->m_CreateResult : result;
             load = node->m_Load;
-            type = node->m_Type;
             path = node->m_Path;
             path_hash = node->m_PathHash;
             resource = node->m_Resource;
@@ -1174,12 +1172,7 @@ namespace dmResource
         }
         if (load->m_Destroy)
         {
-            ResourceDestroyParams params = {};
-            params.m_Factory = context->m_Factory;
-            params.m_Type = type;
-            params.m_Context = type->m_Context;
-            params.m_Resource = &load->m_Descriptor;
-            type->m_DestroyFunction(&params);
+            DestroyUnpublishedResource(context->m_Factory, &load->m_Descriptor);
         }
         DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
         LoadNode* node = GetLoadNode(context, index);

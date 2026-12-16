@@ -100,6 +100,7 @@ namespace dmGameSystem
         dmGraphics::HVertexDeclaration m_VertexDeclaration;
         dmGraphics::HVertexDeclaration m_InstanceVertexDeclaration;
         dmRender::HMaterial            m_Material;          // Material this was set up for; re-setup when effective material changes
+        uint32_t                       m_VertexLayoutVersion;
         uint16_t                       m_RenderItemIndex;   // Index into ModelComponent::m_RenderItems this data belongs to
         uint8_t                        m_LastUsedFrame;      // Last frame (ModelWorld::m_CurrentFrameTick) this entry was used
         uint8_t                        m_Initialized   : 1;
@@ -1155,9 +1156,12 @@ namespace dmGameSystem
     {
         uint32_t render_item_index = (uint32_t)(render_item - component->m_RenderItems.Begin());
 
+        uint32_t layout_version = dmRender::GetMaterialVertexLayoutVersion(render_material);
+
         // Fast path: current entry already matches this render item and material
         if (attribute_rd && attribute_rd->m_Initialized &&
             attribute_rd->m_Material == render_material &&
+            attribute_rd->m_VertexLayoutVersion == layout_version &&
             attribute_rd->m_RenderItemIndex == render_item_index)
         {
             attribute_rd->m_LastUsedFrame = world->m_CurrentFrameTick;
@@ -1181,8 +1185,16 @@ namespace dmGameSystem
             if (rd->m_Material == render_material &&
                 rd->m_RenderItemIndex == render_item_index)
             {
-                rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-                return rd;
+                if (rd->m_VertexLayoutVersion == layout_version)
+                {
+                    rd->m_LastUsedFrame = world->m_CurrentFrameTick;
+                    return rd;
+                }
+
+                // Rebuild this override in its own slot instead of growing the cache on each reload.
+                ReleaseMeshAttributeRenderData(rd);
+                free_rd = rd;
+                break;
             }
         }
 
@@ -1216,6 +1228,7 @@ namespace dmGameSystem
             model_attribute_count,
             rd);
 
+        rd->m_VertexLayoutVersion = layout_version;
         rd->m_LastUsedFrame = world->m_CurrentFrameTick;
 
         return rd;

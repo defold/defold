@@ -29,6 +29,16 @@
   (let [id-color (picking-id->color picking-id)]
     (float-array 4 id-color)))
 
+(defn picking-id->rgba-bytes
+  "Encodes a picking ID for a normalized unsigned byte vertex attribute."
+  ^bytes [^long picking-id]
+  (assert (<= 0 picking-id 0xffffff))
+  (doto (byte-array 4)
+    (aset 0 (unchecked-byte (bit-shift-right picking-id 16)))
+    (aset 1 (unchecked-byte (bit-shift-right picking-id 8)))
+    (aset 2 (unchecked-byte picking-id))
+    (aset 3 (unchecked-byte 0xff))))
+
 (defn argb->picking-id [^long argb]
   (bit-and argb 0x00ffffff))
 

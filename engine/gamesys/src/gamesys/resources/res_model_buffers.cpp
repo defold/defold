@@ -125,7 +125,7 @@ namespace dmGameSystem
 
     // Creates the GPU buffers, or writes the content into the existing ones after a graphics context
     // restore, keeping the handles that mesh render items hold.
-    static void UploadModelBuffers(dmGraphics::HContext context, ModelBuffersResource* resource, const void* data)
+    static bool UploadModelBuffers(dmGraphics::HContext context, ModelBuffersResource* resource, const void* data)
     {
         const ModelBuffersHeader& header = resource->m_Header;
         const uint8_t* vertices = (const uint8_t*)data + header.m_VertexOffset;
@@ -136,6 +136,10 @@ namespace dmGameSystem
         else
         {
             resource->m_VertexBuffer = dmGraphics::NewVertexBuffer(context, header.m_VertexSize, vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            if (!resource->m_VertexBuffer)
+            {
+                return false;
+            }
         }
 
         if (header.m_IndexSize)
@@ -148,8 +152,13 @@ namespace dmGameSystem
             else
             {
                 resource->m_IndexBuffer = dmGraphics::NewIndexBuffer(context, header.m_IndexSize, indices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+                if (!resource->m_IndexBuffer)
+                {
+                    return false;
+                }
             }
         }
+        return true;
     }
 
     dmResource::Result ResModelBuffersCreate(const dmResource::ResourceCreateParams* params)
@@ -166,7 +175,15 @@ namespace dmGameSystem
             }
         }
 
-        UploadModelBuffers(context, resource, params->m_Buffer);
+        if (!UploadModelBuffers(context, resource, params->m_Buffer))
+        {
+            if (resource->m_VertexBuffer)
+            {
+                dmGraphics::DeleteVertexBuffer(resource->m_VertexBuffer);
+            }
+            delete resource;
+            return dmResource::RESULT_OUT_OF_RESOURCES;
+        }
         for (uint32_t i = 0; i < resource->m_Ranges.Size(); ++i)
         {
             resource->m_Ranges[i].m_Buffers.m_VertexBuffer = resource->m_VertexBuffer;

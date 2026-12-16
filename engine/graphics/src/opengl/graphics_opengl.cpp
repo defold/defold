@@ -23,6 +23,7 @@
 #include <dlib/array.h>
 #include <dlib/atomic.h>
 #include <dlib/thread.h>
+#include <dlib/jobsystem.h>
 #include <dlib/time.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/dlib/dstrings.h>
@@ -1265,17 +1266,24 @@ static inline bool IsNativeContextLost()
         return GL_FALSE;
     }
 
-    static int WorkerAcquireContextRunner(HJobContext, HJob job, void* _context, void* _acquire_flag)
+    enum AuxContextOperation
     {
-        OpenGLContext* context = (OpenGLContext*) _context;
-        bool acquire_flag = (uintptr_t) _acquire_flag;
+        AUX_CONTEXT_ACQUIRE,
+        AUX_CONTEXT_WAIT_FOR_UPLOADS,
+        AUX_CONTEXT_RELEASE,
+    };
+
+    static int WorkerAuxContextRunner(HJobContext, HJob, void* _context, void* data)
+    {
+        OpenGLContext* context = (OpenGLContext*)_context;
+        AuxContextOperation operation = (AuxContextOperation)(uintptr_t)data;
         assert(dmAtomicLoadAcquire32(&context->m_AuxContextJobPending));
 
-        if (acquire_flag)
+        if (operation == AUX_CONTEXT_ACQUIRE)
         {
             context->m_AuxContext = dmPlatform::AcquireAuxContext(context->m_BaseContext.m_Window);
         }
-        else
+        else if (operation == AUX_CONTEXT_RELEASE)
         {
             // All previously queued uploads have finished on this worker. Its share group is still current.
             PostDeleteTextures(context, true);
@@ -1288,7 +1296,7 @@ static inline bool IsNativeContextLost()
         return 0;
     }
 
-    static void AcquireAuxContextOnThread(OpenGLContext* context, bool acquire_flag)
+    static void RunAuxContextJob(OpenGLContext* context, AuxContextOperation operation)
     {
         if (!context->m_JobContext || (!context->m_AsyncProcessingSupport && !context->m_AuxContext))
         {
@@ -1303,10 +1311,10 @@ static inline bool IsNativeContextLost()
         dmAtomicStore32(&context->m_AuxContextJobPending, 1);
 
         Job job = {0};
-        job.m_Process = WorkerAcquireContextRunner;
+        job.m_Process = WorkerAuxContextRunner;
         job.m_Callback = 0;
         job.m_Context = (void*) context;
-        job.m_Data = (void*) (uintptr_t) acquire_flag;
+        job.m_Data = (void*)(uintptr_t)operation;
 
         HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
         JobSystemPushJob(context->m_JobContext, hjob);
@@ -2269,7 +2277,7 @@ static inline bool IsNativeContextLost()
         context->m_AsyncProcessingSupport = dmThread::PlatformHasThreadSupport() && dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_AUX_CONTEXT);
         if (context->m_AsyncProcessingSupport)
         {
-            AcquireAuxContextOnThread(context, true);
+            RunAuxContextJob(context, AUX_CONTEXT_ACQUIRE);
 
             InitializeSetTextureAsyncState(context->m_SetTextureAsyncState);
 
@@ -2289,7 +2297,7 @@ static inline bool IsNativeContextLost()
 
             if (!context->m_AsyncProcessingSupport)
             {
-                AcquireAuxContextOnThread(context, false);
+                RunAuxContextJob(context, AUX_CONTEXT_RELEASE);
                 dmMutex::Delete(context->m_GLHandlesData.m_Mutex);
                 context->m_GLHandlesData.m_Mutex = 0;
 
@@ -2313,6 +2321,14 @@ static inline bool IsNativeContextLost()
         return context->m_BaseContext.m_Window;
     }
 
+    static void AsyncCompleteCallback(HJobContext, HJob, JobSystemStatus, void*, void*, int);
+
+    static bool IsTextureUpload(const Job* job, void*)
+    {
+        // The single active GL context uses the job context field for the caller's callback.
+        return job->m_Callback == AsyncCompleteCallback;
+    }
+
     static void OpenGLCloseWindow(HContext _context)
     {
         assert(_context);
@@ -2325,13 +2341,24 @@ static inline bool IsNativeContextLost()
             }
         }
 
+        // An upload callback can call DeleteContext while this close is in progress.
+        dmAtomicIncrement32(&context->m_References);
         dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, {});
-        AcquireAuxContextOnThread(context, false);
+        if (context->m_AsyncProcessingSupport)
+        {
+            // The single worker queues all upload completions before this marker.
+            // Deliver them while the textures are live, leaving unrelated jobs queued.
+            RunAuxContextJob(context, AUX_CONTEXT_WAIT_FOR_UPLOADS);
+            JobSystemDispatchCompleted(context->m_JobContext, IsTextureUpload, 0);
+        }
+
+        RunAuxContextJob(context, AUX_CONTEXT_RELEASE);
         context->m_BaseContext.m_Width = 0;
         context->m_BaseContext.m_Height = 0;
         context->m_Extensions.SetSize(0);
         free(context->m_ExtensionsString);
         context->m_ExtensionsString = 0;
+        ReleaseOpenGLContext(context);
     }
 
     static void OpenGLRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)
