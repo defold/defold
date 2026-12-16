@@ -74,19 +74,35 @@ final class Gles100CrossCompiler {
                 + "Shader > Exclude GLES 2.0 in game.project. This sets shader.exclude_gles_sm100 to 1.");
     }
 
+    // Analyze a copy without deleting branches or renumbering their blocks.
+    private static final List<String> GLES100_BRANCH_ANALYSIS_PASSES = List.of(
+            "--ssa-rewrite",                       // Track the value of each local across assignments and branches.
+            "--ccp"                                // Propagate constants through conditional control flow.
+    );
+
     // GLSL ES 1.00 Appendix A only allows the index update in a for-loop increment.
-    // --ssa-rewrite can move accumulator assignments there, and --merge-blocks can
-    // fold a whole loop body into the continue block. Keep inlining so uniform
-    // arrays are indexed directly by the loop variable (#12866).
+    // Omit --ssa-rewrite here because it can move accumulator assignments there.
+    // Omit --merge-blocks because it can fold the loop body into the continue block.
     private static final List<String> GLES100_LOOP_PASSES = List.of(
-            "--wrap-opkill", "--eliminate-dead-branches", "--merge-return",
-            "--inline-entry-points-exhaustive", "--eliminate-dead-functions",
-            "--eliminate-dead-code-aggressive", "--private-to-local", "--scalar-replacement=0",
-            "--convert-local-access-chains", "--eliminate-local-single-block",
-            "--eliminate-local-single-store", "--eliminate-dead-code-aggressive",
-            "--combine-access-chains", "--simplify-instructions",
-            // Local propagation can expose more dead branches and unused resources.
-            "--eliminate-dead-branches", "--eliminate-dead-code-aggressive");
+            "--wrap-opkill",                       // Isolate discard instructions that would prevent inlining.
+            "--eliminate-dead-branches",           // Discard unreachable paths before merging returns.
+            "--merge-return",                      // Give functions a single return point for inlining.
+            "--inline-entry-points-exhaustive",    // Keep uniform array indices tied to the loop variable (#12866).
+            "--eliminate-dead-functions",          // Remove functions made redundant by inlining.
+            "--eliminate-dead-code-aggressive",    // Drop unused computations and bindings.
+
+            "--private-to-local",                  // Move private variables used by one function into that function.
+            "--scalar-replacement=0",              // Split eligible local aggregates without a size limit.
+            "--convert-local-access-chains",       // Turn constant-index local accesses into extracts and inserts.
+            "--eliminate-local-single-block",      // Reuse local values within each basic block.
+            "--eliminate-local-single-store",      // Replace reads of a local assigned only once with its value.
+            "--eliminate-dead-code-aggressive",    // Remove locals left unused by those replacements.
+
+            "--combine-access-chains",             // Combine nested indexing into one access where possible.
+            "--simplify-instructions",             // Fold expressions exposed by the local passes.
+            "--eliminate-dead-branches",           // Remove branches whose conditions have become constant.
+            "--eliminate-dead-code-aggressive"     // Remove resources used only by the discarded branches.
+    );
 
     private record Branch(int block, int onTrue, int onFalse) {}
 
@@ -132,7 +148,7 @@ final class Gles100CrossCompiler {
             return module.unoptimizedSpirv;
         }
 
-        File analysis = variant.optimizeSpirv(module.desc.resourcePath, module.unoptimizedSpirv, List.of("--ssa-rewrite", "--ccp"));
+        File analysis = variant.optimizeSpirv(module.desc.resourcePath, module.unoptimizedSpirv, GLES100_BRANCH_ANALYSIS_PASSES);
         SpirvBranches folded = new SpirvBranches(FileUtils.readFileToByteArray(analysis));
         boolean changed = false;
         for (var entry : original.conditionOffsets.entrySet()) {
