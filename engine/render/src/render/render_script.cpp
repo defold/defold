@@ -1872,8 +1872,8 @@ namespace dmRender
     }
 
     /*# clears the active render target
-     * Clear buffers in the currently enabled render target with specified value. If the render target has been created with multiple
-     * color attachments, all buffers will be cleared with the same value.
+     * Clear the specified buffers in the current render target. The color supplied for
+     * `graphics.BUFFER_TYPE_COLOR0_BIT` applies to all color attachments.
      *
      * @name render.clear
      * @param buffers [type:table<graphics.BUFFER_TYPE, number|vector4>] table with keys specifying which buffers to clear and values set to clear values. Available keys are:
@@ -1912,6 +1912,8 @@ namespace dmRender
 
             if (buffer_type == dmGraphics::BUFFER_TYPE_COLOR0_BIT)
             {
+                // Lua supplies one clear color for all attachments. Native clears use one bit per attachment.
+                flags |= dmGraphics::BUFFER_TYPE_COLOR1_BIT | dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
                 color = *dmScript::CheckVector4(L, -1);
             }
             else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
@@ -3795,7 +3797,32 @@ bail:
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
         dmMessage::Dispatch(instance->m_RenderContext->m_Socket, DispatchCallback, (void*)&context);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            // No update follows while the surface is unavailable, so release message command storage here.
+            ClearRenderScriptCommands(instance);
+            if (instance->m_ScratchFrame)
+            {
+                ResetRenderFrame(instance->m_ScratchFrame);
+            }
+        }
+
         return context.m_Result;
+    }
+
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt)
+    {
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
+        dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
+        instance->m_SelectedRenderCamera = previous_camera;
+        instance->m_SelectedCameraUseFrustum = previous_use_frustum;
+        ClearRenderScriptCommands(instance);
+        if (instance->m_ScratchFrame)
+        {
+            ResetRenderFrame(instance->m_ScratchFrame);
+        }
     }
 
     RenderScriptResult UpdateRenderScriptInstance(HRenderScriptInstance instance, float dt)
@@ -3814,6 +3841,13 @@ bail:
         {
             ResetRenderFrame(frame);
             return RENDER_SCRIPT_RESULT_FAILED;
+        }
+
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            ResetRenderFrame(frame);
+            return RENDER_SCRIPT_RESULT_OK;
         }
 
         const RenderFrameView& view = *GetRenderFrameView(frame);
@@ -3845,7 +3879,14 @@ bail:
         instance->m_RecordingFrame = frame;
 
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
-        RenderScriptResult script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        RenderScriptResult script_result = RENDER_SCRIPT_RESULT_OK;
+        // A render timer can invalidate the surface before the update callback runs.
+        if (dmGraphics::GetWindowWidth(graphics_context) != 0 && dmGraphics::GetWindowHeight(graphics_context) != 0)
+        {
+            script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        }
+
         RenderFrameResult result = instance->m_RecordingResult;
         if (script_result == RENDER_SCRIPT_RESULT_FAILED)
         {
@@ -3855,7 +3896,8 @@ bail:
         {
             result = TrimRenderFrameTable(frame, instance->m_CommandTable, instance->m_CommandBuffer.Size());
         }
-        if (result != RENDER_FRAME_OK)
+
+        if (result != RENDER_FRAME_OK || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // A rejected snapshot cannot change selection inherited by the next frame.
             instance->m_SelectedRenderCamera = previous_camera;

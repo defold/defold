@@ -1,8 +1,8 @@
 #version 330
 
-// The production Slug coverage shader is inserted here by fontviewer.
-#include "font-vector-slug.glsl"
-#include "font-vector-paint.glsl"
+#extension GL_EXT_samplerless_texture_functions : require
+#include "/builtins/fonts/font-vector-slug.glsl"
+#include "/builtins/fonts/font-vector-paint.glsl"
 #include "/builtins/fonts/font-effect.glsl"
 flat in int var_paint;
 in vec4 var_color;
