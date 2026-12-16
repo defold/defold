@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 // Validate the generated ES 1.00 sources exactly as a program, including any
@@ -38,10 +39,13 @@ import java.util.regex.Pattern;
 final class Gles100Validator {
     private static final ShaderType VERTEX = ShaderType.SHADER_TYPE_VERTEX;
     private static final ShaderType FRAGMENT = ShaderType.SHADER_TYPE_FRAGMENT;
-    private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
-            "^\\h*#\\h*extension\\h+(GL_EXT_draw_buffers|all)\\h*:\\h*(require|enable|disable)\\b", Pattern.MULTILINE);
-    private static final Pattern DRAW_BUFFERS_GUARD = Pattern.compile(
-            "^\\h*#\\h*(?:if|ifdef|ifndef|elif)\\b.*\\bGL_EXT_draw_buffers\\b", Pattern.MULTILINE);
+    private static final String DRAW_BUFFERS = "GL_EXT_draw_buffers";
+    private static final Pattern EXTENSION_DIRECTIVE = Pattern.compile(
+            "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|disable)\\b", Pattern.MULTILINE);
+    private static final Pattern GUARD = Pattern.compile(
+            "^\\h*#\\h*(?:if|ifdef|ifndef|elif|define)\\b.*", Pattern.MULTILINE);
+    private static final Pattern OPTIONAL_EXTENSION = Pattern.compile(
+            "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod)\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
 
@@ -105,17 +109,44 @@ final class Gles100Validator {
     Validation validate(Map<ShaderType, byte[]> sources, int maxPageCount) throws IOException {
         String vs = validationSource(sources.get(VERTEX), maxPageCount);
         String fs = validationSource(sources.get(FRAGMENT), maxPageCount);
-        if (hasDrawBufferGuard(vs) || hasDrawBufferGuard(fs)) {
-            Validation fallback = validateProgram(vs, fs, false);
-            if (!fallback.failures.isEmpty() || fallback.linkError != null) {
-                return fallback;
+        // Both stages see the same capabilities. Only branch for extensions
+        // actually tested by this program, including mixed availability.
+        List<String> guarded = new ArrayList<>();
+        collectGuards(vs, guarded);
+        collectGuards(fs, guarded);
+        for (int mask = 0; mask < (1 << guarded.size()); ++mask) {
+            List<String> unavailable = new ArrayList<>();
+            for (int i = 0; i < guarded.size(); ++i) {
+                if ((mask & (1 << i)) != 0) unavailable.add(guarded.get(i));
             }
+            Validation result = validateProgram(maskGuards(vs, unavailable), maskGuards(fs, unavailable), unavailable);
+            if (!result.failures.isEmpty() || result.linkError != null) return result;
         }
-        return validateProgram(vs, fs, true);
+        return new Validation(Map.of(), null);
     }
 
-    private static boolean hasDrawBufferGuard(String source) {
-        return source != null && source.contains("GL_EXT_draw_buffers") && DRAW_BUFFERS_GUARD.matcher(source).find();
+    private static void collectGuards(String source, List<String> guarded) {
+        if (source == null || !OPTIONAL_EXTENSION.matcher(source).find()) return;
+        var lines = GUARD.matcher(source);
+        while (lines.find()) {
+            var extensions = OPTIONAL_EXTENSION.matcher(lines.group());
+            while (extensions.find()) {
+                if (!guarded.contains(extensions.group())) guarded.add(extensions.group());
+            }
+        }
+    }
+
+    // glslang predefines extension macros and forbids undefining GL_ names.
+    // Substitute an undefined identifier in guards only, keeping directives
+    // intact for preprocessing and leaving the packaged source untouched.
+    private static String maskGuards(String source, List<String> unavailable) {
+        if (source == null || unavailable.isEmpty()) return source;
+        String unused = "dm_UnavailableExtension";
+        while (source.contains(unused)) unused += "0";
+        String undefined = unused;
+        return GUARD.matcher(source).replaceAll(line -> Matcher.quoteReplacement(
+                OPTIONAL_EXTENSION.matcher(line.group()).replaceAll(
+                        name -> unavailable.contains(name.group()) ? undefined : name.group())));
     }
 
     private static String validationSource(byte[] source, int maxPageCount) {
@@ -131,19 +162,19 @@ final class Gles100Validator {
 
     // Keep individual stage diagnostics so only stages that fail compilation
     // are retried. Link the same files after both stages pass their checks.
-    private Validation validateProgram(String vs, String fs, boolean drawBuffersSupported) throws IOException {
+    private Validation validateProgram(String vs, String fs, List<String> unavailable) throws IOException {
         Map<ShaderType, String> failures = new EnumMap<>(ShaderType.class);
-        Stage vert = vs == null ? null : validateStage(vertex, vs, drawBuffersSupported);
-        Stage frag = fs == null ? null : validateStage(fragment, fs, drawBuffersSupported);
+        Stage vert = vs == null ? null : validateStage(vertex, vs, unavailable);
+        Stage frag = fs == null ? null : validateStage(fragment, fs, unavailable);
         // An explicit extension requirement excludes this device configuration.
         if ((vs != null && vert == null) || (fs != null && frag == null)) {
             return new Validation(failures, null);
         }
-        String context = drawBuffersSupported ? "" : "Invalid shader without GL_EXT_draw_buffers:\n";
+        String context = unavailable.isEmpty() ? "" : "Invalid shader without " + String.join(", ", unavailable) + ":\n";
         if (vert != null && vert.error != null) failures.put(VERTEX, context + vert.error);
         if (frag != null && frag.error != null) failures.put(FRAGMENT, context + frag.error);
         if (failures.isEmpty() && vert != null && frag != null) {
-            String error = link(vert, frag, vs, drawBuffersSupported);
+            String error = link(vert, frag, vs, !unavailable.contains(DRAW_BUFFERS));
             if (error != null) return new Validation(failures, context + error);
         }
         return new Validation(failures, null);
@@ -157,28 +188,28 @@ final class Gles100Validator {
         return Exec.execResult(args.toArray(new String[0]));
     }
 
-    private Stage validateStage(File shader, String glsl, boolean drawBuffersSupported) throws IOException {
+    private Stage validateStage(File shader, String glsl, List<String> unavailable) throws IOException {
         // Only active directives and outputs count. Expand macros before emulating
         // the extension, since glslang cannot detect mixed outputs after renaming.
         boolean drawBuffers = false;
-        if (glsl.contains("GL_EXT_draw_buffers")) {
-            Result result = preprocess(shader, glsl, drawBuffersSupported);
+        if (glsl.contains(DRAW_BUFFERS) || (!unavailable.isEmpty() && EXTENSION_DIRECTIVE.matcher(glsl).find())) {
+            Result result = preprocess(shader, glsl, !unavailable.contains(DRAW_BUFFERS));
             if (result.ret != 0) {
                 return Stage.failed(validationError(result));
             }
             glsl = new String(result.stdOutErr, StandardCharsets.UTF_8);
-            var directives = DRAW_BUFFERS_DIRECTIVE.matcher(glsl);
+            var directives = EXTENSION_DIRECTIVE.matcher(glsl);
             while (directives.find()) {
+                String name = directives.group(1);
                 String behavior = directives.group(2);
-                // An unconditional require rules out the no-extension path.
-                // An enable alone cannot make an unavailable extension work.
-                if (!drawBuffersSupported && behavior.equals("require")) {
-                    return null;
+                if (unavailable.contains(name) && behavior.equals("require")) return null;
+                if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
+                    drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
                 }
-                drawBuffers = drawBuffersSupported && !behavior.equals("disable");
             }
-            // Keep "all : disable" effective for other extensions as well.
-            glsl = directives.replaceAll(match -> match.group(1).equals("all") ? match.group() : "");
+            // An enable alone cannot make an unavailable extension work.
+            glsl = directives.replaceAll(match -> match.group(1).equals(DRAW_BUFFERS)
+                    || unavailable.contains(match.group(1)) ? "" : match.group());
         }
 
         String preamble = null;

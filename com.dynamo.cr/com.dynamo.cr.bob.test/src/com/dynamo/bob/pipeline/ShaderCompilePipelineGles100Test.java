@@ -629,6 +629,106 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // glslang predefines these two extensions, hiding illegal indexing in their WebGL 1 fallbacks.
+    @Test
+    public void testGles100ValidatesOptionalExtensionFallbacks() throws Exception {
+        for (String extension : List.of("GL_OES_standard_derivatives", "GL_EXT_shader_texture_lod")) {
+            String operation = extension.equals("GL_OES_standard_derivatives")
+                    ? "vec4(dFdx(gl_FragCoord.x))" : "texture2DLodEXT(col, gl_FragCoord.xy, 1.0)";
+            String message = assertRejectedProgram(LEGACY_VERTEX, """
+                    #if defined(GL_ES) && __VERSION__ < 300 && defined(%1$s)
+                    #extension %1$s : enable
+                    #endif
+                    uniform vec4 taps[4];
+                    uniform sampler2D col;
+                    void main() {
+                        #if defined(GL_ES) && __VERSION__ < 300 && defined(%1$s)
+                        gl_FragColor = %2$s;
+                        #else
+                        gl_FragColor = taps[int(gl_FragCoord.x)];
+                        #endif
+                    }
+                    """.formatted(extension, operation), "Non-constant-index-expression");
+            assertTrue(message, message.contains("without " + extension));
+        }
+    }
+
+    // The invalid path needs derivatives present and texture LOD absent, so testing only all-on and all-off misses it.
+    @Test
+    public void testGles100ValidatesMixedExtensionAvailability() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                void main() {
+                    gl_FragColor = vec4(0.0);
+                    #if defined(GL_OES_standard_derivatives) && !defined(GL_EXT_shader_texture_lod)
+                    while (gl_FragColor.x < 1.0) gl_FragColor.x += 0.1;
+                    #endif
+                }
+                """, "while");
+        assertTrue(message, message.contains("without GL_EXT_shader_texture_lod"));
+    }
+
+    // A fallback can compile separately yet fail to link because its varying has no vertex output.
+    @Test
+    public void testGles100LinksOptionalExtensionFallback() throws Exception {
+        assertLinkError(LEGACY_VERTEX, """
+                varying vec4 fallbackColor;
+                void main() {
+                    #ifdef GL_OES_standard_derivatives
+                    gl_FragColor = vec4(1.0);
+                    #else
+                    gl_FragColor = fallbackColor;
+                    #endif
+                }
+                """, "fallbackColor");
+    }
+
+    // A valid fallback stays intact in the packaged shader and only requires derivatives on the guarded path.
+    @Test
+    public void testGles100KeepsGuardedDerivative() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ < 300 && defined(GL_OES_standard_derivatives)
+                #extension GL_OES_standard_derivatives : require
+                #endif
+                void main() {
+                    #if defined(GL_ES) && __VERSION__ < 300 && defined(GL_OES_standard_derivatives)
+                    gl_FragColor = vec4(dFdx(gl_FragCoord.x));
+                    #else
+                    gl_FragColor = vec4(1.0);
+                    #endif
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#extension GL_OES_standard_derivatives : require"));
+        assertTrue(fragment, fragment.contains("gl_FragColor = vec4(1.0)"));
+    }
+
+    // The vertex and fragment shaders must be checked together under the same extension configuration.
+    @Test
+    public void testGles100LinksMatchingGuardedVaryings() throws Exception {
+        compileWebProgram("""
+                attribute vec4 position;
+                #ifndef GL_EXT_shader_texture_lod
+                varying vec4 fallbackColor;
+                #endif
+                void main() {
+                    gl_Position = position;
+                    #ifndef GL_EXT_shader_texture_lod
+                    fallbackColor = position;
+                    #endif
+                }
+                """, """
+                #ifndef GL_EXT_shader_texture_lod
+                varying vec4 fallbackColor;
+                #endif
+                void main() {
+                    #ifdef GL_EXT_shader_texture_lod
+                    gl_FragColor = vec4(1.0);
+                    #else
+                    gl_FragColor = fallbackColor;
+                    #endif
+                }
+                """);
+    }
+
     // The two output styles are legal in mutually exclusive branches and must stay in the shipped shader.
     @Test
     public void testGles100KeepsValidDrawBufferFallback() throws Exception {
