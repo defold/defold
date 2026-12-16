@@ -39,24 +39,29 @@ final class Gles100CrossCompiler {
     private static final Pattern REQUIRED_EXTENSION = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*require\\b", Pattern.MULTILINE);
     private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
-            "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*(?:require|enable)\\b", Pattern.MULTILINE);
+            "^\\h*#\\h*extension\\h+(GL_EXT_draw_buffers|all)\\h*:\\h*(require|enable|disable)\\b", Pattern.MULTILINE);
     private static final Pattern DRAW_BUFFERS_GUARD = Pattern.compile(
             "^\\h*#\\h*(?:if|ifdef|ifndef|elif)\\b.*\\bGL_EXT_draw_buffers\\b", Pattern.MULTILINE);
+    private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
+    private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
             "(\\bfor\\s*\\([^;{}]*;[^;{}]*;\\s*)(\\+\\+|--)(\\s*[a-zA-Z_]\\w*)(?=\\s*\\))");
-    private static String validationLimits;
+    private record ValidationLimits(String singleOutput, String drawBuffers) {}
+    private static ValidationLimits validationLimits;
 
     private final ShaderCompilePipeline.Options options;
     private final String glslangExe;
+    private final ValidationLimits limits;
     private final File config;
     private final File shader;
+    private String activeLimits;
 
     Gles100CrossCompiler(ShaderCompilePipeline.Options options, String glslangExe, File config, File shader) throws IOException, CompileExceptionError {
         this.options = options;
         this.glslangExe = glslangExe;
         this.config = config;
         this.shader = shader;
-        FileUtils.writeStringToFile(config, getValidationLimits(glslangExe), StandardCharsets.UTF_8);
+        this.limits = getValidationLimits(glslangExe);
     }
 
     static void requireGraphicsStage(ShaderModule module) throws CompileExceptionError {
@@ -240,7 +245,7 @@ final class Gles100CrossCompiler {
 
     // The bundled glslang defaults are the same for every program. Query them once
     // and keep the temporary config file local to each pipeline.
-    private static synchronized String getValidationLimits(String glslangExe) throws IOException, CompileExceptionError {
+    private static synchronized ValidationLimits getValidationLimits(String glslangExe) throws IOException, CompileExceptionError {
         if (validationLimits != null) {
             return validationLimits;
         }
@@ -256,7 +261,9 @@ final class Gles100CrossCompiler {
                 "generalVariableIndexing", "generalConstantMatrixVectorIndexing")) {
             limits = disableLimitOption(limits, option);
         }
-        validationLimits = limits;
+        // Without an active draw-buffers directive ES 1.00 only permits gl_FragData[0].
+        String singleOutput = limits.replaceFirst("(?m)^MaxDrawBuffers\\h+\\d+", "MaxDrawBuffers 1");
+        validationLimits = new ValidationLimits(singleOutput, limits);
         return validationLimits;
     }
 
@@ -284,32 +291,71 @@ final class Gles100CrossCompiler {
         return validate(stage, glsl, true);
     }
 
-    private String validate(String stage, String glsl, boolean drawBuffersSupported) throws IOException {
-        List<String> args = new ArrayList<>(List.of(glslangExe, "--quiet", "-l", "-S", stage));
+    private Result preprocess(String stage, String glsl, boolean drawBuffersSupported) throws IOException {
+        FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
+        List<String> args = new ArrayList<>(List.of(glslangExe, "--quiet", "-w", "-E", "-S", stage));
+        if (drawBuffersSupported) {
+            args.add("-DGL_EXT_draw_buffers=1");
+        }
+        args.add(shader.getAbsolutePath());
+        return Exec.execResult(args.toArray(new String[0]));
+    }
 
-        // glslang lacks EXT_draw_buffers and rejects loop indices on gl_FragData.
-        // Declare one ordinary array after #version so repeated or conditional
-        // directives can share it without shifting the reported shader lines.
-        var drawBuffers = DRAW_BUFFERS_DIRECTIVE.matcher(glsl);
-        if (drawBuffers.find()) {
+    private String validate(String stage, String glsl, boolean drawBuffersSupported) throws IOException {
+        // Only active directives and outputs count. Expand macros before emulating
+        // the extension, since glslang cannot detect mixed outputs after renaming.
+        boolean drawBuffers = false;
+        if (glsl.contains("GL_EXT_draw_buffers")) {
+            Result result = preprocess(stage, glsl, drawBuffersSupported);
+            if (result.ret != 0) {
+                return validationError(result);
+            }
+            glsl = new String(result.stdOutErr, StandardCharsets.UTF_8);
+            var directives = DRAW_BUFFERS_DIRECTIVE.matcher(glsl);
+            while (directives.find()) {
+                String behavior = directives.group(2);
+                // An unconditional require rules out the no-extension path.
+                // An enable alone cannot make an unavailable extension work.
+                if (!drawBuffersSupported && behavior.equals("require")) {
+                    return null;
+                }
+                drawBuffers = drawBuffersSupported && !behavior.equals("disable");
+            }
+            // Keep "all : disable" effective for other extensions as well.
+            glsl = directives.replaceAll(match -> match.group(1).equals("all") ? match.group() : "");
+        }
+
+        List<String> args = new ArrayList<>(List.of(glslangExe, "--quiet", "-l", "-S", stage));
+        if (drawBuffers) {
+            var color = FRAG_COLOR.matcher(glsl);
+            var data = FRAG_DATA.matcher(glsl);
+            if (color.find() && data.find()) {
+                long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
+                return "ERROR: generated shader line " + line + ": Cannot use both gl_FragColor and gl_FragData.";
+            }
+            // glslang rejects loop indices on the built-in array. Validate the
+            // same subscripts on an ordinary array without shifting line numbers.
             String outputs = "dm_FragData";
             while (glsl.contains(outputs)) {
                 outputs += "0";
             }
             args.add("--preamble-text");
             args.add("mediump vec4 " + outputs + "[gl_MaxDrawBuffers];");
-            glsl = drawBuffers.replaceAll("#define gl_FragData " + outputs);
+            glsl = data.replaceAll(outputs);
         }
-        if (drawBuffersSupported && glsl.contains("GL_EXT_draw_buffers")) {
-            args.add("-DGL_EXT_draw_buffers=1");
+        String requiredLimits = drawBuffers ? limits.drawBuffers() : limits.singleOutput();
+        if (!requiredLimits.equals(activeLimits)) {
+            FileUtils.writeStringToFile(config, requiredLimits, StandardCharsets.UTF_8);
+            activeLimits = requiredLimits;
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
         args.add(config.getAbsolutePath());
         args.add(shader.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
-        if (result.ret == 0) {
-            return null;
-        }
+        return result.ret == 0 ? null : validationError(result);
+    }
+
+    private String validationError(Result result) {
         // glslang's line numbers refer to the generated ES 1.00 source, not the project file.
         return new String(result.stdOutErr, StandardCharsets.UTF_8).replace(shader.getAbsolutePath() + ":", "generated shader line ");
     }

@@ -550,6 +550,82 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("gl_FragData[1]"));
     }
 
+    // Replacing gl_FragData with an ordinary array must not hide a conflict with gl_FragColor.
+    @Test
+    public void testGles100RejectsMixedFragmentOutputs() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                #define COLOR gl_FragColor
+                void main() {
+                    COLOR = vec4(1.0);
+                    gl_FragData[1] = vec4(0.0);
+                }
+                """, "Cannot use both gl_FragColor and gl_FragData");
+    }
+
+    // A nonzero output needs an active shader directive even when the device supports the extension.
+    @Test
+    public void testGles100RejectsUnavailableDrawBuffers() throws Exception {
+        String enable = "#extension GL_EXT_draw_buffers : enable\n";
+        for (String directives : List.of("", "#if 0\n" + enable + "#endif\n",
+                enable + "#extension GL_EXT_draw_buffers : disable\n", enable + "#extension all : disable\n")) {
+            assertRejectedProgram(LEGACY_VERTEX, directives + """
+                    void main() {
+                        gl_FragData[0] = vec4(0.0);
+                        gl_FragData[1] = vec4(1.0);
+                    }
+                    """, "array index out of range");
+        }
+    }
+
+    // The enabled branch must not raise the output limit for devices using the fallback.
+    @Test
+    public void testGles100RejectsSecondOutputInDrawBufferFallback() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                #extension GL_EXT_draw_buffers : enable
+                void main() {
+                    #ifdef GL_EXT_draw_buffers
+                    gl_FragData[0] = vec4(1.0);
+                    #else
+                    gl_FragData[1] = vec4(1.0);
+                    #endif
+                }
+                """, "array index out of range");
+        assertTrue(message, message.contains("without GL_EXT_draw_buffers"));
+    }
+
+    // Testing the extension elsewhere does not create a fallback when the shader explicitly requires it.
+    @Test
+    public void testGles100KeepsRequiredDrawBuffers() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                void main() {
+                    gl_FragData[0] = vec4(1.0);
+                    #ifdef GL_EXT_draw_buffers
+                    gl_FragData[0].a = 0.5;
+                    #endif
+                    gl_FragData[1] = vec4(0.0);
+                }
+                """);
+        assertTrue(fragment, fragment.contains("gl_FragData[1]"));
+    }
+
+    // gl_FragData at a constant expression evaluating to zero is legal without an extension.
+    @Test
+    public void testGles100KeepsFirstDrawBufferWithoutExtension() throws Exception {
+        String fragment = compileLegacyFragment("""
+                void main() {
+                    const int first = 1 - 1;
+                    gl_FragData[first] = vec4(1.0);
+                }
+                """);
+        assertTrue(fragment, fragment.contains("gl_FragData[first]"));
+    }
+
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
     @Test
     public void testGles100LoopWithMultipleRenderTargets() throws Exception {
