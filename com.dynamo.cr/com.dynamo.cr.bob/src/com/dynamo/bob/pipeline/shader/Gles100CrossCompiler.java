@@ -64,7 +64,7 @@ final class Gles100CrossCompiler {
             case SHADER_TYPE_FRAGMENT -> "fragment";
             case SHADER_TYPE_COMPUTE -> "compute";
         };
-        String path = module.desc.diagnosticPath != null ? module.desc.diagnosticPath : module.desc.resourcePath;
+        String path = module.desc.getDiagnosticPath();
         String resource = path == null || path.isBlank() ? "" : " '" + path + "'";
         return new CompileExceptionError("Failed to compile " + stage + " shader" + resource
                 + "\nfor OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00).\n\n"
@@ -111,7 +111,7 @@ final class Gles100CrossCompiler {
             return module.unoptimizedSpirv;
         }
 
-        File analysis = variant.optimizeSpirv(module.desc.resourcePath, module.unoptimizedSpirv, GLES100_CONDITION_PASSES);
+        File analysis = variant.optimizeSpirv(module.desc.getDiagnosticPath(), module.unoptimizedSpirv, GLES100_CONDITION_PASSES);
         if (!original.fold(new Gles100SpirvConditions(FileUtils.readFileToByteArray(analysis)))) {
             return module.unoptimizedSpirv;
         }
@@ -147,7 +147,7 @@ final class Gles100CrossCompiler {
                 variant.shaderModules.add(module);
                 String failure = failures.get(original.desc.type);
                 File file = failure == null ? original.preRemapSpirv
-                        : variant.optimizeSpirv(original.desc.resourcePath, foldConstantConditions(variant, original), GLES100_LOOP_PASSES);
+                        : variant.optimizeSpirv(original.desc.getDiagnosticPath(), foldConstantConditions(variant, original), GLES100_LOOP_PASSES);
                 ShaderCompilePipeline.loadSpirv(module, file);
                 // Check before merging, which can hide a binding that is active
                 // in the other stage but was optimized out of this one.

@@ -111,17 +111,10 @@ public class ShaderProgramBuilderStandaloneTest {
         }
     }
 
-    // ES 1.00 diagnostics must distinguish identically named shaders in different batch inputs.
-    @Test
-    public void testBatchGles100ErrorNamesFailingInput() throws Exception {
+    private void assertBatchGles100ErrorNamesFragment(String fragment) throws Exception {
         String[] first = createProgram("first", "1.0, 0.0, 0.0, 1.0");
         String[] invalid = createProgram("second", "0.0, 1.0, 0.0, 1.0");
-        Files.writeString(Path.of(invalid[1]), """
-                #version 450
-                uniform Palette { vec4 colors[4]; };
-                out vec4 color;
-                void main() { color = colors[int(gl_FragCoord.x)]; }
-                """);
+        Files.writeString(Path.of(invalid[1]), fragment);
         try {
             compile(batch(first, invalid));
             fail("Expected the second program to fail ES 1.00 validation");
@@ -129,6 +122,26 @@ public class ShaderProgramBuilderStandaloneTest {
             assertTrue(e.getMessage(), e.getMessage().contains("Failed to compile fragment shader '" + invalid[1] + "'"));
             assertTrue(e.getMessage(), e.getMessage().contains("GLSL ES 1.00"));
         }
+    }
+
+    // ES 1.00 diagnostics must distinguish identically named shaders in different batch inputs.
+    @Test
+    public void testBatchGles100ErrorNamesFailingInput() throws Exception {
+        assertBatchGles100ErrorNamesFragment("""
+                #version 450
+                uniform Palette { vec4 colors[4]; };
+                out vec4 color;
+                void main() { color = colors[int(gl_FragCoord.x)]; }
+                """);
+    }
+
+    // Converting an unversioned fragment paired with a versioned vertex must keep the original filename.
+    @Test
+    public void testBatchGles100ErrorNamesConvertedInput() throws Exception {
+        assertBatchGles100ErrorNamesFragment("""
+                uniform vec4 colors[4];
+                void main() { gl_FragColor = colors[int(gl_FragCoord.x)]; }
+                """);
     }
 
     // Diagnostic paths must not make successful standalone programs depend on the checkout directory.

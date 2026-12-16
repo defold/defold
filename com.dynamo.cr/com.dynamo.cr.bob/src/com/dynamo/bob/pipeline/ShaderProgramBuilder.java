@@ -560,13 +560,13 @@ public class ShaderProgramBuilder extends Builder {
 
             System.out.print("  Old shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc old : oldShaders) {
-                System.out.print(" " + old.resourcePath);
+                System.out.print(" " + old.getDiagnosticPath());
             }
             System.out.println();
 
             System.out.print("  New shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc shader : newShaders) {
-                System.out.print(" " + shader.resourcePath);
+                System.out.print(" " + shader.getDiagnosticPath());
             }
             System.out.println();
 
@@ -577,6 +577,7 @@ public class ShaderProgramBuilder extends Builder {
                 transformedDesc.type = old.type;
                 transformedDesc.source = transformResult.output;
                 transformedDesc.resourcePath = old.resourcePath;
+                transformedDesc.diagnosticPath = old.diagnosticPath;
                 newDescs.add(transformedDesc);
             }
             shaderDescs = newDescs;
