@@ -45,7 +45,7 @@ final class Gles100Validator {
     private static final Pattern GUARD = Pattern.compile(
             "^\\h*#\\h*(?:if|ifdef|ifndef|elif|define)\\b.*", Pattern.MULTILINE);
     private static final Pattern OPTIONAL_EXTENSION = Pattern.compile(
-            "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod)\\b");
+            "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod|GL_EXT_frag_depth)\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
@@ -202,6 +202,7 @@ final class Gles100Validator {
             }
             glsl = new String(result.stdOutErr, StandardCharsets.UTF_8);
             var directives = EXTENSION_DIRECTIVE.matcher(glsl);
+            StringBuilder adjusted = new StringBuilder();
             while (directives.find()) {
                 String name = directives.group(1);
                 String behavior = directives.group(2);
@@ -209,10 +210,21 @@ final class Gles100Validator {
                 if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
                     drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
                 }
+                if (name.equals(DRAW_BUFFERS) || unavailable.contains(name)) {
+                    directives.appendReplacement(adjusted, "");
+                } else if (name.equals("all") && behavior.equals("warn") && !unavailable.isEmpty()) {
+                    // glslang enables every extension it supports. Disable just the ones
+                    // missing on this device and preserve line numbers for diagnostics.
+                    directives.appendReplacement(adjusted, "$0");
+                    for (String extension : unavailable) {
+                        if (!extension.equals(DRAW_BUFFERS)) {
+                            adjusted.append("\n#extension ").append(extension).append(" : disable");
+                        }
+                    }
+                    adjusted.append("\n#line ").append(glsl.substring(0, directives.end()).lines().count() + 1);
+                }
             }
-            // Neither enable nor warn can make an unavailable extension work.
-            glsl = directives.replaceAll(match -> match.group(1).equals(DRAW_BUFFERS)
-                    || unavailable.contains(match.group(1)) ? "" : match.group());
+            glsl = directives.appendTail(adjusted).toString();
         }
 
         String preamble = null;

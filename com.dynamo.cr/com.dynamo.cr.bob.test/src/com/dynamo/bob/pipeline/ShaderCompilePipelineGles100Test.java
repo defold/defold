@@ -750,6 +750,70 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // A device without fragment depth may take a fallback that glslang normally skips.
+    @Test
+    public void testGles100ValidatesFragmentDepthFallback() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ < 300 && defined(GL_EXT_frag_depth)
+                #extension GL_EXT_frag_depth : enable
+                #endif
+                uniform vec4 taps[4];
+                void main() {
+                    #if defined(GL_ES) && __VERSION__ < 300 && defined(GL_EXT_frag_depth)
+                    gl_FragDepthEXT = gl_FragCoord.z;
+                    gl_FragColor = taps[0];
+                    #else
+                    gl_FragColor = taps[int(gl_FragCoord.x)];
+                    #endif
+                }
+                """, "Non-constant-index-expression");
+        assertTrue(message, message.contains("without GL_EXT_frag_depth"));
+    }
+
+    // "all : warn" enables only supported extensions. Missing ones must stay disabled in the fallback.
+    @Test
+    public void testGles100WarnKeepsUnavailableExtensionsDisabled() throws Exception {
+        for (String extension : List.of("GL_OES_standard_derivatives", "GL_EXT_shader_texture_lod", "GL_EXT_frag_depth")) {
+            String operation = switch (extension) {
+                case "GL_OES_standard_derivatives" -> "gl_FragColor = vec4(dFdx(gl_FragCoord.x));";
+                case "GL_EXT_shader_texture_lod" -> "gl_FragColor = texture2DLodEXT(col, gl_FragCoord.xy, 1.0);";
+                default -> "gl_FragDepthEXT = gl_FragCoord.z;";
+            };
+            String message = assertRejectedProgram(LEGACY_VERTEX, """
+                    #if defined(GL_ES) && __VERSION__ < 300
+                    #extension all : warn
+                    #endif
+                    uniform sampler2D col;
+                    void main() {
+                        gl_FragColor = vec4(1.0);
+                        #if defined(GL_ES) && __VERSION__ < 300 && !defined(%s)
+                        %s
+                        #endif
+                    }
+                    """.formatted(extension, operation), "required extension not requested");
+            assertTrue(message, message.contains("without " + extension));
+        }
+    }
+
+    // Disabling missing fragment depth must leave other supported features enabled by "all : warn".
+    @Test
+    public void testGles100WarnKeepsAvailableExtensionsEnabled() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ < 300
+                #extension all : warn
+                #endif
+                void main() {
+                    #if defined(GL_ES) && __VERSION__ < 300 && !defined(GL_EXT_frag_depth) && defined(GL_OES_standard_derivatives)
+                    gl_FragColor = vec4(dFdx(gl_FragCoord.x));
+                    #else
+                    gl_FragColor = vec4(1.0);
+                    #endif
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#extension all : warn"));
+        assertFalse(fragment, fragment.contains(": disable"));
+    }
+
     // The invalid path needs derivatives present and texture LOD absent, so testing only all-on and all-off misses it.
     @Test
     public void testGles100ValidatesMixedExtensionAvailability() throws Exception {

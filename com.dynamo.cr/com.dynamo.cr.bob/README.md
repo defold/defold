@@ -121,10 +121,11 @@ retry. This catches conflicting generated uniform names and mismatched
 precision. Each fragment varying read, even in an uncalled function, needs
 a declared vertex output with the same `invariant` qualifier. Unused fragment
 declarations need no matching output.
-When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives` or
-`GL_EXT_shader_texture_lod`, Bob checks both stages with each combination
-of those extensions present or absent. An active `#extension ... : require`
-excludes configurations that lack the required extension.
+When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
+`GL_EXT_shader_texture_lod` or `GL_EXT_frag_depth`, Bob checks both stages with
+each combination of those extensions present or absent. An active
+`#extension ... : require` excludes configurations that lack the required
+extension. `#extension all : warn` enables only the available extensions.
 When draw buffers are available, `require`, `enable` and `warn` all allow
 multiple outputs. The validation copy redirects `gl_FragData` to a single
 array even when the directive appears several times. This lets glslang
