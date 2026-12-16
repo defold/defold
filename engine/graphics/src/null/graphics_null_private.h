@@ -161,6 +161,8 @@ namespace dmGraphics
         uint32_t                           m_AsyncProcessingSupport : 1;
         uint32_t                           m_UseAsyncTextureLoad    : 1;
         uint32_t                           m_RequestWindowClose     : 1;
+        uint32_t                           m_FailVertexBufferCreation : 1;
+        uint32_t                           m_FailIndexBufferCreation  : 1;
     };
 }
 

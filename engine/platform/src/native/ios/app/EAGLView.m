@@ -64,6 +64,12 @@ static void LogGLError(GLint err)
 
 
 @implementation EAGLView
+{
+    CGSize _framebufferBoundsSize;
+    CGFloat _framebufferScale;
+    NSDictionary* _framebufferProperties;
+    BOOL _canReuseFramebuffer;
+}
 
 @synthesize context;
 @synthesize auxContext;
@@ -174,12 +180,33 @@ static void LogGLError(GLint err)
     [EAGLContext setCurrentContext: context];
 }
 
+- (void)didMoveToWindow
+{
+    // A reattached layer can need fresh storage even at the same pixel size.
+    _canReuseFramebuffer = NO;
+    [super didMoveToWindow];
+}
+
 - (void)layoutSubviews
 {
     [EAGLContext setCurrentContext:context];
+
+    // An inset-only layout must not present a blank frame. Compare the allocation
+    // inputs directly since EAGL chooses how to round fractional pixel sizes.
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    NSDictionary* properties = layer.drawableProperties;
+    if (_canReuseFramebuffer && CGSizeEqualToSize(layer.bounds.size, _framebufferBoundsSize) &&
+        layer.contentsScale == _framebufferScale &&
+        (properties == _framebufferProperties || [properties isEqual:_framebufferProperties]))
+    {
+        return;
+    }
+
     [self destroyFramebuffer];
-    [self createFramebuffer];
-    [self swapBuffers];
+    if ([self createFramebuffer])
+    {
+        [self swapBuffers];
+    }
 }
 
 - (GLuint) getViewFramebuffer
@@ -214,7 +241,11 @@ static void LogGLError(GLint err)
 
     glBindFramebuffer(GL_FRAMEBUFFER, viewFramebuffer);
     glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);
-    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:(CAEAGLLayer*)self.layer];
+    CAEAGLLayer* layer = (CAEAGLLayer*)self.layer;
+    _framebufferBoundsSize = layer.bounds.size;
+    _framebufferScale = layer.contentsScale;
+    _framebufferProperties = [layer.drawableProperties copy];
+    [context renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer];
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, viewRenderbuffer);
 
     GLint backingWidth;
@@ -238,11 +269,16 @@ static void LogGLError(GLint err)
         return NO;
     }
     CHECK_GL_ERROR
+    _canReuseFramebuffer = YES;
     return YES;
 }
 
 - (void)destroyFramebuffer
 {
+    _canReuseFramebuffer = NO;
+    [_framebufferProperties release];
+    _framebufferProperties = nil;
+
     if (viewFramebuffer)
     {
         glBindRenderbuffer(GL_RENDERBUFFER, viewRenderbuffer);

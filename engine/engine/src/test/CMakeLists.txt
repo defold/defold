@@ -107,6 +107,7 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "issue-12703.ini"
   "physics/box3d_body_transform.ini"
   "render_script.ini"
+  "resource_mutation.ini"
   "script_modules.ini"
   "camera_acquire_input_focus.ini"
   "input_observer.ini"

@@ -53,7 +53,7 @@ allocation/map/unmap churn; it does not solve system-memory GPU fetch costs.
 Implementation and limits
 
 - Each logical dynamic vertex/index buffer retains its active allocation and
-  at most three spare backings. Eligible completed backings are selected by
+  at most three cached backings. Eligible completed backings are selected by
   capacity; allocations remain mapped while cached.
 - A monotonic frame serial identifies uses. Completion advances only after
   waiting the actual submission fence. A matching frame-slot index alone is
@@ -68,7 +68,7 @@ Implementation and limits
   on the CPU; this path is intended for CPU-authored vertex/index data.
 - Deletion and switching to static replacement retire both active and cached
   storage. Static, storage and transfer-capable buffers retain their old paths.
-- Spare count is bounded, not a global byte budget. Large capacities can remain
+- The cache limits the number of allocations per buffer. Large capacities can remain
   cached after a workload shrinks until eviction or deletion. This trades some
   retained host-visible memory for fewer allocations; production memory profiles
   on other workloads and devices remain useful before merging.

@@ -254,6 +254,7 @@ struct ClearBackbufferTest : ITest
 #if defined(DM_GRAPHICS_DAWN)
 #if defined(DM_PLATFORM_MACOS)
 bool WebGPUIsDisplaySyncEnabled();
+void WebGPUSetTestDrawableSize(HWindow window, uint32_t width, uint32_t height);
 #endif
 
 static void WebGPUTestErrorCallback(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* userdata, void*)
@@ -439,6 +440,13 @@ struct WebGPUViewportTest : ITest
 struct WebGPURenderingTest : ClearBackbufferTest
 {
     dmGraphics::HProgram         m_Program;
+#if defined(DM_PLATFORM_MACOS)
+    // Client dimensions are used to restore the native window after zero-size requests.
+    uint32_t m_ZeroSizeWindowWidth;
+    uint32_t m_ZeroSizeWindowHeight;
+    uint32_t m_ZeroSizeLastSubmittedPass;
+#endif
+
     dmGraphics::HUniformLocation m_Color;
     uint64_t                     m_BenchmarkTime;
     uint32_t                     m_BenchmarkFrames;
@@ -468,6 +476,20 @@ struct WebGPURenderingTest : ClearBackbufferTest
         m_BenchmarkTime = 0;
         m_BenchmarkFrames = 0;
         dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)engine->m_GraphicsContext;
+#if defined(DM_PLATFORM_MACOS)
+        // "webgpu zero-size-startup" defers surface configuration until the first valid frame (#9196).
+        if (HasArgument("zero-size-startup"))
+        {
+            ASSERT_EQ((dmGraphics::WebGPURenderTarget*)0, context->m_MainRenderTarget);
+            ASSERT_EQ(0u, dmGraphics::GetWindowWidth(engine->m_GraphicsContext));
+            ASSERT_EQ(0u, dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+            ASSERT_EQ((dmGraphics::HTexture)0, dmGraphics::WebGPUGetActiveSwapChainTexture(engine->m_GraphicsContext));
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
+
+#endif
         wgpuDevicePushErrorScope(context->m_Device, WGPUErrorFilter_Validation);
 
         dmGraphics::ShaderDesc shader_desc = {};
@@ -484,11 +506,58 @@ struct WebGPURenderingTest : ClearBackbufferTest
         m_Color = GetUniformLocation(m_Program, "color");
     }
 
+    // Run with "webgpu zero-size-window" to verify invalid resizes preserve Dawn resources and rendering recovers (#9196).
+    void BeforeFrame(EngineCtx* engine) override
+    {
+        if (!HasArgument("zero-size-window") || engine->m_WasRun != 4)
+        {
+            return;
+        }
+
+        dmGraphics::HContext graphics_context = engine->m_GraphicsContext;
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) graphics_context;
+        uint32_t width = dmGraphics::GetWidth(graphics_context);
+        uint32_t height = dmGraphics::GetHeight(graphics_context);
+        uint32_t surface_width = context->m_MainRenderTarget->m_Width;
+        uint32_t surface_height = context->m_MainRenderTarget->m_Height;
+        const uint32_t sizes[][2] = { { 0, 0 }, { width, 0 }, { 0, height } };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            // Zero-size requests must bypass Dawn surface configuration.
+            dmGraphics::ResizeWindow(graphics_context, sizes[i][0], sizes[i][1]);
+            ASSERT_EQ(surface_width, context->m_MainRenderTarget->m_Width);
+            ASSERT_EQ(surface_height, context->m_MainRenderTarget->m_Height);
+            dmGraphics::SetWindowSize(graphics_context, sizes[i][0], sizes[i][1]);
+            ASSERT_EQ(width, dmGraphics::GetWidth(graphics_context));
+            ASSERT_EQ(height, dmGraphics::GetHeight(graphics_context));
+        }
+
+        dmGraphics::ResizeWindow(graphics_context, width, height);
+    }
+
     void Execute(EngineCtx* engine) override
     {
         const uint64_t start = dmTime::GetMonotonicTime();
         ClearBackbufferTest::Execute(engine);
         dmGraphics::HContext context = engine->m_GraphicsContext;
+#if defined(DM_PLATFORM_MACOS)
+        // "webgpu unchanged-window-size" must submit the frame acquired before the request.
+        if (HasArgument("unchanged-window-size"))
+        {
+            m_ZeroSizeLastSubmittedPass = ((dmGraphics::WebGPUContext*) context)->m_LastSubmittedRenderPass;
+            uint32_t width, height;
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &width, &height));
+            dmPlatform::SetWindowSize(engine->m_Window, width, height);
+        }
+
+#endif
+        if (HasArgument("zero-size-startup") && engine->m_WasRun == 1)
+        {
+            dmGraphics::HTexture texture = dmGraphics::WebGPUGetActiveSwapChainTexture(context);
+            ASSERT_NE((dmGraphics::HTexture)0, texture);
+            ASSERT_NE((WGPUTexture)0, dmGraphics::WebGPUGetTexture(context, texture));
+        }
+
         dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
         dmGraphics::EnableProgram(context, m_Program);
         // Both paths must create a valid depth-stencil pipeline. In WebGPU v2,
@@ -553,12 +622,90 @@ struct WebGPURenderingTest : ClearBackbufferTest
         {
             ASSERT_EQ(engine->m_WasRun != 2, WebGPUIsDisplaySyncEnabled());
         }
+
+        bool test_invalid_frame = HasArgument("zero-size-frame") || HasArgument("zero-size-pulse") || HasArgument("zero-size-flush");
+        if (test_invalid_frame && engine->m_WasRun >= 4 && engine->m_WasRun <= 8 && engine->m_WasRun % 2 == 0)
+        {
+            dmGraphics::WebGPUContext* webgpu = (dmGraphics::WebGPUContext*) context;
+            ASSERT_NE((WGPUCommandEncoder) 0, webgpu->m_CommandEncoder);
+            ASSERT_TRUE(dmPlatform::GetWindowClientSize(engine->m_Window, &m_ZeroSizeWindowWidth, &m_ZeroSizeWindowHeight));
+            m_ZeroSizeLastSubmittedPass = webgpu->m_LastSubmittedRenderPass;
+            dmGraphics::HTexture surface_texture = webgpu->m_MainRenderTarget->m_Multisample == 1 ? webgpu->m_MainRenderTarget->m_Base.m_TextureColor[0] : webgpu->m_MainRenderTarget->m_TextureResolve[0];
+            dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(webgpu->m_BaseContext.m_AssetHandleContainer, surface_texture);
+            // Browser canvas resizing destroys the acquired texture before the frame can finish.
+            wgpuTextureDestroy(texture->m_Texture);
+            dmPlatform::SetWindowSize(engine->m_Window, engine->m_WasRun == 6 ? m_ZeroSizeWindowWidth : 0, engine->m_WasRun == 8 ? m_ZeroSizeWindowHeight : 0);
+            // macOS clamps zero-size requests; inject the reported size after drawing to exercise frame discard.
+            WebGPUSetTestDrawableSize(engine->m_Window, engine->m_WasRun == 6 ? webgpu->m_MainRenderTarget->m_Width : 0,
+                                      engine->m_WasRun == 8 ? webgpu->m_MainRenderTarget->m_Height : 0);
+            if (HasArgument("zero-size-pulse"))
+            {
+                dmPlatform::SetWindowSize(engine->m_Window, m_ZeroSizeWindowWidth, m_ZeroSizeWindowHeight);
+            }
+
+            if (HasArgument("zero-size-flush"))
+            {
+                uint32_t value = 1;
+                dmGraphics::HStorageBuffer buffer = dmGraphics::NewStorageBuffer(context, sizeof(value), &value, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+                dmGraphics::SetStorageBufferSubData(context, buffer, 0, sizeof(value), &value);
+                dmGraphics::DeleteStorageBuffer(context, buffer);
+            }
+
+            // No draw, clear, or readback may use the expired surface while this frame is stale.
+            ClearBackbufferTest::Execute(engine);
+            dmGraphics::EnableProgram(context, m_Program);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DisableProgram(context);
+            uint32_t pixel = 0x12345678;
+            dmGraphics::ReadPixels(context, 0, 0, 1, 1, &pixel, sizeof(pixel));
+            ASSERT_EQ(0x12345678u, pixel);
+        }
+
 #endif
         if (HasArgument("bind-group-benchmark") && engine->m_WasRun > 32)
         {
             m_BenchmarkTime += dmTime::GetMonotonicTime() - start;
             ++m_BenchmarkFrames;
         }
+    }
+
+    // On macOS, zero-size-frame/pulse/flush verify discard, same-frame restoration, and intermediate submissions.
+    void AfterFlip(EngineCtx* engine) override
+    {
+#if defined(DM_PLATFORM_MACOS)
+        if (HasArgument("unchanged-window-size"))
+        {
+            dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) engine->m_GraphicsContext;
+            ASSERT_GT(context->m_LastSubmittedRenderPass, m_ZeroSizeLastSubmittedPass);
+            return;
+        }
+
+        if (!HasArgument("zero-size-frame") && !HasArgument("zero-size-pulse") && !HasArgument("zero-size-flush"))
+        {
+            return;
+        }
+
+        dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*) engine->m_GraphicsContext;
+        if (engine->m_WasRun >= 4 && engine->m_WasRun <= 8 && engine->m_WasRun % 2 == 0)
+        {
+            dmPlatform::SetWindowSize(engine->m_Window, m_ZeroSizeWindowWidth, m_ZeroSizeWindowHeight);
+            ASSERT_FALSE(context->m_FrameBegun);
+            ASSERT_EQ((WGPUCommandEncoder) 0, context->m_CommandEncoder);
+            ASSERT_EQ((WGPURenderPassEncoder) 0, context->m_CurrentRenderPass.m_Encoder);
+            ASSERT_EQ((dmGraphics::WebGPURenderTarget*) 0, context->m_CurrentRenderTarget);
+            ASSERT_EQ(m_ZeroSizeLastSubmittedPass, context->m_LastSubmittedRenderPass);
+            ASSERT_TRUE(context->m_SurfaceNeedsConfigure);
+            dmGraphics::HTexture surface_texture = context->m_MainRenderTarget->m_Multisample == 1 ? context->m_MainRenderTarget->m_Base.m_TextureColor[0] : context->m_MainRenderTarget->m_TextureResolve[0];
+            dmGraphics::WebGPUTexture* texture = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, surface_texture);
+            ASSERT_EQ((WGPUTexture) 0, texture->m_Texture);
+            ASSERT_EQ((WGPUTextureView) 0, texture->m_TextureView);
+        }
+        else if (engine->m_WasRun >= 5 && engine->m_WasRun <= 9 && engine->m_WasRun % 2 != 0)
+        {
+            ASSERT_FALSE(context->m_SurfaceNeedsConfigure);
+        }
+
+#endif
     }
 
     void OnGraphicsClosing(EngineCtx* engine) override
@@ -1836,7 +1983,7 @@ struct AsyncTextureUploadShutdownTest : ITest
     int32_atomic_t             m_UploadCallbackCalled;
     dmGraphics::HTexture       m_Texture;
     dmGraphics::TextureParams  m_TextureParams;
-    bool                       m_TestMetalCompletionLifetime;
+    uint32_t                   m_UnrelatedCallbacks;
 
     AsyncTextureUploadShutdownTest()
     : m_Texture(0)
@@ -1846,7 +1993,7 @@ struct AsyncTextureUploadShutdownTest : ITest
         dmAtomicStore32(&m_WorkerReleased, 0);
         dmAtomicStore32(&m_WorkerDrained, 0);
         dmAtomicStore32(&m_UploadCallbackCalled, 0);
-        m_TestMetalCompletionLifetime = false;
+        m_UnrelatedCallbacks = 0;
     }
 
     static int BlockWorker(HJobContext, HJob, void*, void* data)
@@ -1859,10 +2006,6 @@ struct AsyncTextureUploadShutdownTest : ITest
         }
         dmAtomicStore32(&test->m_WorkerReleased, 1);
 
-        // Give the main thread enough time to destroy the Vulkan device. A
-        // correct CloseWindow implementation will wait for this job and the
-        // queued upload instead.
-        dmTime::Sleep(1000 * 1000);
         return 0;
     }
 
@@ -1873,18 +2016,42 @@ struct AsyncTextureUploadShutdownTest : ITest
         return 0;
     }
 
-    static void PushJob(HJobContext job_context, FJobProcess process, void* data)
+    static void UnrelatedComplete(HJobContext, HJob, JobSystemStatus, void*, void* data, int)
+    {
+        ++((AsyncTextureUploadShutdownTest*)data)->m_UnrelatedCallbacks;
+    }
+
+    static void PushJob(HJobContext job_context, FJobProcess process, void* data, FJobCallback callback = 0)
     {
         Job job = {};
         job.m_Process = process;
+        job.m_Callback = callback;
         job.m_Data = data;
         HJob hjob = JobSystemCreateJob(job_context, &job);
         JobSystemPushJob(job_context, hjob);
     }
 
-    static void UploadComplete(dmGraphics::HTexture, void* user_data)
+    static void UploadComplete(dmGraphics::HTexture texture, void* user_data)
     {
         AsyncTextureUploadShutdownTest* test = (AsyncTextureUploadShutdownTest*) user_data;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
+            (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture) ||
+             (dmGraphics::GetTextureStatusFlags(g_EngineCtx.m_GraphicsContext, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)))
+        {
+            dmLogError("Upload completion requires a live texture with a finished upload.");
+            g_EngineCtx.m_Failed = true;
+        }
+
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN)
+        {
+            // Deleting from the callback must leave the handle alive until the callback returns.
+            dmGraphics::DeleteTexture(g_EngineCtx.m_GraphicsContext, texture);
+            if (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture))
+            {
+                dmLogError("Vulkan released the texture before its callback returned.");
+                g_EngineCtx.m_Failed = true;
+            }
+        }
         dmAtomicIncrement32(&test->m_UploadCallbackCalled);
     }
 
@@ -1900,7 +2067,7 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void Initialize(EngineCtx* engine) override
     {
-        m_TestMetalCompletionLifetime = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_METAL;
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
         PushJob(engine->m_JobContext, BlockWorker, this);
         if (!WaitForAtomic(&m_WorkerStarted, 1, 5 * 1000 * 1000))
         {
@@ -1926,14 +2093,23 @@ struct AsyncTextureUploadShutdownTest : ITest
         m_TextureParams.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
 
         m_Texture = dmGraphics::NewTexture(engine->m_GraphicsContext, creation_params);
-        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams,
-            m_TestMetalCompletionLifetime ? UploadComplete : 0,
-            m_TestMetalCompletionLifetime ? this : 0);
+        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams, UploadComplete, this);
 
-        if (!m_TestMetalCompletionLifetime)
+        if (family == dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
-            // This sentinel can only run after the async texture job has returned.
-            PushJob(engine->m_JobContext, MarkWorkerDrained, this);
+            // Script cancellation deletes this handle while its upload is queued.
+            if (!(dmGraphics::GetTextureStatusFlags(engine->m_GraphicsContext, m_Texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING))
+            {
+                dmLogError("OpenGL shutdown test requires a queued asynchronous upload.");
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+        }
+
+        if (family != dmGraphics::ADAPTER_FAMILY_METAL)
+        {
+            // The upload must finish without dispatching callbacks from unrelated jobs.
+            PushJob(engine->m_JobContext, MarkWorkerDrained, this, UnrelatedComplete);
         }
     }
 
@@ -1952,9 +2128,13 @@ struct AsyncTextureUploadShutdownTest : ITest
     void OnGraphicsClosed(EngineCtx* engine) override
     {
         dmLogInfo("Issue #12878 reproducer: graphics device destroyed; verifying async texture work drained");
-        bool drained = m_TestMetalCompletionLifetime
-            ? dmAtomicGet32(&m_UploadCallbackCalled) == 1
-            : dmAtomicGet32(&m_WorkerDrained) != 0;
+        bool drained = dmAtomicGet32(&m_UploadCallbackCalled) == 1;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
+            dmGraphics::IsAssetHandleValid(engine->m_GraphicsContext, m_Texture))
+        {
+            dmLogError("A texture scheduled for deletion is still live after window closure.");
+            engine->m_Failed = true;
+        }
         if (drained)
         {
             delete[] (const uint8_t*) m_TextureParams.m_Data;
@@ -1969,16 +2149,25 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void OnGraphicsDeleted(EngineCtx* engine) override
     {
-        if (m_TestMetalCompletionLifetime)
+        bool selective = dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL;
+        if (selective && (!dmAtomicGet32(&m_WorkerDrained) || m_UnrelatedCallbacks))
         {
-            // No Metal completion callback may remain queued with a pointer to
-            // the deleted graphics context.
-            JobSystemUpdate(engine->m_JobContext, 0);
-            if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
-            {
-                dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
-                engine->m_Failed = true;
-            }
+            dmLogError("Graphics shutdown must leave unrelated job completions queued.");
+            engine->m_Failed = true;
+        }
+
+        // No upload completion may retain a pointer to the deleted graphics context.
+        JobSystemUpdate(engine->m_JobContext, 0);
+        if (selective && m_UnrelatedCallbacks != 1)
+        {
+            dmLogError("Expected one unrelated callback after the normal job update.");
+            engine->m_Failed = true;
+        }
+
+        if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
+        {
+            dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
+            engine->m_Failed = true;
         }
     }
 };
@@ -2929,6 +3118,13 @@ static void* EngineCreate(int argc, char** argv)
     graphics_context_params.m_Height                  = 512;
     graphics_context_params.m_JobContext              = engine->m_JobContext;
 
+#if defined(DM_GRAPHICS_DAWN) && defined(DM_PLATFORM_MACOS)
+    if (HasArgument("zero-size-startup") && dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_WEBGPU)
+    {
+        WebGPUSetTestDrawableSize(engine->m_Window, 0, 0);
+    }
+
+#endif
     engine->m_GraphicsContext = dmGraphics::NewContext(graphics_context_params);
     if (!engine->m_GraphicsContext)
     {
@@ -3001,9 +3197,9 @@ static void* EngineCreate(int argc, char** argv)
     else if (HasArgument("issue-12878"))
     {
         dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
-        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL)
+        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL && family != dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
-            dmLogError("Issue #12878 reproducer requires the Vulkan or Metal adapter");
+            dmLogError("Issue #12878 reproducer requires the Vulkan, Metal or OpenGL adapter");
             engine->m_Failed = true;
             engine->m_Test = new ClearBackbufferTest();
         }

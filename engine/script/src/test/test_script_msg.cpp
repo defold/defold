@@ -19,6 +19,7 @@
 #include "test_script.h"
 
 #include <testmain/testmain.h>
+#include <ddf/ddf_struct.h>
 #include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
@@ -752,7 +753,18 @@ void DispatchCallbackDDF(dmMessage::Message *message, void* user_ptr)
     }
     else if (descriptor == TestScript::EmptyMsg::m_DDFDescriptor)
     {
+        ASSERT_EQ(descriptor->m_NameHash, message->m_Id);
+        ASSERT_EQ(descriptor->m_Size, message->m_DataSize);
+        for (uint32_t i = 0; i < message->m_DataSize; ++i)
+        {
+            ASSERT_EQ(0u, (uint32_t)message->m_Data[i]);
+        }
+
         *((uint32_t*)user_ptr) = 2;
+    }
+    else if (descriptor == TestScript::DefaultValue::m_DDFDescriptor)
+    {
+        *((uint32_t*)user_ptr) = ((const TestScript::DefaultValue*)message->m_Data)->m_UintValue;
     }
 }
 
@@ -853,6 +865,46 @@ TEST_F(ScriptMsgTest, TestPost)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// A bad payload field should identify the field and its type, regardless of the Lua stack depth.
+TEST_F(ScriptMsgTest, TypedPostFieldErrors)
+{
+    const char script[] =
+        "local function check(id, payload, expected)\n"
+        "    local ok, err = pcall(msg.post, '.', id, payload)\n"
+        "    assert(not ok, 'msg.post accepted an invalid payload for ' .. id)\n"
+        "    assert(err:find(expected, 1, true), err)\n"
+        "end\n"
+        "check('sub_msg', {uint_value = 'oops'}, \"Field 'uint_value' expects a number, got string\")\n"
+        "check('vector3', {x = false}, \"Field 'x' expects a number, got boolean\")\n"
+        "check('default_value', {enum_value = {}}, \"Field 'enum_value' expects a number, got table\")\n"
+        "check('default_value', {nested = false}, \"Field 'nested' expects a table, got boolean\")\n"
+        "check('default_value', {nested = {string_value = false}}, \"Field 'string_value' expects a string, got boolean\")\n"
+        "check('repeated_container', {items = 1}, \"Field 'items' expects a table, got number\")\n"
+        "check('uint64_msg', {uint64_value = 'oops'}, \"Field 'uint64_value' expects a hash, got string\")\n"
+        "check('script_test_transform', {position = false}, \"Field 'position' expects a vector3, got boolean\")\n"
+        "check('nested_strings', {id = 1, child = {names = {'ok', false}}}, \"Field 'names' expects a string, got boolean\")\n"
+        "check('script_test_transform', {position = vmath.vector3(0/0, 0, 0)}, \"Field 'position' contains a vector3 with a NaN component\")\n"
+        "msg.post('.', 'sub_msg', {uint_value = '42'})";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    uint32_t value = 0;
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(42u, value);
+
+    // Failed numeric conversions and valid zeroes both return zero from the Lua API.
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'sub_msg', {uint_value = '0'})"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(0u, value);
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'vector3', {x = 0, y = '0', z = 1.5})"));
+    ASSERT_EQ(1u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
+// Untyped messages must accept explicit nil as well as an omitted payload.
+TEST_F(ScriptMsgTest, UntypedPostAcceptsNil)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'custom')\nmsg.post('.', 'custom', nil)"));
+    ASSERT_EQ(2u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
 static void CheckPostedURLPaths(dmMessage::Message* message, void*)
 {
     EXPECT_EQ(dmHashString64("/target"), message->m_Receiver.m_Path);
@@ -876,6 +928,162 @@ TEST_F(ScriptMsgTest, PostCopiesReceiverBeforeReadingSender)
         "assert(reads == 1)";
     ASSERT_TRUE(dmScriptTest::RunString(L, script));
     EXPECT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedURLPaths, 0));
+}
+
+static void CheckPostedChoice(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::MessageChoice::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    const TestScript::MessageChoice* payload = (const TestScript::MessageChoice*)message->m_Data;
+    const uint32_t expected[] = { 1, 300, 3, 0, 0 };
+    uint32_t index = (*(uint32_t*)context)++;
+    ASSERT_LT(index, DM_ARRAY_SIZE(expected));
+    ASSERT_EQ(expected[index], payload->m_ValueOneOfIndex);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, message->m_Data));
+    if (payload->m_ValueOneOfIndex == 1)
+    {
+        EXPECT_EQ(7u, payload->m_Value.m_Number);
+    }
+    else if (payload->m_ValueOneOfIndex == 300)
+    {
+        ASSERT_GE((uintptr_t)payload->m_Value.m_Text, (uintptr_t)message->m_Data + descriptor->m_Size);
+        ASSERT_LE((uintptr_t)payload->m_Value.m_Text, (uintptr_t)message->m_Data + message->m_DataSize - 4);
+        EXPECT_STREQ("abc", payload->m_Value.m_Text);
+    }
+    else if (payload->m_ValueOneOfIndex == 3)
+    {
+        EXPECT_EQ(9u, payload->m_Value.m_Child.m_UintValue);
+    }
+}
+
+// Missing alternatives must not overwrite the posted value or change which member the receiver resolves.
+TEST_F(ScriptMsgTest, PostOneOf)
+{
+    const char* script =
+        "msg.post('.', 'message_choice', {number = 7})\n"
+        "msg.post('.', 'message_choice', {text = 'abc'})\n"
+        "msg.post('.', 'message_choice', {child = {uint_value = 9}})\n"
+        "msg.post('.', 'message_choice', {})\n"
+        "msg.post('.', 'message_choice')";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    uint32_t index = 0;
+    ASSERT_EQ(5u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedChoice, &index));
+}
+
+// Reject a second oneof field before it consumes message space or overwrites the first choice.
+TEST_F(ScriptMsgTest, RejectConflictingOneOfFields)
+{
+    const char* script =
+        "local function check(payload, expected)\n"
+        "    local ok, err = pcall(msg.post, '.', 'message_choice', payload)\n"
+        "    assert(not ok, 'msg.post accepted conflicting oneof fields')\n"
+        "    assert(err:find(expected, 1, true), err)\n"
+        "end\n"
+        "check({text = string.rep('x', 100), child = {uint_value = 9}}, \"Cannot set both 'text' and 'child' in the same oneof.\")\n"
+        "check({number = 0, text = string.rep('x', 4096)}, \"Cannot set both 'number' and 'text' in the same oneof.\")";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    ASSERT_EQ(0u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
+static void PushPostedValue(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = dmStructDDF::Value::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    dmScript::PushDDF((lua_State*)context, descriptor, (const char*)message->m_Data, true);
+}
+
+// Nested lists must round-trip even when the parent tables occupy more than LUA_MINSTACK slots.
+TEST_F(ScriptMsgTest, PostNestedLists)
+{
+    int top = lua_gettop(L);
+    const char script[] =
+        "local depth = 24\n"
+        "local value = {bool = true}\n"
+        "for i = 1, depth do value = {list = {values = {value}}} end\n"
+        "msg.post('.', 'value', value)\n"
+        "return function(received)\n"
+        "    for i = 1, depth do received = received.list.values[1] end\n"
+        "    assert(received.bool == true)\n"
+        "end";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+
+    // Decode on a fresh stack so the encoder's stack growth cannot mask a missing decoder check.
+    lua_State* receiver = lua_newthread(L);
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, PushPostedValue, receiver));
+    ASSERT_EQ(1, lua_gettop(receiver));
+    lua_xmove(receiver, L, 1);
+    lua_remove(L, -2); // Remove the thread, keeping the decoded value.
+
+    ASSERT_EQ(top + 2, lua_gettop(L));
+    ASSERT_EQ(0, dmScript::PCall(L, 1, 0));
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Fieldless messages accept tables, while messages with fields still apply defaults and require mandatory values.
+TEST_F(ScriptMsgTest, TypedPostPayloads)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L,
+                                        "msg.post('.', 'empty_msg', {ignored = true})\n"
+                                        "assert(not pcall(msg.post, '.', 'empty_msg', nil))\n"
+                                        "assert(not pcall(msg.post, '.', 'empty_msg', false))\n"
+                                        "assert(not pcall(msg.post, '.', 'sub_msg'))\n"
+                                        "assert(not pcall(msg.post, '.', 'repeated_container'))\n"
+                                        "assert(not pcall(msg.post, '.', 'default_value', nil))\n"
+                                        "assert(not pcall(msg.post, '.', 'sub_msg', nil))"));
+    uint32_t value = 0;
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(2u, value);
+
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'default_value')"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, DispatchCallbackDDF, &value));
+    ASSERT_EQ(10u, value);
+}
+
+// Both omitted payloads and empty tables must reach settings.scale and fail before dispatch.
+// Supplying the child still requires its priority field.
+TEST_F(ScriptMsgTest, RejectUnsupportedNativeDefaults)
+{
+    const char* script =
+        "local function check_unsupported(id, field, ...)\n"
+        "    local ok, err = pcall(msg.post, '.', id, ...)\n"
+        "    assert(not ok, 'msg.post accepted an unsupported field in ' .. id)\n"
+        "    assert(err:find('Unsupported type', 1, true) and err:find('field ' .. field, 1, true), err)\n"
+        "end\n"
+        "check_unsupported('settings', 'scale')\n"
+        "check_unsupported('native_int64_defaults', 'offset')\n"
+        "check_unsupported('native_defaults', 'scale')\n"
+        "check_unsupported('native_defaults', 'scale', {})\n"
+        "check_unsupported('unsupported_omitted_child', 'data')\n"
+        "local ok, err = pcall(msg.post, '.', 'native_defaults', {child = {}})\n"
+        "assert(not ok and err:find('Field priority not specified in table', 1, true))";
+    ASSERT_TRUE(dmScriptTest::RunString(L, script));
+    ASSERT_EQ(0u, dmMessage::Consume(m_DefaultURL.m_Socket));
+}
+
+static void CheckPostedNestedDefaults(dmMessage::Message* message, void* context)
+{
+    const dmDDF::Descriptor* descriptor = TestScript::NestedDefaults::m_DDFDescriptor;
+    ASSERT_EQ(descriptor, (const dmDDF::Descriptor*)message->m_Descriptor);
+    lua_State* L = (lua_State*)context;
+    dmScript::PushDDF(L, descriptor, (const char*)message->m_Data, true);
+    lua_getfield(L, -1, "child");
+    lua_getfield(L, -1, "leaf");
+    lua_getfield(L, -1, "title");
+    ASSERT_STREQ("abc", lua_tostring(L, -1));
+    lua_pop(L, 4);
+
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(descriptor, message->m_Data));
+    const TestScript::NestedDefaults* payload = (const TestScript::NestedDefaults*)message->m_Data;
+    ASSERT_EQ(0u, payload->m_Child.m_Values.m_Count);
+    ASSERT_STREQ("", payload->m_Child.m_Name);
+    ASSERT_STREQ("abc", payload->m_Child.m_Leaf.m_Title);
+}
+
+// Dispatch must preserve a supported nested default for both Lua decoding and native payload access.
+TEST_F(ScriptMsgTest, DispatchNestedDefaults)
+{
+    ASSERT_TRUE(dmScriptTest::RunString(L, "msg.post('.', 'nested_defaults')"));
+    ASSERT_EQ(1u, dmMessage::Dispatch(m_DefaultURL.m_Socket, CheckPostedNestedDefaults, L));
 }
 
 TEST_F(ScriptMsgTest, TestFailPost)
