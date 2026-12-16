@@ -17,6 +17,7 @@
 
 #include <gameobject/gameobject.h>
 #include <render/render_frame_storage.h>
+#include <resource/resource.h>
 
 namespace dmGameSystem
 {
@@ -140,6 +141,20 @@ namespace dmGameSystem
      * @return RENDER_FRAME_OK on success; any error rejects the complete frame capture
      */
     typedef dmRender::RenderFrameResult (*FComponentRenderCapture)(const ComponentRenderCaptureParams& params);
+
+    /**
+     * Keep a loaded resource alive for captured component inputs. Call on the game owner;
+     * cancellation or retirement releases the added reference on that same owner.
+     * The factory must outlive the frame, and its mutation guard must protect captured
+     * readers from reload/replacement. A reference alone does not freeze resource contents.
+     * Retain the resource owning any borrowed arrays or nested dependencies, not an interior
+     * pointer. Each call uses one frame-reference slot, including repeated resources.
+     * @param factory Factory owning the currently loaded resource
+     * @param frame Building frame receiving the retained reference
+     * @param resource Loaded resource already held by the caller
+     * @return Frame result; failure leaves the caller's reference count unchanged
+     */
+    dmRender::RenderFrameResult RetainComponentRenderResource(dmResource::HFactory factory, dmRender::HRenderFrameStorage frame, void* resource);
 
     /**
      * Internal component opt-in, not an SDK interface. m_RenderContext must be

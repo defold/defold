@@ -23,6 +23,7 @@
 #include <dlib/dstrings.h>
 
 #include <render/render.h>
+#include <render/render_frame.h>
 #include <render/render_target_ddf.h>
 
 namespace dmGameSystem
@@ -123,11 +124,8 @@ namespace dmGameSystem
         }
     }
 
-    static void DestroyResources(dmGraphics::HContext graphics_context, dmResource::HFactory factory, RenderTargetResource* rt_resource)
+    static void ReleaseAttachments(dmResource::HFactory factory, RenderTargetResource* rt_resource)
     {
-        assert(dmGraphics::GetAssetType(rt_resource->m_RenderTarget) == dmGraphics::ASSET_TYPE_RENDER_TARGET);
-        dmGraphics::DeleteRenderTarget(graphics_context, rt_resource->m_RenderTarget);
-
         for (int i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (rt_resource->m_ColorAttachmentResources[i])
@@ -136,12 +134,52 @@ namespace dmGameSystem
             }
         }
 
-        if (rt_resource->m_DepthAttachmentPath)
+        if (rt_resource->m_DepthAttachmentResource)
         {
             dmResource::Release(factory, rt_resource->m_DepthAttachmentResource);
         }
+    }
 
-        delete rt_resource;
+    static void SetAttachmentTexture(dmGraphics::HContext graphics_context, TextureResource* resource, dmGraphics::HTexture texture)
+    {
+        resource->m_Texture = texture;
+        resource->m_OriginalWidth = texture ? dmGraphics::GetOriginalTextureWidth(graphics_context, texture) : 0;
+        resource->m_OriginalHeight = texture ? dmGraphics::GetOriginalTextureHeight(graphics_context, texture) : 0;
+    }
+
+    static void UpdateAttachments(dmGraphics::HContext graphics_context, RenderTargetResource* rt_resource, dmGraphics::HRenderTarget target)
+    {
+        for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (rt_resource->m_ColorAttachmentResources[i])
+            {
+                dmGraphics::HTexture texture = target ? dmGraphics::GetRenderTargetTexture(graphics_context, target, dmGraphics::GetBufferTypeFromIndex(i)) : 0;
+                SetAttachmentTexture(graphics_context, rt_resource->m_ColorAttachmentResources[i], texture);
+            }
+        }
+
+        if (rt_resource->m_DepthAttachmentResource)
+        {
+            dmGraphics::HTexture texture = target ? dmGraphics::GetRenderTargetTexture(graphics_context, target, dmGraphics::BUFFER_TYPE_DEPTH_BIT) : 0;
+            SetAttachmentTexture(graphics_context, rt_resource->m_DepthAttachmentResource, texture);
+        }
+    }
+
+    static dmGraphics::HTexture DetachTexture(dmGraphics::HContext graphics_context, dmGraphics::HRenderTarget target, dmGraphics::BufferType type, TextureResource* wrapper)
+    {
+        if (!wrapper)
+        {
+            return 0;
+        }
+
+        // A retry can repoint a named wrapper before a failed worker load is destroyed.
+        dmGraphics::HTexture texture = dmGraphics::GetRenderTargetTexture(graphics_context, target, type);
+        if (wrapper->m_Texture == texture)
+        {
+            SetAttachmentTexture(graphics_context, wrapper, 0);
+        }
+
+        return texture;
     }
 
     static inline void FillTextureAttachmentResourcePath(const char* file_name, dmGraphics::BufferType buffer_type, char* buf, uint32_t buf_size)
@@ -160,10 +198,9 @@ namespace dmGameSystem
         }
     }
 
-    static dmResource::Result CreateAttachmentTexture(dmGraphics::HContext graphics_context,
-        dmResource::HFactory factory,
-        RenderTargetResource* rt_resource, dmGraphics::BufferType buffer_type, const char* path,
-        char* path_buffer, uint32_t path_buffer_size, dmArray<uint8_t>& buffer)
+    static dmResource::Result CreateAttachmentTexture(dmResource::HFactory factory,
+                                                      RenderTargetResource* rt_resource, dmGraphics::BufferType buffer_type, const char* path,
+                                                      char* path_buffer, uint32_t path_buffer_size, dmArray<uint8_t>& buffer)
     {
         if (dmGraphics::IsColorBufferType(buffer_type))
         {
@@ -176,8 +213,7 @@ namespace dmGameSystem
                 return res;
             }
 
-            rt_resource->m_ColorAttachmentResources[buffer_index]->m_Texture = dmGraphics::GetRenderTargetTexture(graphics_context, rt_resource->m_RenderTarget, buffer_type);
-            rt_resource->m_ColorAttachmentPaths[buffer_index]                = dmHashString64(path_buffer);
+            rt_resource->m_ColorAttachmentPaths[buffer_index] = dmHashString64(path_buffer);
         }
         else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
         {
@@ -189,16 +225,18 @@ namespace dmGameSystem
                 return res;
             }
 
-            rt_resource->m_DepthAttachmentResource->m_Texture = dmGraphics::GetRenderTargetTexture(graphics_context, rt_resource->m_RenderTarget, dmGraphics::BUFFER_TYPE_DEPTH_BIT);
-            rt_resource->m_DepthAttachmentPath                = dmHashString64(path_buffer);
+            rt_resource->m_DepthAttachmentPath = dmHashString64(path_buffer);
         }
+
         return dmResource::RESULT_OK;
     }
 
-    static dmResource::Result CreateAttachmentResources(dmGraphics::HContext graphics_context, dmResource::HFactory factory, RenderTargetResource* rt_resource, const char* path, uint32_t num_color_textures, bool depth_texture)
+    static dmResource::Result CreateAttachmentResources(dmResource::HFactory factory, RenderTargetResource* rt_resource, const char* path, uint32_t num_color_textures, bool depth_texture)
     {
         // Create 'dummy' texture resources for each color buffer (and depth/stencil buffer)
         // so that each attachment can be used as a texture elsewhere in the engine.
+        // Existing named wrappers are retained without changing their handles until
+        // every attachment is ready. A failed reload leaves the published target intact.
         dmGraphics::TextureImage texture_image = {};
         dmArray<uint8_t> texture_resource_buffer;
         FillTextureResourceBuffer(&texture_image, texture_resource_buffer);
@@ -206,23 +244,22 @@ namespace dmGameSystem
         char path_buffer[256];
         for (int i = 0; i < num_color_textures; ++i)
         {
-            dmResource::Result res = CreateAttachmentTexture(graphics_context, factory, rt_resource, dmGraphics::GetBufferTypeFromIndex(i), path, path_buffer, sizeof(path_buffer), texture_resource_buffer);
+            dmResource::Result res = CreateAttachmentTexture(factory, rt_resource, dmGraphics::GetBufferTypeFromIndex(i), path, path_buffer, sizeof(path_buffer), texture_resource_buffer);
             if (res != dmResource::RESULT_OK)
             {
-                DestroyResources(graphics_context, factory, rt_resource);
                 return res;
             }
         }
 
         if (depth_texture)
         {
-            dmResource::Result res = CreateAttachmentTexture(graphics_context, factory, rt_resource, dmGraphics::BUFFER_TYPE_DEPTH_BIT, path, path_buffer, sizeof(path_buffer), texture_resource_buffer);
+            dmResource::Result res = CreateAttachmentTexture(factory, rt_resource, dmGraphics::BUFFER_TYPE_DEPTH_BIT, path, path_buffer, sizeof(path_buffer), texture_resource_buffer);
             if (res != dmResource::RESULT_OK)
             {
-                DestroyResources(graphics_context, factory, rt_resource);
                 return res;
             }
         }
+
         return dmResource::RESULT_OK;
     }
 
@@ -248,16 +285,30 @@ namespace dmGameSystem
             return dmResource::RESULT_FORMAT_ERROR;
         }
 
-        dmResource::Result res = CreateAttachmentResources(graphics_context, params->m_Factory, rt_resource, params->m_Filename, num_color_textures, rt_params.m_DepthTexture);
+        dmResource::Result res = CreateAttachmentResources(params->m_Factory, rt_resource, params->m_Filename, num_color_textures, rt_params.m_DepthTexture);
         if (res != dmResource::RESULT_OK)
         {
-            DestroyResources(graphics_context, params->m_Factory, rt_resource);
+            dmGraphics::DeleteRenderTarget(graphics_context, rt_resource->m_RenderTarget);
+            ReleaseAttachments(params->m_Factory, rt_resource);
+            delete rt_resource;
             return res;
         }
 
+        rt_resource->m_Path = strdup(params->m_Filename);
+        UpdateAttachments(graphics_context, rt_resource, rt_resource->m_RenderTarget);
         dmResource::SetResource(params->m_Resource, (void*) rt_resource);
 
         return dmResource::RESULT_OK;
+    }
+
+    static void GetAttachmentTextures(const RenderTargetResource* resource, dmGraphics::HTexture* textures)
+    {
+        for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            textures[i] = resource->m_ColorAttachmentResources[i] ? resource->m_ColorAttachmentResources[i]->m_Texture : 0;
+        }
+
+        textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS] = resource->m_DepthAttachmentResource ? resource->m_DepthAttachmentResource->m_Texture : 0;
     }
 
     dmResource::Result ResRenderTargetDestroy(const dmResource::ResourceDestroyParams* params)
@@ -265,13 +316,33 @@ namespace dmGameSystem
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
         RenderTargetResource* rt_resource = (RenderTargetResource*) dmResource::GetResource(params->m_Resource);
-        DestroyResources(graphics_context, params->m_Factory, rt_resource);
+        dmGraphics::HTexture textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
+        dmGraphics::HRenderTarget target = rt_resource->m_RenderTarget;
+        for (uint32_t i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            textures[i] = DetachTexture(graphics_context, target, dmGraphics::GetBufferTypeFromIndex(i), rt_resource->m_ColorAttachmentResources[i]);
+        }
+
+        textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS] = DetachTexture(graphics_context, target, dmGraphics::BUFFER_TYPE_DEPTH_BIT, rt_resource->m_DepthAttachmentResource);
+        dmRender::ClearRenderResourceBindings(render_context, dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET, (uint64_t)target, textures, DM_ARRAY_SIZE(textures));
+        dmGraphics::DeleteRenderTarget(graphics_context, target);
+        ReleaseAttachments(params->m_Factory, rt_resource);
+        free(rt_resource->m_Path);
+        delete rt_resource;
         return dmResource::RESULT_OK;
     }
 
     dmResource::Result ResRenderTargetRecreate(const dmResource::ResourceRecreateParams* params)
     {
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
+        // Publication updates both game-owned wrappers and render-owned bindings inline.
+        dmRender::HRenderExecution execution = dmRender::GetRenderExecution(render_context);
+        if (!dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME) ||
+            !dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER))
+        {
+            return dmResource::RESULT_NOT_SUPPORTED;
+        }
+
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
         dmRenderDDF::RenderTargetDesc* ddf;
         dmDDF::Result e = dmDDF::LoadMessage(params->m_Buffer, params->m_BufferSize, &dmRenderDDF_RenderTargetDesc_DESCRIPTOR, (void**) &ddf);
@@ -288,46 +359,38 @@ namespace dmGameSystem
         GetRenderTargetParams(ddf, buffer_type_flags, rt_params);
         dmDDF::FreeMessage(ddf);
 
-        dmGraphics::HRenderTarget new_render_target = dmGraphics::NewRenderTarget(graphics_context, buffer_type_flags, rt_params);
-        if (!new_render_target)
+        RenderTargetResource replacement = {};
+        replacement.m_Path = rt_resource->m_Path;
+        replacement.m_RenderTarget = dmGraphics::NewRenderTarget(graphics_context, buffer_type_flags, rt_params);
+        if (!replacement.m_RenderTarget)
         {
             return dmResource::RESULT_FORMAT_ERROR;
         }
 
-        if (rt_resource->m_RenderTarget)
-        {
-            dmGraphics::DeleteRenderTarget(graphics_context, rt_resource->m_RenderTarget);
-        }
-
-        rt_resource->m_RenderTarget = new_render_target;
-
-        // Clear out any existing resources and recreate new ones for the updated resource.
-        for (int i = 0; i < dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
-        {
-            if (rt_resource->m_ColorAttachmentResources[i])
-            {
-                dmResource::Release(params->m_Factory, rt_resource->m_ColorAttachmentResources[i]);
-            }
-        }
-
-        if (rt_resource->m_DepthAttachmentResource)
-        {
-            dmResource::Release(params->m_Factory, rt_resource->m_DepthAttachmentResource);
-        }
-
-        // Clear out any reference to existing resources and paths
-        memset(rt_resource->m_ColorAttachmentResources, 0x0, sizeof(rt_resource->m_ColorAttachmentResources));
-        memset(rt_resource->m_ColorAttachmentPaths, 0x0, sizeof(rt_resource->m_ColorAttachmentPaths));
-        memset(&rt_resource->m_DepthAttachmentResource, 0x0, sizeof(rt_resource->m_DepthAttachmentResource));
-        memset(&rt_resource->m_DepthAttachmentPath, 0x0, sizeof(rt_resource->m_DepthAttachmentPath));
-
-        dmResource::Result res = CreateAttachmentResources(graphics_context, params->m_Factory, rt_resource, params->m_Filename, num_color_textures, rt_params.m_DepthTexture);
+        dmResource::Result res = CreateAttachmentResources(params->m_Factory, &replacement, replacement.m_Path, num_color_textures, rt_params.m_DepthTexture);
         if (res != dmResource::RESULT_OK)
         {
-            DestroyResources(graphics_context, params->m_Factory, rt_resource);
+            dmGraphics::DeleteRenderTarget(graphics_context, replacement.m_RenderTarget);
+            ReleaseAttachments(params->m_Factory, &replacement);
             return res;
         }
 
+        // The factory mutation guard has drained old frame readers. Publish all
+        // handles together, preserving wrappers held by materials or other users.
+        // Removed attachments remain empty if an external owner still retains them.
+        RenderTargetResource previous = *rt_resource;
+        dmGraphics::HTexture previous_textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
+        GetAttachmentTextures(&previous, previous_textures);
+        UpdateAttachments(graphics_context, &previous, 0);
+        *rt_resource = replacement;
+        UpdateAttachments(graphics_context, rt_resource, rt_resource->m_RenderTarget);
+
+        dmGraphics::HTexture textures[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS + 1];
+        GetAttachmentTextures(rt_resource, textures);
+        dmRender::RefreshRenderTargetTextureBindings(render_context, previous_textures, textures, DM_ARRAY_SIZE(textures));
+        dmGraphics::DeleteRenderTarget(graphics_context, previous.m_RenderTarget);
+        ReleaseAttachments(params->m_Factory, &previous);
         return dmResource::RESULT_OK;
     }
+
 }

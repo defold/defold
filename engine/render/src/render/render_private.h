@@ -112,6 +112,7 @@ namespace dmRender
         dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
         dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
         dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
+        uint32_t                                    m_VertexLayoutVersion;
         uint32_t                                    m_TagListKey; // the key to use with GetMaterialTagList()
         dmRenderDDF::MaterialDesc::VertexSpace      m_VertexSpace;
         uint16_t                                    m_LightBufferSet;
@@ -529,6 +530,7 @@ namespace dmRender
         uint32_t                    m_LightBufferDataWriteStart;
         // Full type for atomic access between context events and the graphics owner.
         int32_atomic_t              m_IsContextLost;
+        int32_atomic_t              m_NextVertexLayoutVersion;
         uint16_t                    m_MaxLightCount;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;

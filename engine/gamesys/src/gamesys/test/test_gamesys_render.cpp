@@ -4467,6 +4467,68 @@ TEST_F(ModelTest, DynamicVertexAttributes)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// In-place reloads of both the primary and secondary override must rebuild vertex data without growing the cache.
+TEST_F(ModelTest, MeshAttributeRenderDataOverrideReload)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/static_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat::identity(), Vector3(1, 1, 1));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("model"), &component_type, &component, &world));
+
+    const char* sources[] = { "/model/material_local_vertexspace.materialc", "/model/dynamic_vertex_attributes.materialc" };
+    const char* paths[] = { "/first.materialc", "/second.materialc" };
+    void* bytes[2];
+    uint32_t sizes[2];
+    dmGameSystem::MaterialResource* overrides[2];
+    dmRender::HMaterial handles[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, sources[i], &bytes[i], &sizes[i]));
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, paths[i], bytes[i], sizes[i], (void**)&overrides[i]));
+        handles[i] = overrides[i]->m_Material;
+    }
+
+    for (uint32_t pass = 0; pass < 3; ++pass)
+    {
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            uint32_t source = (i + pass) % 2;
+            if (pass)
+            {
+                ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(paths[i]), bytes[source], sizes[source]));
+                ASSERT_EQ(handles[i], overrides[i]->m_Material);
+            }
+
+            ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+            dmRender::ClearRenderObjects(m_RenderContext);
+            dmRender::RenderListBegin(m_RenderContext);
+            dmGameObject::Render(m_Collection);
+            dmRender::RenderListEnd(m_RenderContext);
+            dmRender::TestSetMaterial(m_RenderContext, handles[i]);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+            dmRender::TestSetMaterial(m_RenderContext, 0);
+            ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+            const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, 0);
+            ASSERT_EQ(source ? 4u : 1u, dmGraphics::GetVertexDeclarationStreamCount(ro->m_VertexDeclarations[1]));
+        }
+
+        uint32_t initialized_count = 0;
+        ASSERT_EQ(2u, dmGameSystem::GetModelComponentAttributeRenderDataCount(component, &initialized_count));
+        ASSERT_EQ(2u, initialized_count);
+    }
+
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmResource::Release(m_Factory, overrides[i]);
+        free(bytes[i]);
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(ModelTest, MeshAttributeRenderDataPurge)
 {
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/dynamic_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));

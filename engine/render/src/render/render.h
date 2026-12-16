@@ -458,6 +458,9 @@ namespace dmRender
     void                    OnReloadRenderScriptInstance(HRenderScriptInstance render_script_instance);
 
     // Material
+    uint32_t                        GetMaterialVertexLayoutVersion(HMaterial material);
+    // Replace program-dependent state while preserving handles already recorded in render commands.
+    bool                            ReloadMaterial(HMaterial material, dmGraphics::HProgram program);
     dmGraphics::HProgram            GetMaterialProgram(HMaterial material);
     void                            SetMaterialProgramConstantType(HMaterial material, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type);
     bool                            GetMaterialProgramConstant(HMaterial, dmhash_t name_hash, HConstant& out_value);
