@@ -36,6 +36,8 @@ import java.util.regex.Pattern;
 // generated from SPIR-V can retry with a different set of optimization passes.
 final class Gles100CrossCompiler {
     private static final ShaderDesc.Language LANGUAGE = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+    private static final Pattern REQUIRED_EXTENSION = Pattern.compile(
+            "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*require\\b", Pattern.MULTILINE);
     private static final Pattern DRAW_BUFFERS_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+GL_EXT_draw_buffers\\h*:\\h*(?:require|enable)\\b", Pattern.MULTILINE);
     private static final Pattern DRAW_BUFFERS_GUARD = Pattern.compile(
@@ -176,14 +178,36 @@ final class Gles100CrossCompiler {
             variant.postProcessGraphicsStages(true);
             Map<ShaderDesc.ShaderType, byte[]> retry = variant.crossCompileGles100Stages();
             for (ShaderModule module : variant.shaderModules) {
-                String error = getValidationError(module, retry.get(module.desc.type));
+                ShaderDesc.ShaderType stage = module.desc.type;
+                String error = getValidationError(module, retry.get(stage));
                 if (error != null) {
                     throw compileError(module, error);
+                }
+                if (failures.containsKey(stage)) {
+                    checkRequiredExtensions(module, failures.get(stage), sources.get(stage), retry.get(stage));
                 }
             }
             return retry;
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(variant);
+        }
+    }
+
+    // Both sources come from SPIRV-Cross. The retry can restore dead operations
+    // whose extension requirements glslang accepts but a WebGL 1 device may lack.
+    private static List<String> requiredExtensions(byte[] source) {
+        return REQUIRED_EXTENSION.matcher(new String(source, StandardCharsets.UTF_8))
+                .results().map(match -> match.group(1)).toList();
+    }
+
+    private static void checkRequiredExtensions(ShaderModule module, String failure, byte[] original, byte[] retry)
+            throws CompileExceptionError {
+        List<String> allowed = requiredExtensions(original);
+        for (String extension : requiredExtensions(retry)) {
+            if (!allowed.contains(extension)) {
+                throw compileError(module, "The GLSL ES 1.00 fallback requires extension '" + extension
+                        + "', which the original shader did not require.\n" + failure);
+            }
         }
     }
 

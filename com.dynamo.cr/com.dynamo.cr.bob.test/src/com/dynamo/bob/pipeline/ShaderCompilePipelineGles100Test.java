@@ -889,8 +889,12 @@ public class ShaderCompilePipelineGles100Test {
     }
 
     private String compileLoopWithOptionalOperation(String declarations, String flag, String operation) throws Exception {
+        return compileProgram(POSITION_VERTEX, loopWithOptionalOperation(declarations, flag, operation));
+    }
+
+    private static String loopWithOptionalOperation(String declarations, String flag, String operation) {
         // The accumulator forces the ES 1.00 retry. Keep col active even when the operation is dead.
-        return compileProgram(POSITION_VERTEX, """
+        return """
                 #version 140
                 uniform Filter { vec4 taps[8]; vec4 info; };
                 uniform sampler2D col;
@@ -906,7 +910,23 @@ public class ShaderCompilePipelineGles100Test {
                     color = total;
                     %s
                 }
-                """.formatted(declarations, flag, operation));
+                """.formatted(declarations, flag, operation);
+    }
+
+    // A constant switch can restore an unreachable derivative when the retry uses fewer optimizer passes.
+    @Test
+    public void testGles100RejectsDerivativeExtensionAddedByRetry() throws Exception {
+        String fragment = loopWithOptionalOperation("", "int enabled = 0; if (info.x > 0.5) enabled = 0;",
+                "switch (enabled) { case 0: break; default: color *= dFdx(gl_FragCoord.x); break; }");
+        assertRejectedProgram(POSITION_VERTEX, fragment, "fallback requires extension 'GL_OES_standard_derivatives'");
+    }
+
+    // Changing only the y component leaves the x component false and the texture LOD operation disabled.
+    @Test
+    public void testGles100RejectsTextureLodExtensionAddedByRetry() throws Exception {
+        String fragment = loopWithOptionalOperation("", "bvec2 flags = bvec2(false); if (info.x > 0.5) flags.y = info.x > 0.2;",
+                "if (flags.x) color *= textureLod(col, gl_FragCoord.xy, 1.0);");
+        assertRejectedProgram(POSITION_VERTEX, fragment, "fallback requires extension 'GL_EXT_shader_texture_lod'");
     }
 
     // A disabled derivative must not require a WebGL 1 extension after the loop retry.
