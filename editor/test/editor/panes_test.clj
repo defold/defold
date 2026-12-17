@@ -26,7 +26,8 @@
             [editor.prefs :as prefs]
             [editor.ui :as ui]
             [integration.test-util :as test-util]
-            [util.coll :as coll])
+            [util.coll :as coll]
+            [util.fn :as fn])
   (:import [clojure.lang IRef]
            [com.defold.control ExtendedTreeViewSkin]
            [javafx.event Event]
@@ -74,6 +75,7 @@
 (deftest grouped-pane-lifetime-test
   (ui/run-now
     (let [prefs (test-util/make-test-prefs)
+          selections (atom {})
           outer-split (SplitPane.)
           left (SplitPane.)
           right (SplitPane.)
@@ -99,8 +101,8 @@
 
           layout
           {:fx/type panes/layout
+           :on-pane-selected (partial swap! selections assoc)
            :panes descriptions
-           :hidden #{}
            :hidden-regions #{}
            :regions {:left {:split outer-split :content left :index 0}}
            :localization test-util/localization
@@ -117,7 +119,7 @@
                             (assoc definition :content-desc nil)
                             definition))
                         descriptions)]
-              (assoc layout :hidden hidden :panes panes)))
+              (assoc layout :panes panes)))
 
           watches-before
           (count (.getWatches ^IRef test-util/localization))
@@ -138,7 +140,7 @@
         (is (= ["tab" "assets-tab"] (vec (.getStyleClass first-tab))))
         (is (= [2 2] [(count (.getItems left)) (count (.getItems right))]))
         (.select (.getSelectionModel right-bottom) variable-tab)
-        (is (= :variables (get (prefs/get prefs [:window :layout :selected-tabs]) :right-bottom)))
+        (is (= :variables (:right-bottom @selections)))
         (testing "Hiding the left region keeps Assets mounted"
           (is (= [left] (vec (.getItems outer-split))))
           (vswap! component fx/advance-component (assoc layout :hidden-regions #{:left}))
@@ -185,20 +187,21 @@
       (is (= 2 @disposed-count))
       (is (= watches-before (count (.getWatches ^IRef test-util/localization)))))))
 
-;; Prefs changes update tab selection and split positions without advancing the
-;; layout from outside, and deleting the layout removes its prefs subscription.
+;; Split positions follow prefs, but a prefs notification must not replace the
+;; tab selected by the graph. Deleting the layout removes the subscription.
 (deftest pane-prefs-watcher-test
   (let [prefs (test-util/make-test-prefs)
 
         {:keys [component left host watches-before]}
         (ui/run-now
-          (prefs/set! prefs [:window :layout :selected-tabs] {:left-top :assets :left-bottom :changes})
           (let [left (SplitPane.)
                 watches-before (count (.getWatches ^IRef prefs/global-state))
 
                 component
                 (fx/create-component
                   {:fx/type panes/layout
+                   :pane-selections {:current {:left-top :pinned}}
+                   :on-pane-selected fn/constantly-nil
                    :panes [{:id :assets
                             :title "Assets"
                             :location :left-top
@@ -211,7 +214,6 @@
                             :title "Changes"
                             :location :left-bottom
                             :content-desc {:fx/type fx.label/lifecycle :text "Changes"}}]
-                   :hidden #{}
                    :localization test-util/localization
                    :prefs prefs
                    :assets-split left
@@ -222,19 +224,14 @@
              :host (first (.getItems left))
              :watches-before watches-before}))]
     (try
-      (testing "Selection follows a prefs update without an external advance"
-        (prefs/set! prefs [:window :layout :selected-tabs] {:left-top :pinned :left-bottom :changes})
+      (testing "A prefs update does not override the selected tab"
+        (prefs/set! prefs [:window :layout :selected-tabs] {:left-top :assets})
         (ui/run-now
           (is (= "Pinned" (.getText ^Tab (ui/selected-tab host))))))
       (testing "Split positions follow a prefs update without an external advance"
         (prefs/set! prefs [:window :split-positions] {:assets-split [0.35]})
         (ui/run-now
           (is (= [0.35] (vec (.getDividerPositions ^SplitPane left))))))
-      (testing "User selection still updates current prefs"
-        (ui/run-now
-          (is (= [false true] (mapv #(.isSelected ^Tab %) (.getTabs ^TabPane host))))
-          (.select (.getSelectionModel ^TabPane host) (.get (.getTabs ^TabPane host) 0))
-          (is (= :assets (get (prefs/get prefs [:window :layout :selected-tabs]) :left-top)))))
       (finally
         (ui/run-now (fx/delete-component component))))
     (is (= watches-before (count (.getWatches ^IRef prefs/global-state))))))
@@ -244,6 +241,7 @@
 (deftest preferred-pane-selection-test
   (ui/run-now
     (let [prefs (test-util/make-test-prefs)
+          selections (atom {:right-bottom :properties})
           left (SplitPane.)
           right (SplitPane.)
           bottom (AnchorPane.)
@@ -252,16 +250,16 @@
           describe
           (fn describe [properties-content]
             {:fx/type panes/layout
+             :pane-selections {:current @selections :user @selections}
+             :on-pane-selected (partial swap! selections assoc)
              :panes [{:id :properties :title "Properties" :location :right-bottom :content-desc properties-content}
                      {:id :notes :title "Notes" :location :right-bottom :content-desc label}]
-             :hidden #{}
              :localization test-util/localization
              :prefs prefs
              :assets-split left
              :right-split right
              :bottom-container bottom})
 
-          _ (prefs/set! prefs [:window :layout :selected-tabs] {:right-bottom :properties})
           component (volatile! (fx/create-component (describe label)))
           ^TabPane host (first (.getItems right))]
       (try
@@ -269,18 +267,18 @@
           (is (= "Properties" (.getText ^Tab (ui/selected-tab host))))
           (vswap! component fx/advance-component (describe nil))
           (is (= "Notes" (.getText ^Tab (ui/selected-tab host))))
-          (is (= :properties (get (prefs/get prefs [:window :layout :selected-tabs]) :right-bottom)))
+          (is (= :properties (:right-bottom @selections)))
           (vswap! component fx/advance-component (describe label))
           (is (= "Properties" (.getText ^Tab (ui/selected-tab host)))))
         (testing "Explicit selection replaces the preferred pane"
           (is (= [true false] (mapv #(.isSelected ^Tab %) (.getTabs host))))
           (.selectNext (.getSelectionModel host))
           (is (= "Notes" (.getText ^Tab (ui/selected-tab host))))
-          (is (= :notes (get (prefs/get prefs [:window :layout :selected-tabs]) :right-bottom)))
+          (is (= :notes (:right-bottom @selections)))
           (vswap! component fx/advance-component (describe nil))
           (vswap! component fx/advance-component (describe label))
           (is (= "Notes" (.getText ^Tab (ui/selected-tab host))))
-          (is (= :notes (get (prefs/get prefs [:window :layout :selected-tabs]) :right-bottom))))
+          (is (= :notes (:right-bottom @selections))))
         (finally
           (fx/delete-component @component))))))
 
@@ -358,25 +356,28 @@
           (test-util/handler-run :window.toggle-pane contexts :properties)
           (is (nil? (.lookup scene "#right-pane")))
           (is (= #{:properties} (prefs/get prefs [:window :layout :hidden-panes])))
-          (app-view/show-panes! scene :properties)
+          (app-view/show-panes! scene [:properties])
           (is (.lookup scene "#right-pane"))
           (is (identical? properties-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#right-pane .tab-pane")))))
           (test-util/handler-run :window.toggle-right-pane contexts nil)
           (is (nil? (.lookup scene "#right-pane")))
           (is (= #{:bottom :right} (prefs/get prefs [:window :hidden-panes])))
           (is (= #{} (prefs/get prefs [:window :layout :hidden-panes])))
-          (app-view/show-panes! scene :properties)
+          (app-view/show-panes! scene [:properties])
           (is (.lookup scene "#right-pane"))
           (is (= #{:bottom} (prefs/get prefs [:window :hidden-panes])))
           (test-util/handler-run :window.toggle-pane contexts :assets)
           (is (nil? (.lookup scene "#left-pane")))
           (is (= #{:bottom} (prefs/get prefs [:window :hidden-panes])))
           (is (pos? @console-descriptions))
-          (app-view/show-panes! scene :console)
+          (test-util/handler-run :window.show-console contexts nil)
           (is (= #{} (prefs/get prefs [:window :hidden-panes])))
           (is (= #{:assets} (prefs/get prefs [:window :layout :hidden-panes])))
           (is (identical? console-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#bottom-pane .tab-pane")))))
-          (app-view/show-panes! scene :curve-editor)
+          (testing "Automatic selection preserves the user's saved tab"
+            (is (= :console (:bottom (prefs/get prefs [:window :layout :selected-tabs]))))
+            (app-view/show-panes! scene [:curve-editor])
+            (is (= :console (:bottom (prefs/get prefs [:window :layout :selected-tabs])))))
           (let [descriptions-before @console-descriptions
 
                 ^TabPane host
@@ -393,7 +394,7 @@
           (test-util/handler-run :window.toggle-bottom-pane contexts nil)
           (is (= #{} (prefs/get prefs [:window :hidden-panes])))
           (is (identical? curve-input (.getContent ^Tab (ui/selected-tab (.lookup scene "#bottom-pane .tab-pane")))))
-          (app-view/show-panes! scene :assets)
+          (app-view/show-panes! scene [:assets])
           (is (identical? input (.getContent ^Tab (ui/selected-tab (.lookup scene "#left-pane .tab-pane")))))
           (is (= "Retained" (.getText input)))
           (testing "Each region toggle saves immediately without closing the window"
@@ -413,7 +414,7 @@
 
                   selected-tabs-before
                   (prefs/get prefs [:window :layout :selected-tabs])]
-              (app-view/show-panes! scene :console :properties :missing :curve-editor)
+              (app-view/show-panes! scene [:console :properties :missing :curve-editor] :user-selection true)
               (is (= (inc descriptions-before) @console-descriptions))
               (is (= (assoc selected-tabs-before :right-bottom :properties :bottom :curve-editor)
                      (prefs/get prefs [:window :layout :selected-tabs]))))
@@ -463,7 +464,7 @@
           (is (nil? (.lookup scene "#bottom-pane")))
           (is (= 1 @described-count))
           (is (zero? @disposed-count))
-          (app-view/show-panes! scene :console)
+          (app-view/show-panes! scene [:console])
           (is (= 2 @described-count))
           (is (.lookup scene "#bottom-pane"))
           (test-util/handler-run :window.toggle-bottom-pane
@@ -478,7 +479,7 @@
                                                               :prefs prefs})]
                                  :console)
           (is (= 1 @disposed-count))
-          (app-view/show-panes! scene :console)
+          (app-view/show-panes! scene [:console])
           (is (.lookup scene "#bottom-pane"))
           (is (= 4 @described-count))
           (finally
@@ -588,7 +589,7 @@
               (is (= 1 (count (.getItems left))))
               (app-view/store-window-dimensions! stage prefs)
               (is (= positions (prefs/get prefs [:window :split-positions])))
-              (app-view/show-panes! scene :changed-files)
+              (app-view/show-panes! scene [:changed-files])
               (.layout root)
               (is (< (Math/abs (- (double (first (:assets-split positions)))
                                   (aget (.getDividerPositions left) 0)))
@@ -612,8 +613,7 @@
 (deftest outline-resource-transition-test
   (test-util/with-loaded-project
     (ui/run-now
-      (let [outline-view
-            (outline-view/make-outline-view project app-view test-util/localization)
+      (let [outline-view (outline-view/make-outline-view)
 
             describe
             (fn describe [id active open]
@@ -665,16 +665,17 @@
                 (.setExpanded second-branch true)
                 (.clearAndSelect (.getSelectionModel tree) (.getRow tree leaf))))]
         (try
-          (let [{:keys [entry hidden]} (.getValue (.getRoot tree))]
+          (let [{:keys [item item-id-path node-outline-key-path hidden]}
+                (.getValue (.getRoot tree))]
             (is (= (-> (describe 1 true [1 2 3]) :entry-tree :entry :item)
-                   (:item entry)))
-            (is (= [1] (:item-id-path entry)))
-            (is (= [1] (:node-outline-key-path entry)))
+                   item))
+            (is (= [1] item-id-path))
+            (is (= [1] node-outline-key-path))
             (is (false? hidden)))
           (.setExpanded ^TreeItem (branch 0) true)
           (vswap! component fx/advance-component (describe 2 true [1 2 3]))
           (is (identical? tree (fx/instance @component)))
-          (is (= 2 (-> tree .getRoot .getValue :entry :item :node-id)))
+          (is (= 2 (-> tree .getRoot .getValue :item :node-id)))
           (is (not (.isExpanded ^TreeItem (branch 0))))
           (.setExpanded ^TreeItem (branch 1) true)
           (vswap! component fx/advance-component (describe 3 false [1 2 3]))
@@ -694,6 +695,12 @@
           (testing "The retained tree reveals the remembered selection occurrence"
             (vswap! component fx/advance-component (describe-with-selection 1))
             (select-second-leaf!)
+            (testing "Switching to the same resource's Text tab preserves the occurrence"
+              (vswap! component fx/advance-component
+                      (assoc (describe 1 false [1 2 3]) :selection [100]))
+              (is (nil? (fx/instance @component)))
+              (vswap! component fx/advance-component (describe-with-selection 1))
+              (is (= [[1 11 100]] (mapv :item-id-path (ui/selection tree)))))
             (vswap! component fx/advance-component (describe-with-selection 2))
             (select-second-leaf!)
             (let [host (StackPane. (into-array Node [tree]))
@@ -708,7 +715,7 @@
                 (vswap! component fx/advance-component (describe-with-selection 1))
                 (is (identical? skin (.getSkin tree)))
                 (is (= [[1 11 100]]
-                       (mapv (comp outline/entry-item-id-path :entry) (ui/selection tree))))
+                       (mapv :item-id-path (ui/selection tree))))
                 (.add children tree)
                 (.applyCss host)
                 (.layout host)
@@ -725,8 +732,7 @@
             (vreset! component (fx/create-component (describe-with-selection 1)))
             (is (not (identical? tree-before-close (fx/instance @component)))))
           (is (= [[1 10 100]]
-                 (mapv (comp outline/entry-item-id-path :entry)
-                       (ui/selection (fx/instance @component)))))
+                 (mapv :item-id-path (ui/selection (fx/instance @component)))))
           (finally
             (when-let [mounted @component]
               (fx/delete-component mounted))))))))
@@ -750,6 +756,7 @@
           describe
           (fn describe [visible mounted]
             {:fx/type panes/layout
+             :on-pane-selected fn/constantly-nil
              :panes [{:id :outline
                       :title "Outline"
                       :location :right-top
@@ -757,7 +764,6 @@
                                       {:fx/type fx/ext-state
                                        :initial-state 42
                                        :desc {:fx/type content :visible visible}})}]
-             :hidden #{}
              :localization test-util/localization
              :prefs prefs
              :assets-split left

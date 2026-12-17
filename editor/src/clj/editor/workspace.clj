@@ -732,7 +732,8 @@ ordinary paths."
   ;; there are no concurrent graph system mutations. However, we could still end
   ;; up in a somewhat inconsistent state since the load-fn can perform mutations
   ;; outside the system, but this is probably better than nothing.
-  (let [system-snapshot (g/clone-system)
+  ;; Keep the live observer and ID generators across rollback.
+  (let [system-snapshot @g/*the-system*
         undo-stack-revisions-before (g/undo-stack-revisions)]
     (try
       (let [plugin-fn (load-string (slurp resource))]

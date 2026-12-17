@@ -438,8 +438,10 @@
     (fn [f]
       (reify ChangeListener
         (changed [_ observable-value _ v]
-          (f {:window (.getWindow (.getScene ^Node (.getBean ^ReadOnlyProperty observable-value)))
-              :value v}))))))
+          ;; Controls can lose focus or change value while detached.
+          (let [^Node node (.getBean ^ReadOnlyProperty observable-value)]
+            (when-let [window (some-> node .getScene .getWindow)]
+              (f {:window window :value v}))))))))
 
 (def ^:private ext-with-extra-check-box-props
   (fx/make-ext-with-props
@@ -1200,6 +1202,7 @@
     (fn hook-fn [& lua-args]
       (let [component-atom (or *current-component-atom*
                                (throw (LuaError. (format "Cannot use '%s' hook outside of component functions" (:name hook)))))
+
             evaluation-context (ui/lifecycle-evaluation-context)
             {:keys [current-hook-index mode] :as current-state} @component-atom
             new-state (case mode

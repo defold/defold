@@ -68,6 +68,7 @@
            [javafx.application Platform]
            [javafx.beans Observable]
            [javafx.beans.binding Bindings]
+           [javafx.beans.property ReadOnlyProperty]
            [javafx.beans.value ChangeListener ObservableValue]
            [javafx.collections ObservableList]
            [javafx.css PseudoClass]
@@ -90,30 +91,21 @@
                       (g/endpoint-label endpoint)
                       (ui/lifecycle-evaluation-context)))
 
-(defn- subscribe-graph-value! [endpoint value-ref opts]
-  (let [request-render! (:fx.opt/request-render opts)]
-    (graph-observer/subscribe!
-      endpoint
-      (fn graph-value-changed [value]
-        (when-not (= @value-ref value)
-          (vreset! value-ref value)
-          (request-render!))))))
-
 (def ext-graph-value
   "Supplies a graph :endpoint's value to :desc under :key (default :value).
 
-  The tree must provide a scope via ui/ext-with-evaluation-context. Reads
-  synchronously on mount or endpoint replacement. Subsequent changes from the
-  app-view observer request a render."
+  The tree must provide a scope via ui/ext-with-evaluation-context. Read from
+  that scope on every advance, even when another change triggered the render
+  before the app-view observer delivered the invalidation."
   (reify fx.lifecycle/Lifecycle
     (create [_ {:keys [endpoint desc key] :or {key :value}} opts]
       (let [value (read-endpoint endpoint)
-            value-ref (volatile! value)
-            unsubscribe! (subscribe-graph-value! endpoint value-ref opts)]
+
+            unsubscribe!
+            (graph-observer/subscribe! endpoint (:fx.opt/request-render opts))]
         (try
           (with-meta
             {:endpoint endpoint
-             :value-ref value-ref
              :unsubscribe! unsubscribe!
              :child (fx.lifecycle/create fx.lifecycle/dynamic
                                          (some-> desc (assoc key value))
@@ -122,26 +114,21 @@
           (catch Throwable error
             (unsubscribe!)
             (throw error)))))
-    (advance [_ {:keys [endpoint value-ref child unsubscribe!] :as component}
+    (advance [_ {:keys [endpoint child unsubscribe!] :as component}
               {next-endpoint :endpoint :keys [desc key] :or {key :value}}
               opts]
-      (let [endpoint-changed (not= endpoint next-endpoint)
+      (let [value (read-endpoint next-endpoint)
 
-            value
-            (if endpoint-changed (read-endpoint next-endpoint) @value-ref)
-
-            ;; Queued renders can originate in the child with the same value.
             next-child
             (fx.lifecycle/advance fx.lifecycle/dynamic
                                   child
                                   (some-> desc (assoc key value))
                                   opts)]
-        (if-not endpoint-changed
+        (if (= endpoint next-endpoint)
           (assoc component :child next-child)
           (let [unsubscribe-next!
-                (subscribe-graph-value! next-endpoint value-ref opts)]
+                (graph-observer/subscribe! next-endpoint (:fx.opt/request-render opts))]
             (unsubscribe!)
-            (vreset! value-ref value)
             (assoc component
               :endpoint next-endpoint
               :child next-child
@@ -1477,12 +1464,26 @@
 
       nil)))
 
-(defn- handle-value-field-focused-changed [edit text swap-state on-value-changed to-value focused]
-  (when (and (not focused) (not= edit text))
-    (if-some [value (to-value edit)]
-      (do (swap-state #(-> % (assoc :value value) (dissoc :edit)))
-          (when on-value-changed (on-value-changed value)))
-      (swap-state dissoc :edit))))
+(defn- value-field-focus-listener [edit text swap-state on-value-changed to-value]
+  ;; Losing focus normally commits the edit, but cancels it if the field is
+  ;; detached. Detachment alone can be temporary and leave focus intact.
+  ;; We use a JavaFX listener so cancellation works even when cljfx suppresses
+  ;; callbacks during rendering.
+  (reify ChangeListener
+    (changed [_ observable _ focused]
+      (when-not focused
+        (let [^Node field (.getBean ^ReadOnlyProperty observable)]
+          (cond
+            (nil? (.getScene field))
+            (swap-state dissoc :edit)
+
+            (and (not fx.lifecycle/*in-progress?*) (not= edit text))
+            (if-some [value (to-value edit)]
+              (do
+                (swap-state #(-> % (assoc :value value) (dissoc :edit)))
+                (when on-value-changed
+                  (on-value-changed value)))
+              (swap-state dissoc :edit))))))))
 
 (def ^:private prop-value-field-text
   (fx.prop/make
@@ -1534,7 +1535,7 @@
         (assoc :fx/type component
                :on-text-changed #(swap-state assoc :edit %)
                :on-key-pressed #(handle-value-field-key-pressed text swap-state on-value-changed on-invalid-value to-value commit-on-enter %)
-               :on-focused-changed #(handle-value-field-focused-changed edit text swap-state on-value-changed to-value %)
+               :on-focused-changed (value-field-focus-listener edit text swap-state on-value-changed to-value)
                prop-value-field-text edit
                prop-select-all-text-on-click true)
         (cond-> hover-overlay

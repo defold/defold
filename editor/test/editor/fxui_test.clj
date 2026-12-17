@@ -20,7 +20,60 @@
             [editor.fxui :as fxui]
             [editor.ui :as ui]
             [util.coll :as coll])
-  (:import [javafx.beans.property SimpleStringProperty]))
+  (:import [com.sun.javafx.stage WindowHelper]
+           [javafx.beans.property SimpleStringProperty]
+           [javafx.scene Scene]
+           [javafx.scene.control TextField]
+           [javafx.scene.layout Pane]
+           [javafx.stage Stage]))
+
+;; Hiding Properties with F8 must discard the draft. Moving a focused field
+;; between parents must preserve it until ordinary focus loss commits it.
+(deftest value-field-focus-loss-test
+  (ui/run-now
+    (let [commits (atom [])
+          root (Pane.)
+          parent (Pane.)
+          stage (Stage.)
+
+          desc
+          {:fx/type fxui/value-field
+           :value "original"
+           :on-value-changed #(swap! commits conj %)}
+
+          component (volatile! (fx/create-component desc))
+          ^TextField field (fx/instance @component)]
+      (try
+        (.setScene stage (Scene. root))
+        ;; Exercise JavaFX focus changes without taking desktop focus.
+        (WindowHelper/setFocused stage true)
+        (.add (.getChildren root) parent)
+        (doseq [rendering [true false]]
+          (.add (.getChildren root) field)
+          (.requestFocus field)
+          (is (.isFocused field))
+          (.setText field "discard")
+          (vswap! component fx/advance-component desc)
+          (binding [fx.lifecycle/*in-progress?* rendering]
+            (.remove (.getChildren root) field)
+            (.requestFocus root))
+          (vswap! component fx/advance-component desc)
+          (is (= "original" (.getText field)))
+          (is (coll/empty? @commits)))
+        (.add (.getChildren root) field)
+        (.requestFocus field)
+        (.setText field "keep")
+        (vswap! component fx/advance-component desc)
+        (.remove (.getChildren root) field)
+        (.add (.getChildren parent) field)
+        (vswap! component fx/advance-component desc)
+        (is (.isFocused field))
+        (is (= "keep" (.getText field)))
+        (.requestFocus root)
+        (is (= ["keep"] @commits))
+        (finally
+          (WindowHelper/setFocused stage false)
+          (fx/delete-component @component))))))
 
 ;; Inputs reconcile by key and remain mounted independently of the dependent
 ;; description, which receives nil and false instances without filtering.

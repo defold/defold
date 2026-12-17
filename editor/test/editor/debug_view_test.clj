@@ -77,12 +77,16 @@
                                       {:resource script :row 2 :condition " " :enabled true}])
           _ (g/transact (g/connect breakpoints :breakpoints project :breakpoints))
           changes (LinkedBlockingQueue.)
+          pane-requests (atom [])
           ^ListView call-stack (ui/run-now (ListView.))
           ^TreeView variables (ui/run-now (debugger-variables/make-view!))
           view (g/make-node! debug-view/DebugView
                  :call-stack-view call-stack
                  :variables-view variables
-                 :state-changed-fn (fn [_] (.add changes true)))
+                 :state-changed-fn (fn state-changed! [panes]
+                                     (when panes
+                                       (swap! pane-requests conj panes))
+                                     (.add changes true)))
 
           pane-definitions (debug-view/pane-definitions view)
 
@@ -114,6 +118,8 @@
             (is (false? (get-in (coll/first-where #(= "attach" (:command %)) @requests) [:arguments :stopOnEntry])))
             (dap/control! first-session "pause")
             (await-state! changes #(g/with-auto-evaluation-context ec (debug-view/suspended? view ec)))
+            (testing "Connecting only reveals Console until execution suspends"
+              (is (= [[:console] [:call-stack :variables :console]] @pane-requests)))
             (is (= #{:call-stack :variables} (visible-pane-ids)))
             (ui/run-now
               (g/node-value view :update-call-stack)

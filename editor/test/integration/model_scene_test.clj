@@ -303,19 +303,19 @@
                     mesh-group-row
                     (-> decorated-outline :outline :children first)
 
-                    mesh-group-entry (-> mesh-group-row :value :entry)
+                    mesh-group (:value mesh-group-row)
 
-                    mesh-entry (-> mesh-group-row :children first :value :entry)
+                    mesh (-> mesh-group-row :children first :value)
 
-                    mesh-node-id (-> mesh-entry :item :node-id)]
-                (doseq [[label selected-entry] [["Mesh" mesh-entry] ["Meshes group" mesh-group-entry]]]
+                    mesh-node-id (-> mesh :item :node-id)]
+                (doseq [[label selected-row] [["Mesh" mesh] ["Meshes group" mesh-group]]]
                   (testing label
                     (doseq [hidden [false true false]]
                       (let [render-data (scene/produce-scene-render-data
                                           {:scene preview-scene
-                                           :selection [(-> selected-entry :item :node-id)]
+                                           :selection [(-> selected-row :item :node-id)]
                                            :hidden-renderable-tags #{}
-                                           :hidden-node-outline-key-paths (if hidden #{(:node-outline-key-path selected-entry)} #{})
+                                           :hidden-node-outline-key-paths (if hidden #{(:node-outline-key-path selected-row)} #{})
                                            :local-camera (camera/make-camera)})]
                         (doseq [render-pass [pass/opaque pass/opaque-selection]]
                           (is (= (if hidden 0 2)

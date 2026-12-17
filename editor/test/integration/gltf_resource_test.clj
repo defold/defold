@@ -634,7 +634,7 @@
   (with-ktx2-project
     (fn [_project-path _workspace project]
       (let [app-view (test-util/setup-app-view! project)
-            outline-view (outline-view/make-outline-view project app-view test-util/localization)
+            outline-view (outline-view/make-outline-view)
             scene-visibility (scene-visibility/make-scene-visibility-node! nil app-view)
             command-contexts [(handler/->context :workbench {:scene-visibility scene-visibility})]]
         (g/transact

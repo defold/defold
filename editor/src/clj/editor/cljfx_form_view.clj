@@ -49,7 +49,6 @@
             [editor.form :as form]
             [editor.fxui :as fxui]
             [editor.fxui.combo-box :as fxui.combo-box]
-            [editor.graph-observer :as graph-observer]
             [editor.handler :as handler]
             [editor.icons :as icons]
             [editor.localization :as localization]
@@ -2017,13 +2016,32 @@
 
 ;; endregion
 
+(defn- form-error-view [{:keys [parent exception caught]}]
+  (when caught
+    (error-reporting/report-exception! exception))
+  {:fx/type fxui/ext-with-anchor-pane-props
+   :desc {:fx/type ui/ext-value :value parent}
+   :props {:children [{:fx/type fxui/scroll
+                       :id "scroll-pane"
+                       :anchor-pane/top 0
+                       :anchor-pane/right 0
+                       :anchor-pane/bottom 0
+                       :anchor-pane/left 0
+                       :content {:fx/type fxui/paragraph
+                                 :padding 12
+                                 :alignment :top-left
+                                 :color :error
+                                 :text (or (ex-message exception) (.getSimpleName (class exception)))}}]}})
+
 (ui/defc ^:private form-view
   {:compose [{:fx/type ui/ext-with-evaluation-context}
              {:fx/type fxui/ext-graph-value
               :endpoint (:form-state-endpoint props)
               :key :form-state}
              {:fx/type fx/ext-set-env :env {:prefs (:prefs props)}}
-             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
+             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}
+             {:fx/type fxui/ext-error-boundary
+              :catch {:fx/type form-error-view :parent (:parent props)}}]}
   [{:keys [parent form-state resource-string-converter localization-state project]}]
   (let [{:keys [form-data ui-state]} form-state
         {:keys [sections values group-order default-section-name]} form-data
@@ -2162,11 +2180,6 @@
         (g/make-nodes [view CljfxFormView]
           (g/connect resource-node :form-data view :form-data))))))
 
-(defn- wrap-refresh [handle-event!]
-  (fn handle-form-event! [event]
-    (handle-event! event)
-    (graph-observer/refresh!)))
-
 (defn- make-form-view [parent resource-node {:keys [tab workspace project prefs localization] :as opts}]
   (let [view-id (make-form-view-node! resource-node)
 
@@ -2179,7 +2192,7 @@
            :prefs prefs
            :localization localization
            :resource-string-converter (make-resource-string-converter workspace)}
-          {:fx.opt/map-event-handler (wrap-refresh (make-form-event-handler view-id parent opts))
+          {:fx.opt/map-event-handler (make-form-event-handler view-id parent opts)
            :fx.opt/error-handler error-reporting/report-exception!})]
     (ui/on-closed! tab (fn dispose-form-view! [_]
                          ;; dispose the state to e.g. unwatch the localization

@@ -667,7 +667,7 @@
     (when-let [r (g/with-auto-evaluation-context evaluation-context
                    (selected-or-active-resource selection active-resource evaluation-context))]
       (let [scene (.getScene ^Stage main-stage)]
-        (app-view/show-panes! scene :assets)
+        (app-view/show-panes! scene [:assets] :user-selection true)
         (when-let [tree-item (select-resource! asset-browser r)]
           (let [^TreeView tree-view (g/node-value asset-browser :raw-tree-view)
                 selection-model (.getSelectionModel tree-view)]

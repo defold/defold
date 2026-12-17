@@ -51,7 +51,6 @@
            [javafx.scene Parent]
            [javafx.scene.control Button ListView TextField TreeView]
            [javafx.scene.input KeyCode KeyEvent]
-           [javafx.scene.layout GridPane]
            [org.apache.commons.io FilenameUtils]))
 
 (set! *warn-on-reflection* true)
@@ -410,11 +409,11 @@
   debug-view)
 
 (defn make-view!
-  [app-view project console-view open-resource-fn state-changed-fn localization]
-  (let [console-grid-pane
-        (ui/closest-node-of-type GridPane (g/node-value console-view :canvas))
-        call-stack-view (doto (ListView.)
-                          (.setId "debugger-call-stack"))
+  [app-view project console-grid-pane open-resource-fn state-changed-fn localization]
+  (let [call-stack-view
+        (doto (ListView.)
+          (.setId "debugger-call-stack"))
+
         variables-view (debugger-variables/make-view!)
         view-id (first
                   (g/tx-nodes-added
@@ -430,9 +429,9 @@
     (ui/timer-start! timer)
     view-id))
 
-(defn- state-changed! [debug-view attention?]
+(defn- state-changed! [debug-view panes]
   (let [state-changed-fn (g/node-value debug-view :state-changed-fn)]
-    (state-changed-fn attention?)))
+    (state-changed-fn panes)))
 
 (defn- update-suspension-state!
   [debug-view debug-session snapshot]
@@ -446,7 +445,7 @@
             (g/transact
               {:undoable false}
               (g/set-property debug-view :suspension-state {:stack stack}))
-            (state-changed! debug-view true))))
+            (state-changed! debug-view [:call-stack :variables :console]))))
       (catch Exception exception
         (when (= snapshot (dap/suspension @debug-session))
           (console/append-console-entry! :eval-error (ex-message exception)))))))
@@ -456,7 +455,7 @@
   {:on-connected
    (fn on-connected [debug-session _snapshot]
      (when (identical? debug-session (g/node-value debug-view :debug-session))
-       (state-changed! debug-view true)))
+       (state-changed! debug-view [:console])))
 
    :on-suspended
    (fn on-suspended [debug-session snapshot _event]
@@ -470,7 +469,7 @@
        (g/transact
          {:undoable false}
          (g/set-property debug-view :suspension-state nil))
-       (state-changed! debug-view false)))
+       (state-changed! debug-view nil)))
 
    :on-invalidated
    (fn on-invalidated [debug-session _snapshot _event]
@@ -489,7 +488,7 @@
        (g/transact
          {:undoable false}
          (g/set-properties debug-view :debug-session nil :suspension-state nil))
-       (state-changed! debug-view false)))})
+       (state-changed! debug-view nil)))})
 
 (defn show-connect-failed-info! [^Exception exception workspace]
   (assert (ui/on-ui-thread?))
@@ -533,7 +532,7 @@
         :debug-session session
         :pending-debugger-start nil
         :suspension-state nil))
-    (state-changed! debug-view false)))
+    (state-changed! debug-view nil)))
 
 (defn start-debugger!
   [debug-view project target stop-on-entry]

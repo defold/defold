@@ -60,6 +60,7 @@
             [util.coll :as coll]
             [util.diff :as diff]
             [util.eduction :as e]
+            [util.fn :as fn]
             [util.http-client :as http]
             [util.http-server :as http-server]
             [util.path :as path])
@@ -69,7 +70,7 @@
            [java.util.concurrent CompletableFuture TimeUnit]
            [java.util.zip ZipEntry]
            [javafx.scene Node Scene]
-           [javafx.scene.control Button Labeled Tab]
+           [javafx.scene.control Button CheckBox Labeled Tab]
            [javafx.scene.layout StackPane]
            [javafx.stage Stage]
            [org.apache.commons.compress.archivers.zip ZipArchiveInputStream]
@@ -586,7 +587,6 @@ end")))
   (test-util/with-loaded-project
     (let [flip (atom nil)
           hide (atom false)
-          prefs (test-util/make-test-prefs)
 
           rt
           (rt/make
@@ -628,11 +628,11 @@ end")))
           describe
           (fn describe [path]
             {:fx/type panes/pane
+             :on-pane-selected fn/constantly-nil
              :id :test.nil
              :title "Optional pane"
              :location :bottom
              :localization-state @test-util/localization
-             :prefs prefs
              :content-desc ((:content pane)
                             {:contexts [(handler/->context :workbench
                                                            {:selection [(g/node-value (test-util/resource-node project path) :resource)]})]})})
@@ -664,6 +664,38 @@ end")))
         (ui/run-now (vswap! component fx/advance-component (describe "/game.project")))
         (is (= "2" (button-text)))
         (finally (ui/run-now (fx/delete-component @component)))))))
+
+;; A hidden region keeps its controls mounted. Updating a detached checkbox
+;; must not try to resolve a window for its change callback.
+(deftest detached-pane-check-box-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [rt (rt/make)
+
+            desc
+            {:fx/type ui-components/root-view
+             :workspace workspace
+             :localization test-util/localization
+             :desc {:fx/type ui-components/check-box-view
+                    :rt rt
+                    :value false
+                    :on_value_changed (rt/bind rt (rt/read "return nil"))}}
+
+            component (volatile! (fx/create-component desc))
+
+            ^CheckBox check-box
+            (.lookup ^Node (fx/instance @component) ".ext-check-box")
+
+            thread (Thread/currentThread)
+            handler (.getUncaughtExceptionHandler thread)]
+        (try
+          ;; JavaFX forwards listener exceptions to the thread's handler.
+          (.setUncaughtExceptionHandler thread (fn rethrow [_ error] (throw error)))
+          (vswap! component fx/advance-component (assoc-in desc [:desc :value] true))
+          (is (.isSelected check-box))
+          (finally
+            (.setUncaughtExceptionHandler thread handler)
+            (fx/delete-component @component)))))))
 
 ;; Region hiding preserves script component state and localization watches;
 ;; individual pane hiding unmounts the component and releases its watch.
@@ -721,7 +753,7 @@ end")))
             (ui/run-now (test-util/handler-run :window.toggle-pane contexts :test.counter))
             (is (ui/run-now (nil? (.lookup scene ".ext-label"))))
             (is (< (count (.getWatches ^IRef test-util/localization)) mounted-watches))))
-        (ui/run-now (app-view/show-panes! scene :test.counter))
+        (ui/run-now (app-view/show-panes! scene [:test.counter]))
         (is (= "2" (text)))
         (finally
           (ui/run-now (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))))))
@@ -1369,8 +1401,7 @@ scene.node.get_parent_succeeds=false
           outline-selection
           (ui/run-now
             (test-util/open-tab! project app-view "/main/main.collection")
-            (let [outline-view
-                  (outline-view/make-outline-view project app-view test-util/localization)]
+            (let [outline-view (outline-view/make-outline-view)]
               (g/transact
                 [(g/connect app-view :outline-selection outline-view :selection)
                  (g/connect resource-node :node-outline outline-view :active-outline)

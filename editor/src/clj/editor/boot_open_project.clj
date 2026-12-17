@@ -203,14 +203,14 @@
           notifications        (.lookup root "#notifications")
 
           scene-visibility     (scene-visibility/make-scene-visibility-node! prefs app-view)
-          outline-view         (outline-view/make-outline-view project app-view localization)
+          outline-view         (outline-view/make-outline-view)
 
           [asset-browser assets-pane]
           (asset-browser/make-asset-browser workspace prefs localization)
 
           open-resource        (partial app-view/open-resource! app-view prefs localization project)
 
-          [console-view console-pane dispose-console!]
+          [console-view console-pane console-grid-pane dispose-console!]
           (console/make-console! workspace scene open-resource prefs localization)
           _                    (shader/init-failure-line-reporter! console/append-console-line!)
 
@@ -235,13 +235,13 @@
           git                  (g/node-value changes-view :git)
           debug-view           (debug-view/make-view! app-view
                                                       project
-                                                      console-view
+                                                      console-grid-pane
                                                       open-resource
-                                                      (fn debugger-state-changed! [attention]
+                                                      (fn debugger-state-changed! [panes]
                                                         (ui/invalidate-menubar-item! ::debug-view/debug)
                                                         (ui/user-data! scene ::ui/refresh-requested? true)
-                                                        (when attention
-                                                          (app-view/show-panes! scene :call-stack :variables :console)))
+                                                        (when panes
+                                                          (app-view/show-panes! scene panes)))
                                                       localization)
 
           [breakpoints-view breakpoints-pane]
@@ -250,7 +250,11 @@
           pane-definitions
           (into [assets-pane changes-pane console-pane curve-pane build-pane search-pane breakpoints-pane
                  (code-view/structure-pane-definition)
-                 (outline-view/pane-definition outline-view)
+                 (outline-view/pane-definition
+                   outline-view
+                   {:project project
+                    :app-view app-view
+                    :localization localization})
                  (properties-view/pane-definition
                    properties-view
                    {:workspace workspace

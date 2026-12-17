@@ -1173,21 +1173,27 @@
       (map path->tree-item)
       (util/distinct-by tree-item-id-fn))))
 
-;; Returns the items that should be selected if the specified root items were deleted.
-(defn succeeding-selection [^TreeView tree-view root-items]
+(defn succeeding-selection-item
+  "Returns the TreeItem to select if the specified root items were deleted."
+  ^TreeItem [^TreeView tree-view root-items]
   (let [items (sort-by (fn [^TreeItem item] (.getRow tree-view item)) root-items)
         ^TreeItem last-item (last items)
-        indices (set (mapv (fn [^TreeItem item] (.getRow tree-view item)) root-items))
-        ^TreeItem next-item (if last-item
-                              (or (.nextSibling last-item)
-                                  (loop [^TreeItem item last-item]
-                                    (if-let [^TreeItem prev (.previousSibling item)]
-                                      (if (contains? indices (.getRow tree-view prev))
-                                        (recur prev)
-                                        prev)
-                                      (.getParent last-item))))
-                              (.getRoot tree-view))]
-    [(.getValue next-item)]))
+
+        indices
+        (coll/into-> root-items #{}
+          (map (fn [^TreeItem item] (.getRow tree-view item))))]
+    (if-not last-item
+      (.getRoot tree-view)
+      (or (.nextSibling last-item)
+          (loop [^TreeItem item last-item]
+            (if-let [^TreeItem prev (.previousSibling item)]
+              (if (contains? indices (.getRow tree-view prev))
+                (recur prev)
+                prev)
+              (.getParent last-item)))))))
+
+(defn succeeding-selection [tree-view root-items]
+  [(.getValue (succeeding-selection-item tree-view root-items))])
 
 (defn scroll-tree-view-to-encompass-selection!
   "Scrolls tree-view to show all items between first-index and last-index,

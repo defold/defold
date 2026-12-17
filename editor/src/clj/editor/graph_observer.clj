@@ -13,35 +13,21 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns editor.graph-observer
-  (:require [clojure.set :as set]
-            [dynamo.graph :as g]
+  (:require [dynamo.graph :as g]
             [editor.error-reporting :as error-reporting]
             [util.coll :as coll]))
 
-(def ^:private unread (Object.))
-
-(defn- read-value [endpoint evaluation-context]
-  (try
-    {:value (g/maybe-node-value (g/endpoint-node-id endpoint)
-                                (g/endpoint-label endpoint)
-                                evaluation-context)}
-    (catch Throwable error
-      {:error error})))
-
 (defn subscribe!
-  "Observes one endpoint and returns a disposer.
+  "Observes endpoint invalidations and returns a disposer.
 
-  Register and dispose from any thread. The app-view timer delivers the initial
-  value and updates on the JavaFX thread, outside graph evaluation. A delivery
-  already picked up may still run after disposal from another thread."
-  [endpoint on-value]
+  Register and dispose from any thread. The app-view timer calls on-invalidated
+  with no arguments on the JavaFX thread on the first refresh and after each
+  batch of invalidations. A callback already picked up may still run after
+  disposal from another thread."
+  [endpoint on-invalidated]
   (let [system-ref g/*the-system*
         subscription-id (Object.)
-
-        subscription
-        {:endpoint endpoint
-         :delivered-value unread
-         :on-value on-value}]
+        subscription {:endpoint endpoint :on-invalidated on-invalidated}]
     (swap! (:observer @system-ref)
            (fn register-subscription [state]
              (-> state
@@ -58,97 +44,34 @@
                    (coll/empty? subscriptions) (assoc :invalidate-counters nil)))))
       nil)))
 
-(defn- read-required? [pending invalidated? [id {:keys [endpoint]}]]
-  (or (contains? pending id)
-      (invalidated? endpoint)))
-
-(defn- read-batch [subscriptions pending invalidate-counters]
-  (g/with-auto-evaluation-context evaluation-context
-    (let [evaluated-counters
-          (g/evaluation-context-invalidate-counters evaluation-context)
-
-          invalidated?
-          (g/endpoint-invalidated-pred invalidate-counters evaluated-counters)]
-      [(coll/into-> subscriptions []
-         (filter (partial read-required? pending invalidated?))
-         (map (fn [[id {:keys [endpoint]}]]
-                (coll/pair id (read-value endpoint evaluation-context)))))
-       evaluated-counters])))
-
-(defn- deliver-value! [fx-observer delivered-values [id {:keys [value error]}]]
-  (if-let [{:keys [delivered-value on-value]} (get-in @fx-observer [:subscriptions id])]
-    (if error
-      (do
-        (error-reporting/report-exception! error)
-        delivered-values)
-      (try
-        (if (= delivered-value value)
-          delivered-values
-          (do
-            (on-value value)
-            (assoc delivered-values id value)))
-        (catch Throwable error
-          (error-reporting/report-exception! error)
-          (assoc delivered-values id unread))))
-    delivered-values))
-
-(defn- complete-drain! [fx-observer pending invalidate-counters delivered-values]
-  (swap! fx-observer
-         (fn complete-drain [{:keys [subscriptions] :as state}]
-           ;; Callbacks can dispose subscriptions before the batch commits.
-           (let [subscriptions
-                 (reduce-kv
-                   (fn remember-delivery [subscriptions id value]
-                     (if-let [subscription (get subscriptions id)]
-                       (assoc subscriptions id (assoc subscription :delivered-value value))
-                       subscriptions))
-                   subscriptions
-                   delivered-values)]
-             (-> state
-                 (update :pending set/difference pending)
-                 (assoc :subscriptions subscriptions
-                        :invalidate-counters (when (coll/not-empty subscriptions)
-                                               invalidate-counters)
-                        :draining false))))))
-
-(defn- drain!
-  "Re-evaluates invalidated subscriptions against one snapshot.
-
-  Delivers results after the evaluation context is closed. Changes made by
-  callbacks are picked up by the next drain. Runs on the JavaFX thread and
-  ignores nested drains."
-  []
-  (let [fx-observer (:observer @g/*the-system*)
-
-        {:keys [subscriptions pending invalidate-counters draining]}
-        @fx-observer]
-    (when (and (not draining) (coll/not-empty subscriptions))
-      (let [current-counters (g/invalidate-counters)
-            has-pending (coll/not-empty pending)]
-        (when (or has-pending
-                  (not (identical? invalidate-counters current-counters)))
-          (if-not (or has-pending
-                      (let [invalidated?
-                            (g/endpoint-invalidated-pred invalidate-counters current-counters)]
-                        (coll/any? (partial read-required? pending invalidated?)
-                                   subscriptions)))
-            (complete-drain! fx-observer pending current-counters {})
-            (do
-              (swap! fx-observer assoc :draining true)
-              (try
-                (let [[results evaluated-counters]
-                      (read-batch subscriptions pending invalidate-counters)
-
-                      delivered-values
-                      (reduce (partial deliver-value! fx-observer) {} results)]
-                  (complete-drain! fx-observer pending evaluated-counters delivered-values))
-                (catch Throwable error
-                  (swap! fx-observer assoc :draining false)
-                  (throw error)))))))))
-  nil)
+(defn- drain! []
+  (let [observer (:observer @g/*the-system*)
+        {:keys [subscriptions pending invalidate-counters draining]} @observer
+        current-counters (g/invalidate-counters)]
+    (when (and (not draining)
+               (coll/not-empty subscriptions)
+               (or (coll/not-empty pending)
+                   (not (identical? invalidate-counters current-counters))))
+      ;; Take the batch before notifying. New subscriptions and transactions
+      ;; made by callbacks belong to the next refresh.
+      (let [[{:keys [subscriptions pending invalidate-counters]}]
+            (swap-vals! observer assoc
+                        :draining true
+                        :pending #{}
+                        :invalidate-counters current-counters)]
+        (try
+          (let [invalidated?
+                (g/endpoint-invalidated-pred invalidate-counters current-counters)]
+            (doseq [[id {:keys [endpoint on-invalidated]}] subscriptions
+                    :when (or (contains? pending id) (invalidated? endpoint))
+                    :when (contains? (:subscriptions @observer) id)]
+              (error-reporting/catch-all!
+                (on-invalidated))))
+          (finally
+            (swap! observer assoc :draining false)))))))
 
 (defn refresh!
-  "Delivers changes to mounted UI subscriptions on the JavaFX thread."
+  "Delivers pending invalidations on the JavaFX thread. Ignores nested calls."
   []
   (error-reporting/catch-all!
     (drain!)))

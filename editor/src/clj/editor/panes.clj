@@ -38,14 +38,10 @@
    :right-bottom {:region :right :scope :workbench}
    :bottom {:region :bottom :scope :workbench}})
 
-(defn- select-pane! [prefs location id]
-  (when (and id (not= id (get (prefs/get prefs [:window :layout :selected-tabs]) location)))
-    (prefs/update! prefs [:window :layout :selected-tabs] assoc location id)))
-
 (ui/defc pane
   {:compose [{:fx/type fxui/ext-with-instances
               :inputs {:content (:content-desc props)}}]}
-  [{:keys [id title location instances localization-state prefs]}]
+  [{:keys [id title location instances localization-state on-pane-selected]}]
   (when-let [content (:content instances)]
     {:fx/type fx/ext-recreate-on-key-changed
      :key [id location]
@@ -55,7 +51,7 @@
             :closable false
             :on-selection-changed (fn pane-selection-changed [^Event event]
                                     (when (.isSelected ^Tab (.getSource event))
-                                      (select-pane! prefs location id)))
+                                      (on-pane-selected location id)))
             :content (if (instance? Node content)
                        {:fx/type ui/ext-value :value content}
                        {:fx/type fxui/paragraph
@@ -108,22 +104,24 @@
     (fx.mutator/setter set-region-visibility!)
     fx.lifecycle/scalar))
 
-(defn visible-by-location [panes instances hidden]
+(defn visible-by-location [panes instances]
   (reduce (fn [acc {:keys [id location]}]
-            (if (and (get instances id) (not (contains? hidden id)))
+            (if (get instances id)
               (update acc location (fnil conj []) id)
               acc))
           {}
           panes))
 
-(defn- location-desc [[location _] {:keys [visible instances prefs prefs-state]}]
+(defn- location-desc [[location _] {:keys [visible instances pane-selections]}]
   (let [ids (get visible location [])
-
-        saved-id
-        (get (prefs/get prefs-state prefs [:window :layout :selected-tabs]) location)
+        current-id (get-in pane-selections [:current location])
+        user-id (get-in pane-selections [:user location])
 
         selected-id
-        (if (.contains ^List ids saved-id) saved-id (first ids))]
+        (cond
+          (.contains ^List ids current-id) current-id
+          (.contains ^List ids user-id) user-id
+          :else (first ids))]
     {:fx/type fxui/ext-with-extra-props
      :desc {:fx/type fxui/tab-pane
             :style-class ["tab-pane" "pane-tabs"]
@@ -144,16 +142,16 @@
               :inputs (coll/pair-map-by :id
                                         #(assoc % :fx/type pane
                                                 :localization-state (:localization-state props)
-                                                :prefs (:prefs props))
+                                                :on-pane-selected (:on-pane-selected props))
                                         (:panes props))}
-             {:fx/type fx/ext-watcher :ref prefs/global-state :key :prefs-state}
              {:fx/type ui/ext-memo
               :fn visible-by-location
-              :args [(:panes props) (:instances props) (:hidden props)]
+              :args [(:panes props) (:instances props)]
               :key :visible}
              {:fx/type fxui/ext-with-instances
               :inputs (coll/pair-map-by key #(location-desc % props) locations)
-              :key :location-instances}]}
+              :key :location-instances}
+             {:fx/type fx/ext-watcher :ref prefs/global-state :key :prefs-state}]}
   [{:keys [hidden-regions prefs prefs-state assets-split right-split bottom-container regions visible location-instances]}]
   {:fx/type fx/ext-many
    :desc (vec

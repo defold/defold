@@ -868,6 +868,7 @@
           :title (localization/message "pane.console")
           :location :bottom
           :content (constantly {:fx/type ui/ext-value :value console-grid-pane})}
+         console-grid-pane
          (fn dispose-console! []
            (vreset! disposed true)
            (ui/timer-stop! consume-timer)

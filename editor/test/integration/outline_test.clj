@@ -21,6 +21,7 @@
             [editor.collection :as collection]
             [editor.game-object :as game-object]
             [editor.gl.pass :as pass]
+            [editor.graph-observer :as graph-observer]
             [editor.handler :as handler]
             [editor.localization :as localization]
             [editor.outline :as outline]
@@ -1036,8 +1037,8 @@
 
         {:keys [outline default-selected-node-id->node-id-paths default-node-id-path->expanded]}
         (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization [])]
-    (is (nil? (outline/entry-selection-id (-> outline :value :entry))))
-    (is (= [nil] (-> outline :value :entry :item-id-path)))
+    (is (nil? (peek (-> outline :value :item-id-path))))
+    (is (= [nil] (-> outline :value :item-id-path)))
     (is (= [] (:children outline)))
     (is (= {} default-selected-node-id->node-id-paths))
     (is (= {[nil] true} default-node-id-path->expanded))))
@@ -1096,17 +1097,17 @@
 
             [sibling other-sibling parent] (:children decorated-outline)
             tip (first (:children parent))]
-        (is (= ["sibling" "parent"] (mapv #(-> % :value :entry :item :node-outline-key) [sibling parent])))
-        (is (= [2 2] (mapv #(-> % :value :entry :item :node-id) [sibling parent])))
+        (is (= ["sibling" "parent"] (mapv #(-> % :value :item :node-outline-key) [sibling parent])))
+        (is (= [2 2] (mapv #(-> % :value :item :node-id) [sibling parent])))
         (is (= (outline/->OutlineEntrySelection 2 ["parent" "tip"])
-               (outline/entry-selection-id (-> tip :value :entry))))
-        (is (identical? claimed-outline (-> decorated-outline :value :entry :item)))
-        (is (= [2 "parent" "tip"] (-> tip :value :entry :node-outline-key-path)))
-        (is (identical? (-> parent :value :entry) (-> tip :value :entry :parent)))
-        (is (identical? (-> entry-tree outline/tree-item-children (nth 1) outline/tree-item-entry)
-                        (-> sibling :value :entry)))
-        (is (identical? (-> entry-tree outline/tree-item-children (nth 2) outline/tree-item-entry)
-                        (-> other-sibling :value :entry)))))))
+               (peek (-> tip :value :item-id-path))))
+        (is (identical? claimed-outline (-> decorated-outline :value :item)))
+        (is (= [2 "parent" "tip"] (-> tip :value :node-outline-key-path)))
+        (is (= (-> parent :value :item-id-path) (pop (-> tip :value :item-id-path))))
+        (doseq [[index row] [[1 sibling] [2 other-sibling]]]
+          (let [entry
+                (-> entry-tree outline/tree-item-children (nth index) outline/tree-item-entry)]
+            (is (identical? (outline/entry-item-id-path entry) (-> row :value :item-id-path)))))))))
 
 (g/defnode SharedSceneOutlineNode
   (inherits SharedOutlineNode)
@@ -1149,20 +1150,21 @@
               (:outline (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization []))
 
               group-row (first (:children decorated-outline))
-              group (-> group-row :value :entry)
-              ordinary-child (-> group-row :children first :value :entry)
+              group (:value group-row)
+              group-selection-id (peek (:item-id-path group))
+              ordinary-child (-> group-row :children first :value)
               render-data (scene/produce-scene-render-data
                             {:scene (g/node-value instance :scene)
-                             :selection [(outline/entry-selection-id group)]
+                             :selection [group-selection-id]
                              :hidden-renderable-tags #{}
                              :hidden-node-outline-key-paths #{}
                              :local-camera (camera/make-camera)})]
           (is (= instance (-> group :item :node-id)))
-          (is (= (outline/->OutlineEntrySelection instance ["group"]) (outline/entry-selection-id group)))
+          (is (= (outline/->OutlineEntrySelection instance ["group"]) group-selection-id))
           (is (= child (-> ordinary-child :item :node-id)))
-          (is (= child (outline/entry-selection-id ordinary-child)))
+          (is (= child (peek (:item-id-path ordinary-child))))
           (is (= #{["group"]} (g/node-value visibility :outline-name-paths)))
-          (is (= [(outline/entry-selection-id group)] (mapv :selection-id (:selected-renderables render-data))))
+          (is (= [group-selection-id] (mapv :selection-id (:selected-renderables render-data))))
           (is (= #{instance}
                  (coll/into-> (get-in render-data [:renderables pass/selection]) #{}
                    (map :picking-node-id))))
@@ -1170,6 +1172,127 @@
 
 (g/defnode OutlineCopyState
   (property selection g/Any (default [])))
+
+(defn- outline-pane-desc [project app-view outline-view]
+  (let [pane
+        (outline-view/pane-definition
+          outline-view
+          {:project project :app-view app-view :localization test-util/localization})]
+    {:fx/type ui/ext-with-evaluation-context
+     :desc ((:content pane) {})}))
+
+;; The mounted Outline must reflect graph changes such as validation results
+;; without a user event requesting another pane layout.
+(deftest outline-observes-graph-changes
+  (test-util/with-loaded-project
+    (let [outline-view (outline-view/make-outline-view)
+
+          root
+          (first
+            (g/tx-nodes-added
+              (g/transact
+                (g/make-nodes [root [SharedOutlineNode :name "Before"]]
+                  (g/connect root :node-outline outline-view :active-outline)
+                  (g/connect root :_node-id outline-view :active-resource-node)))))
+
+          component
+          (ui/run-now
+            (fx/create-component (outline-pane-desc project app-view outline-view)))
+
+          ^TreeView tree (fx/instance component)]
+      (try
+        (ui/run-now
+          (graph-observer/refresh!)
+          (is (= "Before" (-> tree .getRoot .getValue :item :label)))
+          (g/set-property! root :name "After")
+          (graph-observer/refresh!))
+        (ui/run-now
+          (is (= "After" (-> tree .getRoot .getValue :item :label))))
+        (finally
+          (ui/run-now
+            (fx/delete-component component)))))))
+
+(defn- outline-tree-desc [project app-view outline-view open-resource-nodes]
+  (assoc (g/node-value outline-view :outline-info)
+    :fx/type outline-view/outline-tree-view
+    :project project
+    :app-view app-view
+    :outline-view outline-view
+    :localization test-util/localization
+    :open-resource-nodes open-resource-nodes))
+
+;; Opening a GUI as text first must leave the scene root expanded by default.
+;; Switching back to text must still preserve a manual collapse.
+(deftest outline-expansion-after-text-view-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [gui (test-util/resource-node project "/gui/empty.gui")
+            outline-view (outline-view/make-outline-view)]
+        (g/transact (g/connect gui :_node-id outline-view :active-resource-node))
+        (let [text-desc (outline-tree-desc project app-view outline-view [gui])
+              component (volatile! (fx/create-component text-desc))]
+          (try
+            (g/transact (g/connect gui :node-outline outline-view :active-outline))
+            (let [scene-desc
+                  (outline-tree-desc project app-view outline-view [gui])
+
+                  ^TreeView tree
+                  (fx/instance (vswap! component fx/advance-component scene-desc))]
+              (is (.isExpanded (.getRoot tree)))
+              (.setExpanded (.getRoot tree) false)
+              (vswap! component fx/advance-component text-desc)
+              (vswap! component fx/advance-component scene-desc)
+              (is (false? (.isExpanded (.getRoot tree)))))
+            (finally
+              (fx/delete-component @component))))))))
+
+;; Renaming a sibling must leave unchanged row values intact. The preceding row
+;; selected after deletion must still expose the updated parent and siblings.
+(deftest outline-sibling-rename-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [outline-view (outline-view/make-outline-view)
+
+            [root first-child last-child]
+            (g/tx-nodes-added
+              (g/transact
+                (g/make-nodes [root [SharedOutlineNode :name "Root"]
+                               first-child [SharedOutlineNode :name "First"]
+                               last-child [SharedOutlineNode :name "Last"]
+                               state [OutlineCopyState :selection [last-child]]]
+                  (attach-shared-outline-node root first-child)
+                  (attach-shared-outline-node root last-child)
+                  (g/connect root :node-outline outline-view :active-outline)
+                  (g/connect root :_node-id outline-view :active-resource-node)
+                  (g/connect state :selection outline-view :selection))))
+
+            describe
+            (fn describe []
+              (outline-tree-desc project app-view outline-view [root]))
+
+            component (volatile! (fx/create-component (describe)))
+            ^TreeView tree (fx/instance @component)
+            selection-provider (:selection-provider (ui/context tree))
+            ^TreeItem group (first (.getChildren (.getRoot tree)))
+            children (.getChildren group)
+            first-value (.getValue ^TreeItem (first children))]
+        (try
+          (g/set-property! last-child :name "Renamed")
+          (vswap! component fx/advance-component (describe))
+          (is (identical? first-value (.getValue ^TreeItem (first children))))
+          (is (= "Renamed" (-> ^TreeItem (second children) .getValue :item :label)))
+          (is (= [first-value] (ui/succeeding-selection tree [(second children)])))
+          (g/with-auto-evaluation-context evaluation-context
+            (let [[selected]
+                  (handler/selection selection-provider evaluation-context)
+
+                  [successor]
+                  (handler/succeeding-selection selection-provider evaluation-context)]
+              (is (= last-child (outline/entry-selection-id selected)))
+              (is (= first-child (outline/entry-selection-id successor)))
+              (is (= (outline/entry-parent selected) (outline/entry-parent successor)))))
+          (finally
+            (fx/delete-component @component)))))))
 
 ;; The displayed selection and command target use source order for the fallback
 ;; even in a sorted tree. An explicit occurrence survives while its path exists.
@@ -1192,12 +1315,11 @@
                   (attach-shared-outline-node apple child)
                   (attach-shared-outline-node mango child))))
 
-            outline-view
-            (outline-view/make-outline-view project app-view test-util/localization)
+            outline-view (outline-view/make-outline-view)
 
             pane-content-desc
             (fn pane-content-desc []
-              (assoc (g/node-value outline-view :pane-content-desc) :open-resource-nodes [root]))
+              (outline-tree-desc project app-view outline-view [root]))
 
             command-paths
             (fn command-paths []
@@ -1206,7 +1328,7 @@
 
             visible-paths
             (fn visible-paths [tree]
-              (mapv (comp outline/entry-node-outline-key-path :entry) (ui/selection tree)))
+              (mapv :node-outline-key-path (ui/selection tree)))
 
             zebra-path [root "group" "Zebra" "group" "Child"]
             apple-path [root "group" "Apple" "group" "Child"]]
@@ -1224,7 +1346,7 @@
                   ^TreeItem apple-group (first (.getChildren apple-row))
                   ^TreeItem apple-child (first (.getChildren apple-group))]
               (is (= ["Apple" "Mango" "Zebra"]
-                     (mapv #(-> ^TreeItem % .getValue :entry outline/entry-item :label)
+                     (mapv #(-> ^TreeItem % .getValue :item :label)
                            (.getChildren group))))
               (is (= [zebra-path] (visible-paths tree) (command-paths)))
               (.setExpanded apple-row true)
@@ -1259,7 +1381,8 @@
                 (attach-shared-outline-node first-parent child)
                 (attach-shared-outline-node second-parent child)
                 (g/connect selection-state :selection outline-view :selection)
-                (g/connect root :node-outline outline-view :active-outline))))
+                (g/connect root :node-outline outline-view :active-outline)
+                (g/connect root :_node-id outline-view :active-resource-node))))
 
           root-group (outline/->OutlineEntrySelection root ["group"])
           first-group (outline/->OutlineEntrySelection first-parent ["group"])
@@ -1267,16 +1390,18 @@
           child-group (outline/->OutlineEntrySelection child ["group"])
           source-path [root root-group second-parent second-group child]
 
-          entry-tree (g/node-value outline-view :entry-tree)
-
-          visible-outline
-          (:outline (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization []))
-
           entries-by-path
-          (coll/into-> [visible-outline] {}
-            (coll/tree-xf :children :children)
-            (map (comp :entry :value))
-            (coll/pair-map-by :item-id-path))
+          (ui/run-now
+            (let [component
+                  (fx/create-component (outline-tree-desc project app-view outline-view [root]))
+
+                  ^TreeView tree (fx/instance component)]
+              (try
+                (coll/into-> (ui/tree-item-seq (.getRoot tree)) {}
+                  (map outline-view/tree-item-entry)
+                  (coll/pair-map-by outline/entry-item-id-path))
+                (finally
+                  (fx/delete-component component)))))
 
           source-row (entries-by-path source-path)
           source-descendant (entries-by-path (conj source-path child-group))
@@ -1287,7 +1412,7 @@
       (g/transact
         [(g/set-property selection-state :selection [child])
          (g/set-property outline-view :tree-selection-paths #{source-path})])
-      (is (identical? source-row (first (g/node-value outline-view :selected-root-entries))))
+      (is (= source-row (first (g/node-value outline-view :selected-root-entries))))
 
       ;; Keep the visible targets from before the rename while the graph
       ;; supplies the renamed source at the same path.
@@ -1352,8 +1477,7 @@
             child (:node-id child-item)
             alternate-child (-> child-item :alt-outline :node-id)
 
-            outline-view
-            (outline-view/make-outline-view project app-view test-util/localization)
+            outline-view (outline-view/make-outline-view)
 
             state
             (first (g/tx-nodes-added
@@ -1364,7 +1488,7 @@
                          (g/connect root :_node-id outline-view :active-resource-node)))))
 
             component
-            (fx/create-component (g/node-value outline-view :pane-content-desc))]
+            (fx/create-component (outline-pane-desc project app-view outline-view))]
         (try
           (let [{:keys [selection-provider adapters]}
                 (ui/context (fx/instance component))]
@@ -1429,8 +1553,7 @@
                       (attach-shared-outline-node first-parent child)
                       (attach-shared-outline-node second-parent child))))
 
-                outline-view
-                (outline-view/make-outline-view project app-view test-util/localization)
+                outline-view (outline-view/make-outline-view)
 
                 _ (g/transact
                     [(g/connect state :selection outline-view :selection)
@@ -1439,7 +1562,7 @@
 
                 pane-content-desc
                 (fn pane-content-desc []
-                  (assoc (g/node-value outline-view :pane-content-desc) :open-resource-nodes [root state]))
+                  (outline-tree-desc project app-view outline-view [root state]))
 
                 component
                 (volatile! (fx/create-component (pane-content-desc)))
@@ -1468,7 +1591,7 @@
 
                 visible-paths
                 (fn visible-paths []
-                  (mapv (comp outline/entry-node-outline-key-path :entry) (ui/selection (fx/instance @component))))
+                  (mapv :node-outline-key-path (ui/selection (fx/instance @component))))
 
                 second-path [root "group" "Second" "group" "Child"]
                 first-path [root "group" "First" "group" "Child"]

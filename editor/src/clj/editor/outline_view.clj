@@ -59,19 +59,19 @@
 ;;
 ;;   JavaFX TreeItem
 ;;     value = OutlineViewRow
-;;       entry = OutlineEntry
-;;         item = OutlineData
-;;           {:node-id 3
-;;            :node-outline-key "sprite"
-;;            ...}
-;;         parent = the OutlineEntry for "go"
-;;         item-id-path = [1 2 3]
-;;         node-outline-key-path = [1 "go" "sprite"]
+;;       item = OutlineData
+;;         {:node-id 3
+;;          :node-outline-key "sprite"
+;;          ...}
+;;       item-id-path = [1 2 3]
+;;       node-outline-key-path = [1 "go" "sprite"]
 ;;       hideable = true
 ;;       hidden = false
 ;;       ...
 ;;     children = [...]
-(defonce/record OutlineViewRow [^OutlineEntry entry
+(defonce/record OutlineViewRow [item
+                                item-id-path
+                                node-outline-key-path
                                 parent-reference
                                 child-error
                                 child-overridden
@@ -79,13 +79,17 @@
                                 hidden-parent
                                 hidden])
 
-(definline ^:private row-entry
-  ^OutlineEntry [^OutlineViewRow row]
-  `(.-entry ~(with-meta row {:tag `OutlineViewRow})))
-
-(defn- tree-item-entry
+;; Keep the parent chain out of row equality. The parent item holds all
+;; siblings, which would otherwise be compared again for every row.
+(defn tree-item-entry
+  "Reconstruct an OutlineEntry from a displayed row and its current ancestors."
   ^OutlineEntry [^TreeItem tree-item]
-  (-> tree-item .getValue row-entry))
+  (let [^OutlineViewRow row (.getValue tree-item)]
+    (outline/->OutlineEntry
+      (.-item row)
+      (some-> tree-item .getParent tree-item-entry)
+      (.-item-id-path row)
+      (.-node-outline-key-path row))))
 
 (defn- auto-expand [selected-node-id->node-id-paths]
   (->> selected-node-id->node-id-paths
@@ -96,9 +100,6 @@
            (assoc! acc node-id-path true))
          (transient {}))
        persistent!))
-
-(defn- selected-paths-by-id [entries]
-  (util/group-into {} #{} outline/entry-selection-id outline/entry-item-id-path entries))
 
 (defn decorate-outline [entry-tree hidden-node-outline-key-paths outline-name-paths localization-state default-selected-entries]
   (if-not entry-tree
@@ -128,13 +129,13 @@
                     child-error
                     (coll/any? (fn [{:keys [^OutlineViewRow value]}]
                                  (or (.-child-error value)
-                                     (-> value row-entry outline/entry-item :outline-error?)))
+                                     (-> value .-item :outline-error?)))
                                children)
 
                     child-overridden
                     (coll/any? (fn [{:keys [^OutlineViewRow value]}]
                                  (or (.-child-overridden value)
-                                     (-> value row-entry outline/entry-item :outline-overridden?)))
+                                     (-> value .-item :outline-overridden?)))
                                children)
 
                     hideable
@@ -145,7 +146,9 @@
 
                     hidden
                     (contains? hidden-node-outline-key-paths node-outline-key-path)]
-                {:value (->OutlineViewRow entry
+                {:value (->OutlineViewRow item
+                                          (outline/entry-item-id-path entry)
+                                          node-outline-key-path
                                           parent-reference
                                           child-error
                                           child-overridden
@@ -158,19 +161,20 @@
               entry-tree
               (-> entry-tree outline/tree-item-entry outline/entry-item :outline-reference?))
 
-            default-selection (selected-paths-by-id default-selected-entries)
+            default-selection
+            (util/group-into {} #{} outline/entry-selection-id outline/entry-item-id-path default-selected-entries)
 
             full-expanded
             (coll/into-> [outline] {}
               (coll/tree-xf :children :children)
-              (map #(coll/pair (-> % :value row-entry outline/entry-item-id-path) false)))
+              (map #(coll/pair (-> % :value :item-id-path) false)))
 
             default-expanded
             (coll/merge
               full-expanded
               (-> default-selection
                   auto-expand
-                  (assoc (-> outline :value row-entry outline/entry-item-id-path) true)))]
+                  (assoc (-> outline :value :item-id-path) true)))]
         {:outline outline
          :default-selected-node-id->node-id-paths default-selection
          :default-node-id-path->expanded default-expanded}))))
@@ -200,20 +204,20 @@
   ;; `tree-items` is a new selection. This means that, due to a JavaFX bug, some
   ;; tree items may be nil!
   (set-paste-parent! nil)
-  (let [entries
+  (let [paths
         (coll/into-> tree-items []
           (filter some?)
-          (map tree-item-entry))]
+          (map #(-> ^TreeItem % .getValue :item-id-path)))]
     ;; TODO - handle selection order
     (swap-state update :active-node-id->selected-node-id->node-id-paths
                 assoc active-resource-node
-                (selected-paths-by-id entries))
-    (app-view/select! app-view (coll/into-> entries []
-                                 (keep outline/entry-selection-id)
+                (util/group-into {} #{} peek identity paths))
+    (app-view/select! app-view (coll/into-> paths []
+                                 (keep peek)
                                  (distinct)))))
 
 (defn- outline->tree-item [{:keys [value children]} node-id-path->expanded swap-state active-resource-node]
-  (let [item-id-path (-> value row-entry outline/entry-item-id-path)]
+  (let [item-id-path (:item-id-path value)]
     {:fx/type fx.tree-item/lifecycle
      :value value
      :expanded (node-id-path->expanded item-id-path)
@@ -245,7 +249,12 @@
 
         ret
         (assoc old
-          :active-node-id->selected-node-id->node-id-paths (assoc selected-paths-by-resource active-resource-node selected-paths)
+          ;; A Text tab has no expansion map. Preserve the selected occurrences
+          ;; for the same resource's Scene tab.
+          :active-node-id->selected-node-id->node-id-paths
+          (cond-> selected-paths-by-resource
+            default-expanded (assoc active-resource-node selected-paths))
+
           :selection selection
           :active-resource-node active-resource-node
           :open-resource-nodes open-resource-nodes)
@@ -572,7 +581,7 @@
   (let [selection-model (.getSelectionModel tree-view)
         selected-items (.getSelectedItems selection-model)]
     (when-let [^TreeItem selected-item (first selected-items)]
-      (-> selected-item tree-item-entry outline/entry-item :node-id))))
+      (-> selected-item .getValue :item :node-id))))
 
 (defn- cancel-rename!
   [^TreeView tree-view]
@@ -678,14 +687,11 @@
                   (proxy-super setContextMenu nil)
                   (proxy-super setStyle nil))
                 (let [^OutlineViewRow row row
-                      entry (row-entry row)
-
-                      node-outline-key-path
-                      (outline/entry-node-outline-key-path entry)
+                      node-outline-key-path (.-node-outline-key-path row)
 
                       {:keys [node-id label icon link color outline-error?
                               outline-overridden? outline-reference? outline-show-link?]}
-                      (outline/entry-item entry)
+                      (.-item row)
 
                       icon
                       (if outline-error? "icons/32/Icons_E_02_error.png" icon)
@@ -755,9 +761,8 @@
   (selection [_this evaluation-context]
     (g/node-value outline-view :selected-entries evaluation-context))
   (succeeding-selection [_this _evaluation-context]
-    (mapv row-entry
-          (ui/succeeding-selection tree-view
-                                   (ui/selection-root-items tree-view (comp outline/entry-selection-id row-entry)))))
+    (let [roots (ui/selection-root-items tree-view (comp peek :item-id-path))]
+      [(tree-item-entry (ui/succeeding-selection-item tree-view roots))]))
   (alt-selection [this evaluation-context]
     (let [entries (handler/selection this evaluation-context)]
       (if-not (coll/any? (comp :alt-outline outline/entry-item) entries)
@@ -803,7 +808,7 @@
                 {:undoable false}
                 (g/set-property outline-view :tree-selection-paths
                   (coll/into-> (ui/selection tree-view) #{}
-                    (map #(-> % row-entry outline/entry-item-id-path))))))]
+                    (map :item-id-path)))))]
         (.addListener selected-items listener)
         #(.removeListener selected-items listener)))
     fx.lifecycle/scalar))
@@ -847,7 +852,7 @@
               old-selected-item-id-paths
               (coll/into-> (.getSelectedItems selection-model) #{}
                 (filter some?)
-                (map #(-> % tree-item-entry outline/entry-item-id-path)))]
+                (map #(-> ^TreeItem % .getValue :item-id-path)))]
           (when-not (= old-selected-item-id-paths new-selected-item-id-paths)
             (let [new-selected-indices
                   (coll/into-> (range (.getExpandedItemCount tree-view)) []
@@ -855,8 +860,8 @@
                               (let [item-id-path
                                     (-> tree-view
                                         (.getTreeItem index)
-                                        tree-item-entry
-                                        outline/entry-item-id-path)]
+                                        .getValue
+                                        :item-id-path)]
                                 (contains? new-selected-item-id-paths item-id-path)))))]
               (.clearSelection selection-model)
               (when-not (coll/empty? new-selected-indices)
@@ -950,7 +955,9 @@
                  {active-resource-node default-selected-node-id->node-id-paths}
 
                  :active-node-id->node-id-path->expanded
-                 {active-resource-node default-node-id-path->expanded}
+                 (if (:entry-tree props)
+                   {active-resource-node default-node-id-path->expanded}
+                   {})
 
                  :active-resource-node active-resource-node
                  :selection (set selection)
@@ -969,31 +976,34 @@
 
 (def ^:private outline-message (localization/message "pane.outline"))
 
-(g/defnk produce-pane-content-desc
-  [_node-id project selection selection-candidates entry-tree hidden-node-outline-key-paths outline-name-paths
-   localization app-view active-resource-node open-resource-nodes
-   :as props]
-  (let [default-selected-entries
-        (outline/selection-entries selection-candidates selection #{})]
-    (-> props
-        (dissoc :_node-id :selection-candidates)
-        (assoc :fx/type outline-tree-view
-               :outline-view _node-id
-               :default-selected-entries default-selected-entries))))
+(g/defnk produce-outline-info
+  [selection selection-candidates entry-tree hidden-node-outline-key-paths outline-name-paths
+   active-resource-node open-resource-nodes
+   :as outline-info]
+  (-> outline-info
+      (dissoc :selection-candidates)
+      (assoc :default-selected-entries (outline/selection-entries selection-candidates selection #{}))))
 
-(defn pane-definition [outline-view]
+(ui/defc ^:private outline-pane-view
+  {:compose [{:fx/type fxui/ext-graph-value
+              :endpoint (g/endpoint (:outline-view props) :outline-info)
+              :key :outline-info}]}
+  [{:keys [outline-info] :as props}]
+  (when outline-info
+    (-> props
+        (dissoc :outline-info)
+        (coll/merge outline-info)
+        (assoc :fx/type outline-tree-view))))
+
+(defn pane-definition [outline-view props]
   {:id :outline
    :title outline-message
    :location :right-top
-   :content (fn describe-outline [{:keys [evaluation-context]}]
-              (g/maybe-node-value outline-view :pane-content-desc evaluation-context))})
+   :content (constantly (assoc props :fx/type outline-pane-view :outline-view outline-view))})
 
 (g/defnode OutlineView
-  (property localization g/Any)
   (property tree-selection-paths g/Any (default #{}))
 
-  (input project g/NodeID)
-  (input app-view g/NodeID)
   (input active-outline g/Any :substitute nil)
   (input active-resource-node g/NodeID)
   (input open-resource-nodes g/Any :substitute [])
@@ -1018,13 +1028,11 @@
           (g/fnk [selected-entries]
             (outline/selection-roots selected-entries)))
 
-  (output pane-content-desc g/Any :cached produce-pane-content-desc))
+  (output outline-info g/Any :cached produce-outline-info))
 
-(defn make-outline-view [project app-view localization]
+(defn make-outline-view []
   (first
     (g/tx-nodes-added
       (g/transact
         {:undoable false}
-        (g/make-nodes [outline-view [OutlineView :localization localization]]
-          (g/connect project :_node-id outline-view :project)
-          (g/connect app-view :_node-id outline-view :app-view))))))
+        (g/make-node OutlineView)))))
