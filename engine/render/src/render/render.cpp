@@ -127,6 +127,7 @@ namespace dmRender
     , m_ShaderProgramDescSize(0)
     , m_MaxCharacters(0)
     , m_MaxBatches(0)
+    , m_VectorFontBands(8)
     , m_CommandBufferSize(1024)
     , m_MaxDebugVertexCount(0)
     , m_UseThread(false)
@@ -155,6 +156,13 @@ namespace dmRender
         context->m_GraphicsService = service;
         context->m_RenderObjects.SetCapacity(params.m_MaxInstances);
         context->m_SystemFontMap = params.m_SystemFontMap;
+        context->m_VectorFontBands = params.m_VectorFontBands;
+        if (context->m_VectorFontBands < 1 || context->m_VectorFontBands > 32)
+        {
+            dmLogWarning("Invalid 'render.vector_font_bands' %u; expected 1-32. Using 8.", context->m_VectorFontBands);
+            context->m_VectorFontBands = 8;
+        }
+
         context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = params.m_CommandBufferSize;
         UpdateRenderContextMatrices(context, Matrix4::identity(), Matrix4::identity());
 

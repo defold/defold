@@ -67,15 +67,31 @@
 (def selected-outline-color defold-turquoise)
 (def parent-selected-outline-color defold-light-blue)
 
+(def ^float/1 outline-color-floats (float-array outline-color))
+(def ^float/1 selected-outline-color-floats (float-array selected-outline-color))
+(def ^float/1 parent-selected-outline-color-floats (float-array parent-selected-outline-color))
+
 (defn selection-color [selection-state]
   (case selection-state
     :self-selected selected-outline-color
     :parent-selected parent-selected-outline-color
     nil))
 
+(defn selection-color-floats
+  ^float/1 [selection-state]
+  (case selection-state
+    :self-selected selected-outline-color-floats
+    :parent-selected parent-selected-outline-color-floats
+    nil))
+
 (defn renderable-outline-color [renderable]
   (or (selection-color (:selected renderable))
       outline-color))
+
+(defn renderable-outline-color-floats
+  ^float/1 [renderable]
+  (or (selection-color-floats (:selected renderable))
+      outline-color-floats))
 
 ; https://en.wikipedia.org/wiki/HSL_and_HSV
 
