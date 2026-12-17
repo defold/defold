@@ -30,6 +30,7 @@
            [java.io BufferedReader ByteArrayOutputStream Writer]
            [java.lang.management ManagementFactory]
            [java.nio.charset StandardCharsets]
+           [java.util.concurrent LinkedBlockingQueue]
            [java.util.zip ZipEntry ZipOutputStream]
            [org.apache.commons.io FileUtils]))
 
@@ -50,14 +51,31 @@
                                 (filter #(string/starts-with? % "--add-opens="))
                                 (.getInputArguments (ManagementFactory/getRuntimeMXBean))))}})
 
-(defn- await-marker! [^BufferedReader reader marker]
+(defn- drain-output! [^BufferedReader reader]
+  (let [lines (LinkedBlockingQueue.)]
+    (future
+      (try
+        (loop []
+          (when-let [line (.readLine reader)]
+            (.put lines line)
+            (recur)))
+        (finally
+          (.put lines ::end))))
+    lines))
+
+(defn- await-output! [^LinkedBlockingQueue lines marker]
   (loop [output []]
-    (if-let [line (.readLine reader)]
-      (if (string/includes? line marker)
-        output
-        (recur (conj output line)))
-      (throw (ex-info "Editor exited before the expected signal."
-                      {:marker marker :output output})))))
+    (let [line (.take lines)]
+      (cond
+        (= ::end line)
+        (throw (ex-info "Editor exited before the expected output."
+                        {:marker marker :output output}))
+
+        (string/includes? line marker)
+        true
+
+        :else
+        (recur (conj output line))))))
 
 (defn- write-project! [directory]
   (doseq [[path contents]
@@ -107,8 +125,9 @@
         HeadlessTestHelper ["--headless" "--preferences" prefs-file project-file]
         (with-open [reader (io/reader (process/out process))
                     writer (io/writer (process/in process))]
-          (await-marker! reader "project loaded")
-          (let [port (slurp (io/file directory ".internal/editor.port"))
+          (let [output (drain-output! reader)
+                _ (await-output! output "project loaded")
+                port (slurp (io/file directory ".internal/editor.port"))
                 token (slurp (io/file directory ".internal/editor.token"))
 
                 request!
@@ -156,11 +175,12 @@
                 (is (= 200 (:status response)) (:body response)))
               (is (= "Saved by headless" (slurp (io/file directory "notes.txt")))))
 
-            (testing "Preview and browser fail while other UI commands still succeed"
+            (testing "Preview fails and the browser stays closed while other UI commands still succeed"
               (is (= 501 (:status (request! "/preview/main.collection" "GET" nil))))
               (let [response (request! "/command/show-console" "POST" nil)]
                 (is (= 200 (:status response)) (:body response)))
-              (is (= 422 (:status (eval! "editor.browse('https://defold.com')")))))
+              (is (= 200 (:status (request! "/command/documentation" "POST" nil))))
+              (is (await-output! output "Cannot open browser in headless mode.")))
 
             (testing "Dialogs raise an error without showing a window"
               (doseq [source [(str "editor.ui.show_dialog(editor.ui.dialog({\n"
@@ -242,7 +262,7 @@
           HeadlessTestHelper ["--headless" "--preferences" prefs-file "--port" @previous-port project-file]
           (with-open [reader (io/reader (process/out process))
                       writer (io/writer (process/in process))]
-            (await-marker! reader "project loaded")
+            (await-output! (drain-output! reader) "project loaded")
             (let [port (slurp (io/file directory ".internal/editor.port"))
                   token (slurp (io/file directory ".internal/editor.token"))
 
