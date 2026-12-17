@@ -316,7 +316,7 @@ public class ShaderCompilePipeline {
                     ShadercJni.SetResourceBinding(module.spirvContext, compiler, resource.nameHash, binding);
                 }
             }
-            if (!storageBindings.isEmpty())
+            if (!storageBindings.isEmpty() || shaderType == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)
                 versionOut = Math.max(versionOut, shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300 ? 310 : 430);
         }
         opts.version                       = versionOut;

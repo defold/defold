@@ -41,6 +41,7 @@ import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipelineLegacy;
 import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 
 @BuilderParams(name="ShaderProgram", inExts= {".shbundle", ".shbundlec"}, outExt=".spc",
@@ -965,6 +966,10 @@ public class ShaderProgramBuilder extends Builder {
             // Compute shaders with storage buffers require a compute-capable target.
             if (modules.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
+                // The GLES 3 shader target emits ESSL 3.10 for embedded compute programs.
+                if (outputPlatform.matchesOS(OS.OS_ID_ANDROID) || outputPlatform == Platform.Arm64Linux) {
+                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+                }
             } else {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);

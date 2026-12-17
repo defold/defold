@@ -117,6 +117,26 @@ public class ShaderProgramBuilderStandaloneTest {
         }
     }
 
+    // Embedded compute shaders need an ESSL 3.10 variant on Android, even without storage buffers.
+    @Test
+    public void testAndroidComputeShader() throws Exception {
+        Path root = temporary.newFolder("compute").toPath();
+        Path source = root.resolve("shader.cp");
+        Path output = root.resolve("shader.spc");
+        Files.writeString(source, "#version 430\nlayout(local_size_x = 1) in;\nvoid main() {}\n");
+        compile(new String[] {source.toString(), output.toString(), Platform.Arm64Android.getPair(), root.toString()});
+
+        ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(output));
+        for (ShaderDesc.Shader shader : desc.getShadersList()) {
+            if (shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM300) {
+                assertEquals(ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE, shader.getShaderType());
+                assertTrue(shader.getSource().toStringUtf8().startsWith("#version 310 es"));
+                return;
+            }
+        }
+        fail("Missing GLES compute shader");
+    }
+
     // A shader compilation error must propagate before any later program is written.
     @Test
     public void testBatchStopsOnCompileFailure() throws Exception {
