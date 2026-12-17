@@ -25,24 +25,15 @@ import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.apache.commons.configuration2.io.FileLocator;
-import org.apache.commons.configuration2.io.FileLocator.FileLocatorBuilder;
-import org.apache.commons.configuration2.io.FileLocatorUtils;
 import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -50,7 +41,6 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -321,6 +311,31 @@ public class IOSBundler implements IBundler {
         }
         else {
             System.out.print("No ./PlugIns folder to sign\n");
+        }
+    }
+
+    static File createEntitlementsFile(Project project, File decodedProfile) throws IOException {
+        IResource custom = project.getResource("ios", "entitlements", false);
+        // A missing file is optional when merging, but the full override needs the original bytes.
+        byte[] content = custom != null && custom.exists() ? custom.getContent() : null;
+        if (project.getProjectProperties().getBooleanValue("ios", "override_entitlements", false)) {
+            if (custom == null) {
+                throw new IOException("Override Entitlements was enabled in game.project but no custom entitlements file was provided.");
+            }
+            if (content == null) {
+                throw new IOException("Missing ios.entitlements file '" + custom.getPath() + "'.");
+            }
+            File output = project.createTempFile("entitlements", ".xcent");
+            Files.write(output.toPath(), content);
+            return output;
+        }
+
+        try (InputStream input = Files.newInputStream(decodedProfile.toPath())) {
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.PROVISIONING_PROFILE, content);
+        } catch (ConfigurationException e) {
+            String profile = project.option("mobileprovisioning", decodedProfile.getPath());
+            String context = content == null ? "" : " with ios.entitlements file '" + custom.getPath() + "'";
+            throw new IOException("Unable to process provisioning profile '" + profile + "'" + context + ". " + e.getMessage(), e);
         }
     }
 
@@ -648,83 +663,8 @@ public class IOSBundler implements IBundler {
                 logger.severe("Error executing security command:\n" + new String(securityResult.stdOutErr));
             }
 
-            File entitlementOut = project.createTempFile("entitlement", ".xcent");
-            String customEntitlementsProperty = projectProperties.getStringValue("ios", "entitlements");
-            Boolean overrideEntitlementsProperty = projectProperties.getBooleanValue("ios", "override_entitlements", false);
-
             BundleHelper.throwIfCanceled(canceled);
-
-            // If an override entitlements has been set, use that custom entitlements file directly instead of trying to merge it.
-            if (overrideEntitlementsProperty) {
-                try {
-                    if (customEntitlementsProperty == null || customEntitlementsProperty.length() == 0) {
-                        throw new IOException("Override Entitlements option was set in game.project but no custom entitlements file were provided.");
-                    }
-                    IResource customEntitlementsResource = project.getResource(customEntitlementsProperty);
-                    InputStream is = new ByteArrayInputStream(customEntitlementsResource.getContent());
-                    OutputStream outStream = new FileOutputStream(entitlementOut);
-                    byte[] buffer = new byte[is.available()];
-                    is.read(buffer);
-                    outStream.write(buffer);
-                }
-                catch (Exception e) {
-                    logger.severe("Error when loading custom entitlements from file '" + customEntitlementsProperty + "'.");
-                    throw new RuntimeException(e);
-                }
-            }
-            else {
-                try {
-                    XMLPropertyListConfiguration customEntitlements = new XMLPropertyListConfiguration();
-                    XMLPropertyListConfiguration decodedProvision = new XMLPropertyListConfiguration();
-
-                    decodedProvision.read(new FileReader(textProvisionFile));
-                    XMLPropertyListConfiguration entitlements = new XMLPropertyListConfiguration();
-                    entitlements.append(decodedProvision.configurationAt("Entitlements"));
-                    if (customEntitlementsProperty != null && customEntitlementsProperty.length() > 0) {
-                        IResource customEntitlementsResource = project.getResource(customEntitlementsProperty);
-                        if (customEntitlementsResource.exists()) {
-                            InputStream is = new ByteArrayInputStream(customEntitlementsResource.getContent());
-                            customEntitlements.read(new InputStreamReader(is));
-
-                            // the custom entitlements file is expected to have the entitlements
-                            // in the root <plist><dict>. To offer a bit of flexibility we
-                            // also support custom entitlements with an <Entitlements><dict>
-                            // property which we extract and put in the root:
-                            if (customEntitlements.getKeys("Entitlements").hasNext()) {
-                                XMLPropertyListConfiguration tmp = new XMLPropertyListConfiguration();
-                                tmp.append(customEntitlements.configurationAt("Entitlements"));
-                                customEntitlements = tmp;
-                            }
-
-                            Iterator<String> keys = customEntitlements.getKeys();
-                            while (keys.hasNext()) {
-                                String key = keys.next();
-
-                                if (entitlements.getProperty(key) == null) {
-                                    logger.severe("No such key found in provisions profile entitlements '" + key + "'.");
-                                    throw new IOException("Invalid custom iOS entitlements key '" + key + "'.");
-                                }
-                                entitlements.clearProperty(key);
-                            }
-                            entitlements.append(customEntitlements);
-                        }
-                    }
-                    FileWriter writer = new FileWriter(entitlementOut);
-                    FileLocatorBuilder builder = FileLocatorUtils.fileLocator();
-                    FileLocator locator = new FileLocator(builder);
-                    entitlements.initFileLocator(locator);
-                    entitlements.write(writer);
-                    writer.close();
-                }
-                catch (ConfigurationException e) {
-                    logger.severe("Error reading provisioning profile '" + provisioningProfile + "'. Make sure this is a valid provisioning profile file." );
-                    throw new RuntimeException(e);
-                }
-                catch (IOException e) {
-                    logger.severe("Error merging custom entitlements '" + customEntitlementsProperty +"' with entitlements in provisioning profile. Make sure that custom entitlements has corresponding wildcard entries in the provisioning profile.");
-                    throw new RuntimeException(e);
-                }
-            }
+            File entitlementOut = createEntitlementsFile(project, textProvisionFile);
 
             signNestedCode(appDir, frameworksDir, identity, canceled);
 

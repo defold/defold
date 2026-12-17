@@ -14,19 +14,13 @@
 
 package com.dynamo.bob.bundle;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.apache.commons.configuration2.io.FileHandler;
-import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
-import org.apache.commons.configuration2.tree.ImmutableNode;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 
@@ -56,25 +50,6 @@ public class MacOSBundler implements IBundler {
         }
     }
 
-    private static void mergeEntitlements(Map<String, ImmutableNode> entries, InputStream input) throws ConfigurationException {
-        XMLPropertyListConfiguration plist = new XMLPropertyListConfiguration();
-        new FileHandler(plist).load(input, StandardCharsets.UTF_8.name());
-
-        // Like iOS, accept both a standalone dictionary and one nested under Entitlements.
-        ImmutableNode root = plist.getNodeModel().getRootNode();
-        ImmutableNode dict = root.getChildren().stream()
-                .filter(child -> "Entitlements".equals(child.getNodeName()))
-                .findFirst().orElse(root);
-        if (dict.getValue() != null) {
-            throw new ConfigurationException("Expected a dictionary of entitlements.");
-        }
-
-        // Copy whole values so arrays and nested dictionaries keep their plist types.
-        for (ImmutableNode entry : dict.getChildren()) {
-            entries.put(entry.getNodeName(), entry);
-        }
-    }
-
     static File createEntitlementsFile(Project project, String variant) throws IOException {
         String defaults = Bob.VARIANT_DEBUG.equals(variant)
                 ? "resources/macos/entitlements-debug.plist"
@@ -89,17 +64,7 @@ public class MacOSBundler implements IBundler {
         }
 
         try (InputStream input = MacOSBundler.class.getResourceAsStream(defaults)) {
-            Map<String, ImmutableNode> entries = new LinkedHashMap<>();
-            mergeEntitlements(entries, input);
-            mergeEntitlements(entries, new ByteArrayInputStream(content));
-
-            XMLPropertyListConfiguration merged = new XMLPropertyListConfiguration();
-            merged.addNodes(null, entries.values());
-            File output = project.createTempFile("entitlements", ".xcent");
-            FileHandler handler = new FileHandler(merged);
-            handler.setEncoding(StandardCharsets.UTF_8.name());
-            handler.save(output);
-            return output;
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.DEFAULTS, content);
         } catch (ConfigurationException e) {
             throw new IOException("Unable to merge osx.entitlements file '" + custom.getPath() + "'. " + e.getMessage(), e);
         }
