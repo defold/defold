@@ -4389,7 +4389,7 @@
                     (g/user-data! view-node :signature-help-window nil))
       :desc
       {:fx/type fx.popup/lifecycle
-       :anchor-location :window-top-left
+       :anchor-location :content-top-left
        :auto-fix false
        :auto-hide true
        :consume-auto-hiding-events false
