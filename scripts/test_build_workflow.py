@@ -170,3 +170,43 @@ class MainWorkflowTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())
+
+    # The engine and editor installs must retry a failed APT download once and propagate other errors.
+    @unittest.skipIf(os.name == 'nt', 'APT setup runs in a Linux shell')
+    def test_apt_download_retry(self):
+        step = next(step for step in JOBS['build-editor']['steps'] if step.get('name') == 'Install dependencies')
+        engine_install = next(step for step in JOBS['bld-eng']['steps']
+                              if step.get('name') == 'Install dependencies' and step.get('if') == "runner.os == 'Linux'")
+        self.assertEqual('ci/ci.sh install --platform=${{ matrix.platform }}', engine_install['env']['APT_SETUP'])
+        self.assertEqual(step['run'], engine_install['run'])
+        browser = next(s for s in action_steps("setup-browser-tests") if "run" in s)
+        self.assertEqual(step["run"], browser["run"])
+        sudo = """#!/bin/sh
+            echo "$2"
+            if [ "$2" != "$FAIL_AT" ]; then exit 0; fi
+            if [ -e attempted ]; then exit "$RETRY_STATUS"; fi
+            touch attempted
+            echo "$APT_ERROR" >&2
+            exit 100
+        """
+        fetch_error = 'E: Failed to fetch https://mirror.example/package.deb  Connection failed'
+        for fail_at, message, retry_status, expected, calls in (
+            ('', '', 0, 0, ['update', 'install']),
+            ('install', fetch_error, 0, 0, ['update', 'install', 'backoff', 'update', 'install']),
+            ('install', 'W: Failed to fetch https://mirror.example/Packages\nE: Unable to locate package clang',
+             0, 0, ['update', 'install', 'backoff', 'update', 'install']),
+            ('update', fetch_error, 100, 100, ['update', 'backoff', 'update']),
+            ('install', 'E: Unable to locate package missing', 0, 100, ['update', 'install']),
+        ):
+            with self.subTest(fail_at=fail_at, message=message), tempfile.TemporaryDirectory() as directory:
+                for name, content in (('sudo', sudo), ('sleep', '#!/bin/sh\necho backoff\n')):
+                    path = Path(directory) / name
+                    path.write_text(content)
+                    path.chmod(0o755)
+                env = dict(os.environ, **step['env'], GITHUB_WORKSPACE=str(ROOT), FAIL_AT=fail_at,
+                           APT_ERROR=message, RETRY_STATUS=str(retry_status),
+                           PATH=os.pathsep.join((directory, os.environ['PATH'])))
+                result = subprocess.run(['bash', '-e', '-c', step['run']], env=env, cwd=directory,
+                                        capture_output=True, text=True)
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(calls, [line for line in result.stdout.splitlines() if line in ('update', 'install', 'backoff')])
