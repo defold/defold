@@ -863,8 +863,6 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
 
         dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
         ASSERT_NE((dmGameObject::HInstance)0, floor);
-        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
-        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
 
 #if defined(DM_PHYSICS_BOX2D_V3)
         uint32_t component_type = 0;
@@ -883,18 +881,31 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
 #endif
         ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
 #endif
-
-        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     }
 
+    protected:
+    void SpawnListener()
+    {
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
+    }
 };
 
 #if defined(DM_PHYSICS_BOX2D_V3)
+// Queued messages must follow Box2D contact events and allow on_message to change the next physics step.
+TEST_P(PhysicsWorkerListenerTest, BufferedContactMessages)
+{
+    RunPhysicsScriptTest(m_Factory, m_Collection, &m_UpdateContext, m_ScriptContext,
+                         "/collision_object/callback_messages.goc", "/body");
+}
+
 // Verify real worker-backed steps flush Lua events before the next fixed tick, and listener mutations
 // are immediately queryable and affect the following tick, including two physics ticks per game update.
 // Native handle lookups and post-step notifications must keep the buffered contacts available to the listener.
 TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 {
+    SpawnListener();
     m_UpdateContext.m_DT = 2.0f / 30.0f;
     dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
@@ -915,6 +926,7 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 // Native bodies with null user data must not crash or interrupt the Lua listener's Defold contacts.
 TEST_P(PhysicsWorkerListenerTest, NativeContactsStayInBox2D)
 {
+    SpawnListener();
     // The native dynamic circle touches both the native static circle and the Defold floor.
     dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
     const float scale = physics_world->m_Context->m_Scale;

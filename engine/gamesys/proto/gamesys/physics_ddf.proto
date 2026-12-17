@@ -168,6 +168,9 @@ message ApplyForce
  * colliding pair and frame.
  * To retrieve more detailed information, check for the `contact_point_response` instead.
  *
+ * With Box2D 3, solid contacts are reported only if at least one shape has contact events enabled
+ * when Box2D creates the contact. Defold enables contact events by default.
+ *
  * @message
  * @name collision_response
  * @param other_id [type:hash] the id of the instance the collision object collided with
@@ -206,6 +209,9 @@ message CollisionResponse
  * Since multiple contact points can occur for two colliding objects, this message can be sent
  * multiple times in the same frame for the same two colliding objects. To only be notified once
  * when the collision occurs, check for the `collision_response` message instead.
+ *
+ * With Box2D 3, at least one shape must have contact events enabled when Box2D creates
+ * the contact. Defold enables contact events by default.
  *
  * @message
  * @name contact_point_response
