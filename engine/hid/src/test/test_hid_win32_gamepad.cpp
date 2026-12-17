@@ -205,7 +205,7 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
 // The same XInput sample has three button orders. A matching compiled GUID row must retain Bob's indices.
 TEST_F(Win32GamepadTest, XInputButtonLayouts)
 {
-    const char* mapping = "030000005e0400008e02000000000000,Xbox 360 Controller,a:b0,b:b1,back:b6,leftshoulder:b4,"
+    const char* mapping = "030000005e0400008e02000000000000,Xbox 360 Controller,a:b0,b:b1,back:b6,dpup:h0.1,guide:b10,leftshoulder:b4,"
                           "leftstick:b8,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b9,rightx:a3,righty:a4,start:b7,platform:Windows,";
     const WORD buttons[] = { XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_BACK,
                              XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB };
@@ -238,6 +238,17 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
         ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
         EXPECT_EQ((uint32_t)buttons[i], packet.m_Buttons[0]);
     }
+
+    // Some database rows bind D-pad Up to the hat and Guide to button 10.
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_DPAD_UP;
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+    dmHID::SetGamepadMapping(m_Context, m_Gamepad, mapping);
+    dmHID::Update(m_Context);
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(10U, dmHID::GetGamepadButtonCount(m_Gamepad));
+    EXPECT_EQ(1U, packet.m_Hat[0]);
+    EXPECT_FALSE(dmHID::GetGamepadButton(&packet, 10));
 
     g_XInputProduct[0] = 0;
 }
@@ -368,6 +379,7 @@ TEST_F(Win32GamepadTest, LegacyHatWithFullButtonArray)
     dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(32U, dmHID::GetGamepadButtonCount(m_Gamepad));
     EXPECT_EQ(1U | (1U << 27) | (1U << 28), packet.m_Buttons[0]);
 }
 

@@ -256,6 +256,7 @@ namespace dmHID
     static void RemapGamepadButtons(PlatformGamepadDevice* device, const uint8_t* buttons, uint8_t* buttons_remapped)
     {
         Gamepad* gamepad = device->m_Gamepad;
+        uint32_t hats_button_count = gamepad->m_HatCount * 4;
         if (!gamepad->m_LayoutLegacy)
         {
             if (device->m_IsXInput && !device->m_HasDatabaseMapping)
@@ -278,6 +279,12 @@ namespace dmHID
             }
             else
             {
+                if (device->m_IsXInput)
+                {
+                    // Database mappings read the D-pad from the hat. Appended directions overlap Guide at b10.
+                    gamepad->m_ButtonCount -= hats_button_count;
+                }
+
                 memcpy(buttons_remapped, buttons, gamepad->m_ButtonCount);
             }
 
@@ -286,7 +293,6 @@ namespace dmHID
 
         // Legacy Windows bindings reserve four buttons per hat before the physical buttons.
         DM_STATIC_ASSERT(MAX_GAMEPAD_HAT_COUNT * 4 <= MAX_GAMEPAD_BUTTON_COUNT, legacy_hat_buttons_must_fit);
-        uint32_t hats_button_count = gamepad->m_HatCount * 4;
         uint8_t* buttons_remapped_start = buttons_remapped + hats_button_count;
 
         if (device->m_IsXInput)
