@@ -47,7 +47,7 @@ TEST(dmPlatform, WindowsMainUsesUTF8Arguments)
     free(original);
 }
 
-// A link in one client area must not change the cursor for another window of the same class.
+// A link in one client area must not change the cursor of another window or a native child.
 TEST(dmPlatform, CursorShapeBelongsToWindow)
 {
     WindowCreateParams params;
@@ -72,6 +72,26 @@ TEST(dmPlatform, CursorShapeBelongsToWindow)
     EXPECT_EQ(arrow, GetCursor());
     SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
     EXPECT_EQ(hand, GetCursor());
+
+    // Let DefWindowProc forward the request to the parent before applying the child's class cursor.
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.hCursor = LoadCursorW(0, MAKEINTRESOURCEW(32513)); // IDC_IBEAM
+    wc.lpszClassName = L"DefoldCursorTestChild";
+    ASSERT_TRUE(RegisterClassW(&wc));
+    HWND child = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD, 0, 0, 40, 20, a, 0, wc.hInstance, 0);
+    EXPECT_TRUE(child != 0);
+    if (child)
+    {
+        SendMessageW(child, WM_SETCURSOR, (WPARAM)child, client);
+        EXPECT_EQ(wc.hCursor, GetCursor());
+        SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
+        EXPECT_EQ(hand, GetCursor());
+        DestroyWindow(child);
+    }
+
+    EXPECT_TRUE(UnregisterClassW(wc.lpszClassName, wc.hInstance));
     dmPlatform::SetCursorShape(first, dmPlatform::CURSOR_SHAPE_ARROW);
     SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
     EXPECT_EQ(arrow, GetCursor());

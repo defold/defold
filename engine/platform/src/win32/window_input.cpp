@@ -615,7 +615,8 @@ namespace dmPlatform
             }
             case WM_SETCURSOR:
             {
-                if (LOWORD(lp) == HTCLIENT)
+                // DefWindowProc forwards a child's cursor request to its parent first.
+                if (LOWORD(lp) == HTCLIENT && (window->m_CursorCaptured || (HWND)wp == window->m_Window))
                 {
                     if (window->m_CursorCaptured)
                     {
