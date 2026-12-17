@@ -2449,17 +2449,32 @@ static void LogFrameBufferError(GLenum status)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER)
         OpenGLContext* context = (OpenGLContext*) _context;
+        GLuint handle = 0;
+        OpenGLClearGLError();
+        glGenBuffersARB(1, &handle);
+        if (handle)
+        {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
+
+        GLenum error = glGetError();
+        if (!handle || error != GL_NO_ERROR)
+        {
+            dmLogOnceWarning("Failed to allocate OpenGL storage buffer (%u bytes): %s.",
+                             size, handle ? GetGLErrorLiteral(error) : "no buffer handle");
+            if (handle)
+            {
+                glDeleteBuffersARB(1, &handle);
+            }
+
+            return 0;
+        }
+
         OpenGLBuffer* storage_buffer = new OpenGLBuffer();
         storage_buffer->m_Base.m_Size = size;
-
-        GLuint handle = 0;
-        glGenBuffersARB(1, &handle);
         storage_buffer->m_Id = AddNewGLHandle(context, handle);
-
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        CHECK_GL_ERROR;
         return (HStorageBuffer) storage_buffer;
     #else
         (void) _context;
@@ -4292,10 +4307,14 @@ static void LogFrameBufferError(GLenum status)
         if (ddf_cp && ddf->m_Reflection.m_StorageBuffers.m_Count > (uint32_t) OpenGLGetInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS))
         {
             if (error_buffer && error_buffer_size)
+            {
                 dmSnPrintf(error_buffer, error_buffer_size, "Too many storage buffers for the compute shader.");
+            }
+
             return 0;
         }
 #endif
+
         OpenGLProgram* program = new OpenGLProgram();
 
         CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
