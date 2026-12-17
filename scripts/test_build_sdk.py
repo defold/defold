@@ -105,6 +105,45 @@ class BuildStartupTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())
 
+    # Intel tests need working x86_64 execution even when the Rosetta installer reports success.
+    @unittest.skipIf(os.name == 'nt', 'Rosetta setup runs in a macOS shell')
+    def test_rosetta_install_retry(self):
+        import yaml
+
+        repository = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((repository / '.github/workflows/main-ci.yml').read_text())
+        step = next(step for step in workflow['jobs']['bld-eng']['steps']
+                    if step.get('name') == 'Install Rosetta for Intel macOS tests')
+        self.assertEqual("matrix.platform == 'x86_64-macos'", step['if'])
+        stubs = """
+            attempts=0
+            arch() {
+                [[ "$*" == "-x86_64 /usr/bin/true" && $attempts -ge $READY_AFTER ]]
+            }
+            sudo() {
+                [[ "$*" == "softwareupdate --install-rosetta --agree-to-license" ]] || exit 99
+                echo install
+                attempts=$((attempts + 1))
+                [[ $attempts -gt $FAILURES ]]
+            }
+            sleep() { echo "sleep $1"; }
+        """
+        retry = ['install', 'sleep 10', 'install']
+        for ready_after, failures, expected, calls in (
+            (0, 0, 0, []),
+            (1, 0, 0, ['install']),
+            (1, 1, 0, ['install']),
+            (2, 1, 0, retry),
+            (3, 2, 1, retry),
+            (3, 0, 1, retry),
+        ):
+            with self.subTest(ready_after=ready_after, failures=failures):
+                env = dict(os.environ, READY_AFTER=str(ready_after), FAILURES=str(failures))
+                result = subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + step['run']],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(calls, [line for line in result.stdout.splitlines() if not line.startswith('::')])
+
     # The engine and editor installs must retry a failed APT download once and propagate other errors.
     @unittest.skipIf(os.name == 'nt', 'APT setup runs in a Linux shell')
     def test_apt_download_retry(self):
