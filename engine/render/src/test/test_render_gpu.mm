@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <stdio.h>
+#include <stdlib.h>
 #if defined(DM_TEST_GPU_VULKAN)
 #include <dmsdk/graphics/graphics_vulkan.h>
 #include "../../../graphics/src/vulkan/graphics_vulkan_private.h"
@@ -337,6 +338,10 @@ class GpuIndirectTest : public jc_test_base_class
         job_params.m_ThreadCount = 1;
         m_Jobs = JobSystemCreate(&job_params);
         graphics_params.m_JobContext = m_Jobs;
+#if defined(DM_TEST_GPU_VULKAN)
+        // Validation is opt-in because normal macOS tests link MoltenVK directly.
+        graphics_params.m_UseValidationLayers = getenv("DM_TEST_VULKAN_VALIDATION") != 0;
+#endif
         graphics_params.m_VerifyGraphicsCalls = 1;
         graphics_params.m_Window = m_Window;
         graphics_params.m_Width = 64;
