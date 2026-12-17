@@ -3593,6 +3593,19 @@ TEST_F(EngineTest, GenericEngineDeleteAfterInitializationFailure)
     ASSERT_TRUE(events.m_WindowClearedAtAppFinalize);
 }
 
+// On native platforms dmEngine::Delete() leaves the job system running, and each one holds a TLS key. Android has 128 keys
+// per process, which the engines created by this executable come close to.
+static void DeleteTestEngine(dmEngine::HEngine engine)
+{
+#if defined(DM_HAS_THREADS) && !defined(__EMSCRIPTEN__)
+    HJobContext jobs = engine->m_JobThreadContext;
+    dmEngine::Delete(engine);
+    JobSystemDestroy(jobs);
+#else
+    dmEngine::Delete(engine);
+#endif
+}
+
 // A graphics context loss detected by the graphics adapter must reach extensions as a lost event, and the
 // start of the resource reload as a restored event. Guards the engine forwarding of the render context events.
 TEST_F(EngineTest, GraphicsContextEvents)
@@ -3623,7 +3636,7 @@ TEST_F(EngineTest, GraphicsContextEvents)
         g_ObserveGraphicsContextEvents = false;
     }
     GraphicsContextEventObservations events = g_GraphicsContextEvents;
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3681,7 +3694,7 @@ TEST_F(EngineTest, DebugRendererProgramRestored)
             valid_after_reload = program->m_GpuGeneration == graphics->m_GpuGeneration;
         }
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3713,7 +3726,7 @@ TEST_F(EngineTest, DefaultRenderScriptResumesAfterRestore)
         StepWhileRenderPaused(engine);
         resumed = !dmRender::IsRenderPaused(engine->m_RenderContext);
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3778,7 +3791,7 @@ TEST_F(EngineTest, ThrottledEngineDrawsAfterRestore)
             GetThrottledFrameCounts(engine, 5, &updates[5], &draws[5]);
         }
         dmEngine::SetRenderEnabled(true);
-        dmEngine::Delete(engine);
+        DeleteTestEngine(engine);
         dmEngineFinalize();
 
         ASSERT_TRUE(initialized);
@@ -3819,7 +3832,7 @@ TEST_F(EngineTest, ResourceReloadWaitsWhileIconified)
         StepWhileRenderPaused(engine);
         resumed_when_shown = !dmRender::IsRenderPaused(engine->m_RenderContext);
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3871,7 +3884,7 @@ TEST_F(EngineTest, ContextRestoreWhileIconifiedWaitsForShow)
             resumed_when_shown = !dmRender::IsRenderPaused(engine->m_RenderContext);
         }
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3955,7 +3968,7 @@ TEST_F(EngineTest, ContextEventsAlternateOverRepeatedLoss)
         version_after = dmRender::GetGraphicsContextVersion(engine->m_RenderContext);
         dmRender::SetRenderContextEventListener(engine->m_RenderContext, g_ContextEventRecorder.m_Forward, g_ContextEventRecorder.m_ForwardUserData);
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
@@ -3996,7 +4009,7 @@ TEST_F(EngineTest, RenderScriptMessagesDispatchedWhileContextLost)
         dmEngine::Step(engine);
         pending_after_step = dmMessage::HasMessages(receiver.m_Socket);
     }
-    dmEngine::Delete(engine);
+    DeleteTestEngine(engine);
     dmEngineFinalize();
 
     ASSERT_TRUE(initialized);
