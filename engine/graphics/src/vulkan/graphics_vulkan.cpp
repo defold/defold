@@ -3073,7 +3073,7 @@ namespace dmGraphics
             if (res != VK_SUCCESS || new_pipeline == VK_NULL_HANDLE)
             {
                 dmLogWarning("Failed to create Vulkan compute pipeline (%s, pipeline hash: %llu, program hash: %llu)",
-                    VkResultToStr(res), (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
+                             VkResultToStr(res), (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
                 if (new_pipeline != VK_NULL_HANDLE)
                 {
                     vkDestroyPipeline(vk_device, new_pipeline, 0);
