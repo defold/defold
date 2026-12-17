@@ -63,6 +63,12 @@
           (.put lines ::end))))
     lines))
 
+(defn- destroy-on-close
+  ^AutoCloseable [^Process process]
+  (reify AutoCloseable
+    (close [_]
+      (.destroyForcibly process))))
+
 (defn- await-output! [^LinkedBlockingQueue lines marker]
   (loop [output []]
     (let [line (.take lines)]
@@ -124,7 +130,8 @@
       (process-util/with-child-process (child-options directory)
         HeadlessTestHelper ["--headless" "--preferences" prefs-file project-file]
         (with-open [reader (io/reader (process/out process))
-                    writer (io/writer (process/in process))]
+                    writer (io/writer (process/in process))
+                    _ (destroy-on-close process)]
           (let [output (drain-output! reader)
                 _ (await-output! output "project loaded")
                 port (slurp (io/file directory ".internal/editor.port"))
@@ -261,7 +268,8 @@
         (process-util/with-child-process (child-options directory)
           HeadlessTestHelper ["--headless" "--preferences" prefs-file "--port" @previous-port project-file]
           (with-open [reader (io/reader (process/out process))
-                      writer (io/writer (process/in process))]
+                      writer (io/writer (process/in process))
+                      _ (destroy-on-close process)]
             (await-output! (drain-output! reader) "project loaded")
             (let [port (slurp (io/file directory ".internal/editor.port"))
                   token (slurp (io/file directory ".internal/editor.token"))
