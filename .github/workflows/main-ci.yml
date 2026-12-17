@@ -79,7 +79,7 @@ jobs:
   # differ has to be written out in full.
   #
   #   &if_bob_enabled &if_sdk_enabled &if_test_editor &editor_env &should_release &build_sha &step_validate_build_commit
-  #   &step_checkout &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java
+  #   &step_checkout &step_workflow_actions &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java
   #   &cmake_action &cmake_inputs &external_inputs
   #   &step_download_bob &step_download_dynamo_home &step_download_engine_share &step_chmod_dynamo_home
   #   &step_remove_bob_maven &step_stop_gradle &step_notify
@@ -288,6 +288,15 @@ jobs:
           # Jobs can narrow the checkout; an unset value keeps the full tree.
           sparse-checkout: ${{ env.CHECKOUT_PATHS }}
           sparse-checkout-cone-mode: false
+      - &step_workflow_actions
+        name: "Load workflow actions for the dispatched build"
+        # A dispatch can build a commit older than the workflow. Fetch only the
+        # action definitions from the workflow revision, keeping HEAD at BUILD_SHA.
+        if: github.event_name == 'repository_dispatch' && github.event.client_payload.sha != github.sha
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$GITHUB_WORKFLOW_SHA"
+          git restore --source="$GITHUB_WORKFLOW_SHA" --worktree -- .github/actions
       - &step_python
         name: "Install Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -332,31 +341,11 @@ jobs:
             ${{ runner.os }}-lein-maven-docs-
             ${{ runner.os }}-${{ matrix.platform || 'default' }}-lein-docs-
             ${{ runner.os }}-lein-docs-
-      - name: "XCode"
+      - name: "Set up Xcode and Rosetta"
         if: runner.os == 'macOS'
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        uses: ./.github/actions/setup-macos
         with:
-          # The runner reports build 27A9269 as 27.1.0/GM, despite the beta app path.
-          xcode-version: "27.1.0"
-      - name: "Install Rosetta for Intel macOS tests"
-        if: matrix.platform == 'x86_64-macos'
-        run: |
-          # Only contact Apple if this runner cannot already execute Intel binaries.
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            exit 0
-          fi
-          for attempt in 1 2; do
-            if [[ "$attempt" == 2 ]]; then
-              echo "::warning::Intel execution unavailable. Retrying Rosetta install in 10 seconds."
-              sleep 10
-            fi
-            sudo softwareupdate --install-rosetta --agree-to-license || echo "::warning::Rosetta installer failed."
-            if arch -x86_64 /usr/bin/true; then
-              exit 0
-            fi
-          done
-          echo "::error::Cannot run x86_64 binaries after two Rosetta installation attempts."
-          exit 1
+          platform: ${{ matrix.platform }}
       - &step_java
         name: "Install Java"
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -751,6 +740,7 @@ jobs:
     steps:
       - *step_validate_build_commit
       - *step_checkout
+      - *step_workflow_actions
       - *step_python
       - *step_java
       - &step_restore_engine_cache
@@ -834,6 +824,7 @@ jobs:
     steps:
       - *step_validate_build_commit
       - *step_checkout
+      - *step_workflow_actions
       - *step_python
       - *step_dcache_key
       - *step_cache_dcache
@@ -995,6 +986,7 @@ jobs:
     steps:
       - *step_validate_build_commit
       - *step_checkout
+      - *step_workflow_actions
       - *step_python
       - *step_dcache_key
       - *step_cache_dcache
@@ -1171,6 +1163,7 @@ jobs:
     steps:
       - *step_validate_build_commit
       - *step_checkout
+      - *step_workflow_actions
       - *step_python
       - *step_dcache_key
       - *step_cache_dcache
@@ -1225,6 +1218,7 @@ jobs:
       - *step_validate_build_commit
       - *step_windows_line_endings
       - *step_checkout
+      - *step_workflow_actions
       - *step_python
       - *step_dcache_key
       - *step_cache_dcache
