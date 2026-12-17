@@ -106,7 +106,7 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn("github.event_name != 'repository_dispatch'", policy)
         for ref in ('github.ref', 'github.event.client_payload.branch', 'github.head_ref'):
             self.assertIn(f'startsWith({ref},', policy)
-        for name in ('setup-android', 'setup-dotnet', 'build-external'):
+        for name in ('setup-android', 'setup-dotnet', 'build-external', 'setup-browser-tests'):
             step = next(s for s in steps if s.get('uses') == f'./.github/actions/{name}')
             self.assertEqual(policy, step['with']['cache'], name)
         cache, install, pin = action_steps('setup-dotnet')
@@ -210,3 +210,21 @@ class MainWorkflowTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
                 self.assertEqual(calls, [line for line in result.stdout.splitlines() if line in ('update', 'install', 'backoff')])
+
+    # Keep release cache files in the sparse checkout and opt in to extension caching only for editor tests.
+    def test_dependency_cache_scopes(self):
+        steps = JOBS['bld-eng']['steps']
+        policy = next(step for step in steps if step.get('name') == 'Install CMake')['with']['useCloudCache']
+        for job in ('bld-eng', 'test-bob', 'build-editor', 'test-editor-linux', 'test-editor-windows', 'release'):
+            steps = JOBS[job]['steps']
+            cache = next(s for s in steps if s.get('uses') == './.github/actions/cache-dependencies')
+            inputs = cache.get('with', {})
+            self.assertEqual(job.startswith('test-editor-'), inputs.get('editor-libraries', False), job)
+            self.assertEqual(job in ('bld-eng', 'test-editor-windows'), 'platform' in inputs, job)
+            if job == 'release':
+                checkout = next(s for s in steps if s.get('name') == 'Checkout')
+                self.assertIn('/.github/actions/cache-dependencies/', checkout['with']['sparse-checkout'])
+                self.assertIn("steps.release.outputs.should_release == 'true'", cache['if'])
+                self.assertIn("github.event_name != 'repository_dispatch'", cache['if'])
+            else:
+                self.assertEqual(policy, cache['if'], job)

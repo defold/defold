@@ -79,7 +79,7 @@ jobs:
   # differ has to be written out in full.
   #
   #   &if_bob_enabled &if_sdk_enabled &if_test_editor &editor_env &should_release &build_sha &step_validate_build_commit
-  #   &step_checkout &step_workflow_actions &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java
+  #   &step_checkout &step_workflow_actions &step_python &step_java
   #   &cmake_action &cmake_inputs &allow_cache &external_inputs
   #   &step_download_bob &step_download_dynamo_home &step_download_engine_share &step_chmod_dynamo_home
   #   &step_remove_bob_maven &step_stop_gradle &step_notify
@@ -302,45 +302,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.13
-      - &step_dcache_key
-        name: "Read dependency cache key"
-        id: dcache-key
-        # No cache for a contrib build, and none for a repository dispatch: that always
-        # reports github.ref as the default branch, so it would cache into another's scope.
-        if: &if_dcache_enabled "!(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch'"
-        shell: bash
-        run: &dcache_key_command python ci/cache_key.py >> "$GITHUB_OUTPUT"
-      - &step_cache_dcache
-        name: "Cache Defold dependency downloads"
-        if: *if_dcache_enabled
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Cache engine dependencies"
+        # Contrib builds run cold. A repository dispatch uses the default branch's
+        # cache scope even when it builds a different branch, so it must run cold too.
+        if: &allow_cache ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
+        uses: ./.github/actions/cache-dependencies
         with:
-          # Cache only reusable dependencies. Download helpers replace URL slashes
-          # with hyphens in filenames; engine and other build downloads are omitted.
-          path: &dcache_paths |-
-            ~/.dcache/*-WindowsKits-*.tar.gz-*
-            ~/.dcache/*-Microsoft-Visual-Studio-*.tar.gz-*
-            ~/.dcache/defold-adoptium-temurin*-binaries-releases-download-*-OpenJDK*U-jdk_*
-            ~/.dcache/defold-adoptium-temurin*-binaries-releases-download-*-OpenJDK*U-jmods_*
-            ~/.dcache/github_com-sass-dart-sass-releases-download-*
-            ~/.dcache/github_com-LuaLS-lua-language-server-releases-download-*
-            ~/.dcache/repo1_maven_org-maven2-com-ibm-icu-icu4j-*.jar-*
-            ~/.dcache/github_com-defold-template-empty-archive-*.zip-*
-            !~/.dcache/*_tmp
-          key: &dcache_key "${{ runner.os }}-${{ matrix.platform || 'default' }}-${{ steps.dcache-key.outputs.key }}"
-      - name: "Cache lein installation and Maven dependencies for docs"
-        if: matrix.docs && !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |-
-            editor/build/lein
-            editor/.m2/repository
-          key: "${{ runner.os }}-${{ matrix.platform || 'default' }}-lein-maven-docs-${{ hashFiles('editor/scripts/lein', 'editor/project.clj', 'editor/profiles.clj') }}"
-          restore-keys: |-
-            ${{ runner.os }}-${{ matrix.platform || 'default' }}-lein-maven-docs-
-            ${{ runner.os }}-lein-maven-docs-
-            ${{ runner.os }}-${{ matrix.platform || 'default' }}-lein-docs-
-            ${{ runner.os }}-lein-docs-
+          platform: ${{ matrix.platform }}
+          lein: ${{ matrix.docs && 'docs' || '' }}
       - name: "Set up Xcode and Rosetta"
         if: runner.os == 'macOS'
         uses: ./.github/actions/setup-macos
@@ -365,7 +334,7 @@ jobs:
           # This action stores its CMake and Ninja download in the Actions cache by
           # default, under a key derived from the versions alone. A contrib build must
           # not write there - see the cache steps above.
-          useCloudCache: &allow_cache ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
+          useCloudCache: *allow_cache
       - name: "Set up Google Cloud SDK"
         if: matrix.gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -483,7 +452,7 @@ jobs:
         if: matrix.platform == 'wasm-web'
         uses: ./.github/actions/setup-browser-tests
         with:
-          cache: ${{ steps.dcache-key.outputs.key != '' }}
+          cache: *allow_cache
           cache-key: playwright-${{ hashFiles('engine/platform/src/test/browser/package-lock.json') }}
       - name: "Run native window browser tests"
         if: matrix.platform == 'wasm-web'
@@ -751,8 +720,9 @@ jobs:
       - *step_checkout
       - *step_workflow_actions
       - *step_python
-      - *step_dcache_key
-      - *step_cache_dcache
+      - name: "Cache Bob test dependencies"
+        if: *allow_cache
+        uses: ./.github/actions/cache-dependencies
       - *step_java
       - *step_restore_engine_cache
       - *step_cmake_on_miss
@@ -912,22 +882,11 @@ jobs:
       - *step_checkout
       - *step_workflow_actions
       - *step_python
-      - *step_dcache_key
-      - *step_cache_dcache
-      - &step_cache_lein
-        name: "Cache lein installation and Maven dependencies"
-        if: "!(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch'"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Cache editor dependencies"
+        if: *allow_cache
+        uses: ./.github/actions/cache-dependencies
         with:
-          path: |-
-            editor/build/lein
-            editor/.m2/repository
-          key: "${{ runner.os }}-${{ matrix.platform || 'x86_64-linux' }}-lein-maven-editor-${{ hashFiles('editor/scripts/lein', 'editor/project.clj', 'editor/profiles.clj') }}"
-          restore-keys: |-
-            ${{ runner.os }}-${{ matrix.platform || 'x86_64-linux' }}-lein-maven-editor-
-            ${{ runner.os }}-lein-maven-editor-
-            ${{ runner.os }}-${{ matrix.platform || 'x86_64-linux' }}-lein-editor-
-            ${{ runner.os }}-lein-editor-
+          lein: editor
       - *step_java
       - *step_restore_engine_cache
       - *step_cmake_on_miss
@@ -1088,18 +1047,12 @@ jobs:
       - *step_checkout
       - *step_workflow_actions
       - *step_python
-      - *step_dcache_key
-      - *step_cache_dcache
-      - *step_cache_lein
-      - &step_cache_editor_libraries
-        name: "Cache editor test extension downloads"
-        # The key step runs only for trusted builds. Library.fetch still
-        # validates each archive and checks its ETag with the source.
-        if: steps.dcache-key.outputs.editor-libraries-key != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Cache editor test dependencies"
+        if: *allow_cache
+        uses: ./.github/actions/cache-dependencies
         with:
-          key: "${{ runner.os }}-editor-libraries-${{ steps.dcache-key.outputs.editor-libraries-key }}"
-          path: ${{ steps.dcache-key.outputs.editor-libraries-paths }}
+          lein: editor
+          editor-libraries: true
       - *step_java
       - *step_restore_engine_cache
       - *step_cmake_on_miss
@@ -1142,10 +1095,13 @@ jobs:
       - *step_checkout
       - *step_workflow_actions
       - *step_python
-      - *step_dcache_key
-      - *step_cache_dcache
-      - *step_cache_lein
-      - *step_cache_editor_libraries
+      - name: "Cache editor test dependencies"
+        if: *allow_cache
+        uses: ./.github/actions/cache-dependencies
+        with:
+          platform: ${{ matrix.platform }}
+          lein: editor
+          editor-libraries: true
       - *step_java
       - *step_restore_engine_cache
       - *step_cmake_on_miss
@@ -1205,8 +1161,9 @@ jobs:
           # Waiting for the release lock must not switch a dispatch to a newer branch tip.
           ref: *build_sha
           # Release publishes existing S3 artifacts; only tooling and metadata are needed.
-          # Include the version declarations used by the download-cache key.
+          # Include the download cache action and the version declarations it reads.
           sparse-checkout: |
+            /.github/actions/cache-dependencies/
             /VERSION
             /ci/
             /scripts/
@@ -1225,17 +1182,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: 3.13
-      - name: "Read dependency cache key"
-        id: dcache-key
-        if: &if_release_dcache_enabled steps.release.outputs.should_release == 'true' && github.event_name != 'repository_dispatch'
-        shell: bash
-        run: *dcache_key_command
       - name: "Cache Defold dependency downloads"
-        if: *if_release_dcache_enabled
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: *dcache_paths
-          key: *dcache_key
+        if: steps.release.outputs.should_release == 'true' && github.event_name != 'repository_dispatch'
+        uses: ./.github/actions/cache-dependencies
       - name: "Setup git user"
         if: *should_release
         run: 'git config --global user.email "services@defold.se" && git config --global user.name "Defold Services"'
