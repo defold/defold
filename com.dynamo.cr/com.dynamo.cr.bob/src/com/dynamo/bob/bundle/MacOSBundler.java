@@ -14,12 +14,21 @@
 
 package com.dynamo.bob.bundle;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.configuration2.ex.ConfigurationException;
+import org.apache.commons.configuration2.io.FileHandler;
+import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
+import org.apache.commons.configuration2.tree.ImmutableNode;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.FilenameUtils;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.CompileExceptionError;
@@ -31,7 +40,6 @@ import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
-import org.apache.commons.io.FilenameUtils;
 
 
 @BundlerParams(platforms = {"x86_64-macos", "arm64-macos"})
@@ -45,6 +53,55 @@ public class MacOSBundler implements IBundler {
             File inFile = new File(projectRoot, name);
             File outFile = new File(resourcesDir, ICON_NAME);
             FileUtils.copyFile(inFile, outFile);
+        }
+    }
+
+    private static void mergeEntitlements(Map<String, ImmutableNode> entries, InputStream input) throws ConfigurationException {
+        XMLPropertyListConfiguration plist = new XMLPropertyListConfiguration();
+        new FileHandler(plist).load(input, StandardCharsets.UTF_8.name());
+
+        // Like iOS, accept both a standalone dictionary and one nested under Entitlements.
+        ImmutableNode root = plist.getNodeModel().getRootNode();
+        ImmutableNode dict = root.getChildren().stream()
+                .filter(child -> "Entitlements".equals(child.getNodeName()))
+                .findFirst().orElse(root);
+        if (dict.getValue() != null) {
+            throw new ConfigurationException("Expected a dictionary of entitlements.");
+        }
+
+        // Copy whole values so arrays and nested dictionaries keep their plist types.
+        for (ImmutableNode entry : dict.getChildren()) {
+            entries.put(entry.getNodeName(), entry);
+        }
+    }
+
+    static File createEntitlementsFile(Project project, String variant) throws IOException {
+        String defaults = Bob.VARIANT_DEBUG.equals(variant)
+                ? "resources/macos/entitlements-debug.plist"
+                : "resources/macos/entitlements-release.plist";
+        IResource custom = project.getResource("osx", "entitlements", false);
+        if (custom == null) {
+            return BundleHelper.copyResourceToTempFile(project, defaults);
+        }
+        byte[] content = custom.getContent();
+        if (content == null) {
+            throw new IOException("Missing osx.entitlements file '" + custom.getPath() + "'.");
+        }
+
+        try (InputStream input = MacOSBundler.class.getResourceAsStream(defaults)) {
+            Map<String, ImmutableNode> entries = new LinkedHashMap<>();
+            mergeEntitlements(entries, input);
+            mergeEntitlements(entries, new ByteArrayInputStream(content));
+
+            XMLPropertyListConfiguration merged = new XMLPropertyListConfiguration();
+            merged.addNodes(null, entries.values());
+            File output = project.createTempFile("entitlements", ".xcent");
+            FileHandler handler = new FileHandler(merged);
+            handler.setEncoding(StandardCharsets.UTF_8.name());
+            handler.save(output);
+            return output;
+        } catch (ConfigurationException e) {
+            throw new IOException("Unable to merge osx.entitlements file '" + custom.getPath() + "'. " + e.getMessage(), e);
         }
     }
 
@@ -201,7 +258,7 @@ public class MacOSBundler implements IBundler {
 
         if (BundleHelper.isMacOS(Platform.getHostPlatform())) {
             logger.info("Adding entitlements");
-            File entitlementsFile = BundleHelper.copyResourceToTempFile(project, variant.equals(Bob.VARIANT_DEBUG) ? "resources/macos/entitlements-debug.plist" : "resources/macos/entitlements-release.plist");
+            File entitlementsFile = createEntitlementsFile(project, variant);
             Result r = Exec.execResult(
                 "codesign",
                 "--deep",
