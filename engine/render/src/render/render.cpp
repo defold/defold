@@ -1454,7 +1454,14 @@ namespace dmRender
 
     bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem handle)
     {
-        return IsGpuRenderItem(context, (uint32_t)handle);
+        uint32_t index = (uint32_t)handle;
+        if (index >= context->m_PersistentRenderItems.Size())
+        {
+            return false;
+        }
+
+        const PersistentRenderItem& item = context->m_PersistentRenderItems[index];
+        return item.m_Alive && item.m_Generation == (uint32_t)(handle >> 32) && IsGpuRenderItem(context, index);
     }
 
     // Select the CPU or GPU loop once per range. CPU fallback does not need a

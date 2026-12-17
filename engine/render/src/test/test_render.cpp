@@ -8509,6 +8509,36 @@ TEST_F(dmRenderTest, GpuBufferLimitFallback)
     m_Context->m_GpuCullingContext.m_Program = 0;
 }
 
+// Reusing a render-item slot must not make an old or index-only handle GPU-driven.
+TEST_F(dmRenderTest, GpuRenderItemHandleGeneration)
+{
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    m_Context->m_GpuCullingContext.m_DrawEnabled = 1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::HRenderItem old_item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    dmRender::SetBoundingSphere(m_Context, old_item, Point3(0, 0, 0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Context, old_item, true);
+    dmRender::Enable(m_Context, old_item, true);
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, old_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+
+    dmRender::HRenderItem new_item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    ASSERT_EQ((uint32_t)old_item, (uint32_t)new_item);
+    dmRender::SetBoundingSphere(m_Context, new_item, Point3(0, 0, 0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Context, new_item, true);
+    dmRender::Enable(m_Context, new_item, true);
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, new_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, (dmRender::HRenderItem)(uint32_t)new_item));
+
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, new_item));
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    m_Context->m_GpuCullingContext.m_Program = 0;
+    m_Context->m_GpuCullingContext.m_DrawEnabled = 0;
+}
+
 // Depth, stencil and blend changes must reuse the ordered GPU candidates.
 TEST_F(dmRenderTest, GpuDrawStateChanges)
 {
