@@ -95,3 +95,22 @@ class MainWorkflowTests(unittest.TestCase):
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
                 self.assertEqual(calls, [line for line in result.stdout.splitlines() if not line.startswith('::')])
+
+    # Contrib and repository dispatch builds must disable automatic tool caches as well as explicit cache steps.
+    def test_engine_tool_caches_use_the_same_event_policy(self):
+        steps = JOBS['bld-eng']['steps']
+        cmake = next(step for step in steps if step.get('name') == 'Install CMake')
+        policy = cmake['with']['useCloudCache']
+        self.assertIn("github.event_name != 'repository_dispatch'", policy)
+        for ref in ('github.ref', 'github.event.client_payload.branch', 'github.head_ref'):
+            self.assertIn(f'startsWith({ref},', policy)
+        for name in ('setup-android', 'setup-dotnet', 'build-external'):
+            step = next(s for s in steps if s.get('uses') == f'./.github/actions/{name}')
+            self.assertEqual(policy, step['with']['cache'], name)
+        cache, install, pin = action_steps('setup-dotnet')
+        self.assertEqual("inputs.cache == 'true'", cache['if'])
+        self.assertNotIn('if', install)
+        self.assertNotIn('if', pin)
+        node = next(s for s in action_steps('setup-wasm') if s.get('uses', '').startswith('actions/setup-node@'))
+        self.assertEqual("inputs.platform == 'wasm-web'", node['if'])
+        self.assertFalse(node['with']['package-manager-cache'])

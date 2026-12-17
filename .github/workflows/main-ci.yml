@@ -80,7 +80,7 @@ jobs:
   #
   #   &if_bob_enabled &if_sdk_enabled &if_test_editor &editor_env &should_release &build_sha &step_validate_build_commit
   #   &step_checkout &step_workflow_actions &step_dcache_key &step_cache_dcache &step_cache_lein &step_python &step_java
-  #   &cmake_action &cmake_inputs &external_inputs
+  #   &cmake_action &cmake_inputs &allow_cache &external_inputs
   #   &step_download_bob &step_download_dynamo_home &step_download_engine_share &step_chmod_dynamo_home
   #   &step_remove_bob_maven &step_stop_gradle &step_notify
   #   &step_restore_engine_cache &host_ext_path &step_install_cached_ext &step_cmake_on_miss &step_clang_on_miss &step_build_ext_on_miss
@@ -365,30 +365,17 @@ jobs:
           # This action stores its CMake and Ninja download in the Actions cache by
           # default, under a key derived from the versions alone. A contrib build must
           # not write there - see the cache steps above.
-          useCloudCache: ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
+          useCloudCache: &allow_cache ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
       - name: "Set up Google Cloud SDK"
         if: matrix.gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           version: "latest"
-      - name: "Setup emsdk"
+      - name: "Set up WebAssembly tools"
         if: matrix.emsdk
-        uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        uses: ./.github/actions/setup-wasm
         with:
-          version: "4.0.6"
-      - name: "Verify emsdk"
-        if: matrix.emsdk
-        run: |
-          uname -m
-          emcc -v
-          file -L "$EMSDK/upstream/bin/clang" "$EMSDK/upstream/bin/wasm-ld" "$EMSDK/upstream/bin/wasm-opt"
-          export | grep EM
-      - name: "Setup Node for WASM tests"
-        if: matrix.platform == 'wasm-web'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
+          platform: ${{ matrix.platform }}
       - name: "Set up Android SDK"
         if: matrix.android
         uses: ./.github/actions/setup-android
@@ -398,24 +385,13 @@ jobs:
           android-build-tools: "36.1.0"
           emulator: ${{ matrix.emulator == true }}
           # A contrib build must not write caches - see the cache steps above.
-          cache: ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
-      - name: "Cache dotnet SDK"
-        if: "matrix.dotnet && !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch'"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          cache: *allow_cache
+      - name: "Set up .NET SDK"
+        if: matrix.dotnet
+        uses: ./.github/actions/setup-dotnet
         with:
-          # Cache an isolated installation, without the runner image's other SDKs.
-          path: "${{ runner.temp }}/defold-dotnet"
-          # v2 drops the unrelated LTS runtime installed by setup-dotnet.
-          key: "${{ runner.os }}-${{ runner.arch }}-dotnet-sdk-${{ env.DOTNET_SDK_VERSION }}-v2"
-      - name: "Setup dotnet"
-        if: matrix.dotnet
-        env:
-          DOTNET_INSTALL_DIR: "${{ runner.temp }}/defold-dotnet"
-        # Run on cache hits too to set PATH and DOTNET_ROOT for subsequent steps.
-        run: python ci/setup_dotnet.py
-      - name: "Pin dotnet SDK"
-        if: matrix.dotnet
-        run: 'echo "{\"sdk\":{\"version\":\"${{ env.DOTNET_SDK_VERSION }}\"}}" > global.json'
+          version: ${{ env.DOTNET_SDK_VERSION }}
+          cache: *allow_cache
       # macOS installs the signing certificate into the keychain instead of passing a platform.
       - name: "Install dependencies"
         if: runner.os == 'macOS'
@@ -463,7 +439,7 @@ jobs:
         uses: ./.github/actions/build-external
         with: &external_inputs
           platform: ${{ matrix.platform || 'x86_64-linux' }}
-          cache: ${{ !(startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && github.event_name != 'repository_dispatch' }}
+          cache: *allow_cache
       - name: "Test build scripts"
         if: matrix.platform == 'x86_64-win32' || matrix.platform == 'arm64-macos' || matrix.platform == 'x86_64-linux' || matrix.platform == 'arm64-linux'
         run: |
