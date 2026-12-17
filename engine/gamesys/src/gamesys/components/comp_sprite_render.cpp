@@ -141,7 +141,7 @@ namespace dmGameSystem
         uint32_t vertex_memsize          = renderer->m_VertexMemorySize;
         renderer->m_VertexBufferData = (uint8_t*) realloc(renderer->m_VertexBufferData, vertex_memsize);
 
-        uint32_t index_data_type_size   = renderer->m_VertexCount <= 65536 ? sizeof(uint16_t) : sizeof(uint32_t);
+        size_t index_data_type_size     = renderer->m_VertexCount <= 65536 ? sizeof(uint16_t) : sizeof(uint32_t);
         size_t indices_memsize          = renderer->m_IndexCount * index_data_type_size;
         renderer->m_Is16BitIndex    = index_data_type_size == sizeof(uint16_t) ? 1 : 0;
         renderer->m_IndexBufferData = (uint8_t*)realloc(renderer->m_IndexBufferData, indices_memsize);
