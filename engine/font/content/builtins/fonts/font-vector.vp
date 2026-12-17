@@ -8,6 +8,7 @@ in highp vec4 effect_params;
 in lowp vec4 color;
 in highp vec2 texcoord0;
 in highp vec4 face_color;
+in highp vec4 outline_color;
 in highp vec4 effect;
 
 out highp vec2 var_font_position;
@@ -37,6 +38,10 @@ void main()
     var_mode = texcoord.w;
     var_effect = effect;
     var_color = font_effect_vertex_color(var_effect, color);
+    // Only padded faces carry a signed gradient correction. The editor uses
+    // unpadded UVs and leaves outline_color unbound, with a default alpha of 1.
+    if (var_mode < 0.5 && any(notEqual(texcoord.xy, clamp(texcoord.xy, 0.0, 1.0))))
+        var_color += outline_color;
     var_banding = effect_params;
     var_glyph = ivec4(header & 4095, header >> 12, band_max, band_max);
     var_curve_count = texcoord.z;
