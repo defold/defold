@@ -1414,10 +1414,11 @@ TEST_F(DX12Test, MissingTexturesUseTypedZeroDefaults)
 }
 
 // Shaders compiled before SRV metadata was recorded must still draw with a bound
-// texture and skip a draw with a missing texture whose descriptor type is unknown.
+// texture. Both direct and indirect draws must skip a missing required texture.
 TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
 {
-    HRenderTarget target = CreateTestRenderTarget(2, 1);
+    ASSERT_TRUE(IsContextFeatureSupported(GetContext(), CONTEXT_FEATURE_INDIRECT_DRAW));
+    HRenderTarget target = CreateTestRenderTarget(3, 1);
     SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
     DisableState(GetContext(), STATE_CULL_FACE);
     DisableState(GetContext(), STATE_DEPTH_TEST);
@@ -1437,6 +1438,13 @@ TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
     Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1, 0);
     SetViewport(GetContext(), 0, 0, 1, 1);
     Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+    const uint16_t indices[] = { 0, 1, 2 };
+    const uint32_t arguments[] = { 3, 1, 0, 0, 0 };
+    HIndexBuffer index_buffer = NewIndexBuffer(GetContext(), sizeof(indices), indices, BUFFER_USAGE_STATIC_DRAW);
+    HStorageBuffer argument_buffer = NewStorageBuffer(GetContext(), sizeof(arguments), arguments, BUFFER_USAGE_STATIC_DRAW);
+    ASSERT_NE((HIndexBuffer)0, index_buffer);
+    ASSERT_NE((HStorageBuffer)0, argument_buffer);
+    DrawElementsIndirect(GetContext(), PRIMITIVE_TRIANGLES, TYPE_UNSIGNED_SHORT, index_buffer, argument_buffer, 0);
 
     HTexture texture = CreateTestTexture(TEXTURE_TYPE_2D, 1, 1, 1, 1);
     const uint8_t red[] = { 255, 0, 0, 255 };
@@ -1449,14 +1457,18 @@ TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
     EnableTexture(GetContext(), 0, 0, texture);
     SetViewport(GetContext(), 1, 0, 1, 1);
     Draw(GetContext(), PRIMITIVE_TRIANGLES, 0, 3, 1);
+    SetViewport(GetContext(), 2, 0, 1, 1);
+    DrawElementsIndirect(GetContext(), PRIMITIVE_TRIANGLES, TYPE_UNSIGNED_SHORT, index_buffer, argument_buffer, 0);
 
-    uint8_t pixels[8] = {};
-    ReadPixels(GetContext(), 0, 0, 2, 1, pixels, sizeof(pixels));
-    const uint8_t expected_bgra[] = { 255, 0, 0, 255, 0, 0, 255, 255 };
+    uint8_t pixels[12] = {};
+    ReadPixels(GetContext(), 0, 0, 3, 1, pixels, sizeof(pixels));
+    const uint8_t expected_bgra[] = { 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255 };
     ASSERT_EQ(0, memcmp(expected_bgra, pixels, sizeof(pixels)));
     DisableTexture(GetContext(), 0, texture);
     DisableProgram(GetContext());
     SubmitAndWait();
+    DeleteStorageBuffer(GetContext(), argument_buffer);
+    DeleteIndexBuffer(index_buffer);
     DeleteProgram(GetContext(), program);
     DeleteRenderTarget(GetContext(), target);
 }
