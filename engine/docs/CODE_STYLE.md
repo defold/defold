@@ -2,6 +2,8 @@
 
 ## Formatting
 
+### Engine C and C++
+
 Use Uncrustify 0.83.0 with [engine/.uncrustify.cfg](../.uncrustify.cfg) for engine C and C++ sources and headers. To format a whole file, run from the repository root:
 
 ```sh
@@ -13,6 +15,10 @@ Use `-l C` for C sources and C API headers, including public `dmsdk` headers int
 Always format new files in full. For existing files, format a temporary copy of the whole file and apply only formatting changes around the lines you edited. Uncrustify has no native changed-line mode. Preserve existing local declaration spacing, intentional alignment, and manual line breaks.
 
 Use braces for control-flow bodies and switch cases. Grouped case labels share a body. New case braces can require a second pass. Keep existing formatting where Uncrustify misparses an expression; do not add suppression comments.
+
+### Bob Java
+
+Bob follows the [OpenJDK Java Style Guidelines](https://cr.openjdk.org/~alundblad/styleguide/index-v6.html). Use [com.dynamo.cr/.uncrustify.cfg](../../com.dynamo.cr/.uncrustify.cfg) with `-l JAVA`. See the [Bob formatting instructions](../../com.dynamo.cr/README.md#java-code-style) for usage and limitations.
 
 ## Diagnostic messages
 

@@ -2,6 +2,22 @@
 
 Bob is Defold's command-line content build system. See the [IntelliJ IDEA guide](README_IDEA.md) for IDE setup and debugging, and the [Bob module README](com.dynamo.cr.bob/README.md) for packaging and content-pipeline details.
 
+## Java code style
+
+Use the [OpenJDK Java Style Guidelines](https://cr.openjdk.org/~alundblad/styleguide/index-v6.html) as a reference for Bob's Java sources and tests.
+Use four spaces per block, indent `case` labels by one level and put opening braces on the same line.
+Wrap long lines by hand, using eight extra spaces or aligning related expressions.
+
+To preview a file with Uncrustify 0.83.0 and [com.dynamo.cr/.uncrustify.cfg](.uncrustify.cfg), run this command from the repository root.
+
+```sh
+uncrustify -c com.dynamo.cr/.uncrustify.cfg -l JAVA -f com.dynamo.cr/com.dynamo.cr.bob/src/com/dynamo/bob/Builder.java
+```
+
+The command writes to standard output. Review the result, especially chained calls and `switch` expressions, and apply formatting only around your edits.
+Format files containing Java text blocks (`"""`) by hand because Uncrustify 0.83.0 can split the delimiters.
+Leave generated ANTLR sources and third-party files such as `IconExe.java` and `BobNLS.java` unchanged.
+
 ## Build locally
 
 Complete the [repository setup](../README_SETUP.md) and build the engine at least once using the [engine build guide](../README_BUILD.md), or provide the matching archived engine artifacts. Bob packages engine artifacts and tools from the build environment.
