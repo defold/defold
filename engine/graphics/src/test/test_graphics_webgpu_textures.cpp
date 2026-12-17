@@ -237,6 +237,7 @@ struct WebGPUTextureLayoutTest : jc_test_base_class
             }
 
             m_Context->m_RenderPipelineCache.Iterate(WebGPUCleanupRenderPipelineCache, m_Context);
+            m_Context->m_SamplerCache.Iterate(WebGPUCleanupSamplerCache, m_Context);
             for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Textures); ++i)
             {
                 if (m_Textures[i].m_TextureView)
@@ -370,6 +371,29 @@ TEST_F(WebGPUTextureLayoutTest, Float32FormatsAndFragmentStage)
         ASSERT_EQ(2u, m_Program.m_Layouts.Size());
         ASSERT_EQ(WGPUTextureSampleType_UnfilterableFloat, g_Bindings[2][0].texture.sampleType);
     }
+}
+
+// Switching between depth and color must select the matching layout with or without float32 filtering.
+TEST_F(WebGPUTextureLayoutTest, DepthBindingIgnoresFloat32FilteringFeature)
+{
+    m_Textures[0].m_Format = WGPUTextureFormat_Depth32Float;
+    m_Textures[0].m_Base.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
+    Initialize();
+    for (uint32_t feature = 0; feature <= 1; ++feature)
+    {
+        m_Context->m_Float32Filterable = feature;
+        m_Context->m_CurrentTextureUnits[0] = &m_Textures[1];
+        WebGPUUpdateTextureBindingLayouts(m_Context);
+        ASSERT_EQ(0u, m_Program.m_LayoutIndex);
+
+        m_Context->m_CurrentTextureUnits[0] = &m_Textures[0];
+        WebGPUUpdateTextureBindingLayouts(m_Context);
+        const dmGraphics::WebGPUProgramLayout& layout = WebGPUGetProgramLayout(&m_Program);
+        ASSERT_EQ(1u, layout.m_UnfilterableBindings[0]);
+        ASSERT_EQ(1u << 31, layout.m_UnfilterableBindings[1]);
+    }
+
+    ASSERT_EQ(2u, m_Program.m_Layouts.Size());
 }
 
 // Normalized and half-float textures must retain their filtering layouts.
@@ -959,6 +983,81 @@ static WGPUCommandEncoder EndNativeBackbuffer(dmGraphics::WebGPUContext* context
     WGPUCommandEncoder encoder = context->m_CommandEncoder;
     context->m_CommandEncoder = 0;
     return encoder;
+}
+
+// Sample both kinds of depth attachment through sampler2D while a second texture still interpolates color.
+TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(m_Context->m_Device, &m_Context->m_DeviceLimits));
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[0].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
+    m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[1].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
+    InitializeNativeDrawProgram(this,
+                                "@group(0) @binding(0) var depth_tex: texture_2d<f32>;\n"
+                                "@group(1) @binding(31) var depth_sampler: sampler;\n"
+                                "@group(0) @binding(1) var color_tex: texture_2d<f32>;\n"
+                                "@group(1) @binding(0) var color_sampler: sampler;\n"
+                                "@fragment fn main() -> @location(0) vec4<f32> {\n"
+                                "  let uv = vec2<f32>(0.5);\n"
+                                "  return vec4<f32>(textureSample(depth_tex, depth_sampler, uv).r, textureSample(color_tex, color_sampler, uv).r, 0, 1);\n"
+                                "}\n");
+
+    const uint8_t texels[] = { 0, 0, 0, 255, 255, 0, 0, 255 };
+    dmGraphics::TextureCreationParams color_creation;
+    color_creation.m_Width = 2;
+    color_creation.m_Height = 1;
+    dmGraphics::HTexture color = WebGPUNewTexture(context, color_creation);
+    dmGraphics::TextureParams color_params;
+    color_params.m_Width = 2;
+    color_params.m_Height = 1;
+    color_params.m_Data = texels;
+    color_params.m_DataSize = sizeof(texels);
+    WebGPUSetTexture(context, color, color_params);
+    WebGPUEnableTexture(context, 1, 0, color);
+
+    dmGraphics::RenderTargetCreationParams params;
+    params.m_DepthTexture = true;
+    params.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
+    params.m_DepthBufferParams.m_Width = params.m_DepthBufferCreationParams.m_Width = 1;
+    params.m_DepthBufferParams.m_Height = params.m_DepthBufferCreationParams.m_Height = 1;
+    params.m_StencilBufferParams = params.m_DepthBufferParams;
+    params.m_StencilBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_STENCIL;
+    params.m_StencilBufferCreationParams = params.m_DepthBufferCreationParams;
+    const uint32_t attachments[] = { dmGraphics::BUFFER_TYPE_DEPTH_BIT, dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT };
+    const float clear_depths[] = { 0.25f, 0.75f };
+    const dmGraphics::RenderTargetBindingParams binding = {};
+    uint8_t pixels[DM_ARRAY_SIZE(attachments)][4] = {};
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(attachments); ++i)
+    {
+        dmGraphics::HRenderTarget target = WebGPUNewRenderTarget(context, attachments[i], params);
+        ASSERT_NE(0u, target);
+        WebGPUSetRenderTarget(context, target, binding);
+        WebGPUClear(context, attachments[i], 0, 0, 0, 0, clear_depths[i], 0);
+        WebGPUSetRenderTarget(context, 0, binding);
+
+        dmGraphics::HTexture depth = dmGraphics::GetRenderTargetTexture(context, target, dmGraphics::BUFFER_TYPE_DEPTH_BIT);
+        ASSERT_NE(0u, depth);
+        WebGPUSetTextureParams(context, depth, dmGraphics::TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR,
+                               dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT, 4.0f);
+        WebGPUEnableTexture(context, 0, 0, depth);
+        WebGPUDraw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        ReadNativePixels(this, EndNativeBackbuffer(m_Context), m_Textures[0].m_Texture, WGPUTextureAspect_All, 1, pixels[i], sizeof(pixels[i]));
+        WebGPUDeleteRenderTarget(context, target);
+    }
+
+    WebGPUDeleteTexture(context, color);
+    AssertNoNativeValidationErrors(this);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(attachments); ++i)
+    {
+        ASSERT_NEAR(clear_depths[i] * 255.0f, pixels[i][0], 1);
+        ASSERT_NEAR(128, pixels[i][1], 1);
+    }
 }
 
 // Verify full-target stencil replacement and that the next draw restores its state in the same pass.

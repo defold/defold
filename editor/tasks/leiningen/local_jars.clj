@@ -32,13 +32,20 @@
   ;; https://unicode-org.github.io/icu/userguide/icu_data/buildtool.html#file-slicing-coarse-grained-features
   ^Path [icu4j-config]
   (let [{:keys [version]} icu4j-config
+
+        url
+        (format "https://repo1.maven.org/maven2/com/ibm/icu/icu4j/%s/icu4j-%s.jar" version version)
+
+        ;; The versioned URL already identifies the exact artifact.
+        ^File source-jar
+        (or (http-cache/download url false)
+            (throw (ex-info (str "Could not download ICU4J from " url) {:url url})))
+
         jar (Files/createTempFile "" "-icu4j.jar" (into-array FileAttribute []))]
     (.deleteOnExit (.toFile jar))
     (with-open [fs (FileSystems/newFileSystem
                      (Files/copy
-                       (-> (format "https://repo1.maven.org/maven2/com/ibm/icu/icu4j/%s/icu4j-%s.jar" version version)
-                           http-cache/download
-                           .toPath)
+                       (.toPath source-jar)
                        jar
                        ^"[Ljava.nio.file.CopyOption;" (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING])))]
       (run!

@@ -22,6 +22,11 @@
 
 namespace dmPhysics
 {
+    bool IsBox3DBackend()
+    {
+        return false;
+    }
+
     HContext3D NewContext3D(const NewContextParams& params)
     {
         return 0;

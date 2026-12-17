@@ -280,7 +280,7 @@ namespace dmGraphics
         };
 
         Stream*            m_Streams;
-        dmhash_t           m_PipelineHash; // Vulkan
+        dmhash_t           m_PipelineHash; // Shader-resolved vertex inputs and step function, set when bound.
         uint16_t           m_StreamCount;
         uint16_t           m_Stride;
         VertexStepFunction m_StepFunction;
@@ -482,10 +482,13 @@ namespace dmGraphics
      */
     void SetSwapInterval(HContext context, uint32_t swap_interval);
 
-    bool     SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset);
-    void     HashVertexDeclaration(HashState32 *state, HVertexDeclaration vertex_declaration);
-    uint32_t GetVertexDeclarationStride(HVertexDeclaration vertex_declaration);
-    uint32_t GetVertexDeclarationStreamCount(HVertexDeclaration vertex_declaration);
+    // stream_offsets supplies one byte offset per stream in declaration order.
+    HVertexDeclaration NewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride, const uint32_t* stream_offsets);
+    bool               SetStreamOffset(HVertexDeclaration vertex_declaration, uint32_t stream_index, uint16_t offset);
+    void               HashVertexDeclaration(HashState32 *state, HVertexDeclaration vertex_declaration);
+    void               HashVertexDeclarationWithStride(HashState64* state, const VertexDeclaration* declaration);
+    uint32_t           GetVertexDeclarationStride(HVertexDeclaration vertex_declaration);
+    uint32_t           GetVertexDeclarationStreamCount(HVertexDeclaration vertex_declaration);
 
     uint32_t GetVertexBufferSize(HVertexBuffer vertex_buffer);
     uint32_t GetIndexBufferSize(HIndexBuffer buffer);
@@ -537,15 +540,12 @@ namespace dmGraphics
 
     bool          IsTextureFormatSupportedForType(HContext context, TextureType type, TextureFormat format);
     TextureFormat GetSupportedCompressionFormatForType(HContext context, TextureFormat format, uint32_t width, uint32_t height, TextureType type);
-
     TextureFormat GetSupportedCompressionFormat(HContext context, TextureFormat format, uint32_t width, uint32_t height);
-
-    bool        GetAstcTextureFormat(const void* mem, uint32_t memsize, dmGraphics::TextureFormat* out);
-
-    uint32_t    GetTextureFormatBitsPerPixel(TextureFormat format);
+    bool          GetAstcTextureFormat(const void* mem, uint32_t memsize, dmGraphics::TextureFormat* out);
+    uint32_t      GetTextureFormatBitsPerPixel(TextureFormat format);
     // Size in bytes of a single image slice, compressed or not
-    uint32_t    GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
-    uint8_t     GetTexturePageCount(HTexture texture);
+    uint32_t      GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
+    uint8_t       GetTexturePageCount(HTexture texture);
 
     /** Texture metadata copied from the graphics asset container. Dimensions are in pixels. */
     struct TextureInfo

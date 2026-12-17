@@ -134,6 +134,7 @@ namespace dmPhysics
         World2D(HContext2D context, const NewWorldParams& params);
 
         OverlapCache                m_TriggerOverlaps;
+        dmHashTable64<uint64_t>     m_DestroyedGridShapeBodies;
         HContext2D                  m_Context;
         b2WorldId                   m_WorldId;
         Box2DTaskContext*           m_TaskContext;

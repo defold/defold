@@ -25,6 +25,7 @@
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
             [editor.resource-watch :as resource-watch]
+            [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :refer [with-clean-system]]))
@@ -49,12 +50,15 @@
                   resource-type (resource/resource-type resource)
                   view-type (first (:view-types resource-type))
                   make-preview-fn (:make-preview-fn view-type)
-                  view-opts (assoc ((:id view-type) (:view-opts resource-type))
-                              :app-view app-view
-                              :project project)
+
+                  view-opts
+                  (assoc ((:id view-type) (:view-opts resource-type))
+                    :app-view app-view
+                    :project project)
+
                   preview (make-preview-fn resource-node view-opts 128 128)]
               (try
-                (let [image (g/node-value preview :frame)]
+                (let [image (ui/run-now (g/node-value preview :frame))]
                   (is (some? image)))
                 (finally
                   (when-some [dispose-preview-fn (:dispose-preview-fn view-type)]

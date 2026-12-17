@@ -5,6 +5,8 @@ else()
 endif()
 
 if(WITH_ASAN AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  # Keep Vulkan driver globals reachable through LeakSanitizer's exit check.
+  set(ENV{VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING} "1")
   # Match the graphics tests' Xlib suppression while keeping engine leak checks.
   set(ENV{LSAN_OPTIONS} "suppressions=${CMAKE_CURRENT_LIST_DIR}/test_script_modules.lsan.supp:$ENV{LSAN_OPTIONS}")
 endif()

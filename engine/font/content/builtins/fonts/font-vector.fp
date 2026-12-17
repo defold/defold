@@ -68,7 +68,7 @@ void main()
     else
         coverage = 0.0;
 
-    vec4 face_color = font_effect_face_color(var_effect, var_color, false);
+    vec4 face_color = font_effect_face_color(var_effect, clamp(var_color, 0.0, 1.0), false);
     out_fragColor = coverage * vec4(face_color.rgb * face_color.a, face_color.a);
     if (var_mode > 3.5)
     {

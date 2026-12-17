@@ -64,6 +64,7 @@
 #include <hid/hid.h>
 #include <sound/sound.h>
 #include <render/render.h>
+#include <render/render_script.h>
 #include <render/render_ddf.h>
 #include <profiler/profiler.h>
 #include <platform/window.hpp>
@@ -157,12 +158,14 @@ namespace dmEngine
 
 #define SYSTEM_SOCKET_NAME "@system"
 
-    // Policy rate used when swap-interval pacing is requested but presentation
-    // cannot currently pace the frame, such as when rendering is disabled.
+    // Fallback rate for throttled input polling and for swap-interval pacing
+    // when presentation cannot pace the frame, such as when rendering is disabled.
     // Headless engines remain unpaced unless an explicit update frequency is set.
     // This is deliberately independent of display refresh-rate discovery, which
     // may be unavailable, stale, or ambiguous for windowed and variable-refresh output.
     static const uint32_t DEFAULT_TIMER_PACING_FREQUENCY = 60;
+    // HID compares snapshots, so a short click can disappear between slow polls.
+    static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
     dmEngineService::HEngineService g_EngineService = 0;
@@ -257,6 +260,11 @@ namespace dmEngine
     };
 
 
+    static bool IsDrawable(Engine* engine)
+    {
+        return engine->m_WindowDrawable;
+    }
+
     static void UpdateGuiSafeAreaAdjust(Engine* engine, uint32_t window_width, uint32_t window_height)
     {
         HWindow window = dmGraphics::GetWindow(engine->m_GraphicsContext);
@@ -312,12 +320,23 @@ namespace dmEngine
     void OnWindowResize(void* user_data, uint32_t width, uint32_t height)
     {
         Engine* engine = (Engine*)user_data;
+        engine->m_WindowDrawable = width != 0 && height != 0;
         // The graphics adapter may resize the window before @render exists.
         // Coalesce startup events and deliver the latest size once it is ready.
         engine->m_PendingWindowResizeWidth = width;
         engine->m_PendingWindowResizeHeight = height;
         engine->m_HasPendingWindowResize = true;
         FlushPendingWindowResize(engine);
+        if (engine->m_InputContext)
+        {
+            dmInput::SetWindowSize(engine->m_InputContext, width, height);
+        }
+
+        if (engine->m_RenderContext)
+        {
+            dmRender::SetCameraWindowSize(engine->m_RenderContext, width, height);
+        }
+
         // update gui context if it exists
         if (engine->m_GuiContext)
         {
@@ -489,6 +508,7 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_PendingWindowResizeWidth(0)
 , m_PendingWindowResizeHeight(0)
 , m_HasPendingWindowResize(false)
+, m_WindowDrawable(false)
 , m_ThrottleCooldownMax(0.0f)
 , m_ThrottleCooldown(0.0f)
 , m_ThrottleEnabled(false)
@@ -598,7 +618,10 @@ namespace dmEngine
         dmSound::Finalize();
 
         if (engine->m_InputContext)
+        {
             dmInput::DeleteContext(engine->m_InputContext);
+            engine->m_InputContext = 0;
+        }
 
         if (engine->m_RenderContext)
         {
@@ -1418,6 +1441,8 @@ namespace dmEngine
         window_params.m_Fullscreen              = (bool) dmConfigFile::GetInt(engine->m_Config, "display.fullscreen", 0);
         window_params.m_HighDPI                 = (bool) dmConfigFile::GetInt(engine->m_Config, "display.high_dpi", 0);
         window_params.m_FocusOnShow             = (bool) dmConfigFile::GetInt(engine->m_Config, "display.focus_on_show", 1);
+        window_params.m_Hidden                  = true; // Show the player after bootstrap content and display profiles are ready.
+        window_params.m_StorePlacement          = true;
         window_params.m_BackgroundColor         = clear_color;
 #if defined(__EMSCRIPTEN__)
         window_params.m_ContextAlphabits        = dmConfigFile::GetInt(engine->m_Config, "html5.transparent_graphics_context", 0) == 0 ? 0 : 8;
@@ -1483,6 +1508,7 @@ namespace dmEngine
         uint32_t physical_dpi = dmGraphics::GetDisplayDpi(engine->m_GraphicsContext);
         uint32_t physical_width = dmGraphics::GetWindowWidth(engine->m_GraphicsContext);
         uint32_t physical_height = dmGraphics::GetWindowHeight(engine->m_GraphicsContext);
+        engine->m_WindowDrawable = physical_width != 0 && physical_height != 0;
 
 #if defined(__MACH__) || defined(__linux__) || defined(_WIN32)
         engine->m_RunWhileIconified = dmConfigFile::GetInt(engine->m_Config, "engine.run_while_iconified", 0);
@@ -1503,7 +1529,8 @@ namespace dmEngine
         render_params.m_MaxRenderTargets  = 32;
         render_params.m_MaxCharacters     = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_characters", 2048 * 4);
         render_params.m_MaxBatches        = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_font_batches", 128);
-        render_params.m_CommandBufferSize = 1024;
+        render_params.m_VectorFontBands   = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "render.vector_font_bands", 8);
+        render_params.m_CommandBufferSize = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_render_commands", 1024);
 
 #if !defined(DM_RELEASE)
         render_params.m_ShaderProgramDesc     = ::DEBUG_SPC;
@@ -1629,6 +1656,7 @@ namespace dmEngine
         input_params.m_RepeatInterval = dmConfigFile::GetFloat(engine->m_Config, "input.repeat_interval", 0.2f);
         input_params.m_GamepadDeadZone = dmConfigFile::GetFloat(engine->m_Config, "input.gamepad_deadzone", 0.2f);
         engine->m_InputContext = dmInput::NewContext(input_params);
+        dmInput::SetWindowSize(engine->m_InputContext, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
 
         dmHID::SetGamepadConnectivityCallback(engine->m_HidContext, dmInput::GamepadConnectivityCallback, engine->m_InputContext);
 
@@ -1805,15 +1833,21 @@ namespace dmEngine
         dmPlatform::ShowWindow(engine->m_Window);
 
         // clear it a couple of times, due to initialization of extensions might stall the updates
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 3 && IsDrawable(engine); ++i)
+        {
             dmGraphics::BeginFrame(engine->m_GraphicsContext);
-            dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
-            dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
-                                        (float)((engine->m_ClearColor>> 0)&0xFF),
-                                        (float)((engine->m_ClearColor>> 8)&0xFF),
-                                        (float)((engine->m_ClearColor>>16)&0xFF),
-                                        (float)((engine->m_ClearColor>>24)&0xFF),
-                                        1.0f, 0);
+            // BeginFrame can discover a canvas resize before acquiring the backbuffer.
+            if (IsDrawable(engine))
+            {
+                dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+                dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
+                                  (float)((engine->m_ClearColor >> 0) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 8) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 16) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 24) & 0xFF),
+                                  1.0f, 0);
+            }
+
             dmGraphics::Flip(engine->m_GraphicsContext);
         }
 
@@ -1984,6 +2018,12 @@ bail:
         engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
     }
 
+    // A zero cooldown still allows one update before throttling starts.
+    static bool IsFrameThrottled(HEngine engine)
+    {
+        return engine->m_ThrottleEnabled && engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
+    }
+
     // Return true if the frame should be skipped
     static bool UpdateFrameThrottle(HEngine engine, float dt, bool has_input)
     {
@@ -2004,9 +2044,7 @@ bail:
             return false;
         }
 
-        // If cooldown max is 0, we want 1 frame of update
-        bool skip = engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
-
+        bool skip = IsFrameThrottled(engine);
         engine->m_ThrottleCooldown += dt;
 
         return skip;
@@ -2047,12 +2085,13 @@ bail:
             }
         }
 
-        HProfile profile = ProfileFrameBegin();
+        HProfile profile = dmProfiler::BeginFrame();
         {
             DM_PROFILE("Frame");
 
             bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
             bool frame_rendered = false;
+            bool frame_begun = false;
 
             {
                 DM_PROFILE("Sim");
@@ -2066,7 +2105,7 @@ bail:
                 // Check if we should skip this frame
                 if (UpdateFrameThrottle(engine, dt, has_input))
                 {
-                    ProfileFrameEnd(profile);
+                    dmProfiler::EndFrame(profile);
                     return;
                 }
 
@@ -2076,7 +2115,7 @@ bail:
                         // NOTE: This is a bit ugly but os event are polled in dmHID::Update and an iOS application
                         // might have entered background at this point and OpenGL calls are not permitted and will
                         // crash the application
-                        ProfileFrameEnd(profile);
+                        dmProfiler::EndFrame(profile);
                         return;
                     }
                 }
@@ -2176,6 +2215,16 @@ bail:
 
                 dmSound::Update();
 
+                bool window_size_valid = IsDrawable(engine);
+                if (do_render && !window_size_valid && engine->m_RenderScriptPrototype)
+                {
+                    dmRender::HRenderScriptInstance script = engine->m_RenderScriptPrototype->m_Instance;
+                    dmRender::DispatchRenderScriptInstance(script);
+                    dmRender::UpdateRenderScriptTimers(script, dt);
+                }
+
+                do_render = do_render && window_size_valid;
+
                 // Don't render while iconified
                 if (!dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED) && do_render)
                 {
@@ -2183,7 +2232,7 @@ bail:
                     if (engine->m_EngineService)
                         dmEngineService::BeginFrame(engine->m_EngineService);
 
-                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt);
+                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
                     // Call pre render functions for extensions, if available.
                     // We do it here before we render rest of the frame
@@ -2206,17 +2255,31 @@ bail:
                     // Inline extensions can issue graphics calls from render-script update.
                     // Begin before recording, even on failure, to keep BeginFrame/Flip balanced.
                     // The threaded executor begins graphics on its consumer instead.
-                    dmGraphics::BeginFrame(engine->m_GraphicsContext);
-                    if (captured)
+                    // Resize messages can invalidate the surface before the graphics frame begins.
+                    do_render = IsDrawable(engine);
+                    if (do_render)
+                    {
+                        dmGraphics::BeginFrame(engine->m_GraphicsContext);
+                        frame_begun = true;
+                        do_render = IsDrawable(engine);
+                    }
+
+                    if (do_render && captured)
                     {
                         dmGameSystem::SubmitRender(engine->m_GameSystem, script, dt, engine->m_ClearColor);
+                    }
+                    else if (!do_render && script)
+                    {
+                        dmRender::UpdateRenderScriptTimers(script, dt);
                     }
                 }
 
                 if (!dmGameSystem::PostUpdate(engine->m_GameSystem, GetMainCollection(engine)))
+                {
                     Exit(engine, 1);
+                }
 
-                if (do_render)
+                if (do_render || frame_rendered || !window_size_valid)
                 {
                     dmGameSystem::EndRender(engine->m_GameSystem);
                 }
@@ -2242,6 +2305,7 @@ bail:
                 service_updated = true;
             }
 
+            do_render = do_render && frame_begun && IsDrawable(engine);
             if (do_render)
             {
 #if !defined(DM_RELEASE)
@@ -2256,17 +2320,38 @@ bail:
                     ScopedExtensionParams ext_params(engine);
                     dmExtension::PostRender(ext_params);
                 }
+            }
 
-                dmGraphics::Flip(engine->m_GraphicsContext);
+            if (frame_rendered)
+            {
+                // A resize can invalidate the surface before or after BeginFrame.
+                dmGameSystem::PresentFrame(engine->m_GameSystem, frame_begun);
+            }
 
-                if (engine->m_EngineService && frame_rendered)
-                    dmEngineService::EndFrame(engine->m_EngineService);
+            if (engine->m_EngineService && frame_rendered)
+            {
+                dmEngineService::EndFrame(engine->m_EngineService);
             }
         }
-        ProfileFrameEnd(profile);
+        dmProfiler::EndFrame(profile);
 
         ++engine->m_Stats.m_FrameCount;
         engine->m_Stats.m_TotalTime += dt;
+    }
+
+    uint32_t CalcVariableFramePacingFrequency(HEngine engine, bool can_vsync)
+    {
+        // Throttling skips Flip(). Pace input polling even if active frames
+        // normally run uncapped with a swap interval of zero.
+        bool throttled = IsFrameThrottled(engine);
+        if (!throttled && (can_vsync || engine->m_SwapInterval == 0))
+        {
+            return 0;
+        }
+
+        uint32_t interval = dmMath::Max(1U, engine->m_SwapInterval);
+        uint32_t min_frequency = throttled ? MIN_THROTTLED_POLL_FREQUENCY : 1U;
+        return dmMath::Max(min_frequency, DEFAULT_TIMER_PACING_FREQUENCY / interval);
     }
 
     /**
@@ -2274,7 +2359,7 @@ bail:
      * update frequency set via SetUpdateFrequency() always wins. With a
      * variable update frequency, Flip() normally provides the wait through
      * vsync. Headless engines with a variable update frequency remain unpaced so
-     * they can run as fast as possible. When rendering is temporarily disabled
+     * they can run as fast as possible. When rendering is disabled or throttled
      * on a graphical backend, the engine uses its fallback timer policy adjusted
      * by the requested swap interval instead of relying on platform refresh-rate
      * discovery.
@@ -2294,19 +2379,11 @@ bail:
             return 0;
         }
 
-        if (engine->m_SwapInterval == 0)
-        {
-            return 0;
-        }
-
-        bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
+        bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext) && IsDrawable(engine);
         bool supports_vsync = dmGraphics::IsContextFeatureSupported(engine->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_VSYNC);
-        if (do_render && supports_vsync)
-        {
-            return 0;
-        }
-
-        return dmMath::Max(1U, DEFAULT_TIMER_PACING_FREQUENCY / engine->m_SwapInterval);
+        // StepFrame sleeps while minimized unless simulation continues without Flip().
+        bool running_iconified = engine->m_RunWhileIconified && dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED);
+        return CalcVariableFramePacingFrequency(engine, do_render && supports_vsync && !running_iconified);
     }
 
     /**

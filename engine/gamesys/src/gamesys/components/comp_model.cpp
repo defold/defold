@@ -100,6 +100,7 @@ namespace dmGameSystem
         dmGraphics::HVertexDeclaration m_VertexDeclaration;
         dmGraphics::HVertexDeclaration m_InstanceVertexDeclaration;
         dmRender::HMaterial            m_Material;          // Material this was set up for; re-setup when effective material changes
+        uint32_t                       m_VertexLayoutVersion;
         uint16_t                       m_RenderItemIndex;   // Index into ModelComponent::m_RenderItems this data belongs to
         uint8_t                        m_LastUsedFrame;      // Last frame (ModelWorld::m_CurrentFrameTick) this entry was used
         uint8_t                        m_Initialized   : 1;
@@ -108,8 +109,6 @@ namespace dmGameSystem
     struct MeshRenderItem
     {
         dmVMath::Matrix4            m_World;
-        dmVMath::Vector3            m_AabbMin;
-        dmVMath::Vector3            m_AabbMax;
         struct ModelComponent*      m_Component;
         ModelResourceBuffers*       m_Buffers;
         dmRigDDF::Model*            m_Model;    // Used for world space materials
@@ -141,30 +140,32 @@ namespace dmGameSystem
 
     struct ModelComponent
     {
-        dmGameObject::HInstance          m_Instance;
-        dmTransform::Transform           m_Transform;
-        ModelResource*                   m_Resource;
-        dmRig::HRigInstance              m_RigInstance;
-        dmArray<ModelAnimationCallbacks> m_AnimationCallbacks;
-        HComponentRenderConstants        m_RenderConstants;
-        TextureResource*                 m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
-        /// Override material
-        MaterialResource*                m_Material;
+        // Keep the fields scanned by CompModelUpdate and UpdateTransforms together.
+        dmArray<MeshAttributeRenderData>     m_MeshAttributeRenderDatas;
+        dmArray<MeshRenderItem>              m_RenderItems;
+
+        dmGameObject::HInstance              m_Instance;
+        HComponentRenderConstants            m_RenderConstants;
+        ModelResource*                       m_Resource;
+        dmRig::HRigInstance                  m_RigInstance;
+        MaterialResource*                    m_Material; // Override material
+
+        uint8_t                              m_Enabled : 1;
+        uint8_t                              m_DoRender : 1;
+        uint8_t                              m_AddedToUpdate : 1;
+        uint8_t                              m_ReHash : 1;
+        uint8_t                              m_RequiresBindPoseCaching : 1;
+        uint8_t                              m_BlendWeightsOverrideActive : 1;
+        uint8_t                              m_TransformIsIdentity : 1;
+        uint8_t                              m_RenderItemsDirty : 1;
+
+        dmTransform::Transform               m_Transform;
         /// Node instances corresponding to the bones
-        dmArray<dmGameObject::HInstance> m_NodeInstances;
-        dmArray<MeshRenderItem>          m_RenderItems;
-        dmArray<MeshAttributeRenderData> m_MeshAttributeRenderDatas;
-        /// Script morph weights - applied in ApplyMorphToRenderObject.
-        dmArray<float>                   m_BlendWeightsOverride;
-        uint16_t                         m_ComponentIndex;
-        uint8_t                          m_Enabled : 1;
-        uint8_t                          m_DoRender : 1;
-        uint8_t                          m_AddedToUpdate : 1;
-        uint8_t                          m_ReHash : 1;
-        uint8_t                          m_RequiresBindPoseCaching : 1;
-        uint8_t                          m_BlendWeightsOverrideActive : 1;
-        uint8_t                          m_TransformIsIdentity : 1;
-        uint8_t                          m_RenderItemsDirty : 1;
+        dmArray<dmGameObject::HInstance>     m_NodeInstances;
+        /// Script morph weights - applied in ApplyMorphWeights.
+        dmArray<float>                       m_BlendWeightsOverride;
+        dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
+        TextureResource*                     m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
     };
 
     struct ModelSkinnedAnimationData
@@ -474,13 +475,6 @@ namespace dmGameSystem
         return component->m_RigInstance && render_item->m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_SKINNED;
     }
 
-    // True for a static mesh hung under a bone: world = bone_pose × node local. Skinned meshes omit the bone here since GPU skinning handles it.
-    // Otherwise static meshes parented under a bone would be transformed twice.
-    static inline bool IsRigidBoneParentedRenderItem(const MeshRenderItem& item)
-    {
-        return item.m_BoneIndex != dmRig::INVALID_BONE_INDEX && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC;
-    }
-
     static bool IsIdentityTransform(const dmTransform::Transform& transform)
     {
         static const dmTransform::Transform identity(Vector3(0.0f), Quat::identity(), 1.0f);
@@ -588,14 +582,11 @@ namespace dmGameSystem
         return texture_res;
     }
 
-    static int32_t FillTextures(dmRender::RenderObject* ro, const ModelComponent* component, uint32_t material_index)
+    static void FillTextures(dmRender::RenderObject* ro, const ModelComponent* component, uint32_t material_index)
     {
         MaterialResource* material = GetMaterialResource(component, component->m_Resource, material_index);
 
-        int32_t first_free_index = -1;
-        bool first_free_index_set = false;
-
-        for(uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
+        for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
             TextureResource* texture_res = component->m_Textures[i];
             if (!texture_res)
@@ -604,14 +595,7 @@ namespace dmGameSystem
             }
 
             ro->m_Textures[i] = texture_res ? texture_res->m_Texture : 0;
-
-            if (ro->m_Textures[i] == 0 && !first_free_index_set)
-            {
-                first_free_index_set = true;
-                first_free_index = i;
-            }
         }
-        return first_free_index;
     }
 
     static void HashMaterial(HashState32* state, const dmGameSystem::MaterialResource* material)
@@ -1155,9 +1139,12 @@ namespace dmGameSystem
     {
         uint32_t render_item_index = (uint32_t)(render_item - component->m_RenderItems.Begin());
 
+        uint32_t layout_version = dmRender::GetMaterialVertexLayoutVersion(render_material);
+
         // Fast path: current entry already matches this render item and material
         if (attribute_rd && attribute_rd->m_Initialized &&
             attribute_rd->m_Material == render_material &&
+            attribute_rd->m_VertexLayoutVersion == layout_version &&
             attribute_rd->m_RenderItemIndex == render_item_index)
         {
             attribute_rd->m_LastUsedFrame = world->m_CurrentFrameTick;
@@ -1181,8 +1168,16 @@ namespace dmGameSystem
             if (rd->m_Material == render_material &&
                 rd->m_RenderItemIndex == render_item_index)
             {
-                rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-                return rd;
+                if (rd->m_VertexLayoutVersion == layout_version)
+                {
+                    rd->m_LastUsedFrame = world->m_CurrentFrameTick;
+                    return rd;
+                }
+
+                // Rebuild this override in its own slot instead of growing the cache on each reload.
+                ReleaseMeshAttributeRenderData(rd);
+                free_rd = rd;
+                break;
             }
         }
 
@@ -1216,6 +1211,7 @@ namespace dmGameSystem
             model_attribute_count,
             rd);
 
+        rd->m_VertexLayoutVersion = layout_version;
         rd->m_LastUsedFrame = world->m_CurrentFrameTick;
 
         return rd;
@@ -1285,16 +1281,14 @@ namespace dmGameSystem
             item.m_MorphModelId = resource->m_Meshes[i].m_MorphModelId;
             item.m_RenderConstants = 0;
             item.m_MaterialIndex = resource->m_Meshes[i].m_Mesh->m_MaterialIndex;
-            item.m_AabbMin = item.m_Mesh->m_AabbMin;
-            item.m_AabbMax = item.m_Mesh->m_AabbMax;
             item.m_Enabled = 1;
             item.m_BoneIndex = dmRig::INVALID_BONE_INDEX;
             item.m_AttributeRenderDataIndex = ATTRIBUTE_RENDER_DATA_INDEX_UNUSED;
             item.m_DynamicVertexAttributeIndex = INVALID_DYNAMIC_ATTRIBUTE_INDEX;
             item.m_InstanceRenderHash = 0;
 
-            // This model is a child under a bone, but isn't actually skinned
-            if (item.m_Model->m_BoneId && bone_id_to_indices)
+            // Only rigid meshes need the bone pose here. Skinned meshes apply it in the vertex shader.
+            if (item.m_Model->m_BoneId && bone_id_to_indices && item.m_Buffers->m_RigModelVertexFormat == RIG_MODEL_VERTEX_FORMAT_STATIC)
             {
                 uint32_t* idx = bone_id_to_indices->Get(item.m_Model->m_BoneId);
                 if (idx)
@@ -1314,7 +1308,7 @@ namespace dmGameSystem
             component->m_RenderItems.Push(item);
             MeshRenderItem& render_item = component->m_RenderItems[i];
             render_item.m_RenderItem = dmRender::NewRenderItem(world->m_RenderContext, world->m_RenderDispatch, (uintptr_t)&render_item);
-            dmRender::SetBoundingOBB(world->m_RenderContext, render_item.m_RenderItem, render_item.m_AabbMin, render_item.m_AabbMax);
+            dmRender::SetBoundingOBB(world->m_RenderContext, render_item.m_RenderItem, render_item.m_Mesh->m_AabbMin, render_item.m_Mesh->m_AabbMax);
             SetRenderItemMaterial(world, &render_item, material);
             dmRender::Enable(world->m_RenderContext, render_item.m_RenderItem, component->m_DoRender && render_item.m_Enabled);
         }
@@ -1390,7 +1384,6 @@ namespace dmGameSystem
         ModelResource* resource = (ModelResource*)params.m_Resource;
         component->m_Resource = resource;
 
-        component->m_ComponentIndex = params.m_ComponentIndex;
         component->m_Enabled = 1;
         component->m_DoRender = 0;
         component->m_RenderConstants = 0;
@@ -1519,46 +1512,6 @@ namespace dmGameSystem
     }
     #endif
 
-    static void SetupSkinnedMatrixCache(dmRender::RenderObject& ro, dmRender::HMaterial material, dmGraphics::HTexture cache_texture, int32_t first_free_index, dmGameObject::HInstance instance)
-    {
-        if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
-        {
-            if (first_free_index >= 0)
-            {
-                if (dmRender::SetMaterialSampler(material,
-                    dmRender::SAMPLER_POSE_MATRIX_CACHE, first_free_index,
-                    dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-                    dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
-                {
-                    ro.m_Textures[first_free_index] = cache_texture;
-                }
-                else
-                {
-                    dmLogOnceError("Unable to bind bone matrix cache texture for component '%s', does the shader(s) have a sampler named '%s'?",
-                        dmHashReverseSafe64(dmGameObject::GetIdentifier(instance)),
-                        dmHashReverseSafe64(dmRender::SAMPLER_POSE_MATRIX_CACHE));
-                }
-            }
-            else
-            {
-                dmLogOnceError("Unable to bind bone matrix cache texture for component '%s', no free texture slot available.",
-                    dmHashReverseSafe64(dmGameObject::GetIdentifier(instance)));
-            }
-        }
-    }
-
-    static int32_t FindNextFreeTextureSlot(dmRender::RenderObject* ro)
-    {
-        for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
-        {
-            if (ro->m_Textures[i] == 0)
-            {
-                return (int32_t)i;
-            }
-        }
-        return -1;
-    }
-
     static void FillMorphWeightsVector4Slots(const float* weights, uint32_t weight_count, dmVMath::Vector4* out, uint32_t num_vec4_slots)
     {
         for (uint32_t s = 0; s < num_vec4_slots; ++s)
@@ -1581,33 +1534,10 @@ namespace dmGameSystem
         return MorphTargetsNeedShaderData(render_item, material) && !dmRender::GetMaterialHasMorphTargetWeightsAttribute(material);
     }
 
-    static void ApplyMorphToRenderObject(ModelWorld* world, dmRender::RenderObject* ro, dmRender::HMaterial material,
-        ModelComponent* component, const MeshRenderItem* render_item, dmGameObject::HInstance log_instance)
+    static void ApplyMorphWeights(ModelWorld* world, dmRender::RenderObject* ro, dmRender::HMaterial material,
+                                  ModelComponent* component, const MeshRenderItem* render_item)
     {
-        if (!MorphTargetsNeedShaderData(render_item, material))
-        {
-            return;
-        }
-
-        int32_t unit = FindNextFreeTextureSlot(ro);
-        if (unit < 0)
-        {
-            dmLogOnceError("Unable to bind morph_targets texture for component '%s', no free texture slot available.",
-                dmHashReverseSafe64(dmGameObject::GetIdentifier(log_instance)));
-            return;
-        }
-
-        if (!dmRender::SetMaterialSampler(material, dmRender::SAMPLER_MORPH_TARGETS, (uint32_t) unit,
-            dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-            dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
-        {
-            dmLogOnceError("Unable to bind morph_targets texture for component '%s', does the material declare sampler 'morph_targets'?",
-                dmHashReverseSafe64(dmGameObject::GetIdentifier(log_instance)));
-            return;
-        }
-        ro->m_Textures[unit] = render_item->m_MorphTargetTexture;
-
-        if (dmRender::GetMaterialHasMorphTargetWeightsAttribute(material))
+        if (!MorphTargetsNeedUniformWeights(render_item, material))
         {
             return;
         }
@@ -1690,6 +1620,23 @@ namespace dmGameSystem
 
         world->m_ScratchConstantBuffersCount++;
         return constants;
+    }
+
+    static void BindModelTexture(dmRender::RenderObject* ro, dmRender::HMaterial material, dmhash_t sampler, dmGraphics::HTexture texture)
+    {
+        if (texture)
+        {
+            uint32_t unit = dmRender::GetMaterialSamplerUnit(material, sampler);
+            if (unit < dmRender::RenderObject::MAX_TEXTURE_COUNT)
+                ro->m_Textures[unit] = texture;
+        }
+    }
+
+    static void BindModelTextures(ModelWorld* world, dmRender::HMaterial material, dmRender::RenderObject* ro, const MeshRenderItem* item)
+    {
+        if (IsRenderItemSkinned(item->m_Component, item))
+            BindModelTexture(ro, material, dmRender::SAMPLER_POSE_MATRIX_CACHE, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
+        BindModelTexture(ro, material, dmRender::SAMPLER_MORPH_TARGETS, item->m_MorphTargetTexture);
     }
 
     static dmVMath::Vector4 GetModelAnimationData(ModelWorld* world, ModelComponent* component, dmGraphics::HContext graphics_context)
@@ -1838,7 +1785,7 @@ namespace dmGameSystem
         uint8_t* instance_write_ptr = world->m_InstanceBufferDataLocalSpace.End();
 
         world->m_RenderObjects.SetSize(world->m_RenderObjects.Size()+1);
-        dmRender::RenderObject& ro  = world->m_RenderObjects.Back();
+        dmRender::RenderObject& ro = world->m_RenderObjects.Back();
 
         ro.Init();
         ro.m_Material                                     = GetComponentMaterial(component, component->m_Resource, material_index);
@@ -1874,7 +1821,8 @@ namespace dmGameSystem
             }
         }
 
-        int32_t                  first_free_index = FillTextures(&ro, component, material_index);
+        FillTextures(&ro, component, material_index);
+
         MeshAttributeRenderData  shared_attribute_data;
         bool                     has_shared_attribute_data = false;
         bool                     shared_attributes_bound = false;
@@ -2033,8 +1981,6 @@ namespace dmGameSystem
                         *animation_attribute = saved_animation_attribute;
                     }
                 }
-                if (IsRenderItemSkinned(instance_component, instance_render_item))
-                    SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, instance_component->m_Instance);
             }
             else if (IsRenderItemSkinned(instance_component, render_item))
             {
@@ -2048,8 +1994,6 @@ namespace dmGameSystem
                 // This keeps non-playing skeleton setups aligned with non-skinned rendering without dropping the final frame of a completed one-shot animation.
                 instance_data.m_AnimationData = GetModelAnimationData(world, instance_component, graphics_context);
                 memcpy(instance_write_ptr, &instance_data, sizeof(instance_data));
-
-                SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, instance_component->m_Instance);
                 instance_write_ptr += sizeof(ModelSkinnedInstanceData);
             }
             else
@@ -2081,8 +2025,9 @@ namespace dmGameSystem
             dmGameSystem::EnableRenderObjectConstants(&ro, constants);
         }
 
-        ApplyMorphToRenderObject(world, &ro, render_material, component, render_item, component->m_Instance);
+        ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
+        BindModelTextures(world, render_material, &ro, render_item);
         dmRender::AddToRender(render_context, &ro);
 
         world->m_InstanceBufferDataLocalSpace.SetSize(instance_write_ptr - world->m_InstanceBufferDataLocalSpace.Begin());
@@ -2181,13 +2126,11 @@ namespace dmGameSystem
                 }
             }
 
-            int32_t first_free_index = FillTextures(&ro, component, material_index);
+            FillTextures(&ro, component, material_index);
             HComponentRenderConstants constants = component->m_RenderConstants;
 
             if (IsRenderItemSkinned(component, render_item))
             {
-                SetupSkinnedMatrixCache(ro, render_material, world->m_SkinnedAnimationData.m_BindPoseCacheTexture, first_free_index, component->m_Instance);
-
                 // We need individual constants here, otherwise we will overwrite the values in the buffer.
                 // If the component doesn't have their own constant buffer, we need to retrieve a temporary constant buffer from the world.
                 // Otherwise, we might end up in situations where instanced components can't be batched.
@@ -2231,8 +2174,9 @@ namespace dmGameSystem
                 dmGameSystem::EnableRenderObjectConstants(&ro, constants);
             }
 
-            ApplyMorphToRenderObject(world, &ro, render_material, component, render_item, component->m_Instance);
+            ApplyMorphWeights(world, &ro, render_material, component, render_item);
 
+            BindModelTextures(world, render_material, &ro, render_item);
             dmRender::AddToRender(render_context, &ro);
 
             // Update statistics for render item. We only count the render item once per frame
@@ -2638,7 +2582,7 @@ namespace dmGameSystem
             // For skinned models: bone hierarchy is applied in the vertex shader, not via bone_pose here.
             // For rigid meshes parented to a bone: apply bone_pose.m_World * node.local.
             // For non-skinned models without bone parent: m_Local contains node.world (flattened hierarchy).
-            if (IsRigidBoneParentedRenderItem(item))
+            if (item.m_BoneIndex != dmRig::INVALID_BONE_INDEX)
             {
                 dmRig::BonePose bone_pose = (*pose)[item.m_BoneIndex];
                 mesh_world = component_world * (dmTransform::ToMatrix4(bone_pose.m_World) * dmTransform::ToMatrix4(model->m_Local));
@@ -3505,16 +3449,16 @@ namespace dmGameSystem
 
         dmVMath::Vector3 first_mesh_position = component->m_RenderItems[0].m_Model->m_Local.GetTranslation();
 
-        *out_min = first_mesh_position + component->m_RenderItems[0].m_AabbMin;
-        *out_max = first_mesh_position + component->m_RenderItems[0].m_AabbMax;
+        *out_min = first_mesh_position + component->m_RenderItems[0].m_Mesh->m_AabbMin;
+        *out_max = first_mesh_position + component->m_RenderItems[0].m_Mesh->m_AabbMax;
 
         for (uint32_t idx = 1; idx < mesh_count; ++idx)
         {
             const MeshRenderItem& item = component->m_RenderItems[idx];
             dmVMath::Vector3 mesh_position = component->m_RenderItems[idx].m_Model->m_Local.GetTranslation();
 
-            dmVMath::Vector3 transformed_min = mesh_position + item.m_AabbMin;
-            dmVMath::Vector3 transformed_max = mesh_position + item.m_AabbMax;
+            dmVMath::Vector3      transformed_min = mesh_position + item.m_Mesh->m_AabbMin;
+            dmVMath::Vector3      transformed_max = mesh_position + item.m_Mesh->m_AabbMax;
 
             for (uint32_t elem_idx = 0; elem_idx < 3; ++elem_idx)
             {
@@ -3531,8 +3475,8 @@ namespace dmGameSystem
             return;
         }
         MeshRenderItem& item = component->m_RenderItems[mesh_idx];
-        *out_min = item.m_AabbMin;
-        *out_max = item.m_AabbMax;
+        *out_min = item.m_Mesh->m_AabbMin;
+        *out_max = item.m_Mesh->m_AabbMax;
         *out_mesh_id = item.m_Model->m_Id;
     }
 

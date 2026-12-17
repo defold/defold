@@ -16,7 +16,10 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer :all]
             [dynamo.graph :as g]
+            [editor.collection :as collection]
             [editor.defold-project :as project]
+            [editor.game-object :as game-object]
+            [editor.gui :as gui]
             [editor.localization :as localization]
             [editor.placeholder-resource :as placeholder-resource]
             [editor.resource :as resource]
@@ -332,6 +335,24 @@
             (testing (name label)
               (is (identical? read-error
                               (get (g/cache) (g/endpoint node-id label)))))))))))
+
+;; Retain game object, collection and GUI scene outlines, but allow child
+;; outlines to be evicted. The supplied basis may predate a node deletion.
+(deftest retain-node-outline-test
+  (with-clean-system
+    (doseq [[node-type retain] [[collection/CollectionNode true]
+                                [game-object/GameObjectNode true]
+                                [gui/GuiSceneNode true]
+                                [gui/BoxNode false]]]
+      (let [node-id (g/make-node! node-type)
+            endpoint (g/endpoint node-id :node-outline)
+            basis (g/now)]
+        (testing (name (g/node-type-kw basis node-id))
+          (is (= retain (project/cache-retain? endpoint)))
+          (is (not (project/cache-retain? (g/endpoint node-id :scene))))
+          (g/delete-node! node-id)
+          (is (= retain (project/cache-retain? basis endpoint)))
+          (is (not (project/cache-retain? endpoint))))))))
 
 (deftest embedded-load-owner-resource
   (doseq [editability [:editable :non-editable]]

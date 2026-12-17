@@ -90,6 +90,8 @@ assert(vmath.length(v) == 11, "length")
 v = vmath.normalize(vmath.vector3(1.2, 1.6, 0))
 assert(math.abs(vmath.length_sqr(v) - 1) < 0.0000001, "normalized not unit length")
 assert(math.abs(v.x - 0.6) < 0.000001 and math.abs(v.y - 0.8) < 0.000001, "normalize")
+assert(vmath.normalize(vmath.vector3()) == vmath.vector3(), "normalize zero vector3")
+assert(vmath.normalize(vmath.vector3(-2^-24, 0, 0)) == vmath.vector3(-1, 0, 0), "normalize small vector3")
 
 -- cross
 v = vmath.cross(vmath.vector3(1, 0, 0), vmath.vector3(0, 1, 0))

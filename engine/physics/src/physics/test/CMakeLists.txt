@@ -27,7 +27,11 @@ endfunction()
 
 defold_add_executable(test_physics_bullet3d "${PHYSICS_TEST_ROOT}/test_physics.cpp")
 target_compile_definitions(test_physics_bullet3d PRIVATE PHYSICS_TEST_BULLET_3D)
-physics_configure_test(test_physics_bullet3d physics ON)
+physics_configure_test(test_physics_bullet3d physics_3d ON)
+
+defold_add_executable(test_physics_box3d "${PHYSICS_TEST_ROOT}/test_physics.cpp" "${PHYSICS_TEST_ROOT}/test_physics_box3d.cpp")
+target_compile_definitions(test_physics_box3d PRIVATE PHYSICS_TEST_BOX3D)
+physics_configure_test(test_physics_box3d physics_3d_box3d ON)
 
 defold_add_executable(test_physics_box2d "${PHYSICS_TEST_ROOT}/test_physics.cpp")
 target_compile_definitions(test_physics_box2d PRIVATE PHYSICS_TEST_BOX2D)

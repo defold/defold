@@ -33,6 +33,9 @@ add_dependencies(build_tests shaderc_test_spv)
 defold_add_executable(test_shaderc "${SHADERC_TEST_DIR}/test_shaderc.cpp")
 target_include_directories(test_shaderc PRIVATE "${SHADERC_SRC_DIR}" "${SHADERC_TEST_DIR}/..")
 target_compile_definitions(test_shaderc PRIVATE "DM_SHADERC_TEST_DATA_DIR=\"${SHADERC_TEST_DATA_DIR}\"")
+if(WITH_MSAN)
+  target_compile_definitions(test_shaderc PRIVATE DM_SHADERC_SKIP_DXC_TESTS)
+endif()
 defold_target_link_libraries(test_shaderc "${TARGET_PLATFORM}"
   shaderc
   ${SHADERC_COMMON_DEPENDENCIES}
@@ -61,7 +64,11 @@ if(UNIX)
   target_link_libraries(test_dxc_signals PRIVATE shaderc_dxcompiler)
   set_target_properties(test_dxc_signals PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/signals")
   shaderc_stage_dxc(test_dxc_signals)
-  defold_register_test_target(test_dxc_signals ON "${SHADERC_ROOT}")
+  set(_run_dxc_signals ON)
+  if(WITH_MSAN)
+    set(_run_dxc_signals OFF)
+  endif()
+  defold_register_test_target(test_dxc_signals ${_run_dxc_signals} "${SHADERC_ROOT}")
 endif()
 
 if(WIN32)

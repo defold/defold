@@ -1657,12 +1657,23 @@ namespace dmGraphics
         }
     }
 
-    static void EndRenderPass(MetalContext* context)
+    static void EndRenderPass(MetalContext* context, bool suspend = false)
     {
         MetalFrameResource& frame = GetCurrentFrameResource(context);
 
         if (!frame.m_RenderCommandEncoder)
+        {
             return;
+        }
+
+        // A discard hint applies at the logical pass boundary. Internal splits must preserve the attachment.
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (frame.m_DeferredColorStoreMask & (1u << i))
+            {
+                frame.m_RenderCommandEncoder->setColorStoreAction(suspend ? MTL::StoreActionStore : MTL::StoreActionDontCare, i);
+            }
+        }
 
         frame.m_RenderCommandEncoder->endEncoding();
         frame.m_RenderCommandEncoder->release();
@@ -1673,6 +1684,7 @@ namespace dmGraphics
         if (rt)
         {
             rt->m_IsBound = 0;
+            rt->m_ResumePass = suspend;
         }
 
         context->m_RenderTargetBound = 0;
@@ -1681,23 +1693,7 @@ namespace dmGraphics
 
     static void SuspendRenderPass(MetalContext* context)
     {
-        MetalFrameResource& frame = GetCurrentFrameResource(context);
-        if (!frame.m_RenderCommandEncoder) return;
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        // Store policies are hints at logical pass boundaries. An internal
-        // synchronization/upload split must preserve non-memoryless attachments.
-        if (rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
-        {
-            for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
-            {
-                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
-                if (texture && texture->m_Texture->storageMode() != MTL::StorageModeMemoryless)
-                    frame.m_RenderCommandEncoder->setColorStoreAction(rt->m_Base.m_SampleCount > 1 ?
-                        MTL::StoreActionStoreAndMultisampleResolve : MTL::StoreActionStore, i);
-            }
-        }
-        rt->m_ResumePass = 1;
-        EndRenderPass(context);
+        EndRenderPass(context, true);
     }
 
     static bool ResolveMainMSAAColor(MetalContext* context)
@@ -1783,6 +1779,7 @@ namespace dmGraphics
         const bool has_pending_stencil_clear = rt->m_HasPendingClearStencil;
 
         // --- Configure color attachments ---
+        frame.m_DeferredColorStoreMask = 0;
         for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
         {
             if (!rt->m_TextureColor[i])
@@ -1844,8 +1841,20 @@ namespace dmGraphics
             {
                 colorAttachment->setTexture(tex->m_Texture);
                 if (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP)
+                {
                     colorAttachment->setSlice(rt->m_Base.m_CubeMapFace);
-                colorAttachment->setStoreAction(is_memoryless || rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                }
+
+                if (!is_memoryless && rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE)
+                {
+                    // Metal only allows changing a store action that started as unknown.
+                    colorAttachment->setStoreAction(MTL::StoreActionUnknown);
+                    frame.m_DeferredColorStoreMask |= 1u << i;
+                }
+                else
+                {
+                    colorAttachment->setStoreAction(is_memoryless ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                }
             }
         }
 
@@ -1957,11 +1966,11 @@ namespace dmGraphics
         rpDesc->release();
     }
 
-    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    static bool BeginPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
     {
         if (render_target == 0x0 || context->m_RenderTargetBound)
         {
-            return;
+            return false;
         }
 
         bool has_pending_clear = false;
@@ -1974,6 +1983,15 @@ namespace dmGraphics
         if (has_pending_clear)
         {
             BeginRenderPass(context, render_target);
+        }
+
+        return has_pending_clear;
+    }
+
+    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    {
+        if (BeginPendingRenderTargetClear(context, render_target))
+        {
             EndRenderPass(context);
         }
     }
@@ -2560,8 +2578,9 @@ namespace dmGraphics
         return -1;
     }
 
-    static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
+        DM_PROFILE(__FUNCTION__);
         VertexDeclaration* vd = new VertexDeclaration();
         memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -2598,10 +2617,6 @@ namespace dmGraphics
             vd->m_Streams[i].m_Reserved0 = 0;
             memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
             vd->m_Stride                += stream.m_Size * GetTypeSize(stream.m_Type);
-
-            dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-            dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-            dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
         }
 
         vd->m_Stride       = DM_ALIGN(vd->m_Stride, 4);
@@ -2610,25 +2625,10 @@ namespace dmGraphics
         return vd;
     }
 
-    static HVertexDeclaration MetalNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
-    {
-        DM_PROFILE(__FUNCTION__);
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-        return vd;
-    }
-
     static HVertexDeclaration MetalNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
     {
-        HashState64 decl_hash_state;
-        dmHashInit64(&decl_hash_state, false);
-        VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-        dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-        vd->m_Stride       = stride;
-        vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
+        HVertexDeclaration vd = MetalNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
@@ -2637,49 +2637,12 @@ namespace dmGraphics
         MetalContext* context     = (MetalContext*) _context;
         MetalProgram* program_ptr = (MetalProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void MetalDisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)
@@ -2969,6 +2932,7 @@ namespace dmGraphics
 
     static bool CreatePipeline(MetalContext* context, MetalRenderTarget* rt, const PipelineState pipeline_state,  MetalProgram* program, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount, MetalPipeline* pipeline)
     {
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
         MTL::VertexDescriptor* vertex_desc = MTL::VertexDescriptor::alloc()->init();
         uint32_t vx_buffer_start_ix = GetVertexBufferStartIndex(program);
 
@@ -3049,6 +3013,7 @@ namespace dmGraphics
             dmLogError("Failed to create Metal pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
             pipeline_desc->release();
             vertex_desc->release();
+            pool->release();
             return false;
         }
 
@@ -3107,6 +3072,7 @@ namespace dmGraphics
 
         pipeline_desc->release();
         vertex_desc->release();
+        pool->release();
 
         return true;
     }
@@ -3114,13 +3080,16 @@ namespace dmGraphics
     static bool CreateComputePipeline(MetalContext* context, MetalProgram* program, MetalPipeline* pipeline)
     {
         NS::Error* error = NULL;
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+        bool result = true;
         pipeline->m_ComputePipelineState = context->m_Device->newComputePipelineState(program->m_ComputeModule->m_Function, &error);
         if (!pipeline->m_ComputePipelineState)
         {
             dmLogError("Failed to create Metal compute pipeline: %s", error ? error->localizedDescription()->utf8String() : "Unknown error");
-            return false;
+            result = false;
         }
-        return true;
+        pool->release();
+        return result;
     }
 
     static MetalPipeline* GetOrCreateComputePipeline(MetalContext* context, MetalProgram* program)
@@ -3163,8 +3132,7 @@ namespace dmGraphics
 
         for (int i = 0; i < vertexDeclarationCount; ++i)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_PipelineHash, sizeof(vertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &vertexDeclaration[i]->m_StepFunction, sizeof(vertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, vertexDeclaration[i]);
         }
 
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -3756,13 +3724,6 @@ namespace dmGraphics
         }
     }
 
-    static inline bool IsRenderTargetbound(MetalContext* context, HRenderTarget rt)
-    {
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        MetalRenderTarget* current_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, rt);
-        return current_rt ? current_rt->m_IsBound : 0;
-    }
-
     static void MetalDispatchCompute(HContext _context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
     {
         DM_PROFILE(__FUNCTION__);
@@ -3771,12 +3732,9 @@ namespace dmGraphics
         MetalProgram* program = context->m_CurrentProgram;
         assert(program);
 
-        // We can't run compute if we have started a render pass
-        // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?
-        if (IsRenderTargetbound(context, context->m_CurrentRenderTarget))
-        {
-            SuspendRenderPass(context);
-        }
+        // A dispatch can sample the current target before the next draw or target switch.
+        BeginPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        SuspendRenderPass(context);
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
 
@@ -3969,6 +3927,8 @@ namespace dmGraphics
             return false;
         }
 
+        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+
         CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
 
         MetalShaderModule* shaders[] = { 0x0, 0x0 };
@@ -3983,6 +3943,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -4003,6 +3964,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -4011,6 +3973,7 @@ namespace dmGraphics
             {
                 DestroyProgram(&program->m_BaseProgram);
                 ReleaseMetalProgramNativeResources(program);
+                pool->release();
                 return false;
             }
 
@@ -4040,6 +4003,7 @@ namespace dmGraphics
         CreateProgramResourceBindings(program, bindings, shaders, ddf_shaders, num_shaders);
 
         CreateArgumentBuffers(context, program);
+        pool->release();
 
         return true;
     }

@@ -253,7 +253,11 @@ namespace dmGraphics
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT query = {};
             query.Format = GetDXGIFormatFromTextureFormat(formats[i]);
-            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+
+            // Integer textures support shader loads without filtered sampling.
+            const bool is_integer = formats[i] == TEXTURE_FORMAT_R32UI || formats[i] == TEXTURE_FORMAT_RGBA32UI;
+            const UINT shader_access = is_integer ? D3D12_FORMAT_SUPPORT1_SHADER_LOAD : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | shader_access;
 
             if (SUCCEEDED(context->m_Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &query, sizeof(query))) &&
                 (query.Support1 & required) == required)
@@ -1455,6 +1459,8 @@ namespace dmGraphics
     static void DX12Clear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         DX12Context* context = (DX12Context*) _context;
+
+        BeginRenderPass(context, context->m_CurrentRenderTarget);
         RenderTarget* current_rt = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
 
         const float r = ((float)red) / 255.0f;
@@ -1474,9 +1480,15 @@ namespace dmGraphics
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (!current_rt->m_TextureColor[i])
+            {
                 continue;
+            }
+
             if (flags & color_flags[i])
+            {
                 context->m_CommandList->ClearRenderTargetView(color_handle, clearColor, 0, NULL);
+            }
+
             color_handle.Offset(1, stride);
         }
 
@@ -2322,7 +2334,14 @@ namespace dmGraphics
             copy_src.PlacedFootprint             = layers[i].m_Footprint;
 
             cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, full_mip ? NULL : &box);
-            TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_GENERIC_READ, subresource_index, 1);
+
+            // A bound attachment can be cleared or drawn to again without restarting the render pass.
+            D3D12_RESOURCE_STATES post_upload_state = D3D12_RESOURCE_STATE_GENERIC_READ;
+            if (layers[i].m_PreviousState == D3D12_RESOURCE_STATE_RENDER_TARGET)
+            {
+                post_upload_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            }
+            TransitionTexture(cmd_list, texture, post_upload_state, subresource_index, 1);
         }
 
         // Submit command list if needed
@@ -2890,6 +2909,7 @@ namespace dmGraphics
             vd->m_Stride += stream_declaration->m_Streams[i].m_Size * GetTypeSize(stream_declaration->m_Streams[i].m_Type);
         }
         vd->m_StreamCount = stream_count;
+        vd->m_StepFunction = stream_declaration->m_StepFunction;
 
         return vd;
     }
@@ -2925,49 +2945,12 @@ namespace dmGraphics
         DX12Context* context            = (DX12Context*) _context;
         DX12ShaderProgram* program_ptr  = (DX12ShaderProgram*) program;
 
-        context->m_MainVertexDeclaration[binding_index]                = {};
-        context->m_MainVertexDeclaration[binding_index].m_Stride       = vertex_declaration->m_Stride;
-        context->m_MainVertexDeclaration[binding_index].m_StepFunction = vertex_declaration->m_StepFunction;
-        context->m_MainVertexDeclaration[binding_index].m_PipelineHash = vertex_declaration->m_PipelineHash;
-
-        context->m_EnabledVertexDeclarations[binding_index]            = vertex_declaration;
-        context->m_CurrentVertexDeclaration[binding_index]             = &context->m_MainVertexDeclaration[binding_index];
-        context->m_CurrentVertexBufferOffset[binding_index]            = base_offset;
-
-        // Allocate stream storage for this binding (m_Streams would otherwise be null after = {})
-        if (context->m_MainVertexDeclarationStreams[binding_index].Size() < vertex_declaration->m_StreamCount)
-        {
-            context->m_MainVertexDeclarationStreams[binding_index].SetCapacity(vertex_declaration->m_StreamCount);
-            context->m_MainVertexDeclarationStreams[binding_index].SetSize(vertex_declaration->m_StreamCount);
-        }
-        memset(context->m_MainVertexDeclarationStreams[binding_index].Begin(), 0, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
-        context->m_MainVertexDeclaration[binding_index].m_Streams = context->m_MainVertexDeclarationStreams[binding_index].Begin();
-
-        uint32_t stream_ix = 0;
-        uint32_t num_inputs = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-        for (int i = 0; i < vertex_declaration->m_StreamCount; ++i)
-        {
-            for (int j = 0; j < num_inputs; ++j)
-            {
-                ShaderResourceBinding& input = program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-                if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == vertex_declaration->m_Streams[i].m_NameHash)
-                {
-                    VertexDeclaration::Stream& stream = context->m_MainVertexDeclaration[binding_index].m_Streams[stream_ix];
-                    stream.m_NameHash  = input.m_NameHash;
-                    stream.m_Location  = input.m_Binding;
-                    stream.m_Type      = vertex_declaration->m_Streams[i].m_Type;
-                    stream.m_Offset    = vertex_declaration->m_Streams[i].m_Offset;
-                    stream.m_Size      = vertex_declaration->m_Streams[i].m_Size;
-                    stream.m_Normalize = vertex_declaration->m_Streams[i].m_Normalize;
-                    stream_ix++;
-
-                    context->m_MainVertexDeclaration[binding_index].m_StreamCount++;
-                    break;
-                }
-            }
-        }
+        VertexDeclaration* resolved = &context->m_MainVertexDeclaration[binding_index];
+        ResolveVertexDeclaration(vertex_declaration, program_ptr->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                                 context->m_MainVertexDeclarationStreams[binding_index], resolved);
+        context->m_EnabledVertexDeclarations[binding_index] = vertex_declaration;
+        context->m_CurrentVertexDeclaration[binding_index]  = resolved;
+        context->m_CurrentVertexBufferOffset[binding_index]  = base_offset;
     }
 
     static void DX12DisableVertexDeclaration(HContext _context, HVertexDeclaration vertex_declaration)
@@ -3291,25 +3274,7 @@ namespace dmGraphics
             if (context->m_CurrentVertexDeclaration[i])
             {
                 const VertexDeclaration* declaration = context->m_CurrentVertexDeclaration[i];
-                bool slot_step_per_instance = declaration->m_StepFunction == VERTEX_STEP_FUNCTION_INSTANCE;
-
-                // Fallback for cases where instance step function wasn't propagated correctly.
-                // InputSlotClass/InstanceDataStepRate must be identical for all elements in a slot.
-                if (!slot_step_per_instance)
-                {
-                    static const dmhash_t hash_mtx_world      = dmHashString64("mtx_world");
-                    static const dmhash_t hash_mtx_normal     = dmHashString64("mtx_normal");
-                    static const dmhash_t hash_animation_data = dmHashString64("animation_data");
-                    for (int j = 0; j < declaration->m_StreamCount; ++j)
-                    {
-                        const dmhash_t name_hash = declaration->m_Streams[j].m_NameHash;
-                        if (name_hash == hash_mtx_world || name_hash == hash_mtx_normal || name_hash == hash_animation_data)
-                        {
-                            slot_step_per_instance = true;
-                            break;
-                        }
-                    }
-                }
+                const bool slot_step_per_instance = declaration->m_StepFunction == VERTEX_STEP_FUNCTION_INSTANCE;
 
                 for (int j = 0; j < context->m_CurrentVertexDeclaration[i]->m_StreamCount; ++j)
                 {
@@ -3566,7 +3531,6 @@ namespace dmGraphics
         for (uint32_t i = 0; i < num_vx_decls; ++i)
         {
             key.m_VertexHashes[i] = context->m_CurrentVertexDeclaration[i]->m_PipelineHash;
-            key.m_StepFunctions[i] = context->m_CurrentVertexDeclaration[i]->m_StepFunction;
         }
         if (context->m_LastPipeline && memcmp(&key, &context->m_LastPipelineKey, sizeof(key)) == 0)
             return &context->m_LastPipeline;

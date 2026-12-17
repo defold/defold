@@ -14,9 +14,12 @@
 
 (ns editor.graphics-test
   (:require [clojure.test :refer :all]
+            [editor.buffers :as buffers]
             [editor.graphics :as graphics]
             [editor.graphics.types :as graphics.types]
-            [util.coll :refer [pair]]))
+            [util.coll :refer [pair]])
+  (:import [java.nio ByteBuffer]
+           [javax.vecmath Matrix4d Vector3d]))
 
 (set! *warn-on-reflection* true)
 
@@ -288,3 +291,72 @@
                 (semantic-type->label semantic-type)
                 (vector-type->label old-vector-type)
                 (vector-type->label new-vector-type)))))
+
+;; Checks world-space position encoding at a nonzero interleaved offset across
+;; sprite transforms, including the homogeneous component for vec4 positions.
+(deftest interleaved-world-position-floats-test
+  (let [uv
+        {:semantic-type :semantic-type-texcoord
+         :vector-type :vector-type-vec2
+         :data-type :type-float}
+
+        position
+        {:semantic-type :semantic-type-position
+         :data-type :type-float
+         :coordinate-space :coordinate-space-world}
+
+        identity-transform (doto (Matrix4d.) (.setIdentity))
+
+        transform
+        (doto (Matrix4d.)
+          (.setIdentity)
+          (.setScale 2.0)
+          (.setTranslation (Vector3d. 10.0 -3.0 2.0)))
+
+        datas
+        [{:position-data [(vector-of :double 1 2 3 99) [-1 0 2]]
+          :texcoord-datas [{:uv-data [[0 1] [1 0]]}]
+          :world-transform transform}
+         {:position-data [[2 -3 4]]
+          :texcoord-datas [{:uv-data [[1 1]]}]
+          :world-transform identity-transform}]]
+    (doseq [[vector-type expected]
+            [[:vector-type-vec3 [0 1 12 1 8   1 0 8 -3 6   1 1 2 -3 4]]
+             [:vector-type-vec4 [0 1 12 1 8 1   1 0 8 -3 6 1   1 1 2 -3 4 1]]]]
+      (let [vertices
+            {:attributes [uv (assoc position :vector-type vector-type)]
+             :size (* Float/BYTES (quot (count expected) 3))}
+
+            buffer (ByteBuffer/allocate (* Float/BYTES (count expected)))]
+        (graphics/put-attribute-data! buffer vertices datas)
+        (is (= (.limit buffer) (.position buffer)))
+        (.flip buffer)
+        (is (= (mapv float expected)
+               (mapv (fn [_] (.getFloat buffer)) expected)))))))
+
+;; A short custom attribute must overwrite the previous draw's trailing value.
+(deftest short-attribute-zero-pads-reused-buffer-test
+  (let [attribute
+        {:name-key :custom
+         :semantic-type :semantic-type-none
+         :vector-type :vector-type-vec4
+         :data-type :type-float}
+
+        vertex-description
+        {:size (* 4 Float/BYTES)
+         :attributes [attribute]}
+
+        buffer
+        (buffers/new-byte-buffer (:size vertex-description) :byte-order/native)]
+    (doseq [[values expected] [[[1.0 2.0 3.0 9.0] [1.0 2.0 3.0 9.0]]
+                               [[4.0 5.0 6.0] [4.0 5.0 6.0 0.0]]]]
+      (let [[attribute-bytes]
+            (graphics/attribute->bytes+error-message (assoc attribute :values values))
+
+            renderable-data
+            {:position-data [[0.0 0.0 0.0]]
+             :vertex-attribute-bytes {:custom attribute-bytes}}]
+        (.clear buffer)
+        (graphics/put-attribute-data! buffer vertex-description [renderable-data])
+        (.flip buffer)
+        (is (= expected (mapv (fn [_] (.getFloat buffer)) expected)))))))
