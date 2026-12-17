@@ -1,0 +1,14 @@
+function init(self)
+    if not old_play_queued then
+        sound.play("pending:/target#sound", { delay = 60 }, function() error("stale callback fired") end)
+        sound.stop("pending:/target#sound")
+        old_play_queued = true
+        return
+    end
+
+    self.id = sound.play("#sound", { delay = 60 }, function(self, id, message)
+        assert(id == hash("sound_stopped") and message.play_id == self.id)
+        tests_done = true
+    end)
+    sound.stop("#sound")
+end

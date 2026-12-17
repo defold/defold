@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <float.h>  // FLT_MAX
+#include <stdlib.h> // free
 
 #include <dlib/buffer.h>
 #include <dlib/dstrings.h>
@@ -646,6 +647,7 @@ static int Load(lua_State* L)
     dmBuffer::GetBytes(buffer, (void**)&data, &datasize);
 
     memcpy(data, resource, resourcesize);
+    free(resource);
 
     dmScript::LuaHBuffer luabuf(buffer, dmScript::OWNER_LUA);
     dmScript::PushBuffer(L, luabuf);
@@ -1311,11 +1313,14 @@ static int CreateTextureAsync(lua_State* L)
     dmGraphics::TextureImage texture_image = {};
     MakeTextureImage(create_texture_resource_params, &texture_image);
 
-    dmArray<uint8_t> texture_resource_buffer;
-    FillTextureResourceBuffer(&texture_image, texture_resource_buffer);
-
     void* resource = 0x0;
-    dmResource::Result res = dmResource::CreateResource(g_ResourceModule.m_Factory, create_params.m_Path, texture_resource_buffer.Begin(), texture_resource_buffer.Size(), &resource);
+    dmResource::Result res;
+    {
+        // CreateResource consumes the buffer synchronously. Release it before a Lua error can longjmp.
+        dmArray<uint8_t> texture_resource_buffer;
+        FillTextureResourceBuffer(&texture_image, texture_resource_buffer);
+        res = dmResource::CreateResource(g_ResourceModule.m_Factory, create_params.m_Path, texture_resource_buffer.Begin(), texture_resource_buffer.Size(), &resource);
+    }
 
     DestroyTextureImage(texture_image, create_texture_resource_params.m_Buffer == 0 && create_texture_resource_params.m_Data == 0);
 

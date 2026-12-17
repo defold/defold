@@ -20,6 +20,7 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 
+#include <script/script.h>
 #include <sound/sound.h>
 
 #include "gamesys.h"
@@ -27,6 +28,7 @@
 #include "../gamesys_private.h"
 
 #include "script_sound.h"
+#include "../components/comp_sound.h"
 
 extern "C"
 {
@@ -456,6 +458,13 @@ namespace dmGameSystem
      *
      * [icon:attention] A sound will continue to play even if the game object the sound component belonged to is deleted. You can call `sound.stop()` to stop the sound.
      *
+     * The returned `play_id` identifies the request even if playback cannot start. If no voice
+     * starts because the audio device is unavailable or all voices are in use, the completion
+     * function is never called.
+     *
+     * If the URL targets a game object with several sound components, the completion function
+     * is called once, when the first voice from this request finishes or is stopped.
+     *
      * @note Sounds are panned using a constant power panning (non linear fade). 0 means left/right channels are balanced at 71%/71% each.
      * At -1 (full left) the channels are at 100%/0%, and 1 they're at 0%/100%.
      *
@@ -476,7 +485,7 @@ namespace dmGameSystem
      * `sender`
      * : [type:url] The invoker of the callback: the sound component.
      *
-     * @return play_id [type:number] The identifier for the sound voice
+     * @return play_id [type:number] The identifier for the playback request
      *
      * @examples
      *
@@ -506,7 +515,7 @@ namespace dmGameSystem
         DM_LUA_STACK_CHECK(L, 1);
         int top = lua_gettop(L);
 
-        (void)CheckGoInstance(L); // left to check that it's not called from incorrect context.
+        dmGameObject::HInstance instance = CheckGoInstance(L);
 
         dmMessage::URL receiver;
         dmMessage::URL sender;
@@ -558,18 +567,20 @@ namespace dmGameSystem
 
         uint32_t play_id = dmSound::GetAndIncreasePlayCounter();
 
-        // We use UINTPTR_MAX value to determine if it's a function call without a callback or a `play_sound` message call from Lua.
-        // Take a look at comp_sound -> CompSoundOnMessage for a better understanding of how it's used.
-        uintptr_t functionref = UINTPTR_MAX;
-        if (top > 2) // completed cb
+        // Only collection sockets drain their queued sound callbacks before Lua shuts down.
+        bool wants_callback = top > 2 && lua_isfunction(L, 3);
+        if (wants_callback && receiver.m_Socket != sender.m_Socket)
         {
-            if (lua_isfunction(L, 3))
+            dmGameObject::HRegister regist = dmGameObject::GetRegister(dmGameObject::GetCollection(instance));
+            if (!dmGameObject::GetCollectionByHash(regist, receiver.m_Socket))
             {
-                lua_pushvalue(L, 3);
-                // NOTE: By convention m_FunctionRef is offset by LUA_NOREF, in order to have 0 for "no function"
-                functionref = (uintptr_t)(dmScript::RefInInstance(L) - LUA_NOREF);
+                lua_pushnumber(L, (double)play_id);
+                return 1;
             }
         }
+
+        dmScript::CallbackRef callback;
+        bool has_callback = wants_callback && dmScript::CreateCallbackRef(L, 3, &callback);
 
         dmGameSystemDDF::PlaySound msg;
         msg.m_Delay  = delay;
@@ -581,7 +592,11 @@ namespace dmGameSystem
         msg.m_StartFrame = start_frame;
         msg.m_StartTime  = (start_frame != 0) ? 0.0f : start_time;
 
-        dmMessage::Post(&sender, &receiver, dmGameSystemDDF::PlaySound::m_DDFDescriptor->m_NameHash, 0, functionref, (uintptr_t)dmGameSystemDDF::PlaySound::m_DDFDescriptor, &msg, sizeof(msg), 0);
+        dmMessage::Result result = CompSoundPostPlay(&sender, &receiver, &msg, has_callback ? &callback : 0);
+        if (result != dmMessage::RESULT_OK && has_callback)
+        {
+            dmScript::DestroyCallbackRef(&callback);
+        }
 
         lua_pushnumber(L, (double) msg.m_PlayId);
 
