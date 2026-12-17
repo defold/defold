@@ -667,7 +667,7 @@ TEST(Box2DThreading, BufferedContactManifoldsStayCurrent)
     }
 }
 
-// Move events must skip sleeping bodies and kinematics while applying the final transform before sleep.
+// Move events must apply the final transform before sleep and skip idle bodies even after native handle lookups.
 TEST(Box2DThreading, BufferedTransformsIncludeSleepTransition)
 {
     for (int workers = 0; workers <= 3; workers += 3)
@@ -699,6 +699,9 @@ TEST(Box2DThreading, BufferedTransformsIncludeSleepTransition)
         }
         ASSERT_TRUE(dmPhysics::IsSleeping2D(scene.m_Objects[1]));
         ASSERT_EQ(dmPhysics::GetWorldPosition2D(scene.m_Context, scene.m_Objects[1]).getX(), scene.m_Bodies[1].m_Position.getX());
+        // Post-step notifications and script lookups must not switch the next tick to a full transform scan.
+        dmPhysics::GetWorldContext2D(scene.m_World);
+        dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
         scene.m_Callbacks.m_Transforms = 0;
         dmPhysics::StepWorld2D(scene.m_World, step);
         ASSERT_EQ(0U, scene.m_Callbacks.m_Transforms);
