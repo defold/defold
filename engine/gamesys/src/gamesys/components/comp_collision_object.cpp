@@ -163,8 +163,7 @@ namespace dmGameSystem
             return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
         }
 
-        if (world->m_CallbackInfoBatched)
-            FlushMessages(world);
+        FlushMessages(world);
         return r;
     }
 
@@ -190,8 +189,7 @@ namespace dmGameSystem
             return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
         }
 
-        if (world->m_CallbackInfoBatched)
-            FlushMessages(world);
+        FlushMessages(world);
         return r;
     }
 
@@ -366,10 +364,9 @@ namespace dmGameSystem
         return world->m_CallbackInfo;
     }
 
-    void SetCollisionWorldCallback(CollisionWorld* world, dmScript::LuaCallbackInfo* callback_info, bool use_batching)
+    void SetCollisionWorldCallback(CollisionWorld* world, dmScript::LuaCallbackInfo* callback_info)
     {
         world->m_CallbackInfo = callback_info;
-        world->m_CallbackInfoBatched = use_batching;
     }
 
     // Converts a collision mask bitfield to the respective group hash. Takes into account only the least significant bit.
@@ -455,23 +452,14 @@ namespace dmGameSystem
 
     static void FlushMessages(CollisionWorld* world)
     {
-        if (world->m_MessageInfos.Empty())
+        if (!world->m_CallbackInfo || world->m_MessageInfos.Empty())
+        {
             return;
+        }
+
         RunBatchedEventCallback(world->m_CallbackInfo, world->m_MessageInfos.Size(), world->m_MessageInfos.Begin(), world->m_MessageData.Begin());
         world->m_MessageInfos.SetSize(0);
         world->m_MessageData.SetSize(0);
-    }
-
-    static void RunPhysicsCallback(CollisionWorld* world, const dmDDF::Descriptor* desc, const char* data)
-    {
-        if (world->m_CallbackInfoBatched)
-        {
-            StoreMessage(world, desc, data);
-        }
-        else
-        {
-            RunCollisionWorldCallback(world->m_CallbackInfo, desc, data); // script_physics.cpp
-        }
     }
 
     // Returns true if either of the components supports the flag(s)
@@ -525,7 +513,7 @@ namespace dmGameSystem
 
             if (world->m_CallbackInfo != 0x0)
             {
-                RunPhysicsCallback(world, dmPhysicsDDF::RayCastResponse::m_DDFDescriptor, (const char*)&response_ddf);
+                StoreMessage(world, dmPhysicsDDF::RayCastResponse::m_DDFDescriptor, (const char*)&response_ddf);
             }
             else
             {
@@ -538,7 +526,7 @@ namespace dmGameSystem
             missed_ddf.m_RequestId = request.m_UserId & 0xff;
             if (world->m_CallbackInfo != 0x0)
             {
-                RunPhysicsCallback(world, dmPhysicsDDF::RayCastMissed::m_DDFDescriptor, (const char*)&missed_ddf);
+                StoreMessage(world, dmPhysicsDDF::RayCastMissed::m_DDFDescriptor, (const char*)&missed_ddf);
             }
             else
             {
@@ -584,7 +572,7 @@ namespace dmGameSystem
             b.m_Group       = group_hash_b;
             b.m_Id          = instance_b_id;
 
-            RunPhysicsCallback(world, dmPhysicsDDF::TriggerEvent::m_DDFDescriptor, (const char*)&ddf);
+            StoreMessage(world, dmPhysicsDDF::TriggerEvent::m_DDFDescriptor, (const char*)&ddf);
             return;
         }
 
@@ -644,7 +632,7 @@ namespace dmGameSystem
             b.m_Group       = group_hash_b;
             b.m_Id          = instance_b_id;
 
-            RunPhysicsCallback(world, dmPhysicsDDF::TriggerEvent::m_DDFDescriptor, (const char*)&ddf);
+            StoreMessage(world, dmPhysicsDDF::TriggerEvent::m_DDFDescriptor, (const char*)&ddf);
             return;
         }
 
@@ -716,7 +704,7 @@ namespace dmGameSystem
                 b.m_Id =        instance_b_id;
                 b.m_Position =  dmGameObject::GetWorldPosition(instance_b);
 
-                RunPhysicsCallback(world, dmPhysicsDDF::CollisionEvent::m_DDFDescriptor, (const char*)&ddf);
+                StoreMessage(world, dmPhysicsDDF::CollisionEvent::m_DDFDescriptor, (const char*)&ddf);
                 return true;
             }
 
@@ -806,7 +794,7 @@ namespace dmGameSystem
                 b.m_RelativeVelocity    = contact_point.m_RelativeVelocity;
                 b.m_Normal              = contact_point.m_Normal;
 
-                RunPhysicsCallback(world, dmPhysicsDDF::ContactPointEvent::m_DDFDescriptor, (const char*)&ddf);
+                StoreMessage(world, dmPhysicsDDF::ContactPointEvent::m_DDFDescriptor, (const char*)&ddf);
                 return true;
             }
 

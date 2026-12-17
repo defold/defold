@@ -1763,7 +1763,7 @@ namespace dmGameSystem
             if (cbk != 0x0)
             {
                 dmScript::DestroyCallback(cbk);
-                SetCollisionWorldCallback(world, 0x0, false);
+                SetCollisionWorldCallback(world, 0x0);
             }
         }
         else
@@ -1774,7 +1774,7 @@ namespace dmGameSystem
         if (type == LUA_TFUNCTION)
         {
             cbk = dmScript::CreateCallback(L, 1);
-            SetCollisionWorldCallback(world, cbk, true);
+            SetCollisionWorldCallback(world, cbk);
         }
 
         return 0;
@@ -1821,28 +1821,6 @@ namespace dmGameSystem
         dmGameSystem::UpdateMass(world, comp, mass);
 
         return 0;
-    }
-
-    void RunCollisionWorldCallback(dmScript::LuaCallbackInfo* cbk, const dmDDF::Descriptor* desc, const char* data)
-    {
-        if (!dmScript::IsCallbackValid(cbk))
-        {
-            dmLogError("Physics world listener is invalid.");
-            return;
-        }
-        lua_State* L = dmScript::GetCallbackLuaContext(cbk);
-        DM_LUA_STACK_CHECK(L, 0);
-
-        if (!dmScript::SetupCallback(cbk))
-        {
-            dmLogError("Failed to set up physics.set_event_listener() callback.");
-            return;
-        }
-        dmScript::PushHash(L, desc->m_NameHash);
-        dmScript::PushDDF(L, desc, data, false);
-        int ret = dmScript::PCall(L, 3, 0);
-        (void)ret;
-        dmScript::TeardownCallback(cbk);
     }
 
     static void PushVector3WithMetatable(lua_State* L, const dmVMath::Vector3& value, int metatable_index)

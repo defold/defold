@@ -363,24 +363,6 @@ namespace dmPhysics
         }
     }
 
-    static dmArray<b2ContactData>& GetContactsBuffer(HWorld2D world, b2BodyId id)
-    {
-        int num_contacts = b2Body_GetContactCapacity(id);
-        if (world->m_GetContactsScratchBuffer.Capacity() < num_contacts)
-        {
-            world->m_GetContactsScratchBuffer.SetCapacity(num_contacts);
-        }
-
-        if (num_contacts > 0)
-        {
-            num_contacts = b2Body_GetContactData(id, world->m_GetContactsScratchBuffer.Begin(), num_contacts);
-        }
-
-        world->m_GetContactsScratchBuffer.SetSize(num_contacts);
-
-        return world->m_GetContactsScratchBuffer;
-    }
-
     static dmArray<b2ShapeId>& GetSensorOverlapBuffer(HWorld2D world, b2ShapeId shapeId)
     {
         int capacity = b2Shape_GetSensorCapacity(shapeId);
@@ -575,152 +557,9 @@ namespace dmPhysics
         }
     }
 
-    #if 0
-    // Note:
-    // These functions was used to keep track of unique collision pairs between shapes
-    // so that we could reduce the amount of contacts generated. However, some tests
-    // did not like that since the contact data needs to be somehow accumulated,
-    // which the old code path did not do. We could perhaps revive this once we
-    // have a chance to look at this again.
-
-    static ContactPair* GetContactPair(HWorld2D world, uint64_t id_a, uint64_t id_b)
+    static bool PrepareContact(const World2D* world, uint32_t index, PreparedContact& prepared, dmArray<ContactPoint>* points)
     {
-        for (int i = 0; i < world->m_ContactBuffer.Size(); ++i)
-        {
-            ContactPair* pair = &world->m_ContactBuffer[i];
-            if ((pair->m_ShapeIdA == id_a && pair->m_ShapeIdB == id_b) || (pair->m_ShapeIdA == id_b && pair->m_ShapeIdB == id_a))
-            {
-                return pair;
-            }
-        }
-        return 0;
-    }
-
-    static ContactPair* MakeContactPair(HWorld2D world, uint64_t id_a, uint64_t id_b, b2ContactData* contact)
-    {
-        if (world->m_ContactBuffer.Full())
-        {
-            world->m_ContactBuffer.OffsetCapacity(32);
-        }
-
-        ContactPair pair;
-        pair.m_ShapeIdA = id_a;
-        pair.m_ShapeIdB = id_b;
-        pair.m_Data = *contact;
-
-        world->m_ContactBuffer.Push(pair);
-        return &world->m_ContactBuffer.Back();
-    }
-    #endif
-
-    // Preserve collision callback cancellation for the sensor pass later in StepWorld2D.
-    static void SerialPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
-    {
-        float inv_scale = world->m_Context->m_InvScale;
-        bool use_contact_events = step_context.m_ContactCallbacksReadOnly;
-
-        world->m_ContactBuffer.SetSize(0);
-
-        for (uint32_t i = 0; i < (use_contact_events ? world->m_TouchingContacts.Size() : world->m_Bodies.Size()) && (collision_callback || contact_point_callback); ++i)
-        {
-            b2ContactData buffered_contact;
-            b2ContactData* contacts;
-            uint32_t num_contacts;
-            b2BodyId body_id = b2_nullBodyId;
-            if (use_contact_events)
-            {
-                buffered_contact = b2Contact_GetData(world->m_TouchingContacts[i]);
-                contacts = &buffered_contact;
-                num_contacts = 1;
-            }
-            else
-            {
-                body_id = world->m_Bodies[i]->m_BodyId;
-                if (!b2Body_IsEnabled(body_id))
-                {
-                    continue;
-                }
-                dmArray<b2ContactData>& buffer = GetContactsBuffer(world, body_id);
-                contacts = buffer.Begin();
-                num_contacts = buffer.Size();
-            }
-
-            for (uint32_t j = 0; j < num_contacts && (collision_callback || contact_point_callback); ++j)
-            {
-                b2ContactData& contact = contacts[j];
-
-                // Both bodies enumerate this contact with the same A/B orientation.
-                b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
-                if (!use_contact_events && !B2_ID_EQUALS(body_id, bodyIdA))
-                {
-                    continue;
-                }
-
-                float max_impulse = 0.0f;
-                for (int k = 0; k < contact.manifold.pointCount; ++k)
-                {
-                    b2ManifoldPoint& manifold = contact.manifold.points[k];
-                    max_impulse = dmMath::Max(max_impulse, manifold.normalImpulse);
-                }
-                if (max_impulse < world->m_Context->m_ContactImpulseLimit)
-                {
-                    continue;
-                }
-
-                if (collision_callback)
-                {
-                    if (!collision_callback(
-                            b2Shape_GetUserData(contact.shapeIdA),
-                            b2Shape_GetFilter(contact.shapeIdA).categoryBits,
-                            b2Shape_GetUserData(contact.shapeIdB),
-                            b2Shape_GetFilter(contact.shapeIdB).categoryBits,
-                            step_context.m_CollisionUserData))
-                    {
-                        collision_callback = 0;
-                    }
-                }
-
-                if (contact_point_callback)
-                {
-                    b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
-                    b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
-                    b2Vec2 vel_b = b2Body_GetLinearVelocity(bodyIdB);
-                    b2Vec2 rv    = b2Sub(vel_b, vel_a);
-
-                    ContactPoint cp;
-                    FromB2(contact.manifold.normal, cp.m_Normal, 1.0f); // Don't scale normal
-                    FromB2(rv, cp.m_RelativeVelocity, inv_scale);
-
-                    for (int k = 0; k < contact.manifold.pointCount && contact_point_callback; ++k)
-                    {
-                        b2ManifoldPoint& manifold_point = contact.manifold.points[k];
-
-                        b2Pos point = b2OffsetPos(b2Body_GetWorldCenter(bodyIdA), manifold_point.anchorA);
-                        FromB2(point, cp.m_PositionA, inv_scale);
-                        cp.m_PositionB = cp.m_PositionA;
-                        cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
-                        cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
-
-                        cp.m_Distance = -manifold_point.separation * inv_scale;
-                        cp.m_AppliedImpulse = manifold_point.normalImpulse * inv_scale;
-                        cp.m_MassA = b2Body_GetMass(bodyIdA);
-                        cp.m_MassB = b2Body_GetMass(bodyIdB);
-                        cp.m_GroupA = b2Shape_GetFilter(contact.shapeIdA).categoryBits;
-                        cp.m_GroupB = b2Shape_GetFilter(contact.shapeIdB).categoryBits;
-                        if (!contact_point_callback(cp, step_context.m_ContactPointUserData))
-                        {
-                            contact_point_callback = 0;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    static void PrepareContact(ContactChunk* chunk, const b2ContactData& contact)
-    {
-        World2D* world = chunk->m_World;
-        const float inv_scale = world->m_Context->m_InvScale;
+        const b2ContactData contact = b2Contact_GetData(world->m_TouchingContacts[index]);
         float max_impulse = 0.0f;
         for (int k = 0; k < contact.manifold.pointCount; ++k)
         {
@@ -728,17 +567,18 @@ namespace dmPhysics
         }
         if (max_impulse < world->m_Context->m_ContactImpulseLimit)
         {
-            return;
+            return false;
         }
-        PreparedContact prepared;
+
         prepared.m_UserDataA = b2Shape_GetUserData(contact.shapeIdA);
         prepared.m_UserDataB = b2Shape_GetUserData(contact.shapeIdB);
         prepared.m_GroupA = b2Shape_GetFilter(contact.shapeIdA).categoryBits;
         prepared.m_GroupB = b2Shape_GetFilter(contact.shapeIdB).categoryBits;
-        prepared.m_PointBegin = chunk->m_Points.Size();
-        prepared.m_PointCount = 0;
-        if (chunk->m_ContactPoints)
+        prepared.m_PointBegin = points ? points->Size() : 0;
+        prepared.m_PointCount = points ? contact.manifold.pointCount : 0;
+        if (points)
         {
+            const float inv_scale = world->m_Context->m_InvScale;
             b2BodyId bodyIdA = b2Shape_GetBody(contact.shapeIdA);
             b2BodyId bodyIdB = b2Shape_GetBody(contact.shapeIdB);
             b2Vec2 vel_a = b2Body_GetLinearVelocity(bodyIdA);
@@ -747,33 +587,48 @@ namespace dmPhysics
             ContactPoint cp;
             FromB2(contact.manifold.normal, cp.m_Normal, 1.0f);
             FromB2(rv, cp.m_RelativeVelocity, inv_scale);
+            cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
+            cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
+            cp.m_MassA = b2Body_GetMass(bodyIdA);
+            cp.m_MassB = b2Body_GetMass(bodyIdB);
+            cp.m_GroupA = prepared.m_GroupA;
+            cp.m_GroupB = prepared.m_GroupB;
+            const b2Pos center = b2Body_GetWorldCenter(bodyIdA);
             for (int k = 0; k < contact.manifold.pointCount; ++k)
             {
                 const b2ManifoldPoint& point = contact.manifold.points[k];
-                b2Pos position = b2OffsetPos(b2Body_GetWorldCenter(bodyIdA), point.anchorA);
+                b2Pos position = b2OffsetPos(center, point.anchorA);
                 FromB2(position, cp.m_PositionA, inv_scale);
                 cp.m_PositionB = cp.m_PositionA;
-                cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
-                cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
                 cp.m_Distance = -point.separation * inv_scale;
                 cp.m_AppliedImpulse = point.normalImpulse * inv_scale;
-                cp.m_MassA = b2Body_GetMass(bodyIdA);
-                cp.m_MassB = b2Body_GetMass(bodyIdB);
-                cp.m_GroupA = prepared.m_GroupA;
-                cp.m_GroupB = prepared.m_GroupB;
-                if (chunk->m_Points.Full())
+                if (points->Full())
                 {
-                    chunk->m_Points.SetCapacity(dmMath::Max(64U, chunk->m_Points.Capacity() * 2U));
+                    points->SetCapacity(dmMath::Max(64U, points->Capacity() * 2U));
                 }
-                chunk->m_Points.Push(cp);
-                ++prepared.m_PointCount;
+
+                points->Push(cp);
             }
         }
-        if (chunk->m_Contacts.Full())
+
+        return true;
+    }
+
+    static void ReportContact(const PreparedContact& contact, const dmArray<ContactPoint>& points, const StepWorldContext& step_context,
+                              CollisionCallback& collision_callback, ContactPointCallback& contact_point_callback)
+    {
+        if (collision_callback && !collision_callback(contact.m_UserDataA, contact.m_GroupA, contact.m_UserDataB, contact.m_GroupB, step_context.m_CollisionUserData))
         {
-            chunk->m_Contacts.SetCapacity(dmMath::Max(64U, chunk->m_Contacts.Capacity() * 2U));
+            collision_callback = 0;
         }
-        chunk->m_Contacts.Push(prepared);
+
+        for (uint32_t i = 0; i < contact.m_PointCount && contact_point_callback; ++i)
+        {
+            if (!contact_point_callback(points[contact.m_PointBegin + i], step_context.m_ContactPointUserData))
+            {
+                contact_point_callback = 0;
+            }
+        }
     }
 
     static void CollectContactChunk(void* user_data)
@@ -784,18 +639,49 @@ namespace dmPhysics
         chunk->m_Points.SetSize(0);
         for (uint32_t i = chunk->m_Begin; i < chunk->m_End; ++i)
         {
-            PrepareContact(chunk, b2Contact_GetData(world->m_TouchingContacts[i]));
+            PreparedContact contact;
+            if (!PrepareContact(world, i, contact, chunk->m_ContactPoints ? &chunk->m_Points : 0))
+            {
+                continue;
+            }
+
+            if (chunk->m_Contacts.Full())
+            {
+                chunk->m_Contacts.SetCapacity(dmMath::Max(64U, chunk->m_Contacts.Capacity() * 2U));
+            }
+
+            chunk->m_Contacts.Push(contact);
         }
     }
 
-    // Only used when callbacks promise not to modify the world. Delivery remains on the calling thread.
-    static void PreparedPostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback, ContactPointCallback contact_point_callback)
+    // Propagate collision callback cancellation to the sensor pass later in StepWorld2D.
+    static void PostSolve(World2D* world, const StepWorldContext& step_context, CollisionCallback& collision_callback)
     {
         uint32_t count = world->m_TouchingContacts.Size();
         if (count == 0)
         {
             return;
         }
+
+        ContactPointCallback contact_point_callback = step_context.m_ContactPointCallback;
+        if (!world->m_TaskContext)
+        {
+            // Without workers, report one manifold at a time using stack storage.
+            ContactPoint storage[DM_ARRAY_SIZE(b2Manifold::points)];
+            dmArray<ContactPoint> points(storage, 0, DM_ARRAY_SIZE(storage));
+            for (uint32_t i = 0; i < count && (collision_callback || contact_point_callback); ++i)
+            {
+                PreparedContact contact;
+                points.SetSize(0);
+                if (PrepareContact(world, i, contact, contact_point_callback ? &points : 0))
+                {
+                    ReportContact(contact, points, step_context, collision_callback, contact_point_callback);
+                }
+            }
+
+            return;
+        }
+
         if (!world->m_ContactCollection)
         {
             world->m_ContactCollection = new ContactCollection;
@@ -821,18 +707,7 @@ namespace dmPhysics
             ContactChunk* chunk = &world->m_ContactCollection->m_Chunks[i];
             for (uint32_t j = 0; j < chunk->m_Contacts.Size() && (collision_callback || contact_point_callback); ++j)
             {
-                const PreparedContact& contact = chunk->m_Contacts[j];
-                if (collision_callback && !collision_callback(contact.m_UserDataA, contact.m_GroupA, contact.m_UserDataB, contact.m_GroupB, step_context.m_CollisionUserData))
-                {
-                    collision_callback = 0;
-                }
-                for (uint32_t k = 0; k < contact.m_PointCount && contact_point_callback; ++k)
-                {
-                    if (!contact_point_callback(chunk->m_Points[contact.m_PointBegin + k], step_context.m_ContactPointUserData))
-                    {
-                        contact_point_callback = 0;
-                    }
-                }
+                ReportContact(chunk->m_Contacts[j], chunk->m_Points, step_context, collision_callback, contact_point_callback);
             }
         }
     }
@@ -881,9 +756,7 @@ namespace dmPhysics
         HContext2D context = world->m_Context;
         float scale = context->m_Scale;
         CollisionCallback collision_callback = step_context.m_CollisionCallback;
-        ContactPointCallback contact_point_callback = step_context.m_ContactPointCallback;
-        bool read_only = step_context.m_ContactCallbacksReadOnly || (!collision_callback && !contact_point_callback);
-        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && read_only && dt > 0.0f;
+        bool use_body_events = world->m_GetWorldTransformCallback && world->m_SetWorldTransformCallback && world->m_AllowDynamicTransforms && dt > 0.0f;
         // Epsilon defining what transforms are considered noise and not
         // Values are picked by inspection, current rot value is roughly equivalent to 1 degree
         const float POS_EPSILON = 0.00005f * scale;
@@ -966,25 +839,15 @@ namespace dmPhysics
             // Track native touch events before a listener is installed so it also sees ongoing contacts.
             UpdateContactEvents(world);
 
-            // Post-solve must happen after stepping
-            if (collision_callback || contact_point_callback)
+            if (collision_callback || step_context.m_ContactPointCallback)
             {
                 DM_PROFILE("PostSolveCallbacks");
-
-                if (world->m_TaskContext && step_context.m_ContactCallbacksReadOnly)
-                {
-                    PreparedPostSolve(world, step_context, collision_callback, contact_point_callback);
-                }
-                else
-                {
-                    SerialPostSolve(world, step_context, collision_callback, contact_point_callback);
-                }
+                PostSolve(world, step_context, collision_callback);
             }
 
             // Update transforms of dynamic bodies
             if (world->m_SetWorldTransformCallback)
             {
-                // Immediate callbacks can change transforms after stepping.
                 // Disabled dynamic transforms or ignored sleeping edits require the scan's correction.
                 if (use_body_events)
                 {

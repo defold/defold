@@ -111,13 +111,6 @@ namespace dmPhysics
         uint8_t     m_ShapeCount;
     };
 
-    struct ContactPair
-    {
-        uint64_t      m_ShapeIdA;
-        uint64_t      m_ShapeIdB;
-        b2ContactData m_Data;
-    };
-
     struct Box2DTaskContext;
     // Each world owns its task context. Finish all tasks before resetting or destroying it.
     // Enqueue, finish, reset and destruction are called from the world's owning thread.
@@ -145,13 +138,11 @@ namespace dmPhysics
         SetWorldTransformCallback   m_SetWorldTransformCallback;
 
         dmArray<Body*>              m_Bodies;
-        dmArray<ContactPair>        m_ContactBuffer;
         dmArray<b2ContactId>        m_TouchingContacts;
         dmHashTable64<uint32_t>     m_TouchingContactIndices;
 
         // TODO: I think we can merge these into a single buffer of bytes
         dmArray<b2ShapeId>          m_GetShapeScratchBuffer;
-        dmArray<b2ContactData>      m_GetContactsScratchBuffer;
         dmArray<b2ShapeId>          m_GetSensorOverlapsScratchBuffer;
 
         uint8_t                     m_AllowDynamicTransforms:1;
