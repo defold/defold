@@ -774,6 +774,34 @@
           (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))
               proj-path))))))
 
+;; Prerequisite scans for sprites and GUIs skip game objects and collections
+;; while preserving GUI templates and ordinary component dependencies.
+(deftest non-overridable-component-referencers-test
+  (test-util/with-temp-project-content
+    {"/target.sprite" {:default-animation "idle"}
+     "/template.gui" {:nodes [{:id "box" :type :type-box}]}
+     "/parent.gui" {:nodes [{:id "template" :type :type-template :template "/template.gui"}]}
+     "/referencer.go" {:components [{:id "sprite" :component "/target.sprite"}
+                                    {:id "gui" :component "/parent.gui"}]}
+     "/container.collection" {:name "container"
+                              :instances [{:id "go" :prototype "/referencer.go"}]}}
+    (let [sprite (test-util/resource workspace "/target.sprite")
+          template (test-util/resource workspace "/template.gui")
+          containers ["/referencer.go" "/container.collection"]]
+      (g/with-auto-evaluation-context evaluation-context
+        (resource-node/materialize-resource-referencers!
+          #{:editor-prerequisite} project [sprite template] evaluation-context))
+      (is (resource-node/loaded? (test-util/resource-node project "/parent.gui")))
+      (doseq [proj-path containers]
+        (let [node-id (test-util/resource-node project proj-path)]
+          (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))
+              proj-path)))
+      (g/with-auto-evaluation-context evaluation-context
+        (resource-node/materialize-resource-referencers!
+          #{:dependency} project [sprite] evaluation-context))
+      (doseq [proj-path containers]
+        (is (resource-node/loaded? (test-util/resource-node project proj-path)) proj-path)))))
+
 ;; Later plugin registrations must update resource kinds, component exts and
 ;; embedded references. Follow mixed classifications across different types
 ;; without reading types with no declarations.
@@ -800,23 +828,33 @@
             (g/valid-node-value workspace :potential-dependencies-by-ext))]
       (g/transact
         [(register-type "newatlas" {})
-         (register-type "unused" {:dependencies-fn (constantly {})})
+         (register-type "unused" {:tags #{:overridable-properties}
+                                  :dependencies-fn (constantly {})})
          (register-type "consumer"
                         {:node-type ResourceWithDependencyClassifications
                          :potential-dependencies {:dependency #{:atlas "literal"}}})])
       (is (not (contains? (get-in (potential-dependencies) ["consumer" :dependency]) "newatlas")))
       (g/transact
         [(workspace/register-resource-kind-extension workspace :atlas "newatlas")
+         (register-type "overridable" {:tags #{:component :overridable-properties}})
          (register-type "component"
                         {:tags #{:component}
                          :editor-dependencies ["/direct.consumer"]
                          :potential-dependencies {:editor-prerequisite #{"custom"}}})])
-      (let [by-ext (potential-dependencies)]
+      (let [by-ext (potential-dependencies)
+            {:keys [dependency editor-prerequisite]} (by-ext "go")]
         (is (= {} (by-ext "unused")))
         (is (= #{"literal" "atlas" "tilesource" "newatlas"}
                (get-in by-ext ["consumer" :dependency])))
         (is (= #{"consumer"} (get-in by-ext ["component" :editor-dependency])))
-        (is (contains? (get-in by-ext ["go" :dependency]) "component"))
+        (is (contains? dependency "component"))
+        (is (contains? dependency "overridable"))
+        (is (not (contains? dependency "unused")))
+        (is (contains? editor-prerequisite "overridable"))
+        (is (not (contains? editor-prerequisite "component")))
+        (is (not (contains? editor-prerequisite "unused")))
+        ;; Referenced labels can migrate their legacy scale to the game object.
+        (is (contains? editor-prerequisite "label"))
         (is (contains? (get-in by-ext ["collection" :editor-prerequisite]) "custom")))
       (test-util/write-file-resource! workspace "/target.newatlas" {})
       (test-util/write-file-resource! workspace "/direct.consumer"

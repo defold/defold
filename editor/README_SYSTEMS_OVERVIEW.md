@@ -76,9 +76,11 @@ For example, a sprite can reference a material, an atlas or a legacy tile set.
 :potential-dependencies {:dependency #{:atlas "material" "tileset"}}
 ```
 
-Strings are lowercase source file extensions without the leading dot. A keyword such as `:atlas` expands to all extensions registered for that resource kind in the current workspace, including plugin extensions such as `"tpatlas"`. The special keyword `:component` expands to all resource types tagged `:component`.
+Strings are lowercase source file extensions without the leading dot. A keyword such as `:atlas` expands to all extensions registered for that resource kind in the current workspace, including plugin extensions such as `"tpatlas"`.
 
-The editor adds the extensions of fixed `:editor-dependencies` automatically. If a scanner merges references from embedded resources, declare their types in `:embedded-resource-types`. For example, game objects embed `#{:component}` and collections embed `#{"go"}`. Each container inherits the possible targets of those scanners for every classification.
+For resource types tagged `:component`, `:overridable-component` selects those with the `:overridable-properties` tag and `:non-overridable-component` selects those without it. Game objects can depend on both groups. Only overridable components and components with an `:alter-referenced-component-fn` (`:component-with-reference-hook`) are prerequisites when referenced directly. For example, a label's hook can transfer its legacy scale to the game object.
+
+The editor adds the extensions of fixed `:editor-dependencies` automatically. If a scanner merges references from embedded resources, declare their types in `:embedded-resource-types`. Game objects use `#{:embeddable-component}` to exclude components tagged `:non-embeddable`, and collections use `#{"go"}`. Each container inherits the possible targets of those scanners for every classification. This keeps GUI template prerequisites local to GUI scenes.
 
 The `dependency-rule-violations-test` in `integration.save-data-test` checks the reported classifications and the choices offered by resource properties throughout the outline. Include examples of new properties and substructures in the save-data project to exercise their declarations.
 

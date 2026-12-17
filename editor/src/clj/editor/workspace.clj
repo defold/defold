@@ -276,13 +276,19 @@ ordinary paths."
     :potential-dependencies
                         a map from dependency classifications to sets of
                         possible target extensions. Use lowercase strings
-                        without dots, resource kinds such as :atlas, or
-                        :component for all registered components. Omitted
-                        classifications have no targets. Referencer scans skip
+                        without dots or resource kinds such as :atlas.
+                        :overridable-component and :non-overridable-component
+                        select types tagged :component with and without
+                        :overridable-properties, respectively.
+                        :component-with-reference-hook selects components with
+                        an :alter-referenced-component-fn. An omitted
+                        classification has no targets. Referencer scans skip
                         resource types that cannot reach the requested exts.
     :embedded-resource-types
                         a set of extensions or resource kinds whose scanners
                         contribute references from embedded content.
+                        :embeddable-component selects components without the
+                        :non-embeddable tag.
     :editor-dependencies a vector of proj-paths to add as :editor-dependency
                         alongside the results of :dependencies-fn. Their exts
                         are automatically added to :potential-dependencies.

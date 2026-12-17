@@ -183,8 +183,10 @@
 (defonce ^:private default-game-object-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$PrototypeDesc))
 
 (def potential-dependencies
-  {:dependency (conj script-compilation/resource-property-exts :component)
-   :editor-prerequisite #{:component}})
+  {:dependency (conj script-compilation/resource-property-exts
+                     :overridable-component
+                     :non-overridable-component)
+   :editor-prerequisite #{:overridable-component :component-with-reference-hook}})
 
 (defn game-object-dependencies-fn [read-opts owner-resource prototype-desc]
   {:pre [(map? prototype-desc)]} ; GameObject$PrototypeDesc in map format.

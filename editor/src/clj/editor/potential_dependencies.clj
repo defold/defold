@@ -15,6 +15,7 @@
 (ns editor.potential-dependencies
   (:require [dynamo.graph :as g]
             [editor.dependency-classifications :as dependency-classifications]
+            [editor.resource :as resource]
             [util.coll :as coll]))
 
 (set! *warn-on-reflection* true)
@@ -45,6 +46,24 @@
           (into result extensions)
           (throw (IllegalArgumentException. (str "Unknown resource kind " ext))))))))
 
+(defn- component-exts-by-kind [resource-types]
+  (coll/reduce-> resource-types
+    {:component-with-reference-hook #{}
+     :embeddable-component #{}
+     :non-overridable-component #{}
+     :overridable-component #{}}
+    (filter #(contains? (:tags %) :component))
+    (fn [by-kind {:keys [ext tags] :as resource-type}]
+      (let [kind (if (resource/overridable-resource-type? resource-type)
+                   :overridable-component
+                   :non-overridable-component)]
+        (cond-> (update by-kind kind conj ext)
+          (get-in resource-type [:tag-opts :component :alter-referenced-component-fn])
+          (update :component-with-reference-hook conj ext)
+
+          (not (contains? tags :non-embeddable))
+          (update :embeddable-component conj ext))))))
+
 (defn resolve-by-ext
   "Expands resource kinds and includes the dependencies of embedded resources.
 
@@ -55,16 +74,12 @@
         (coll/into-> [resource-types resource-types-non-editable] []
           (mapcat coll/vals))
 
-        component-exts
-        (coll/into-> types #{}
-          (filter #(contains? (:tags %) :component))
-          (map :ext))
-
         resource-kind->exts
-        (assoc resource-kind-extensions :component component-exts)
+        (coll/merge resource-kind-extensions
+                    (component-exts-by-kind types))
 
-        resolve-kind-exts (partial resolve-exts resource-kind->exts)
-        merge-dependencies (partial coll/merge-with into)
+        resolve-kind-exts #(resolve-exts resource-kind->exts %)
+        merge-dependencies #(coll/merge-with into %1 %2)
 
         direct-by-ext
         (coll/reduce-> types {}
