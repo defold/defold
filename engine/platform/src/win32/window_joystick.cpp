@@ -508,7 +508,17 @@ namespace dmPlatform
         return false;
     }
 
-    // A previous ID can keep an interface paired if the current query failed.
+    // A failed query must not make an existing user a candidate for a different model.
+    static DWORD KnownProduct(const XInputUser& input)
+    {
+        if (!input.m_HardwareId && input.m_Slot >= 0)
+        {
+            return g_Joysticks.m_Devices[input.m_Slot].m_LastHardwareId;
+        }
+
+        return input.m_HardwareId;
+    }
+
     // Prefer a product match, then an already connected user without an ID.
     static XInputUser* FindFilteredOwner(XInputUser* users, DWORD product, bool connected_only)
     {
@@ -521,12 +531,7 @@ namespace dmPlatform
                 continue;
             }
 
-            DWORD id = input.m_HardwareId;
-            if (!id && input.m_Slot >= 0)
-            {
-                id = g_Joysticks.m_Devices[input.m_Slot].m_LastHardwareId;
-            }
-
+            DWORD id = KnownProduct(input);
             if (id && id != product)
             {
                 continue;
@@ -548,7 +553,8 @@ namespace dmPlatform
 
     static bool CanMatch(const XInputUser& input, DWORD product)
     {
-        return input.m_Name && !input.m_Filtered && (!input.m_HardwareId || input.m_HardwareId == product);
+        DWORD id = KnownProduct(input);
+        return input.m_Name && !input.m_Filtered && (!id || id == product);
     }
 
     // New interfaces take precedence over a working DirectInput pad of the same model.
@@ -586,11 +592,17 @@ namespace dmPlatform
         }
     }
 
-    // A Raw Input path can appear before its DirectInput interface. Only ignore
-    // paths already accounted for by a filtered interface, one per XInput user.
-    static DWORD SingleUnpairedProduct(const XInputUser* users, const dmArray<RawInputDevice>& products)
+    struct UnpairedPaths
     {
-        DWORD product = 0;
+        uint32_t m_Matching;
+        uint32_t m_Total;
+    };
+
+    // A Raw Input path can appear before its DirectInput interface. Reserve one path
+    // per filtered interface, and one for each ready user of another known model.
+    static UnpairedPaths CountUnpairedPaths(const XInputUser* users, const dmArray<RawInputDevice>& products, DWORD product)
+    {
+        UnpairedPaths paths = {};
         uint32_t paired = 0;
         for (unsigned i = 0; i < products.Size(); ++i)
         {
@@ -602,8 +614,14 @@ namespace dmPlatform
             DWORD user = 0;
             for (; user < XUSER_MAX_COUNT; ++user)
             {
-                const DIDEVICEINSTANCEW* device = users[user].m_Filtered;
-                if (device && device->guidProduct.Data1 == products[i].m_Product && !(paired & (1u << user)))
+                const XInputUser& input = users[user];
+                DWORD reserved = input.m_Filtered ? input.m_Filtered->guidProduct.Data1 : 0;
+                if (!input.m_Filtered && products[i].m_Product != product && input.m_Name && input.m_StateResult == ERROR_SUCCESS)
+                {
+                    reserved = KnownProduct(input);
+                }
+
+                if (reserved && reserved == products[i].m_Product && !(paired & (1u << user)))
                 {
                     paired |= 1u << user;
                     break;
@@ -612,16 +630,15 @@ namespace dmPlatform
 
             if (user == XUSER_MAX_COUNT)
             {
-                if (product)
+                ++paths.m_Total;
+                if (products[i].m_Product == product)
                 {
-                    return 0;
+                    ++paths.m_Matching;
                 }
-
-                product = products[i].m_Product;
             }
         }
 
-        return product;
+        return paths;
     }
 
     // A group of indistinguishable controllers must switch together. Until then
@@ -657,6 +674,8 @@ namespace dmPlatform
 
             bool ready = type == RAW_INPUT_XINPUT;
             uint32_t group = 0;
+            uint32_t group_size = 0;
+            uint32_t known = 0;
             XInputUser* owner = 0;
             XInputUser* single = 0;
             for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
@@ -666,6 +685,12 @@ namespace dmPlatform
                 {
                     single = group ? 0 : &input;
                     group |= 1u << j;
+                    ++group_size;
+                    if (KnownProduct(input))
+                    {
+                        ++known;
+                    }
+
                     ready &= input.m_StateResult == ERROR_SUCCESS;
                     if (!owner && input.m_DirectSlot < 0 && (input.m_HardwareId || (!g_Joysticks.m_Drivers.m_Extended && !missing_path)))
                     {
@@ -674,14 +699,17 @@ namespace dmPlatform
                 }
             }
 
+            // A product ID identifies a model, so every matching path needs a user.
+            // Users without IDs can fill the gap only if they cover all remaining paths.
+            const UnpairedPaths paths = CountUnpairedPaths(users, products, product);
+            ready &= paths.m_Matching > 0 && (known >= paths.m_Matching || group_size >= paths.m_Total);
+
             // Some drivers export the optional query but never support it. Require the
             // same single candidate on two consecutive scans before switching without an ID.
-            if (ready && !missing_path && single && single->m_IdentityUnsupported && single->m_DirectSlot < 0 &&
-                SingleUnpairedProduct(users, products) == product)
+            if (ready && paths.m_Total == 1 && !missing_path && single && single->m_IdentityUnsupported && single->m_DirectSlot < 0)
             {
-                DWORD id = single->m_Slot >= 0 ? g_Joysticks.m_Devices[single->m_Slot].m_LastHardwareId : 0;
                 device.m_PendingXInput = group;
-                if (previous == group && (!id || id == product))
+                if (previous == group)
                 {
                     owner = single;
                 }
