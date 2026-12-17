@@ -583,6 +583,8 @@ class TestLuaAnnotations(unittest.TestCase):
             go_lua = (output / "go.lua").read_text(encoding="utf-8")
             self.assertIn("---@param value (fun():string|nil)|nil", go_lua)
 
+    # Verifies that nested nil does not suppress the outer |nil needed to
+    # keep the parameter optional.
     def test_optional_parameter_with_nested_nil_stays_optional(self):
         element = function("go.lookup", "table<string, number|nil|boolean>")
         element.parameters[0].is_optional = True
@@ -599,6 +601,7 @@ class TestLuaAnnotations(unittest.TestCase):
                 "---@param value table<string, number|nil|boolean>|nil",
                 go_lua)
 
+    # Verifies that an existing top-level nil prevents a duplicate |nil suffix.
     def test_optional_parameter_with_top_level_nil_is_unchanged(self):
         element = function("go.lookup", "string|nil")
         element.parameters[0].is_optional = True
