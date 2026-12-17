@@ -23,6 +23,7 @@ static XINPUT_STATE g_State[XUSER_MAX_COUNT];
 static DWORD g_StateResult[XUSER_MAX_COUNT];
 static WORD g_XInputProduct[XUSER_MAX_COUNT] = { 0, 0, 0, 0x028e };
 static bool g_ExtendedAvailable = true;
+static DWORD g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
 static uint32_t g_XInputReads[XUSER_MAX_COUNT];
 static uint32_t g_XInputIdentityReads[XUSER_MAX_COUNT];
 static IDirectInput8W* g_DirectInput;
@@ -58,7 +59,7 @@ static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCa
     ++g_XInputIdentityReads[user];
     if (!g_XInputProduct[user])
     {
-        return ERROR_NOT_SUPPORTED;
+        return g_MissingIdentityResult;
     }
 
     caps->m_Vendor = 0x045e;

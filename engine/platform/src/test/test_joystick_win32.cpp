@@ -673,6 +673,7 @@ struct Win32JoystickHandoff : public jc_test_base_class
         g_State[0] = g_State[1] = g_State[3] = XINPUT_STATE();
         g_StateResult[0] = g_StateResult[3] = ERROR_SUCCESS;
         g_ExtendedAvailable = true;
+        g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
         g_DirectProducts[0] = g_DirectProducts[1] = 0x028e;
         g_DirectProducts[2] = g_DirectProducts[3] = 0;
         g_XInputProduct[0] = 0;
@@ -1366,6 +1367,136 @@ TEST_F(Win32JoystickHandoff, DelayedExtendedCapabilities)
     EXPECT_EQ(0U, m_Events.m_Connected[1]);
 }
 
+// A driver can export the optional query but never support it. Retry before retiring the only matching pad.
+TEST_F(Win32JoystickHandoff, UnsupportedExtendedCapabilities)
+{
+    Open();
+    g_RawInputDeviceCount = 2;
+    g_Connected[3] = true;
+    g_XInputProduct[3] = 0;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && packet->m_IsXInput);
+    EXPECT_TRUE(packet && packet->m_Buttons[1]);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(2U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
+}
+
+// Raw Input can identify a duplicate after both APIs have already published the same controller.
+TEST_F(Win32JoystickHandoff, UnsupportedIdentityWithLatePath)
+{
+    g_Connected[0] = true;
+    Open();
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+
+    g_RawInputDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && packet->m_IsXInput);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
+}
+
+// Losing the optional query must not let an existing user retire a different product.
+TEST_F(Win32JoystickHandoff, UnsupportedIdentityWithDifferentProduct)
+{
+    g_Connected[0] = true;
+    g_XInputProduct[0] = 0x02fd;
+    Open();
+
+    g_XInputProduct[0] = 0;
+    g_RawInputDeviceCount = 2;
+    dmPlatform::Win32JoysticksChanged();
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(packet && !packet->m_IsXInput);
+}
+
+// A transient query failure breaks the run of unsupported results even while XInput samples are valid.
+TEST_F(Win32JoystickHandoff, TransientExtendedCapabilities)
+{
+    Open();
+    g_RawInputDeviceCount = 2;
+    g_Connected[3] = true;
+    g_XInputProduct[3] = 0;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    g_MissingIdentityResult = ERROR_NOT_READY;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
+    dmPlatform::Win32PollJoysticks(true, 12100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_XInputProduct[3] = g_DirectProducts[0];
+    dmPlatform::Win32PollJoysticks(true, 15100);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(2U, m_Events.m_Connected[0]);
+}
+
+// Two unidentified users must not claim the same DirectInput pad, even after repeated retries.
+TEST_F(Win32JoystickHandoff, AmbiguousUnsupportedIdentities)
+{
+    Open();
+    g_RawInputDeviceCount = 2;
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[3] = 0;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput);
+}
+
+// A second IG_ path can precede its DirectInput interface. Wait until the other pad is accounted for.
+TEST_F(Win32JoystickHandoff, UnsupportedIdentityWithAnotherPath)
+{
+    Open();
+    g_DirectProducts[1] = 0x02fd;
+    g_RawInputDeviceCount = 3;
+    g_Connected[0] = true;
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput && packet->m_Buttons[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_DirectDeviceCount = 2;
+    g_XInputProduct[0] = g_DirectProducts[1];
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+
+    g_Connected[3] = true;
+    g_XInputProduct[3] = 0;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    dmPlatform::Win32PollJoysticks(true, 12100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    dmPlatform::Win32PollJoysticks(true, 15100);
+    packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
 // A late ID must select the correct product even when the other DirectInput device was enumerated first.
 TEST_F(Win32JoystickHandoff, DelayedIdentityWithTwoProducts)
 {
@@ -1383,8 +1514,14 @@ TEST_F(Win32JoystickHandoff, DelayedIdentityWithTwoProducts)
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
     EXPECT_EQ(0U, m_Events.m_Connected[2]);
 
-    g_XInputProduct[0] = g_DirectProducts[1];
+    // Repeated unsupported results cannot disambiguate the two DirectInput slots.
     dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+    g_XInputProduct[0] = g_DirectProducts[1];
+    dmPlatform::Win32PollJoysticks(true, 9100);
     const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
     const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
     EXPECT_TRUE(first && !first->m_IsXInput && first->m_Buttons[0]);

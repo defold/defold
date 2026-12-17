@@ -41,6 +41,7 @@ namespace dmPlatform
         GUID                  m_Instance;
         DWORD                 m_User;
         DWORD                 m_LastHardwareId;
+        uint32_t              m_PendingXInput;
         Win32DirectControls   m_Controls;
         Win32JoystickPacket   m_Packet;
         char                  m_Name[MAX_PATH * 3 + 1];
@@ -415,6 +416,7 @@ namespace dmPlatform
         int                      m_DirectSlot;
         BYTE                     m_SubType;
         bool                     m_Deferred;
+        bool                     m_IdentityUnsupported;
     };
 
     static void QueryXInput(DWORD user, bool rescan, XInputUser& input)
@@ -458,12 +460,15 @@ namespace dmPlatform
 
         input.m_Name = XInputName(caps);
         input.m_SubType = caps.SubType;
-        Win32XInputCapabilities ex = {};
-        if (g_Joysticks.m_Drivers.m_Extended &&
-            g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex) == ERROR_SUCCESS &&
-            ex.m_Vendor && ex.m_Product)
+        if (g_Joysticks.m_Drivers.m_Extended)
         {
-            input.m_HardwareId = MAKELONG(ex.m_Vendor, ex.m_Product);
+            Win32XInputCapabilities ex = {};
+            DWORD result = g_Joysticks.m_Drivers.m_Extended(1, user, 0, &ex);
+            input.m_IdentityUnsupported = result == ERROR_NOT_SUPPORTED;
+            if (result == ERROR_SUCCESS && ex.m_Vendor && ex.m_Product)
+            {
+                input.m_HardwareId = MAKELONG(ex.m_Vendor, ex.m_Product);
+            }
         }
     }
 
@@ -581,6 +586,44 @@ namespace dmPlatform
         }
     }
 
+    // A Raw Input path can appear before its DirectInput interface. Only ignore
+    // paths already accounted for by a filtered interface, one per XInput user.
+    static DWORD SingleUnpairedProduct(const XInputUser* users, const dmArray<RawInputDevice>& products)
+    {
+        DWORD product = 0;
+        uint32_t paired = 0;
+        for (unsigned i = 0; i < products.Size(); ++i)
+        {
+            if (products[i].m_Type != RAW_INPUT_XINPUT)
+            {
+                continue;
+            }
+
+            DWORD user = 0;
+            for (; user < XUSER_MAX_COUNT; ++user)
+            {
+                const DIDEVICEINSTANCEW* device = users[user].m_Filtered;
+                if (device && device->guidProduct.Data1 == products[i].m_Product && !(paired & (1u << user)))
+                {
+                    paired |= 1u << user;
+                    break;
+                }
+            }
+
+            if (user == XUSER_MAX_COUNT)
+            {
+                if (product)
+                {
+                    return 0;
+                }
+
+                product = products[i].m_Product;
+            }
+        }
+
+        return product;
+    }
+
     // A group of indistinguishable controllers must switch together. Until then
     // keep the DirectInput slots working and do not publish their XInput duplicates.
     static void MatchActiveDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
@@ -588,24 +631,23 @@ namespace dmPlatform
         // Without hardware IDs, even an unreadable new interface could belong
         // to an existing user instead of the slot we are about to replace.
         bool missing_path = false;
-        if (!g_Joysticks.m_Drivers.m_Extended)
+        for (unsigned i = 0; i < devices.Size(); ++i)
         {
-            for (unsigned i = 0; i < devices.Size(); ++i)
-            {
-                missing_path |= !WasFiltered(devices[i].guidInstance) && GetRawInputProduct(products, devices[i].guidProduct.Data1) == RAW_INPUT_UNKNOWN;
-            }
+            missing_path |= !WasFiltered(devices[i].guidInstance) && GetRawInputProduct(products, devices[i].guidProduct.Data1) == RAW_INPUT_UNKNOWN;
         }
 
         uint32_t candidates = 0;
         uint32_t deferred = 0;
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
-            const Joystick& device = g_Joysticks.m_Devices[i];
+            Joystick& device = g_Joysticks.m_Devices[i];
             if (!device.m_Direct)
             {
                 continue;
             }
 
+            uint32_t previous = device.m_PendingXInput;
+            device.m_PendingXInput = 0;
             DWORD product = device.m_LastHardwareId;
             RawInputProduct type = GetRawInputProduct(products, product);
             if (type == RAW_INPUT_DIRECT)
@@ -613,20 +655,35 @@ namespace dmPlatform
                 continue;
             }
 
-            bool ready = type == RAW_INPUT_XINPUT && !missing_path;
+            bool ready = type == RAW_INPUT_XINPUT;
             uint32_t group = 0;
             XInputUser* owner = 0;
+            XInputUser* single = 0;
             for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
             {
                 XInputUser& input = users[j];
                 if (CanMatch(input, product))
                 {
+                    single = group ? 0 : &input;
                     group |= 1u << j;
                     ready &= input.m_StateResult == ERROR_SUCCESS;
-                    if (!owner && input.m_DirectSlot < 0 && (input.m_HardwareId || !g_Joysticks.m_Drivers.m_Extended))
+                    if (!owner && input.m_DirectSlot < 0 && (input.m_HardwareId || (!g_Joysticks.m_Drivers.m_Extended && !missing_path)))
                     {
                         owner = &input;
                     }
+                }
+            }
+
+            // Some drivers export the optional query but never support it. Require the
+            // same single candidate on two consecutive scans before switching without an ID.
+            if (ready && !missing_path && single && single->m_IdentityUnsupported && single->m_DirectSlot < 0 &&
+                SingleUnpairedProduct(users, products) == product)
+            {
+                DWORD id = single->m_Slot >= 0 ? g_Joysticks.m_Devices[single->m_Slot].m_LastHardwareId : 0;
+                device.m_PendingXInput = group;
+                if (previous == group && (!id || id == product))
+                {
+                    owner = single;
                 }
             }
 
@@ -771,7 +828,7 @@ namespace dmPlatform
             MatchFilteredDevices(users, devices, products);
         }
 
-        if (active_direct && (check_interfaces || scan_direct) && g_Joysticks.m_Drivers.m_State)
+        if (active_direct && g_Joysticks.m_Drivers.m_State)
         {
             // With no complete enumeration, all interfaces remain unconfirmed.
             MatchActiveDevices(users, devices, products);
