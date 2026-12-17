@@ -19,7 +19,7 @@ namespace dmIblc
 {
     struct PreviewSettings
     {
-        PreviewSettings() : m_Exposure(0), m_Metallic(1), m_Roughness(0.25f), m_Reflection(false), m_FrameCount(0), m_Capture(0)
+        PreviewSettings() : m_Exposure(0), m_Metallic(1), m_Roughness(0.25f), m_Reflection(false), m_UseSH(true), m_FrameCount(0), m_Capture(0)
         {
         }
 
@@ -27,6 +27,7 @@ namespace dmIblc
         float       m_Metallic;
         float       m_Roughness;
         bool        m_Reflection;
+        bool        m_UseSH;
         uint32_t    m_FrameCount;
         const char* m_Capture;
     };

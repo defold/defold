@@ -32,7 +32,7 @@ configure_file("${IBLC_SRC_DIR}/iblc_adapters.cpp.in" "${CMAKE_CURRENT_BINARY_DI
 
 defold_add_library(iblc STATIC ${IBLC_CORE_SOURCES}
   "${IBLC_SRC_DIR}/iblc_host.cpp" "${IBLC_SRC_DIR}/iblc_image.cpp"
-  "${IBLC_SRC_DIR}/iblc_program.cpp" "${IBLC_SRC_DIR}/iblc_bake.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
+  "${IBLC_SRC_DIR}/iblc_program.cpp" "${IBLC_SRC_DIR}/iblc_bake.cpp" "${IBLC_SRC_DIR}/iblc_sh.cpp" "${CMAKE_CURRENT_BINARY_DIR}/iblc_adapters.cpp")
 target_include_directories(iblc PUBLIC "${IBLC_SRC_DIR}")
 target_compile_definitions(iblc PRIVATE IBLC_VERSION="${IBLC_VERSION}")
 defold_target_link_graphics(iblc "${TARGET_PLATFORM}" SCOPE PUBLIC)

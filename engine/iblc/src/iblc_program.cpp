@@ -31,7 +31,7 @@ namespace dmIblc
     dmGraphics::HProgram NewRasterProgram(dmGraphics::HContext context, Backend backend,
                                           const ProgramSource& vertex, const ProgramSource& fragment,
                                           const ProgramAttribute* attributes, uint32_t attribute_count,
-                                          const char** constants, uint32_t constant_count, uint32_t constant_stages,
+                                          const ProgramConstant* constants, uint32_t constant_count, uint32_t constant_stages,
                                           const ProgramTexture* textures, uint32_t texture_count)
     {
         using namespace dmGraphics;
@@ -97,13 +97,15 @@ namespace dmIblc
         }
 
         ShaderDesc::ResourceMember members[8] = {};
+        uint32_t block_size = 0;
         for (uint32_t i = 0; i < constant_count; ++i)
         {
-            members[i].m_Name = constants[i];
-            members[i].m_NameHash = dmHashString64(constants[i]);
+            members[i].m_Name = constants[i].m_Name;
+            members[i].m_NameHash = dmHashString64(constants[i].m_Name);
             members[i].m_Type.m_Type.m_ShaderType = ShaderDesc::SHADER_TYPE_VEC4;
-            members[i].m_ElementCount = 1;
-            members[i].m_Offset = i * 16;
+            members[i].m_ElementCount = constants[i].m_Count;
+            members[i].m_Offset = block_size;
+            block_size += constants[i].m_Count * 16;
         }
 
         ShaderDesc::ResourceTypeInfo type = {};
@@ -114,7 +116,7 @@ namespace dmIblc
         ShaderDesc::ResourceBinding block = Binding("Parameters", 0, constant_stages);
         block.m_Type.m_UseTypeIndex = true;
         block.m_Type.m_Type.m_TypeIndex = 0;
-        block.m_Bindinginfo.m_BlockSize = constant_count * 16;
+        block.m_Bindinginfo.m_BlockSize = block_size;
         ShaderDesc::ResourceBinding bindings[8] = {};
         for (uint32_t i = 0; i < texture_count * 2; ++i)
         {

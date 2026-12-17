@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,13 +43,37 @@ namespace dmIblc
     {
     }
 
-    BakeSettings::BakeSettings() : m_CubeSize(256), m_IrradianceSize(32), m_BrdfSize(128), m_SampleCount(1024)
+    BakeSettings::BakeSettings() : m_CubeSize(256), m_IrradianceSize(32), m_BrdfSize(128), m_SampleCount(1024), m_MinSpecularSize(16), m_IncludeBrdfLut(true)
     {
     }
 
     const char* GetCubeFaceLiteral(CubeFace face)
     {
         return face >= 0 && face < CUBE_FACE_COUNT ? CUBE_FACES[face].m_Name : "unknown";
+    }
+
+    uint32_t SpecularMipCount(const BakeSettings& settings)
+    {
+        if (settings.m_CubeSize < 2 || (settings.m_CubeSize & (settings.m_CubeSize - 1)) ||
+            !settings.m_MinSpecularSize || (settings.m_MinSpecularSize & (settings.m_MinSpecularSize - 1)))
+        {
+            return 0;
+        }
+
+        // Keep both the mirror and rough endpoints even for very small test cubes.
+        uint32_t count = 2;
+        for (uint32_t size = settings.m_CubeSize / 2; size > settings.m_MinSpecularSize; size >>= 1)
+        {
+            ++count;
+        }
+
+        return count;
+    }
+
+    float SpecularRoughness(uint32_t mip, uint32_t mip_count)
+    {
+        // Inverse of the preview's perceptual roughness to LOD curve.
+        return 1.0f - sqrtf(1.0f - (float)mip / (mip_count - 1));
     }
 
     bool IsValidImage(const Image& image)
@@ -239,24 +264,39 @@ namespace dmIblc
 
     static bool ValidateOutputs(const BakeResult& result, bool full)
     {
-        if (!result.m_Images || result.m_ImageCount < 6)
+        if (!result.m_Images || !result.m_ImageCount)
         {
             return false;
         }
 
+        bool lut_only = full && result.m_ImageCount == 1;
+        const BakeSettings& settings = result.m_Settings;
         uint32_t cube_size = result.m_Images[0].m_Image.m_Width;
-        uint32_t mip_count = 1;
-        for (uint32_t size = cube_size; size > 1; size >>= 1)
+        uint32_t mip_count = full ? result.m_SpecularMipCount : 0;
+        if (lut_only)
         {
-            ++mip_count;
+            if (mip_count || !settings.m_IncludeBrdfLut || result.m_SourceWidth || result.m_SourceHeight)
+            {
+                return false;
+            }
         }
-
-        if (result.m_ImageCount != (full ? 13 + 6 * mip_count : 6))
+        else if (full)
         {
-            return false;
-        }
+            if (!mip_count || mip_count != SpecularMipCount(settings) || settings.m_CubeSize != cube_size ||
+                result.m_ImageCount != 12 + 6 * mip_count + (settings.m_IncludeBrdfLut ? 1 : 0))
+            {
+                return false;
+            }
 
-        if (full && (cube_size < 2 || (cube_size & (cube_size - 1)) || result.m_Settings.m_CubeSize != cube_size))
+            for (uint32_t i = 0; i < 27; ++i)
+            {
+                if (!(fabsf(result.m_DiffuseSH[i]) <= FLT_MAX))
+                {
+                    return false;
+                }
+            }
+        }
+        else if (result.m_ImageCount != 6)
         {
             return false;
         }
@@ -264,17 +304,18 @@ namespace dmIblc
         for (uint32_t i = 0; i < result.m_ImageCount; ++i)
         {
             const BakeImage& output = result.m_Images[i];
-            OutputType type = i < 6 ? OUTPUT_ENVIRONMENT : i < 12 ? OUTPUT_IRRADIANCE : i + 1 == result.m_ImageCount ? OUTPUT_BRDF_LUT : OUTPUT_SPECULAR;
+            OutputType type = (lut_only || i >= 12 + 6 * mip_count) ? OUTPUT_BRDF_LUT :
+                              i < 6 ? OUTPUT_ENVIRONMENT : i < 12 ? OUTPUT_IRRADIANCE : OUTPUT_SPECULAR;
             uint32_t mip = type == OUTPUT_SPECULAR ? (i - 12) / 6 : 0;
             CubeFace face = type == OUTPUT_BRDF_LUT ? CUBE_FACE_COUNT : (CubeFace)(i % 6);
-            uint32_t size = type == OUTPUT_IRRADIANCE ? result.m_Settings.m_IrradianceSize : type == OUTPUT_BRDF_LUT ? result.m_Settings.m_BrdfSize : cube_size >> mip;
+            uint32_t size = type == OUTPUT_IRRADIANCE ? settings.m_IrradianceSize : type == OUTPUT_BRDF_LUT ? settings.m_BrdfSize : cube_size >> mip;
             if (output.m_Type != type || output.m_Face != face || output.m_MipLevel != mip ||
                 output.m_Image.m_Width != size || output.m_Image.m_Height != size || !IsValidImage(output.m_Image))
             {
                 return false;
             }
 
-            if (type == OUTPUT_SPECULAR && output.m_Roughness != (float)mip / (mip_count - 1))
+            if (type == OUTPUT_SPECULAR && output.m_Roughness != SpecularRoughness(mip, mip_count))
             {
                 return false;
             }
@@ -301,31 +342,63 @@ namespace dmIblc
             return false;
         }
 
-        fprintf(manifest,
-                "{\n  \"version\": %u,\n  \"generator\": \"iblc %s\",\n  \"backend\": \"%s\",\n"
-                "  \"source\": {\"projection\": \"equirectangular\", \"width\": %u, \"height\": %u},\n"
-                "  \"settings\": {\"cube_size\": %u",
-                full ? 2 : 1, GetVersion(), GetBackendLiteral(result.m_Backend), result.m_SourceWidth, result.m_SourceHeight, result.m_Images[0].m_Image.m_Width);
-        if (full)
+        const BakeSettings& settings = result.m_Settings;
+        bool lut_only = full && result.m_ImageCount == 1;
+        fprintf(manifest, "{\n  \"version\": %u,\n  \"generator\": \"iblc %s\",\n  \"backend\": \"%s\",\n",
+                full ? 3 : 1, GetVersion(), GetBackendLiteral(result.m_Backend));
+        if (lut_only)
         {
-            fprintf(manifest, ", \"irradiance_size\": %u, \"brdf_size\": %u, \"sample_count\": %u",
-                    result.m_Settings.m_IrradianceSize, result.m_Settings.m_BrdfSize, result.m_Settings.m_SampleCount);
+            fprintf(manifest, "  \"settings\": {\"brdf_size\": %u, \"sample_count\": %u", settings.m_BrdfSize, settings.m_SampleCount);
+        }
+        else
+        {
+            fprintf(manifest, "  \"source\": {\"projection\": \"equirectangular\", \"width\": %u, \"height\": %u},\n"
+                    "  \"settings\": {\"cube_size\": %u", result.m_SourceWidth, result.m_SourceHeight, result.m_Images[0].m_Image.m_Width);
+            if (full)
+            {
+                fprintf(manifest, ", \"irradiance_size\": %u, \"min_specular_size\": %u, \"sample_count\": %u",
+                        settings.m_IrradianceSize, settings.m_MinSpecularSize, settings.m_SampleCount);
+                if (settings.m_IncludeBrdfLut)
+                {
+                    fprintf(manifest, ", \"brdf_size\": %u", settings.m_BrdfSize);
+                }
+            }
         }
 
         fprintf(manifest,
-                "},\n  \"color_space\": \"linear\",\n  \"color_primaries\": \"unchanged_from_input\",\n"
-                "  \"row_order\": \"top_to_bottom\",\n  \"file_format\": \"radiance_rgbe\",\n"
-                "  \"channels\": \"RGB\",\n  \"native_format\": \"RGBA32F\",\n"
-                "  \"direction_formula\": \"normalize(forward + (2*u-1)*right + (2*v-1)*down)\",\n");
-        if (full)
+                "},\n  \"color_space\": \"linear\",\n  \"row_order\": \"top_to_bottom\",\n"
+                "  \"file_format\": \"radiance_rgbe\",\n  \"channels\": \"RGB\",\n  \"native_format\": \"RGBA32F\",\n");
+        if (!lut_only)
+        {
+            fprintf(manifest,
+                    "  \"color_primaries\": \"unchanged_from_input\",\n"
+                    "  \"direction_formula\": \"normalize(forward + (2*u-1)*right + (2*v-1)*down)\",\n");
+        }
+
+        if (full && !lut_only)
         {
             fprintf(manifest,
                     "  \"irradiance_normalization\": \"E_over_pi\",\n"
-                    "  \"specular_distribution\": \"GGX\",\n  \"alpha_roughness\": \"perceptual_roughness_squared\",\n"
-                    "  \"specular_lod\": \"perceptual_roughness * (mip_count - 1)\",\n"
+                    "  \"diffuse_sh_basis\": [\"1\",\"y\",\"z\",\"x\",\"x*y\",\"y*z\",\"3*z*z-1\",\"x*z\",\"x*x-y*y\"],\n"
+                    "  \"diffuse_sh\": [\n");
+            for (uint32_t i = 0; i < 9; ++i)
+            {
+                const float* rgb = result.m_DiffuseSH + i * 3;
+                fprintf(manifest, "    [%.9g, %.9g, %.9g]%s\n", rgb[0], rgb[1], rgb[2], i == 8 ? "" : ",");
+            }
+
+            fprintf(manifest,
+                    "  ],\n  \"specular_distribution\": \"GGX\",\n  \"alpha_roughness\": \"perceptual_roughness_squared\",\n"
+                    "  \"specular_mip_count\": %u,\n"
+                    "  \"specular_lod\": \"perceptual_roughness * (2 - perceptual_roughness) * (specular_mip_count - 1)\",\n"
                     "  \"prefilter_sampling\": \"filtered_importance\",\n"
                     "  \"source_mips\": \"solid_angle_weighted_cubemap\",\n"
-                    "  \"source_lod_bias\": {\"diffuse\": 0, \"specular\": 1},\n"
+                    "  \"source_lod_bias\": {\"diffuse\": 0, \"specular\": 1},\n", result.m_SpecularMipCount);
+        }
+
+        if (full && settings.m_IncludeBrdfLut)
+        {
+            fprintf(manifest,
                     "  \"brdf\": {\"u\": \"NdotV\", \"v\": \"perceptual_roughness\", \"minimum_roughness\": 0.04, "
                     "\"visibility\": \"height_correlated_Smith_GGX\", \"channels\": \"R=A, G=B, B=0\", \"response\": \"f0*A + f90*B\", \"encoding\": \"linear_coefficients\"},\n");
         }

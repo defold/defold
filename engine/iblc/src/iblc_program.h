@@ -36,6 +36,11 @@ namespace dmIblc
         const char*                            m_Name;
         dmGraphics::ShaderDesc::ShaderDataType m_Type;
     };
+    struct ProgramConstant
+    {
+        const char* m_Name;
+        uint32_t    m_Count;
+    };
     struct ProgramTexture
     {
         const char*                            m_Name;
@@ -47,7 +52,7 @@ namespace dmIblc
     dmGraphics::HProgram NewRasterProgram(dmGraphics::HContext context, Backend backend,
                                           const ProgramSource& vertex, const ProgramSource& fragment,
                                           const ProgramAttribute* attributes, uint32_t attribute_count,
-                                          const char** constants, uint32_t constant_count, uint32_t constant_stages,
+                                          const ProgramConstant* constants, uint32_t constant_count, uint32_t constant_stages,
                                           const ProgramTexture* textures, uint32_t texture_count);
 }
 #endif

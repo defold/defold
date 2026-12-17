@@ -1,7 +1,7 @@
 #version 450
 layout(location = 0) in vec3 position;
 layout(location = 0) out vec3 world_position;
-layout(set = 0, binding = 0, std140) uniform Parameters { vec4 display; vec4 material_params; };
+layout(set = 0, binding = 0, std140) uniform Parameters { vec4 display; vec4 material_params; vec4 diffuse_sh[9]; };
 void main()
 {
     world_position = position;

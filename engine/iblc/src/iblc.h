@@ -117,6 +117,8 @@ namespace dmIblc
         uint32_t m_IrradianceSize;
         uint32_t m_BrdfSize;
         uint32_t m_SampleCount;
+        uint32_t m_MinSpecularSize; // Power of two, default 16. Capped at half the cube size.
+        bool     m_IncludeBrdfLut;  // Default true. Disable when using a shared LUT.
     };
 
     struct BakeImage
@@ -136,6 +138,10 @@ namespace dmIblc
         uint32_t     m_SourceHeight;
         Backend      m_Backend;
         BakeSettings m_Settings;
+        uint32_t     m_SpecularMipCount; // Sample LOD = (count - 1) * roughness * (2 - roughness).
+        // E/pi for a unit normal. Dot these RGB triples with
+        // [1, y, z, x, xy, yz, 3zz-1, xz, xx-yy], then clamp to nonnegative.
+        float        m_DiffuseSH[9 * 3];
     };
 
     // Decode Radiance HDR bytes to linear RGBA32F. Requires an empty output Image.
@@ -151,11 +157,14 @@ namespace dmIblc
     // Produces six environment faces at mip zero. See README.md for orientation.
     Result      BakeEnvironment(HContext context, const Image& source, const BakeSettings& settings, BakeResult** result);
     // Full split-sum bake: environment, E/pi irradiance, GGX specular mip chain,
-    // and RG BRDF integration coefficients (NdotV across, roughness down).
+    // diffuse SH9 and optional RG BRDF coefficients (NdotV across, roughness down).
     // Diffuse/GGX use filtered importance sampling from an internal source cube mip chain.
     // Cube size must be a power of two >= 2; sample count is in [1,4096].
     // BRDF images use CUBE_FACE_COUNT as their non-cubemap face sentinel.
     Result      BakeIBL(HContext context, const Image& source, const BakeSettings& settings, BakeResult** result);
+    // Independent GPU integration. Only m_BrdfSize and m_SampleCount are used.
+    // Returns a single OUTPUT_BRDF_LUT, owned by the result as for BakeIBL.
+    Result      BakeBrdfLut(HContext context, const BakeSettings& settings, BakeResult** result);
     const char* GetOutputTypeLiteral(OutputType type);
     void        DeleteBakeResult(BakeResult* result);
     const char* GetCubeFaceLiteral(CubeFace face);
@@ -166,7 +175,7 @@ namespace dmIblc
     // above its maximum (~1.69e38) are rejected and alpha is omitted.
     // No GPU context is needed.
     Result WriteEnvironment(const BakeResult& result, const char* directory);
-    // Export all outputs, including roughness and normalization metadata, as manifest v2.
+    // Export BakeIBL or BakeBrdfLut output and metadata as manifest v3.
     Result WriteBakeResult(const BakeResult& result, const char* directory);
 
     // Returns the Defold build version. The string is owned by the library.

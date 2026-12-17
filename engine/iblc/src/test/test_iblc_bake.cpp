@@ -273,6 +273,7 @@ TEST_F(IblcBakeTest, FullConstantAndLifetime)
     SetConstant();
     BakeSettings settings;
     settings.m_CubeSize = 8;
+    settings.m_MinSpecularSize = 1;
     settings.m_IrradianceSize = 5;
     settings.m_BrdfSize = 16;
     settings.m_SampleCount = 512;
@@ -338,6 +339,7 @@ TEST_F(IblcBakeTest, FullDirectionalAndBrdf)
     SetDirectional();
     BakeSettings settings;
     settings.m_CubeSize = 16;
+    settings.m_MinSpecularSize = 1;
     settings.m_IrradianceSize = 5;
     settings.m_BrdfSize = 32;
     settings.m_SampleCount = 2048;
@@ -407,6 +409,15 @@ TEST_F(IblcBakeTest, SourceCubeDimensions)
         settings.m_IrradianceSize = settings.m_BrdfSize = 1;
         settings.m_SampleCount = 32;
         ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+        ASSERT_EQ(2u, m_Result->m_SpecularMipCount);
+        EXPECT_NEAR(100000.25f, m_Result->m_DiffuseSH[0], 0.01f);
+        EXPECT_NEAR(2.5f, m_Result->m_DiffuseSH[1], 0.00001f);
+        EXPECT_NEAR(0.125f, m_Result->m_DiffuseSH[2], 0.00001f);
+        for (uint32_t j = 3; j < 27; ++j)
+        {
+            EXPECT_NEAR(0.0f, m_Result->m_DiffuseSH[j], 0.00001f);
+        }
+
         for (uint32_t image = 6; image + 1 < m_Result->m_ImageCount; ++image)
         {
             const Image& output = m_Result->m_Images[image].m_Image;
@@ -486,10 +497,34 @@ TEST_F(IblcBakeTest, FilteredBrightLights)
 
         BakeSettings settings;
         settings.m_CubeSize = 64;
+        settings.m_MinSpecularSize = 4; // Roughness 0.5 is mip 3 of 5.
         settings.m_IrradianceSize = 8;
         settings.m_BrdfSize = 1;
         settings.m_SampleCount = 512;
         ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+        ASSERT_EQ(5u, m_Result->m_SpecularMipCount);
+        ASSERT_EQ(0.5f, m_Result->m_Images[12 + 3 * 6].m_Roughness);
+        // The SH addition theorem gives the first three bands of a cosine
+        // lobe for a unit-power point light, independently of basis ordering.
+        const double normals[][3] = { { 1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0.36, 0.48, -0.8 } };
+        for (uint32_t n = 0; n < 4; ++n)
+        {
+            double x = normals[n][0], y = normals[n][1], z = normals[n][2];
+            const double basis[] = { 1, y, z, x, x* y, y* z, 3 * z * z - 1, x* z, x* x - y * y };
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                double nl = directions[c][0] * x + directions[c][1] * y + directions[c][2] * z;
+                double expected = 0.25 + 0.5 * nl + (5.0 / 32.0) * (3 * nl * nl - 1);
+                double actual = 0;
+                for (uint32_t i = 0; i < 9; ++i)
+                {
+                    actual += basis[i] * m_Result->m_DiffuseSH[3 * i + c];
+                }
+
+                EXPECT_NEAR(expected, actual, 0.0002);
+            }
+        }
+
         for (uint32_t type = 0; type < 2; ++type)
         {
             double error[3] = {}, reference[3] = {}, energy[3] = {}, reference_energy[3] = {};
@@ -543,6 +578,62 @@ TEST_F(IblcBakeTest, FilteredBrightLights)
     }
 }
 
+// All five quadratic basis functions must retain their signs and the E/pi convolution factor of 1/4.
+TEST_F(IblcBakeTest, QuadraticDiffuseSH)
+{
+    SetDirectional();
+    for (uint32_t i = 0; i < m_Source.m_Width * m_Source.m_Height; ++i)
+    {
+        float* p = m_Source.m_Data + i * 4;
+        float x = p[0] - 4, y = p[1] - 2, z = p[2] - 1;
+        p[0] = 2 + x * y - y * z;
+        p[1] = 2 + (3 * z * z - 1);
+        p[2] = 2 - x * z + (x * x - y * y);
+    }
+
+    BakeSettings settings;
+    settings.m_CubeSize = 8;
+    settings.m_IrradianceSize = 1;
+    settings.m_IncludeBrdfLut = false;
+    settings.m_SampleCount = 8;
+    ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    const float expected[9][3] = {
+        { 2, 2, 2 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 },
+        { 0.25f, 0, 0 }, { -0.25f, 0, 0 }, { 0, 0.25f, 0 }, { 0, 0, -0.25f }, { 0, 0, 0.25f }
+    };
+    for (uint32_t i = 0; i < 27; ++i)
+    {
+        EXPECT_NEAR(expected[i / 3][i % 3], m_Result->m_DiffuseSH[i], 0.0005f);
+    }
+}
+
+// A shared LUT must be independent of the panorama and match a combined bake byte for byte.
+TEST_F(IblcBakeTest, StandaloneBrdfLut)
+{
+    BakeSettings settings;
+    settings.m_BrdfSize = 0;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeBrdfLut(m_Context, settings, &m_Result));
+    EXPECT_EQ((BakeResult*)0, m_Result);
+    settings.m_BrdfSize = 16;
+    settings.m_SampleCount = 128;
+    ASSERT_EQ(RESULT_OK, BakeBrdfLut(m_Context, settings, &m_Result));
+    ASSERT_EQ(1u, m_Result->m_ImageCount);
+    ASSERT_EQ(OUTPUT_BRDF_LUT, m_Result->m_Images[0].m_Type);
+    ASSERT_EQ(0u, m_Result->m_SourceWidth);
+    ASSERT_EQ(0u, m_Result->m_SpecularMipCount);
+    const Image& lut = m_Result->m_Images[0].m_Image;
+    ASSERT_EQ(16u, lut.m_Width);
+
+    SetDirectional();
+    settings.m_CubeSize = 32;
+    settings.m_IrradianceSize = 4;
+    BakeResult* full = 0;
+    ASSERT_EQ(RESULT_OK, BakeIBL(m_Context, m_Source, settings, &full));
+    ASSERT_EQ(25u, full->m_ImageCount);
+    EXPECT_EQ(0, memcmp(lut.m_Data, full->m_Images[24].m_Image.m_Data, lut.m_DataSize));
+    DeleteBakeResult(full);
+}
+
 // Invalid full-bake settings must return no partial result and leave the context reusable.
 TEST_F(IblcBakeTest, RejectInvalidFullBake)
 {
@@ -551,6 +642,11 @@ TEST_F(IblcBakeTest, RejectInvalidFullBake)
     settings.m_CubeSize = 9;
     EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
     settings.m_CubeSize = 4;
+    settings.m_MinSpecularSize = 0;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_MinSpecularSize = 3;
+    EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
+    settings.m_MinSpecularSize = 1;
     settings.m_SampleCount = 0;
     EXPECT_EQ(RESULT_INVALID_ARGUMENT, BakeIBL(m_Context, m_Source, settings, &m_Result));
     settings.m_SampleCount = 4097;

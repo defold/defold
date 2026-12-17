@@ -36,6 +36,9 @@ namespace dmIblc
     };
     extern const CubeFaceInfo CUBE_FACES[CUBE_FACE_COUNT];
     bool IsValidImage(const Image& image);
+    uint32_t SpecularMipCount(const BakeSettings& settings);
+    float    SpecularRoughness(uint32_t mip, uint32_t mip_count);
+    Result   ProjectDiffuseSH(const Image& panorama, float* coefficients);
 
     // Internal access for bake passes; only valid on the context's creating thread.
     dmGraphics::HContext GetGraphicsContext(HContext context);

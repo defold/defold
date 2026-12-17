@@ -27,7 +27,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 public final class IblcBakeTest {
-    private static final BakeSettings SETTINGS = new BakeSettings(16, 4, 8, 64);
+    private static final BakeSettings SETTINGS = new BakeSettings(16, 4, 8, 64, 1, true);
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
@@ -52,6 +52,13 @@ public final class IblcBakeTest {
         check(result.sourceWidth == 4 && result.sourceHeight == 2, "Source dimensions");
         check(result.settings.cubeSize == 16 && result.settings.irradianceSize == 4 &&
               result.settings.brdfSize == 8 && result.settings.sampleCount == 64, "Settings transfer");
+        check(result.settings.minSpecularSize == 1 && result.settings.includeBrdfLut && result.specularMipCount == 5,
+              "Specular mip settings");
+        float[] sh = result.diffuseSH();
+        check(sh.length == 27 && sh[0] == red && sh[1] == 2 && sh[2] == 0.5f, "Constant SH9");
+        for (int i = 3; i < sh.length; ++i) check(Math.abs(sh[i]) < 1e-6f, "Unexpected directional SH");
+        sh[0] = 0;
+        check(result.diffuseSH()[0] == red, "Independent SH coefficients");
         BakeImage[] images = result.images();
         check(images.length == 43, "Full bake image count");
         for (int index = 0; index < images.length; ++index) {
@@ -63,7 +70,7 @@ public final class IblcBakeTest {
             check(image.type == type && image.mipLevel == mip, "Output type/mip " + index);
             check(image.face == CubeFace.values()[type == OutputType.BRDF_LUT ? 6 : index % 6], "Face order " + index);
             check(image.width == size && image.height == size, "Output size " + index);
-            check(image.roughness == (type == OutputType.SPECULAR ? mip / 4.0f : 0), "Roughness " + index);
+            check(Math.abs(image.roughness - (1 - Math.sqrt(1 - mip / 4.0))) < 1e-6, "Roughness " + index);
             FloatBuffer pixels = image.pixels();
             check(pixels.isDirect() && pixels.isReadOnly() && pixels.order() == ByteOrder.nativeOrder(), "Float buffer contract");
             check(pixels.remaining() == size * size * 4, "Pixel buffer length");
@@ -107,6 +114,13 @@ public final class IblcBakeTest {
         byte[] original = input.clone();
         BakeResult first = IblcJni.Bake(input, SETTINGS, backend);
         verify(first, backend, 8);
+        BakeSettings shared = new BakeSettings(32, 4, 8, 64, 16, false);
+        BakeResult withoutLut = IblcJni.Bake(input, shared, backend);
+        check(!withoutLut.settings.includeBrdfLut && withoutLut.images().length == 24 &&
+              withoutLut.specularMipCount == 2 && withoutLut.images()[23].width == 16, "Shared LUT bake");
+        BakeImage lut = IblcJni.BakeBrdfLut(shared, backend);
+        check(lut.type == OutputType.BRDF_LUT && lut.face == CubeFace.NONE &&
+              lut.bytes().equals(first.images()[42].bytes()), "Independent BRDF integration");
         check(Arrays.equals(input, original), "Input is borrowed without modification");
         FloatBuffer retained = first.images()[0].pixels();
         Arrays.fill(input, (byte)0);

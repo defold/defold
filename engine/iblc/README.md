@@ -4,11 +4,13 @@
 separate from the graphics API and the runtime engine. The native core uses
 `dmGraphics`; a JNI facade and a standalone verification tool share that core.
 
-The native library loads an equirectangular Radiance HDR panorama, converts it to
-environment, diffuse irradiance, GGX specular mipmaps and a BRDF integration LUT
-using raster shaders on Metal or Vulkan. Results are CPU-owned RGBA32F images,
-exportable as HDR files with a versioned manifest. A native sphere preview uses
-a local copy of the engine PBR shader helpers with an IBL lighting contribution.
+The native library loads a 2:1 Radiance HDR panorama. Metal or Vulkan raster
+shaders bake the environment and irradiance cubemaps, GGX specular mipmaps
+and an optional BRDF integration LUT. The CPU projects the original panorama
+into nine diffuse spherical harmonic (SH9) coefficients per channel. The tool
+exports CPU-owned RGBA32F images as HDR files and writes the coefficients into
+a versioned manifest. A native sphere preview uses a local copy of the engine
+PBR shader helpers with an IBL lighting contribution.
 
 ## Targets and installation
 
@@ -142,7 +144,7 @@ array carries output types, faces, mip levels and perceptual roughness.
 For the full pipeline, use `BakeIBL` and `WriteBakeResult`. BRDF LUT images use
 `CUBE_FACE_COUNT` as a non-cubemap face sentinel. The full result contains the six
 environment faces, six irradiance faces, specular faces grouped by increasing mip
-level, and the BRDF LUT. Each group of six follows the face order above.
+level, and the optional BRDF LUT. Each group of six follows the face order above.
 
 The native bake tests use constant and analytic directional panoramas to check
 HDR range, face orientation, seam and pole sampling, repeated bakes, result
@@ -160,32 +162,45 @@ IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_cli
 
 ```sh
 iblc_standalone --ibl --input environment.hdr --output new-directory --backend metal \
-  --size 256 --irradiance-size 32 --brdf-size 128 --samples 1024
+  --size 256 --min-specular-size 16 --irradiance-size 32 --brdf-size 128 --samples 1024
 ```
 
-`--ibl` adds diffuse irradiance, the complete specular roughness mip chain down to
-1x1, and the environment-independent BRDF LUT. Full IBL requires a power-of-two
-cube size of at least 2. The other sizes are positive integers; `--samples`
-accepts 1 through 4096. The command above shows the defaults. Dimensions must also
-fit device and native-buffer limits. The earlier environment-only conversion
-remains available by omitting `--ibl` and `--preview`.
+The example shows the defaults. Full IBL requires a power-of-two cube size of
+at least 2. `--min-specular-size` takes a power of two from 1 to 4096. The baker
+caps this minimum at half the cube size so the mirror and rough endpoints always
+have separate levels. The default 256 cube produces five levels at 256, 128, 64,
+32 and 16 pixels per face. Set the minimum to 1 to bake down to 1×1.
+`--irradiance-size`, `--brdf-size` and `--samples` accept integers from 1 to 4096.
+Dimensions must also fit device and native-buffer limits. Omit `--ibl` and
+`--preview` for the original environment-only conversion and version 1 manifest.
 
-The full export uses manifest version 2. It adds `irradiance_<face>_m0.hdr`,
-`specular_<face>_m<mip>.hdr`, and `brdf_lut_m0.hdr`, with explicit dimensions and
-roughness per specular image. The LUT stores A in red, B in green and zero in
-blue. RGBE is a verification/export format with shared-exponent quantization;
-future texture tooling can consume the native float buffers to retain precision.
+Full bakes and standalone BRDF exports use manifest version 3. A full export
+includes `irradiance_<face>_m0.hdr`, `specular_<face>_m<mip>.hdr` and, by default,
+`brdf_lut_m0.hdr`. The LUT stores A in red, B in green and zero in blue.
+RGBE quantizes channels with a shared exponent. Texture tooling can use the native
+float buffers to retain precision.
 
-The conventions are:
+### Sampling the baked data
 
-- Diffuse stores irradiance divided by pi (`E_over_pi`). Apply diffuse color once.
-- Specular uses GGX, with `alpha = perceptualRoughness²` and
-  `roughness = mip / (mipCount - 1)`. Mip zero copies the environment exactly.
+- Both diffuse representations store irradiance divided by pi (`E_over_pi`).
+  Apply diffuse color once. `diffuse_sh` holds nine RGB triples in the order
+  given by `diffuse_sh_basis`. For unit normal `(x,y,z)`, multiply the triples
+  by `[1, y, z, x, x*y, y*z, 3*z*z-1, x*z, x*x-y*y]`, sum, and clamp each
+  channel to zero or above. Native results store the 27 floats in `m_DiffuseSH`.
+  The CPU integrates each panorama texel over its solid angle as a constant
+  radiance patch. The coefficients include basis normalization and the Lambertian
+  band weights 1, 2/3 and 1/4. The cubemap uses a separate GPU convolution.
+- Specular uses GGX with `alpha = r²` for perceptual roughness `r`. Mip zero
+  copies the environment exactly. Read `specular_mip_count` (native
+  `m_SpecularMipCount`) and use `lod = (count - 1) * r * (2 - r)`. Each image
+  records its roughness `r = 1 - sqrt(1 - mip / (count - 1))`. Consumers of
+  version 2 manifests used a linear mapping. Rebake those assets before using
+  the new mapping. Preserve the authored mip levels during texture import.
 - The BRDF LUT uses NdotV horizontally and perceptual roughness vertically,
   increasing from the top row. It uses height-correlated Smith GGX visibility and
   the engine material's minimum roughness of 0.04. Specular response is `f0*A + f90*B`.
 
-Convolution uses deterministic Hammersley samples. Diffuse uses cosine-weighted
+GPU convolution uses deterministic Hammersley samples. Diffuse uses cosine-weighted
 hemisphere sampling; specular uses GGX half-vector sampling with V=N and NdotL
 weighting. The LUT integrates the same visibility function as the engine BRDF.
 Diffuse and specular use filtered importance sampling. An internal source cubemap
@@ -203,12 +218,28 @@ footprints and reduce residual bright-light structure; diffuse uses zero bias.
 Explicit spatial and mip interpolation handles cube edges without requiring
 hardware RGBA32F filtering. The source mips are distinct from the exported GGX
 roughness mips. Environment output and specular mip zero retain the original
-panorama conversion; the BRDF LUT is unchanged. Manifest v2 records the filtering
+panorama conversion; the BRDF LUT is unchanged. Manifest v3 records the filtering
 method in `prefilter_sampling`, `source_mips` and `source_lod_bias`.
 
 Filtering greatly reduces bright-light speckles at practical sample counts.
 Source reprojection and finite-sample convolution remain approximations; very
 small lights can still require higher source resolution or more samples.
+
+### Reusing a BRDF LUT
+
+The BRDF depends on the integration settings and shading model alone. To
+generate it once for multiple environments, use separate output directories.
+
+```sh
+iblc_standalone --brdf-lut --output shared-lut --brdf-size 128 --samples 1024
+iblc_standalone --ibl --no-brdf-lut --input environment.hdr --output new-environment
+```
+
+`--brdf-lut` needs a graphics context and takes no panorama. Its output contains
+one LUT and its manifest. `--no-brdf-lut` skips integration and export for
+offline `--ibl` bakes. The PBR preview always generates the LUT. Native callers
+can use `BakeBrdfLut` with `WriteBakeResult` and `DeleteBakeResult`, then set
+`BakeSettings::m_IncludeBrdfLut` to false for `BakeIBL`.
 
 ## Sphere preview
 
@@ -232,7 +263,9 @@ through the engine's PBR material derivation and lighting composition. Diffuse
 energy sharing uses a roughness-aware Schlick approximation. The local PBR helper
 copies are under `src/standalone/shaders`, with their source revision recorded.
 
-The preview binds a specular cubemap, irradiance cubemap and BRDF LUT. Explicit
+The preview uses SH9 by default (`--diffuse sh`). Use `--diffuse cubemap` to
+compare the independently filtered irradiance cubemap. Both modes use the
+same specular cubemap and BRDF LUT. Explicit
 spatial and mip interpolation with nearest samplers preserves RGBA32F radiance
 without depending on hardware float32 filtering. Cross-face taps follow the same
 orientation convention as the baker.
@@ -324,8 +357,13 @@ for (IblcJni.BakeImage image : result.images()) {
 ```
 
 The result also records the actual backend, source dimensions and bake settings.
+`result.diffuseSH()` returns a copy of the 27 coefficients. Use
+`result.specularMipCount` to compute LOD. The six-argument settings constructor
+adds `minSpecularSize` and `includeBrdfLut` after the sample count. Use
+`IblcJni.BakeBrdfLut(settings, backend)` for a standalone `BakeImage`.
+
 The output order, orientation, E/pi normalization and BRDF conventions match the
-native API and manifest v2. `CubeFace.NONE` identifies the BRDF LUT. `pixels()`
+native API and manifest v3. `CubeFace.NONE` identifies the BRDF LUT. `pixels()`
 returns a read-only direct FloatBuffer; `bytes()` returns a read-only direct
 ByteBuffer in native byte order. Each call returns a fresh view with independent
 position/limit. Rows are top-to-bottom linear RGBA32F, with alpha one. There is no

@@ -84,7 +84,9 @@ static void BakeOnHost(void* data)
     }
 
     request->m_Operation = "bake IBL";
-    request->m_Result = BakeIBL(context, request->m_Source, request->m_Settings, &request->m_Baked);
+    request->m_Result = request->m_Source.m_Data ?
+                        BakeIBL(context, request->m_Source, request->m_Settings, &request->m_Baked) :
+                        BakeBrdfLut(context, request->m_Settings, &request->m_Baked);
     Result cleanup = DeleteContext(context);
     if (request->m_Result == RESULT_OK && cleanup != RESULT_OK)
     {
@@ -194,21 +196,35 @@ static jobject CopyResult(JNIEnv* env, const dmIblc::BakeResult& result)
         return 0;
     }
 
-    jmethodID constructor = env->GetMethodID(result_class, "<init>", "(IIIIIII[Lcom/dynamo/bob/pipeline/IblcJni$BakeImage;)V");
+    jmethodID constructor = env->GetMethodID(result_class, "<init>", "(IIIIIIIIZI[F[Lcom/dynamo/bob/pipeline/IblcJni$BakeImage;)V");
     if (!constructor)
+    {
+        return 0;
+    }
+
+    jfloatArray sh = env->NewFloatArray(27);
+    if (!sh)
+    {
+        return 0;
+    }
+
+    env->SetFloatArrayRegion(sh, 0, 27, result.m_DiffuseSH);
+    if (env->ExceptionCheck())
     {
         return 0;
     }
 
     return env->NewObject(result_class, constructor, (jint)result.m_Backend, (jint)result.m_SourceWidth,
                           (jint)result.m_SourceHeight, (jint)result.m_Settings.m_CubeSize, (jint)result.m_Settings.m_IrradianceSize,
-                          (jint)result.m_Settings.m_BrdfSize, (jint)result.m_Settings.m_SampleCount, images);
+                          (jint)result.m_Settings.m_BrdfSize, (jint)result.m_Settings.m_SampleCount, (jint)result.m_Settings.m_MinSpecularSize,
+                          (jboolean)result.m_Settings.m_IncludeBrdfLut, (jint)result.m_SpecularMipCount, sh, images);
 }
 
-static jobject JNICALL Bake(JNIEnv* env, jclass, jbyteArray hdr, jint backend, jint cube, jint irradiance, jint brdf, jint samples)
+static jobject JNICALL Bake(JNIEnv* env, jclass, jbyteArray hdr, jint backend, jint cube, jint irradiance, jint brdf, jint samples, jint min_size, jboolean include_brdf)
 {
     using namespace dmIblc;
-    if (!hdr || !env->GetArrayLength(hdr) || backend < BACKEND_AUTO || backend > BACKEND_WEBGPU ||
+    // The private JNI entry point reserves null for a standalone BRDF bake.
+    if ((hdr && !env->GetArrayLength(hdr)) || min_size < 1 || (min_size & (min_size - 1)) || backend < BACKEND_AUTO || backend > BACKEND_WEBGPU ||
         cube < 2 || (cube & (cube - 1)) || irradiance < 1 || brdf < 1 || samples < 1 || samples > 4096)
     {
         ThrowBakeError(env, RESULT_INVALID_ARGUMENT, "validate IBL request");
@@ -231,27 +247,32 @@ static jobject JNICALL Bake(JNIEnv* env, jclass, jbyteArray hdr, jint backend, j
     request.m_Settings.m_IrradianceSize = irradiance;
     request.m_Settings.m_BrdfSize = brdf;
     request.m_Settings.m_SampleCount = samples;
-    jsize length = env->GetArrayLength(hdr);
-    void* bytes = malloc(length);
-    if (!bytes)
+    request.m_Settings.m_MinSpecularSize = min_size;
+    request.m_Settings.m_IncludeBrdfLut = include_brdf;
+    if (hdr)
     {
-        ThrowBakeError(env, RESULT_OUT_OF_MEMORY, "copy HDR input");
-        return 0;
-    }
+        jsize length = env->GetArrayLength(hdr);
+        void* bytes = malloc(length);
+        if (!bytes)
+        {
+            ThrowBakeError(env, RESULT_OUT_OF_MEMORY, "copy HDR input");
+            return 0;
+        }
 
-    env->GetByteArrayRegion(hdr, 0, length, (jbyte*)bytes);
-    if (env->ExceptionCheck())
-    {
+        env->GetByteArrayRegion(hdr, 0, length, (jbyte*)bytes);
+        if (env->ExceptionCheck())
+        {
+            free(bytes);
+            return 0;
+        }
+
+        request.m_Result = LoadHDR(bytes, length, &request.m_Source);
         free(bytes);
-        return 0;
-    }
-
-    request.m_Result = LoadHDR(bytes, length, &request.m_Source);
-    free(bytes);
-    if (request.m_Result != RESULT_OK)
-    {
-        ThrowBakeError(env, request.m_Result, "decode HDR input");
-        return 0;
+        if (request.m_Result != RESULT_OK)
+        {
+            ThrowBakeError(env, request.m_Result, "decode HDR input");
+            return 0;
+        }
     }
 
     // Only native data crosses threads; all JNI operations stay on the caller.
@@ -290,7 +311,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
 
     static const JNINativeMethod methods[] = {
         { (char*)"GetVersion", (char*)"()Ljava/lang/String;", reinterpret_cast<void*>(GetVersion) },
-        { (char*)"BakeInternal", (char*)"([BIIIII)Lcom/dynamo/bob/pipeline/IblcJni$BakeResult;", reinterpret_cast<void*>(Bake) },
+        { (char*)"BakeInternal", (char*)"([BIIIIIIZ)Lcom/dynamo/bob/pipeline/IblcJni$BakeResult;", reinterpret_cast<void*>(Bake) },
     };
     jint result = env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0]));
     env->DeleteLocalRef(cls);

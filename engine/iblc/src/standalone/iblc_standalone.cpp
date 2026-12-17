@@ -26,8 +26,12 @@ static void PrintUsage(FILE* stream)
             "Usage: iblc_standalone [--help | --version | --probe [backend]]\n"
             "       iblc_standalone --input panorama.hdr --output new-directory [--size 256] [--backend auto]\n"
             "       iblc_standalone --preview --input panorama.hdr [--output new-directory] [--exposure 0]\n"
+            "       iblc_standalone --brdf-lut --output new-directory [--brdf-size 128] [--samples 1024]\n"
             "       --preview uses full PBR IBL; --reflection selects the unfiltered mirror diagnostic.\n"
             "       --ibl exports a full bake without opening the preview.\n"
+            "       --no-brdf-lut skips the shared LUT for --ibl exports.\n"
+            "       --diffuse sh|cubemap selects preview diffuse lighting (default sh).\n"
+            "       --min-specular-size 16 sets the last mip size (power of two, capped at half --size).\n"
             "       PBR: --metallic 1 --roughness 0.25 (both in [0,1]).\n"
             "       Bake: --irradiance-size 32 --brdf-size 128 --samples 1024 (1..4096).\n"
             "       Full IBL requires a power-of-two --size >= 2.\n"
@@ -36,7 +40,7 @@ static void PrintUsage(FILE* stream)
             "Baking currently requires Metal or Vulkan and a desktop graphics session.\n"
             "Input: linear 2:1 equirectangular Radiance HDR, north pole first.\n"
             "Output: environment HDR faces and manifest.json; full IBL also includes\n"
-            "        irradiance faces, all specular roughness mips and a BRDF LUT.\n"
+            "        diffuse SH9, irradiance faces, specular roughness mips and an optional BRDF LUT.\n"
             "The output directory must not exist; its parent must exist.\n"
             "--probe creates and destroys a hidden graphics context.\n");
 }
@@ -104,6 +108,7 @@ int main(int argc, char** argv)
     PreviewSettings preview_settings;
     bool preview = false;
     bool full = false;
+    bool lut_only = false;
     if (probe)
     {
         if (argc == 3 && !ParseBackend(argv[2], &params.m_Backend))
@@ -113,7 +118,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        bool have_size = false;
+        bool have_size = false, have_min_size = false, have_diffuse = false;
         bool have_backend = false;
         bool have_exposure = false, have_frames = false, have_metallic = false, have_roughness = false;
         bool have_irradiance = false, have_brdf = false, have_samples = false;
@@ -129,6 +134,18 @@ int main(int argc, char** argv)
             if (!strcmp(option, "--ibl") && !full)
             {
                 full = true;
+                continue;
+            }
+
+            if (!strcmp(option, "--brdf-lut") && !lut_only)
+            {
+                lut_only = true;
+                continue;
+            }
+
+            if (!strcmp(option, "--no-brdf-lut") && settings.m_IncludeBrdfLut)
+            {
+                settings.m_IncludeBrdfLut = false;
                 continue;
             }
 
@@ -160,6 +177,17 @@ int main(int argc, char** argv)
                 {
                     return 1;
                 }
+            }
+            else if (!strcmp(option, "--diffuse") && !have_diffuse)
+            {
+                have_diffuse = true;
+                if (strcmp(value, "sh") && strcmp(value, "cubemap"))
+                {
+                    fprintf(stderr, "Invalid diffuse mode '%s'. Expected sh or cubemap.\n", value);
+                    return 1;
+                }
+
+                preview_settings.m_UseSH = !strcmp(value, "sh");
             }
             else if (!strcmp(option, "--capture") && !preview_settings.m_Capture)
             {
@@ -197,6 +225,7 @@ int main(int argc, char** argv)
                 }
             }
             else if ((!strcmp(option, "--irradiance-size") && !have_irradiance) ||
+                     (!strcmp(option, "--min-specular-size") && !have_min_size) ||
                      (!strcmp(option, "--brdf-size") && !have_brdf) ||
                      (!strcmp(option, "--samples") && !have_samples))
             {
@@ -213,6 +242,17 @@ int main(int argc, char** argv)
                 {
                     have_irradiance = true;
                     settings.m_IrradianceSize = number;
+                }
+                else if (!strcmp(option, "--min-specular-size"))
+                {
+                    if (number & (number - 1))
+                    {
+                        fprintf(stderr, "Invalid minimum specular size '%s'. Expected a power of two.\n", value);
+                        return 1;
+                    }
+
+                    have_min_size = true;
+                    settings.m_MinSpecularSize = number;
                 }
                 else if (!strcmp(option, "--brdf-size"))
                 {
@@ -260,9 +300,27 @@ int main(int argc, char** argv)
             }
         }
 
-        if (!input || (!preview && !output))
+        if (lut_only && (input || full || preview || have_size || have_min_size || have_irradiance || !output))
+        {
+            fprintf(stderr, "Use --brdf-lut with --output and optional --brdf-size, --samples and --backend.\n");
+            return 1;
+        }
+
+        if (!lut_only && (!input || (!preview && !output)))
         {
             fprintf(stderr, "Baking requires --input and either --output or --preview; see --help.\n");
+            return 1;
+        }
+
+        if (have_diffuse && (!preview || preview_settings.m_Reflection))
+        {
+            fprintf(stderr, "--diffuse requires a PBR preview.\n");
+            return 1;
+        }
+
+        if (!settings.m_IncludeBrdfLut && (!full || preview || have_brdf))
+        {
+            fprintf(stderr, "--no-brdf-lut requires --ibl without --preview or --brdf-size.\n");
             return 1;
         }
 
@@ -273,7 +331,7 @@ int main(int argc, char** argv)
         }
 
         full = full || (preview && !preview_settings.m_Reflection);
-        if (!full && (have_irradiance || have_brdf || have_samples))
+        if (!full && !lut_only && (have_irradiance || have_min_size || have_brdf || have_samples))
         {
             fprintf(stderr, "IBL bake options require --ibl or a PBR --preview.\n");
             return 1;
@@ -310,7 +368,7 @@ int main(int argc, char** argv)
     }
 
     Image source;
-    if (!probe)
+    if (!probe && !lut_only)
     {
         Result result = ReadHDR(input, &source);
         if (result != RESULT_OK)
@@ -334,6 +392,10 @@ int main(int argc, char** argv)
     {
         printf("IBL graphics context created with backend '%s'.\n", GetBackendLiteral(GetBackend(context)));
     }
+    else if (lut_only)
+    {
+        result = BakeBrdfLut(context, settings, &baked);
+    }
     else
     {
         result = full ? BakeIBL(context, source, settings, &baked) : BakeEnvironment(context, source, settings, &baked);
@@ -342,7 +404,7 @@ int main(int argc, char** argv)
     FreeImage(&source);
     if (result == RESULT_OK && output)
     {
-        result = full ? WriteBakeResult(*baked, output) : WriteEnvironment(*baked, output);
+        result = (full || lut_only) ? WriteBakeResult(*baked, output) : WriteEnvironment(*baked, output);
         if (result == RESULT_OK)
         {
             printf("Wrote %u images and manifest.json to '%s' using '%s'.\n", baked->m_ImageCount, output, GetBackendLiteral(baked->m_Backend));

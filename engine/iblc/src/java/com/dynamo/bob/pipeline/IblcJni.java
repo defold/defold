@@ -52,9 +52,18 @@ public final class IblcJni {
         public final int irradianceSize;
         public final int brdfSize;
         public final int sampleCount;
+        public final int minSpecularSize;
+        public final boolean includeBrdfLut;
 
         public BakeSettings() { this(256, 32, 128, 1024); }
         public BakeSettings(int cubeSize, int irradianceSize, int brdfSize, int sampleCount) {
+            this(cubeSize, irradianceSize, brdfSize, sampleCount, 16, true);
+        }
+        public BakeSettings(int cubeSize, int irradianceSize, int brdfSize, int sampleCount,
+                            int minSpecularSize, boolean includeBrdfLut) {
+            if (minSpecularSize < 1 || (minSpecularSize & (minSpecularSize - 1)) != 0) {
+                throw new IllegalArgumentException("Expected a positive power-of-two minimum specular size.");
+            }
             if (cubeSize < 2 || (cubeSize & (cubeSize - 1)) != 0 || irradianceSize < 1 || brdfSize < 1 ||
                     sampleCount < 1 || sampleCount > 4096) {
                 throw new IllegalArgumentException("Expected a power-of-two cube size >= 2, positive output sizes and 1..4096 samples.");
@@ -63,6 +72,8 @@ public final class IblcJni {
             this.irradianceSize = irradianceSize;
             this.brdfSize = brdfSize;
             this.sampleCount = sampleCount;
+            this.minSpecularSize = minSpecularSize;
+            this.includeBrdfLut = includeBrdfLut;
         }
     }
 
@@ -96,18 +107,25 @@ public final class IblcJni {
         public final int sourceWidth;
         public final int sourceHeight;
         public final BakeSettings settings;
+        public final int specularMipCount;
+        private final float[] diffuseSH;
         private final BakeImage[] images;
 
         private BakeResult(int backend, int sourceWidth, int sourceHeight, int cubeSize, int irradianceSize,
-                           int brdfSize, int sampleCount, BakeImage[] images) {
+                           int brdfSize, int sampleCount, int minSpecularSize, boolean includeBrdfLut,
+                           int specularMipCount, float[] diffuseSH, BakeImage[] images) {
             this.backend = Backend.fromNative(backend);
             this.sourceWidth = sourceWidth;
             this.sourceHeight = sourceHeight;
-            this.settings = new BakeSettings(cubeSize, irradianceSize, brdfSize, sampleCount);
+            this.settings = new BakeSettings(cubeSize, irradianceSize, brdfSize, sampleCount, minSpecularSize, includeBrdfLut);
+            this.specularMipCount = specularMipCount;
+            this.diffuseSH = diffuseSH;
             this.images = images;
         }
 
-        /** Environment faces, irradiance faces, specular mips (six faces each), then the RG BRDF LUT. */
+        /** E/pi as nine RGB triples for 1, y, z, x, xy, yz, 3zz-1, xz, xx-yy. Clamp after evaluation. */
+        public float[] diffuseSH() { return diffuseSH.clone(); }
+        /** Environment faces, irradiance faces, specular mips (six faces each), then the optional RG BRDF LUT. */
         public BakeImage[] images() { return images.clone(); }
     }
 
@@ -133,10 +151,20 @@ public final class IblcJni {
         Objects.requireNonNull(hdr, "hdr");
         Objects.requireNonNull(settings, "settings");
         Objects.requireNonNull(backend, "backend");
-        return BakeInternal(hdr, backend.value, settings.cubeSize, settings.irradianceSize, settings.brdfSize, settings.sampleCount);
+        return BakeInternal(hdr, backend.value, settings.cubeSize, settings.irradianceSize, settings.brdfSize,
+                            settings.sampleCount, settings.minSpecularSize, settings.includeBrdfLut);
     }
 
-    private static native BakeResult BakeInternal(byte[] hdr, int backend, int cubeSize, int irradianceSize, int brdfSize, int sampleCount);
+    /** Generate a shared RG BRDF lookup table without a panorama. Same host requirements as Bake. */
+    public static BakeImage BakeBrdfLut(BakeSettings settings, Backend backend) {
+        Objects.requireNonNull(settings, "settings");
+        Objects.requireNonNull(backend, "backend");
+        return BakeInternal(null, backend.value, settings.cubeSize, settings.irradianceSize, settings.brdfSize,
+                            settings.sampleCount, settings.minSpecularSize, true).images[0];
+    }
+
+    private static native BakeResult BakeInternal(byte[] hdr, int backend, int cubeSize, int irradianceSize, int brdfSize,
+                                                  int sampleCount, int minSpecularSize, boolean includeBrdfLut);
 
     /** Returns the Defold version used to build the native library. */
     public static native String GetVersion();

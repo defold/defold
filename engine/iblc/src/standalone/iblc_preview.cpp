@@ -48,13 +48,13 @@ namespace dmIblc
         fragment.m_Mappings = iblc_preview_frag_bindings;
 #endif
         const ProgramAttribute attributes[] = { { "position", dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 } };
-        const char* constants[] = { "display", "material_params" };
+        const ProgramConstant constants[] = { { "display", 1 }, { "material_params", 1 }, { "diffuse_sh", 9 } };
         const ProgramTexture textures[] = {
             { "environment", "environment_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE_CUBE },
             { "irradiance", "irradiance_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE_CUBE },
             { "brdf_lut", "brdf_sampler", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D },
         };
-        return NewRasterProgram(graphics, backend, vertex, fragment, attributes, 1, constants, 2, 3, textures, 3);
+        return NewRasterProgram(graphics, backend, vertex, fragment, attributes, 1, constants, 3, 3, textures, 3);
 #else
         return 0;
 #endif
@@ -68,6 +68,7 @@ namespace dmIblc
         dmGraphics::HTexture           m_Irradiance;
         dmGraphics::HTexture           m_Brdf;
         uint32_t                       m_MipCount;
+        dmVMath::Vector4               m_DiffuseSH[9];
         dmGraphics::HVertexBuffer      m_Vertices;
         dmGraphics::HIndexBuffer       m_Indices;
         dmGraphics::HVertexDeclaration m_Declaration;
@@ -293,10 +294,11 @@ namespace dmIblc
         DisableState(graphics, STATE_SCISSOR_TEST);
         Clear(graphics, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT, 40, 40, 40, 255, 1.0f, 0);
         EnableProgram(graphics, resources.m_Program);
-        dmVMath::Vector4 display((float)width / height, y_sign, settings.m_Exposure, 0);
+        dmVMath::Vector4 display((float)width / height, y_sign, settings.m_Exposure, settings.m_UseSH ? 1.0f : 0.0f);
         SetConstantV4(graphics, &display, 1, FindUniformLocation(resources.m_Program, "display"));
         dmVMath::Vector4 material(settings.m_Metallic, settings.m_Roughness, (float)resources.m_MipCount - 1, settings.m_Reflection ? 1.0f : 0.0f);
         SetConstantV4(graphics, &material, 1, FindUniformLocation(resources.m_Program, "material_params"));
+        SetConstantV4(graphics, resources.m_DiffuseSH, 9, FindUniformLocation(resources.m_Program, "diffuse_sh"));
         EnableTexture(graphics, 1, 0, resources.m_Irradiance);
         SetSampler(graphics, FindUniformLocation(resources.m_Program, "irradiance"), 1);
         EnableTexture(graphics, 2, 0, resources.m_Brdf);
@@ -332,8 +334,14 @@ namespace dmIblc
         PreviewResources resources(graphics);
         resources.m_Program = NewPreviewProgram(graphics, GetBackend(context));
         resources.m_Environment = UploadCube(graphics, baked, settings.m_Reflection ? OUTPUT_ENVIRONMENT : OUTPUT_SPECULAR, &resources.m_MipCount);
+        for (uint32_t i = 0; i < 9; ++i)
+        {
+            const float* rgb = baked.m_DiffuseSH + i * 3;
+            resources.m_DiffuseSH[i] = dmVMath::Vector4(rgb[0], rgb[1], rgb[2], 0);
+        }
+
         uint32_t diffuse_mips;
-        resources.m_Irradiance = settings.m_Reflection ? resources.m_Environment : UploadCube(graphics, baked, OUTPUT_IRRADIANCE, &diffuse_mips);
+        resources.m_Irradiance = (settings.m_Reflection || settings.m_UseSH) ? resources.m_Environment : UploadCube(graphics, baked, OUTPUT_IRRADIANCE, &diffuse_mips);
         resources.m_Brdf = UploadBrdf(graphics, baked, settings.m_Reflection);
         if (!resources.m_Program || !resources.m_Environment || !resources.m_Irradiance || !resources.m_Brdf || !CreateSphere(resources))
         {
