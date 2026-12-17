@@ -982,7 +982,7 @@
           (map #(resolve-proj-path-fn owner-resource %)))]
     (dependency-classifications/add
       (default-model-dependencies-fn read-opts owner-resource model-desc)
-      :prerequisite
+      :editor-prerequisite
       prerequisite-proj-paths)))
 
 (defn register-resource-types [workspace]

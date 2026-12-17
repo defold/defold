@@ -357,8 +357,8 @@
                   (is (= #{:editor-dependency}
                          (get dependency-classifications "/builtins/fonts/default.font"))))))))))))
 
-;; A collection and an embedded component can classify the same proj-path in
-;; different ways. Both the shell and the batch reader must retain all four.
+;; Both the shell and the batch reader must retain all classifications when
+;; fixed editor dependencies overlap with collection and component references.
 (deftest overlapping-dependency-classifications-test
   (test-util/with-temp-project-content
     {}
@@ -370,7 +370,7 @@
         :read-fn (fn read-fn [_read-opts _resource input]
                    (edn/read-string (slurp input)))
         :write-fn pr-str
-        :editor-dependencies ["/nested/target.go"]
+        :editor-dependencies ["/nested/target.go" "/nested/other.go"]
         :dependencies-fn
         (fn dependencies-fn [{:keys [resolve-proj-path-fn]} owner-resource {:keys [path]}]
           {(resolve-proj-path-fn owner-resource path) #{:editor-prerequisite}})))
@@ -380,7 +380,7 @@
        :embedded-instances [{:id "embedded"
                              :data {:embedded-components [{:id "component"
                                                            :type "classified"
-                                                           :data {:path "target.go"}}]}}]})
+                                                           :data {:path "other.go"}}]}}]})
     (workspace/resource-sync! workspace)
     (let [node-id
           (test-util/resource-node project "/nested/container.collection")
@@ -392,14 +392,17 @@
           (project/read-node-load-info read-opts node-id resource)
 
           expected
-          {"/nested/target.go" #{:dependency :prerequisite :editor-dependency :editor-prerequisite}}]
+          {"/nested/target.go" #{:dependency :editor-dependency :editor-prerequisite}
+           "/nested/other.go" #{:editor-dependency :editor-prerequisite}}]
       (is (= expected (:dependency-classifications node-load-info)))
       (is (= expected (g/node-value node-id :dependency-classifications)))
       (is (g/shell-node? (g/node-by-id node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (doseq [purview [:all-dependencies :only-prerequisites]]
-          (is (= ["/nested/target.go"]
-                 (vec (resource-node/referenced-proj-paths purview node-id resource evaluation-context)))))))))
+        (doseq [dependency-purview [:all-dependencies :only-prerequisites]]
+          (let [proj-paths
+                (resource-node/referenced-proj-paths dependency-purview node-id resource evaluation-context)]
+            (is (= {"/nested/target.go" 1 "/nested/other.go" 1}
+                   (frequencies proj-paths)))))))))
 
 ;; Registered templates produce truthy source-value entries without graph
 ;; queries, as required by disk-state initialization.
@@ -498,14 +501,11 @@
   (property value g/Int (default 0))
   (output result g/Int :cached (g/fnk [value] value)))
 
-(defn- test-dependencies-fn [_read-opts _resource {:keys [dependencies prerequisites editor-prerequisites fail]}]
+(defn- test-dependencies-fn [_read-opts _resource {:keys [dependencies editor-prerequisites fail]}]
   (when fail
     (throw (ex-info "Failed to discover dependencies." {})))
   (-> {}
-      (dependency-classifications/add
-        :dependency
-        (or dependencies prerequisites))
-      (dependency-classifications/add :prerequisite prerequisites)
+      (dependency-classifications/add :dependency dependencies)
       (dependency-classifications/add :editor-prerequisite editor-prerequisites)))
 
 (defn- call-with-prerequisite-project [contents dependencies-fn test-fn]
@@ -544,11 +544,11 @@
       (call-with-prerequisite-project
         {"/a-consumer.prereq" {:value 1
                                :dependencies ["/z-dependency.prereq"]
-                               :prerequisites ["/initial.prereq"]}
+                               :editor-prerequisites ["/initial.prereq"]}
          "/initial.prereq" {:value 2}
-         "/replacement.prereq" {:value 3 :prerequisites ["/replacement-leaf.prereq"]}
+         "/replacement.prereq" {:value 3 :editor-prerequisites ["/replacement-leaf.prereq"]}
          "/replacement-leaf.prereq" {:value 4}
-         "/shell.prereq" {:value 5 :prerequisites ["/shell-prerequisite.prereq"]}
+         "/shell.prereq" {:value 5 :editor-prerequisites ["/shell-prerequisite.prereq"]}
          "/shell-prerequisite.prereq" {:value 6}
          "/z-dependency.prereq" {:value 7}}
         test-dependencies-fn
@@ -565,9 +565,9 @@
             (test-util/write-file-resource! workspace "/a-consumer.prereq"
               {:value 11
                :dependencies ["/z-dependency.prereq"]
-               :prerequisites ["/replacement.prereq"]})
+               :editor-prerequisites ["/replacement.prereq"]})
             (test-util/write-file-resource! workspace "/shell.prereq"
-              {:value 15 :prerequisites ["/shell-prerequisite.prereq"]})
+              {:value 15 :editor-prerequisites ["/shell-prerequisite.prereq"]})
             (when dependency-changed
               (test-util/write-file-resource! workspace "/z-dependency.prereq" {:value 17}))
             (reset! load-fn-calls [])
@@ -633,7 +633,7 @@
           (reset! load-fn-calls [])
           (fs/move-file! source target)
           (test-util/write-file-resource! workspace "/consumer.prereq"
-            {:value 2 :prerequisites ["/after.prereq"]})
+            {:value 2 :editor-prerequisites ["/after.prereq"]})
           (workspace/resource-sync! workspace [[source target]])
           (is (= (if previously-loaded
                    ["/consumer.prereq"]
@@ -648,7 +648,7 @@
 (deftest cancel-and-resume-build-load-test
   (call-with-prerequisite-project
     {"/root.prereq" {:dependencies ["/left.prereq" "/right.prereq" "/missing.prereq"]
-                     :prerequisites ["/prerequisite.prereq"]}
+                     :editor-prerequisites ["/prerequisite.prereq"]}
      "/left.prereq" {:dependencies ["/shared.prereq"]}
      "/right.prereq" {:dependencies ["/shared.prereq"]}
      "/shared.prereq" {:dependencies ["/root.prereq"]}
@@ -705,10 +705,10 @@
 (deftest materialize-resource-referencers-test
   (call-with-prerequisite-project
     {"/target.prereq" {:value 42}
-     "/direct.prereq" {:prerequisites ["/target.prereq"]}
-     "/transitive.prereq" {:prerequisites ["/direct.prereq"]}
+     "/direct.prereq" {:editor-prerequisites ["/target.prereq"]}
+     "/transitive.prereq" {:editor-prerequisites ["/direct.prereq"]}
      "/dependency-only.prereq" {:dependencies ["/target.prereq"]}
-     "/mixed-chain.prereq" {:dependencies [] :prerequisites ["/dependency-only.prereq"]}
+     "/mixed-chain.prereq" {:editor-prerequisites ["/dependency-only.prereq"]}
      "/unrelated.prereq" {:value 1}
      "/broken.prereq" {:fail true}}
     test-dependencies-fn
@@ -803,7 +803,7 @@
                 (swap! calls conj proj-paths)
                 (coll/into-> proj-paths {}
                   (keep existing-proj-path-fn)
-                  (coll/pair-map-by identity (constantly #{:dependency :prerequisite}))))
+                  (coll/pair-map-by identity (constantly #{:dependency :editor-prerequisite}))))
               :load-fn (fn load-fn [_load-opts {:keys [node-id source-value]}]
                          (g/set-property node-id :value source-value))))
           (test-util/write-file-resource! workspace "/refs.pathcache" ["/optional.txt"])
@@ -832,7 +832,7 @@
             (test-util/write-file-resource! workspace "/new-target.txt" "")
             (workspace/resource-sync! workspace)
             (g/set-property! node-id :value ["/new-target.txt"])
-            (is (= {"/new-target.txt" #{:dependency :prerequisite}}
+            (is (= {"/new-target.txt" #{:dependency :editor-prerequisite}}
                    (g/node-value node-id :dependency-classifications)))))))))
 
 ;; Bulk reads reuse cached source-value and disk-sha256 for requested shells and
@@ -843,10 +843,12 @@
       (with-clean-system
         (let [workspace (test-util/setup-workspace! project-path)
               reads (atom {})
-              contents {"/requested.bulkcache" {:prerequisites ["/prerequisite.bulkcache"]}
-                        "/prerequisite.bulkcache" {}
-                        "/unread.bulkcache" false
-                        "/changed.bulkcache" {:value "before"}}]
+
+              contents
+              {"/requested.bulkcache" {:editor-prerequisites ["/prerequisite.bulkcache"]}
+               "/prerequisite.bulkcache" {}
+               "/unread.bulkcache" false
+               "/changed.bulkcache" {:value "before"}}]
           (g/transact
             (workspace/register-resource-type workspace
               :ext "bulkcache"
@@ -862,8 +864,8 @@
               (fn dependencies-fn [_read-opts _resource source-value]
                 (dependency-classifications/add
                   {}
-                  :prerequisite
-                  (:prerequisites source-value)))
+                  :editor-prerequisite
+                  (:editor-prerequisites source-value)))
               :load-fn (fn load-fn [_load-opts {:keys [node-id source-value]}]
                          (g/set-property node-id :value source-value))))
           (doseq [[proj-path source-value] contents]
@@ -1102,14 +1104,14 @@
                   reads (atom {})
                   load-infos (atom {})
                   contents {"/resources/target.readcache" {:value 1}
-                            "/resources/referencer.readcache" {:prerequisites ["/resources/target.readcache"]}
+                            "/resources/referencer.readcache" {:editor-prerequisites ["/resources/target.readcache"]}
                             "/resources/unrelated.readcache" {:dependencies ["/resources/target.readcache"]}
                             "/resources/changed.readcache" {:value 1}
                             "/resources/empty-map.readcache" {}
                             "/resources/empty-vector.readcache" []
                             "/resources/read-error.readcache" {:read-error true}
                             "/resources/prerequisite-error.readcache" {:prerequisite-error true}
-                            "/resources/missing.readcache" {:prerequisites ["/resources/absent.readcache"]}}]
+                            "/resources/missing.readcache" {:editor-prerequisites ["/resources/absent.readcache"]}}]
               (g/transact
                 (workspace/register-resource-type workspace
                   :ext "readcache"
@@ -1133,8 +1135,8 @@
                           :dependency
                           (:dependencies source-value))
                         (dependency-classifications/add
-                          :prerequisite
-                          (:prerequisites source-value))))
+                          :editor-prerequisite
+                          (:editor-prerequisites source-value))))
 
                   :load-fn (fn load-fn [_load-opts {:keys [node-id resource source-value] :as node-load-info}]
                              (swap! load-infos assoc (resource/proj-path resource) node-load-info)
@@ -1182,7 +1184,7 @@
                           (is (= source-value (g/node-value node-id :save-value)))
                           (is (= source-value (:source-value (@load-infos proj-path))))
                           (is (= (case proj-path
-                                   "/resources/referencer.readcache" {"/resources/target.readcache" #{:prerequisite}}
+                                   "/resources/referencer.readcache" {"/resources/target.readcache" #{:editor-prerequisite}}
                                    "/resources/unrelated.readcache" {"/resources/target.readcache" #{:dependency}}
                                    {})
                                  (:dependency-classifications (@load-infos proj-path))))))
@@ -1234,8 +1236,8 @@
           resource (resource-node/resource basis node-id)
 
           expected
-          {"/levels/player.go/" #{:dependency :prerequisite}
-           "/levels/player.go" #{:dependency :prerequisite}}
+          {"/levels/player.go/" #{:dependency :editor-prerequisite}
+           "/levels/player.go" #{:dependency :editor-prerequisite}}
 
           node-load-info
           (project/read-node-load-info read-opts node-id resource)]
@@ -1257,11 +1259,13 @@
         (is (= "/levels/player.go/" (:prerequisite-proj-path exception-data)))
         (is (= expected (:dependency-classifications error-data)))))))
 
-;; Reject malformed scanner results, including legacy vectors. A malformed
-;; reference that only affects load order must still allow loading.
+;; Reject malformed scanner results, including legacy vectors and the retired
+;; prerequisite classification. A malformed reference that only affects load
+;; order must still allow loading.
 (deftest invalid-dependency-classifications-test
   (let [invalid
         {"/legacy.prereq" {:result ["/target.prereq"]}
+         "/legacy-classification.prereq" {:result {"/target.prereq" #{:prerequisite}}}
          "/relative.prereq" {:result {"target.prereq" #{:dependency}}}
          "/empty.prereq" {:dependencies [""]}
          "/non-string.prereq" {:dependencies [42]}
@@ -1325,7 +1329,7 @@
 (deftest prerequisite-read-failure-blocks-dependent-load-operation-test
   (call-with-prerequisite-project
     {"/broken.prereq" {:fail true}
-     "/dependent.prereq" {:prerequisites ["/broken.prereq"]}
+     "/dependent.prereq" {:editor-prerequisites ["/broken.prereq"]}
      "/independent.prereq" {:value 42}}
     test-dependencies-fn
     (fn [project workspace load-fn-calls]
@@ -1334,7 +1338,7 @@
             independent (test-util/resource-node project "/independent.prereq")]
         (is (g/error-value? (g/node-value dependent :result)))
         (is (= {:fail true} (g/node-value broken :source-value)))
-        (is (= {:prerequisites ["/broken.prereq"]} (g/node-value dependent :source-value)))
+        (is (= {:editor-prerequisites ["/broken.prereq"]} (g/node-value dependent :source-value)))
         (is (= [] @load-fn-calls))
         (let [basis (g/now)
               read-opts (workspace/make-read-opts basis workspace)
@@ -1353,7 +1357,7 @@
 (deftest blocked-resource-unchanged-content-retains-node-test
   (call-with-prerequisite-project
     {"/broken.prereq" {:fail true}
-     "/dependent.prereq" {:prerequisites ["/broken.prereq"]}}
+     "/dependent.prereq" {:editor-prerequisites ["/broken.prereq"]}}
     test-dependencies-fn
     (fn [project workspace load-fn-calls]
       (is (g/error-value? (g/node-value (test-util/resource-node project "/dependent.prereq") :result)))
@@ -1373,8 +1377,8 @@
   (doseq [concurrent [false true]]
     (let [entered (when concurrent (CountDownLatch. 2))]
       (call-with-prerequisite-project
-        {"/a.prereq" {:prerequisites ["/b.prereq"]}
-         "/b.prereq" {:prerequisites ["/a.prereq"]}}
+        {"/a.prereq" {:editor-prerequisites ["/b.prereq"]}
+         "/b.prereq" {:editor-prerequisites ["/a.prereq"]}}
         (fn dependencies-fn [read-opts resource source-value]
           (when entered
             (.countDown ^CountDownLatch entered)
@@ -1398,7 +1402,7 @@
                 (g/update-system-from-evaluation-context! evaluation-context))
               (is (= [] @load-fn-calls))
               (doseq [[node-id prerequisite] (mapv vector node-ids ["/b.prereq" "/a.prereq"])]
-                (is (= {:prerequisites [prerequisite]} (g/node-value node-id :source-value))))
+                (is (= {:editor-prerequisites [prerequisite]} (g/node-value node-id :source-value))))
               (let [exceptions (mapv #(get-in (g/node-value % :result) [:user-data :exception]) node-ids)
                     cycle-exception (coll/first-where #(= :prerequisite-cycle (:ex-type (ex-data %))) exceptions)]
                 (is (some? cycle-exception))
@@ -1428,11 +1432,11 @@
 ;; affected loader.
 (deftest bulk-read-prerequisite-errors-test
   (call-with-prerequisite-project
-    {"/a.prereq" {:prerequisites ["/b.prereq"]}
-     "/b.prereq" {:prerequisites ["/a.prereq"]}
-     "/dependent.prereq" {:prerequisites ["/a.prereq"]}
+    {"/a.prereq" {:editor-prerequisites ["/b.prereq"]}
+     "/b.prereq" {:editor-prerequisites ["/a.prereq"]}
+     "/dependent.prereq" {:editor-prerequisites ["/a.prereq"]}
      "/broken.prereq" {:fail true}
-     "/broken-dependent.prereq" {:prerequisites ["/broken.prereq"]}
+     "/broken-dependent.prereq" {:editor-prerequisites ["/broken.prereq"]}
      "/independent.prereq" {:value 42}}
     test-dependencies-fn
     (fn [project _workspace load-fn-calls]
@@ -1469,12 +1473,12 @@
           (is (= 1 (count node-load-infos)))
           (is (g/error-value? (:dependency-error (first node-load-infos)))))))))
 
-;; Prerequisites can be editor-only dependencies and must precede consumers in
-;; bulk load operations.
+;; A bulk load must order prerequisites before their consumers even when
+;; no dependency classification supplies that order.
 (deftest bulk-read-prerequisite-order-test
   (call-with-prerequisite-project
     {"/a.prereq" {:editor-prerequisites ["/b.prereq" "/c.prereq"]}
-     "/b.prereq" {:prerequisites ["/d.prereq"] :dependencies []}
+     "/b.prereq" {:editor-prerequisites ["/d.prereq"]}
      "/c.prereq" {:editor-prerequisites ["/d.prereq"]}
      "/d.prereq" {:value 42}}
     test-dependencies-fn
@@ -1500,7 +1504,7 @@
         (project/load-nodes! project nil node-load-infos nil progress/null-render-progress! nil nil)
         (is (= 4 (count @load-fn-calls)))))))
 
-;; Recover unchanged transitive dependents through both prerequisite kinds.
+;; Recover unchanged transitive dependents when a prerequisite appears.
 ;; Adding an ordinary dependency must not retry a blocked resource.
 (deftest missing-prerequisite-recovery-test
   (doseq [bulk [false true]]
@@ -1508,7 +1512,9 @@
       {"/root.prereq" {:editor-prerequisites ["/middle.prereq"]
                        :dependencies ["/optional.prereq"]
                        :value 5}
-       "/middle.prereq" {:prerequisites ["/missing.prereq"] :value 2}}
+       "/middle.prereq" {:dependencies ["/missing.prereq"]
+                         :editor-prerequisites ["/missing.prereq"]
+                         :value 2}}
       test-dependencies-fn
       (fn [project workspace load-fn-calls]
         (let [old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path)
@@ -1529,7 +1535,10 @@
                   :dependencies ["/optional.prereq"]
                   :value 5}
                  (g/node-value root :source-value)))
-          (is (= {:prerequisites ["/missing.prereq"] :value 2} (g/node-value middle :source-value)))
+          (is (= {:dependencies ["/missing.prereq"]
+                  :editor-prerequisites ["/missing.prereq"]
+                  :value 2}
+                 (g/node-value middle :source-value)))
           (is (= [] @load-fn-calls))
           (is (nil? (get (g/node-value project :nodes-by-resource-path) "/missing.prereq")))
 
@@ -1566,7 +1575,7 @@
               :read-fn (fn read-fn [_read-opts _resource input] (slurp input))
               :load-fn (fn load-fn [_load-opts _node-load-info] nil)
               :write-fn identity
-              :dependencies-fn (constantly {"/missing.prereq" #{:prerequisite}})))
+              :dependencies-fn (constantly {"/missing.prereq" #{:editor-prerequisite}})))
           (doseq [directory ["editable" "non-editable"]]
             (test-util/write-file-resource! workspace (str "/" directory "/blocked.searchvalue") "needle"))
           (workspace/resource-sync! workspace)
@@ -1601,7 +1610,7 @@
                                   (.getPath project-directory)
                                   (io/file project-directory filename)
                                   (.getBytes (pr-str contents) "UTF-8")))
-                              [["dependent.prereq" {:prerequisites ["/prerequisite.prereq"] :value 5}]
+                              [["dependent.prereq" {:editor-prerequisites ["/prerequisite.prereq"] :value 5}]
                                ["prerequisite.prereq" {:value 42}]])
               project (test-util/setup-project! workspace resources)
               old-node-ids-by-proj-path (g/node-value project :nodes-by-resource-path)
@@ -1627,11 +1636,11 @@
   (doseq [failure [:discovery :cycle]
           bulk [false true]]
     (call-with-prerequisite-project
-      {"/root.prereq" {:prerequisites ["/a.prereq"]}
-       "/a.prereq" {:prerequisites ["/b.prereq"]}
+      {"/root.prereq" {:editor-prerequisites ["/a.prereq"]}
+       "/a.prereq" {:editor-prerequisites ["/b.prereq"]}
        "/b.prereq" (case failure
                      :discovery {:fail true}
-                     :cycle {:prerequisites ["/a.prereq"]})}
+                     :cycle {:editor-prerequisites ["/a.prereq"]})}
       test-dependencies-fn
       (fn [project workspace load-fn-calls]
         (when bulk

@@ -265,13 +265,13 @@ ordinary paths."
                         returning a map of proj-paths to classification sets.
                         Resolve relative references against owner-resource
                         using :resolve-proj-path-fn from read-opts.
-                        :dependency and :editor-dependency order resources
-                        selected for loading. :prerequisite and
-                        :editor-prerequisite require the referenced node
-                        to load first, even if it would otherwise remain a
-                        shell. Editor classifications describe references
-                        needed only by the editor. Each proj-path can have any
-                        combination of classifications. See make-read-opts.
+                        :dependency marks a game dependency and
+                        :editor-dependency marks a dependency of the editor.
+                        Both order resources already selected for loading.
+                        :editor-prerequisite requires the referenced node to
+                        load first, even if it would otherwise remain a shell.
+                        Each proj-path can have any combination of these
+                        classifications. See make-read-opts.
     :editor-dependencies a vector of proj-paths to add as :editor-dependency
                         alongside the results of :dependencies-fn.
     :connect-fn         a function from project, new node id and resource to

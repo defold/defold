@@ -23,8 +23,7 @@
 (def ^:private valid-classifications
   #{:dependency
     :editor-dependency
-    :editor-prerequisite
-    :prerequisite})
+    :editor-prerequisite})
 
 (defn classification?
   "Returns true if the supplied value is a classification that can be applied to
@@ -84,7 +83,6 @@
                 proj-path))))))
 
 (defn prerequisite-proj-paths
-  "Returns an eduction that includes all proj-paths that are classified as
-  load prerequisites for the editor."
+  "Returns an eduction of proj-paths classified as :editor-prerequisite."
   [dependency-classifications]
-  (select dependency-classifications :prerequisite :editor-prerequisite))
+  (select dependency-classifications :editor-prerequisite))

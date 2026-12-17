@@ -4766,7 +4766,7 @@
           #{:dependency :editor-dependency}
           #{:editor-dependency})]
     (-> (default-gui-scene-dependencies-fn read-opts owner-resource scene-desc)
-        (dependency-classifications/add :prerequisite template-proj-paths)
+        (dependency-classifications/add :editor-prerequisite template-proj-paths)
         (update default-font-proj-path coll/merge default-font-classifications))))
 
 (defn- register [workspace def]

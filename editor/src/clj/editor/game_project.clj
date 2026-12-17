@@ -457,7 +457,7 @@
               (map resource/proj-path))]
         (dependency-classifications/add
           dependency-classifications
-          :prerequisite
+          :editor-prerequisite
           properties-proj-paths)))))
 
 (defn register-resource-types [workspace]

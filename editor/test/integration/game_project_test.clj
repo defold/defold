@@ -161,7 +161,7 @@
             (->> (g/node-value game-project :dependency-classifications)
                  (dependency-classifications/prerequisite-proj-paths)
                  (set)))]
-      (is (= #{:prerequisite}
+      (is (= #{:editor-prerequisite}
              (dependency-classifications "/broken.properties")))
       (is (= #{:dependency}
              (dependency-classifications "/builtins/render/default.render")))

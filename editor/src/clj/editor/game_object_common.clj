@@ -207,7 +207,7 @@
         dependency-classifications
         (-> (default-game-object-dependencies-fn read-opts owner-resource prototype-desc)
             (dependency-classifications/add :dependency property-proj-paths)
-            (dependency-classifications/add :prerequisite prerequisite-proj-paths))]
+            (dependency-classifications/add :editor-prerequisite prerequisite-proj-paths))]
     (coll/reduce-> (:embedded-components prototype-desc) dependency-classifications
       (keep #(embedded-component-desc->dependencies type-ext->resource-type read-opts owner-resource %))
       (partial coll/merge-with into))))

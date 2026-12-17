@@ -320,7 +320,7 @@
 (defn materialize-resource-referencers!
   "Materializes direct and transitive referencers of the supplied resources.
 
-  :only-prerequisites follows both kinds of prerequisites.
+  :only-prerequisites follows references classified as :editor-prerequisite.
   :all-dependencies follows every classified reference."
   [dependency-purview project resources {:keys [basis-ref] :as evaluation-context}]
   {:pre [(#{:only-prerequisites :all-dependencies} dependency-purview)]}

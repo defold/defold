@@ -24,6 +24,7 @@
             [editor.colors :as colors]
             [editor.core :as core]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-extensions.graph :as ext-graph]
             [editor.editor-extensions.runtime :as rt]
             [editor.geom :as geom]
@@ -2167,7 +2168,7 @@
         (resolve-proj-path-fn owner-resource (:font font-desc))]
     (cond-> (default-font-dependencies-fn read-opts owner-resource font-desc)
       (= "fnt" (resource/filename->type-ext font-source-proj-path))
-      (update font-source-proj-path coll/conj-set :prerequisite))))
+      (dependency-classifications/add :editor-prerequisite [font-source-proj-path]))))
 
 (defn register-resource-types [workspace]
   (into

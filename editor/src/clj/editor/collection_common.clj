@@ -234,7 +234,7 @@
         dependency-classifications
         (-> (default-collection-dependencies-fn read-opts owner-resource collection-desc)
             (dependency-classifications/add :dependency property-proj-paths)
-            (dependency-classifications/add :prerequisite prerequisite-proj-paths))]
+            (dependency-classifications/add :editor-prerequisite prerequisite-proj-paths))]
     ;; If sanitation failed, the embedded data might still be a string. The
     ;; load-fn will eventually mark the resource node as defective in that case.
     (coll/reduce-> (:embedded-instances collection-desc) dependency-classifications

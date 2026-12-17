@@ -224,7 +224,7 @@
                   {"/resources/valid.searchcache" {:value "needle"}
                    "/resources/empty.searchcache" {}
                    "/resources/nil.searchcache" nil
-                   "/resources/blocked.searchcache" {:prerequisites ["/missing.searchcache"]}
+                   "/resources/blocked.searchcache" {:editor-prerequisites ["/missing.searchcache"]}
                    "/resources/broken.searchcache" {:read-error true}}]
               (g/transact
                 (workspace/register-resource-type workspace
@@ -247,8 +247,8 @@
                     (swap! dependency-calls conj (resource/proj-path resource))
                     (dependency-classifications/add
                       {}
-                      :prerequisite
-                      (:prerequisites source-value)))
+                      :editor-prerequisite
+                      (:editor-prerequisites source-value)))
                   :load-fn
                   (fn load-search-resource [_load-opts {:keys [node-id resource source-value]}]
                     (swap! load-calls conj (resource/proj-path resource))

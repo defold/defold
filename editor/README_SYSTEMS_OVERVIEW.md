@@ -50,17 +50,19 @@ If your Protobuf-based `resource-type` reads defaults, the `save-value` output o
 
 Some resources need data from other nodes before they can load. The editor discovers these references when it reads a batch of files or materializes a shell.
 
-The resource type's `:dependencies-fn` takes `read-opts`, the owning resource and the source value. It returns a map from each referenced `proj-path` to a set of classifications. A `proj-path` starts with `/` at the project root. For example, if `/levels/main.collection` references `player.go`, the scanner resolves that relative reference against the owning collection and reports `{"/levels/player.go" #{:dependency :prerequisite}}`.
+The resource type's `:dependencies-fn` takes `read-opts`, the owning resource and the source value. It returns a map from each referenced `proj-path` to a set of classifications. A `proj-path` starts with `/` at the project root. For example, if `/levels/main.collection` references `player.go`, the scanner resolves that relative reference against the owning collection and reports `{"/levels/player.go" #{:dependency :editor-prerequisite}}`.
 
 The default Protobuf scanner finds dependencies in fields tagged `[(resource) = true]`. Scanners for resources with embedded content merge the classifications for each `proj-path`.
 
-The editor uses `:dependency` and `:editor-dependency` to order resources already selected for loading. A `:prerequisite` or `:editor-prerequisite` must load before its consumer, even if it would otherwise stay unloaded. The editor-specific classifications cover references such as shader includes that do not appear as separate resources in the built game. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
+The editor uses both game dependencies (`:dependency`) and editor dependencies (`:editor-dependency`) to order resources already selected for loading. For example, shader includes are editor dependencies because they do not appear as separate resources in the built game. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
+
+An `:editor-prerequisite` must load before its consumer, even if it would otherwise remain a shell. This classification is independent of the other two. For example, `/game.project` needs the metadata from `.properties` files to load, so it classifies them as `#{:editor-prerequisite}`.
 
 Batch reads store the map in `:dependency-classifications` on the `node-load-info`. The cached `:dependency-classifications` output on a `ResourceNode` uses its current `save-value` or reads the `source-value` of an unloaded node without materializing it.
 
 The `editor.dependency-classifications` namespace provides helpers for working with these maps.
 
-- `(dependency-classifications/add classifications :prerequisite proj-paths)` adds `:prerequisite` to each supplied `proj-path`, preserving its existing classifications.
+- `(dependency-classifications/add classifications :editor-prerequisite proj-paths)` adds `:editor-prerequisite` to each supplied `proj-path`, preserving its existing classifications.
 - `(dependency-classifications/scan read-opts dependencies-fn owner-resource source-value)` calls a resource type's scanner and validates its result before you merge it with other classifications.
 - `(dependency-classifications/select classifications :dependency :editor-dependency)` returns an eduction of the `proj-paths` with either classification.
 

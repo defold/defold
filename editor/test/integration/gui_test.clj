@@ -109,7 +109,7 @@
              (dependency-classifications {})))
       (is (= {"/builtins/fonts/default.font" #{:dependency :editor-dependency}
               "/builtins/materials/gui.material" #{:dependency}
-              "/template.gui" #{:dependency :prerequisite}}
+              "/template.gui" #{:dependency :editor-prerequisite}}
              (dependency-classifications
                {:nodes [{:type :type-text}
                         {:type :type-template :template "/template.gui"}]}))))))

@@ -81,8 +81,8 @@
                           :dependency
                           (:dependencies source-value))
                         (dependency-classifications/add
-                          :prerequisite
-                          (:prerequisites source-value))))
+                          :editor-prerequisite
+                          (:editor-prerequisites source-value))))
                   :load-fn (fn load-sync-resource [_load-opts {:keys [node-id resource source-value]}]
                              (swap! loaded-proj-paths conj (resource/proj-path resource))
                              (g/set-property node-id :value (:value source-value)))))
@@ -100,7 +100,7 @@
                 (test-util/write-file-resource! workspace "/loaded.sync"
                   {:value "updated"
                    :dependencies ["/prerequisite.sync" "/added.sync"]
-                   :prerequisites ["/prerequisite.sync"]})
+                   :editor-prerequisites ["/prerequisite.sync"]})
                 (doseq [proj-path ["/unloaded.sync" "/added.sync"]]
                   (test-util/write-file-resource! workspace proj-path {:value "updated"}))
                 (when (not= :unchanged prerequisite-change)
@@ -273,7 +273,7 @@
 
             dependencies-a
             (fn dependencies-a [_read-opts _owner-resource source-value]
-              {(:b source-value) #{:dependency :prerequisite}})
+              {(:b source-value) #{:dependency :editor-prerequisite}})
 
             connect-a
             (fn connect-a [project self _resource]
@@ -286,7 +286,7 @@
               (swap! seen-load-opts conj load-opts)
               (is (= {:b "/b.type_b"} source-value))
               (is (= (resource/resource->sha256-hex resource) (:disk-sha256 node-load-info)))
-              (is (= {(:b source-value) #{:dependency :prerequisite}}
+              (is (= {(:b source-value) #{:dependency :editor-prerequisite}}
                      (:dependency-classifications node-load-info)))
               (let [source-resource (workspace/resolve-resource owner-resource (:b source-value))]
                 (e/concat
@@ -618,7 +618,7 @@
   (doseq [[classifications follow-prerequisites]
           [[#{:dependency} false]
            [#{:editor-dependency} false]
-           [#{:dependency :prerequisite} true]
+           [#{:dependency :editor-prerequisite} true]
            [#{:editor-prerequisite} true]]]
     (testing (str classifications)
       (with-clean-system
