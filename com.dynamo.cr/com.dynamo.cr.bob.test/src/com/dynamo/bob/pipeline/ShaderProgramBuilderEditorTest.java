@@ -41,13 +41,13 @@ public class ShaderProgramBuilderEditorTest {
 
     private static ShaderUtil.Common.GLSLCompileResult compile(String source, ShaderDesc.ShaderType stage, ShaderDesc.Language language) throws Exception {
         return ShaderProgramBuilderEditor.buildGLSLVariantTextureArray("editor-preview", source, stage, language, 2,
-            Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
     }
 
     @Test
     public void plainUniformsAndReflection() throws Exception {
         // Both editor targets emit plain uniforms while preserving attribute and UBO reflection.
-        for (ShaderDesc.Language language : new ShaderDesc.Language[]{ShaderDesc.Language.LANGUAGE_GLSL_SM120, ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
+        for (ShaderDesc.Language language : new ShaderDesc.Language[] {ShaderDesc.Language.LANGUAGE_GLSL_SM120, ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
             ShaderUtil.Common.GLSLCompileResult result = compile(VERTEX, ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, language);
             assertTrue(result.source.contains(language == ShaderDesc.Language.LANGUAGE_GLSL_SM330 ? "#version 330" : "#version 120"));
             assertFalse(result.source, result.source.matches("(?s).*uniform\\s+\\w+\\s*\\{.*"));
@@ -94,9 +94,9 @@ public class ShaderProgramBuilderEditorTest {
             out vec4 color;
             void main() { color = texture(pages, uv) * texture(ordinary, uv.xy); }
             """;
-        for (ShaderDesc.Language language : new ShaderDesc.Language[]{ShaderDesc.Language.LANGUAGE_GLSL_SM120, ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
+        for (ShaderDesc.Language language : new ShaderDesc.Language[] {ShaderDesc.Language.LANGUAGE_GLSL_SM120, ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
             ShaderUtil.Common.GLSLCompileResult result = compile(fragment, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, language);
-            assertArrayEquals(new String[]{"pages"}, result.arraySamplers);
+            assertArrayEquals(new String[] {"pages"}, result.arraySamplers);
             assertFalse(result.source.contains("sampler2DArray"));
             assertTrue(result.source, result.source.contains("sampler2D pages_0;"));
             assertTrue(result.source, result.source.contains("sampler2D pages_1;"));
@@ -122,7 +122,7 @@ public class ShaderProgramBuilderEditorTest {
             }
             """;
         ShaderUtil.Common.GLSLCompileResult result = compile(vertex,
-            ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
         assertTrue(result.source.contains("#version 330"));
         assertTrue(result.source.contains("in vec4 position"));
         assertTrue(result.source.contains("uniform mat4 view_proj"));
@@ -195,8 +195,8 @@ public class ShaderProgramBuilderEditorTest {
             ShaderDesc.Language.LANGUAGE_HLSL_60
         };
         ShaderProgramBuilder.ShaderDescBuildResult result = ShaderProgramBuilderEditor.makeShaderDescWithVariants(
-            "/dx12.spc", modules, languages, 0,
-            Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+                "/dx12.spc", modules, languages, 0,
+                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
         assertNotNull(java.util.Arrays.toString(result.buildWarnings), result.shaderDesc);
         assertFalse(result.shaderDesc.getHlslRootSignature().isEmpty());
         int hlslCount = 0;

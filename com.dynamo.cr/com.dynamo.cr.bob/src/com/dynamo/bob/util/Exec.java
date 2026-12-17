@@ -38,6 +38,7 @@ public class Exec {
             this.ret = ret;
             this.stdOutErr = stdOutErr;
         }
+
         public int ret;
         public byte[] stdOutErr;
     }
@@ -67,12 +68,10 @@ public class Exec {
             ret = p.exitValue();
             is.close();
             os.flush();
-        }
-        else {
+        } else {
             try {
                 ret = p.waitFor();
-            }
-            catch (InterruptedException e) {
+            } catch (InterruptedException e) {
                 e.printStackTrace();
             }
         }
@@ -82,6 +81,7 @@ public class Exec {
         }
         return ret;
     }
+
     private static Result startAndWaitForProcessBuilderResult(ProcessBuilder pb) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(10 * 1024);
         int ret = startAndWaitForProcessBuilder(pb, baos);
@@ -176,5 +176,4 @@ public class Exec {
         pb.environment().putAll(env);
         return startAndWaitForProcessBuilderResult(pb);
     }
-
 }

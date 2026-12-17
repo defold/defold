@@ -86,8 +86,7 @@ public class BundleResourcesTest {
             this.mp = new FileSystemMountPoint(this.fileSystem, fs);
             this.mp.mount();
             this.fileSystem.addMountPoint(this.mp);
-        }
-        else {
+        } else {
             this.mp = new ZipMountPoint(null, path);
             this.mp.mount();
         }
@@ -128,10 +127,9 @@ public class BundleResourcesTest {
             if (first.equals(basePath)) {
                 try {
                     IResource resource = this.mp.get(path);
-                    path = path.substring(basePath.length()+1);
+                    path = path.substring(basePath.length() + 1);
                     addFile("/" + path, resource.getContent());
                 } catch (IOException e) {
-
                 }
             }
         }
@@ -140,7 +138,7 @@ public class BundleResourcesTest {
         public boolean handleDirectory(String path, Collection<String> results) {
             path = FilenameUtils.normalize(path, true);
             if (path.endsWith("/")) {
-                path = path.substring(0, path.length()-1);
+                path = path.substring(0, path.length() - 1);
             }
             String first = path.contains("/") ? path.substring(0, path.indexOf("/")) : path;
             if (!first.equals(basePath)) {
@@ -346,7 +344,6 @@ public class BundleResourcesTest {
                 assertTrue(resourceMap.containsKey(expectedFile));
             }
         }
-
     }
 
     private ExtenderResource findInResourceList(List<ExtenderResource> list, String path) {
@@ -374,7 +371,7 @@ public class BundleResourcesTest {
         assertNotNull(findInResourceList(resources, "extension1/res/common/collision.txt"));
         assertNotNull(findInResourceList(resources, "extension1/res/common/subdir/subdirtest.txt"));
 
-        Map<String, String> appmanifestOptions = new HashMap<String,String>();
+        Map<String, String> appmanifestOptions = new HashMap<String, String>();
         appmanifestOptions.put("baseVariant", "release");
         resources = ExtenderUtil.getExtensionSources(project, Platform.Arm64Ios, appmanifestOptions);
         assertEquals(6, resources.size());
@@ -394,7 +391,7 @@ public class BundleResourcesTest {
 
     @Test
     public void testAppManifestVariant() throws Exception {
-        Map<String, String> appmanifestOptions = new HashMap<String,String>();
+        Map<String, String> appmanifestOptions = new HashMap<String, String>();
         appmanifestOptions.put("baseVariant", "debug");
 
         project.getProjectProperties().putStringValue("native_extension", "app_manifest", "myapp.appmanifest");
@@ -408,5 +405,4 @@ public class BundleResourcesTest {
         assertTrue(patchedManifest.length() > expectedManifest.length());
         assertEquals(patchedManifest.substring(0, expectedManifest.length()), expectedManifest);
     }
-
 }

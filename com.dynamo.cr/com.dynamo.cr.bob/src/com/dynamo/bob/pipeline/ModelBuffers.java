@@ -45,7 +45,7 @@ public final class ModelBuffers {
         for (Modelimporter.Model model : scene.models) {
             meshes.addAll(List.of(model.meshes));
         }
-        return ModelImporterJni.CompileModelBuffers(meshes.toArray(Modelimporter.Mesh[]::new));
+        return ModelImporterJni.CompileModelBuffers(meshes.toArray(Modelimporter.Mesh[] ::new));
     }
 
     /** Keeps all runtime-selectable scene meshes, or one explicit source-mesh selection. */
@@ -118,7 +118,7 @@ public final class ModelBuffers {
                 for (int i = 0; i < model.getMeshesCount(); ++i) {
                     Mesh range = ranges.get(model.getMeshIndex()).get(i);
                     model.setMeshes(i, metadata(model.getMeshes(i))
-                            .setBufferIndex(range.getBufferIndex()).setVertexCount(range.getVertexCount()));
+                                .setBufferIndex(range.getBufferIndex()).setVertexCount(range.getVertexCount()));
                 }
             }
         }

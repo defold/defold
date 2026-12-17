@@ -199,8 +199,8 @@ public final class BuildGraph {
     /** Changed bootstrap/custom roots or newly matched sources require establishing the complete graph again. */
     public boolean covers(Collection<String> bootstrap, Collection<String> custom, Collection<String> sources) {
         return new TreeSet<>(bootstrap()).equals(new TreeSet<>(bootstrap))
-                && new TreeSet<>(custom()).equals(new TreeSet<>(custom))
-                && new TreeSet<>(packageRoots()).containsAll(sources);
+            && new TreeSet<>(custom()).equals(new TreeSet<>(custom))
+            && new TreeSet<>(packageRoots()).containsAll(sources);
     }
 
     /** Restores dependency edges and loading boundaries without parsing compiled protobufs again. */
@@ -236,8 +236,8 @@ public final class BuildGraph {
     /** Returns the original-to-minified runtime paths recorded during compilation. */
     public Map<String, String> minifiedPaths() {
         return data.has("minified_paths")
-                ? JSON.convertValue(data.get("minified_paths"), new TypeReference<Map<String, String>>() {})
-                : Map.of();
+            ? JSON.convertValue(data.get("minified_paths"), new TypeReference<Map<String, String>>() {})
+            : Map.of();
     }
 
     /** Restores compiler output flags, keyed by absolute compiled path as expected by archive preparation. */

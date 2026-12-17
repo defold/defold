@@ -100,7 +100,7 @@ public class ProtoBuilders {
             return null;
         }
 
-        IResource materialBuildResource      = res.changeExt(".materialc");
+        IResource materialBuildResource = res.changeExt(".materialc");
         MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
         materialBuilder.mergeFrom(materialBuildResource.getContent());
         return materialBuilder;
@@ -110,8 +110,7 @@ public class ProtoBuilders {
     static Set<String> materialAtlasCompatabilityCache = new HashSet<String>();
 
     private static void validateMaterialAtlasCompatability(Project project, IResource resource, String materialProjectPath, MaterialDesc.Builder materialBuilder, String textureSet) throws IOException, CompileExceptionError {
-        if (materialProjectPath.isEmpty())
-        {
+        if (materialProjectPath.isEmpty()) {
             return;
         }
 
@@ -121,13 +120,13 @@ public class ProtoBuilders {
                 return;
             }
 
-            IResource textureSetResource      = project.getResource(textureSet);
+            IResource textureSetResource = project.getResource(textureSet);
             IResource textureSetBuildResource = textureSetResource.changeExt(".a.texturesetc");
 
             TextureSet.Builder textureSetBuilder = TextureSet.newBuilder();
             textureSetBuilder.mergeFrom(textureSetBuildResource.getContent());
 
-            int textureSetPageCount  = textureSetBuilder.getPageCount();
+            int textureSetPageCount = textureSetBuilder.getPageCount();
             int materialMaxPageCount = materialBuilder.getMaxPageCount();
 
             boolean textureIsPaged = textureSetPageCount != 0;
@@ -139,11 +138,9 @@ public class ProtoBuilders {
 
             if (textureIsPaged && !materialIsPaged) {
                 throw new CompileExceptionError(resource, 0, "The Material does not support paged Atlases, but the selected Image is paged");
-            }
-            else if (!textureIsPaged && materialIsPaged) {
+            } else if (!textureIsPaged && materialIsPaged) {
                 throw new CompileExceptionError(resource, 0, "The Material expects a paged Atlas, but the selected Image is not paged");
-            }
-            else if (textureSetPageCount > materialMaxPageCount) {
+            } else if (textureSetPageCount > materialMaxPageCount) {
                 throw new CompileExceptionError(resource, 0, "The Material's 'Max Page Count' is not sufficient for the number of pages in the selected Image");
             }
 
@@ -152,7 +149,7 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = CollectionProxyDesc.class, messageClass = CollectionProxyDesc.class)
-    @BuilderParams(name="CollectionProxy", inExts=".collectionproxy", outExt=".collectionproxyc")
+    @BuilderParams(name = "CollectionProxy", inExts = ".collectionproxy", outExt = ".collectionproxyc")
     public static class CollectionProxyBuilder extends ProtoBuilder<CollectionProxyDesc.Builder> {
         @Override
         protected CollectionProxyDesc.Builder transform(Task task, IResource resource, CollectionProxyDesc.Builder messageBuilder) throws CompileExceptionError {
@@ -162,19 +159,19 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = ConvexShape.class, messageClass = ConvexShape.class)
-    @BuilderParams(name="ConvexShape", inExts=".convexshape", outExt=".convexshapec")
+    @BuilderParams(name = "ConvexShape", inExts = ".convexshape", outExt = ".convexshapec")
     public static class ConvexShapeBuilder extends ProtoBuilder<ConvexShape.Builder> {}
 
     @ProtoParams(srcClass = CameraDesc.class, messageClass = CameraDesc.class)
-    @BuilderParams(name="Camera", inExts=".camera", outExt=".camerac")
+    @BuilderParams(name = "Camera", inExts = ".camera", outExt = ".camerac")
     public static class CameraBuilder extends ProtoBuilder<CameraDesc.Builder> {}
 
     @ProtoParams(srcClass = InputBinding.class, messageClass = InputBinding.class)
-    @BuilderParams(name="InputBinding", inExts=".input_binding", outExt=".input_bindingc")
+    @BuilderParams(name = "InputBinding", inExts = ".input_binding", outExt = ".input_bindingc")
     public static class InputBindingBuilder extends ProtoBuilder<InputBinding.Builder> {}
 
     @ProtoParams(srcClass = RenderTargetDesc.class, messageClass = RenderTargetDesc.class)
-    @BuilderParams(name="RenderTarget", inExts=".render_target", outExt=".render_targetc")
+    @BuilderParams(name = "RenderTarget", inExts = ".render_target", outExt = ".render_targetc")
     public static class RenderTargetDescBuilder extends ProtoBuilder<RenderTargetDesc.Builder> {
         @Override
         protected RenderTargetDesc.Builder transform(Task task, IResource resource, RenderTargetDesc.Builder messageBuilder) throws CompileExceptionError {
@@ -203,29 +200,29 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = FactoryDesc.class, messageClass = FactoryDesc.class)
-    @BuilderParams(name="Factory", inExts=".factory", outExt=".factoryc")
+    @BuilderParams(name = "Factory", inExts = ".factory", outExt = ".factoryc")
     public static class FactoryBuilder extends ProtoBuilder<FactoryDesc.Builder> {
         @Override
         protected FactoryDesc.Builder transform(Task task, IResource resource, FactoryDesc.Builder messageBuilder) throws IOException,
-                CompileExceptionError {
+        CompileExceptionError {
             BuilderUtil.checkResource(this.project, resource, "prototype", messageBuilder.getPrototype());
             return messageBuilder.setPrototype(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getPrototype(), ".go", ".goc"));
         }
     }
 
     @ProtoParams(srcClass = CollectionFactoryDesc.class, messageClass = CollectionFactoryDesc.class)
-    @BuilderParams(name="CollectionFactory", inExts=".collectionfactory", outExt=".collectionfactoryc")
+    @BuilderParams(name = "CollectionFactory", inExts = ".collectionfactory", outExt = ".collectionfactoryc")
     public static class CollectionFactoryBuilder extends ProtoBuilder<CollectionFactoryDesc.Builder> {
         @Override
         protected CollectionFactoryDesc.Builder transform(Task task, IResource resource, CollectionFactoryDesc.Builder messageBuilder) throws IOException,
-                CompileExceptionError {
+        CompileExceptionError {
             BuilderUtil.checkResource(this.project, resource, "prototype", messageBuilder.getPrototype());
             return messageBuilder.setPrototype(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getPrototype(), ".collection", ".collectionc"));
         }
     }
 
     @ProtoParams(srcClass = RenderPrototypeDesc.class, messageClass = RenderPrototypeDesc.class)
-    @BuilderParams(name="Render", inExts=".render", outExt=".renderc")
+    @BuilderParams(name = "Render", inExts = ".render", outExt = ".renderc")
     public static class RenderPrototypeBuilder extends ProtoBuilder<RenderPrototypeDesc.Builder> {
 
         private boolean hasDuplicateNames(List<RenderPrototypeDesc.RenderResourceDesc> resourceDesc) {
@@ -246,10 +243,9 @@ public class ProtoBuilders {
 
             String scriptPath = messageBuilder.getScript();
             String suffix = BuilderUtil.getSuffix(scriptPath);
-            if (!suffix.isEmpty() && !suffix.equals("render_script"))
-            {
+            if (!suffix.isEmpty() && !suffix.equals("render_script")) {
                 throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.BuilderUtil_WRONG_RESOURCE_TYPE,
-                        new String[] { scriptPath, suffix, "render_script" } ));
+                        new String[] { scriptPath, suffix, "render_script" }));
             }
 
             BuilderUtil.checkResource(this.project, resource, "script", messageBuilder.getScript());
@@ -270,9 +266,9 @@ public class ProtoBuilders {
             for (RenderPrototypeDesc.RenderResourceDesc resourceDesc : messageBuilder.getRenderResourcesList()) {
                 BuilderUtil.checkResource(this.project, resource, "render resource", resourceDesc.getPath());
                 newRenderResourceList.add(RenderPrototypeDesc.RenderResourceDesc.newBuilder()
-                                     .mergeFrom(resourceDesc)
-                                     .setPath(minifyAndReplaceAllExts(resourceDesc.getPath(), renderResourceExts))
-                                     .build());
+                            .mergeFrom(resourceDesc)
+                            .setPath(minifyAndReplaceAllExts(resourceDesc.getPath(), renderResourceExts))
+                            .build());
             }
 
             if (!hasDuplicateNames(newRenderResourceList)) {
@@ -288,9 +284,8 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = SpriteDesc.class, messageClass = SpriteDesc.class)
-    @BuilderParams(name="SpriteDesc", inExts=".sprite", outExt=".spritec")
-    public static class SpriteDescBuilder extends ProtoBuilder<SpriteDesc.Builder>
-    {
+    @BuilderParams(name = "SpriteDesc", inExts = ".sprite", outExt = ".spritec")
+    public static class SpriteDescBuilder extends ProtoBuilder<SpriteDesc.Builder> {
         @Override
         protected SpriteDesc.Builder transform(Task task, IResource resource, SpriteDesc.Builder messageBuilder)
                 throws IOException, CompileExceptionError {
@@ -331,10 +326,10 @@ public class ProtoBuilders {
             messageBuilder.setMaterial(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getMaterial(), "material", "materialc"));
 
             if (materialBuilder != null) {
-                List<VertexAttribute> materialAttributes       = materialBuilder.getAttributesList();
+                List<VertexAttribute> materialAttributes = materialBuilder.getAttributesList();
                 List<VertexAttribute> spriteAttributeOverrides = new ArrayList<VertexAttribute>();
 
-                for (int i=0; i < messageBuilder.getAttributesCount(); i++) {
+                for (int i = 0; i < messageBuilder.getAttributesCount(); i++) {
                     VertexAttribute spriteAttribute = messageBuilder.getAttributes(i);
                     VertexAttribute materialAttribute = GraphicsUtil.getAttributeByName(materialAttributes, spriteAttribute.getName());
 
@@ -352,7 +347,7 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = LabelDesc.class, messageClass = LabelDesc.class)
-    @BuilderParams(name="LabelDesc", inExts=".label", outExt=".labelc")
+    @BuilderParams(name = "LabelDesc", inExts = ".label", outExt = ".labelc")
     public static class LabelDescBuilder extends ProtoBuilder<LabelDesc.Builder> {
         @Override
         protected LabelDesc.Builder transform(Task task, IResource resource, LabelDesc.Builder messageBuilder)
@@ -361,8 +356,8 @@ public class ProtoBuilders {
             BuilderUtil.checkResource(this.project, resource, "font", messageBuilder.getFont());
             if (!FontStyles.readStyleNames(this.project.getResource(messageBuilder.getFont())).contains(messageBuilder.getStyle()))
                 throw new CompileExceptionError(resource, 0, "Font style '" + messageBuilder.getStyle() + "' does not exist");
-            if (!Float.isFinite(messageBuilder.getArcRadius()) ||
-                !Float.isFinite(messageBuilder.getArcAngle()) || messageBuilder.getArcAngle() < 0.0f || messageBuilder.getArcAngle() > 360.0f)
+            if (!Float.isFinite(messageBuilder.getArcRadius())
+                    || !Float.isFinite(messageBuilder.getArcAngle()) || messageBuilder.getArcAngle() < 0.0f || messageBuilder.getArcAngle() > 360.0f)
                 throw new CompileExceptionError(resource, 0, "Invalid label arc parameters: values must be finite, and Arc Angle must be between 0 and 360");
             messageBuilder.setStyleHash(messageBuilder.getStyle().isEmpty() ? 0 : MurmurHash.hash64(messageBuilder.getStyle()));
             messageBuilder.setMaterial(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getMaterial(), "material", "materialc"));
@@ -372,11 +367,11 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = TileGrid.class, messageClass = TileGrid.class)
-    @BuilderParams(name="TileGrid", inExts={".tilegrid", ".tilemap"}, outExt=".tilemapc")
+    @BuilderParams(name = "TileGrid", inExts = {".tilegrid", ".tilemap"}, outExt = ".tilemapc")
     public static class TileGridBuilder extends ProtoBuilder<TileGrid.Builder> {
         @Override
         protected TileGrid.Builder transform(Task task, IResource resource, TileGrid.Builder messageBuilder) throws IOException,
-                CompileExceptionError {
+        CompileExceptionError {
             BuilderUtil.checkResource(this.project, resource, "tile source", messageBuilder.getTileSet());
             messageBuilder.setTileSet(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getTileSet(), "tileset", "t.texturesetc"));
             messageBuilder.setTileSet(ResourceUtil.minifyPathAndReplaceExt(messageBuilder.getTileSet(), "tilesource", "t.texturesetc"));
@@ -387,7 +382,7 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = ParticleFX.class, messageClass = ParticleFX.class)
-    @BuilderParams(name="ParticleFX", inExts=".particlefx", outExt=".particlefxc")
+    @BuilderParams(name = "ParticleFX", inExts = ".particlefx", outExt = ".particlefxc")
     public static class ParticleFXBuilder extends ProtoBuilder<ParticleFX.Builder> {
         @Override
         protected ParticleFX.Builder transform(Task task, IResource resource, ParticleFX.Builder messageBuilder)
@@ -422,11 +417,11 @@ public class ProtoBuilders {
                     emitterBuilder.addModifiers(mb.build());
                 }
 
-                List<VertexAttribute> materialAttributes        = materialBuilder.getAttributesList();
+                List<VertexAttribute> materialAttributes = materialBuilder.getAttributesList();
                 List<VertexAttribute> emitterAttributeOverrides = new ArrayList<VertexAttribute>();
 
-                for (int j=0; j < emitterBuilder.getAttributesCount(); j++) {
-                    VertexAttribute emitterAttribute  = emitterBuilder.getAttributes(j);
+                for (int j = 0; j < emitterBuilder.getAttributesCount(); j++) {
+                    VertexAttribute emitterAttribute = emitterBuilder.getAttributes(j);
                     VertexAttribute materialAttribute = GraphicsUtil.getAttributeByName(materialAttributes, emitterAttribute.getName());
 
                     if (materialAttribute != null) {
@@ -445,7 +440,7 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = SoundDesc.class, messageClass = SoundDesc.class)
-    @BuilderParams(name="SoundDesc", inExts=".sound", outExt=".soundc")
+    @BuilderParams(name = "SoundDesc", inExts = ".sound", outExt = ".soundc")
     public static class SoundDescBuilder extends ProtoBuilder<SoundDesc.Builder> {
         @Override
         protected SoundDesc.Builder transform(Task task, IResource resource, SoundDesc.Builder messageBuilder)
@@ -459,11 +454,10 @@ public class ProtoBuilders {
     }
 
     @ProtoParams(srcClass = DisplayProfiles.class, messageClass = DisplayProfiles.class)
-    @BuilderParams(name="DisplayProfiles", inExts=".display_profiles", outExt=".display_profilesc")
+    @BuilderParams(name = "DisplayProfiles", inExts = ".display_profiles", outExt = ".display_profilesc")
     public static class DisplayProfilesBuilder extends ProtoBuilder<DisplayProfiles.Builder> {}
 
     @ProtoParams(srcClass = Data.class, messageClass = Data.class)
-    @BuilderParams(name="Data", inExts=".data", outExt=".datac")
+    @BuilderParams(name = "Data", inExts = ".data", outExt = ".datac")
     public static class DataBuilder extends ProtoBuilder<Data.Builder> {}
-
 }

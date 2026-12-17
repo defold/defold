@@ -101,6 +101,7 @@ public class ReportGenerator {
             this.compressedSize = compressedSize;
             this.encrypted = encrypted;
         }
+
         public ResourceEntry(String path, long size) {
             this(path, size, size, false);
         }
@@ -165,7 +166,6 @@ public class ReportGenerator {
                 ResourceEntry resEntry = new ResourceEntry(filePath, size);
                 this.resources.put(filePath, resEntry);
             }
-
         }
     }
 
@@ -197,10 +197,9 @@ public class ReportGenerator {
             generator.writeFieldName("build_options");
             generator.writeStartObject();
             String key;
-            for (Map.Entry<String, String> entry : project.getOptions().entrySet() ) {
+            for (Map.Entry<String, String> entry : project.getOptions().entrySet()) {
                 key = entry.getKey();
-                if (key.equals("auth") || key.equals("email"))
-                {
+                if (key.equals("auth") || key.equals("email")) {
                     continue;
                 }
                 generator.writeFieldName(key);
@@ -233,8 +232,7 @@ public class ReportGenerator {
             }
 
             generator.writeEndObject();
-        }
-        finally {
+        } finally {
             if (null != generator) {
                 generator.close();
             }
@@ -258,7 +256,7 @@ public class ReportGenerator {
             HashMap<String, Object> ctx = new HashMap<String, Object>();
             // JSON is embedded in a script element, where a literal closing tag would end the data prematurely.
             ctx.put("json-data", jsonReportData.replace("<", "\\u003c").replace(">", "\\u003e")
-                    .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"));
+                        .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"));
 
             Template template = Mustache.compiler().compile(templateString);
             StringWriter sw = new StringWriter();
@@ -268,10 +266,8 @@ public class ReportGenerator {
             return sw.toString();
         } catch (IOException e) {
             throw new IOException("Error while reading report template: " + e);
-        }
-        finally {
+        } finally {
             IOUtils.closeQuietly(templateStream);
         }
     }
-
 }

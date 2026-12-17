@@ -98,14 +98,14 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         fragment.source = fragmentSource;
         modules.add(fragment);
         return ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
-            compiler.compile(modules, "/source-pair.spc", compileOptions)).shaderDesc;
+                compiler.compile(modules, "/source-pair.spc", compileOptions)).shaderDesc;
     }
 
     // Source output must normalize both stage interfaces when the fragment shader reads gl_FragCoord.
     @Test
     public void testHLSLSourcePairWithFragCoord() throws Exception {
         ShaderDesc shader = compileHLSLSourcePair(
-            "varying vec4 fragColor;\nvoid main() { gl_FragColor = fragColor + gl_FragCoord; }\n");
+                "varying vec4 fragColor;\nvoid main() { gl_FragColor = fragColor + gl_FragCoord; }\n");
         assertEquals(2, shader.getShadersCount());
         assertTrue(shader.getHlslRootSignature().isEmpty());
         for (ShaderDesc.Shader stage : shader.getShadersList()) {
@@ -143,8 +143,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         module.type = ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE;
         module.resourcePath = "source-output.cp";
         module.source = "#version 450\nlayout(local_size_x=1) in;\n"
-            + "layout(rgba32f, binding=0) uniform writeonly image2D output_image;\n"
-            + "void main() { imageStore(output_image, ivec2(gl_GlobalInvocationID.xy), vec4(gl_NumWorkGroups, 1)); }\n";
+                + "layout(rgba32f, binding=0) uniform writeonly image2D output_image;\n"
+                + "void main() { imageStore(output_image, ivec2(gl_GlobalInvocationID.xy), vec4(gl_NumWorkGroups, 1)); }\n";
         ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
         modules.add(module);
         ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
@@ -159,7 +159,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             assertFalse(source.contains("RootSignature"));
             assertEquals(0, result.hLSLRootSignature.length);
             assertTrue(pipeline.getReflectionData(module.type).getUBOs().stream()
-                .anyMatch(resource -> resource.name.equals("SPIRV_Cross_NumWorkgroups")
+                        .anyMatch(resource -> resource.name.equals("SPIRV_Cross_NumWorkgroups")
                     && resource.binding == result.hLSLNumWorkGroupsId));
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
@@ -190,12 +190,12 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSM6PixelOutputMetadata() throws Exception {
         String source = "#version 450\n"
-            + "layout(location=0) out vec4 color;\n"
-            + "layout(location=2) out ivec2 signedValue;\n"
-            + "layout(location=5) out uvec3 unsignedValue;\n"
-            + "void main() { color=vec4(1); signedValue=ivec2(-1,2); unsignedValue=uvec3(3,4,5); gl_FragDepth=0.5; }\n";
+                + "layout(location=0) out vec4 color;\n"
+                + "layout(location=2) out ivec2 signedValue;\n"
+                + "layout(location=5) out uvec3 unsignedValue;\n"
+                + "void main() { color=vec4(1); signedValue=ivec2(-1,2); unsignedValue=uvec3(3,4,5); gl_FragDepth=0.5; }\n";
         ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.X86_64Win32),
-            "dx12", "sm6-output-metadata", source);
+                "dx12", "sm6-output-metadata", source);
         shader = ShaderDesc.parseFrom(shader.toByteArray());
         ShaderDesc.Shader stage = shader.getShaders(0);
         assertEquals(3, stage.getHlslShaderOutputsCount());
@@ -231,7 +231,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 }
                 """;
         ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.X86_64Win32),
-            "dx12", "sm6-texture-view-metadata", source);
+                "dx12", "sm6-texture-view-metadata", source);
         Map<Long, ShaderDesc.HLSLResourceMapping> mappings = new HashMap<>();
         for (ShaderDesc.HLSLResourceMapping mapping : ShaderDesc.parseFrom(shader.toByteArray()).getShaders(0).getHlslResourceMappingList()) {
             mappings.put(mapping.getNameHash(), mapping);
@@ -251,7 +251,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSM6XboxLanguageSelection() throws Exception {
         ShaderDesc shader = compileShaderWithCompiler(
-            ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64XBone), "dx12", "sm6-xbox");
+                ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64XBone), "dx12", "sm6-xbox");
         checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_HLSL_60);
         assertFalse(shader.getHlslRootSignature().isEmpty());
     }
@@ -262,19 +262,19 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     }
 
     public static final String vp =
-            "attribute vec4 position; \n" +
-            "varying vec4 fragColor; \n" +
-            "uniform vec4 color; \n" +
-            "void main(){ \n" +
-            "fragColor = color;\n" +
-            "gl_Position = position; \n" +
-            "}\n";
+            "attribute vec4 position; \n"
+            + "varying vec4 fragColor; \n"
+            + "uniform vec4 color; \n"
+            + "void main(){ \n"
+            + "fragColor = color;\n"
+            + "gl_Position = position; \n"
+            + "}\n";
 
     public static final String fp =
-            "varying vec4 fragColor; \n" +
-            "void main(){ \n" +
-            "gl_FragColor = fragColor; \n" +
-            "}\n";
+            "varying vec4 fragColor; \n"
+            + "void main(){ \n"
+            + "gl_FragColor = fragColor; \n"
+            + "}\n";
 
     private static ShaderDesc.Language getPlatformGLSLLanguage() {
         return ShaderDesc.Language.LANGUAGE_GLSL_SM330;
@@ -374,12 +374,12 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 modules.add(module);
             }
             ShaderDesc shader = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
-                compiler.compile(modules, "/font_effects_" + pair[1] + ".spc", options)).shaderDesc;
+                    compiler.compile(modules, "/font_effects_" + pair[1] + ".spc", options)).shaderDesc;
             checkOnlyExpectedLanguages(shader, ShaderDesc.Language.LANGUAGE_WGSL);
             assertEquals(pair[1], 2, shader.getShadersCount());
             ShaderDesc.ResourceBinding effects = shader.getReflection().getTexturesList().stream()
-                .filter(binding -> binding.getName().equals("font_effects"))
-                .findFirst().orElse(null);
+                        .filter(binding -> binding.getName().equals("font_effects"))
+                        .findFirst().orElse(null);
             assertNotNull(pair[1], effects);
             int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
             assertEquals(pair[1], bothStages, effects.getStageFlags());
@@ -414,21 +414,21 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testMergedReflectionStageOrder() throws Exception {
         String vs_src =
-            "#version 140\n" +
-            "in vec4 position;\n" +
-            "uniform sampler2D vertex_texture;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    gl_Position = position + textureLod(vertex_texture, vec2(0.0), 0.0);\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec4 position;\n"
+                + "uniform sampler2D vertex_texture;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    gl_Position = position + textureLod(vertex_texture, vec2(0.0), 0.0);\n"
+                + "}\n";
         String fs_src =
-            "#version 140\n" +
-            "out vec4 color_out;\n" +
-            "uniform sampler2D fragment_texture;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    color_out = texture(fragment_texture, vec2(0.0));\n" +
-            "}\n";
+                "#version 140\n"
+                + "out vec4 color_out;\n"
+                + "uniform sampler2D fragment_texture;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    color_out = texture(fragment_texture, vec2(0.0));\n"
+                + "}\n";
         List<String> expectedTextures = Arrays.asList("vertex_texture", "fragment_texture");
 
         IShaderCompiler compiler = getProject().getShaderCompiler(Platform.getHostPlatform());
@@ -439,7 +439,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         for (boolean vertexFirst : new boolean[] { true, false }) {
             ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = makeStageOrderModules(vs_src, fs_src, vertexFirst);
             ShaderDesc.ShaderReflection reflection = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(
-                compiler.compile(modules, "/stage_order.spc", compileOptions)).shaderDesc.getReflection();
+                    compiler.compile(modules, "/stage_order.spc", compileOptions)).shaderDesc.getReflection();
             assertEquals(expectedTextures, getReflectedTextureNames(reflection));
             if (firstReflection == null) {
                 firstReflection = reflection;
@@ -447,10 +447,10 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             assertEquals(firstReflection, reflection);
 
             ShaderCompilePipeline.ShaderModuleDesc[] editorModules = makeStageOrderModules(vs_src, fs_src, vertexFirst)
-                .toArray(new ShaderCompilePipeline.ShaderModuleDesc[0]);
+                        .toArray(new ShaderCompilePipeline.ShaderModuleDesc[0]);
             ShaderProgramBuilder.ShaderDescBuildResult editorResult = ShaderProgramBuilderEditor.makeShaderDescWithVariants(
-                "/stage_order.spc", editorModules, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 }, 0,
-                Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
+                    "/stage_order.spc", editorModules, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 }, 0,
+                    Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP, Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
             assertNotNull(Arrays.toString(editorResult.buildWarnings), editorResult.shaderDesc);
             assertEquals(expectedTextures, getReflectedTextureNames(editorResult.shaderDesc.getReflection()));
         }
@@ -486,24 +486,24 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     }
 
     private void doTestEs3(ShaderDesc.Language[] expectedLanguagesES3, String outputResource) throws Exception {
-        String vpEs3 = "#version 310 es \n" +
-                "in vec4 position; \n" +
-                "out vec4 fragColor; \n" +
-                "uniform NonOpaqueBlock { vec4 color; }; \n" +
-                "void main(){ \n" +
-                "   fragColor   = color;\n" +
-                "   gl_Position = position; \n" +
-                "}\n";
+        String vpEs3 = "#version 310 es \n"
+                + "in vec4 position; \n"
+                + "out vec4 fragColor; \n"
+                + "uniform NonOpaqueBlock { vec4 color; }; \n"
+                + "void main(){ \n"
+                + "   fragColor   = color;\n"
+                + "   gl_Position = position; \n"
+                + "}\n";
         ShaderDesc shader = addAndBuildShaderDesc("/test_shader.vp", vpEs3, outputResource);
         checkExpectedLanguages(shader, expectedLanguagesES3);
 
-        String fpEs3 = "#version 310 es \n" +
-                "precision mediump float; \n" +
-                "in vec4 fragColor; \n" +
-                "out vec4 FragColorOut; \n" +
-                "void main(){ \n" +
-                "   FragColorOut = fragColor; \n" +
-                "}\n";
+        String fpEs3 = "#version 310 es \n"
+                + "precision mediump float; \n"
+                + "in vec4 fragColor; \n"
+                + "out vec4 FragColorOut; \n"
+                + "void main(){ \n"
+                + "   FragColorOut = fragColor; \n"
+                + "}\n";
         shader = addAndBuildShaderDesc("/test_shader.fp", fpEs3, outputResource);
         checkExpectedLanguages(shader, expectedLanguagesES3);
     }
@@ -516,19 +516,19 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testShaderSourcePathsAreStoredInShaderDesc() throws Exception {
         ShaderDesc graphicsShader = addAndBuildShaderDescs(
-            new String[] {"/materials/source_paths.vp", "/materials/source_paths.fp"},
-            new String[] {vp, fp},
-            "/materials/source_paths.shbundle");
+                new String[] {"/materials/source_paths.vp", "/materials/source_paths.fp"},
+                new String[] {vp, fp},
+                "/materials/source_paths.shbundle");
 
         assertEquals("/materials/source_paths.vp", graphicsShader.getVertexProgram());
         assertEquals("/materials/source_paths.fp", graphicsShader.getFragmentProgram());
         assertFalse(graphicsShader.hasComputeProgram());
 
         String computeSource =
-            "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n" +
-            "void main() {}";
+                "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n"
+                + "void main() {}";
         ShaderDesc computeShader = addAndBuildShaderDesc(
-            "/materials/source_paths.cp", computeSource, "/materials/source_paths_compute.shbundle");
+                "/materials/source_paths.cp", computeSource, "/materials/source_paths_compute.shbundle");
 
         assertEquals("/materials/source_paths.cp", computeShader.getComputeProgram());
         assertFalse(computeShader.hasVertexProgram());
@@ -543,18 +543,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testMixedLegacyShaderSourcePathsArePreserved() throws Exception {
         String newVertexShader =
-            "#version 140\n" +
-            "in vec4 position;\n" +
-            "out vec4 fragColor;\n" +
-            "void main() {\n" +
-            "    fragColor = vec4(1.0);\n" +
-            "    gl_Position = position;\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec4 position;\n"
+                + "out vec4 fragColor;\n"
+                + "void main() {\n"
+                + "    fragColor = vec4(1.0);\n"
+                + "    gl_Position = position;\n"
+                + "}\n";
 
         ShaderDesc shader = addAndBuildShaderDescs(
-            new String[] {"/materials/mixed_pipeline.vp", "/materials/mixed_pipeline.fp"},
-            new String[] {newVertexShader, fp},
-            "/materials/mixed_pipeline.shbundle");
+                new String[] {"/materials/mixed_pipeline.vp", "/materials/mixed_pipeline.fp"},
+                new String[] {newVertexShader, fp},
+                "/materials/mixed_pipeline.shbundle");
 
         assertEquals("/materials/mixed_pipeline.vp", shader.getVertexProgram());
         assertEquals("/materials/mixed_pipeline.fp", shader.getFragmentProgram());
@@ -646,17 +646,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         {
             String fs_src =
-                "struct Light \n" +
-                "{ \n" +
-                "    int type; \n" +
-                "    vec3 position; \n" +
-                "    vec4 color; \n" +
-                "}; \n" +
-                "uniform Light u_lights[4];\n" +
-                "void main() \n" +
-                "{ \n" +
-                "    gl_FragColor = u_lights[0].color + u_lights[3].color; \n" +
-                "} \n";
+                    "struct Light \n"
+                    + "{ \n"
+                    + "    int type; \n"
+                    + "    vec3 position; \n"
+                    + "    vec4 color; \n"
+                    + "}; \n"
+                    + "uniform Light u_lights[4];\n"
+                    + "void main() \n"
+                    + "{ \n"
+                    + "    gl_FragColor = u_lights[0].color + u_lights[3].color; \n"
+                    + "} \n";
 
             ShaderDesc shaderDesc = addAndBuildShaderDesc("/reflection_0.fp", fs_src, "/reflection_0.shbundle");
 
@@ -681,8 +681,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             assertEquals("Light", lights_binding_type.getName());
             assertEquals(3, lights_binding_type.getMembersCount());
 
-            ShaderDesc.ResourceMember light_member_type  = lights_binding_type.getMembers(0);
-            ShaderDesc.ResourceMember light_member_pos   = lights_binding_type.getMembers(1);
+            ShaderDesc.ResourceMember light_member_type = lights_binding_type.getMembers(0);
+            ShaderDesc.ResourceMember light_member_pos = lights_binding_type.getMembers(1);
             ShaderDesc.ResourceMember light_member_color = lights_binding_type.getMembers(2);
 
             assertEquals("type", light_member_type.getName());
@@ -695,21 +695,21 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         {
             String fs_src =
-                "#version 430 \n" +
-                "struct Data \n" +
-                "{ \n" +
-                "    vec4 member1; \n" +
-                "}; \n" +
-                "readonly buffer Test \n" +
-                "{ \n" +
-                "    Data my_data_one; \n" +
-                "    Data my_data_two[]; \n" +
-                "}; \n" +
-                "out vec4 color_out; \n" +
-                "void main() \n" +
-                "{ \n" +
-                "    color_out = my_data_one.member1 + my_data_two[0].member1; \n" +
-                "} \n";
+                    "#version 430 \n"
+                    + "struct Data \n"
+                    + "{ \n"
+                    + "    vec4 member1; \n"
+                    + "}; \n"
+                    + "readonly buffer Test \n"
+                    + "{ \n"
+                    + "    Data my_data_one; \n"
+                    + "    Data my_data_two[]; \n"
+                    + "}; \n"
+                    + "out vec4 color_out; \n"
+                    + "void main() \n"
+                    + "{ \n"
+                    + "    color_out = my_data_one.member1 + my_data_two[0].member1; \n"
+                    + "} \n";
 
             ShaderDesc shaderDesc = addAndBuildShaderDesc("/reflection_1.fp", fs_src, "/reflection_1.shbundle");
 
@@ -731,81 +731,81 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         {
             String fs_src =
-                "#version 430 \n" +
-                "struct Data \n" +
-                "{ \n" +
-                "    vec4 member1; \n" +
-                "}; \n" +
-                "buffer Test \n" +
-                "{ \n" +
-                "    Data my_data_one; \n" +
-                "    Data my_data_two[]; \n" +
-                "}; \n" +
-                "out vec4 color_out; \n" +
-                "void main() \n" +
-                "{ \n" +
-                "    my_data_one.member1 = vec4(1.0); \n" +
-                "    color_out = my_data_one.member1 + my_data_two[0].member1; \n" +
-                "} \n";
+                    "#version 430 \n"
+                    + "struct Data \n"
+                    + "{ \n"
+                    + "    vec4 member1; \n"
+                    + "}; \n"
+                    + "buffer Test \n"
+                    + "{ \n"
+                    + "    Data my_data_one; \n"
+                    + "    Data my_data_two[]; \n"
+                    + "}; \n"
+                    + "out vec4 color_out; \n"
+                    + "void main() \n"
+                    + "{ \n"
+                    + "    my_data_one.member1 = vec4(1.0); \n"
+                    + "    color_out = my_data_one.member1 + my_data_two[0].member1; \n"
+                    + "} \n";
 
             ShaderDesc shaderDesc = addAndBuildShaderDesc("/reflection_writable_ssbo.fp", fs_src, "/reflection_writable_ssbo.shbundle");
 
             ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
             assertEquals(1, r.getStorageBuffersCount());
-            assertEquals(Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue() |
-                         Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue(),
-                         r.getStorageBuffers(0).getResourceAccessFlags());
+            assertEquals(Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue()
+                    | Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue(),
+                    r.getStorageBuffers(0).getResourceAccessFlags());
         }
 
         {
             String fs_src =
-                "#version 430 \n" +
-                "writeonly buffer Test \n" +
-                "{ \n" +
-                "    vec4 value; \n" +
-                "}; \n" +
-                "out vec4 color_out; \n" +
-                "void main() \n" +
-                "{ \n" +
-                "    value = vec4(1.0); \n" +
-                "    color_out = vec4(1.0); \n" +
-                "} \n";
+                    "#version 430 \n"
+                    + "writeonly buffer Test \n"
+                    + "{ \n"
+                    + "    vec4 value; \n"
+                    + "}; \n"
+                    + "out vec4 color_out; \n"
+                    + "void main() \n"
+                    + "{ \n"
+                    + "    value = vec4(1.0); \n"
+                    + "    color_out = vec4(1.0); \n"
+                    + "} \n";
 
             ShaderDesc shaderDesc = addAndBuildShaderDesc("/reflection_writeonly_ssbo.fp", fs_src, "/reflection_writeonly_ssbo.shbundle");
 
             ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
             assertEquals(1, r.getStorageBuffersCount());
             assertEquals(Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue(),
-                         r.getStorageBuffers(0).getResourceAccessFlags());
+                    r.getStorageBuffers(0).getResourceAccessFlags());
         }
 
         // Shared shader for split/non-split sampler tests:
         String fs_sampler_type_src =
-            "#version 430\n" +
-            "uniform sampler2D sampler_2d;\n" +
-            "uniform sampler2DArray sampler_2d_array;\n" +
-            "uniform samplerCube sampler_cube;\n" +
-            // TODO:
-            //"uniform samplerBuffer sampler_buffer;\n" +
-            "uniform texture2D texture_2d;\n" +
-            "uniform utexture2D utexture_2d;\n" +
-            "uniform layout(rgba8ui) uimage2D uimage_2d;\n" +
-            "uniform layout(rgba32f) image2D image_2d;\n" +
-            "uniform sampler sampler_name;\n" +
-            "out vec4 color_out;\n" +
-            "void main()\n" +
-            "{\n" +
-            "   color_out  = vec4(0.0);\n" +
-            "   color_out += texture(sampler_2d, vec2(0.0));\n" +
-            "   color_out += texture(sampler_2d_array, vec3(0.0));\n" +
-            "   color_out += texture(sampler_cube, vec3(0.0));\n" +
-            // TODO:
-            //"   color_out += texelFetch(sampler_buffer, 0);\n" +
-            "   color_out += texture(sampler2D(texture_2d, sampler_name), vec2(0.0));\n" +
-            "   color_out += texture(usampler2D(utexture_2d, sampler_name), vec2(0));\n" +
-            "   color_out += imageLoad(uimage_2d, ivec2(0));\n" +
-            "   color_out += imageLoad(image_2d, ivec2(0));\n" +
-            "}\n";
+                "#version 430\n"
+                + "uniform sampler2D sampler_2d;\n"
+                + "uniform sampler2DArray sampler_2d_array;\n"
+                + "uniform samplerCube sampler_cube;\n"
+                +// TODO:
+                 //"uniform samplerBuffer sampler_buffer;\n" +
+                "uniform texture2D texture_2d;\n"
+                + "uniform utexture2D utexture_2d;\n"
+                + "uniform layout(rgba8ui) uimage2D uimage_2d;\n"
+                + "uniform layout(rgba32f) image2D image_2d;\n"
+                + "uniform sampler sampler_name;\n"
+                + "out vec4 color_out;\n"
+                + "void main()\n"
+                + "{\n"
+                + "   color_out  = vec4(0.0);\n"
+                + "   color_out += texture(sampler_2d, vec2(0.0));\n"
+                + "   color_out += texture(sampler_2d_array, vec3(0.0));\n"
+                + "   color_out += texture(sampler_cube, vec3(0.0));\n"
+                +// TODO:
+                 //"   color_out += texelFetch(sampler_buffer, 0);\n" +
+                "   color_out += texture(sampler2D(texture_2d, sampler_name), vec2(0.0));\n"
+                + "   color_out += texture(usampler2D(utexture_2d, sampler_name), vec2(0));\n"
+                + "   color_out += imageLoad(uimage_2d, ivec2(0));\n"
+                + "   color_out += imageLoad(image_2d, ivec2(0));\n"
+                + "}\n";
 
 
         // Test non-split samplers
@@ -821,17 +821,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
             // 8 texture units (no split samplers)
             assertEquals(8, r.getTexturesCount());
-            validateResourceBindingWithKnownType(r.getTextures(0), "sampler_2d",       ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D);
+            validateResourceBindingWithKnownType(r.getTextures(0), "sampler_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D);
             validateResourceBindingWithKnownType(r.getTextures(1), "sampler_2d_array", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY);
-            validateResourceBindingWithKnownType(r.getTextures(2), "sampler_cube",     ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_CUBE);
+            validateResourceBindingWithKnownType(r.getTextures(2), "sampler_cube", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_CUBE);
 
             //TODO:
             //validateResourceBindingWithKnownType(shader.getTextures(2), "sampler_buffer",   ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_);
-            validateResourceBindingWithKnownType(r.getTextures(3), "texture_2d",       ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
-            validateResourceBindingWithKnownType(r.getTextures(4), "utexture_2d",      ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D);
-            validateResourceBindingWithKnownType(r.getTextures(5), "uimage_2d",        ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D);
-            validateResourceBindingWithKnownType(r.getTextures(6), "image_2d",         ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D);
-            validateResourceBindingWithKnownType(r.getTextures(7), "sampler_name",     ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
+            validateResourceBindingWithKnownType(r.getTextures(3), "texture_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
+            validateResourceBindingWithKnownType(r.getTextures(4), "utexture_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D);
+            validateResourceBindingWithKnownType(r.getTextures(5), "uimage_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D);
+            validateResourceBindingWithKnownType(r.getTextures(6), "image_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D);
+            validateResourceBindingWithKnownType(r.getTextures(7), "sampler_name", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
 
             // The non-constructed sampler shouldn't have any reference to a texture
             assertFalse(r.getTextures(7).hasSamplerTextureIndex());
@@ -853,12 +853,12 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         // 8 texture units + 3 samplers
         assertEquals(11, r.getTexturesCount());
-        validateResourceBindingWithKnownType(r.getTextures(0), "sampler_2d",                 ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
-        validateResourceBindingWithKnownType(r.getTextures(1), "sampler_2d_separated",       ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
-        validateResourceBindingWithKnownType(r.getTextures(2), "sampler_2d_array",           ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY);
+        validateResourceBindingWithKnownType(r.getTextures(0), "sampler_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
+        validateResourceBindingWithKnownType(r.getTextures(1), "sampler_2d_separated", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
+        validateResourceBindingWithKnownType(r.getTextures(2), "sampler_2d_array", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY);
         validateResourceBindingWithKnownType(r.getTextures(3), "sampler_2d_array_separated", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
-        validateResourceBindingWithKnownType(r.getTextures(4), "sampler_cube",               ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE_CUBE);
-        validateResourceBindingWithKnownType(r.getTextures(5), "sampler_cube_separated",     ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
+        validateResourceBindingWithKnownType(r.getTextures(4), "sampler_cube", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE_CUBE);
+        validateResourceBindingWithKnownType(r.getTextures(5), "sampler_cube_separated", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
 
         // Test that the constructed samplers have a valid connection to it's texture unit
         assertTrue(r.getTextures(1).hasSamplerTextureIndex());
@@ -870,11 +870,11 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         //TODO:
         //validateResourceBindingWithKnownType(shader.getTextures(2), "sampler_buffer",   ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_);
-        validateResourceBindingWithKnownType(r.getTextures(6), "texture_2d",       ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
-        validateResourceBindingWithKnownType(r.getTextures(7), "utexture_2d",      ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D);
-        validateResourceBindingWithKnownType(r.getTextures(8), "uimage_2d",        ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D);
-        validateResourceBindingWithKnownType(r.getTextures(9), "image_2d",         ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D);
-        validateResourceBindingWithKnownType(r.getTextures(10), "sampler_name",    ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
+        validateResourceBindingWithKnownType(r.getTextures(6), "texture_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
+        validateResourceBindingWithKnownType(r.getTextures(7), "utexture_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D);
+        validateResourceBindingWithKnownType(r.getTextures(8), "uimage_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D);
+        validateResourceBindingWithKnownType(r.getTextures(9), "image_2d", ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D);
+        validateResourceBindingWithKnownType(r.getTextures(10), "sampler_name", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER);
 
         // The non-constructed sampler shouldn't have any reference to a texture
         assertFalse(r.getTextures(10).hasSamplerTextureIndex());
@@ -885,31 +885,31 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSplitSamplerIndicesAcrossStages() throws Exception {
         String vs_src =
-            "#version 140\n" +
-            "in vec4 position;\n" +
-            "out vec2 var_texcoord0;\n" +
-            "uniform sampler2D pose_matrix_cache;\n" +
-            "uniform sampler2D effects;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    var_texcoord0 = position.xy;\n" +
-            "    gl_Position = position + textureLod(pose_matrix_cache, vec2(0.0), 0.0) + textureLod(effects, vec2(0.0), 0.0);\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec4 position;\n"
+                + "out vec2 var_texcoord0;\n"
+                + "uniform sampler2D pose_matrix_cache;\n"
+                + "uniform sampler2D effects;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    var_texcoord0 = position.xy;\n"
+                + "    gl_Position = position + textureLod(pose_matrix_cache, vec2(0.0), 0.0) + textureLod(effects, vec2(0.0), 0.0);\n"
+                + "}\n";
         String fs_src =
-            "#version 140\n" +
-            "in vec2 var_texcoord0;\n" +
-            "out vec4 color_out;\n" +
-            "uniform sampler2D effects;\n" +
-            "uniform sampler2D tex0;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    color_out = texture(tex0, var_texcoord0) + texture(effects, var_texcoord0);\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec2 var_texcoord0;\n"
+                + "out vec4 color_out;\n"
+                + "uniform sampler2D effects;\n"
+                + "uniform sampler2D tex0;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    color_out = texture(tex0, var_texcoord0) + texture(effects, var_texcoord0);\n"
+                + "}\n";
 
         IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
         compileOptions.forceSplitSamplers = true;
         ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
-            new String[] {"/split_sampler_stages.vp", "/split_sampler_stages.fp"}, compileOptions);
+                new String[] {"/split_sampler_stages.vp", "/split_sampler_stages.fp"}, compileOptions);
         ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_stages.shbundle");
 
         ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
@@ -922,31 +922,31 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSplitSamplerOfTextureMergedIntoOtherStage() throws Exception {
         String vs_src =
-            "#version 140\n" +
-            "#extension GL_EXT_samplerless_texture_functions : require\n" +
-            "in vec4 position;\n" +
-            "out vec2 var_texcoord0;\n" +
-            "uniform sampler2D other;\n" +
-            "uniform sampler2D shared_image;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    var_texcoord0 = position.xy;\n" +
-            "    gl_Position = position + textureLod(other, vec2(0.0), 0.0) + texelFetch(shared_image, ivec2(0), 0);\n" +
-            "}\n";
+                "#version 140\n"
+                + "#extension GL_EXT_samplerless_texture_functions : require\n"
+                + "in vec4 position;\n"
+                + "out vec2 var_texcoord0;\n"
+                + "uniform sampler2D other;\n"
+                + "uniform sampler2D shared_image;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    var_texcoord0 = position.xy;\n"
+                + "    gl_Position = position + textureLod(other, vec2(0.0), 0.0) + texelFetch(shared_image, ivec2(0), 0);\n"
+                + "}\n";
         String fs_src =
-            "#version 140\n" +
-            "in vec2 var_texcoord0;\n" +
-            "out vec4 color_out;\n" +
-            "uniform sampler2D shared_image;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    color_out = texture(shared_image, var_texcoord0);\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec2 var_texcoord0;\n"
+                + "out vec4 color_out;\n"
+                + "uniform sampler2D shared_image;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    color_out = texture(shared_image, var_texcoord0);\n"
+                + "}\n";
 
         IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
         compileOptions.forceSplitSamplers = true;
         ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
-            new String[] {"/split_sampler_merged.vp", "/split_sampler_merged.fp"}, compileOptions);
+                new String[] {"/split_sampler_merged.vp", "/split_sampler_merged.fp"}, compileOptions);
         ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_merged.shbundle");
 
         ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
@@ -959,26 +959,26 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSplitSamplerIndicesInUnmergedLegacyStages() throws Exception {
         String vs_src =
-            "attribute vec4 position;\n" +
-            "varying vec2 var_texcoord0;\n" +
-            "uniform sampler2D tex;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    var_texcoord0 = position.xy;\n" +
-            "    gl_Position = position + texture2D(tex, vec2(0.0));\n" +
-            "}\n";
+                "attribute vec4 position;\n"
+                + "varying vec2 var_texcoord0;\n"
+                + "uniform sampler2D tex;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    var_texcoord0 = position.xy;\n"
+                + "    gl_Position = position + texture2D(tex, vec2(0.0));\n"
+                + "}\n";
         String fs_src =
-            "varying vec2 var_texcoord0;\n" +
-            "uniform sampler2D tex;\n" +
-            "void main()\n" +
-            "{\n" +
-            "    gl_FragColor = texture2D(tex, var_texcoord0);\n" +
-            "}\n";
+                "varying vec2 var_texcoord0;\n"
+                + "uniform sampler2D tex;\n"
+                + "void main()\n"
+                + "{\n"
+                + "    gl_FragColor = texture2D(tex, var_texcoord0);\n"
+                + "}\n";
 
         IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
         compileOptions.forceSplitSamplers = true;
         ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
-            new String[] {"/split_sampler_legacy.vp", "/split_sampler_legacy.fp"}, compileOptions);
+                new String[] {"/split_sampler_legacy.vp", "/split_sampler_legacy.fp"}, compileOptions);
         ShaderDesc shaderDesc = addAndBuildShaderDescs(modules, new String[] {vs_src, fs_src}, "/split_sampler_legacy.shbundle");
 
         ShaderDesc.ShaderReflection r = shaderDesc.getReflection();
@@ -1032,16 +1032,16 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testDefaultShaderLanguagesForPlatforms() throws Exception {
         Object[][] platformLanguages = new Object[][] {
-            { Platform.X86_64MacOS,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
-            { Platform.Arm64MacOS,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
-            { Platform.X86_64Win32,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_HLSL_60 } },
-            { Platform.X86_64Linux,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330, ShaderDesc.Language.LANGUAGE_SPIRV } },
-            { Platform.Arm64Linux,     new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
-            { Platform.Arm64Ios,       new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
-            { Platform.Arm64IosSim,    new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
-            { Platform.Armv7Android,   new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
-            { Platform.Arm64Android,   new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
-            { Platform.WasmWeb,        new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
+            { Platform.X86_64MacOS, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
+            { Platform.Arm64MacOS, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
+            { Platform.X86_64Win32, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_HLSL_60 } },
+            { Platform.X86_64Linux, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.Arm64Linux, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.Arm64Ios, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
+            { Platform.Arm64IosSim, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_MSL_22 } },
+            { Platform.Armv7Android, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.Arm64Android, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.Language.LANGUAGE_SPIRV } },
+            { Platform.WasmWeb, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
             { Platform.WasmPthreadWeb, new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 } },
         };
 
@@ -1049,8 +1049,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             Platform platform = (Platform) platformLanguage[0];
             ShaderDesc.Language[] expectedLanguages = (ShaderDesc.Language[]) platformLanguage[1];
             checkOnlyExpectedLanguages(
-                buildShaderForPlatform(platform.getPair(), platform.getPair(), "default_" + platform.getPair().replace("-", "_")),
-                expectedLanguages);
+                    buildShaderForPlatform(platform.getPair(), platform.getPair(), "default_" + platform.getPair().replace("-", "_")),
+                    expectedLanguages);
         }
     }
 
@@ -1074,11 +1074,11 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         options.forceIncludeShaderLanguages.addAll(Arrays.asList(languages));
         options.excludeGlesSm100 = true;
         ShaderProgramBuilderBundle.ModuleBundle modules = createShaderModules(
-            new String[] {"/builtins/fonts/font-vector.vp", "/builtins/fonts/font-vector.fp"}, options);
+                new String[] {"/builtins/fonts/font-vector.vp", "/builtins/fonts/font-vector.fp"}, options);
         ShaderDesc shader = addAndBuildShaderDescs(modules,
-            new String[] {Files.readString(fontDirectory.resolve("font-vector.vp")),
-                          Files.readString(fontDirectory.resolve("font-vector.fp"))},
-            "/vector-font.shbundle");
+                new String[] {Files.readString(fontDirectory.resolve("font-vector.vp")),
+                              Files.readString(fontDirectory.resolve("font-vector.fp"))},
+                "/vector-font.shbundle");
 
         checkExpectedLanguages(shader, languages);
     }
@@ -1098,19 +1098,19 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 }
                 """;
         ShaderDesc shader = compileShaderWithCompiler(getProject().getShaderCompiler(Platform.WasmWeb),
-            "webgpu", "non_uniform_derivatives", source);
+                "webgpu", "non_uniform_derivatives", source);
         checkExpectedLanguages(shader, new ShaderDesc.Language[] {ShaderDesc.Language.LANGUAGE_WGSL});
     }
 
     @Test
     public void testSimulatorAlwaysUsesMetal() throws Exception {
         String adapters = Project.getShaderAdaptersOption(Platform.Arm64IosSim, List.of(
-            platformSettings("symbols", List.of("GraphicsAdapterOpenGL", "GraphicsAdapterVulkan"),
-                             "excludeSymbols", List.of("GraphicsAdapterMetal"))));
+                platformSettings("symbols", List.of("GraphicsAdapterOpenGL", "GraphicsAdapterVulkan"),
+                                 "excludeSymbols", List.of("GraphicsAdapterMetal"))));
         assertEquals("metal", adapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.Arm64IosSim, "opengles,vulkan", "simulator_metal"),
-            ShaderDesc.Language.LANGUAGE_MSL_22);
+                compileShaderForPlatform(Platform.Arm64IosSim, "opengles,vulkan", "simulator_metal"),
+                ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
     // Compute shaders need SPIR-V on both Linux targets and desktop GLSL only on x86-64.
@@ -1136,16 +1136,16 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         for (Platform platform : List.of(Platform.X86_64Linux, Platform.Arm64Linux)) {
             boolean arm = platform == Platform.Arm64Linux;
             String vulkan = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
-                "excludeSymbols", List.of(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL"))));
+                    "excludeSymbols", List.of(arm ? "GraphicsAdapterOpenGLES" : "GraphicsAdapterOpenGL"))));
             checkOnlyExpectedLanguages(
-                compileShaderForPlatform(platform, vulkan, "manifest_vulkan_" + platform.getPair()),
-                ShaderDesc.Language.LANGUAGE_SPIRV);
+                    compileShaderForPlatform(platform, vulkan, "manifest_vulkan_" + platform.getPair()),
+                    ShaderDesc.Language.LANGUAGE_SPIRV);
 
             String gl = Project.getShaderAdaptersOption(platform, List.of(platformSettings(
-                "excludeSymbols", List.of("GraphicsAdapterVulkan"))));
+                    "excludeSymbols", List.of("GraphicsAdapterVulkan"))));
             checkOnlyExpectedLanguages(
-                compileShaderForPlatform(platform, gl, "manifest_gl_" + platform.getPair()),
-                arm ? new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 }
+                    compileShaderForPlatform(platform, gl, "manifest_gl_" + platform.getPair()),
+                    arm ? new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.Language.LANGUAGE_GLES_SM100 }
                     : new ShaderDesc.Language[] { ShaderDesc.Language.LANGUAGE_GLSL_SM330 });
         }
     }
@@ -1197,16 +1197,16 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     public void testWindowsShaderAdapters() throws Exception {
         assertEquals("dx12", Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of()));
         String adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
-            platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
+                platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_dx12_opengl"),
-            ShaderDesc.Language.LANGUAGE_HLSL_60, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_dx12_opengl"),
+                ShaderDesc.Language.LANGUAGE_HLSL_60, ShaderDesc.Language.LANGUAGE_GLSL_SM330);
         adapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
-            platformSettings("libs", List.of("graphics"), "excludeLibs", List.of("graphics_dx12"))));
+                platformSettings("libs", List.of("graphics"), "excludeLibs", List.of("graphics_dx12"))));
         assertEquals("opengl", adapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_opengl"),
-            ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                compileShaderForPlatform(Platform.X86_64Win32, adapters, "windows_opengl"),
+                ShaderDesc.Language.LANGUAGE_GLSL_SM330);
     }
 
     // Legacy Windows Vulkan-only choices stay Vulkan-only; unrelated Linux exclusions retain the defaults.
@@ -1236,46 +1236,46 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testManifestShaderLanguages() throws Exception {
         String shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
-            platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
+                platformSettings("symbols", List.of("GraphicsAdapterOpenGL"))));
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_both"),
-            ShaderDesc.Language.LANGUAGE_GLSL_SM330,
-            ShaderDesc.Language.LANGUAGE_MSL_22);
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_both"),
+                ShaderDesc.Language.LANGUAGE_GLSL_SM330,
+                ShaderDesc.Language.LANGUAGE_MSL_22);
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
-            platformSettings(
-                "symbols", List.of("GraphicsAdapterOpenGL"),
-                "excludeLibs", List.of("graphics_metal"))));
+                platformSettings(
+                    "symbols", List.of("GraphicsAdapterOpenGL"),
+                    "excludeLibs", List.of("graphics_metal"))));
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_gl"),
-            ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_gl"),
+                ShaderDesc.Language.LANGUAGE_GLSL_SM330);
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64Win32, List.of(
-            platformSettings(
-                "symbols", List.of("GraphicsAdapterVulkan"),
-                "excludeSymbols", List.of("GraphicsAdapterDX12"))));
+                platformSettings(
+                    "symbols", List.of("GraphicsAdapterVulkan"),
+                    "excludeSymbols", List.of("GraphicsAdapterDX12"))));
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64Win32, shaderAdapters, "manifest_win32_vulkan"),
-            ShaderDesc.Language.LANGUAGE_SPIRV);
+                compileShaderForPlatform(Platform.X86_64Win32, shaderAdapters, "manifest_win32_vulkan"),
+                ShaderDesc.Language.LANGUAGE_SPIRV);
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.WasmWeb, List.of(
-            platformSettings("symbols", List.of("GraphicsAdapterWebGPU"))));
+                platformSettings("symbols", List.of("GraphicsAdapterWebGPU"))));
         String samplerSource =
-            "#version 140\n" +
-            "in vec2 var_texcoord0;\n" +
-            "out vec4 color_out;\n" +
-            "uniform sampler2D texture_sampler;\n" +
-            "void main()\n" +
-            "{\n" +
-            "   color_out = texture(texture_sampler, var_texcoord0.xy);\n" +
-            "}\n";
+                "#version 140\n"
+                + "in vec2 var_texcoord0;\n"
+                + "out vec4 color_out;\n"
+                + "uniform sampler2D texture_sampler;\n"
+                + "void main()\n"
+                + "{\n"
+                + "   color_out = texture(texture_sampler, var_texcoord0.xy);\n"
+                + "}\n";
         ShaderDesc webShaderDesc = compileShaderWithCompiler(
-            getProject().getShaderCompiler(Platform.WasmWeb), shaderAdapters, "manifest_webgpu_sampler", samplerSource);
+                getProject().getShaderCompiler(Platform.WasmWeb), shaderAdapters, "manifest_webgpu_sampler", samplerSource);
         checkOnlyExpectedLanguages(
-            webShaderDesc,
-            ShaderDesc.Language.LANGUAGE_GLES_SM300,
-            ShaderDesc.Language.LANGUAGE_GLES_SM100,
-            ShaderDesc.Language.LANGUAGE_WGSL);
+                webShaderDesc,
+                ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.Language.LANGUAGE_WGSL);
 
         // WGSL requires separate texture/sampler resources, but including that
         // variant must not rename the combined sampler used by WebGL fallback.
@@ -1284,35 +1284,35 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 ShaderDesc.Language.LANGUAGE_GLES_SM100)) {
             String glslSource = getShaderByLanguage(webShaderDesc, language).getSource().toStringUtf8();
             assertTrue("WebGL sampler name must match shared reflection for " + language,
-                glslSource.contains("sampler2D texture_sampler"));
+                    glslSource.contains("sampler2D texture_sampler"));
         }
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
-            platformSettings("excludeSymbols", List.of("GraphicsAdapterMetal"))));
+                platformSettings("excludeSymbols", List.of("GraphicsAdapterMetal"))));
         assertEquals("", shaderAdapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_no_adapters"));
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_no_adapters"));
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
-            platformSettings(
-                "symbols", List.of("GraphicsAdapterMetal"),
-                "libs", List.of("graphics_metal"),
-                "engineLibs", List.of("platform"),
-                "excludeSymbols", List.of("GraphicsAdapterOpenGL", "GraphicsAdapterVulkan"),
-                "excludeLibs", List.of("graphics", "graphics_vulkan", "platform_vulkan", "MoltenVK"))));
+                platformSettings(
+                    "symbols", List.of("GraphicsAdapterMetal"),
+                    "libs", List.of("graphics_metal"),
+                    "engineLibs", List.of("platform"),
+                    "excludeSymbols", List.of("GraphicsAdapterOpenGL", "GraphicsAdapterVulkan"),
+                    "excludeLibs", List.of("graphics", "graphics_vulkan", "platform_vulkan", "MoltenVK"))));
         assertEquals("metal", shaderAdapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal"),
-            ShaderDesc.Language.LANGUAGE_MSL_22);
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal"),
+                ShaderDesc.Language.LANGUAGE_MSL_22);
 
         shaderAdapters = Project.getShaderAdaptersOption(Platform.X86_64MacOS, List.of(
-            platformSettings(
-                "libs", List.of("graphics_metal"),
-                "excludeLibs", List.of("graphics", "graphics_vulkan", "platform_vulkan", "MoltenVK"))));
+                platformSettings(
+                    "libs", List.of("graphics_metal"),
+                    "excludeLibs", List.of("graphics", "graphics_vulkan", "platform_vulkan", "MoltenVK"))));
         assertEquals("metal", shaderAdapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal_lib"),
-            ShaderDesc.Language.LANGUAGE_MSL_22);
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal_lib"),
+                ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
     @Test
@@ -1322,19 +1322,19 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             getProject().setOption("architectures", platform.getPair());
             getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "vulkan.appmanifest");
             addFile("/vulkan.appmanifest",
-                "platforms:\n" +
-                "  osx:\n" +
-                "    context:\n" +
-                "      libs: [graphics_vulkan, platform_vulkan, MoltenVK]\n" +
-                "      symbols: [GraphicsAdapterVulkan]\n" +
-                "      excludeLibs: [graphics_metal, platform]\n" +
-                "      excludeSymbols: [GraphicsAdapterMetal]\n");
+                    "platforms:\n"
+                    + "  osx:\n"
+                    + "    context:\n"
+                    + "      libs: [graphics_vulkan, platform_vulkan, MoltenVK]\n"
+                    + "      symbols: [GraphicsAdapterVulkan]\n"
+                    + "      excludeLibs: [graphics_metal, platform]\n"
+                    + "      excludeSymbols: [GraphicsAdapterMetal]\n");
             getProject().configurePreBuildProjectOptions();
             String shaderAdapters = getProject().option(ShaderCompilers.SHADER_ADAPTERS_OPTION, null);
             assertEquals("vulkan", shaderAdapters);
             checkOnlyExpectedLanguages(
-                compileShaderForPlatform(platform, shaderAdapters, "manifest_vulkan_" + platform.getArch()),
-                ShaderDesc.Language.LANGUAGE_SPIRV);
+                    compileShaderForPlatform(platform, shaderAdapters, "manifest_vulkan_" + platform.getArch()),
+                    ShaderDesc.Language.LANGUAGE_SPIRV);
         }
     }
 
@@ -1344,42 +1344,42 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         getProject().setOption("architectures", Platform.X86_64MacOS.getPair());
         getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "metal.appmanifest");
         addFile("/metal.appmanifest",
-            "platforms:\n" +
-            "  x86_64-osx:\n" +
-            "    context:\n" +
-            "      libs: [graphics_metal]\n" +
-            "      excludeLibs: [graphics, graphics_vulkan, platform_vulkan, MoltenVK]\n");
+                "platforms:\n"
+                + "  x86_64-osx:\n"
+                + "    context:\n"
+                + "      libs: [graphics_metal]\n"
+                + "      excludeLibs: [graphics, graphics_vulkan, platform_vulkan, MoltenVK]\n");
 
         getProject().configurePreBuildProjectOptions();
 
         String shaderAdapters = getProject().option(ShaderCompilers.SHADER_ADAPTERS_OPTION, null);
         assertEquals("metal", shaderAdapters);
         checkOnlyExpectedLanguages(
-            compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal_from_project"),
-            ShaderDesc.Language.LANGUAGE_MSL_22);
+                compileShaderForPlatform(Platform.X86_64MacOS, shaderAdapters, "manifest_macos_metal_from_project"),
+                ShaderDesc.Language.LANGUAGE_MSL_22);
     }
 
     // Debug SPIR-V output adds a language without replacing the default Windows DX12 shaders.
     @Test
     public void testShaderLanguageOverrides() throws Exception {
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "default_windows"),
-            ShaderDesc.Language.LANGUAGE_HLSL_60);
+                buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "default_windows"),
+                ShaderDesc.Language.LANGUAGE_HLSL_60);
 
         getProject().setOption("debug-output-spirv", "true");
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "debug_spirv_windows"),
-            ShaderDesc.Language.LANGUAGE_HLSL_60,
-            ShaderDesc.Language.LANGUAGE_SPIRV);
+                buildShaderForPlatform(Platform.X86_64Win32.getPair(), Platform.X86_64Win32.getPair(), "debug_spirv_windows"),
+                ShaderDesc.Language.LANGUAGE_HLSL_60,
+                ShaderDesc.Language.LANGUAGE_SPIRV);
     }
 
     @Test
     public void testExcludeGlesSm100() throws Exception {
         getProject().getProjectProperties().putBooleanValue("shader", "exclude_gles_sm100", true);
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.Armv7Android.getPair(), Platform.Armv7Android.getPair(), "exclude_gles100_android"),
-            ShaderDesc.Language.LANGUAGE_GLES_SM300,
-            ShaderDesc.Language.LANGUAGE_SPIRV);
+                buildShaderForPlatform(Platform.Armv7Android.getPair(), Platform.Armv7Android.getPair(), "exclude_gles100_android"),
+                ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.Language.LANGUAGE_SPIRV);
     }
 
     // Debug GLSL output still honors the project setting that excludes GLES 2 shaders.
@@ -1388,9 +1388,9 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         getProject().getProjectProperties().putBooleanValue("shader", "exclude_gles_sm100", true);
         getProject().setOption("debug-output-glsl", "true");
         checkOnlyExpectedLanguages(
-            buildShaderForPlatform(Platform.Armv7Android.getPair(), Platform.Armv7Android.getPair(), "exclude_gles100_debug_glsl_android"),
-            ShaderDesc.Language.LANGUAGE_GLES_SM300,
-            ShaderDesc.Language.LANGUAGE_SPIRV);
+                buildShaderForPlatform(Platform.Armv7Android.getPair(), Platform.Armv7Android.getPair(), "exclude_gles100_debug_glsl_android"),
+                ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.Language.LANGUAGE_SPIRV);
     }
 
     private void testOutput(String expected, String source) {
@@ -1406,33 +1406,33 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         getProject().getProjectProperties().putBooleanValue("shader", "output_glsl", true);
 
         String shader_base =
-            "#include \"%s\"\n" +
-            "void main(){\n" +
-            "   gl_FragColor = vec4(1.0);\n" +
-            "}\n";
+                "#include \"%s\"\n"
+                + "void main(){\n"
+                + "   gl_FragColor = vec4(1.0);\n"
+                + "}\n";
 
-        String expected_base = "#version " + getPlatformGLSLVersion() + "\n" +
-                               "\n" +
-                               "\n" +
-                               "#ifndef GL_ES\n" +
-                               "#define lowp\n" +
-                               "#define mediump\n" +
-                               "#define highp\n" +
-                               "#endif\n" +
-                               "\n" +
-                               "\n" +
-                               "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n" +
-                               "%s" +
-                               "\n" +
-                               "void main(){\n" +
-                               "   _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n" +
-                               "}\n";
+        String expected_base = "#version " + getPlatformGLSLVersion() + "\n"
+                + "\n"
+                + "\n"
+                + "#ifndef GL_ES\n"
+                + "#define lowp\n"
+                + "#define mediump\n"
+                + "#define highp\n"
+                + "#endif\n"
+                + "\n"
+                + "\n"
+                + "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n"
+                + "%s"
+                + "\n"
+                + "void main(){\n"
+                + "   _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n"
+                + "}\n";
 
         // Test include a valid shader from the same folder
         {
             ShaderDesc shader = addAndBuildShaderDesc("/test_glsl_same_folder.fp", String.format(shader_base, "glsl_same_folder.glsl"), "/test_glsl_same_folder.shbundle");
             testOutput(String.format(expected_base,
-                "const float same_folder = 0.0;\n"),
+                    "const float same_folder = 0.0;\n"),
                     Objects.requireNonNull(getShaderByLanguage(shader, getPlatformGLSLLanguage())).getSource().toStringUtf8());
         }
 
@@ -1440,18 +1440,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         {
             ShaderDesc shader = addAndBuildShaderDesc("/test_glsl_sub_folder_includes.fp", String.format(shader_base, "shader_includes/glsl_sub_include.glsl"), "/test_glsl_sub_folder_includes.shbundle");
             testOutput(String.format(expected_base,
-                "const float sub_include = 0.0;\n"),
-                Objects.requireNonNull(getShaderByLanguage(shader, getPlatformGLSLLanguage())).getSource().toStringUtf8());
+                    "const float sub_include = 0.0;\n"),
+                    Objects.requireNonNull(getShaderByLanguage(shader, getPlatformGLSLLanguage())).getSource().toStringUtf8());
         }
 
         // Test include a valid shader from a subfolder that includes other files
         {
             ShaderDesc shader = addAndBuildShaderDesc("/test_glsl_sub_folder_multiple_includes.fp", String.format(shader_base, "shader_includes/glsl_sub_include_multi.glsl"), "/test_glsl_sub_folder_multiple_includes.shbundle");
             testOutput(String.format(expected_base,
-                "const float sub_include = 0.0;\n" +
-                "\n" +
-                "const float sub_include_from_multi = 0.0;\n"),
-                Objects.requireNonNull(getShaderByLanguage(shader, getPlatformGLSLLanguage())).getSource().toStringUtf8());
+                    "const float sub_include = 0.0;\n"
+                    + "\n"
+                    + "const float sub_include_from_multi = 0.0;\n"),
+                    Objects.requireNonNull(getShaderByLanguage(shader, getPlatformGLSLLanguage())).getSource().toStringUtf8());
         }
 
         // Test wrong path
@@ -1498,7 +1498,6 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
             }
             assertTrue(didFail);
         }
-
     }
 
     @Test
@@ -1515,18 +1514,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 false,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
-        expected =  "#version 330\n" +
-                    "#ifndef GL_ES\n" +
-                    "#define lowp\n" +
-                    "#define mediump\n" +
-                    "#define highp\n" +
-                    "#endif\n" +
-                    "\n" +
-                    "#line 0\n";
+        expected = "#version 330\n"
+                + "#ifndef GL_ES\n"
+                + "#define lowp\n"
+                + "#define mediump\n"
+                + "#define highp\n"
+                + "#endif\n"
+                + "\n"
+                + "#line 0\n";
         testOutput(expected, source);
 
-        source = "#extension GL_OES_standard_derivatives : enable\n" +
-                 "varying highp vec2 var_texcoord0;";
+        source = "#extension GL_OES_standard_derivatives : enable\n"
+                + "varying highp vec2 var_texcoord0;";
         source = ShaderUtil.Common.compileGLSL(
                 source,
                 ShaderDesc.ShaderType.SHADER_TYPE_VERTEX,
@@ -1536,23 +1535,23 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 false,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
-        expected =  "#version 330\n" +
-                    "#extension GL_OES_standard_derivatives : enable\n" +
-                    "\n" +
-                    "#ifndef GL_ES\n" +
-                    "#define lowp\n" +
-                    "#define mediump\n" +
-                    "#define highp\n" +
-                    "#endif\n" +
-                    "\n" +
-                    "#line 1\n" +
-                    "out highp vec2 var_texcoord0;\n";
+        expected = "#version 330\n"
+                + "#extension GL_OES_standard_derivatives : enable\n"
+                + "\n"
+                + "#ifndef GL_ES\n"
+                + "#define lowp\n"
+                + "#define mediump\n"
+                + "#define highp\n"
+                + "#endif\n"
+                + "\n"
+                + "#line 1\n"
+                + "out highp vec2 var_texcoord0;\n";
         testOutput(expected, source);
 
-        source = "#extension GL_OES_standard_derivatives : enable\n" +
-                 "void main() {\n" +
-                 "    gl_FragColor = vec4(1.0);\n" +
-                 "}";
+        source = "#extension GL_OES_standard_derivatives : enable\n"
+                + "void main() {\n"
+                + "    gl_FragColor = vec4(1.0);\n"
+                + "}";
         source = ShaderUtil.Common.compileGLSL(
                 source,
                 ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT,
@@ -1562,24 +1561,24 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 false,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
-        expected =  "#extension GL_OES_standard_derivatives : enable\n" +
-                    "\n" +
-                    "precision mediump float;\n" +
-                    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
-                    "    precision highp int;\n" +
-                    "#else\n" +
-                    "    precision mediump int;\n" +
-                    "#endif\n" +
-                    "#line 1\n" +
-                    "void main() {\n" +
-                    "    gl_FragColor = vec4(1.0);\n" +
-                    "}\n";
+        expected = "#extension GL_OES_standard_derivatives : enable\n"
+                + "\n"
+                + "precision mediump float;\n"
+                + "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                + "    precision highp int;\n"
+                + "#else\n"
+                + "    precision mediump int;\n"
+                + "#endif\n"
+                + "#line 1\n"
+                + "void main() {\n"
+                + "    gl_FragColor = vec4(1.0);\n"
+                + "}\n";
         testOutput(expected, source);
 
-        source = "#extension GL_OES_standard_derivatives : enable\n" +
-                 "void main() {\n" +
-                 "    gl_FragColor = vec4(1.0);\n" +
-                 "}";
+        source = "#extension GL_OES_standard_derivatives : enable\n"
+                + "void main() {\n"
+                + "    gl_FragColor = vec4(1.0);\n"
+                + "}";
         source = ShaderUtil.Common.compileGLSL(
                 source,
                 ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT,
@@ -1589,17 +1588,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 false,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP,
                 Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
-        expected =  "#version 300 es\n" +
-                    "#extension GL_OES_standard_derivatives : enable\n" +
-                    "\n" +
-                    "precision mediump float;\n" +
-                    "precision highp int;\n" +
-                    "\n" +
-                    "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n" +
-                    "#line 1\n" +
-                    "void main() {\n" +
-                    "    _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n" +
-                    "}\n";
+        expected = "#version 300 es\n"
+                + "#extension GL_OES_standard_derivatives : enable\n"
+                + "\n"
+                + "precision mediump float;\n"
+                + "precision highp int;\n"
+                + "\n"
+                + "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n"
+                + "#line 1\n"
+                + "void main() {\n"
+                + "    _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n"
+                + "}\n";
         testOutput(expected, source);
     }
 
@@ -1610,14 +1609,14 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         // Test guards around a uniform when transforming with latest features (uniform blocks)
         source =
-            "varying vec4 my_varying;\n" +
-            "#ifndef MY_DEFINE\n" +
-            "#define MY_DEFINE\n" +
-            "   uniform vec4 my_uniform;\n" +
-            "#endif\n" +
-            "void main(){\n" +
-            "   gl_FragColor = my_uniform + my_varying;\n" +
-            "}\n";
+                "varying vec4 my_varying;\n"
+                + "#ifndef MY_DEFINE\n"
+                + "#define MY_DEFINE\n"
+                + "   uniform vec4 my_uniform;\n"
+                + "#endif\n"
+                + "void main(){\n"
+                + "   gl_FragColor = my_uniform + my_varying;\n"
+                + "}\n";
 
         ShaderUtil.ES2ToES3Converter.Result res = ShaderUtil.ES2ToES3Converter.transform(
                 source,
@@ -1630,18 +1629,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP);
 
         expected =
-            "#version 140\n" +
-            "\n" +
-            "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n" +
-            "in vec4 my_varying;\n" +
-            "#ifndef MY_DEFINE\n" +
-            "#define MY_DEFINE\n" +
-            "\n" +
-            "layout(set=1) uniform _DMENGINE_GENERATED_UB_FS_0 { vec4 my_uniform  ; };\n" +
-            "#endif\n" +
-            "void main(){\n" +
-            "   _DMENGINE_GENERATED_gl_FragColor_0 = my_uniform + my_varying;\n" +
-            "}\n";
+                "#version 140\n"
+                + "\n"
+                + "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n"
+                + "in vec4 my_varying;\n"
+                + "#ifndef MY_DEFINE\n"
+                + "#define MY_DEFINE\n"
+                + "\n"
+                + "layout(set=1) uniform _DMENGINE_GENERATED_UB_FS_0 { vec4 my_uniform  ; };\n"
+                + "#endif\n"
+                + "void main(){\n"
+                + "   _DMENGINE_GENERATED_gl_FragColor_0 = my_uniform + my_varying;\n"
+                + "}\n";
 
         testOutput(expected, res.output);
     }
@@ -1649,10 +1648,10 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testLegacyPipelinePrecisionOptions() throws Exception {
         String source =
-            "#extension GL_OES_standard_derivatives : enable\n" +
-            "void main() {\n" +
-            "    gl_FragColor = vec4(1.0);\n" +
-            "}";
+                "#extension GL_OES_standard_derivatives : enable\n"
+                + "void main() {\n"
+                + "    gl_FragColor = vec4(1.0);\n"
+                + "}";
 
         // GLES 100 profile with non-default precisions
         String es100 = ShaderUtil.Common.compileGLSL(
@@ -1666,18 +1665,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP);
 
         String expectedEs100 =
-            "#extension GL_OES_standard_derivatives : enable\n" +
-            "\n" +
-            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
-            "    precision highp float;\n" +
-            "#else\n" +
-            "    precision mediump float;\n" +
-            "#endif\n" +
-            "precision mediump int;\n" +
-            "#line 1\n" +
-            "void main() {\n" +
-            "    gl_FragColor = vec4(1.0);\n" +
-            "}\n";
+                "#extension GL_OES_standard_derivatives : enable\n"
+                + "\n"
+                + "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                + "    precision highp float;\n"
+                + "#else\n"
+                + "    precision mediump float;\n"
+                + "#endif\n"
+                + "precision mediump int;\n"
+                + "#line 1\n"
+                + "void main() {\n"
+                + "    gl_FragColor = vec4(1.0);\n"
+                + "}\n";
 
         testOutput(expectedEs100, es100);
 
@@ -1693,17 +1692,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
                 Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP);
 
         String expectedEs300 =
-            "#version 300 es\n" +
-            "#extension GL_OES_standard_derivatives : enable\n" +
-            "\n" +
-            "precision highp float;\n" +
-            "precision mediump int;\n" +
-            "\n" +
-            "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n" +
-            "#line 1\n" +
-            "void main() {\n" +
-            "    _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n" +
-            "}\n";
+                "#version 300 es\n"
+                + "#extension GL_OES_standard_derivatives : enable\n"
+                + "\n"
+                + "precision highp float;\n"
+                + "precision mediump int;\n"
+                + "\n"
+                + "out vec4 _DMENGINE_GENERATED_gl_FragColor_0;\n"
+                + "#line 1\n"
+                + "void main() {\n"
+                + "    _DMENGINE_GENERATED_gl_FragColor_0 = vec4(1.0);\n"
+                + "}\n";
 
         testOutput(expectedEs300, es300);
     }
@@ -1720,18 +1719,18 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testUniformBuffers() throws Exception {
         String vp =
-            "attribute vec4 position; \n" +
-            "varying vec4 fragColor; \n" +
+                "attribute vec4 position; \n"
+                + "varying vec4 fragColor; \n" +
 
-            "uniform uniform_buffer {\n" +
-            "   vec4 color_one;\n" +
-            "   vec4 color_two;\n" +
-            "} ubo;\n" +
-            "uniform vec4 color; \n" +
-            "void main(){ \n" +
-            "   fragColor = ubo.color_one + ubo.color_two;\n" +
-            "   gl_Position = position; \n" +
-            "}\n";
+                "uniform uniform_buffer {\n"
+                + "   vec4 color_one;\n"
+                + "   vec4 color_two;\n"
+                + "} ubo;\n"
+                + "uniform vec4 color; \n"
+                + "void main(){ \n"
+                + "   fragColor = ubo.color_one + ubo.color_two;\n"
+                + "   gl_Position = position; \n"
+                + "}\n";
 
         getProject().getProjectProperties().putBooleanValue("shader", "output_spirv", true);
 
@@ -1763,13 +1762,13 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     public void testCompute() throws Exception {
         getProject().getProjectProperties().putBooleanValue("shader", "output_glsl", true);
         String source_no_version =
-            "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n" +
-            "void main() {}";
+                "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n"
+                + "void main() {}";
 
         String expected =
-            "#version 430\n" +
-            source_no_version +
-            "\n";
+                "#version 430\n"
+                + source_no_version
+                + "\n";
 
         getProject().getProjectProperties().putBooleanValue("shader", "output_spirv", true);
 
@@ -1788,34 +1787,34 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     }
 
     @Test
-    public void testStripComments()  {
+    public void testStripComments() {
         String shader_base =
-            "#version 430 //Comment0\n" +
-            "#ifndef MY_DEFINE //Comment1\n" +
-            "//Comment2\n" +
-            "#define MY_DEFINE//Comment3\n" +
-            "   uniform vec4 my_uniform;\n" +
-            "#endif\n" +
-            "/*\n" +
-            "Comment block\n" +
-            "*/\n" +
-            "void main(){\n" +
-            "   gl_FragColor = vec4(1.0); //Comment3\n" +
-            "}\n";
+                "#version 430 //Comment0\n"
+                + "#ifndef MY_DEFINE //Comment1\n"
+                + "//Comment2\n"
+                + "#define MY_DEFINE//Comment3\n"
+                + "   uniform vec4 my_uniform;\n"
+                + "#endif\n"
+                + "/*\n"
+                + "Comment block\n"
+                + "*/\n"
+                + "void main(){\n"
+                + "   gl_FragColor = vec4(1.0); //Comment3\n"
+                + "}\n";
 
         String expected_base =
-            "#version 430 \n" +
-            "#ifndef MY_DEFINE \n" +
-            "\n" +
-            "#define MY_DEFINE\n" +
-            "   uniform vec4 my_uniform;\n" +
-            "#endif\n" +
-            "\n" +
-            "\n" +
-            "\n" +
-            "void main(){\n" +
-            "   gl_FragColor = vec4(1.0); \n" +
-            "}\n";
+                "#version 430 \n"
+                + "#ifndef MY_DEFINE \n"
+                + "\n"
+                + "#define MY_DEFINE\n"
+                + "   uniform vec4 my_uniform;\n"
+                + "#endif\n"
+                + "\n"
+                + "\n"
+                + "\n"
+                + "void main(){\n"
+                + "   gl_FragColor = vec4(1.0); \n"
+                + "}\n";
         String result = ShaderUtil.Common.stripComments(shader_base);
         testOutput(expected_base, result);
     }
@@ -1823,11 +1822,11 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testCarriageReturn() throws Exception {
         String src =
-            "#version 140 \r\n" +
-            "\r\n" +
-            "void main(){\r\n" +
-            "   gl_FragColor = vec4(1.0); \r\n" +
-            "}\r\n";
+                "#version 140 \r\n"
+                + "\r\n"
+                + "void main(){\r\n"
+                + "   gl_FragColor = vec4(1.0); \r\n"
+                + "}\r\n";
 
         ShaderDesc shaderDesc = addAndBuildShaderDesc("/test_shader_cr.fp", src, "/test_shader_cr.shbundle");
         assertTrue(shaderDesc.getShadersCount() > 0);
@@ -1856,7 +1855,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testShaderCompilePipelines() throws Exception {
         String shaderNewPipeline =
-            """
+                """
             #version 140
             uniform my_uniforms
             {
@@ -1882,7 +1881,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertEquals("tint", s.getTypes(0).getMembers(0).getName());
 
         String shaderLegacyPipeline =
-            """
+                """
             uniform vec4 tint;
             void main()
             {
@@ -1909,8 +1908,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertEquals("FragColor", reflection.outputs[0].name);
         assertEquals(Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue(), reflection.outputs[0].accessFlags);
 
-        int readWrite = Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue() |
-                        Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue();
+        int readWrite = Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue()
+                | Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_WRITE.getValue();
         ShadercJni.SetResourceAccessFlags(ctx, reflection.outputs[0].nameHash, readWrite);
         reflection = ShadercJni.GetReflection(ctx);
         assertEquals(readWrite, reflection.outputs[0].accessFlags);
@@ -1994,8 +1993,8 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         String src = new String(result.data);
         String expectedMediumpPrecision =
-                "precision mediump float;\n" +
-                "precision mediump int;";
+                "precision mediump float;\n"
+                + "precision mediump int;";
         assertTrue(src.contains(expectedMediumpPrecision));
 
         // Test highp
@@ -2008,17 +2007,17 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
         src = new String(result.data);
         String expectedFloatHighpPrecision =
-                "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
-                "    precision highp float;\n" +
-                "#else\n" +
-                "    precision mediump float;\n" +
-                "#endif";
+                "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                + "    precision highp float;\n"
+                + "#else\n"
+                + "    precision mediump float;\n"
+                + "#endif";
         String expectedIntHighpPrecision =
-                "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
-                "    precision highp int;\n" +
-                "#else\n" +
-                "    precision mediump int;\n" +
-                "#endif";
+                "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                + "    precision highp int;\n"
+                + "#else\n"
+                + "    precision mediump int;\n"
+                + "#endif";
         assertTrue(src.contains(expectedFloatHighpPrecision));
         assertTrue(src.contains(expectedIntHighpPrecision));
 

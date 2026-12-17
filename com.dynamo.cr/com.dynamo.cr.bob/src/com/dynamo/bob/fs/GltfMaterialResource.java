@@ -38,20 +38,20 @@ public class GltfMaterialResource extends GltfResource {
     private final Map<String, GltfContainer.SamplerBinding> samplerBindings;
 
     GltfMaterialResource(IFileSystem fileSystem, IResource sourceResource, String path,
-                         Modelimporter.Material sourceMaterial) {
+            Modelimporter.Material sourceMaterial) {
         this(fileSystem, sourceResource, path, sourceMaterial, createMaterialDesc(sourceMaterial),
                 Collections.<String, GltfContainer.SamplerBinding>emptyMap());
     }
 
     GltfMaterialResource(IFileSystem fileSystem, IResource sourceResource, String path,
-                         Modelimporter.Material sourceMaterial, MaterialDesc materialDesc) {
+            Modelimporter.Material sourceMaterial, MaterialDesc materialDesc) {
         this(fileSystem, sourceResource, path, sourceMaterial, materialDesc,
                 Collections.<String, GltfContainer.SamplerBinding>emptyMap());
     }
 
     GltfMaterialResource(IFileSystem fileSystem, IResource sourceResource, String path,
-                         Modelimporter.Material sourceMaterial, MaterialDesc materialDesc,
-                         Map<String, GltfContainer.SamplerBinding> samplerBindings) {
+            Modelimporter.Material sourceMaterial, MaterialDesc materialDesc,
+            Map<String, GltfContainer.SamplerBinding> samplerBindings) {
         super(fileSystem, sourceResource, path, Kind.MATERIAL, sourceMaterial.index, sourceMaterial.name,
                 toTextBytes(materialDesc));
         this.materialDesc = materialDesc;
@@ -85,11 +85,11 @@ public class GltfMaterialResource extends GltfResource {
                 ? "gltf_material_" + material.index
                 : material.name;
         MaterialDesc.Builder builder = MaterialDesc.newBuilder()
-                .setName(name)
-                .addTags("model")
-                .setVertexProgram(VERTEX_PROGRAM)
-                .setFragmentProgram(FRAGMENT_PROGRAM)
-                .setVertexSpace(MaterialDesc.VertexSpace.VERTEX_SPACE_LOCAL);
+                    .setName(name)
+                    .addTags("model")
+                    .setVertexProgram(VERTEX_PROGRAM)
+                    .setFragmentProgram(FRAGMENT_PROGRAM)
+                    .setVertexSpace(MaterialDesc.VertexSpace.VERTEX_SPACE_LOCAL);
 
         builder.addVertexConstants(createConstant("mtx_worldview", MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEW));
         builder.addVertexConstants(createConstant("mtx_view", MaterialDesc.ConstantType.CONSTANT_TYPE_VIEW));
@@ -117,7 +117,7 @@ public class GltfMaterialResource extends GltfResource {
     }
 
     private static void putTextureView(Map<String, Modelimporter.TextureView> result, String name,
-                                       Modelimporter.TextureView textureView) {
+            Modelimporter.TextureView textureView) {
         if (textureView != null && textureView.texture != null) {
             result.put(name, textureView);
         }

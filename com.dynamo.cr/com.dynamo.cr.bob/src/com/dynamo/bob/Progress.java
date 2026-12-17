@@ -197,7 +197,7 @@ public final class Progress implements IProgress {
 
         @Override
         public IProgress subtask(long requestedParts) {
-            return new SubProgress(parent,  capacityForParts(requestedParts));
+            return new SubProgress(parent, capacityForParts(requestedParts));
         }
 
         private Rational capacityForParts(long requestedParts) {

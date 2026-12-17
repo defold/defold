@@ -61,7 +61,7 @@ public class Ktx2TextureGeneratorTest {
     }
 
     private static TextureProfile profile(boolean basis, boolean mips, boolean premultiply, int maxSize,
-                                           boolean keepFormat) {
+            boolean keepFormat) {
         return TextureProfile.newBuilder().setName("KTX2")
                 .addPlatforms(PlatformProfile.newBuilder().setOs(PlatformProfile.OS.OS_ID_GENERIC)
                     .setMipmaps(mips).setPremultiplyAlpha(premultiply).setMaxTextureSize(maxSize)
@@ -78,7 +78,7 @@ public class Ktx2TextureGeneratorTest {
 
     // A small, explicit container builder keeps orientation, channel and alpha tests lossless.
     public static byte[] raw(int width, int height, int channels, boolean srgb, boolean premultiplied,
-                             String orientation, byte[]... levels) {
+            String orientation, byte[] ... levels) {
         byte[] metadata = orientation == null ? new byte[0]
                 : ("KTXorientation\0" + orientation + "\0").getBytes(StandardCharsets.US_ASCII);
         int metadataSize = metadata.length == 0 ? 0 : 4 + ((metadata.length + 3) & ~3);
@@ -88,7 +88,7 @@ public class Ktx2TextureGeneratorTest {
         int size = dataOffset;
         for (byte[] level : levels) size += level.length;
         ByteBuffer b = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
-        b.put(new byte[] {(byte)0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, (byte)0xbb, 13, 10, 26, 10});
+        b.put(new byte[] {(byte) 0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, (byte) 0xbb, 13, 10, 26, 10});
         b.putInt(12, new int[] {9, 16, 23, 37}[channels - 1] + (srgb ? 6 : 0));
         b.putInt(16, 1).putInt(20, width).putInt(24, height).putInt(36, 1).putInt(40, levels.length);
         b.putInt(48, dfdOffset).putInt(52, dfdSize);
@@ -97,14 +97,14 @@ public class Ktx2TextureGeneratorTest {
             b.position(dfdOffset + dfdSize);
             b.putInt(metadata.length).put(metadata);
         }
-        b.putInt(dfdOffset, dfdSize).putShort(dfdOffset + 8, (short)2).putShort(dfdOffset + 10, (short)(dfdSize - 4));
-        b.put(dfdOffset + 12, (byte)1).put(dfdOffset + 13, (byte)1)
-                .put(dfdOffset + 14, (byte)(srgb ? 2 : 1)).put(dfdOffset + 15, (byte)(premultiplied ? 1 : 0))
-                .put(dfdOffset + 20, (byte)channels);
+        b.putInt(dfdOffset, dfdSize).putShort(dfdOffset + 8, (short) 2).putShort(dfdOffset + 10, (short) (dfdSize - 4));
+        b.put(dfdOffset + 12, (byte) 1).put(dfdOffset + 13, (byte) 1)
+            .put(dfdOffset + 14, (byte) (srgb ? 2 : 1)).put(dfdOffset + 15, (byte) (premultiplied ? 1 : 0))
+            .put(dfdOffset + 20, (byte) channels);
         for (int c = 0; c < channels; ++c) {
             int sample = dfdOffset + 28 + 16 * c;
-            b.putShort(sample, (short)(c * 8)).put(sample + 2, (byte)7)
-                .put(sample + 3, (byte)(c == 3 ? 15 : c)).putInt(sample + 12, 255);
+            b.putShort(sample, (short) (c * 8)).put(sample + 2, (byte) 7)
+                .put(sample + 3, (byte) (c == 3 ? 15 : c)).putInt(sample + 12, 255);
         }
         for (int i = 0; i < levels.length; ++i) {
             b.putLong(80 + 24 * i, dataOffset).putLong(88 + 24 * i, levels[i].length).putLong(96 + 24 * i, levels[i].length);
@@ -118,7 +118,10 @@ public class Ktx2TextureGeneratorTest {
     private static byte[] solid(int pixels, int r, int g, int b, int a) {
         byte[] result = new byte[pixels * 4];
         for (int i = 0; i < result.length; i += 4) {
-            result[i] = (byte)r; result[i + 1] = (byte)g; result[i + 2] = (byte)b; result[i + 3] = (byte)a;
+            result[i] = (byte) r;
+            result[i + 1] = (byte) g;
+            result[i + 2] = (byte) b;
+            result[i + 3] = (byte) a;
         }
         return result;
     }
@@ -128,14 +131,14 @@ public class Ktx2TextureGeneratorTest {
         byte[] rg = {10, 20, 30, 40, 50, 60, 70, 80};
         byte[] source = raw(2, 2, 2, false, false, null, rg);
         TextureProfile profile = profile(false, false, true, 0, false);
-        assertArrayEquals(new byte[] {10,20,0,-1,30,40,0,-1,50,60,0,-1,70,80,0,-1}, generate(source, profile, false).imageDatas.get(0));
+        assertArrayEquals(new byte[] {10, 20, 0, -1, 30, 40, 0, -1, 50, 60, 0, -1, 70, 80, 0, -1}, generate(source, profile, false).imageDatas.get(0));
         byte[] flipped = TextureGenerator.generate(source, profile, false).imageDatas.get(0);
-        assertArrayEquals(new byte[] {50,60,0,-1,70,80,0,-1,10,20,0,-1,30,40,0,-1}, flipped);
+        assertArrayEquals(new byte[] {50, 60, 0, -1, 70, 80, 0, -1, 10, 20, 0, -1, 30, 40, 0, -1}, flipped);
         source = raw(2, 2, 2, false, false, "lu", rg);
-        assertArrayEquals(new byte[] {30,40,0,-1,10,20,0,-1,70,80,0,-1,50,60,0,-1}, TextureGenerator.generate(source, profile, false).imageDatas.get(0));
+        assertArrayEquals(new byte[] {30, 40, 0, -1, 10, 20, 0, -1, 70, 80, 0, -1, 50, 60, 0, -1}, TextureGenerator.generate(source, profile, false).imageDatas.get(0));
         for (boolean srgb : new boolean[] {false, true}) {
             byte[] r = raw(1, 1, 1, srgb, false, null, new byte[] {37});
-            assertArrayEquals(new byte[] {37,0,0,-1}, generate(r, profile, false).imageDatas.get(0));
+            assertArrayEquals(new byte[] {37, 0, 0, -1}, generate(r, profile, false).imageDatas.get(0));
         }
     }
 
@@ -164,8 +167,8 @@ public class Ktx2TextureGeneratorTest {
 
     @Test
     public void linearDataMipmapsDoNotApplyGamma() throws Exception {
-        byte[] pixels = {64, 32, (byte)192, 0, (byte)192, (byte)224, 64, (byte)128,
-                        64, 32, (byte)192, 0, (byte)192, (byte)224, 64, (byte)128};
+        byte[] pixels = {64, 32, (byte) 192, 0, (byte) 192, (byte) 224, 64, (byte) 128,
+                         64, 32, (byte) 192, 0, (byte) 192, (byte) 224, 64, (byte) 128};
         byte[] source = raw(2, 2, 4, false, false, null, pixels);
         TextureGenerator.GenerateResult generated = generate(source, profile(false, true, false, 0, false), false);
         assertArrayEquals(pixels, generated.imageDatas.get(0));
@@ -176,8 +179,8 @@ public class Ktx2TextureGeneratorTest {
 
     @Test
     public void srgbMipmapsFilterInLinearLight() throws Exception {
-        byte[] pixels = {0, 0, 0, 0, -1, -1, -1, (byte)128,
-                        0, 0, 0, 0, -1, -1, -1, (byte)128};
+        byte[] pixels = {0, 0, 0, 0, -1, -1, -1, (byte) 128,
+                         0, 0, 0, 0, -1, -1, -1, (byte) 128};
         byte[] source = raw(2, 2, 4, true, false, null, pixels);
         TextureGenerator.GenerateResult generated = generate(source, profile(false, true, false, 0, false), false);
         assertArrayEquals(pixels, generated.imageDatas.get(0));
@@ -200,9 +203,9 @@ public class Ktx2TextureGeneratorTest {
     @Test
     public void srgbPremultipliedFilteringKeepsTransparentEdges() throws Exception {
         for (boolean premultiplied : new boolean[] {false, true}) {
-            byte transparentWhite = premultiplied ? 0 : (byte)255;
+            byte transparentWhite = premultiplied ? 0 : (byte) 255;
             byte[] pixels = {-1, -1, -1, -1, transparentWhite, transparentWhite, transparentWhite, 0,
-                            -1, -1, -1, -1, transparentWhite, transparentWhite, transparentWhite, 0};
+                             -1, -1, -1, -1, transparentWhite, transparentWhite, transparentWhite, 0};
             byte[] expected = solid(1, 128, 128, 128, 128);
             byte[] source = raw(2, 2, 4, true, premultiplied, null, pixels);
             TextureGenerator.GenerateResult generated = generate(source, profile(false, true, true, 0, false), false);
@@ -221,9 +224,9 @@ public class Ktx2TextureGeneratorTest {
     @Test
     public void srgbPremultipliedFilteringWeightsColorInLinearLight() throws Exception {
         for (boolean premultiplied : new boolean[] {false, true}) {
-            byte white = premultiplied ? (byte)128 : (byte)255;
-            byte[] pixels = {0, 0, 0, -1, white, white, white, (byte)128,
-                            0, 0, 0, -1, white, white, white, (byte)128};
+            byte white = premultiplied ? (byte) 128 : (byte) 255;
+            byte[] pixels = {0, 0, 0, -1, white, white, white, (byte) 128,
+                             0, 0, 0, -1, white, white, white, (byte) 128};
             byte[] source = raw(2, 2, 4, true, premultiplied, null, pixels);
             byte[] mip = generate(source, profile(false, true, true, 0, false), false).imageDatas.get(1);
             for (int channel = 0; channel < 3; ++channel) {
@@ -266,8 +269,8 @@ public class Ktx2TextureGeneratorTest {
         TextureCompression.registerCompressor(compressor);
         TextureProfile.Builder profile = profile(false, true, false, 0, false).toBuilder();
         profile.getPlatformsBuilder(0).getFormatsBuilder(0)
-                .setCompressor(compressor.getName())
-                .setCompressorPreset(TextureCompressorUncompressed.TextureCompressorUncompressedPresetName);
+            .setCompressor(compressor.getName())
+            .setCompressorPreset(TextureCompressorUncompressed.TextureCompressorUncompressedPresetName);
         byte[] source = raw(8, 4, 4, false, false, null, solid(32, 80, 40, 20, 255), solid(8, 20, 200, 40, 255));
         generate(source, profile.build(), true);
         assertEquals(Arrays.asList(0, 1, 2, 3), levels);
@@ -281,21 +284,21 @@ public class Ktx2TextureGeneratorTest {
     @Test
     public void authoredMipPreviewsKeepOriginalSizeAndChannels() throws Exception {
         byte[] source = raw(3, 2, 2, false, false, null,
-                new byte[] {10,20,30,40,50,60,70,80,90,100,110,120}, new byte[] {23,45});
+                new byte[] {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120}, new byte[] {23, 45});
         try (TexcLibraryJni.Ktx2Texture texture = TexcLibraryJni.LoadKtx2(source)) {
             TextureGenerator.GenerateResult base = TextureGenerator.generateKtx2MipPreview(texture, 0);
             assertEquals(3, base.textureImage.getAlternatives(0).getWidth());
             assertEquals(2, base.textureImage.getAlternatives(0).getHeight());
             assertEquals(1, base.imageDatas.size());
-            assertArrayEquals(new byte[] {70,80,0,-1,90,100,0,-1,110,120,0,-1,10,20,0,-1,30,40,0,-1,50,60,0,-1}, base.imageDatas.get(0));
+            assertArrayEquals(new byte[] {70, 80, 0, -1, 90, 100, 0, -1, 110, 120, 0, -1, 10, 20, 0, -1, 30, 40, 0, -1, 50, 60, 0, -1}, base.imageDatas.get(0));
             TextureGenerator.GenerateResult mip = TextureGenerator.generateKtx2MipPreview(texture, 1);
             assertEquals(1, mip.textureImage.getAlternatives(0).getWidth());
             assertEquals(1, mip.textureImage.getAlternatives(0).getHeight());
-            assertArrayEquals(new byte[] {23,45,0,-1}, mip.imageDatas.get(0));
+            assertArrayEquals(new byte[] {23, 45, 0, -1}, mip.imageDatas.get(0));
         }
-        source = raw(2, 2, 2, false, false, "lu", new byte[] {10,20,30,40,50,60,70,80});
+        source = raw(2, 2, 2, false, false, "lu", new byte[] {10, 20, 30, 40, 50, 60, 70, 80});
         try (TexcLibraryJni.Ktx2Texture texture = TexcLibraryJni.LoadKtx2(source)) {
-            assertArrayEquals(new byte[] {30,40,0,-1,10,20,0,-1,70,80,0,-1,50,60,0,-1},
+            assertArrayEquals(new byte[] {30, 40, 0, -1, 10, 20, 0, -1, 70, 80, 0, -1, 50, 60, 0, -1},
                     TextureGenerator.generateKtx2MipPreview(texture, 0).imageDatas.get(0));
         }
     }
@@ -304,7 +307,7 @@ public class Ktx2TextureGeneratorTest {
     public void losslessRawWrappingAndSmallBC7Levels() throws Exception {
         byte[] pixels = solid(8, 17, 91, 130, 255);
         byte[] bytes = raw(4, 2, 4, true, false, null, pixels);
-        int offset = (int)ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
+        int offset = (int) ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
         Deflater deflater = new Deflater();
         deflater.setInput(pixels);
         deflater.finish();
@@ -324,7 +327,7 @@ public class Ktx2TextureGeneratorTest {
         assertEquals(3, generate(bytes, profile(false, true, false, 0, false), false).imageDatas.size());
         bytes = fixture("bc7");
         ByteBuffer b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        offset = (int)b.getLong(80);
+        offset = (int) b.getLong(80);
         b.putInt(20, 2).putInt(24, 1).putLong(88, 16).putLong(96, 16);
         try (TexcLibraryJni.Ktx2Texture image = TexcLibraryJni.LoadKtx2(Arrays.copyOf(bytes, offset + 16))) {
             assertEquals(8, image.decodeMip(0).length);
@@ -384,7 +387,7 @@ public class Ktx2TextureGeneratorTest {
 
                 TextureProfile.Builder encodedProfile = profile.toBuilder();
                 encodedProfile.getPlatformsBuilder(0).setKeepKtx2Format(false).getFormatsBuilder(0)
-                        .setCompressor("BasisU").setCompressorPreset("BASISU_HIGH");
+                    .setCompressor("BasisU").setCompressorPreset("BASISU_HIGH");
                 TextureGenerator.GenerateResult encoded = generate(source, encodedProfile.build(), true);
                 assertEquals(preserved.imageDatas.size(), encoded.imageDatas.size());
                 assertFalse(Arrays.equals(texture.repackMip(0), encoded.imageDatas.get(0)));
@@ -411,7 +414,8 @@ public class Ktx2TextureGeneratorTest {
         for (String name : new String[] {"etc1s", "uastc", "uastc-zstd", "uastc-zlib", "bc7", "bc7-zlib"}) {
             byte[] source = fixture(name);
             try (TexcLibraryJni.Ktx2Texture texture = TexcLibraryJni.LoadKtx2(source)) {
-                assertEquals(8, texture.width); assertEquals(4, texture.height);
+                assertEquals(8, texture.width);
+                assertEquals(4, texture.height);
                 byte[] pixels = texture.decodeMip(0);
                 assertEquals(128, pixels.length);
                 assertTrue((pixels[28] & 255) > (pixels[0] & 255) + 100);
@@ -420,7 +424,8 @@ public class Ktx2TextureGeneratorTest {
                 TextureGenerator.GenerateResult result = generate(source, profile(true, true, false, 0, false), true);
                 assertEquals(4, result.imageDatas.size());
                 assertEquals(CompressionType.COMPRESSION_TYPE_BASIS_UASTC, result.textureImage.getAlternatives(0).getCompressionType());
-                assertEquals('s', result.imageDatas.get(0)[0]); assertEquals('B', result.imageDatas.get(0)[1]);
+                assertEquals('s', result.imageDatas.get(0)[0]);
+                assertEquals('B', result.imageDatas.get(0)[1]);
             }
         }
     }
@@ -448,8 +453,8 @@ public class Ktx2TextureGeneratorTest {
                 }
                 if (name.equals("bc7")) {
                     ByteBuffer header = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
-                    int offset = (int)header.getLong(80);
-                    assertArrayEquals(Arrays.copyOfRange(source, offset, offset + (int)header.getLong(88)), preserved.imageDatas.get(0));
+                    int offset = (int) header.getLong(80);
+                    assertArrayEquals(Arrays.copyOfRange(source, offset, offset + (int) header.getLong(88)), preserved.imageDatas.get(0));
                 }
 
                 TextureGenerator.GenerateResult flipped = TextureGenerator.generate(source, profile.build(), true);
@@ -461,14 +466,15 @@ public class Ktx2TextureGeneratorTest {
                         int width = Math.max(1, texture.width >> level), height = Math.max(1, texture.height >> level);
                         assertEquals(((width + 3) / 4) * ((height + 3) / 4) * 16, mip.length);
                     } else {
-                        assertEquals('s', mip[0]); assertEquals('B', mip[1]);
+                        assertEquals('s', mip[0]);
+                        assertEquals('B', mip[1]);
                         assertEquals(name.equals("etc1s") ? 0 : 1, mip[20]);
                     }
                 }
                 assertFalse(Arrays.equals(preserved.imageDatas.get(0), flipped.imageDatas.get(0)));
                 if (name.equals("bc7")) {
                     // Put the processed native blocks back into a KTX2 container to check orientation.
-                    int offset = (int)ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
+                    int offset = (int) ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
                     byte[] roundtrip = source.clone();
                     System.arraycopy(flipped.imageDatas.get(0), 0, roundtrip, offset, flipped.imageDatas.get(0).length);
                     byte[] original = texture.decodeMip(0);
@@ -500,12 +506,12 @@ public class Ktx2TextureGeneratorTest {
     public void keepKtx2FormatOverridesFormatsOnlyForKtx2() throws Exception {
         TextureProfile.Builder profile = profile(false, false, false, 0, false).toBuilder();
         profile.getPlatformsBuilder(0).setKeepKtx2Format(true).getFormatsBuilder(0).setFormat(TextureFormat.TEXTURE_FORMAT_LUMINANCE);
-        byte[] pixels = {10,20,30,40,50,60,70,80,90,100,110,120};
+        byte[] pixels = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120};
         byte[] source = raw(3, 2, 2, false, false, null, pixels);
         TextureGenerator.GenerateResult kept = generate(source, profile.build(), true);
         assertEquals(3, kept.textureImage.getAlternatives(0).getWidth());
         assertEquals(TextureFormat.TEXTURE_FORMAT_RGBA, kept.textureImage.getAlternatives(0).getFormat());
-        assertArrayEquals(new byte[] {10,20,0,-1,30,40,0,-1,50,60,0,-1,70,80,0,-1,90,100,0,-1,110,120,0,-1}, kept.imageDatas.get(0));
+        assertArrayEquals(new byte[] {10, 20, 0, -1, 30, 40, 0, -1, 50, 60, 0, -1, 70, 80, 0, -1, 90, 100, 0, -1, 110, 120, 0, -1}, kept.imageDatas.get(0));
         BufferedImage ordinary = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
         assertEquals(TextureFormat.TEXTURE_FORMAT_LUMINANCE,
                 TextureGenerator.generate(ordinary, profile.build(), true).textureImage.getAlternatives(0).getFormat());
@@ -527,8 +533,8 @@ public class Ktx2TextureGeneratorTest {
     public void rejectMalformedContainersAndCompressedData() throws Exception {
         for (String name : new String[] {"uastc", "bc7"}) {
             byte[] invalidBlock = fixture(name);
-            int offset = (int)ByteBuffer.wrap(invalidBlock).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
-            invalidBlock[offset] = (byte)(name.equals("uastc") ? 0x45 : 0); // Reserved UASTC mode / no BC7 mode.
+            int offset = (int) ByteBuffer.wrap(invalidBlock).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
+            invalidBlock[offset] = (byte) (name.equals("uastc") ? 0x45 : 0); // Reserved UASTC mode / no BC7 mode.
             for (boolean compress : new boolean[] {true, false}) {
                 try {
                     generate(invalidBlock, profile(true, false, false, 0, false), compress);
@@ -552,7 +558,7 @@ public class Ktx2TextureGeneratorTest {
             }
         }
         byte[] corrupt = fixture("uastc-zstd");
-        int offset = (int)ByteBuffer.wrap(corrupt).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
+        int offset = (int) ByteBuffer.wrap(corrupt).order(ByteOrder.LITTLE_ENDIAN).getLong(80);
         corrupt[offset] = 0;
         try {
             generate(corrupt, null, false);

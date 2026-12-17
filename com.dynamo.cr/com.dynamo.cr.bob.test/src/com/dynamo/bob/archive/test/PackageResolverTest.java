@@ -36,15 +36,19 @@ public class PackageResolverTest {
     private static RuleDesc path(String name, RuleOperation op, String regex) {
         return RuleDesc.newBuilder().setName(name).setOperation(op).setPath(regex).build();
     }
+
     private static RuleDesc reference(String name, String target) {
         return RuleDesc.newBuilder().setName(name).setPackage(target).build();
     }
+
     private static PackageDesc pkg(String name, RuleDesc... rules) {
         return PackageDesc.newBuilder().setName(name).addAllRules(List.of(rules)).build();
     }
+
     private static ManifestDesc manifest(PackageDesc... packages) {
         return ManifestDesc.newBuilder().addAllPackages(List.of(packages)).build();
     }
+
     private static Resource leaf() { return new Resource(Map.of()); }
 
     // Preset errors are shared by authoring and build validation, including unused presets and Base references.
@@ -52,8 +56,8 @@ public class PackageResolverTest {
     public void fileCompressionPresetValidation() {
         var preset = FileCompressionPreset.newBuilder().setName("preset");
         var manifest = ManifestDesc.newBuilder().addFileCompressionPresets(preset)
-                .setBaseFileCompressionPreset("preset")
-                .addPackages(pkg("content").toBuilder().setFileCompressionPreset("preset"));
+                    .setBaseFileCompressionPreset("preset")
+                    .addPackages(pkg("content").toBuilder().setFileCompressionPreset("preset"));
         assertTrue(PackageResolver.validate(manifest.build()).isEmpty());
         assertEquals(9, PackageResolver.fileCompressionPreset(manifest.build(), "preset").getLz4Level());
         assertEquals(9, PackageResolver.fileCompressionPreset(manifest.build(), "").getLz4Level());
@@ -67,8 +71,8 @@ public class PackageResolverTest {
         assertTrue(PackageResolver.validate(manifest.build()).stream().anyMatch(d -> d.message().contains("name is required")));
         manifest.clearFileCompressionPresets();
         assertEquals(Set.of("base", "content"), PackageResolver.validate(manifest.build()).stream()
-                .filter(d -> d.message().contains("Unknown file compression preset"))
-                .map(PackageResolver.Diagnostic::packageName).collect(java.util.stream.Collectors.toSet()));
+                    .filter(d -> d.message().contains("Unknown file compression preset"))
+                    .map(PackageResolver.Diagnostic::packageName).collect(java.util.stream.Collectors.toSet()));
     }
 
     // Container names and ZIP levels are validated independently of file presets with the same name.
@@ -76,8 +80,8 @@ public class PackageResolverTest {
     public void containerPresetValidation() {
         var preset = ContainerPreset.newBuilder().setName("preset");
         var manifest = ManifestDesc.newBuilder().addContainerPresets(preset)
-                .addFileCompressionPresets(FileCompressionPreset.newBuilder().setName("preset"))
-                .addPackages(pkg("content").toBuilder().setContainerPreset("preset").setFileCompressionPreset("preset"));
+                    .addFileCompressionPresets(FileCompressionPreset.newBuilder().setName("preset"))
+                    .addPackages(pkg("content").toBuilder().setContainerPreset("preset").setFileCompressionPreset("preset"));
         assertTrue(PackageResolver.validate(manifest.build()).isEmpty());
         assertEquals(1, PackageResolver.containerPreset(manifest.build(), "").getZipLevel());
         for (int level : List.of(-2, 10)) {
@@ -92,8 +96,8 @@ public class PackageResolverTest {
         assertTrue(PackageResolver.validate(manifest.build()).stream().anyMatch(d -> d.message().contains("provider is required")));
         manifest.clearContainerPresets();
         assertEquals(1, PackageResolver.validate(manifest.build()).stream()
-                .filter(d -> d.message().contains("Unknown container preset"))
-                .count());
+                    .filter(d -> d.message().contains("Unknown container preset"))
+                    .count());
     }
 
     // Shared compiled roots and converging cyclic dependencies retain separate source/rule provenance.
@@ -204,7 +208,7 @@ public class PackageResolverTest {
         assertEquals(4, selection.diagnostics().size());
         assertEquals(PackageResolver.Severity.WARNING, selection.diagnostics().get(0).severity());
         assertEquals("Rule 'partial' in package 'pack' matches no source files for Path 'episodes'. "
-                        + "Patterns match the entire source path, including its leading '/'.",
+                + "Patterns match the entire source path, including its leading '/'.",
                 selection.diagnostics().get(0).message());
         var errors = selection.diagnostics().subList(1, 4);
         assertTrue(errors.stream().allMatch(d -> d.severity() == PackageResolver.Severity.ERROR));
@@ -238,8 +242,8 @@ public class PackageResolverTest {
                 pkg("levels", path("Episode", RuleOperation.ADD, "/episode[.]collection")),
                 pkg("levels", path("Episode", RuleOperation.ADD, "[")));
         var diagnostic = PackageResolver.validate(manifest).stream()
-                .filter(item -> item.problem() instanceof Problem.InvalidRegex)
-                .findFirst().orElseThrow();
+                    .filter(item -> item.problem() instanceof Problem.InvalidRegex)
+                    .findFirst().orElseThrow();
         assertEquals(1, diagnostic.packageIndex());
         assertEquals(0, diagnostic.rule());
     }
@@ -316,9 +320,9 @@ public class PackageResolverTest {
         var references = PackageResolver.packageReferences(manifest);
         assertTrue(references.diagnostics().isEmpty());
         assertEquals(Map.of("a", List.of("b", "c", "independent"),
-                            "b", List.of("c", "independent"),
-                            "c", List.of("independent"),
-                            "independent", List.of("a", "b", "c")), references.targets());
+                "b", List.of("c", "independent"),
+                "c", List.of("independent"),
+                "independent", List.of("a", "b", "c")), references.targets());
 
         // Removing an edge makes its previous referrers selectable again.
         var edited = manifest.toBuilder().setPackages(1, pkg("b")).build();
@@ -368,7 +372,7 @@ public class PackageResolverTest {
         assertFalse(PackageResolver.packageReferences(manifest).targets().get("a").contains("c"));
 
         var repaired = manifest.toBuilder().setPackages(2, pkg("c", reference("subtract", "independent")))
-                .setPackages(3, pkg("self")).build();
+                    .setPackages(3, pkg("self")).build();
         assertTrue(PackageResolver.select(repaired, List.of()).diagnostics().isEmpty());
     }
 

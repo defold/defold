@@ -33,8 +33,7 @@ public class LogHandler extends Handler {
         Formatter f = getFormatter();
         if (f != null) {
             System.out.print(f.format(record));
-        }
-        else {
+        } else {
             System.out.println(record.getMessage());
         }
     }

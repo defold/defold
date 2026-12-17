@@ -122,13 +122,12 @@ public class ResourceGraph implements IResourceVisitor {
     @Override
     public void visitMessage(Message message, IResource resource, IResource parentResource) throws CompileExceptionError {
         if (message instanceof CollectionProxyDesc) {
-            CollectionProxyDesc desc = (CollectionProxyDesc)message;
+            CollectionProxyDesc desc = (CollectionProxyDesc) message;
             ResourceNode collectionProxyNode = resourceToNodeLookup.get(resource);
             collectionProxyNode.setLoading(ResourceNode.Loading.DEFERRED);
             if (desc.getExclude()) {
                 collectionProxyNode.setType(ResourceNode.Type.ExcludedCollectionProxy);
-            }
-            else {
+            } else {
                 collectionProxyNode.setType(ResourceNode.Type.CollectionProxy);
             }
         } else if (message instanceof FactoryDesc desc && desc.getLoadDynamically()) {
@@ -180,6 +179,7 @@ public class ResourceGraph implements IResourceVisitor {
         addNodeToParent(parentNode, currentNode);
         return currentNode;
     }
+
     public ResourceNode add(ResourceNode resourceNode, ResourceNode parentNode) {
         return add(resourceNode.getPath(), parentNode);
     }
@@ -237,7 +237,7 @@ public class ResourceGraph implements IResourceVisitor {
 
     /**
      * Flag all resource nodes used in the main resource bundle.
-     * Resource nodes without this flag can be excluded from the main archive 
+     * Resource nodes without this flag can be excluded from the main archive
      * and moved to a live update archive
      */
     public void findAllResourcesReferencedFromMainCollection() {
@@ -284,7 +284,6 @@ public class ResourceGraph implements IResourceVisitor {
             boolean isInMainBundle = node.isInMainBundle();
             generator.writeFieldName("isInMainBundle");
             generator.writeBoolean(isInMainBundle);
-
         }
 
         generator.writeFieldName("children");
@@ -309,8 +308,7 @@ public class ResourceGraph implements IResourceVisitor {
                 writeJSON(node, generator, shouldPublishLU);
             }
             generator.writeEndArray();
-        }
-        finally {
+        } finally {
             if (generator != null) {
                 generator.close();
             }
@@ -359,5 +357,4 @@ public class ResourceGraph implements IResourceVisitor {
         writeJSON(writer);
         return stringWriter.toString();
     }
-
 }

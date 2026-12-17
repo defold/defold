@@ -133,7 +133,7 @@ public class AtlasUtil {
             String prefix = "";
             if (!anim.singleFrame)
                 prefix = anim.getId() + "/";
-            return prefix + anim.getIds().get(nextFrameIndex-1);
+            return prefix + anim.getIds().get(nextFrameIndex - 1);
         }
 
         @Override
@@ -154,6 +154,7 @@ public class AtlasUtil {
             this.pivotX = pivotX;
             this.pivotY = pivotY;
         }
+
         @Override
         public int hashCode() {
             int hash = path.hashCode() + 31 * this.mode.hashCode();
@@ -161,11 +162,12 @@ public class AtlasUtil {
             hash = 31 * hash + Float.hashCode(this.pivotY);
             return hash;
         }
+
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
             if (!(o instanceof AtlasImageSortKey)) return false;
-            AtlasImageSortKey b = (AtlasImageSortKey)o;
+            AtlasImageSortKey b = (AtlasImageSortKey) o;
             return this.mode == b.mode
                 && Float.compare(this.pivotX, b.pivotX) == 0
                 && Float.compare(this.pivotY, b.pivotY) == 0
@@ -212,8 +214,7 @@ public class AtlasUtil {
 
             // We'll check that the explicitly added top level (single frame animations) won't collide
             String imageName = transformer.transform(image.getImage());
-            if (uniqueNames.contains(imageName))
-            {
+            if (uniqueNames.contains(imageName)) {
                 String message = String.format("Image name '%s' is not unique. Created from path '%s'", imageName, image.getImage());
                 throw new CompileExceptionError(atlasResource, -1, message);
             }
@@ -221,7 +222,7 @@ public class AtlasUtil {
         }
 
         for (AtlasAnimation anim : atlas.getAnimationsList()) {
-            for (AtlasImage image : anim.getImagesList() ) {
+            for (AtlasImage image : anim.getImagesList()) {
                 AtlasImageSortKey key = imageKey(image);
                 if (!uniqueImages.containsKey(key)) {
                     uniqueImages.put(key, image);
@@ -277,7 +278,7 @@ public class AtlasUtil {
         // "abc==" -> 1 token: ["abc"]
         // "abc=def=" -> 2 tokens: ["abc", "def"]
         String tokens[] = pattern.split(String.format("%c", PATTERN_SEPARATOR));
-        String out[] = new String[]{ "", "" };
+        String out[] = new String[] { "", "" };
 
         for (int i = 0; i < 2 && i < tokens.length; ++i) {
             out[i] = tokens[i];
@@ -365,7 +366,7 @@ public class AtlasUtil {
         for (AtlasImage image : images) {
             String id = transformer.transform(image.getImage());
             animDescs.add(new MappedAnimDesc(id, Collections.singletonList(image.getImage()), Collections.singletonList(id),
-                                             Collections.singletonList(imageKey(image))));
+                    Collections.singletonList(imageKey(image))));
         }
 
         return animDescs;
@@ -376,7 +377,7 @@ public class AtlasUtil {
             @Override
             public String transform(String path) {
                 String resourcePath = project.getResource(path).getPath();
-                String baseName     = FilenameUtils.getBaseName(resourcePath);
+                String baseName = FilenameUtils.getBaseName(resourcePath);
 
                 try {
                     return replaceStrings(renamePatterns, baseName);
@@ -394,7 +395,7 @@ public class AtlasUtil {
 
         try {
             validatePatterns(atlas.getRenamePatterns());
-        } catch(CompileExceptionError e) {
+        } catch (CompileExceptionError e) {
             throw new CompileExceptionError(atlasResource, -1, e.getMessage());
         }
 
@@ -422,16 +423,15 @@ public class AtlasUtil {
         MappedAnimIterator iterator = new MappedAnimIterator(animDescs, imageResourcePaths, imageKeys(atlasImages));
         try {
             TextureSetResult result = TextureSetGenerator.generate(images, atlasImages, imageNames, geometryToRectIndex(atlasImages), iterator,
-                Math.max(0, atlas.getMargin()),
-                Math.max(0, atlas.getInnerPadding()),
-                Math.max(0, atlas.getExtrudeBorders()),
-                true, false, null,
-                atlas.getMaxPageWidth(), atlas.getMaxPageHeight());
+                    Math.max(0, atlas.getMargin()),
+                    Math.max(0, atlas.getInnerPadding()),
+                    Math.max(0, atlas.getExtrudeBorders()),
+                    true, false, null,
+                    atlas.getMaxPageWidth(), atlas.getMaxPageHeight());
 
             TimeProfiler.stop();
             return result;
-        }
-        catch (java.lang.NegativeArraySizeException e) {
+        } catch (java.lang.NegativeArraySizeException e) {
             String message = String.format("The generated texture for resource '%s' is too large.", atlasResource.getPath());
             throw new CompileExceptionError(message, e);
         }
@@ -491,15 +491,14 @@ public class AtlasUtil {
         MappedAnimIterator iterator = new MappedAnimIterator(animDescs, imagePaths, imageKeys(atlasImages));
         try {
             TextureSetResult result = TextureSetGenerator.generate(imageDatas, atlasImages, imageNames, geometryToRectIndex(atlasImages), iterator,
-                Math.max(0, atlas.getMargin()),
-                Math.max(0, atlas.getInnerPadding()),
-                Math.max(0, atlas.getExtrudeBorders()),
-                true, false, null,
-                atlas.getMaxPageWidth(), atlas.getMaxPageHeight());
+                    Math.max(0, atlas.getMargin()),
+                    Math.max(0, atlas.getInnerPadding()),
+                    Math.max(0, atlas.getExtrudeBorders()),
+                    true, false, null,
+                    atlas.getMaxPageWidth(), atlas.getMaxPageHeight());
 
             return result;
-        }
-        catch (java.lang.NegativeArraySizeException e) {
+        } catch (java.lang.NegativeArraySizeException e) {
             throw new CompileExceptionError("The generated texture is too large.", e);
         }
     }

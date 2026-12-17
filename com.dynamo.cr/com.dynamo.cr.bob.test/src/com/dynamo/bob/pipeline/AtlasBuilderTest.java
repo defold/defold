@@ -42,12 +42,12 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testAtlas() throws Exception {
         addImage("/test.png", 16, 16);
-        String src = "images: {" +
-                "  image: \"/test.png\"" +
-                "}";
+        String src = "images: {"
+                + "  image: \"/test.png\""
+                + "}";
         List<Message> outputs = build("/test.atlas", src);
         TextureSet textureSet = getMessage(outputs, TextureSet.class);
-        TextureImage textureImage = (TextureImage)outputs.get(1);
+        TextureImage textureImage = (TextureImage) outputs.get(1);
         assertNotNull(textureSet);
         assertNotNull(textureImage);
         int expectedSize = (16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4;
@@ -59,18 +59,18 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
         addImage("/test1.png", 16, 16);
         addImage("/test2.png", 16, 16);
 
-        String src = "images: {" +
-                "  image: \"/test1.png\"" +
-                "}" +
-                "images: {" +
-                "  image: \"/test2.png\"" +
-                "}" +
-                "max_page_width: 16\n" +
-                "max_page_height: 16\n";
+        String src = "images: {"
+                + "  image: \"/test1.png\""
+                + "}"
+                + "images: {"
+                + "  image: \"/test2.png\""
+                + "}"
+                + "max_page_width: 16\n"
+                + "max_page_height: 16\n";
 
         List<Message> outputs = build("/test.atlas", src);
-        TextureSet textureSet = (TextureSet)outputs.get(0);
-        TextureImage textureImage1 = (TextureImage)outputs.get(1);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
+        TextureImage textureImage1 = (TextureImage) outputs.get(1);
 
         assertNotNull(textureSet);
         assertNotNull(textureImage1);
@@ -91,36 +91,36 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
         addImage("/subfolder1/1.png", 16, 16);
         addImage("/subfolder2/1.png", 16, 16);
 
-        String src = "images: {" +
-                "  image: \"/hat_nrm.png\"" +
-                "}" +
-                "images: {" +
-                "  image: \"/shirt_normal.png\"" +
-                "}" +
-                "animations {" +
-                "id: \"Hello\"" +
-                "  images: {" +
-                "    image: \"/shirt_normal.png\"" +
-                "  }" +
-                "  images: {" +
-                "    image: \"/subfolder1/1.png\"" +
-                "  }" +
-                "}" +
-                "animations {" +
-                "id: \"ValidDuplicates\"" +
-                "  images: {" +
-                "    image: \"/shirt_normal.png\"" +
-                "  }" +
-                "  images: {" +
-                "    image: \"/subfolder2/1.png\"" +
-                "  }" +
-                "}" +
-                "max_page_width: 16\n" +
-                "max_page_height: 16\n" +
-                "rename_patterns: \"_nrm=,_normal=,hat=cat\"\n";
+        String src = "images: {"
+                + "  image: \"/hat_nrm.png\""
+                + "}"
+                + "images: {"
+                + "  image: \"/shirt_normal.png\""
+                + "}"
+                + "animations {"
+                + "id: \"Hello\""
+                + "  images: {"
+                + "    image: \"/shirt_normal.png\""
+                + "  }"
+                + "  images: {"
+                + "    image: \"/subfolder1/1.png\""
+                + "  }"
+                + "}"
+                + "animations {"
+                + "id: \"ValidDuplicates\""
+                + "  images: {"
+                + "    image: \"/shirt_normal.png\""
+                + "  }"
+                + "  images: {"
+                + "    image: \"/subfolder2/1.png\""
+                + "  }"
+                + "}"
+                + "max_page_width: 16\n"
+                + "max_page_height: 16\n"
+                + "rename_patterns: \"_nrm=,_normal=,hat=cat\"\n";
 
         List<Message> outputs = build("/test.atlas", src);
-        TextureSet textureSet = (TextureSet)outputs.get(0);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
 
         assertNotNull(textureSet);
 
@@ -196,17 +196,17 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
 
         // We don't allow duplicate files as single frame animations
 
-        String src = "extrude_borders: 0\n" +
-                "images: {" +
-                "  image: \"/1.png\"" +
-                "}" +
-                "images: {" +
-                "  image: \"/2.png\"" +
-                "}";
+        String src = "extrude_borders: 0\n"
+                + "images: {"
+                + "  image: \"/1.png\""
+                + "}"
+                + "images: {"
+                + "  image: \"/2.png\""
+                + "}";
 
         List<Message> outputs = build("/test.atlas", src);
 
-        TextureSet textureSet = (TextureSet)outputs.get(0);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
 
         assertThat(textureSet.getWidth(), is(16));
         assertThat(textureSet.getHeight(), is(16));
@@ -241,28 +241,28 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
         addImage("/b/1.png", 16, 16);
         addImage("/b/2.png", 16, 16);
 
-        String src = "animations: {" +
-                "  id: \"a\"" +
-                "  images: {" +
-                "    image: \"/a/1.png\"" +
-                "  }" +
-                "  images: {" +
-                "    image: \"/a/2.png\"" +
-                "  }" +
-                "}" +
-                "animations: {" +
-                "  id: \"b\"" +
-                "  images: {" +
-                "    image: \"/b/1.png\"" +
-                "  }" +
-                "  images: {" +
-                "    image: \"/b/2.png\"" +
-                "  }" +
-                "}";
+        String src = "animations: {"
+                + "  id: \"a\""
+                + "  images: {"
+                + "    image: \"/a/1.png\""
+                + "  }"
+                + "  images: {"
+                + "    image: \"/a/2.png\""
+                + "  }"
+                + "}"
+                + "animations: {"
+                + "  id: \"b\""
+                + "  images: {"
+                + "    image: \"/b/1.png\""
+                + "  }"
+                + "  images: {"
+                + "    image: \"/b/2.png\""
+                + "  }"
+                + "}";
 
 
         List<Message> outputs = build("/test.atlas", src);
-        TextureSet textureSet = (TextureSet)outputs.get(0);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
 
         assertNotNull(textureSet);
 
@@ -281,7 +281,7 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
         assertThat(textureSet.getHeight(), is(32));
         assertThat(textureSet.getAnimationsCount(), is(2));
 
-        List<Integer> frameIndices = Arrays.asList(0,1,2,3, 0,1,2,3); // Single frame images + frames in the animations
+        List<Integer> frameIndices = Arrays.asList(0, 1, 2, 3, 0, 1, 2, 3); // Single frame images + frames in the animations
         assertEquals(frameIndices, textureSet.getFrameIndicesList());
 
         List<Long> imageNameHashes = new ArrayList<>();
@@ -303,21 +303,21 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
     public void testAtlasImagePivotVariants() throws Exception {
         addImage("/test_image.png", 16, 16);
 
-        String src = "margin: 0\n" +
-                "extrude_borders: 0\n" +
-                "images: {" +
-                "  image: \"/test_image.png\"" +
-                "}" +
-                "animations: {" +
-                "  id: \"anim\"" +
-                "  images: {" +
-                "    image: \"/test_image.png\"" +
-                "    pivot_x: 0.0" +
-                "  }" +
-                "}";
+        String src = "margin: 0\n"
+                + "extrude_borders: 0\n"
+                + "images: {"
+                + "  image: \"/test_image.png\""
+                + "}"
+                + "animations: {"
+                + "  id: \"anim\""
+                + "  images: {"
+                + "    image: \"/test_image.png\""
+                + "    pivot_x: 0.0"
+                + "  }"
+                + "}";
 
         List<Message> outputs = build("/test.atlas", src);
-        TextureSet textureSet = (TextureSet)outputs.get(0);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
         assertNotNull(textureSet);
 
         // One packed rect, so the atlas is the size of a single image.
@@ -339,21 +339,21 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
     public void testAtlasImageTrimModeVariants() throws Exception {
         addImage("/test_image.png", 16, 16);
 
-        String src = "margin: 0\n" +
-                "extrude_borders: 0\n" +
-                "images: {" +
-                "  image: \"/test_image.png\"" +
-                "}" +
-                "animations: {" +
-                "  id: \"anim\"" +
-                "  images: {" +
-                "    image: \"/test_image.png\"" +
-                "    sprite_trim_mode: SPRITE_TRIM_MODE_4" +
-                "  }" +
-                "}";
+        String src = "margin: 0\n"
+                + "extrude_borders: 0\n"
+                + "images: {"
+                + "  image: \"/test_image.png\""
+                + "}"
+                + "animations: {"
+                + "  id: \"anim\""
+                + "  images: {"
+                + "    image: \"/test_image.png\""
+                + "    sprite_trim_mode: SPRITE_TRIM_MODE_4"
+                + "  }"
+                + "}";
 
         List<Message> outputs = build("/test.atlas", src);
-        TextureSet textureSet = (TextureSet)outputs.get(0);
+        TextureSet textureSet = (TextureSet) outputs.get(0);
         assertNotNull(textureSet);
 
         // One packed rect, but a geometry each.
@@ -376,7 +376,7 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
             int min = 1;
             int max = 16;
             String name = "/" + i + ".png";
-            addImage(name, (int)(Math.random() * (max - min + 1) + min), (int)(Math.random() * (max - min + 1) + min));
+            addImage(name, (int) (Math.random() * (max - min + 1) + min), (int) (Math.random() * (max - min + 1) + min));
             line.append("images {\n  image: \"");
             line.append(name);
             line.append("\"\n}\n");
@@ -385,7 +385,7 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
 
         Collections.shuffle(names);
         StringBuilder src = new StringBuilder();
-        for (String l: names) {
+        for (String l : names) {
             src.append(l);
         }
         List<Message> outputs1 = build("testHex.atlas", src.toString());
@@ -398,7 +398,7 @@ public class AtlasBuilderTest extends AbstractProtoBuilderTest {
 
         Collections.shuffle(names);
         StringBuilder src1 = new StringBuilder();
-        for (String l: names) {
+        for (String l : names) {
             src1.append(l);
         }
         List<Message> outputs2 = build("testHex.atlas", src1.toString());

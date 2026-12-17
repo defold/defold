@@ -37,7 +37,7 @@ public class StringUtil {
     }
 
     /**
-     * Truncate string if it's longer than specified length 
+     * Truncate string if it's longer than specified length
      * @param s String to truncate
      * @param maxLength of the result string
      * @return The lower-case version of the string
