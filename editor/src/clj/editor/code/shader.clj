@@ -191,5 +191,6 @@
          :let [args (assoc def
                       :node-type ShaderNode
                       :built-pb-class shader-compilation/built-pb-class
+                      :potential-dependencies {:editor-dependency #{"glsl"}}
                       :dependencies-fn shader-dependencies)]]
      (apply r/register-code-resource-type workspace (mapcat identity args)))])

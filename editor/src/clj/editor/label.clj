@@ -513,6 +513,7 @@
   (resource-node/register-ddf-resource-type workspace
     :label (localization/message "resource.type.label")
     :ext "label"
+    :potential-dependencies {:dependency #{"font" "material"}}
     :node-type LabelNode
     :ddf-type Label$LabelDesc
     :load-fn load-label

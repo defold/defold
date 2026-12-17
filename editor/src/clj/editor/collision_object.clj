@@ -1173,6 +1173,7 @@
       :get attachment/nodes-getter)
     (resource-node/register-ddf-resource-type workspace
       :ext "collisionobject"
+      :potential-dependencies {:dependency #{"convexshape" "glb" "gltf" "tilegrid" "tilemap"}}
       :label (localization/message "resource.type.collisionobject")
       :node-type CollisionObjectNode
       :ddf-type Physics$CollisionObjectDesc

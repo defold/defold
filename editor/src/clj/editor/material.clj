@@ -22,6 +22,7 @@
             [editor.graph-util :as gu]
             [editor.graphics :as graphics]
             [editor.graphics.types :as graphics.types]
+            [editor.image :as image]
             [editor.localization :as localization]
             [editor.pipeline.shader-gen :as shader-gen]
             [editor.protobuf :as protobuf]
@@ -716,6 +717,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "material"
+    :potential-dependencies {:dependency (into #{"vp" "fp"} image/texture-exts)}
     :label (localization/message "resource.type.material")
     :node-type MaterialNode
     :ddf-type Material$MaterialDesc

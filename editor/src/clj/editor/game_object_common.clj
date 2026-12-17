@@ -15,6 +15,7 @@
 (ns editor.game-object-common
   (:require [dynamo.graph :as g]
             [editor.build-target :as bt]
+            [editor.code.script-compilation :as script-compilation]
             [editor.dependency-classifications :as dependency-classifications]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
@@ -180,6 +181,10 @@
               error)))))))
 
 (defonce ^:private default-game-object-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$PrototypeDesc))
+
+(def potential-dependencies
+  {:dependency (conj script-compilation/resource-property-exts :component)
+   :editor-prerequisite #{:component}})
 
 (defn game-object-dependencies-fn [read-opts owner-resource prototype-desc]
   {:pre [(map? prototype-desc)]} ; GameObject$PrototypeDesc in map format.

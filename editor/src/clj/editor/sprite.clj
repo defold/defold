@@ -661,6 +661,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "sprite"
+    :potential-dependencies {:dependency #{:atlas "material" "tileset"}}
     :node-type SpriteNode
     :ddf-type Sprite$SpriteDesc
     :load-fn load-sprite

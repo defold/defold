@@ -236,6 +236,7 @@
   (concat
     (resource-node/register-ddf-resource-type workspace
       :ext "sound"
+      :potential-dependencies {:dependency supported-audio-formats}
       :node-type SoundNode
       :ddf-type Sound$SoundDesc
       :load-fn load-sound

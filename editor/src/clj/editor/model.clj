@@ -53,8 +53,6 @@
 
 (def ^:private model-icon "icons/32/Icons_22-Model.png")
 
-(def ^:private supported-image-exts (conj image/exts "ktx2" "cubemap" "render_target"))
-
 (def ^:private animations-message (properties/label-message :model :animations))
 (def ^:private default-animation-message (properties/label-message :model :default-animation))
 (def ^:private material-message (properties/label-message :material))
@@ -693,7 +691,7 @@
                                                        (g/->error _node-id :texture :warning texture
                                                                   (localization/message "error.sampler-not-defined-in-material" {"sampler" sampler})))
                                               :edit-type {:type resource/Resource
-                                                          :ext supported-image-exts
+                                                          :ext image/texture-exts
                                                           :clear-fn (fn [_ _]
                                                                       (g/delete-node _node-id))}}
                                        texture-binding-should-be-deleted
@@ -707,7 +705,7 @@
                                       :value nil
                                       :type resource/Resource
                                       :edit-type {:type resource/Resource
-                                                  :ext supported-image-exts
+                                                  :ext image/texture-exts
                                                   :set-fn (fn [_ _ _ new]
                                                             (create-texture-binding-tx material-binding-node-id sampler new))}}]))))))]
 
@@ -988,6 +986,8 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "model"
+    :potential-dependencies {:dependency (into (set model-scene/animation-file-types) (conj image/texture-exts "material"))
+                             :editor-prerequisite (into #{"material" "project"} model-scene/model-file-types)}
     :label (localization/message "resource.type.model")
     :node-type ModelNode
     :ddf-type ModelProto$ModelDesc

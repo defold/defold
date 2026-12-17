@@ -479,7 +479,7 @@
                                                    prop-entry {:node-id _node-id
                                                                :type resource-type
                                                                :edit-type {:type resource/Resource
-                                                                           :ext (conj image/exts "ktx2" "cubemap" "render_target")}}
+                                                                           :ext image/texture-exts}}
                                                    keys (map :name samplers)
                                                    p (->> keys
                                                           (map-indexed (fn [i s]
@@ -509,6 +509,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "mesh"
+    :potential-dependencies {:dependency (into #{"material" "buffer"} image/texture-exts)}
     :label (localization/message "resource.type.mesh")
     :node-type MeshNode
     :ddf-type MeshProto$MeshDesc

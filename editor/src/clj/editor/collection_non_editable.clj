@@ -347,6 +347,8 @@
       :label (localization/message "resource.type.collection.non-editable")
       :node-type NonEditableCollectionNode
       :ddf-type GameObject$CollectionDesc
+      :potential-dependencies collection-common/potential-dependencies
+      :embedded-resource-types #{"go"}
       :dependencies-fn collection-common/collection-dependencies-fn
       :sanitize-fn collection-common/collection-sanitize-fn
       :pb-encode-fn (partial string-encode-non-editable-collection workspace)

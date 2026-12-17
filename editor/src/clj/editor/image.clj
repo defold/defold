@@ -40,6 +40,7 @@
 
 (def sdr-exts ["jpg" "jpeg" "png"])
 (def exts (conj sdr-exts "hdr"))
+(def texture-exts (conj exts "ktx2" "cubemap" "render_target"))
 
 (defn image-resource?
   [resource]
@@ -386,10 +387,16 @@
     (g/connect project :build-settings self :build-settings)
     (g/connect project :texture-profiles self :texture-profiles)))
 
+;; An image embedded in a glTF asset can read its bytes from the container
+;; or an external buffer. These resources share extensions with regular files.
+(def ^:private potential-dependencies
+  {:dependency #{"bin" "glb" "gltf"}})
+
 (defn register-resource-types [workspace]
   (concat
     (workspace/register-resource-type workspace
       :ext exts
+      :potential-dependencies potential-dependencies
       :label (localization/message "resource.type.image")
       :icon "icons/32/Icons_25-AT-Image.png"
       :build-ext "texturec"
@@ -399,6 +406,7 @@
       :view-types [:scene :default])
     (workspace/register-resource-type workspace
       :ext "ktx2"
+      :potential-dependencies potential-dependencies
       :label (localization/message "resource.type.ktx2")
       :icon "icons/32/Icons_25-AT-Image.png"
       :build-ext "texturec"

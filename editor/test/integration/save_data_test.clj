@@ -1848,3 +1848,57 @@
           (is (= "diamond" (g/node-value checked-sprite :default-animation)))
           (is (= :blend-mode-add (g/node-value checked-sprite :blend-mode)))
           (is (= [16.0 16.0 16.0 16.0] (g/node-value checked-sprite :slice9))))))))
+
+(defn- resource-property-exts [{:keys [edit-type]}]
+  (when (= resource/Resource (:type edit-type))
+    (let [exts (or (:ext edit-type) (:exts edit-type))]
+      (if (string? exts)
+        [exts]
+        exts))))
+
+(defn- check-outline-dependencies [node-id potential-dependencies evaluation-context]
+  (let [node-outline (g/valid-node-value node-id :node-outline evaluation-context)
+
+        node-ids
+        (coll/into-> [node-outline] #{node-id}
+          (coll/tree-xf :children :children)
+          (keep :node-id))
+
+        declared-exts (coll/into-> (coll/vals potential-dependencies) #{} cat)]
+    (doseq [outline-node-id node-ids
+            :let [properties
+                  (g/valid-node-value outline-node-id :_properties evaluation-context)]
+            [property-key property] (:properties properties)
+            ext (resource-property-exts property)]
+      (is (contains? declared-exts ext)
+          (str (g/node-type-kw outline-node-id) " property " property-key
+               " accepts an undeclared extension " (pr-str ext))))))
+
+;; Missing declarations can hide referencers. Check actual classifications
+;; and every choice offered by resource properties, including unused choices.
+(deftest dependency-rule-violations-test
+  (test-util/with-loaded-project project-path
+    (test-util/materialize-project! project)
+    (g/with-auto-evaluation-context evaluation-context
+      (let [basis @(:basis-ref evaluation-context)
+
+            potential-dependencies-by-ext
+            (g/valid-node-value workspace :potential-dependencies-by-ext evaluation-context)
+
+            nodes-by-proj-path
+            (g/valid-node-value project :nodes-by-resource-path evaluation-context)]
+        (doseq [[owner-proj-path node-id] nodes-by-proj-path]
+          (testing owner-proj-path
+            (let [resource (resource-node/resource basis node-id)
+
+                  potential-dependencies
+                  (potential-dependencies-by-ext (resource/type-ext resource))
+
+                  dependency-classifications
+                  (g/valid-node-value node-id :dependency-classifications evaluation-context)]
+              (doseq [[proj-path classifications] dependency-classifications
+                      :let [ext (resource/filename->type-ext proj-path)]
+                      classification classifications]
+                (is (contains? (get potential-dependencies classification) ext)
+                    (str "Undeclared " classification " reference to " proj-path)))
+              (check-outline-dependencies node-id potential-dependencies evaluation-context))))))))

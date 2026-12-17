@@ -208,6 +208,10 @@
 
 (defonce ^:private default-collection-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$CollectionDesc))
 
+(def potential-dependencies
+  {:dependency #{"go" "collection"}
+   :editor-prerequisite #{"go" "collection"}})
+
 (defn collection-dependencies-fn [read-opts owner-resource collection-desc]
   {:pre [(map? collection-desc)]} ; GameObject$CollectionDesc in map format.
   (let [{:keys [editable->type-ext->resource-type existing-proj-path-fn resolve-proj-path-fn]}

@@ -33,6 +33,7 @@
             [editor.graph-util :as gu]
             [editor.graphics :as graphics]
             [editor.graphics.types :as graphics.types]
+            [editor.image :as image]
             [editor.localization :as localization]
             [editor.material :as material]
             [editor.math :as math]
@@ -1415,7 +1416,9 @@
         []))))
 
 (def ^:private model-resource-type-base-args
-  {:dependencies-fn model-scene-dependencies
+  {:potential-dependencies {:dependency #{"bin"}
+                            :editor-dependency (into #{"material" "ktx2"} image/exts)}
+   :dependencies-fn model-scene-dependencies
    :icon mesh-icon
    :icon-class :design
    :label (localization/message "resource.type.model-scene")
@@ -1447,6 +1450,7 @@
       :export-name-fn #(str (FilenameUtils/getName (resource/proj-path %)) ".model")
       :node-type GltfMeshNode
       :load-fn load-gltf-mesh-node
+      :potential-dependencies {:editor-dependency (set model-file-types)}
       :dependencies-fn gltf-mesh-dependencies
       :icon mesh-icon
       :icon-class :design

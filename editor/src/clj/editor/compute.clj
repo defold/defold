@@ -18,6 +18,7 @@
             [editor.code.shader-compilation :as shader-compilation]
             [editor.defold-project :as project]
             [editor.graph-util :as gu]
+            [editor.image :as image]
             [editor.localization :as localization]
             [editor.properties :as properties]
             [editor.protobuf :as protobuf]
@@ -142,6 +143,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "compute"
+    :potential-dependencies {:dependency (into #{"cp"} image/texture-exts)}
     :label (localization/message "resource.type.compute")
     :node-type ComputeNode
     :ddf-type Compute$ComputeDesc

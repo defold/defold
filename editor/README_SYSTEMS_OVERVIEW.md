@@ -68,6 +68,20 @@ The `editor.dependency-classifications` namespace provides helpers for working w
 
 The editor uses sets to choose which references to follow. For example, pushing down overrides follows `#{:editor-prerequisite}`. Moving files and loading resources use `dependency-classifications/all` to follow every recorded path. An empty selection follows no references.
 
+When registering a resource type, declare the kinds of references its `:dependencies-fn` or custom `:dependency-classifications` output can report. The editor uses `:potential-dependencies` to find possible direct and transitive referencers before reading any files. An omitted classification has no potential targets. An undeclared reference can therefore be missed when moving files or pushing down overrides.
+
+For example, a sprite can reference a material, an atlas or a legacy tile set.
+
+```clojure
+:potential-dependencies {:dependency #{:atlas "material" "tileset"}}
+```
+
+Strings are lowercase source file extensions without the leading dot. A keyword such as `:atlas` expands to all extensions registered for that resource kind in the current workspace, including plugin extensions such as `"tpatlas"`. The special keyword `:component` expands to all resource types tagged `:component`.
+
+The editor adds the extensions of fixed `:editor-dependencies` automatically. If a scanner merges references from embedded resources, declare their types in `:embedded-resource-types`. For example, game objects embed `#{:component}` and collections embed `#{"go"}`. Each container inherits the possible targets of those scanners for every classification.
+
+The `dependency-rule-violations-test` in `integration.save-data-test` checks the reported classifications and the choices offered by resource properties throughout the outline. Include examples of new properties and substructures in the save-data project to exercise their declarations.
+
 The editor calls each resource type's `:load-fn` in load order, passing the shared `load-opts` and that resource's `node-load-info`. The loader returns transaction steps that can set properties, establish connections and create sub-nodes owned by the `ResourceNode`. If dependency discovery fails, the editor records a `:dependency-error` and skips the loader because its prerequisites are unknown.
 
 In addition to the `transaction-steps` returned by the `:load-fn`, the editor will add a `transaction-step` to connect the populated node to the `save-data` input on the `Project` node if it represents a file in the project and provides a `:write-fn`.

@@ -187,6 +187,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "render"
+    :potential-dependencies {:dependency #{"render_script" "material" "render_target" "compute"}}
     :node-type RenderNode
     :ddf-type Render$RenderPrototypeDesc
     :load-fn load-render

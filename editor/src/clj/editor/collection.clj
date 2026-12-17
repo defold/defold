@@ -1019,6 +1019,8 @@
       :ddf-type GameObject$CollectionDesc
       :load-fn load-collection
       :allow-unloaded-use true
+      :potential-dependencies collection-common/potential-dependencies
+      :embedded-resource-types #{"go"}
       :dependencies-fn collection-common/collection-dependencies-fn
       :sanitize-fn collection-common/collection-sanitize-fn
       :pb-encode-fn (partial string-encode-collection workspace)

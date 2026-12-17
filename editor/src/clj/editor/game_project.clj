@@ -467,6 +467,7 @@
     :node-type GameProjectNode
     :connect-fn connect-game-project
     :load-fn load-game-project
+    :potential-dependencies {:editor-prerequisite #{"properties"}}
     :dependencies-fn game-project-dependencies
     :meta-settings gpcore/meta-settings
     :icon game-project-icon

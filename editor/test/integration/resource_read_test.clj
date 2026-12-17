@@ -365,6 +365,8 @@
     (g/transact
       (workspace/register-resource-type workspace
         :ext "classified"
+        :tags #{:component}
+        :potential-dependencies {:editor-prerequisite #{"go"}}
         :node-type resource-node/ResourceNode
         :stateless? false
         :read-fn (fn read-fn [_read-opts _resource input]
@@ -519,6 +521,8 @@
           (g/transact
             (workspace/register-resource-type workspace
               :ext "prereq"
+              :potential-dependencies {:dependency #{"prereq"}
+                                       :editor-prerequisite #{"prereq"}}
               :node-type PrerequisiteResource
               :textual? true
               :auto-connect-save-data? false
@@ -748,6 +752,91 @@
   (output dependency-classifications g/Any :cached :non-materializing
           (g/fnk [non-materializing-save-value] non-materializing-save-value)))
 
+;; A prerequisite-only query should leave unrelated files unread, even if
+;; their scanners can report prerequisites for other target extensions.
+(deftest prerequisite-referencer-filter-test
+  (test-util/with-temp-project-content
+    {"/target.script" ""
+     "/referencer.go" {:components [{:id "script" :component "/target.script"}]}
+     "/container.collection" {:name "container"
+                              :instances [{:id "go" :prototype "/referencer.go"}]}
+     "/unused.script" "return {}"
+     "/unused.atlas" {}
+     "/unused.font" {:font "/unused.fnt" :material "/unused.material"}}
+    (let [target (test-util/resource workspace "/target.script")]
+      (g/with-auto-evaluation-context evaluation-context
+        (resource-node/materialize-resource-referencers!
+          #{:editor-prerequisite} project [target] evaluation-context))
+      (doseq [proj-path ["/referencer.go" "/container.collection"]]
+        (is (resource-node/loaded? (test-util/resource-node project proj-path))))
+      (doseq [proj-path ["/unused.script" "/unused.atlas" "/unused.font"]]
+        (let [node-id (test-util/resource-node project proj-path)]
+          (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))
+              proj-path))))))
+
+;; Later plugin registrations must update resource kinds, component exts and
+;; embedded references. Follow mixed classifications across different types
+;; without reading types with no declarations.
+(deftest potential-dependencies-test
+  (test-util/with-temp-project-content {}
+    (let [reads (atom #{})
+
+          register-type
+          (fn register-type [ext options]
+            (workspace/register-resource-type workspace
+              (merge
+                {:ext ext
+                 :node-type CachedReadResource
+                 :read-fn (fn read-fn [_read-opts resource input]
+                            (swap! reads conj (resource/proj-path resource))
+                            (edn/read-string (slurp input)))
+                 :write-fn pr-str
+                 :load-fn (fn load-fn [_load-opts {:keys [node-id source-value]}]
+                            (g/set-property node-id :value source-value))}
+                options)))
+
+          potential-dependencies
+          (fn potential-dependencies []
+            (g/valid-node-value workspace :potential-dependencies-by-ext))]
+      (g/transact
+        [(register-type "newatlas" {})
+         (register-type "unused" {:dependencies-fn (constantly {})})
+         (register-type "consumer"
+                        {:node-type ResourceWithDependencyClassifications
+                         :potential-dependencies {:dependency #{:atlas "literal"}}})])
+      (is (not (contains? (get-in (potential-dependencies) ["consumer" :dependency]) "newatlas")))
+      (g/transact
+        [(workspace/register-resource-kind-extension workspace :atlas "newatlas")
+         (register-type "component"
+                        {:tags #{:component}
+                         :editor-dependencies ["/direct.consumer"]
+                         :potential-dependencies {:editor-prerequisite #{"custom"}}})])
+      (let [by-ext (potential-dependencies)]
+        (is (= {} (by-ext "unused")))
+        (is (= #{"literal" "atlas" "tilesource" "newatlas"}
+               (get-in by-ext ["consumer" :dependency])))
+        (is (= #{"consumer"} (get-in by-ext ["component" :editor-dependency])))
+        (is (contains? (get-in by-ext ["go" :dependency]) "component"))
+        (is (contains? (get-in by-ext ["collection" :editor-prerequisite]) "custom")))
+      (test-util/write-file-resource! workspace "/target.newatlas" {})
+      (test-util/write-file-resource! workspace "/direct.consumer"
+        {"/target.newatlas" #{:dependency}})
+      (test-util/write-file-resource! workspace "/indirect.component" {})
+      (test-util/write-file-resource! workspace "/unrelated.unused" {})
+      (workspace/resource-sync! workspace)
+      (let [target (test-util/resource workspace "/target.newatlas")
+            indirect (test-util/resource-node project "/indirect.component")]
+        (g/with-auto-evaluation-context evaluation-context
+          (resource-node/materialize-resource-referencers!
+            #{:dependency} project [target] evaluation-context))
+        (is (= #{"/direct.consumer"} @reads))
+        (is (not (resource-node/loaded? indirect)))
+        (g/with-auto-evaluation-context evaluation-context
+          (resource-node/materialize-resource-referencers!
+            #{:dependency :editor-dependency} project [target] evaluation-context))
+        (is (= #{"/direct.consumer" "/indirect.component"} @reads))
+        (is (resource-node/loaded? indirect))))))
+
 ;; Nodes can define their own dependency classifications without a callback.
 ;; A cold materialization uses that output and shares the read with the loader.
 (deftest custom-dependency-classifications-test
@@ -766,6 +855,8 @@
           (g/transact
             (workspace/register-resource-type workspace
               :ext "custompaths"
+              :potential-dependencies {:editor-dependency #{"custompaths"}
+                                       :editor-prerequisite #{"custompaths"}}
               :node-type ResourceWithDependencyClassifications
               :read-fn (fn read-fn [_read-opts resource input]
                          (swap! reads conj (resource/proj-path resource))
@@ -1133,6 +1224,8 @@
               (g/transact
                 (workspace/register-resource-type workspace
                   :ext "readcache"
+                  :potential-dependencies {:dependency #{"readcache"}
+                                           :editor-prerequisite #{"readcache"}}
                   :editable editable
                   :node-type CachedReadResource
                   :auto-connect-save-data? false

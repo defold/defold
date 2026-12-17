@@ -768,6 +768,7 @@
                        (dissoc :annotations :reference-completions)
                        (assoc
                          :built-pb-class script-compilation/built-pb-class
+                         :potential-dependencies {:dependency (conj script-compilation/resource-property-exts "lua")}
                          :dependencies-fn script-dependencies
                          :language "lua"
                          :connect-fn (partial connect-fn (:annotations def) (:reference-completions def))

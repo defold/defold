@@ -1609,6 +1609,7 @@
       :get attachment/nodes-getter)
     (resource-node/register-ddf-resource-type workspace
       :ext ["tilemap" "tilegrid"]
+      :potential-dependencies {:dependency #{"tilesource" "tileset" "material"}}
       :build-ext "tilemapc"
       :node-type TileMapNode
       :ddf-type Tile$TileGrid

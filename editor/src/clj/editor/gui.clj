@@ -40,6 +40,7 @@
             [editor.gui-clipping :as clipping]
             [editor.handler :as handler]
             [editor.id :as id]
+            [editor.image :as image]
             [editor.localization :as localization]
             [editor.material :as material]
             [editor.math :as math]
@@ -4780,6 +4781,11 @@
           :build-ext (:build-ext def)
           :node-type GuiSceneNode
           :ddf-type (:pb-class def)
+          ;; Older GUI scenes can refer directly to images and .tileset files.
+          :potential-dependencies
+          {:dependency (into #{:atlas "font" "gui" "gui_script" "material" "particlefx" "tileset"} image/sdr-exts)
+           :editor-dependency #{"font"}
+           :editor-prerequisite #{"gui"}}
           :dependencies-fn gui-scene-dependencies
           :load-fn load-gui-scene
           :allow-unloaded-use false ; Sort of works, but disabled until we can fix the file formats to not include all nodes imported from templates.
@@ -4996,7 +5002,10 @@
     (concat
       (update-gui-resource-type-tx-data
         workspace
-        update :gui-resource-kind-registry assoc resource-kind (assoc info :exts exts))
+        (fn add-resource-kind [resource-type]
+          (-> resource-type
+              (assoc-in [:gui-resource-kind-registry resource-kind] (assoc info :exts exts))
+              (update-in [:potential-dependencies :dependency] into exts))))
       (attachment/register
         workspace GuiSceneNode (:attachment-property info)
         :add {(:node-type info) (partial g/expand-ec attach-gui-resource-kind-entry-to-gui-scene resource-kind)}

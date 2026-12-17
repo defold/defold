@@ -22,6 +22,7 @@
             [editor.dependency-classifications :as dependency-classifications]
             [editor.localization :as localization]
             [editor.outline :as outline]
+            [editor.potential-dependencies :as potential-dependencies]
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.resource-io :as resource-io]
@@ -312,6 +313,26 @@
     (when-not (g/error? dependency-classifications)
       (dependency-classifications/select dependency-classifications selected-classifications))))
 
+(defn- referencing-node-ids-by-proj-path
+  [workspace project referencer-exts selected-classifications evaluation-context]
+  (let [{:keys [proj-path->resource]}
+        (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
+
+        proj-path->resource-node-id
+        (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)]
+    (coll/reduce-kv-> proj-path->resource-node-id {}
+      (fn [result proj-path node-id]
+        (let [resource (proj-path->resource proj-path)]
+          (if (or (nil? resource)
+                  (not (resource/loaded? resource))
+                  (not (contains? referencer-exts (resource/type-ext resource))))
+            result
+            (let [referenced-proj-paths
+                  (referenced-proj-paths selected-classifications node-id resource evaluation-context)]
+              (coll/reduce-> referenced-proj-paths result
+                (fn [result referenced-proj-path]
+                  (update result referenced-proj-path coll/conj-vector node-id))))))))))
+
 (defn materialize-resource-referencers!
   "Materializes direct and transitive referencers of the supplied resources.
 
@@ -321,41 +342,33 @@
   {:pre [(dependency-classifications/classifications-set? selected-classifications)]}
   (when-not (or (coll/empty? selected-classifications)
                 (coll/empty? resources))
-    (let [basis @basis-ref
+    (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
           workspace (resource/workspace (first resources))
 
-          {:keys [proj-path->resource]}
-          (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
+          ;; Filter at the type level before evaluating any shell outputs.
+          ;; Include indirect referencers, e.g. a collection using a game
+          ;; object that references a script.
+          referencer-exts
+          (potential-dependencies/referencer-exts
+            (g/node-value workspace :potential-dependencies-by-ext evaluation-context)
+            selected-classifications
+            (coll/into-> resources #{} (map resource/type-ext)))]
+      (when (coll/not-empty referencer-exts)
+        (let [proj-path->referencing-node-ids
+              (referencing-node-ids-by-proj-path
+                workspace project referencer-exts selected-classifications evaluation-context)
 
-          proj-path->resource-node-id
-          (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
+              direct-referencing-node-ids
+              (coll/into-> resources [] ; De-duplicated by g/pre-traverse below.
+                (mapcat #(proj-path->referencing-node-ids (resource/proj-path %))))
 
-          proj-path->referencing-resource-node-ids
-          (coll/reduce-kv-> proj-path->resource-node-id {}
-            (fn [proj-path->referencing-resource-node-ids proj-path resource-node-id]
-              (let [resource (proj-path->resource proj-path)]
-                (if (or (nil? resource)
-                        (not (resource/loaded? resource)))
-                  proj-path->referencing-resource-node-ids
-                  (let [referenced-proj-paths
-                        (referenced-proj-paths selected-classifications resource-node-id resource evaluation-context)]
-                    (coll/reduce-> referenced-proj-paths proj-path->referencing-resource-node-ids
-                      (fn [proj-path->referencing-resource-node-ids referenced-proj-path]
-                        (update proj-path->referencing-resource-node-ids referenced-proj-path coll/conj-vector resource-node-id))))))))
-
-          direct-referencing-resource-node-ids
-          (coll/into-> resources [] ; De-duplicated by g/pre-traverse below.
-            (mapcat #(proj-path->referencing-resource-node-ids (resource/proj-path %))))
-
-          transitively-referencing-resource-node-ids
-          (g/pre-traverse basis direct-referencing-resource-node-ids
-            (fn [basis node-id]
-              (let [resource (resource basis node-id)
-                    proj-path (resource/proj-path resource)]
-                (proj-path->referencing-resource-node-ids proj-path))))]
-
-      (coll/run!-> transitively-referencing-resource-node-ids
-        #(g/materialize-node! % evaluation-context)))))
+              transitively-referencing-node-ids
+              (g/pre-traverse @basis-ref direct-referencing-node-ids
+                (fn [basis node-id]
+                  (let [proj-path (resource/proj-path (resource basis node-id))]
+                    (proj-path->referencing-node-ids proj-path))))]
+          (coll/run!-> transitively-referencing-node-ids
+            #(g/materialize-node! % evaluation-context)))))))
 
 (defn materialize-owner-resource-referencers!
   "Applies materialize-resource-referencers! to the owner resource of node-id."
@@ -447,14 +460,27 @@
 
 (defn register-settings-resource-type [workspace & {:keys [meta-settings dependencies-fn] :as args}]
   {:pre [(seqable? meta-settings)]}
-  (let [write-fn (comp #(settings-core/settings->str % meta-settings :multi-line-list)
-                       settings-core/settings-with-value)
-        args (assoc args
-               :textual? true
-               :read-fn read-settings
-               :write-fn write-fn
-               :dependencies-fn (or dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings))
-               :search-fn settings-core/raw-settings-search-fn
-               :test-info {:type :settings
-                           :meta-settings meta-settings})]
+  (let [resource-exts
+        (coll/into-> meta-settings #{}
+          (filter #(= :resource (:type %)))
+          (keep :filter)
+          (mapcat #(if (string? %) [%] %)))
+
+        potential-dependencies
+        (coll/merge-with into (:potential-dependencies args) {:dependency resource-exts})
+
+        write-fn
+        (comp #(settings-core/settings->str % meta-settings :multi-line-list)
+              settings-core/settings-with-value)
+
+        args
+        (assoc args
+          :textual? true
+          :potential-dependencies potential-dependencies
+          :read-fn read-settings
+          :write-fn write-fn
+          :dependencies-fn (or dependencies-fn (settings-core/make-settings-dependencies-fn meta-settings))
+          :search-fn settings-core/raw-settings-search-fn
+          :test-info {:type :settings
+                      :meta-settings meta-settings})]
     (apply workspace/register-resource-type workspace (mapcat identity args))))

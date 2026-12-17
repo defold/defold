@@ -301,6 +301,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "cubemap"
+    :potential-dependencies {:dependency (set image/sdr-exts)}
     :label (localization/message "resource.type.cubemap")
     :build-ext "texturec"
     :node-type CubemapNode

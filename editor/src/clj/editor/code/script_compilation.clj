@@ -71,16 +71,29 @@
     :script-property-type-text g/Str
     :script-property-type-resource resource/Resource))
 
+(def ^:private resource-property-targets
+  {"atlas" :atlas
+   "font" "font"
+   "material" "material"
+   "buffer" "buffer"
+   "texture" image/texture-exts
+   "tile_source" "tilesource"
+   "render_target" "render_target"})
+
+(def resource-property-exts
+  "Possible targets of script resource properties and their overrides."
+  (coll/into-> (coll/vals resource-property-targets) #{}
+    coll/flatten-xf))
+
 (def resource-kind->workspace->extensions
-  "Declares which file extensions are valid for different kinds of resource
-  properties. This affects the Property Editor, but is also used for validation."
-  {"atlas"        #(workspace/resource-kind-extensions %1 :atlas %2)
-   "font"          (constantly "font")
-   "material"      (constantly "material")
-   "buffer"        (constantly "buffer")
-   "texture"       (constantly (conj image/exts "ktx2" "cubemap" "render_target"))
-   "tile_source"   (constantly "tilesource")
-   "render_target" (constantly "render_target")})
+  "Resolves script resource kinds for property editing and validation."
+  (coll/map-vals
+    (fn [target]
+      (if-not (keyword? target)
+        (constantly target)
+        (fn resolve-resource-kind [workspace evaluation-context]
+          (workspace/resource-kind-extensions workspace target evaluation-context))))
+    resource-property-targets))
 
 (def valid-resource-kind? (partial contains? resource-kind->workspace->extensions))
 

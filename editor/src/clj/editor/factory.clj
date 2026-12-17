@@ -152,6 +152,7 @@
     (resource-node/register-ddf-resource-type workspace
       :textual? true
       :ext "factory"
+      :potential-dependencies {:dependency #{"go"}}
       :node-type FactoryNode
       :ddf-type GameSystem$FactoryDesc
       :load-fn (partial load-factory :game-object)
@@ -166,6 +167,7 @@
     (resource-node/register-ddf-resource-type workspace
       :textual? true
       :ext "collectionfactory"
+      :potential-dependencies {:dependency #{"collection"}}
       :node-type FactoryNode
       :ddf-type GameSystem$CollectionFactoryDesc
       :load-fn (partial load-factory :collection)

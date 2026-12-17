@@ -28,6 +28,7 @@ ordinary paths."
             [editor.library :as library]
             [editor.localization :as localization]
             [editor.notifications :as notifications]
+            [editor.potential-dependencies :as potential-dependencies]
             [editor.prefs :as prefs]
             [editor.progress :as progress]
             [editor.protobuf :as protobuf]
@@ -272,8 +273,19 @@ ordinary paths."
                         load first, even if it would otherwise remain a shell.
                         Each proj-path must have at least one of these
                         classifications. See make-read-opts.
+    :potential-dependencies
+                        a map from dependency classifications to sets of
+                        possible target extensions. Use lowercase strings
+                        without dots, resource kinds such as :atlas, or
+                        :component for all registered components. Omitted
+                        classifications have no targets. Referencer scans skip
+                        resource types that cannot reach the requested exts.
+    :embedded-resource-types
+                        a set of extensions or resource kinds whose scanners
+                        contribute references from embedded content.
     :editor-dependencies a vector of proj-paths to add as :editor-dependency
-                        alongside the results of :dependencies-fn.
+                        alongside the results of :dependencies-fn. Their exts
+                        are automatically added to :potential-dependencies.
     :connect-fn         a function from project, new node id and resource to
                         connection transaction steps, invoked when the resource
                         shell is added to the project and before any resource
@@ -351,12 +363,22 @@ ordinary paths."
     :auto-connect-save-data?    whether changes to the resource are saved
                                 to disc (this can also be enabled in load-fn)
                                 when there is a :write-fn, default true"
-  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn editor-dependencies search-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]}]
+  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn potential-dependencies embedded-resource-types editor-dependencies search-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]
+                :or {potential-dependencies {}}}]
   {:pre [(or (nil? icon-class) (resource/icon-class->style-class icon-class))
+         (potential-dependencies/potential-dependencies? potential-dependencies)
+         (or (nil? embedded-resource-types)
+             (potential-dependencies/exts? embedded-resource-types))
          (or (nil? editor-dependencies)
              (and (vector? editor-dependencies)
                   (coll/every? resource/proj-path? editor-dependencies)))]}
-  (let [dependencies-fn
+  (let [potential-dependencies
+        (coll/reduce-> editor-dependencies potential-dependencies
+          (map resource/filename->type-ext)
+          (fn [result ext]
+            (update result :editor-dependency coll/conj-set ext)))
+
+        dependencies-fn
         (if (coll/empty? editor-dependencies)
           dependencies-fn
           (let [editor-classifications
@@ -379,6 +401,8 @@ ordinary paths."
                        :connect-fn connect-fn
                        :load-fn load-fn
                        :dependencies-fn dependencies-fn
+                       :potential-dependencies potential-dependencies
+                       :embedded-resource-types embedded-resource-types
                        :write-fn write-fn
                        :read-fn read-fn
                        :export-name-fn (or export-name-fn resource/resource-name)
@@ -1155,6 +1179,10 @@ ordinary paths."
   (property unloaded-proj-path? g/Any
             (set (gu/immutable-property-setter unloaded-proj-path?)))
   (property resource-kind-extensions g/Any (default {:atlas ["atlas" "tilesource"]}))
+  (output potential-dependencies-by-ext g/Any :cached
+          (g/fnk [resource-types resource-types-non-editable resource-kind-extensions]
+            (potential-dependencies/resolve-by-ext
+              resource-types resource-types-non-editable resource-kind-extensions)))
   (property node-attachments g/Any (default {}))
   (property localization g/Any)
 

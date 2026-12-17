@@ -36,6 +36,7 @@
             [editor.graph-util :as gu]
             [editor.handler :as handler]
             [editor.id :as id]
+            [editor.image :as image]
             [editor.localization :as localization]
             [editor.material :as material]
             [editor.math :as math]
@@ -2188,6 +2189,8 @@
      (resource-node/register-ddf-resource-type workspace
        :textual? true
        :ext "font"
+       :potential-dependencies {:dependency (into #{"material"} font-file-extensions)
+                                :editor-prerequisite #{"fnt"}}
        :label font-label
        :node-type FontNode
        :ddf-type Font$FontDesc
@@ -2204,6 +2207,7 @@
        :ext "glyph_bank")
      (workspace/register-resource-type workspace
        :ext "fnt"
+       :potential-dependencies {:dependency (set image/sdr-exts)}
        :label font-label
        :node-type BitmapFontSourceNode
        :read-fn read-bitmap-font-source

@@ -186,6 +186,7 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "animationset"
+    :potential-dependencies {:dependency (set model-scene/animation-file-types)}
     :icon animation-set-icon
     :icon-class :property
     :category (localization/message "resource.category.resources")

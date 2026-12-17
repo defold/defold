@@ -1271,6 +1271,7 @@
       :get (attachment/nodes-by-type-getter AtlasImage))
     (resource-node/register-ddf-resource-type workspace
       :ext "atlas"
+      :potential-dependencies {:dependency (set image/sdr-exts)}
       :label (localization/message "resource.type.atlas")
       :build-ext "a.texturesetc"
       :node-type AtlasNode
