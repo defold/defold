@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -114,3 +116,57 @@ class MainWorkflowTests(unittest.TestCase):
         node = next(s for s in action_steps('setup-wasm') if s.get('uses', '').startswith('actions/setup-node@'))
         self.assertEqual("inputs.platform == 'wasm-web'", node['if'])
         self.assertFalse(node['with']['package-manager-cache'])
+
+    # Bob and the editor must obtain the engine outputs directly and initialize the Defold environment on cache hits.
+    def test_cached_engine_dependencies_bootstrap_environment(self):
+        if os.name == 'nt':
+            # A bare bash can start the WSL launcher from System32. Use the
+            # Git Bash installation that provided the CI shell's POSIX tools.
+            cygpath = shutil.which('cygpath')
+            bash = Path(cygpath).with_name('bash.exe') if cygpath else None
+        else:
+            bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('CI bootstraps the build environment with Bash')
+
+        restore = next(s for s in JOBS['build-bob']['steps'] if s.get('id') == 'engine-ext-cache')
+        self.assertEqual('./.github/actions/restore-engine-dependencies', restore['uses'])
+        for job in ('build-bob', 'test-bob', 'build-editor', 'test-editor-linux', 'test-editor-windows'):
+            self.assertIn('bld-eng', JOBS[job]['needs'], job)
+            self.assertIn(restore, JOBS[job]['steps'], job)
+            fallback = next(s for s in JOBS[job]['steps'] if s.get('uses') == './.github/actions/build-external')
+            self.assertEqual("steps.engine-ext-cache.outputs.cache-hit != 'true'", fallback['if'], job)
+        for host, platform in (('Linux', 'x86_64-linux'), ('Windows', 'x86_64-win32')):
+            for name in ('key', 'path'):
+                output = JOBS['bld-eng']['outputs'][f'{host}-ext-cache-{name}']
+                self.assertIn(f"matrix.platform == '{platform}'", output)
+        download, step = action_steps('restore-engine-dependencies')
+        self.assertTrue(download['continue-on-error'])
+        self.assertEqual("steps.restore.outputs.cache-hit == 'true'", step['if'])
+        self.assertNotIn('continue-on-error', step)
+        with tempfile.TemporaryDirectory(prefix='cached environment ') as directory:
+            root = Path(directory)
+            (root / 'ci').mkdir()
+            for name in ('scripts', 'build_tools'):
+                shutil.copytree(ROOT / name, root / name,
+                                ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copy2(ROOT / 'VERSION', root / 'VERSION')
+            cache = root / 'cache'
+            cache.mkdir()
+            (cache / 'cached-tool').write_text('restored')
+            # A directory added by save_env must not select a different Python.
+            shadow = root / 'tmp/dynamo_home/bin/python'
+            shadow.parent.mkdir(parents=True)
+            shadow.write_text('#!/bin/sh\nexit 49\n')
+            shadow.chmod(0o755)
+            env = os.environ.copy()
+            for name in ('DEFOLD_HOME', 'DYNAMO_HOME', 'PYTHONPATH', 'JAVA_HOME'):
+                env.pop(name, None)
+            env['EXT_CACHE_PATH'] = str(cache)
+            env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), env['PATH']))
+            # Keep the real CLI startup checks, but replace destructive/expensive commands with a no-op.
+            script = step['run'].replace('distclean install_ext_packages', 'wait_uploads')
+            result = subprocess.run([bash, '-eo', 'pipefail', '-c', script], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual('restored', (root / 'tmp/dynamo_home/ext/cached-tool').read_text())
