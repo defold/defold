@@ -101,15 +101,25 @@ namespace dmRender
             return;
         }
 
-        char error[512] = {};
-        gpu.m_Program = dmGraphics::NewProgram(context->m_GraphicsContext, desc, error, sizeof(error));
+        char                 error[512] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(context->m_GraphicsContext, desc, error, sizeof(error));
         dmDDF::FreeMessage(desc);
-        if (!gpu.m_Program)
+        if (!program)
         {
             dmLogWarning("Model GPU compaction unavailable: %s", error);
             return;
         }
 
+        // A driver can accept the shader module but reject the pipeline. Check
+        // before assigning GPU slots, while CPU culling can still see every item.
+        if (!dmGraphics::PrepareComputePipeline(context->m_GraphicsContext, program))
+        {
+            dmGraphics::DeleteProgram(context->m_GraphicsContext, program);
+            dmLogWarning("Failed to prepare the model culling pipeline. Using CPU culling.");
+            return;
+        }
+
+        gpu.m_Program = program;
         gpu.m_PlanesLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "frustum_planes");
         gpu.m_ParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "culling_params");
         gpu.m_InstanceParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "instance_params");

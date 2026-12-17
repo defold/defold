@@ -928,11 +928,82 @@ static WebGPUProgramLayout& WebGPUGetProgramLayout(WebGPUProgram* program)
     return program->m_Layouts[program->m_LayoutIndex];
 }
 
-static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context)
+struct WebGPUComputePipelineRequest
+{
+    WGPUComputePipeline m_Pipeline;
+    bool                m_Done;
+    bool                m_Abandoned;
+};
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+static void WebGPUComputePipelineReady(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void* userdata, void*)
+#else
+static void WebGPUComputePipelineReady(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, const char* message, void* userdata)
+#endif
+{
+    WebGPUComputePipelineRequest* request = (WebGPUComputePipelineRequest*)userdata;
+    if (!request->m_Abandoned && status == WGPUCreatePipelineAsyncStatus_Success)
+    {
+        request->m_Pipeline = pipeline;
+    }
+    else if (pipeline)
+    {
+        wgpuComputePipelineRelease(pipeline);
+    }
+
+    request->m_Done = true;
+    if (request->m_Abandoned)
+    {
+        delete request;
+    }
+}
+
+// Synchronous WebGPU creation can return an invalid, non-null pipeline.
+// Only wait for a confirmed result when preparing the optional culling path.
+static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* context, const WGPUComputePipelineDescriptor* desc)
+{
+    WebGPUComputePipelineRequest* request = new WebGPUComputePipelineRequest();
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUCreateComputePipelineAsyncCallbackInfo callback = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    callback.mode      = WGPUCallbackMode_AllowProcessEvents;
+    callback.callback  = WebGPUComputePipelineReady;
+    callback.userdata1 = request;
+    wgpuDeviceCreateComputePipelineAsync(context->m_Device, desc, callback);
+#else
+    wgpuDeviceCreateComputePipelineAsync(context->m_Device, desc, WebGPUComputePipelineReady, request);
+#endif
+    // A stalled optional pipeline must not block startup. A late callback
+    // owns the request and releases its pipeline without touching the context.
+    const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    while (!request->m_Done)
+    {
+        if (dmTime::GetMonotonicTime() >= deadline)
+        {
+            request->m_Abandoned = true;
+            dmLogWarning("Timed out preparing WebGPU compute pipeline.");
+            return 0;
+        }
+#if defined(__EMSCRIPTEN__)
+        emscripten_sleep(1);
+#else
+        wgpuInstanceProcessEvents(context->m_Instance);
+        if (!request->m_Done)
+        {
+            dmTime::Sleep(1000);
+        }
+#endif
+    }
+
+    WGPUComputePipeline pipeline = request->m_Pipeline;
+    delete request;
+    return pipeline;
+}
+
+static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context, WebGPUProgram* program, bool verify)
 {
     HashState64 pipeline_hash_state;
     dmHashInit64(&pipeline_hash_state, false);
-    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(context->m_CurrentProgram);
+    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(program);
     dmHashUpdateBuffer64(&pipeline_hash_state, &layout.m_Hash, sizeof(layout.m_Hash));
 
     const uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -955,13 +1026,22 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
 #else
     desc.compute.entryPoint        = "main";
 #endif
-    desc.compute.module            = context->m_CurrentProgram->m_ComputeModule->m_Module;
+    desc.compute.module            = program->m_ComputeModule->m_Module;
 
-    WGPUComputePipeline pipeline = wgpuDeviceCreateComputePipeline(context->m_Device, &desc);
+    WGPUComputePipeline pipeline = verify ? WebGPUCreateCheckedComputePipeline(context, &desc) : wgpuDeviceCreateComputePipeline(context->m_Device, &desc);
+    if (!pipeline)
+    {
+        return 0;
+    }
     if (context->m_ComputePipelineCache.Full())
         context->m_ComputePipelineCache.SetCapacity(32, context->m_ComputePipelineCache.Capacity() + 4);
     context->m_ComputePipelineCache.Put(pipeline_hash, pipeline);
     return pipeline;
+}
+
+static bool WebGPUPrepareComputePipeline(HContext context, HProgram program)
+{
+    return WebGPUGetOrCreateComputePipeline((WebGPUContext*)context, (WebGPUProgram*)program, true) != 0;
 }
 
 static void WebGPUCacheRenderPipeline(WebGPUContext* context, uint64_t hash, WGPURenderPipeline pipeline)
@@ -3900,14 +3980,18 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
     }
 }
 
-static void WebGPUSetupComputePipeline(WebGPUContext* context)
+static bool WebGPUSetupComputePipeline(WebGPUContext* context)
 {
     TRACE_CALL;
     WebGPUBeginComputePass(context);
     WebGPUUpdateBindGroups(context);
 
     // Get the pipeline for the active draw state
-    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(context);
+    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(context, context->m_CurrentProgram, false);
+    if (!pipeline)
+    {
+        return false;
+    }
     if (pipeline != context->m_CurrentComputePass.m_Pipeline)
     {
         wgpuComputePassEncoderSetPipeline(context->m_CurrentComputePass.m_Encoder, pipeline);
@@ -3923,6 +4007,7 @@ static void WebGPUSetupComputePipeline(WebGPUContext* context)
             wgpuComputePassEncoderSetBindGroup(context->m_CurrentComputePass.m_Encoder, set, context->m_BindGroupPool->Get(group_index).m_BindGroup, 0, 0);
         }
     }
+    return true;
 }
 
 static void WebGPUSetupRenderPipeline(WebGPUContext* context, WebGPUBuffer* indexBuffer, Type indexBufferType)
@@ -4081,7 +4166,10 @@ static void WebGPUDispatchCompute(HContext _context, uint32_t group_count_x, uin
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
-    WebGPUSetupComputePipeline(context);
+    if (!WebGPUSetupComputePipeline(context))
+    {
+        return;
+    }
     wgpuComputePassEncoderDispatchWorkgroups(context->m_CurrentComputePass.m_Encoder, group_count_x, group_count_y, group_count_z);
 }
 

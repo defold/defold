@@ -507,6 +507,9 @@ namespace dmGraphics
 
     void     DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     void     DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
+    // Prepare the compute pipeline for an indirect draw without binding the
+    // program or dispatching work. Returns false if the pipeline is unavailable.
+    bool     PrepareComputePipeline(HContext context, HProgram program);
 
     // Returns the currently bound buffer without changing the binding, or zero for an empty slot.
     HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding);

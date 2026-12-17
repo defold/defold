@@ -49,9 +49,24 @@ static bool     g_FailVulkanMemoryAllocation;
 static bool     g_NextVulkanMemoryAllocation;
 static bool     g_FailVulkanMemoryMapping;
 static uint32_t g_FailedMemoryMappings;
+static bool     g_FailVulkanComputePipeline;
+static uint32_t g_FailedComputePipelines;
 
-// The Vulkan device implementation is linked into this test with these three
+// The Vulkan device implementation is linked into this test with these
 // native calls redirected. All other calls still use the real Vulkan driver.
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL TestVkCreateComputePipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+                                                                       const VkComputePipelineCreateInfo* info, const VkAllocationCallbacks* allocator, VkPipeline* pipelines)
+{
+    if (g_FailVulkanComputePipeline)
+    {
+        ++g_FailedComputePipelines;
+        memset(pipelines, 0, count * sizeof(*pipelines));
+        return VK_INCOMPLETE;
+    }
+
+    return vkCreateComputePipelines(device, cache, count, info, allocator, pipelines);
+}
+
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL TestVkCreateBuffer(VkDevice device, const VkBufferCreateInfo* info, const VkAllocationCallbacks* allocator, VkBuffer* buffer)
 {
     bool fail = info->size == g_FailedBufferLength;
@@ -288,6 +303,12 @@ class GpuIndirectTest : public jc_test_base_class
 
     void SetUp() override
     {
+        SetUpContext();
+        ASSERT_TRUE(dmRender::IsGpuIndirectSupported(m_Render));
+    }
+
+    void SetUpContext()
+    {
 #if defined(DM_TEST_GPU_VULKAN)
         ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_VULKAN));
 #elif defined(DM_TEST_GPU_WEBGPU)
@@ -332,7 +353,6 @@ class GpuIndirectTest : public jc_test_base_class
         render_params.m_MaxCharacters = 1;
         render_params.m_MaxBatches = 1;
         m_Render = dmRender::NewRenderContext(m_Graphics, render_params);
-        ASSERT_TRUE(dmRender::IsGpuIndirectSupported(m_Render));
         ASSERT_EQ(32u, sizeof(dmRender::GpuCullingBounds));
         // Classification-only fixtures also submit entries without a material.
         dmRender::RegisterMaterialTagList(m_Render, 0, 0);
@@ -427,6 +447,7 @@ class GpuIndirectTest : public jc_test_base_class
         g_FailedBufferLength = 0;
         g_NextVulkanMemoryAllocation = false;
         g_FailVulkanMemoryMapping = false;
+        g_FailVulkanComputePipeline = false;
 #elif !defined(DM_TEST_GPU_WEBGPU)
         RestoreMetalBufferAllocation();
 #endif
@@ -443,6 +464,54 @@ class GpuIndirectTest : public jc_test_base_class
     }
 
 };
+
+#if defined(DM_TEST_GPU_VULKAN)
+class GpuPipelineFailureTest : public GpuIndirectTest
+{
+    void SetUp() override
+    {
+        g_FailVulkanComputePipeline = true;
+        g_FailedComputePipelines = 0;
+        SetUpContext();
+    }
+};
+
+// The Adreno 530 can accept a shader module but reject its compute pipeline.
+// Both views must submit only the CPU-visible item without retrying the pipeline.
+TEST_F(GpuPipelineFailureTest, CpuCullingAfterPipelineFailure)
+{
+    ASSERT_FALSE(dmRender::IsGpuIndirectSupported(m_Render));
+    PreparedBatchCapture          capture = {};
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CapturePreparedBatches, 0, &capture);
+    dmRender::HRenderItem         items[2];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        dmRender::SetBoundingSphere(m_Render, items[i], Point3(i * 4.0f, 0, 0), 0.1f);
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    dmRender::FrustumOptions options;
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    BeginPreparedFrame(m_Render, dispatch, 0);
+    for (uint32_t view = 0; view < 2; ++view)
+    {
+        options.m_Matrix = Matrix4::translation(Vector3(-4.0f * view, 0, 0));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+        ASSERT_EQ(1u, capture.m_Count);
+        ASSERT_EQ(view, capture.m_Ids[0]);
+        ASSERT_EQ(0u, capture.m_GpuItems);
+    }
+    ASSERT_EQ(1u, g_FailedComputePipelines);
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+#endif
 
 // Verifies tag ranges do not invoke unrelated callbacks and mixed GPU/CPU items
 // remain in separate batches across blended, overridden and unculled draws.

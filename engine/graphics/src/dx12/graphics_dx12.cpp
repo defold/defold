@@ -3267,48 +3267,58 @@ namespace dmGraphics
         memcpy(&uniform_data_ptr[offset], data_ptr, data_size);
     }
 
-    static void CreateComputePipeline(DX12Context* context, DX12Pipeline* pipeline)
+    static HRESULT CreateComputePipeline(DX12Context* context, DX12ShaderProgram* program, DX12Pipeline* pipeline)
     {
-        assert(context->m_CurrentProgram && context->m_CurrentProgram->m_ComputeModule);
+        assert(program && program->m_ComputeModule);
 
         D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
-        pipeline_desc.pRootSignature = context->m_CurrentProgram->m_RootSignature;
+        pipeline_desc.pRootSignature = program->m_RootSignature;
 
-        pipeline_desc.CS.pShaderBytecode = context->m_CurrentProgram->m_ComputeModule->m_Data;
-        pipeline_desc.CS.BytecodeLength  = context->m_CurrentProgram->m_ComputeModule->m_DataSize;
+        pipeline_desc.CS.pShaderBytecode = program->m_ComputeModule->m_Data;
+        pipeline_desc.CS.BytecodeLength  = program->m_ComputeModule->m_DataSize;
 
         pipeline_desc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
-        HRESULT hr = context->m_Device->CreateComputePipelineState(&pipeline_desc, DM_IID_PPV_ARGS(pipeline));
-        CHECK_HR_ERROR(hr);
+        return context->m_Device->CreateComputePipelineState(&pipeline_desc, DM_IID_PPV_ARGS(pipeline));
     }
 
-    static DX12Pipeline* GetOrCreateComputePipeline(DX12Context* context)
+    static DX12Pipeline* GetOrCreateComputePipeline(DX12Context* context, DX12ShaderProgram* program)
     {
         HashState64 pipeline_hash_state;
         dmHashInit64(&pipeline_hash_state, false);
-        dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_Hash, sizeof(context->m_CurrentProgram->m_Hash));
+        dmHashUpdateBuffer64(&pipeline_hash_state, &program->m_Hash, sizeof(program->m_Hash));
 
-        dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentProgram->m_RootSignature, sizeof(context->m_CurrentProgram->m_RootSignature));
+        dmHashUpdateBuffer64(&pipeline_hash_state, &program->m_RootSignature, sizeof(program->m_RootSignature));
         uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
         DX12Pipeline* cached_pipeline = context->m_PipelineCache.Get(pipeline_hash);
 
         if (!cached_pipeline)
         {
+            DX12Pipeline pipeline = 0;
+            HRESULT hr = CreateComputePipeline(context, program, &pipeline);
+            if (FAILED(hr) || !pipeline)
+            {
+                dmLogError("Failed to create DX12 compute pipeline (hr: 0x%08x)", (unsigned int) hr);
+                return 0;
+            }
+
             if (context->m_PipelineCache.Full())
             {
                 context->m_PipelineCache.SetCapacity(32, context->m_PipelineCache.Capacity() + 4);
             }
 
-            context->m_PipelineCache.Put(pipeline_hash, {});
+            context->m_PipelineCache.Put(pipeline_hash, pipeline);
             cached_pipeline = context->m_PipelineCache.Get(pipeline_hash);
-
-            CreateComputePipeline(context, cached_pipeline);
 
             dmLogDebug("Created new DX12 Compute Pipeline with hash %llu", (unsigned long long) pipeline_hash);
         }
 
         return cached_pipeline;
+    }
+
+    static bool DX12PrepareComputePipeline(HContext context, HProgram program)
+    {
+        return GetOrCreateComputePipeline((DX12Context*) context, (DX12ShaderProgram*) program) != 0;
     }
 
     static void CreatePipeline(DX12Context* context, DX12RenderTarget* rt, const PipelineState& pipeline_state, uint32_t num_vx_decls, DX12Pipeline* pipeline)
@@ -4021,7 +4031,12 @@ namespace dmGraphics
     {
         DX12FrameResource& frame_resources = context->m_FrameResources[context->m_CurrentFrameIndex];
 
-        DX12Pipeline* pipeline = GetOrCreateComputePipeline(context);
+        DX12Pipeline* pipeline = GetOrCreateComputePipeline(context, context->m_CurrentProgram);
+        if (!pipeline)
+        {
+            return false;
+        }
+
         DX12DrawState& state = context->m_DrawState;
         if (state.m_ComputeRoot != context->m_CurrentProgram->m_RootSignature)
         {

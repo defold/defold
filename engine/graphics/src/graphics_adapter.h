@@ -84,6 +84,7 @@ namespace dmGraphics
     typedef void (*DrawElementsFn)(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     typedef void (*DrawFn)(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count);
     typedef void (*DispatchComputeFn)(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
+    typedef bool (*PrepareComputePipelineFn)(HContext context, HProgram program);
     typedef HProgram (*NewProgramFn)(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size);
     typedef bool (*ReloadProgramFn)(HContext context, HProgram program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size);
     typedef void (*DeleteProgramFn)(HContext context, HProgram program);
@@ -188,6 +189,7 @@ namespace dmGraphics
         DrawElementsFn m_DrawElements;
         DrawFn m_Draw;
         DispatchComputeFn m_DispatchCompute;
+        PrepareComputePipelineFn m_PrepareComputePipeline;
         NewProgramFn m_NewProgram;
         DeleteProgramFn m_DeleteProgram;
         GetProgramLanguageFn m_GetProgramLanguage;
@@ -267,6 +269,7 @@ namespace dmGraphics
         tbl.m_##fn_name = 0
 
     #define DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(tbl, adapter_name) \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, PrepareComputePipeline); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetBoundStorageBuffer); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetStorageBufferVertexView); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DrawElementsIndirect); \
@@ -305,6 +308,7 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DrawElements); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, Draw); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DispatchCompute); \
+        DM_REGISTER_OPTIONAL_GRAPHICS_FUNCTION(tbl, PrepareComputePipeline); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, NewProgram); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DeleteProgram); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetProgramLanguage); \

@@ -3072,8 +3072,8 @@ namespace dmGraphics
             VkResult res = CreateComputePipeline(vk_device, vk_pipeline_cache, program, &new_pipeline);
             if (res != VK_SUCCESS || new_pipeline == VK_NULL_HANDLE)
             {
-                dmLogError("Failed to create Vulkan compute pipeline (result: %d, pipeline hash: %llu, program hash: %llu)",
-                    (int) res, (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
+                dmLogWarning("Failed to create Vulkan compute pipeline (%s, pipeline hash: %llu, program hash: %llu)",
+                    VkResultToStr(res), (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
                 if (new_pipeline != VK_NULL_HANDLE)
                 {
                     vkDestroyPipeline(vk_device, new_pipeline, 0);
@@ -3093,6 +3093,12 @@ namespace dmGraphics
         }
 
         return cached_pipeline;
+    }
+
+    static bool VulkanPrepareComputePipeline(HContext _context, HProgram program)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        return GetOrCreateComputePipeline(context->m_LogicalDevice.m_Device, context->m_VkPipelineCache, context->m_PipelineCache, (VulkanProgram*) program) != 0;
     }
 
     static Pipeline* GetOrCreatePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkSampleCountFlagBits vk_sample_count,

@@ -3279,6 +3279,12 @@ namespace dmGraphics
         g_functions.m_DispatchCompute(context, group_count_x, group_count_y, group_count_z);
     }
 
+    bool PrepareComputePipeline(HContext context, HProgram program)
+    {
+        // Adapters without a separate pipeline step are ready after NewProgram.
+        return !g_functions.m_PrepareComputePipeline || g_functions.m_PrepareComputePipeline(context, program);
+    }
+
     static HProgram NewProgramWithStorageBufferLimits(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         GraphicsContextLimits limits;

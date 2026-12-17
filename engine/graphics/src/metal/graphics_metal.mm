@@ -3147,6 +3147,11 @@ namespace dmGraphics
         return cached_pipeline;
     }
 
+    static bool MetalPrepareComputePipeline(HContext context, HProgram program)
+    {
+        return GetOrCreateComputePipeline((MetalContext*) context, (MetalProgram*) program) != 0;
+    }
+
     static MetalPipeline* GetOrCreatePipeline(MetalContext* context, const PipelineState pipeline_state, MetalProgram* program, MetalRenderTarget* rt, VertexDeclaration** vertexDeclaration, uint32_t vertexDeclarationCount)
     {
         HashState64 pipeline_hash_state;
