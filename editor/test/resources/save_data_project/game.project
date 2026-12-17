@@ -283,6 +283,7 @@ clear_color_green = 0.0
 clear_color_blue = 0.0
 clear_color_alpha = 0.0
 gpu_driven_instancing = 0
+vector_font_bands = 16
 
 [resource]
 http_cache = 1

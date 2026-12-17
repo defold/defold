@@ -129,6 +129,7 @@ namespace dmRender
     , m_ShaderProgramDescSize(0)
     , m_MaxCharacters(0)
     , m_MaxBatches(0)
+    , m_VectorFontBands(8)
     , m_CommandBufferSize(1024)
     , m_MaxDebugVertexCount(0)
     , m_GpuDrivenInstancingEnabled(true)
@@ -151,10 +152,20 @@ namespace dmRender
     {
         RenderContext* context = new RenderContext();
         context->m_GraphicsContext = graphics_context;
+        context->m_LastWindowWidth = dmMath::Max(1u, dmGraphics::GetWidth(graphics_context));
+        context->m_LastWindowHeight = dmMath::Max(1u, dmGraphics::GetHeight(graphics_context));
+        SetCameraWindowSize(context, dmGraphics::GetWindowWidth(graphics_context), dmGraphics::GetWindowHeight(graphics_context));
         context->m_Execution = execution;
         context->m_GraphicsService = service;
         context->m_RenderObjects.SetCapacity(params.m_MaxInstances);
         context->m_SystemFontMap = params.m_SystemFontMap;
+        context->m_VectorFontBands = params.m_VectorFontBands;
+        if (context->m_VectorFontBands < 1 || context->m_VectorFontBands > 32)
+        {
+            dmLogWarning("Invalid 'render.vector_font_bands' %u; expected 1-32. Using 8.", context->m_VectorFontBands);
+            context->m_VectorFontBands = 8;
+        }
+
         context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = params.m_CommandBufferSize;
         UpdateRenderContextMatrices(context, Matrix4::identity(), Matrix4::identity());
 
@@ -264,6 +275,15 @@ namespace dmRender
         InitializeTextContext(context, params.m_MaxCharacters, params.m_MaxBatches);
 
         context->m_RendererInitialized = true;
+    }
+
+    void SetCameraWindowSize(HRenderContext render_context, uint32_t width, uint32_t height)
+    {
+        if (width != 0 && height != 0)
+        {
+            render_context->m_LastWindowWidth = width;
+            render_context->m_LastWindowHeight = height;
+        }
     }
 
     bool IsRendererInitialized(HRenderContext render_context)

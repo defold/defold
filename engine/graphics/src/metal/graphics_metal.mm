@@ -1666,12 +1666,23 @@ namespace dmGraphics
         }
     }
 
-    static void EndRenderPass(MetalContext* context)
+    static void EndRenderPass(MetalContext* context, bool suspend = false)
     {
         MetalFrameResource& frame = GetCurrentFrameResource(context);
 
         if (!frame.m_RenderCommandEncoder)
+        {
             return;
+        }
+
+        // A discard hint applies at the logical pass boundary. Internal splits must preserve the attachment.
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (frame.m_DeferredColorStoreMask & (1u << i))
+            {
+                frame.m_RenderCommandEncoder->setColorStoreAction(suspend ? MTL::StoreActionStore : MTL::StoreActionDontCare, i);
+            }
+        }
 
         frame.m_RenderCommandEncoder->endEncoding();
         frame.m_RenderCommandEncoder->release();
@@ -1682,6 +1693,7 @@ namespace dmGraphics
         if (rt)
         {
             rt->m_IsBound = 0;
+            rt->m_ResumePass = suspend;
         }
 
         context->m_RenderTargetBound = 0;
@@ -1690,23 +1702,7 @@ namespace dmGraphics
 
     static void SuspendRenderPass(MetalContext* context)
     {
-        MetalFrameResource& frame = GetCurrentFrameResource(context);
-        if (!frame.m_RenderCommandEncoder) return;
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        // Store policies are hints at logical pass boundaries. An internal
-        // synchronization/upload split must preserve non-memoryless attachments.
-        if (rt->m_Id != DM_RENDERTARGET_BACKBUFFER_ID)
-        {
-            for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
-            {
-                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
-                if (texture && texture->m_Texture->storageMode() != MTL::StorageModeMemoryless)
-                    frame.m_RenderCommandEncoder->setColorStoreAction(rt->m_Base.m_SampleCount > 1 ?
-                        MTL::StoreActionStoreAndMultisampleResolve : MTL::StoreActionStore, i);
-            }
-        }
-        rt->m_ResumePass = 1;
-        EndRenderPass(context);
+        EndRenderPass(context, true);
     }
 
     static bool ResolveMainMSAAColor(MetalContext* context)
@@ -1792,6 +1788,7 @@ namespace dmGraphics
         const bool has_pending_stencil_clear = rt->m_HasPendingClearStencil;
 
         // --- Configure color attachments ---
+        frame.m_DeferredColorStoreMask = 0;
         for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
         {
             if (!rt->m_TextureColor[i])
@@ -1853,8 +1850,20 @@ namespace dmGraphics
             {
                 colorAttachment->setTexture(tex->m_Texture);
                 if (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP)
+                {
                     colorAttachment->setSlice(rt->m_Base.m_CubeMapFace);
-                colorAttachment->setStoreAction(is_memoryless || rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                }
+
+                if (!is_memoryless && rt->m_ColorBufferStoreOps[i] == ATTACHMENT_OP_DONT_CARE)
+                {
+                    // Metal only allows changing a store action that started as unknown.
+                    colorAttachment->setStoreAction(MTL::StoreActionUnknown);
+                    frame.m_DeferredColorStoreMask |= 1u << i;
+                }
+                else
+                {
+                    colorAttachment->setStoreAction(is_memoryless ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+                }
             }
         }
 
@@ -1966,11 +1975,11 @@ namespace dmGraphics
         rpDesc->release();
     }
 
-    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    static bool BeginPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
     {
         if (render_target == 0x0 || context->m_RenderTargetBound)
         {
-            return;
+            return false;
         }
 
         bool has_pending_clear = false;
@@ -1983,6 +1992,15 @@ namespace dmGraphics
         if (has_pending_clear)
         {
             BeginRenderPass(context, render_target);
+        }
+
+        return has_pending_clear;
+    }
+
+    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    {
+        if (BeginPendingRenderTargetClear(context, render_target))
+        {
             EndRenderPass(context);
         }
     }
@@ -3744,13 +3762,6 @@ namespace dmGraphics
         }
     }
 
-    static inline bool IsRenderTargetbound(MetalContext* context, HRenderTarget rt)
-    {
-        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        MetalRenderTarget* current_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, rt);
-        return current_rt ? current_rt->m_IsBound : 0;
-    }
-
     static void MetalDispatchCompute(HContext _context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
     {
         DM_PROFILE(__FUNCTION__);
@@ -3759,12 +3770,9 @@ namespace dmGraphics
         MetalProgram* program = context->m_CurrentProgram;
         assert(program);
 
-        // We can't run compute if we have started a render pass
-        // Perhaps it would work if we could run it in a separate command buffer or a dedicated compute queue?
-        if (IsRenderTargetbound(context, context->m_CurrentRenderTarget))
-        {
-            SuspendRenderPass(context);
-        }
+        // A dispatch can sample the current target before the next draw or target switch.
+        BeginPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        SuspendRenderPass(context);
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
 

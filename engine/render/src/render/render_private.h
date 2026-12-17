@@ -113,6 +113,7 @@ namespace dmRender
         dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
         dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
         dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
+        uint32_t                                    m_VertexLayoutVersion;
         uint32_t                                    m_TagListKey; // the key to use with GetMaterialTagList()
         dmRenderDDF::MaterialDesc::VertexSpace      m_VertexSpace;
         uint16_t                                    m_LightBufferSet;
@@ -392,8 +393,9 @@ namespace dmRender
 
         RenderCameraData m_Data;
         uint8_t          m_UseFrustum : 1;
-        uint8_t          m_Dirty      : 1;
-        uint8_t          m_Enabled    : 1;
+        uint8_t          m_Dirty : 1;
+        uint8_t          m_Enabled : 1;
+        uint8_t          m_ProjectionValid : 1;
     };
 
     struct LightPrototype
@@ -656,6 +658,7 @@ namespace dmRender
         dmVMath::Vector3                       m_AmbientLight;
 
         HFontMap                    m_SystemFontMap;
+        uint32_t                    m_VectorFontBands;
         Matrix4                     m_View;
         Matrix4                     m_Projection;
         Matrix4                     m_ViewProj;
@@ -664,6 +667,8 @@ namespace dmRender
         float                       m_Time;
         float                       m_Dt;
         dmGraphics::HContext        m_GraphicsContext;
+        uint32_t                    m_LastWindowWidth;
+        uint32_t                    m_LastWindowHeight;
         HMaterial                   m_Material;
         HComputeProgram             m_ComputeProgram;
         dmMessage::HSocket          m_Socket;
@@ -672,6 +677,7 @@ namespace dmRender
         uint32_t                    m_LightBufferDataWriteStart;
         // Full type for atomic access between context events and the graphics owner.
         int32_atomic_t              m_IsContextLost;
+        int32_atomic_t              m_NextVertexLayoutVersion;
         uint16_t                    m_MaxLightCount;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;

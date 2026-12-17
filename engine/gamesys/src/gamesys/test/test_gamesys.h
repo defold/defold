@@ -143,6 +143,7 @@ class GamesysTest : public CustomizableGamesysTest<T>
 public:
     GamesysTest() {
         // Default configuration values for the engine. Subclass GamesysTest and ovewrite in constructor.
+        m_ExtraConfig = "";
         this->m_projectOptions.m_MaxCollisionCount = 0;
         this->m_projectOptions.m_MaxCollisionObjectCount = 0;
         this->m_projectOptions.m_MaxContactPointCount = 0;
@@ -154,9 +155,19 @@ public:
 protected:
     void SetUp() override;
     void TearDown() override;
+    virtual void ConfigureFactoryParams(dmResource::NewFactoryParams*)
+    {
+    }
+
+    virtual void ConfigureJobSystemParams(JobSystemCreateParams*)
+    {
+    }
+
     void SetupComponentCreateContext(dmGameObject::ComponentTypeCreateCtx& component_create_ctx, dmGameObject::ComponentTypeCreateCtxImpl& component_create_ctx_impl);
 
     void WaitForTestsDone(int update_count, bool render, bool* result);
+
+    const char* m_ExtraConfig;
 
     dmGameObject::UpdateContext m_UpdateContext;
     dmGameObject::HRegister m_Register;
@@ -539,7 +550,11 @@ public:
 class SoundTest : public GamesysTest<const char*>
 {
 public:
-    SoundTest() { SetContentFolder("sound"); }
+    SoundTest()
+    {
+        SetContentFolder("sound");
+        m_ExtraConfig = "[sound]\nmax_sound_instances = 1\n";
+    }
     ~SoundTest() override = default;
 };
 
@@ -617,12 +632,14 @@ void GamesysTest<T>::SetUp()
 
     JobSystemCreateParams job_thread_create_param = {0};
     job_thread_create_param.m_ThreadCount = 1;
+    ConfigureJobSystemParams(&job_thread_create_param);
     m_JobContext = JobSystemCreate(&job_thread_create_param);
 
     dmResource::NewFactoryParams params;
     params.m_MaxResources = 64;
     params.m_Flags = RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT;
     params.m_JobThreadContext = m_JobContext;
+    ConfigureFactoryParams(&params);
 
     char path[1024];
     m_Factory = dmResource::NewFactory(&params, dmTestUtil::MakeHostPathf(path, sizeof(path), "build/src/gamesys/test/%s", this->GetContentFolder()));
@@ -692,7 +709,7 @@ void GamesysTest<T>::SetUp()
     dmGameObject::Initialize(m_Register, m_ScriptContext);
 
     char config_buffer[128];
-    dmSnPrintf(config_buffer, sizeof(config_buffer), "[physics]\nscale = %.9g\n[box2d]\nworker_count = %u\n", this->m_projectOptions.m_Scale, this->m_projectOptions.m_PhysicsWorkerCount);
+    dmSnPrintf(config_buffer, sizeof(config_buffer), "[physics]\nscale = %.9g\n[box2d]\nworker_count = %u\n%s", this->m_projectOptions.m_Scale, this->m_projectOptions.m_PhysicsWorkerCount, m_ExtraConfig);
     ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config_buffer, strlen(config_buffer), 0, 0, &m_Config));
 
     ExtensionAppParamsInitialize(&m_AppParams);

@@ -87,6 +87,8 @@ namespace dmPlatform
     void DispatchPendingWindowFocus();
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count);
 
+    // Tracks drawable size changes and same-size canvas writes that invalidate an acquired texture.
+    uint32_t       GetWindowResizeGeneration(HWindow window);
     // Actual client dimensions in SetWindowSize units; never inferred from display scale.
     // Backends without separate client metrics fall back to their existing window width/height.
     bool           GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height);

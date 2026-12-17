@@ -158,27 +158,27 @@ namespace dmDDF
             return RESULT_WIRE_FORMAT_ERROR;
         }
 
-        char* msg_buf = 0;
+        char* msg_buf;
         if (field->m_Label == LABEL_REPEATED)
         {
-            msg_buf = (char*) AddMessage(field);
+            msg_buf = (char*)AddMessage(field);
+        }
+        else if (field->m_FullyDefinedType)
+        {
+            msg_buf = GetBuffer(field->m_Offset);
         }
         else
         {
-            msg_buf = GetBuffer(field->m_Offset);
-
-            if (!field->m_FullyDefinedType)
+            msg_buf = load_context->AllocDynamicMessage(field->m_MessageDescriptor);
+            if (!m_DryRun)
             {
-                uint32_t dynamic_offset = load_context->NextDynamicTypeOffset();
-                void* dynamic_ptr = load_context->GetDynamicTypePointer(dynamic_offset);
-
-                if (!m_DryRun)
+                uintptr_t location = (uintptr_t)msg_buf;
+                if (load_context->GetOptions() & OPTION_OFFSET_POINTERS)
                 {
-                    // Resolve the pointer in the dynamic area
-                    memcpy(msg_buf, &dynamic_ptr, sizeof(uintptr_t));
+                    location = load_context->GetOffset(msg_buf);
                 }
 
-                msg_buf = (char*) dynamic_ptr;
+                memcpy(GetBuffer(field->m_Offset), &location, sizeof(location));
             }
         }
 
@@ -247,7 +247,7 @@ namespace dmDDF
         if (!m_DryRun)
         {
             uint32_t data_offset = desc->m_OneOfDataOffsets[oneof_index_from_zero];
-            uint8_t* oneof_index = (uint8_t*) GetBuffer(data_offset);
+            uint32_t* oneof_index = (uint32_t*)GetBuffer(data_offset);
             *oneof_index = field->m_Number;
         }
     }
@@ -301,6 +301,15 @@ namespace dmDDF
         return 0;
     }
 
+    void Message::StoreRepeatedOffset(LoadContext* load_context, const FieldDescriptor* field)
+    {
+        if (!m_DryRun)
+        {
+            RepeatedField* repeated = (RepeatedField*)GetBuffer(field->m_Offset);
+            repeated->m_Array = repeated->m_ArrayCount ? load_context->GetOffset((void*)repeated->m_Array) : 0;
+        }
+    }
+
     void Message::SetRepeatedBuffer(const FieldDescriptor* field, void* buffer)
     {
         assert((Label) field->m_Label == LABEL_REPEATED);
@@ -347,30 +356,15 @@ namespace dmDDF
 
         if (!m_DryRun)
         {
-            RepeatedField* repeated_field = (RepeatedField*) GetBuffer(field->m_Offset);
-            uintptr_t array = (uintptr_t)repeated_field->m_Array;
-            if (load_context->GetOptions() & OPTION_OFFSET_POINTERS )
-            {
-                if (repeated_field->m_ArrayCount == 0) {
-                    repeated_field->m_Array = (uintptr_t) load_context->GetOffset((void*)repeated_field->m_Array);
-                }
-                array = (uintptr_t)load_context->GetPointer(repeated_field->m_Array);
-            }
-
             memcpy(str_buf, buffer, buffer_len);
             str_buf[buffer_len] = '\0';
 
-            uintptr_t dest = array + repeated_field->m_ArrayCount * sizeof(const char*);
+            const char* value = str_buf;
             if (load_context->GetOptions() & OPTION_OFFSET_POINTERS)
             {
-                const char* offset = (const char*)(uintptr_t) load_context->GetOffset(str_buf);
-                memcpy((void*) dest, &offset, sizeof(const char*));
+                value = (const char*)(uintptr_t)load_context->GetOffset(str_buf);
             }
-            else
-            {
-                memcpy((void*) dest, &str_buf, sizeof(const char*));
-            }
-            repeated_field->m_ArrayCount++;
+            AddScalar(field, &value, sizeof(value));
         }
     }
 
@@ -408,52 +402,75 @@ namespace dmDDF
         SetRepeatedBuffer(field, buf);
     }
 
-    Result DoResolvePointers(const Descriptor* desc, void* message)
+    static char* ResolveOffset(char* root, uint32_t root_size, uintptr_t offset)
+    {
+        return offset >= root_size ? root + offset : 0;
+    }
+
+    Result DoResolvePointers(const Descriptor* desc, char* message, char* root, uint32_t root_size)
     {
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* field = &desc->m_Fields[i];
-            void* fieldptr = (void*)((uintptr_t)message + field->m_Offset);
+            if (field->m_OneOfIndex != DDF_NO_ONE_OF_INDEX && !IsOneOfFieldSelected(desc, field, message))
+            {
+                continue;
+            }
+
+            char* fieldptr = message + field->m_Offset;
+            uint32_t count = 1;
+            if (field->m_Label == LABEL_REPEATED)
+            {
+                RepeatedField* repeated = (RepeatedField*)fieldptr;
+                count = repeated->m_ArrayCount;
+                fieldptr = count ? ResolveOffset(root, root_size, repeated->m_Array) : 0;
+                if (count && !fieldptr)
+                {
+                    return RESULT_WIRE_FORMAT_ERROR;
+                }
+
+                repeated->m_Array = (uintptr_t)fieldptr;
+            }
+
             if ((Type) field->m_Type == TYPE_MESSAGE)
             {
-                Result r = DoResolvePointers(field->m_MessageDescriptor, fieldptr);
-                if (r != RESULT_OK) {
-                    return r;
+                const Descriptor* child = field->m_MessageDescriptor;
+                if (field->m_Label != LABEL_REPEATED && !field->m_FullyDefinedType)
+                {
+                    uintptr_t offset = *(uintptr_t*)fieldptr;
+                    if (!offset)
+                    {
+                        continue;
+                    }
+                    char* childptr = ResolveOffset(root, root_size, offset);
+                    if (!childptr)
+                    {
+                        return RESULT_WIRE_FORMAT_ERROR;
+                    }
+                    *(uintptr_t*)fieldptr = (uintptr_t)childptr;
+                    fieldptr = childptr;
+                }
+                for (uint32_t j = 0; j < count; ++j, fieldptr += child->m_Size)
+                {
+                    Result r = DoResolvePointers(child, fieldptr, root, root_size);
+                    if (r != RESULT_OK)
+                    {
+                        return r;
+                    }
                 }
             }
             else if ((Type) field->m_Type == TYPE_STRING)
             {
-                if (field->m_Label == LABEL_REPEATED) {
-                    RepeatedField* repeated_field = (RepeatedField*) fieldptr;
-                    repeated_field->m_Array = ((uintptr_t)message + repeated_field->m_Array);
-                    char** strings = (char**)repeated_field->m_Array;
-                    for (uint32_t i = 0; i < repeated_field->m_ArrayCount; ++i, ++strings)
-                    {
-                        uintptr_t offset = *(uintptr_t*)strings;
-                        if (offset >= desc->m_Size)
-                            *strings = (char*)message + offset;
-                        else
-                            *strings = 0;
-                    }
-                }
-                else
+                const char** strings = (const char**)fieldptr;
+                for (uint32_t j = 0; j < count; ++j)
                 {
-                    const char** string_field = (const char**)fieldptr;
-                    uintptr_t offset = *(uintptr_t*)fieldptr;
-                    if (offset >= desc->m_Size)
-                        *string_field = (const char*)message + offset;
-                    else
-                        *string_field = 0;
+                    strings[j] = ResolveOffset(root, root_size, (uintptr_t)strings[j]);
                 }
             }
             else if ((Type) field->m_Type == TYPE_BYTES)
             {
                 const uint8_t** bytes_field = (const uint8_t**)fieldptr;
-                uintptr_t offset = *(uintptr_t*)fieldptr;
-                if (offset >= desc->m_Size)
-                    *bytes_field = (const uint8_t*)message + offset;
-                else
-                    *bytes_field = 0;
+                *bytes_field = (const uint8_t*)ResolveOffset(root, root_size, (uintptr_t)*bytes_field);
             }
 
         }

@@ -362,6 +362,9 @@ struct DX12Test : public jc_test_base_class
         params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = width;
         params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = height;
         params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+        params.m_StencilBufferCreationParams = params.m_DepthBufferCreationParams;
+        params.m_StencilBufferParams = params.m_DepthBufferParams;
+        params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
         return NewRenderTarget(GetContext(), flags, params);
     }
 
@@ -1458,6 +1461,51 @@ TEST_F(DX12Test, LegacyShaderRequiresTextureBinding)
     DeleteRenderTarget(GetContext(), target);
 }
 
+// Verifies that a clear with all color bits replaces stale pixels in every MRT attachment.
+TEST_F(DX12Test, ClearAllMRTColorAttachments)
+{
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT | BUFFER_TYPE_COLOR3_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, colors | BUFFER_TYPE_DEPTH_BIT);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    Clear(GetContext(), colors, 255, 255, 255, 255, 1, 0);
+    Clear(GetContext(), colors | BUFFER_TYPE_DEPTH_BIT, 17, 53, 97, 211, 1, 0);
+
+    dmArray<uint8_t> pixel;
+    const uint8_t expected[] = { 17, 53, 97, 211 };
+    for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+    {
+        ReadTexture(GetRenderTargetTexture(GetContext(), target, GetBufferTypeFromIndex(i)), 0, 0, pixel);
+        ASSERT_EQ(0, memcmp(expected, pixel.Begin(), sizeof(expected)));
+    }
+
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// Uploading to a bound color attachment must leave it ready for a clear without rebinding the target.
+TEST_F(DX12Test, ClearAfterBoundColorAttachmentUpload)
+{
+    const uint32_t colors = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, colors);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    HTexture color1 = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR1_BIT);
+
+    const uint8_t green[] = { 0, 255, 0, 255 };
+    TextureParams params;
+    params.m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_Width = params.m_Height = 1;
+    params.m_Data = green;
+    params.m_DataSize = sizeof(green);
+    SetTexture(GetContext(), color1, params);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_RENDER_TARGET, GetTextureData(color1)->m_ResourceStates[0]);
+
+    Clear(GetContext(), colors, 255, 0, 0, 255, 1, 0);
+    dmArray<uint8_t> pixel;
+    ReadTexture(color1, 0, 0, pixel);
+    const uint8_t red[] = { 255, 0, 0, 255 };
+    ASSERT_EQ(0, memcmp(red, pixel.Begin(), sizeof(red)));
+    DeleteRenderTarget(GetContext(), target);
+}
+
 // Verifies multisample MRT clears, resize and public readback preserve attachment colors.
 TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
 {
@@ -1467,8 +1515,9 @@ TEST_F(DX12Test, MultisampleMRTClearResizeAndPublicReadback)
     DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, target);
     ASSERT_EQ(4u, rt->m_SampleDesc.Count);
     ASSERT_EQ(4u, GetTextureData(rt->m_Base.m_TextureDepthStencil)->m_ResourceDesc.SampleDesc.Count);
-    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
+    // Clear COLOR0 last so an unintended clear of COLOR1 cannot be hidden.
     Clear(GetContext(), BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_DEPTH_BIT, 0, 255, 0, 255, 1, 0);
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1, 0);
     uint8_t pixels[4 * 4 * 4] = {};
     ReadPixels(GetContext(), 0, 0, 4, 4, pixels, sizeof(pixels));
     for (uint32_t i = 0; i < 16; ++i)
@@ -1791,6 +1840,43 @@ TEST_F(DX12Test, FrontAndBackCullingPreservesVertexWrites)
     ReadTexture(written, 0, 0, values);
     for (uint32_t i = 0; i < 3; ++i)
         ASSERT_EQ(i + 1, ((uint32_t*)values.Begin())[i]);
+    DeleteProgram(GetContext(), program);
+    DeleteRenderTarget(GetContext(), target);
+}
+
+// Verifies that a clear immediately after compute restores the backbuffer and both depth/stencil planes (#14036).
+TEST_F(DX12Test, ClearBackbufferAfterCompute)
+{
+    const uint32_t flags = BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT;
+    HRenderTarget target = CreateTestRenderTarget(1, 1, flags);
+    DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, target);
+
+    // Use the target's descriptors for frame zero to exercise backbuffer transitions without a swap chain.
+    rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
+    m_Context->m_MainRenderTarget = target;
+    m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
+    m_Context->m_DsvDescriptorHeap = rt->m_DepthStencilDescriptorHeap;
+    SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
+
+    TestProgram compute;
+    compute.AddShaderStage("[numthreads(1,1,1)] void main() {}", ShaderDesc::SHADER_TYPE_COMPUTE);
+    compute.SetRootSignature("");
+    HProgram program = compute.CreateProgram(GetContext());
+    ASSERT_NE((HProgram)0, program);
+    EnableProgram(GetContext(), program);
+    DispatchCompute(GetContext(), 1, 1, 1);
+    DisableProgram(GetContext());
+    Clear(GetContext(), flags, 0, 0, 0, 0, 1, 0);
+    SubmitAndWait();
+
+    DX12Texture* depth_stencil = GetTextureData(rt->m_Base.m_TextureDepthStencil);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_RENDER_TARGET, GetTextureData(rt->m_Base.m_TextureColor[0])->m_ResourceStates[0]);
+    ASSERT_EQ(2u, depth_stencil->m_ResourceStates.Size());
+    ASSERT_EQ(D3D12_RESOURCE_STATE_DEPTH_WRITE, depth_stencil->m_ResourceStates[0]);
+    ASSERT_EQ(D3D12_RESOURCE_STATE_DEPTH_WRITE, depth_stencil->m_ResourceStates[1]);
+
+    m_Context->m_RtvDescriptorHeap = 0;
+    m_Context->m_DsvDescriptorHeap = 0;
     DeleteProgram(GetContext(), program);
     DeleteRenderTarget(GetContext(), target);
 }
@@ -2135,10 +2221,52 @@ TEST_F(DX12Test, DescriptorReuseAndFrameReset)
     }
 }
 
+// Verifies DX12 uploads and reports both Slug texture formats so vector fonts pass the format check.
+TEST_F(DX12Test, SlugFontTextureFormats)
+{
+    SetupSupportedTextureFormats(m_Context);
+
+    const uint16_t curve[] = { 0x3800, 0x3c00, 0xbc00, 0x4000 };
+    const uint32_t band = 0x81234567u;
+    const struct
+    {
+        TextureFormat m_Format;
+        DXGI_FORMAT   m_DXGIFormat;
+        const void*   m_Data;
+        uint32_t      m_Size;
+    } cases[] = {
+        { TEXTURE_FORMAT_RGBA16F, DXGI_FORMAT_R16G16B16A16_FLOAT, curve, sizeof(curve) },
+        { TEXTURE_FORMAT_R32UI, DXGI_FORMAT_R32_UINT, &band, sizeof(band) },
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(cases); ++i)
+    {
+        HTexture texture = CreateTestTexture(TEXTURE_TYPE_2D, 1, 1, 1, 1);
+        TextureParams params;
+        params.m_Width = params.m_Height = params.m_Depth = 1;
+        params.m_MinFilter = params.m_MagFilter = TEXTURE_FILTER_NEAREST;
+        params.m_Format = cases[i].m_Format;
+        params.m_Data = cases[i].m_Data;
+        params.m_DataSize = cases[i].m_Size;
+        SetTexture(GetContext(), texture, params);
+
+        ID3D12Resource* resource = GetTextureData(texture)->m_Resource;
+        ASSERT_NE((ID3D12Resource*) 0, resource);
+        ASSERT_EQ(cases[i].m_DXGIFormat, resource->GetDesc().Format);
+        dmArray<uint8_t> bytes;
+        ReadTexture(texture, 0, 0, bytes);
+        ASSERT_EQ(cases[i].m_Size, bytes.Size());
+        ASSERT_EQ(0, memcmp(cases[i].m_Data, bytes.Begin(), bytes.Size()));
+    }
+
+    ASSERT_TRUE(IsTextureFormatSupported(GetContext(), TEXTURE_FORMAT_RGBA16F));
+    ASSERT_TRUE(IsTextureFormatSupported(GetContext(), TEXTURE_FORMAT_R32UI));
+}
+
 // Verifies sampler modes and supported format capabilities match DX12 settings.
 TEST_F(DX12Test, SamplerModesAndFormatCapabilities)
 {
     SetupSupportedTextureFormats(m_Context);
+    ASSERT_TRUE(IsTextureFormatSupported(GetContext(), TEXTURE_FORMAT_RGBA32UI));
     ASSERT_TRUE(IsTextureFormatSupported(GetContext(), TEXTURE_FORMAT_RGB_BC1));
     ASSERT_FALSE(IsTextureFormatSupported(GetContext(), TEXTURE_FORMAT_RGBA_ASTC_4X4));
     ASSERT_FALSE(IsExtensionSupported(GetContext(), "invented-extension"));

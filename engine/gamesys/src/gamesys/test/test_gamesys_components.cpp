@@ -242,6 +242,132 @@ TEST_F(SoundTest, LuaCallback)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
+class SoundBroadcastTest : public ScriptBaseTest
+{
+    public:
+    SoundBroadcastTest()
+    {
+        SetContentFolder("sound");
+        m_ExtraConfig = "[sound]\nmax_sound_instances = 2\n";
+    }
+
+    void RunBroadcast(uint32_t free_slots)
+    {
+        lua_pushinteger(m_Scriptlibcontext.m_LuaState, free_slots);
+        lua_setglobal(m_Scriptlibcontext.m_LuaState, "free_slots");
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast.goc", dmHashString64("/pair")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast_controller.goc", dmHashString64("/controller")));
+        if (free_slots == 2)
+        {
+            // Start both voices, then let the null backend finish the non-looping voice.
+            ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+            ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        }
+
+        WaitForTestsDone(20, false, 0);
+    }
+
+    void RunPlayRelay(const char* prototype)
+    {
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, prototype, dmHashString64("/player")));
+        WaitForTestsDone(20, false, 0);
+    }
+
+    void RunWithReplacedSender(bool complete_play)
+    {
+        dmGameObject::HCollection pending = dmGameObject::NewCollection("pending", m_Factory, m_Register, 1, 0);
+        ASSERT_NE((dmGameObject::HCollection)0, pending);
+        dmMessage::HSocket socket = dmGameObject::GetMessageSocket(pending);
+        ASSERT_TRUE(dmGameObject::Init(pending));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, pending, "/sound/valid_sound.goc", dmHashString64("/target")));
+
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        const char* owner = "/sound/callback_owner.goc";
+        dmhash_t id = dmHashString64("/sender");
+        dmGameObject::HInstance original = Spawn(m_Factory, m_Collection, owner, id);
+        ASSERT_NE((dmGameObject::HInstance)0, original);
+        if (complete_play)
+        {
+            ASSERT_TRUE(dmGameObject::DispatchMessages(pending, &socket, 1));
+        }
+
+        dmGameObject::Delete(m_Collection, original, false);
+        ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, owner, id));
+
+        if (complete_play)
+        {
+            ASSERT_TRUE(dmGameObject::Update(pending, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(pending));
+        }
+        else
+        {
+            // Collection unload consumes pending requests without dispatching them.
+            ASSERT_EQ(2u, dmMessage::Consume(socket));
+        }
+
+        dmGameObject::DeleteCollection(pending);
+        WaitForTestsDone(20, false, 0);
+    }
+
+};
+
+// A second component rejecting a broadcast must leave the accepted play's callback intact.
+TEST_F(SoundBroadcastTest, OneComponentAccepts)
+{
+    RunBroadcast(1);
+}
+
+// If both components reject the play, freeing its callback twice can swap later callbacks.
+TEST_F(SoundBroadcastTest, BothComponentsReject)
+{
+    RunBroadcast(0);
+}
+
+// The second component finishes before the first loop and must deliver the only callback.
+TEST_F(SoundBroadcastTest, SecondComponentFinishesFirst)
+{
+    RunBroadcast(2);
+}
+
+// A script forwarding play_sound through sound.play(".") must not receive its own requests.
+TEST_F(SoundBroadcastTest, ScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay.goc");
+}
+
+// GUI scripts must also receive only the explicit play_sound and the requested completion.
+TEST_F(SoundBroadcastTest, GuiScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay_gui.goc");
+}
+
+// Dropping a queued play must not release a replacement script's callback at the same URL.
+TEST_F(SoundBroadcastTest, SenderReplacedBeforeDispatch)
+{
+    RunWithReplacedSender(false);
+}
+
+// A queued completion for the original script must not invoke its replacement's callback.
+TEST_F(SoundBroadcastTest, SenderReplacedBeforeCompletion)
+{
+    RunWithReplacedSender(true);
+}
+
+// Reloading a GUI must release the old sound callback without invoking it or losing the new one.
+TEST_F(SoundBroadcastTest, GuiReloadReleasesCallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/callback_reload.goc", dmHashString64("/player")));
+    dmMessage::HSocket socket = dmGameObject::GetMessageSocket(m_Collection);
+    ASSERT_TRUE(dmGameObject::DispatchMessages(m_Collection, &socket, 1));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/sound/callback_reload.guic", 0));
+    WaitForTestsDone(20, false, 0);
+}
+
 TEST_F(SoundTest, DelayedSoundStoppedBeforePlay)
 {
     // import 'resource' lua api among others
@@ -2616,6 +2742,36 @@ TEST_P(FactoryRecursivePrototypeTest, RecursivePrototypeCppCleanup)
 
 /* Collection factory dynamic and static loading */
 
+static bool WaitForCollectionFactoryLoad(lua_State* L, dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context)
+{
+    // The test can run thousands of updates before the resource worker gets scheduled.
+    const uint32_t timeout_seconds = 5;
+    const uint64_t deadline = dmTime::GetMonotonicTime() + timeout_seconds * 1000000;
+    bool tests_done = false;
+    while (!tests_done)
+    {
+        if (dmTime::GetMonotonicTime() >= deadline)
+        {
+            dmLogError("Timed out after %u seconds waiting for the collection factory load callback.", timeout_seconds);
+            break;
+        }
+
+        if (!dmGameObject::Update(collection, update_context) || !dmGameObject::PostUpdate(collection))
+        {
+            dmLogError("Failed to update the collection while waiting for the factory to load.");
+            break;
+        }
+
+        lua_getglobal(L, "tests_done");
+        tests_done = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    }
+
+    // A fatal assertion skips TearDown and leaves the resource socket registered.
+    EXPECT_TRUE(tests_done);
+    return tests_done;
+}
+
 TEST_P(CollectionFactoryTest, Test)
 {
     const char* resource_path[] = {
@@ -2697,7 +2853,12 @@ TEST_P(CollectionFactoryTest, Test)
             // update until instances are created through test script (collectionfactory.load and create)
             // 1) load factory resource using collectionfactory.load
             // 2) create 4 instances (two collectionfactory.create calls with a collection prototype that containes 2 references to gameobjects)
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
+
             ASSERT_EQ(0, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[0])));
             ASSERT_EQ(6, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[1])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(resource_path[2])));
@@ -2776,7 +2937,11 @@ TEST_P(CollectionFactoryTest, Test)
 
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
 
             // The factory holds the prototype resource
             ASSERT_EQ(3, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
@@ -2867,7 +3032,11 @@ TEST_P(CollectionFactoryTest, Test)
             // --- state: load prototype ---
             // the default prototype is unloaded, and we've queued the new prototype to load
             // update until instances are created through test script (collectionfactory.load and create)
-            WaitForTestsDone(10000, false, 0);
+            if (!WaitForCollectionFactoryLoad(scriptlibcontext.m_LuaState, m_Collection, &m_UpdateContext))
+            {
+                dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
+                return;
+            }
 
             ASSERT_EQ(4, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[0])));
             ASSERT_EQ(1, dmResource::GetRefCount(m_Factory, dmHashString64(dyn_prototype_resource_path[1])));

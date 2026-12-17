@@ -1251,7 +1251,7 @@ static void WebGPUSetSwapInterval(HContext _context, uint32_t swap_interval)
         context->m_PresentMode = present_mode;
         // Reconfigure in BeginFrame, after the current surface texture has
         // been presented and released.
-        context->m_SwapIntervalChanged = 1;
+        context->m_SurfaceNeedsConfigure = 1;
     }
 }
 #endif
@@ -1299,7 +1299,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
             : WGPUCompositeAlphaMode_Premultiplied;
 #endif
         wgpuSurfaceConfigure(context->m_Surface, &surface_conf);
-        context->m_SwapIntervalChanged = 0;
+        context->m_SurfaceNeedsConfigure = 0;
     }
 
     // A presentation-mode change does not require new render attachments.
@@ -1496,7 +1496,17 @@ static void requestDeviceCallback(WGPURequestDeviceStatus status, WGPUDevice dev
 
         if (surface_initialized)
         {
-            WebGPUConfigure(context, context->m_OriginalWidth, context->m_OriginalHeight);
+#if defined(__EMSCRIPTEN__)
+            dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+            // Emscripten applies these dimensions to the canvas, so preserve an initially invalid surface.
+            uint32_t width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            uint32_t height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+            if (width != 0 && height != 0)
+            {
+                WebGPUConfigure(context, width, height);
+            }
+
             dmLogInfo("WebGPU: Created device");
         }
     }
@@ -1586,8 +1596,6 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
     context->m_BaseContext.m_Window = params.m_Window;
     context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
     assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
-    context->m_OriginalWidth   = params.m_Width;
-    context->m_OriginalHeight  = params.m_Height;
     context->m_BaseContext.m_Width  = params.m_Width;
     context->m_BaseContext.m_Height = params.m_Height;
     context->m_BaseContext.m_PrintDeviceInfo = params.m_PrintDeviceInfo;
@@ -1848,9 +1856,36 @@ static void WebGPUDetachStencilClearPipelineRequest(WebGPUContext* context)
     }
 }
 
+static void WebGPUReleaseReadback(WebGPUAsyncBufferReadback* request)
+{
+    if (dmAtomicDecrement32(&request->m_References) == 1)
+    {
+        wgpuBufferRelease(request->m_Buffer);
+        delete request;
+    }
+}
+
+// A resize can discard the entire encoder. Only copies in a submitted
+// encoder can be mapped, even if a later frame submits successfully.
+static void WebGPUFinishPendingReadbacks(WebGPUContext* context, bool submitted)
+{
+    while (context->m_PendingReadbacks)
+    {
+        WebGPUAsyncBufferReadback* request = context->m_PendingReadbacks;
+        context->m_PendingReadbacks = request->m_Next;
+        request->m_Submitted = submitted;
+        if (!submitted)
+        {
+            dmAtomicStore32(&request->m_Status, BUFFER_READBACK_FAILED);
+        }
+        WebGPUReleaseReadback(request);
+    }
+}
+
 static void WebGPUDestroyContext(WebGPUContext* context)
 {
     TRACE_CALL;
+    WebGPUFinishPendingReadbacks(context, false);
     WebGPUDetachStencilClearPipelineRequest(context);
     WebGPUInvalidateBindGroups(context);
     delete context->m_BindGroupPool;
@@ -2044,21 +2079,36 @@ static void WebGPUEndComputePass(WebGPUContext* context)
     }
 }
 
+static bool WebGPUIsFrameValid(WebGPUContext* context)
+{
+    HWindow window = context->m_BaseContext.m_Window;
+    return context->m_WindowResizeGeneration == dmPlatform::GetWindowResizeGeneration(window) &&
+           dmPlatform::GetWindowWidth(window) != 0 && dmPlatform::GetWindowHeight(window) != 0;
+}
+
 static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
 {
     TRACE_CALL;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
     if (context->m_CommandEncoder)
     {
         WebGPUEndComputePass(context);
         WebGPUEndRenderPass(context);
 
-        const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
-        wgpuQueueSubmit(context->m_Queue, 1, &buffer);
-        ++context->m_Submissions;
-        wgpuCommandBufferRelease(buffer);
+        bool submit = !context->m_FrameBegun || WebGPUIsFrameValid(context);
+        if (submit)
+        {
+            const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
+            wgpuQueueSubmit(context->m_Queue, 1, &buffer);
+            wgpuCommandBufferRelease(buffer);
+            context->m_LastSubmittedRenderPass = context->m_RenderPasses;
+        }
+
+        WebGPUFinishPendingReadbacks(context, submit);
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
-        context->m_LastSubmittedRenderPass = context->m_RenderPasses;
     }
 }
 
@@ -2530,6 +2580,11 @@ static void WebGPUClear(HContext _context, uint32_t flags, uint8_t red, uint8_t 
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     // Attachment load ops apply at pass start. A stencil-only draw inside the
     // active pass avoids closing it and reloading the color and depth attachments.
     if (flags == BUFFER_TYPE_STENCIL_BIT && WebGPUClearStencilInPass(context, stencil))
@@ -2603,20 +2658,42 @@ static void WebGPUBeginFrame(HContext _context)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+    if (GetWindowWidth(_context) == 0 || GetWindowHeight(_context) == 0)
+    {
+        return;
+    }
+
     ++context->m_BindGroupCacheFrame;
     WebGPUPruneBindGroups(context);
     {
         const uint32_t window_width = GetWindowWidth(_context);
         const uint32_t window_height = GetWindowHeight(_context);
-        if (!context->m_MainRenderTarget || context->m_SwapIntervalChanged || window_width != context->m_MainRenderTarget->m_Width || window_height != context->m_MainRenderTarget->m_Height) // (re)create
+        if (!context->m_MainRenderTarget || context->m_SurfaceNeedsConfigure || window_width != context->m_MainRenderTarget->m_Width || window_height != context->m_MainRenderTarget->m_Height) // (re)create
+        {
             WebGPUConfigure(context, window_width, window_height);
+#if defined(__EMSCRIPTEN__)
+            // Configuration writes the canvas attributes before a texture is acquired.
+            dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+            if (GetWindowWidth(_context) == 0 || GetWindowHeight(_context) == 0)
+            {
+                return;
+            }
+
+#endif
+        }
+
         WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUSurfaceTexture surfaceColorTexture = WGPU_SURFACE_TEXTURE_INIT;
 #else
         WGPUSurfaceTexture surfaceColorTexture = {};
 #endif
+        context->m_WindowResizeGeneration = dmPlatform::GetWindowResizeGeneration(context->m_BaseContext.m_Window);
         wgpuSurfaceGetCurrentTexture(context->m_Surface, &surfaceColorTexture);
+        context->m_FrameBegun = 1;
         // Each acquired canvas texture begins a new presentation frame. Opaque
         // HTML5 surfaces need alpha initialized before the first main-target
         // pass; alphaMode:opaque only affects presentation, not destination-
@@ -2722,13 +2799,32 @@ static void WebGPUFlip(HContext _context)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+    if (!context->m_FrameBegun)
+    {
+        return;
+    }
+
     if (context->m_BaseContext.m_VerifyGraphicsCalls && context->m_HasValidationError)
+    {
         dmLogFatal("WebGPU validation failed; see the preceding uncaptured error");
+    }
+
     WebGPUSubmitCommandEncoder(context);
+    bool frame_valid = WebGPUIsFrameValid(context);
+    if (!frame_valid)
+    {
+        wgpuSurfaceUnconfigure(context->m_Surface);
+        context->m_SurfaceNeedsConfigure = 1;
+    }
+
     context->m_CurrentRenderTarget = NULL;
     {
 #if !defined(__EMSCRIPTEN__)
-        wgpuSurfacePresent(context->m_Surface);
+        if (frame_valid)
+        {
+            wgpuSurfacePresent(context->m_Surface);
+        }
+
 #endif
         {
             WebGPUTexture* texture;
@@ -2783,6 +2879,7 @@ static void WebGPUFlip(HContext _context)
             }
         }
     }
+    context->m_FrameBegun = 0;
 #if defined(__EMSCRIPTEN__)
     dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
 #endif
@@ -3925,6 +4022,11 @@ static void WebGPUDrawElements(HContext _context, PrimitiveType prim_type, uint3
     assert(_context);
     assert(index_buffer);
     WebGPUContext* context                         = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     context->m_CurrentPipelineState.m_PrimtiveType = prim_type;
     WebGPUSetupRenderPipeline(context, (WebGPUBuffer*)index_buffer, type);
     wgpuRenderPassEncoderDrawIndexed(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4), 0, 0);
@@ -3942,6 +4044,11 @@ static void WebGPUDrawElementsIndirect(HContext _context, PrimitiveType primitiv
 {
     WebGPUContext*       context = (WebGPUContext*)_context;
     WebGPUStorageBuffer* buffer = (WebGPUStorageBuffer*)arguments;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     if (context->m_CurrentRenderPass.m_Encoder && buffer->m_LastRenderPass == context->m_RenderPasses &&
         (buffer->m_RenderPassAccess & SHADER_RESOURCE_ACCESS_WRITE))
     {
@@ -3960,6 +4067,11 @@ static void WebGPUDraw(HContext _context, PrimitiveType prim_type, uint32_t firs
     TRACE_CALL;
     assert(_context);
     WebGPUContext* context                         = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     context->m_CurrentPipelineState.m_PrimtiveType = prim_type;
     WebGPUSetupRenderPipeline(context, NULL, TYPE_BYTE);
     wgpuRenderPassEncoderDraw(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first, 0);
@@ -4636,6 +4748,14 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
     HTexture color_handle = 0;
     if (rt)
@@ -4755,15 +4875,6 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     // draw creates an encoder and reloads this target without clearing it.
 }
 
-static void WebGPUReleaseReadback(WebGPUAsyncBufferReadback* request)
-{
-    if (dmAtomicDecrement32(&request->m_References) == 1)
-    {
-        wgpuBufferRelease(request->m_Buffer);
-        delete request;
-    }
-}
-
 #if defined(DM_GRAPHICS_WEBGPU2)
 static void WebGPUAsyncReadbackMapped(WGPUMapAsyncStatus status, WGPUStringView message, void* userdata, void*)
 #else
@@ -4785,10 +4896,10 @@ static HAsyncBufferReadback WebGPURequestStorageBufferReadback(HContext _context
     WebGPUContext*             context = (WebGPUContext*)_context;
     WebGPUAsyncBufferReadback* request = new WebGPUAsyncBufferReadback;
     request->m_Context = context;
-    request->m_Submission = context->m_Submissions;
     request->m_Size = size;
-    request->m_References = 1;
+    request->m_References = 2; // The caller and the encoder each hold a reference.
     request->m_Status = BUFFER_READBACK_PENDING;
+    request->m_Submitted = false;
     request->m_MapStarted = false;
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -4802,6 +4913,8 @@ static HAsyncBufferReadback WebGPURequestStorageBufferReadback(HContext _context
     WebGPUEndRenderPass(context);
     WebGPUCreateCommandEncoder(context);
     wgpuCommandEncoderCopyBufferToBuffer(context->m_CommandEncoder, ((WebGPUStorageBuffer*)storage_buffer)->m_Buffer, offset, request->m_Buffer, 0, size);
+    request->m_Next = context->m_PendingReadbacks;
+    context->m_PendingReadbacks = request;
     return (HAsyncBufferReadback)request;
 }
 
@@ -4810,9 +4923,9 @@ static BufferReadbackStatus WebGPUPollStorageBufferReadback(HAsyncBufferReadback
     WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)handle;
     // Mapping before this copy is submitted would make its destination unusable
     // by the GPU. Polling must not submit or wait for pending draw commands.
-    if (request->m_Submission == request->m_Context->m_Submissions)
+    if (!request->m_Submitted)
     {
-        return BUFFER_READBACK_PENDING;
+        return (BufferReadbackStatus)dmAtomicGet32(&request->m_Status);
     }
 
     if (!request->m_MapStarted)
@@ -5930,6 +6043,11 @@ WGPUTextureView dmGraphics::WebGPUGetTextureView(HContext _context, HTexture _te
 HTexture dmGraphics::WebGPUGetActiveSwapChainTexture(HContext _context)
 {
     WebGPUContext* context = (WebGPUContext*) _context;
+    if (!context->m_MainRenderTarget)
+    {
+        return 0;
+    }
+
     if (context->m_MainRenderTarget->m_Multisample == 1)
         return context->m_MainRenderTarget->m_Base.m_TextureColor[0];
     else

@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <algorithm>
+#include <new>
 #include <string.h>
 
 #include <dlib/array.h>
@@ -145,6 +146,9 @@ namespace dmRender
 
     static void CreateVertexDeclarations(dmGraphics::HContext graphics_context, Material* m)
     {
+        // Material storage can be reconstructed in place or reused by the allocator.
+        // Allocate versions outside that storage, including for worker-created materials.
+        m->m_VertexLayoutVersion = (uint32_t)dmAtomicIncrement32(&m->m_RenderContext->m_NextVertexLayoutVersion);
         if (m->m_VertexDeclarationShared != 0)
         {
             dmGraphics::DeleteVertexDeclaration(m->m_VertexDeclarationShared);
@@ -342,15 +346,9 @@ namespace dmRender
         return 0;
     }
 
-    HMaterial NewMaterial(dmRender::HRenderContext render_context, dmGraphics::HProgram program)
+    static void InitializeMaterial(Material* m, HRenderContext render_context, dmGraphics::HProgram program)
     {
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
-        if (!program)
-        {
-            return 0;
-        }
-
-        Material* m                       = new Material;
         m->m_RenderContext                = render_context;
         m->m_Program                      = program;
         m->m_VertexDeclarationShared      = 0;
@@ -372,11 +370,21 @@ namespace dmRender
         m->m_LightBufferSet       = light_buffer_set;
         m->m_LightBufferBinding   = light_buffer_binding;
         m->m_LightBufferCapacity  = light_buffer_capacity;
-
-        return (HMaterial)m;
     }
 
-    void DeleteMaterial(dmRender::HRenderContext render_context, HMaterial material)
+    HMaterial NewMaterial(HRenderContext render_context, dmGraphics::HProgram program)
+    {
+        if (!program)
+        {
+            return 0;
+        }
+
+        Material* material = new Material;
+        InitializeMaterial(material, render_context, program);
+        return material;
+    }
+
+    static void DestroyMaterialData(HMaterial material)
     {
         dmGraphics::DeleteVertexDeclaration(material->m_VertexDeclarationShared);
 
@@ -389,6 +397,28 @@ namespace dmRender
         {
             dmRender::DeleteConstant(material->m_Constants[i].m_Constant);
         }
+    }
+
+    bool ReloadMaterial(HMaterial material, dmGraphics::HProgram program)
+    {
+        if (!program)
+        {
+            return false;
+        }
+
+        HRenderContext context = material->m_RenderContext;
+        DestroyMaterialData(material);
+        // Reconstruct in the same storage so recorded commands and components keep
+        // a valid material handle. Placement new requires the <new> header.
+        material->~Material();
+        new (material) Material;
+        InitializeMaterial(material, context, program);
+        return true;
+    }
+
+    void DeleteMaterial(HRenderContext render_context, HMaterial material)
+    {
+        DestroyMaterialData(material);
         delete material;
     }
 
@@ -595,6 +625,11 @@ namespace dmRender
             return true;
         }
         return false;
+    }
+
+    uint32_t GetMaterialVertexLayoutVersion(HMaterial material)
+    {
+        return material->m_VertexLayoutVersion;
     }
 
     dmGraphics::HProgram GetMaterialProgram(HMaterial material)

@@ -1457,6 +1457,28 @@ TEST_F(GpuIndirectTest, OptionalStatisticsAllocationFailure)
 #endif
 
 #if defined(DM_TEST_GPU_WEBGPU)
+// A resize can discard the encoder before submission. A later frame must
+// never make a discarded copy look like a valid visibility count.
+TEST_F(GpuIndirectTest, ReadbackDiscardedOnResize)
+{
+    uint32_t                         value = 7;
+    uint32_t                         result = 0;
+    dmGraphics::HStorageBuffer       buffer = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(value), &value, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    dmGraphics::HAsyncBufferReadback snapshot = dmGraphics::RequestStorageBufferReadback(m_Graphics, buffer, 0, sizeof(value));
+    ASSERT_NE((dmGraphics::HAsyncBufferReadback)0, snapshot);
+
+    // Simulate a resize after the copy was recorded, without resizing the window.
+    dmGraphics::WebGPUContext* context = (dmGraphics::WebGPUContext*)m_Graphics;
+    ++context->m_WindowResizeGeneration;
+    CompleteFrame();
+    dmGraphics::BeginFrame(m_Graphics);
+    ASSERT_EQ(dmGraphics::BUFFER_READBACK_FAILED, dmGraphics::PollStorageBufferReadback(snapshot, &result));
+    dmGraphics::DeleteStorageBufferReadback(snapshot);
+    ASSERT_TRUE(ReadBuffer(m_Graphics, buffer, 0, sizeof(value), &result));
+    ASSERT_EQ(value, result);
+    dmGraphics::DeleteStorageBuffer(m_Graphics, buffer);
+}
+
 // A failed map must release its request and retry even for a stationary view.
 TEST_F(GpuIndirectTest, OptionalStatisticsMapFailure)
 {

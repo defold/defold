@@ -22,18 +22,8 @@ namespace dmDDF
 {
     LoadContext::LoadContext(char* buffer, int buffer_size, bool dry_run, uint32_t options)
     {
-        m_Start = (uintptr_t)buffer;
-        m_Current = (uintptr_t)buffer;
-        m_End = (uintptr_t)buffer + buffer_size;
-        m_DryRun = dry_run;
         m_Options = options;
-        if (!dry_run)
-        {
-            memset(buffer, 0, buffer_size);
-        }
-        m_DynamicOffsetCursor = 0;
-        m_DynamicTypeMemoryTotal = 0;
-        m_DynamicTypeOffset = 0;
+        SetMemoryBuffer(buffer, buffer_size, dry_run, 0);
     }
 
     Message LoadContext::AllocMessage(const Descriptor* desc)
@@ -43,6 +33,15 @@ namespace dmDDF
         m_Current += desc->m_Size;
         assert(m_DryRun || m_Current <= m_End);
         return Message(desc, (char*)b, desc->m_Size, m_DryRun);
+    }
+
+    char* LoadContext::AllocDynamicMessage(const Descriptor* desc)
+    {
+        m_DynamicSize = DM_ALIGN(m_DynamicSize, 16);
+        uintptr_t address = m_DynamicStart + m_DynamicSize;
+        m_DynamicSize += desc->m_Size;
+        assert(m_DryRun || address + desc->m_Size <= m_End);
+        return (char*)address;
     }
 
     void* LoadContext::AllocRepeated(const FieldDescriptor* field_desc, int count)
@@ -95,16 +94,13 @@ namespace dmDDF
         return ((uintptr_t) memory) - m_Start;
     }
 
-    void* LoadContext::GetPointer(uint32_t offset)
-    {
-        return (void*)(m_Start+offset);
-    }
-
-    void LoadContext::SetMemoryBuffer(char* buffer, int buffer_size, bool dry_run)
+    void LoadContext::SetMemoryBuffer(char* buffer, int buffer_size, bool dry_run, uint32_t dynamic_offset)
     {
         m_Start = (uintptr_t)buffer;
         m_Current = (uintptr_t)buffer;
         m_End = (uintptr_t)buffer + buffer_size;
+        m_DynamicStart = m_Start + dynamic_offset;
+        m_DynamicSize = 0;
         m_DryRun = dry_run;
         if (!dry_run)
         {
@@ -114,7 +110,7 @@ namespace dmDDF
 
     uint32_t LoadContext::GetDynamicTypeMemorySize()
     {
-        return m_DynamicTypeMemoryTotal;
+        return m_DynamicSize;
     }
 
     int LoadContext::GetMemoryUsage()
@@ -171,41 +167,5 @@ namespace dmDDF
             return 0;
         }
         return *info_ptr;
-    }
-
-    void* LoadContext::GetDynamicTypePointer(uint32_t offset)
-    {
-        return (void*)(m_Start + m_DynamicTypeOffset + offset);
-    }
-
-    void LoadContext::SetDynamicTypeBase(uint32_t offset)
-    {
-        m_DynamicTypeOffset = offset;
-    }
-
-    uint32_t LoadContext::AddDynamicMessageSize(uint32_t message_size)
-    {
-        if (m_DynamicOffsets.Full())
-        {
-            m_DynamicOffsets.OffsetCapacity(32);
-        }
-
-        // Dynamic submessages must keep the same alignment as regular message allocations.
-        m_DynamicTypeMemoryTotal = DM_ALIGN(m_DynamicTypeMemoryTotal, 16);
-        m_DynamicOffsets.Push(m_DynamicTypeMemoryTotal);
-
-        m_DynamicTypeMemoryTotal += message_size;
-
-        return m_DynamicTypeMemoryTotal;
-    }
-
-    uint32_t LoadContext::NextDynamicTypeOffset()
-    {
-        return m_DynamicOffsets[m_DynamicOffsetCursor++];
-    }
-
-    void LoadContext::ResetDynamicOffsetCursor()
-    {
-        m_DynamicOffsetCursor = 0;
     }
 }

@@ -77,6 +77,13 @@ namespace dmGraphics
         ((NullContext*)context)->m_UseAsyncTextureLoad = enabled;
     }
 
+    void TestSetBufferCreationFailures(HContext context, bool vertex, bool index)
+    {
+        NullContext* null_context = (NullContext*)context;
+        null_context->m_FailVertexBufferCreation = vertex;
+        null_context->m_FailIndexBufferCreation = index;
+    }
+
     uint32_t TestGetBeginFrameCount(HContext context)
     {
         return ((NullContext*)context)->m_BeginFrameCount;
@@ -85,6 +92,16 @@ namespace dmGraphics
     uint32_t TestGetFlipCount(HContext context)
     {
         return ((NullContext*)context)->m_FlipCount;
+    }
+
+    uint32_t TestGetAssetCount(HContext context)
+    {
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < context->m_AssetHandleContainer.Capacity(); ++i)
+        {
+            count += context->m_AssetHandleContainer.GetByIndex(i) != 0;
+        }
+        return count;
     }
 
     const void* TestGetMainFrameBufferData(HContext context, BufferType type)

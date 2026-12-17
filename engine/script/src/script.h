@@ -603,6 +603,20 @@ namespace dmScript
      */
     uint32_t GetUserType(lua_State* L, int user_data_index);
 
+    enum ScriptUserType
+    {
+        SCRIPT_TYPE_VECTOR3,
+        SCRIPT_TYPE_VECTOR4,
+        SCRIPT_TYPE_QUAT,
+        SCRIPT_TYPE_MATRIX4,
+        SCRIPT_TYPE_VECTOR,
+        SCRIPT_TYPE_HASH,
+        SCRIPT_TYPE_URL,
+        SCRIPT_TYPE_UNKNOWN,
+    };
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index);
+
     enum URLResolveResult
     {
         URL_RESOLVE_OK,
@@ -672,6 +686,29 @@ namespace dmScript
     /** Upon engine restart, the reference count should be reset
     */
     void ClearLuaRefCount();
+
+    // Internal component requests use this value in m_UserData2 to bypass script handlers.
+    const uintptr_t MESSAGE_SKIP_SCRIPT = UINTPTR_MAX;
+
+    // Instance-local references for callbacks kept in an owning component or queued message.
+    struct CallbackRef
+    {
+        lua_State* m_L;
+        int        m_ContextTableRef;
+        int        m_Callback;
+        uint32_t   m_ContextTableId;
+        uint32_t   m_UniqueScriptId;
+    };
+
+    // Transfer ownership with the message or release the references once with DestroyCallbackRef.
+    bool CreateCallbackRef(lua_State* L, int index, CallbackRef* callback);
+    void DestroyCallbackRef(CallbackRef* callback);
+
+    // The callback must be embedded in data. On success the message owns it until delivery or disposal.
+    dmMessage::Result PostCallbackMessage(const dmMessage::URL* sender, const dmMessage::URL* receiver, dmhash_t id, const CallbackRef* callback, const dmDDF::Descriptor* descriptor, const void* data, uint32_t size);
+
+    // Transfers a one-shot reference, or returns LUA_NOREF for a stale recipient or internal request.
+    int TakeMessageCallback(dmMessage::Message* message, uint32_t script_id);
 
     /** Gets the memory usage by lua (in kilobytes)
     * @param L lua state
