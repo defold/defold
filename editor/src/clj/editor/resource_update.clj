@@ -318,7 +318,7 @@
                              (coll/vals errors))
 
                   prerequisite-proj-paths
-                  (dependency-classifications/select dependency-classifications :editor-prerequisite)]
+                  (dependency-classifications/select dependency-classifications #{:editor-prerequisite})]
               (coll/reduce-> prerequisite-proj-paths result
                 (fn [result prerequisite-proj-path]
                   (update result prerequisite-proj-path coll/conj-set proj-path))))))]

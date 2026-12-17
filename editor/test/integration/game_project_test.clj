@@ -159,7 +159,7 @@
           prerequisite-proj-paths
           (fn prerequisite-proj-paths []
             (-> (g/node-value game-project :dependency-classifications)
-                (dependency-classifications/select :editor-prerequisite)
+                (dependency-classifications/select #{:editor-prerequisite})
                 (set)))]
       (is (= #{:editor-prerequisite}
              (dependency-classifications "/broken.properties")))
@@ -227,7 +227,7 @@
                 dependency-classifications
                 (g/node-value node-id :dependency-classifications)]
             (is (= expected
-                   (set (dependency-classifications/select dependency-classifications :editor-prerequisite))))
+                   (set (dependency-classifications/select dependency-classifications #{:editor-prerequisite}))))
             (is (= dependency-classifications (:dependency-classifications node-load-info)))))))
     (let [nested-project
           (test-util/resource-node project "/nested/game.project")

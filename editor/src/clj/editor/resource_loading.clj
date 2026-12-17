@@ -16,6 +16,7 @@
   (:require [dynamo.graph :as g]
             [editor.async :as ea]
             [editor.defold-project :as project]
+            [editor.dependency-classifications :as dependency-classifications]
             [editor.future :as future]
             [editor.localization :as localization]
             [editor.progress :as progress]
@@ -56,8 +57,11 @@
             (when (or (resource/loaded? resource)
                       (resource-node/loaded? @basis-ref node-id)
                       (not (:allow-unloaded-use resource-type)))
-              (coll/into-> (resource-node/referenced-proj-paths :all-dependencies node-id resource evaluation-context) []
-                (keep nodes-by-resource-path)))))
+              (let [referenced-proj-paths
+                    (resource-node/referenced-proj-paths
+                      dependency-classifications/all node-id resource evaluation-context)]
+                (coll/into-> referenced-proj-paths []
+                  (keep nodes-by-resource-path))))))
 
         root-node-ids (coll/into-> root-proj-paths [] (keep nodes-by-resource-path))
         required-node-ids (g/required-shell-node-ids @basis-ref required-endpoints)

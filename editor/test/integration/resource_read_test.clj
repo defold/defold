@@ -398,9 +398,11 @@
       (is (= expected (g/node-value node-id :dependency-classifications)))
       (is (g/shell-node? (g/node-by-id node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (doseq [dependency-purview [:all-dependencies :only-prerequisites]]
+        (doseq [selected-classifications [#{:editor-prerequisite}
+                                          #{:dependency :editor-dependency}
+                                          dependency-classifications/all]]
           (let [proj-paths
-                (resource-node/referenced-proj-paths dependency-purview node-id resource evaluation-context)]
+                (resource-node/referenced-proj-paths selected-classifications node-id resource evaluation-context)]
             (is (= {"/nested/target.go" 1 "/nested/other.go" 1}
                    (frequencies proj-paths)))))))))
 
@@ -700,8 +702,8 @@
           (is (= {:value 42} (g/node-value node-id :source-value evaluation-context)))
           (is (nil? (resource-io/evaluate-or-read-save-value! node-id evaluation-context))))))))
 
-;; Both dependency purviews follow prerequisite chains. The :all-dependencies
-;; purview also reaches referencers across a dependency-only link.
+;; Apply the selection at every step. Only a selection that includes both
+;; dependencies and prerequisites can follow the entire mixed chain.
 (deftest materialize-resource-referencers-test
   (call-with-prerequisite-project
     {"/target.prereq" {:value 42}
@@ -713,18 +715,26 @@
      "/broken.prereq" {:fail true}}
     test-dependencies-fn
     (fn check-materialized-referencers [project _workspace load-fn-calls]
-      (let [target-resource (resource-node/resource (test-util/resource-node project "/target.prereq"))]
+      (let [target-resource
+            (resource-node/resource (test-util/resource-node project "/target.prereq"))
+
+            materialize-referencers!
+            (fn materialize-referencers! [selected-classifications]
+              (g/with-auto-evaluation-context evaluation-context
+                (resource-node/materialize-resource-referencers!
+                  selected-classifications project [target-resource] evaluation-context)))]
+        (materialize-referencers! #{})
         (is (= [] @load-fn-calls))
-        (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
+        (materialize-referencers! #{:editor-prerequisite})
         (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq"] @load-fn-calls))
         (doseq [proj-path ["/dependency-only.prereq" "/mixed-chain.prereq" "/unrelated.prereq" "/broken.prereq"]]
           (is (not (resource-node/loaded? (test-util/resource-node project proj-path)))))
-        (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context))
+        (materialize-referencers! #{:editor-prerequisite})
         (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq"] @load-fn-calls))
-        (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers! :all-dependencies project [target-resource] evaluation-context))
+        (materialize-referencers! #{:dependency})
+        (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq" "/dependency-only.prereq"]
+               @load-fn-calls))
+        (materialize-referencers! dependency-classifications/all)
         (is (= ["/target.prereq" "/direct.prereq" "/transitive.prereq" "/dependency-only.prereq" "/mixed-chain.prereq"]
                @load-fn-calls))))))
 
@@ -777,10 +787,18 @@
             (is (= ["/prerequisite.custompaths" "/cold.custompaths"] @loads))
             (is (g/shell-node? (g/node-by-id (test-util/resource-node project "/dependency.custompaths"))))
             (g/with-auto-evaluation-context evaluation-context
-              (is (= ["/prerequisite.custompaths"]
-                     (vec (resource-node/referenced-proj-paths :only-prerequisites node-id resource evaluation-context))))
-              (is (= #{"/dependency.custompaths" "/prerequisite.custompaths"}
-                     (into #{} (resource-node/referenced-proj-paths :all-dependencies node-id resource evaluation-context)))))))))))
+              (let [referenced-proj-paths
+                    (fn referenced-proj-paths [selected-classifications]
+                      (into #{}
+                            (resource-node/referenced-proj-paths
+                              selected-classifications node-id resource evaluation-context)))]
+                (is (= #{} (referenced-proj-paths #{})))
+                (is (= #{"/prerequisite.custompaths"}
+                       (referenced-proj-paths #{:editor-prerequisite})))
+                (is (= #{"/dependency.custompaths"}
+                       (referenced-proj-paths #{:editor-dependency})))
+                (is (= #{"/dependency.custompaths" "/prerequisite.custompaths"}
+                       (referenced-proj-paths dependency-classifications/all)))))))))))
 
 ;; Unrelated file changes preserve the combined cache. Editing the source
 ;; discovers its new references using the current workspace snapshot.
@@ -1058,7 +1076,7 @@
                 ;; Prerequisite discovery caches the read without loading it.
                 (g/with-auto-evaluation-context evaluation-context
                   (resource-node/materialize-resource-referencers!
-                    :only-prerequisites project [resource] evaluation-context))
+                    #{:editor-prerequisite} project [resource] evaluation-context))
                 (is (instance? ShellNode (g/node-by-id (g/now) node-id)))
                 (is (= source-value (g/node-value node-id :source-value)))
                 (is (= disk-sha256 (g/node-value node-id :disk-sha256)))
@@ -1150,7 +1168,8 @@
                 (dotimes [_ 2]
                   (log/without-logging
                     (g/with-auto-evaluation-context evaluation-context
-                      (resource-node/materialize-resource-referencers! :only-prerequisites project [target-resource] evaluation-context)))
+                      (resource-node/materialize-resource-referencers!
+                        #{:editor-prerequisite} project [target-resource] evaluation-context)))
                   (is (= #{"/resources/target.readcache" "/resources/referencer.readcache"}
                          (into #{} (coll/keys @load-infos))))
                   (doseq [[proj-path source-value] contents]
@@ -1216,10 +1235,12 @@
       (test-util/prop! component-node-id :path {:resource replacement-resource :overrides []})
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (resource-node/materialize-resource-referencers! :only-prerequisites project [original-resource] evaluation-context))
+        (resource-node/materialize-resource-referencers!
+          #{:editor-prerequisite} project [original-resource] evaluation-context))
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (resource-node/materialize-resource-referencers! :only-prerequisites project [replacement-resource] evaluation-context))
+        (resource-node/materialize-resource-referencers!
+          #{:editor-prerequisite} project [replacement-resource] evaluation-context))
       (is (resource-node/loaded? container-node-id)))))
 
 ;; A trailing slash must neither hide valid dependencies nor allow an existing
@@ -1270,6 +1291,7 @@
          "/empty.prereq" {:dependencies [""]}
          "/non-string.prereq" {:dependencies [42]}
          "/non-set.prereq" {:result {"/target.prereq" [:dependency]}}
+         "/empty-set.prereq" {:result {"/target.prereq" #{}}}
          "/unknown.prereq" {:result {"/target.prereq" #{:unknown}}}}]
     (call-with-prerequisite-project
       (assoc invalid "/valid.prereq" {:dependencies ["/objects/" "/target.prereq"]
@@ -1292,7 +1314,7 @@
         (is (= ["/valid.prereq"] @load-fn-calls))))))
 
 ;; Validate each scanner's result before fixed editor dependencies or an
-;; enclosing game object can turn an invalid nil result into a valid map.
+;; enclosing game object can hide a nil result or an empty classification set.
 (deftest invalid-merged-dependency-classifications-test
   (test-util/with-temp-project-content {}
     (doseq [[ext editor-dependencies] [["fixed" ["/fixed.go"]] ["embedded" nil]]]
@@ -1305,8 +1327,10 @@
                      (edn/read-string (slurp input)))
           :write-fn pr-str
           :editor-dependencies editor-dependencies
-          :dependencies-fn (constantly nil))))
+          :dependencies-fn (fn dependencies-fn [_read-opts _resource source-value]
+                             (:result source-value)))))
     (test-util/write-file-resource! workspace "/bad.fixed" {})
+    (test-util/write-file-resource! workspace "/empty-set.fixed" {:result {"/fixed.go" #{}}})
     (test-util/write-file-resource! workspace "/bad.go"
       {:embedded-components [{:id "broken" :type "embedded" :data {}}]})
     (test-util/write-file-resource! workspace "/good.go" {})
@@ -1314,13 +1338,14 @@
     (let [read-opts (workspace/make-read-opts (g/now) workspace)
 
           resources
-          (mapv (:proj-path->resource read-opts) ["/bad.fixed" "/bad.go" "/good.go"])
+          (mapv (:proj-path->resource read-opts) ["/bad.fixed" "/empty-set.fixed" "/bad.go" "/good.go"])
 
-          [fixed embedded good]
+          [fixed empty-set embedded good]
           (read-node-load-infos-without-graph-queries read-opts resources)
 
           exception-keys [:dependency-error :user-data :exception]]
       (is (instance? IllegalArgumentException (get-in fixed exception-keys)))
+      (is (instance? IllegalArgumentException (get-in empty-set exception-keys)))
       (is (instance? IllegalArgumentException (ex-cause (get-in embedded exception-keys))))
       (is (= {} (:dependency-classifications good))))))
 

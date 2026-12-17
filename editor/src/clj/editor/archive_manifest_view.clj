@@ -130,7 +130,7 @@
               (coll/into-> (:collection-instances collection-desc) #{}
                 (map :collection))))]
       (-> dependency-classifications
-          (dependency-classifications/select :dependency)
+          (dependency-classifications/select #{:dependency})
           (coll/into-> []
             (remove collection-instance-proj-paths))))))
 

@@ -270,7 +270,7 @@ ordinary paths."
                         Both order resources already selected for loading.
                         :editor-prerequisite requires the referenced node to
                         load first, even if it would otherwise remain a shell.
-                        Each proj-path can have any combination of these
+                        Each proj-path must have at least one of these
                         classifications. See make-read-opts.
     :editor-dependencies a vector of proj-paths to add as :editor-dependency
                         alongside the results of :dependencies-fn.

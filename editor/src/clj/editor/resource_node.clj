@@ -303,28 +303,24 @@
    (some->> (owner-resource-node-id basis node-id)
             (resource basis))))
 
-(defn referenced-proj-paths [dependency-purview node-id resource evaluation-context]
+(defn referenced-proj-paths [selected-classifications node-id resource evaluation-context]
   (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
 
         dependency-classifications
         (resource-io/with-error-translation resource node-id :dependency-classifications
           (g/node-value node-id :dependency-classifications evaluation-context))]
     (when-not (g/error? dependency-classifications)
-      (case dependency-purview
-        :only-prerequisites
-        (dependency-classifications/select dependency-classifications :editor-prerequisite)
-
-        :all-dependencies
-        (coll/keys dependency-classifications)))))
+      (dependency-classifications/select dependency-classifications selected-classifications))))
 
 (defn materialize-resource-referencers!
   "Materializes direct and transitive referencers of the supplied resources.
 
-  :only-prerequisites follows references classified as :editor-prerequisite.
-  :all-dependencies follows every classified reference."
-  [dependency-purview project resources {:keys [basis-ref] :as evaluation-context}]
-  {:pre [(#{:only-prerequisites :all-dependencies} dependency-purview)]}
-  (when-not (coll/empty? resources)
+  Follows references matching any of the selected classifications. Pass
+  dependency-classifications/all to follow every reference."
+  [selected-classifications project resources {:keys [basis-ref] :as evaluation-context}]
+  {:pre [(dependency-classifications/classifications-set? selected-classifications)]}
+  (when-not (or (coll/empty? selected-classifications)
+                (coll/empty? resources))
     (let [basis @basis-ref
           workspace (resource/workspace (first resources))
 
@@ -342,7 +338,7 @@
                         (not (resource/loaded? resource)))
                   proj-path->referencing-resource-node-ids
                   (let [referenced-proj-paths
-                        (referenced-proj-paths dependency-purview resource-node-id resource evaluation-context)]
+                        (referenced-proj-paths selected-classifications resource-node-id resource evaluation-context)]
                     (coll/reduce-> referenced-proj-paths proj-path->referencing-resource-node-ids
                       (fn [proj-path->referencing-resource-node-ids referenced-proj-path]
                         (update proj-path->referencing-resource-node-ids referenced-proj-path coll/conj-vector resource-node-id))))))))
@@ -363,12 +359,12 @@
 
 (defn materialize-owner-resource-referencers!
   "Applies materialize-resource-referencers! to the owner resource of node-id."
-  [dependency-purview node-id evaluation-context]
+  [selected-classifications node-id evaluation-context]
   (let [basis @(:basis-ref evaluation-context)
         project (g/graph-value basis :project-id) ; Can't call project/get-project, since they depend on us.
         owner-resource (owner-resource basis node-id)]
     (when owner-resource
-      (materialize-resource-referencers! dependency-purview project [owner-resource] evaluation-context))))
+      (materialize-resource-referencers! selected-classifications project [owner-resource] evaluation-context))))
 
 (defn sha256-or-throw
   ^String [resource-node-id evaluation-context]

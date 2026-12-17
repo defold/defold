@@ -50,7 +50,7 @@ If your Protobuf-based `resource-type` reads defaults, the `save-value` output o
 
 Some resources need data from other nodes before they can load. The editor discovers these references when it reads a batch of files or materializes a shell.
 
-The resource type's `:dependencies-fn` takes `read-opts`, the owning resource and the source value. It returns a map from each referenced `proj-path` to a set of classifications. A `proj-path` starts with `/` at the project root. For example, if `/levels/main.collection` references `player.go`, the scanner resolves that relative reference against the owning collection and reports `{"/levels/player.go" #{:dependency :editor-prerequisite}}`.
+The resource type's `:dependencies-fn` takes `read-opts`, the owning resource and the source value. It returns a map from each referenced `proj-path` to a non-empty set of classifications. A resource with no references returns `{}`. A `proj-path` starts with `/` at the project root. For example, if `/levels/main.collection` references `player.go`, the scanner resolves that relative reference against the owning collection and reports `{"/levels/player.go" #{:dependency :editor-prerequisite}}`.
 
 The default Protobuf scanner finds dependencies in fields tagged `[(resource) = true]`. Scanners for resources with embedded content merge the classifications for each `proj-path`.
 
@@ -64,7 +64,9 @@ The `editor.dependency-classifications` namespace provides helpers for working w
 
 - `(dependency-classifications/add classifications :editor-prerequisite proj-paths)` adds `:editor-prerequisite` to each supplied `proj-path`, preserving its existing classifications.
 - `(dependency-classifications/scan read-opts dependencies-fn owner-resource source-value)` calls a resource type's scanner and validates its result before you merge it with other classifications.
-- `(dependency-classifications/select classifications :dependency :editor-dependency)` returns an eduction of the `proj-paths` with either classification.
+- `(dependency-classifications/select classifications #{:dependency :editor-dependency})` returns a reducible (`IReduceInit`) that yields each `proj-path` with either classification once. Consume the result with `into` or `reduce` with an initial value.
+
+The editor uses sets to choose which references to follow. For example, pushing down overrides follows `#{:editor-prerequisite}`. Moving files and loading resources use `dependency-classifications/all` to follow every recorded path. An empty selection follows no references.
 
 The editor calls each resource type's `:load-fn` in load order, passing the shared `load-opts` and that resource's `node-load-info`. The loader returns transaction steps that can set properties, establish connections and create sub-nodes owned by the `ResourceNode`. If dependency discovery fails, the editor records a `:dependency-error` and skips the loader because its prerequisites are unknown.
 

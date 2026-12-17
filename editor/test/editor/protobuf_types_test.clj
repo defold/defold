@@ -369,11 +369,15 @@
           (is (some? dependencies-fn) (format "%s has no dependencies-fn" proj-path))
           (is (some? expected-dependencies) proj-path)
           (is (some? expected-editor-dependencies) proj-path)
-          (is (= (sort expected-dependencies)
-                 (sort (dependency-classifications/select dependency-classifications :dependency)))
+          (is (= (frequencies expected-dependencies)
+                 (-> dependency-classifications
+                     (dependency-classifications/select #{:dependency})
+                     (frequencies)))
               proj-path)
-          (is (= (sort expected-editor-dependencies)
-                 (sort (dependency-classifications/select dependency-classifications :editor-dependency)))
+          (is (= (frequencies expected-editor-dependencies)
+                 (-> dependency-classifications
+                     (dependency-classifications/select #{:editor-dependency})
+                     (frequencies)))
               proj-path))))))
 
 (deftest load-order-sanity
@@ -435,8 +439,8 @@
                   {:keys [source-value]}
                   (project/read-node-load-info read-opts node-id resource)]
               (is (some? dependencies-fn) (format "%s has no dependencies-fn" proj-path))
-              (is (= (sort (non-broken-dependencies proj-path))
-                     (sort (dependency-classifications/select
-                             (dependencies-fn read-opts resource source-value)
-                             :dependency)))
+              (is (= (frequencies (non-broken-dependencies proj-path))
+                     (-> (dependencies-fn read-opts resource source-value)
+                         (dependency-classifications/select #{:dependency})
+                         (frequencies)))
                   proj-path))))))))

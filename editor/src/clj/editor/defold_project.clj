@@ -272,7 +272,7 @@
     :dependency-classifications entry will be omitted.
 
   :dependency-classifications (optional)
-    A map from proj-path to the set of classifications reported by the
+    A map from proj-path to the non-empty set of classifications reported by the
     resource type's :dependencies-fn. See workspace/register-resource-type.
     Resource types without a :read-fn pass nil as the source-value."
   [read-opts node-id resource]
@@ -398,7 +398,7 @@
                     (old-node-id->dependency-classifications node-id))
 
                   dependency-proj-paths
-                  (dependency-classifications/select dependency-classifications :dependency :editor-dependency)]
+                  (dependency-classifications/select dependency-classifications #{:dependency :editor-dependency})]
               (coll/into-> dependency-proj-paths []
                 (keep node-ids-by-proj-path)))))
 
@@ -682,7 +682,7 @@
             (assoc-in [:user-data :dependency-classifications] dependency-classifications))))))
 
 (defn- node-load-info->prerequisite-proj-paths [{:keys [dependency-classifications]}]
-  (dependency-classifications/select dependency-classifications :editor-prerequisite))
+  (dependency-classifications/select dependency-classifications #{:editor-prerequisite}))
 
 (defn- check-missing-load-prerequisites [basis {:keys [node-id resource] :as node-load-info} proj-path->resource]
   (let [[missing-proj-path missing-resource]
@@ -1157,7 +1157,8 @@
               (keep (partial workspace/find-resource basis workspace))
               resource/xform-recursive-resources
               (remove resource/folder?))]
-        (resource-node/materialize-resource-referencers! :all-dependencies project moved-resources evaluation-context)))))
+        (resource-node/materialize-resource-referencers!
+          dependency-classifications/all project moved-resources evaluation-context)))))
 
 (defn code-preprocessors
   ([project]

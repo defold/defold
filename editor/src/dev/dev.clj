@@ -1417,7 +1417,7 @@
          (fn [[referencing-proj-path {:keys [dependency-classifications resource]}]]
            (when (scan-resource? resource)
              (coll/into->
-               (dependency-classifications/select dependency-classifications :dependency :editor-dependency)
+               (dependency-classifications/select dependency-classifications #{:dependency :editor-dependency})
                :eduction
                (map #(pair % referencing-proj-path))))))
        (distinct)))))
@@ -1463,8 +1463,7 @@
                (fn [[proj-path node-load-info]]
                  (some->> (dependency-classifications/select
                             (:dependency-classifications node-load-info)
-                            :dependency
-                            :editor-dependency)
+                            #{:dependency :editor-dependency})
                           (into (sorted-set)
                                 (filter include-dependency-proj-path?))
                           (coll/not-empty)

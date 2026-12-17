@@ -20,7 +20,8 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
-(def ^:private valid-classifications
+(def all
+  "The set of all dependency classifications."
   #{:dependency
     :editor-dependency
     :editor-prerequisite})
@@ -29,15 +30,16 @@
   "Returns true if the supplied value is a classification that can be applied to
   a proj-path in a dependency-classifications map."
   [value]
-  (contains? valid-classifications value))
+  (contains? all value))
 
-(defn- classifications-set?
+(defn classifications-set?
+  "Returns true if value is a set of valid dependency classifications."
   [value]
   (and (set? value)
        (coll/every? classification? value)))
 
 (defn dependency-classifications?
-  "Returns true if the supplied value is a dependency-classifications map."
+  "Returns true for a map from proj-paths to non-empty classification sets."
   [value]
   (and (map? value)
        (coll/every?
@@ -46,19 +48,21 @@
            ;; such as "/objects/" so loading can diagnose missing prerequisites.
            (and (string? proj-path)
                 (string/starts-with? proj-path "/")
-                (classifications-set? classifications-set)))
+                (classifications-set? classifications-set)
+                (coll/not-empty classifications-set)))
          value)))
 
 (defn scan
   "Calls a resource type's :dependencies-fn and validates its result.
 
-  Validate each result before merging, since a merge can hide a nil result."
+  Validate each result before merging, since a merge can hide a nil result
+  or an empty classification set."
   [read-opts dependencies-fn owner-resource source-value]
   (let [result (dependencies-fn read-opts owner-resource source-value)]
     (if (dependency-classifications? result)
       result
       (throw (IllegalArgumentException.
-               "Expected :dependencies-fn to return a map from proj-paths starting with '/' to sets of dependency classification keywords.")))))
+               "Expected :dependencies-fn to return a map from proj-paths starting with '/' to non-empty sets of dependency classification keywords.")))))
 
 (defn add
   "Adds the supplied classification to each proj-path in proj-paths.
@@ -70,14 +74,22 @@
       (update result proj-path coll/conj-set classification))))
 
 (defn select
-  "Returns an eduction that includes all proj-paths that match any of the
-  selected-classifications."
-  [dependency-classifications & selected-classifications]
-  {:pre [(coll/every? classification? selected-classifications)]}
-  (if (or (coll/empty? dependency-classifications)
-          (coll/empty? selected-classifications))
+  "Returns a reducible of proj-paths matching any selected classification.
+
+  Pass dependency-classifications/all to select every path or #{} for none.
+  Consume the result with into or reduce with an initial value."
+  [dependency-classifications selected-classifications]
+  {:pre [(classifications-set? selected-classifications)]}
+  (cond
+    (or (coll/empty? dependency-classifications)
+        (coll/empty? selected-classifications))
     e/empty-eduction
+
+    (= all selected-classifications)
+    (coll/keys dependency-classifications)
+
+    :else
     (coll/into-> dependency-classifications :eduction
       (keep (fn [[proj-path classifications-set]]
-              (when (coll/some classifications-set selected-classifications)
+              (when (coll/some selected-classifications classifications-set)
                 proj-path))))))
