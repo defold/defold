@@ -165,6 +165,8 @@ namespace dmGameObject
     /*#
      * Optional check before creating an instance of a registered component type.
      * Returning false cancels creation and rolls back earlier components on the object.
+     * Reload also checks replacement types before publishing a live prototype, so
+     * the check must be safe to repeat and must not allocate component state.
      * @param context Registered owner context
      * @param component_index Actual component registration index
      * @return True to run the component's create callback

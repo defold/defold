@@ -222,7 +222,8 @@ void RenderCollection(dmRender::HRenderContext render_context, dmGameObject::HCo
 typedef InlineRenderTest<MaterialComponentTest> InlineMaterialTest;
 typedef InlineRenderTest<MiscComponentTest> InlineDispatchTest;
 
-void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes);
+void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                          dmRender::SortOrder sort_order = dmRender::SORT_BACK_TO_FRONT);
 void* GetSpriteRenderState(dmRender::HRenderContext context);
 
 #endif // DM_TEST_GAMESYS_PRIVATE_H

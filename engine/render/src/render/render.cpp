@@ -794,6 +794,8 @@ namespace dmRender
         return false;
     }
 
+    static void SortRenderListByUserData(const RenderListEntry* entries, uint32_t* indices, uint32_t count);
+
     // Compute new sort values for everything that matches tag_mask
     static void MakeSortBuffer(HRenderContext context, uint32_t tag_count, dmhash_t* tags, SortOrder sort_order, bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
     {
@@ -909,6 +911,7 @@ namespace dmRender
             {
                 const RenderListSpan& span = context->m_RenderListScratch.m_Spans[s];
                 uint32_t              index_offset = span.m_Dispatch != 0 ? 0 : num_persistent;
+                uint32_t              start = context->m_RenderListScratch.m_SortBuffer.Size();
                 for (uint32_t i = 0; i < span.m_Count; ++i)
                 {
                     uint32_t         idx = span.m_Indices[i] + index_offset;
@@ -936,6 +939,14 @@ namespace dmRender
                     sort_values[idx].m_Dispatch = entry->m_Dispatch;
                     context->m_RenderListScratch.m_SortBuffer.Push(idx);
                     dispatch_used[entry->m_Dispatch] = true;
+                }
+
+                // Restore submission order before splitting batches. SORT_NONE uses
+                // it directly, and the stable depth sort retains it for equal keys.
+                if (span.m_Dispatch && context->m_RenderItemDispatches[span.m_Dispatch]->m_OrderByUserData)
+                {
+                    dmArray<uint32_t>& buffer = context->m_RenderListScratch.m_SortBuffer;
+                    SortRenderListByUserData(entries, buffer.Begin() + start, buffer.Size() - start);
                 }
             }
         }
@@ -998,10 +1009,14 @@ namespace dmRender
         const RenderListEntry* m_Entries;
     };
 
+    static void SortRenderListByUserData(const RenderListEntry* entries, uint32_t* indices, uint32_t count)
+    {
+        RenderListUserDataSorter sort = { entries };
+        StableSortRenderListIndices(indices, count, sort);
+    }
+
     void SortRenderListBatchByUserData(const RenderListDispatchParams& params)
     {
-        RenderListUserDataSorter sort;
-        sort.m_Entries = params.m_Buf;
         const RenderListSortValue* values = params.m_Context->m_RenderListScratch.m_SortValues.Begin();
         uint32_t* begin = params.m_Begin;
         while (begin != params.m_End)
@@ -1012,7 +1027,7 @@ namespace dmRender
                 ++end;
             }
 
-            StableSortRenderListIndices(begin, end - begin, sort);
+            SortRenderListByUserData(params.m_Buf, begin, end - begin);
             begin = end;
         }
     }

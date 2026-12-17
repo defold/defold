@@ -352,6 +352,9 @@ namespace dmRender
         // RENDERLIST_INVALID_DISPATCH before submission; reset by RenderListBegin().
         HRenderListDispatch m_FrameDispatch;
 
+        // Restore logical submission order in the draw scratch buffer, leaving the slot cache intact.
+        bool m_OrderByUserData;
+
         // Rebuild m_SortIndices and m_Ranges from m_EnabledItems before the next draw.
         // Initially true; also set when the pending-edit queue overflows. Transform,
         // bounds and camera changes do not require rebuilding this membership/tag cache.

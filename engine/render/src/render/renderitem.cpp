@@ -101,7 +101,7 @@ namespace dmRender
         SubmitRenderListDispatch(context, dispatch, RENDERLIST_INVALID_DISPATCH);
     }
 
-    void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved)
+    void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved, bool order_by_user_data)
     {
         assert(dispatch < context->m_RenderItemDispatches.Size() && context->m_RenderItemDispatches[dispatch]);
         RenderItemDispatch& registration = *context->m_RenderItemDispatches[dispatch];
@@ -110,6 +110,7 @@ namespace dmRender
             return;
         }
 
+        registration.m_OrderByUserData = order_by_user_data;
         const RenderListDispatch& d = registration.m_Dispatch;
         dmArray<HRenderItemDispatch>& submitted = context->m_SubmittedRenderItemDispatches;
         if (reserved == RENDERLIST_INVALID_DISPATCH)

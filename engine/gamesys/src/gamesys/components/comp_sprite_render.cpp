@@ -1241,9 +1241,6 @@ namespace dmGameSystem
             {
                 assert(params.m_Operation == dmRender::RENDER_LIST_OPERATION_BATCH);
 
-                // A slot can hold a different sprite after deletion or disabling.
-                // Only break ties within the batch, preserving the pass's depth order.
-                dmRender::SortRenderListBatchByUserData(params);
                 RenderBatch(state, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
             }
         }
@@ -1361,7 +1358,7 @@ namespace dmGameSystem
                                    transform.m_FlipHorizontal ? -pivot_x : pivot_x,
                                    transform.m_FlipVertical ? -pivot_y : pivot_y);
 
-            // Sort ties by the sprite's logical order in the high bits. The low
+            // Store the sprite's logical order in the high bits. The low
             // bits still index the dense item array used to generate vertices.
             uint32_t order = order_base + transform.m_RenderOrder;
             state->m_NextOrder = dmMath::Max(state->m_NextOrder, order + 1);
@@ -1466,7 +1463,7 @@ namespace dmGameSystem
             ResizeSpriteBuffers(renderer, context);
         }
 
-        dmRender::SubmitRenderListDispatch(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch);
+        dmRender::SubmitRenderListDispatch(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch, true);
         DM_PROPERTY_ADD_U32(rmtp_Sprite, count);
         return dmRender::RENDER_FRAME_OK;
     }

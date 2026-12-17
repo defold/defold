@@ -658,6 +658,61 @@ class CapturedSpriteTest : public SpriteTest
 
 };
 
+class CapturedResourceTest : public CapturedSpriteTest
+{
+    public:
+    CapturedResourceTest()
+    {
+        SetContentFolder("resource");
+    }
+
+};
+
+// Reject a legacy renderer before replacing a live prototype. Its original
+// sprite components must still be accessible, drawable and safe to destroy.
+TEST_F(CapturedResourceTest, RejectLegacyPrototypeReload)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/resource/sprite.goc";
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, path, dmHashString64("/sprites"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    dmhash_t sprite_id = dmHashString64("sprite_1_1");
+    void* sprite = GetSpriteComponent(go, sprite_id);
+
+    void* data;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/resource/tilemap.goc", &data, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), data, size);
+    free(data);
+    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, result);
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64("/resource/tilemap.tilemapc")));
+    ASSERT_EQ(sprite, GetSpriteComponent(go, sprite_id));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A loaded prototype without live instances can still be reloaded. The
+// renderer restriction applies when its components would actually be created.
+TEST_F(CapturedResourceTest, ReloadUnusedLegacyPrototype)
+{
+    const char* path = "/resource/tilemap.goc";
+    void* prototype;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, &prototype));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, path, 0));
+    dmResource::Release(m_Factory, prototype);
+}
+
 // Destroy the component and its attribute pool entry before drawing. The frame
 // must still produce the original world transform and vertex colors.
 TEST_F(CapturedSpriteTest, DrawAfterDeletion)
@@ -773,6 +828,51 @@ TEST_F(CapturedSpriteTest, SpriteOrderAfterDeletion)
     ASSERT_TRUE(Draw());
     ASSERT_NE(first, dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0));
 
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// SORT_NONE must keep surviving sprites in submission order across depths
+// and batch keys when deleting the first sprite moves the last into its slot.
+TEST_F(SpriteTest, UnsortedSpriteOrderAfterDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const float depths[] = { 0, 2, 1, 3 };
+    dmGameObject::HInstance sprites[DM_ARRAY_SIZE(depths)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        const char* path = i == 2 ? "/sprite/textureless.goc" : "/sprite/valid_sprite.goc";
+        sprites[i] = Spawn(m_Factory, m_Collection, path, i + 1, 0, Point3(i + 1, 0, depths[i]), Quat::identity(), Vector3(1));
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+    }
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    dmGameObject::Delete(m_Collection, sprites[0], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGraphics::ResetDrawCount();
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        ASSERT_EQ((float)(i + 2), dmRender::TestGetRenderListEntry(m_RenderContext, index).m_WorldPosition.getX());
+    }
+
+    // The textureless sprite separates the two otherwise batchable sprites.
+    ASSERT_EQ(3u, dmGraphics::GetDrawCount());
+    dmGameObject::Delete(m_Collection, sprites[2], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    // The remaining sprites share a batch but have different depths.
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGraphics::ResetDrawCount();
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+    ASSERT_EQ(2.0f, dmRender::TestGetRenderListEntry(m_RenderContext, first).m_WorldPosition.getX());
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

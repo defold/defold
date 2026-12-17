@@ -187,6 +187,30 @@ namespace dmGameObject
         return dmResource::RESULT_OK;
     }
 
+    // Only live instances will run component creation during reload. A prototype
+    // held by a factory can still be loaded and replaced without spawning it.
+    static bool HasPrototypeInstances(Register* regist, const Prototype* prototype)
+    {
+        DM_MUTEX_SCOPED_LOCK(regist->m_Mutex);
+        for (uint32_t i = 0; i < regist->m_Collections.Size(); ++i)
+        {
+            const Collection* collection = regist->m_Collections[i];
+            for (uint32_t depth = 0; depth < MAX_HIERARCHICAL_DEPTH; ++depth)
+            {
+                const dmArray<uint32_t>& level = collection->m_LevelIndices[depth];
+                for (uint32_t j = 0; j < level.Size(); ++j)
+                {
+                    if (collection->m_Instances[level[j]]->m_PrototypeIndex == prototype->m_Index)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     static dmResource::Result ResGameObjectRecreate(const dmResource::ResourceRecreateParams* params)
     {
         Register* regist = (Register*) params->m_Context;
@@ -196,13 +220,30 @@ namespace dmGameObject
         {
             return dmResource::RESULT_FORMAT_ERROR;
         }
+
+        Prototype* proto = (Prototype*)ResourceDescriptorGetResource(params->m_Resource);
         Prototype* temp = new Prototype();
         dmResource::Result r = AcquireResources(params->m_Factory, regist, proto_desc, temp, params->m_Filename);
+
+        // Instance reload callbacks run after publication and cannot reject the
+        // swap. Check every incoming type while the old components are intact.
+        const ComponentWorldCallbacks& callbacks = regist->m_ComponentWorldCallbacks;
+        if (r == dmResource::RESULT_OK && callbacks.m_CanCreate && HasPrototypeInstances(regist, proto))
+        {
+            for (uint32_t i = 0; i < temp->m_ComponentCount; ++i)
+            {
+                if (!callbacks.m_CanCreate(callbacks.m_Context, temp->m_Components[i].m_TypeIndex))
+                {
+                    r = dmResource::RESULT_NOT_SUPPORTED;
+                    break;
+                }
+            }
+        }
+
         // The old metadata needs its own slot while instance reload callbacks run.
         if (r == dmResource::RESULT_OK && !RegisterPrototype(regist, temp))
             r = dmResource::RESULT_OUT_OF_RESOURCES;
         if (dmResource::RESULT_OK == r) {
-            Prototype* proto = (Prototype*) ResourceDescriptorGetResource(params->m_Resource);
             Prototype::Component* c = proto->m_Components;
             uint32_t i = proto->m_ComponentCount;
             proto->m_Components = temp->m_Components;

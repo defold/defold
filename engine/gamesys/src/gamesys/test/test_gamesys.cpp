@@ -2505,7 +2505,8 @@ void RenderCollection(dmRender::HRenderContext render_context, dmGameObject::HCo
 
 // Record the requested passes into a single frame, so all of them share the
 // same sprite inputs. Tests drive simulation and PostUpdate separately.
-void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes)
+void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                          dmRender::SortOrder sort_order)
 {
     dmRender::HRenderContext renderer = context->m_Params.m_RenderContext;
     dmGameSystem::HComponentRenderContext components = context->m_ComponentRenderContext;
@@ -2515,7 +2516,7 @@ void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollect
 
     dmRender::HRenderFrameStorage frame = dmGameSystem::GetComponentRenderFrame(components);
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(renderer)));
-    dmRender::Command draw(dmRender::COMMAND_TYPE_DRAW, 0, 0, (uint64_t)frustum, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::Command draw(dmRender::COMMAND_TYPE_DRAW, 0, 0, (uint64_t)frustum, sort_order);
     dmRender::Command recorded(dmRender::COMMAND_TYPE_DRAW);
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderCommand(renderer, frame, draw, &recorded, 0, false, false));
     for (uint32_t i = 0; i < passes; ++i)
