@@ -103,7 +103,9 @@ resets visibility rather than inheriting the previous pass's result.
 
 ### GPU model culling
 
-GPU-driven instancing is enabled by default for eligible models. The GPU prepares instance data for indexed indirect draws and culls instances when the render pass supplies a frustum. Set `gpu_driven_instancing = 0` under `[render]` in `game.project` or pass `--config=render.gpu_driven_instancing=0` to use CPU culling and direct draws. Metal, Vulkan, WebGPU and DirectX 12 support this path on devices with compute shaders, storage buffers and indirect drawing.
+GPU-driven instancing is enabled by default for eligible models. The GPU prepares instance data for indexed indirect draws and culls instances when the render pass supplies a frustum. Set `gpu_driven_instancing = 0` under `[render]` in `game.project` or pass `--config=render.gpu_driven_instancing=0` to use CPU culling and direct draws.
+
+Metal, Vulkan, WebGPU, DirectX 12, OpenGL 4.3+ and OpenGL ES 3.1+ support this path on devices with compute shaders, storage buffers and indirect drawing. The renderer falls back to CPU culling if the compute stage cannot bind all five storage buffers. macOS OpenGL 4.1, WebGL 1 and WebGL 2 also use CPU culling.
 
 The renderer embeds `engine/render/content/culling_instances.cp` and initializes it in `render_gpu_culling.cpp`. Eligible models use indexed geometry, local vertex space and instance attributes containing only world or normal matrices. Skinned models, morph targets, animation data and dynamic vertex attributes use CPU culling. Materials with per-draw world or normal constants also use CPU culling because those constants depend on the first visible model.
 
@@ -129,9 +131,9 @@ void main()
 
 The include declares an ordinary `mtx_world` instance attribute for conventional drawing. Both Bob and the editor compile the optional variant with `DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER` for Metal, Vulkan and WebGPU. The material must mark `mtx_world` as an instanced world matrix. Define `DM_INSTANCE_WORLD_ATTRIBUTE` before the include to use a custom attribute name.
 
-The variant reserves descriptor set 3 for transforms and visible IDs. If the original shader uses this set or the variant changes material bindings or uniform layouts, the renderer uses matrix compaction with the original shader. DirectX 12 also uses matrix compaction.
+The variant reserves descriptor set 3 for transforms and visible IDs. If the original shader uses this set or the variant changes material bindings or uniform layouts, the renderer uses matrix compaction with the original shader. DirectX 12, OpenGL and OpenGL ES always use matrix compaction for GPU-driven draws.
 
-The renderer retains optional asynchronous visibility statistics, with collection disabled by default and no project setting to enable it. Counts can describe an earlier completed frame. Rendering never waits for the readbacks.
+The renderer retains optional asynchronous visibility statistics, with collection disabled by default and no project setting to enable it. Counts can describe an earlier completed frame. Rendering never waits for the readbacks. OpenGL and OpenGL ES do not support these optional readbacks.
 
 ## Batching
 
