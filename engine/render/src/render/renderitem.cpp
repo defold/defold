@@ -79,6 +79,7 @@ namespace dmRender
         registration->m_Dispatch.m_UserData = user_data;
         registration->m_NumChanges = 0;
         registration->m_FrameDispatch = RENDERLIST_INVALID_DISPATCH;
+        registration->m_OrderByUserData = false;
         registration->m_RebuildCache = true;
         context->m_RenderItemDispatches[index] = registration;
         return index;
@@ -110,7 +111,13 @@ namespace dmRender
             return;
         }
 
-        registration.m_OrderByUserData = order_by_user_data;
+        if (registration.m_OrderByUserData != order_by_user_data)
+        {
+            registration.m_OrderByUserData = order_by_user_data;
+            registration.m_RebuildCache = true;
+            registration.m_NumChanges = 0;
+        }
+
         const RenderListDispatch& d = registration.m_Dispatch;
         dmArray<HRenderItemDispatch>& submitted = context->m_SubmittedRenderItemDispatches;
         if (reserved == RENDERLIST_INVALID_DISPATCH)
@@ -345,6 +352,12 @@ namespace dmRender
         RenderListEntry& entry = context->m_RenderList[index];
         if (entry.m_UserData != user_data)
         {
+            RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[item->m_Dispatch];
+            if (item->m_Enabled && dispatch.m_OrderByUserData)
+            {
+                RecordRenderItemCacheChange(context, dispatch, index);
+            }
+
             entry.m_UserData = user_data;
         }
 

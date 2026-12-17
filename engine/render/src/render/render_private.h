@@ -333,15 +333,15 @@ namespace dmRender
         // swaps out the slot using PersistentRenderItem::m_EnabledIndex for constant-time removal.
         dmArray<uint32_t> m_EnabledItems;
 
-        // Cached enabled slots sorted by material-tag key, then slot index. Pending edits
-        // are applied before drawing. This groups tags; final depth/batch ordering is separate.
+        // Enabled slots grouped by material tags and kept in submission order.
+        // Each pass filters these indices before applying its depth and batch order.
         dmArray<uint32_t> m_SortIndices;
 
         // Contiguous material-tag groups in m_SortIndices. Frame spans reference these
         // ranges directly, so unchanged item indices do not need copying each frame.
         dmArray<RenderItemRange> m_Ranges;
 
-        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
+        // Pending membership, tag and order edits, deduplicated by slot. Each record keeps
         // the tag key from before its first edit so an old cached entry can be found,
         // including after deletion or slot reuse. Small edits patch the caches in place.
         RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
@@ -352,12 +352,11 @@ namespace dmRender
         // RENDERLIST_INVALID_DISPATCH before submission; reset by RenderListBegin().
         HRenderListDispatch m_FrameDispatch;
 
-        // Restore logical submission order in the draw scratch buffer, leaving the slot cache intact.
+        // Within each tag group, order by user data before using the slot as a tie-breaker.
         bool m_OrderByUserData;
 
         // Rebuild m_SortIndices and m_Ranges from m_EnabledItems before the next draw.
-        // Initially true; also set when the pending-edit queue overflows. Transform,
-        // bounds and camera changes do not require rebuilding this membership/tag cache.
+        // Set on first use, when the ordering mode changes or when the edit queue fills up.
         bool m_RebuildCache;
     };
 

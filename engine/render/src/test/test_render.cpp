@@ -1917,6 +1917,69 @@ TEST_F(dmRenderTest, CapturedRenderItemVisibility)
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
 }
 
+// Cache the logical order before drawing. A second pass must see order changes
+// even if the transforms, tags and number of visible items all stayed the same.
+TEST_F(dmRenderTest, CachedRenderItemOrder)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, NoopDrawDispatch, 0, 0);
+    dmRender::RenderItemDispatch* cache = m_Context->m_RenderItemDispatches[dispatch];
+    uint32_t key = dmRender::RegisterMaterialTagList(m_Context, 0, 0);
+    const uint64_t order[] = { 40, 20, 20, 10, 30 };
+    dmRender::HRenderItem items[DM_ARRAY_SIZE(order)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, order[i]);
+        ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, items[i], Matrix4::identity(), key, 0, order[i]));
+    }
+
+    dmRender::RenderListBegin(m_Context);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatch, dmRender::RENDERLIST_INVALID_DISPATCH, true);
+    dmRender::RenderListEnd(m_Context);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
+    const uint32_t initial[] = { 3, 1, 2, 4, 0 };
+    ASSERT_EQ(DM_ARRAY_SIZE(initial), cache->m_SortIndices.Size());
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(initial); ++i)
+    {
+        ASSERT_EQ((uint32_t)items[initial[i]], cache->m_SortIndices[i]);
+    }
+
+    // Exchange the first and last keys and reuse a slot before the next draw.
+    ASSERT_FALSE(dmRender::UpdateRenderItem(m_Context, items[0], Matrix4::identity(), key, 0, 10));
+    ASSERT_FALSE(dmRender::UpdateRenderItem(m_Context, items[3], Matrix4::identity(), key, 0, 40));
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[1]));
+    items[1] = dmRender::NewRenderItem(m_Context, dispatch, 35);
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, items[1], Matrix4::identity(), key, 0, 35));
+    ASSERT_FALSE(cache->m_RebuildCache);
+    ASSERT_EQ(3u, cache->m_NumChanges);
+
+    const uint32_t updated[] = { 0, 2, 4, 1, 3 };
+    const dmRender::SortOrder passes[] = { dmRender::SORT_NONE, dmRender::SORT_BACK_TO_FRONT };
+    for (uint32_t pass = 0; pass < DM_ARRAY_SIZE(passes); ++pass)
+    {
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, passes[pass]));
+        ASSERT_EQ(0u, cache->m_NumChanges);
+        ASSERT_EQ(DM_ARRAY_SIZE(updated), m_Context->m_RenderListScratch.m_SortBuffer.Size());
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(updated); ++i)
+        {
+            ASSERT_EQ((uint32_t)items[updated[i]], cache->m_SortIndices[i]);
+            ASSERT_EQ(cache->m_SortIndices[i], m_Context->m_RenderListScratch.m_SortBuffer[i]);
+        }
+    }
+
+    // The same registration can opt out of logical ordering on its next submission.
+    dmRender::RenderListBegin(m_Context);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatch);
+    dmRender::RenderListEnd(m_Context);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        ASSERT_EQ((uint32_t)items[i], cache->m_SortIndices[i]);
+        ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+}
+
 // Filling a reserved dispatch after its neighbors must preserve traversal order,
 // including passes that skip the depth sort.
 TEST_F(dmRenderTest, ReservedDispatchOrder)

@@ -794,8 +794,6 @@ namespace dmRender
         return false;
     }
 
-    static void SortRenderListByUserData(const RenderListEntry* entries, uint32_t* indices, uint32_t count);
-
     // Compute new sort values for everything that matches tag_mask
     static void MakeSortBuffer(HRenderContext context, uint32_t tag_count, dmhash_t* tags, SortOrder sort_order, bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
     {
@@ -911,7 +909,6 @@ namespace dmRender
             {
                 const RenderListSpan& span = context->m_RenderListScratch.m_Spans[s];
                 uint32_t              index_offset = span.m_Dispatch != 0 ? 0 : num_persistent;
-                uint32_t              start = context->m_RenderListScratch.m_SortBuffer.Size();
                 for (uint32_t i = 0; i < span.m_Count; ++i)
                 {
                     uint32_t         idx = span.m_Indices[i] + index_offset;
@@ -939,14 +936,6 @@ namespace dmRender
                     sort_values[idx].m_Dispatch = entry->m_Dispatch;
                     context->m_RenderListScratch.m_SortBuffer.Push(idx);
                     dispatch_used[entry->m_Dispatch] = true;
-                }
-
-                // Restore submission order before splitting batches. SORT_NONE uses
-                // it directly, and the stable depth sort retains it for equal keys.
-                if (span.m_Dispatch && context->m_RenderItemDispatches[span.m_Dispatch]->m_OrderByUserData)
-                {
-                    dmArray<uint32_t>& buffer = context->m_RenderListScratch.m_SortBuffer;
-                    SortRenderListByUserData(entries, buffer.Begin() + start, buffer.Size() - start);
                 }
             }
         }
@@ -1009,14 +998,10 @@ namespace dmRender
         const RenderListEntry* m_Entries;
     };
 
-    static void SortRenderListByUserData(const RenderListEntry* entries, uint32_t* indices, uint32_t count)
-    {
-        RenderListUserDataSorter sort = { entries };
-        StableSortRenderListIndices(indices, count, sort);
-    }
-
     void SortRenderListBatchByUserData(const RenderListDispatchParams& params)
     {
+        RenderListUserDataSorter sort;
+        sort.m_Entries = params.m_Buf;
         const RenderListSortValue* values = params.m_Context->m_RenderListScratch.m_SortValues.Begin();
         uint32_t* begin = params.m_Begin;
         while (begin != params.m_End)
@@ -1027,7 +1012,7 @@ namespace dmRender
                 ++end;
             }
 
-            SortRenderListByUserData(params.m_Buf, begin, end - begin);
+            StableSortRenderListIndices(begin, end - begin, sort);
             begin = end;
         }
     }
@@ -1063,17 +1048,80 @@ namespace dmRender
         CollectMergedRenderListRanges(ranges, low + 1, offset + count - low - 1, result);
     }
 
-    struct RenderItemEntrySorter
+    // User data can restore the component's logical order after a slot is reused.
+    // The slot breaks ties and is the only ordering key for ordinary dispatches.
+    static bool RenderItemBefore(const RenderListEntry* entries, uint32_t a, uint32_t b, bool order_by_user_data)
     {
-        bool operator()(uint32_t a, uint32_t b) const
+        if (entries[a].m_TagListKey != entries[b].m_TagListKey)
         {
-            uint32_t ka = m_Entries[a].m_TagListKey;
-            uint32_t kb = m_Entries[b].m_TagListKey;
-            return ka != kb ? ka < kb : a < b;
+            return entries[a].m_TagListKey < entries[b].m_TagListKey;
         }
 
-        RenderListEntry* m_Entries;
-    };
+        if (order_by_user_data && entries[a].m_UserData != entries[b].m_UserData)
+        {
+            return entries[a].m_UserData < entries[b].m_UserData;
+        }
+
+        return a < b;
+    }
+
+    // Only used when rebuilding the persistent cache. Merge out-of-order runs
+    // using the draw buffer as scratch before any pass needs it.
+    static void SortRenderItemIndices(const RenderListEntry* entries, uint32_t* indices, uint32_t count, bool order_by_user_data, uint32_t* scratch)
+    {
+        uint32_t i = 1;
+        while (i < count && !RenderItemBefore(entries, indices[i], indices[i - 1], order_by_user_data))
+        {
+            ++i;
+        }
+
+        if (i >= count)
+        {
+            return;
+        }
+
+        uint32_t middle = count / 2;
+        SortRenderItemIndices(entries, indices, middle, order_by_user_data, scratch);
+        SortRenderItemIndices(entries, indices + middle, count - middle, order_by_user_data, scratch);
+
+        // Only the left half needs a copy. Once it is exhausted the remaining
+        // indices in the right half are already in their final positions.
+        memcpy(scratch, indices, middle * sizeof(uint32_t));
+        uint32_t left = 0;
+        uint32_t right = middle;
+        for (uint32_t out = 0; left < middle; ++out)
+        {
+            if (right < count && RenderItemBefore(entries, indices[right], scratch[left], order_by_user_data))
+            {
+                indices[out] = indices[right++];
+            }
+            else
+            {
+                indices[out] = scratch[left++];
+            }
+        }
+    }
+
+    // Search within a single tag group. Passing no entries selects slot order.
+    static uint32_t LowerBoundRenderItem(const uint32_t* indices, const RenderItemRange& range, uint32_t index, const RenderListEntry* entries)
+    {
+        uint32_t low = range.m_Start;
+        uint32_t high = low + range.m_Count;
+        while (low < high)
+        {
+            uint32_t middle = low + (high - low) / 2;
+            if (entries ? RenderItemBefore(entries, indices[middle], index, true) : indices[middle] < index)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
 
     struct RenderListSpanSorter
     {
@@ -1104,8 +1152,7 @@ namespace dmRender
         return low;
     }
 
-    // Patch a small set of item edits into the cached tag groups instead of rebuilding
-    // the whole cache. Indices stay sorted by tag key, then by item slot.
+    // Patch a small set of edits into the cached tag groups in submission order.
     static void ApplyRenderItemCacheChanges(HRenderContext context, HRenderItemDispatch handle, RenderItemDispatch& dispatch)
     {
         dmArray<uint32_t>&        indices = dispatch.m_SortIndices;
@@ -1129,13 +1176,27 @@ namespace dmRender
 
             RenderItemRange& range = ranges[r];
             uint32_t         end = range.m_Start + range.m_Count;
-            uint32_t         position = std::lower_bound(indices.Begin() + range.m_Start, indices.Begin() + end, change.m_Index) - indices.Begin();
+            uint32_t         position = range.m_Start;
+            if (dispatch.m_OrderByUserData)
+            {
+                // Several items may already have new order keys. Locate each old
+                // entry by its stable slot until all changed items are removed.
+                while (position < end && indices[position] != change.m_Index)
+                {
+                    ++position;
+                }
+            }
+            else
+            {
+                position = LowerBoundRenderItem(indices.Begin(), range, change.m_Index, 0);
+            }
+
             if (position == end || indices[position] != change.m_Index)
             {
                 continue;
             }
 
-            if (enabled && context->m_RenderList[change.m_Index].m_TagListKey == change.m_TagListKey)
+            if (!dispatch.m_OrderByUserData && enabled && context->m_RenderList[change.m_Index].m_TagListKey == change.m_TagListKey)
             {
                 insert[i] = false; // Repeated edits left the cached membership unchanged.
                 continue;
@@ -1191,14 +1252,10 @@ namespace dmRender
                 ranges[r] = range;
             }
 
-            // Keep slot indices sorted within the group so later edits can find them
-            // by binary search. Inserting one item shifts all following groups forward.
+            // All remaining entries now have valid sort keys, so we can use
+            // binary search even when several items exchanged positions.
             RenderItemRange& range = ranges[r];
-            uint32_t         position = range.m_Start;
-            if (range.m_Count)
-            {
-                position = std::lower_bound(indices.Begin() + range.m_Start, indices.Begin() + range.m_Start + range.m_Count, index) - indices.Begin();
-            }
+            uint32_t         position = LowerBoundRenderItem(indices.Begin(), range, index, dispatch.m_OrderByUserData ? context->m_RenderList.Begin() : 0);
 
             indices.SetSize(indices.Size() + 1);
             memmove(indices.Begin() + position + 1, indices.Begin() + position, (indices.Size() - position - 1) * sizeof(uint32_t));
@@ -1224,8 +1281,6 @@ namespace dmRender
 
         // Reuse each submitted dispatch's cached groups. Dispatches not submitted
         // this frame are skipped, even if they still own persistent items.
-        RenderItemEntrySorter retained_sort;
-        retained_sort.m_Entries = context->m_RenderList.Begin();
         for (uint32_t d = 0; d < context->m_SubmittedRenderItemDispatches.Size(); ++d)
         {
             HRenderItemDispatch handle = context->m_SubmittedRenderItemDispatches[d];
@@ -1243,9 +1298,15 @@ namespace dmRender
 
                 indices.PushArray(dispatch.m_EnabledItems.Begin(), dispatch.m_EnabledItems.Size());
 
-                // The dense list uses erase-swap. Restore slot order for equal
-                // tags so disable/re-enable does not change stable draw order.
-                StableSortRenderListIndices(indices.Begin(), indices.Size(), retained_sort);
+                // Cache submission order once. SORT_NONE uses it directly and
+                // stable depth sorting preserves it for equal keys in every pass.
+                dmArray<uint32_t>& scratch = context->m_RenderListScratch.m_SortBuffer;
+                if (scratch.Capacity() < indices.Size() / 2)
+                {
+                    scratch.SetCapacity(context->m_RenderList.Capacity());
+                }
+
+                SortRenderItemIndices(context->m_RenderList.Begin(), indices.Begin(), indices.Size(), dispatch.m_OrderByUserData, scratch.Begin());
 
                 // Consecutive entries with the same tag key become one cached group.
                 dispatch.m_Ranges.SetSize(0);
