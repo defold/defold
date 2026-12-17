@@ -583,6 +583,36 @@ class TestLuaAnnotations(unittest.TestCase):
             go_lua = (output / "go.lua").read_text(encoding="utf-8")
             self.assertIn("---@param value (fun():string|nil)|nil", go_lua)
 
+    def test_optional_parameter_with_nested_nil_stays_optional(self):
+        element = function("go.lookup", "table<string, number|nil|boolean>")
+        element.parameters[0].is_optional = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = self.metadata(directory)
+            output = Path(directory) / "output"
+            lua_annotations.generate(
+                [("go.cpp", document("go", [element]))],
+                output,
+                metadata)
+            go_lua = (output / "go.lua").read_text(encoding="utf-8")
+            self.assertIn(
+                "---@param value table<string, number|nil|boolean>|nil",
+                go_lua)
+
+    def test_optional_parameter_with_top_level_nil_is_unchanged(self):
+        element = function("go.lookup", "string|nil")
+        element.parameters[0].is_optional = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = self.metadata(directory)
+            output = Path(directory) / "output"
+            lua_annotations.generate(
+                [("go.cpp", document("go", [element]))],
+                output,
+                metadata)
+            go_lua = (output / "go.lua").read_text(encoding="utf-8")
+            self.assertIn("---@param value string|nil Value", go_lua)
+
     def test_overloads_with_different_parameter_optionality_are_preserved(self):
         required = function("go.lookup", "string")
         optional = function("go.lookup", "string")

@@ -591,10 +591,22 @@ def _return_type(return_value, metadata):
     return join_types(return_value.types, metadata)
 
 
+def _has_top_level_nil(expression):
+    depth = 0
+    for token in _TypeExpressionParser(expression).tokens:
+        if token in ("<", "{", "("):
+            depth += 1
+        elif token in (">", "}", ")"):
+            depth -= 1
+        elif depth == 0 and token == "nil":
+            return True
+    return False
+
+
 def _nilable_type(expression):
     if "fun(" in expression:
         return "(%s)|nil" % expression
-    if expression == "any" or "nil" in expression.split("|"):
+    if expression == "any" or _has_top_level_nil(expression):
         return expression
     return "%s|nil" % expression
 
