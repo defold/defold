@@ -336,11 +336,28 @@ namespace dmRender
     dmScript::HContext GetScriptContext(HRenderContext render_context);
 
     /**
-     * Enable a captured render item and update its sort keys and transform.
+     * Save a dispatch position while building an inline list. A captured renderer
+     * can fill this position later without changing the order of equal-depth draws.
+     */
+    HRenderListDispatch ReserveRenderListDispatch(HRenderContext context);
+
+    /**
+     * Submit at a reserved position, or append when reserved is RENDERLIST_INVALID_DISPATCH.
+     */
+    void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved);
+
+    /**
+     * Order items with identical sort keys by user data within the current batch.
+     * This keeps draw order independent of the slots used to store render items.
+     */
+    void SortRenderListBatchByUserData(const RenderListDispatchParams& params);
+
+    /**
+     * Enable a captured render item and update its sort keys, user data and transform.
      * Returns true when the item was disabled or moved and needs fresh bounds.
      * Callers must also refresh bounds when the local geometry changes.
      */
-    bool UpdateRenderItem(HRenderContext context, HRenderItem item, const dmVMath::Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key);
+    bool UpdateRenderItem(HRenderContext context, HRenderItem item, const dmVMath::Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key, uint64_t user_data);
 
     void RenderListBegin(HRenderContext render_context);
     void RenderListEnd(HRenderContext render_context);

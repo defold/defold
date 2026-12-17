@@ -83,6 +83,7 @@ namespace dmGameSystem
         /// Currently playing animation
         dmhash_t                    m_CurrentAnimation;
         uint32_t                    m_CurrentAnimationFrame;
+        uint32_t                    m_RenderOrder;
         /// Used to scale the time step when updating the timer
         float                       m_AnimInvDuration;
         /// Timer in local space: [0,1]
@@ -587,6 +588,8 @@ namespace dmGameSystem
         dmMessage::ResetURL(&component->m_Listener);
 
         component->m_ComponentIndex = params.m_ComponentIndex;
+        // The logical pool index stays with the sprite when deletion compacts the array.
+        component->m_RenderOrder = index;
         component->m_Enabled = 1;
         component->m_FunctionRef = 0;
         component->m_ReHash = 1;
@@ -964,6 +967,7 @@ namespace dmGameSystem
             transform.m_World = GetSpriteWorldTransform(component, world->m_Subpixels);
             transform.m_Width = component->m_Size.getX();
             transform.m_Height = component->m_Size.getY();
+            transform.m_RenderOrder = component->m_RenderOrder;
             transform.m_FlipHorizontal = component->m_FlipHorizontal;
             transform.m_FlipVertical = component->m_FlipVertical;
 
@@ -1008,6 +1012,11 @@ namespace dmGameSystem
             {
                 return result;
             }
+        }
+
+        if (count)
+        {
+            ReserveComponentRenderDispatch(params);
         }
 
         return dmRender::TrimRenderFrameTable(params.m_Frame, transform_table, count);

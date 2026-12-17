@@ -565,6 +565,60 @@ TEST_F(ResourceComponentTest, ModelTexturePropertyAllTextureSlots)
     dmResource::Release(m_Factory, tex_res);
 }
 
+class MixedSpriteTest : public InlineRenderTest<ResourceComponentTest>
+{
+};
+
+// Sprites precede tilemaps in component traversal. They must keep that order
+// at equal depth even though the tilemap submits its items before consumption.
+TEST_F(MixedSpriteTest, SpriteAndTilemapDrawOrder)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/resource/sprite.goc", dmHashString64("/sprites")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/resource/tilemap.goc", dmHashString64("/tilemaps")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
+
+    // Both prototypes have three components and each tilemap covers one region.
+    ASSERT_EQ(6u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, index);
+        dmRender::TestRenderListDispatch dispatch = dmRender::TestGetRenderListDispatch(m_RenderContext, entry.m_Dispatch);
+        ASSERT_EQ(i < 3, dispatch.m_DispatchFn == dmGameSystem::GetSpriteRenderDispatch());
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Cancelling a frame must release its reserved position. Repeated visits to
+// the same world in the next frame share one dispatch and draw both snapshots.
+TEST_F(SpriteTest, InlineSpriteDispatchLifetime)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    dmGameSystem::BeginRender(m_GameSystem, 0, 0, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    dmGameSystem::BeginRender(m_GameSystem, 0, 0, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, 0, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    ASSERT_EQ(1u, dmRender::TestGetRenderListDispatchCount(m_RenderContext));
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Run real sprite assets through the same capture and submission calls as the engine.
 class CapturedSpriteTest : public SpriteTest
 {
@@ -679,6 +733,47 @@ TEST_F(CapturedSpriteTest, ReuseRenderItems)
     ASSERT_EQ(2u, dmGraphics::GetDrawCount());
     ASSERT_EQ(2u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
     ASSERT_EQ(generation, dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Generation);
+}
+
+// Deleting the first sprite moves the last one in memory. Equal-depth sprites
+// must keep their relative draw order even when their render slots change.
+TEST_F(CapturedSpriteTest, SpriteOrderAfterDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance sprites[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        sprites[i] = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1, 0,
+                           Point3(i + 1, 0, 0), Quat::identity(), Vector3(1));
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+    }
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    dmGameObject::Delete(m_Collection, sprites[0], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        ASSERT_EQ((float)(i + 2), dmRender::TestGetRenderListEntry(m_RenderContext, index).m_WorldPosition.getX());
+    }
+
+    // Moving a sprite across the other one in Z must still reverse their order.
+    dmGameObject::SetPosition(sprites[2], Point3(3, 0, 1));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+
+    dmGameObject::SetPosition(sprites[2], Point3(3, 0, -1));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_NE(first, dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0));
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
 // Flips belong to individual sprites, even when both quads share draw data.

@@ -38,6 +38,7 @@ namespace dmGameSystem
         dmVMath::Matrix4 m_World;
         float            m_Width;
         float            m_Height;
+        uint32_t         m_RenderOrder;
         uint8_t          m_FlipHorizontal : 1;
         uint8_t          m_FlipVertical : 1;
     };

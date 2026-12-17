@@ -1894,15 +1894,16 @@ TEST_F(dmRenderTest, CapturedRenderItemVisibility)
     uint32_t key = dmRender::RegisterMaterialTagList(m_Context, 0, 0);
     dmRender::RenderListEntry& entry = m_Context->m_RenderList[(uint32_t)item];
 
-    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 1));
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 1, 0));
     ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, item, Point3(0, 0, 0), 1.0f));
     entry.m_FrustumHash = 123;
-    ASSERT_FALSE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 2));
+    ASSERT_FALSE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 2, 17));
+    ASSERT_EQ(17u, entry.m_UserData);
     ASSERT_EQ(123u, entry.m_FrustumHash);
     ASSERT_EQ(2u, entry.m_BatchKey);
 
     Matrix4 moved = Matrix4::translation(Vector3(10, 0, 0));
-    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2));
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2, 17));
     ASSERT_EQ(0u, entry.m_FrustumHash);
     ASSERT_EQ(10.0f, entry.m_WorldPosition.getX());
 
@@ -1910,10 +1911,49 @@ TEST_F(dmRenderTest, CapturedRenderItemVisibility)
     ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, item, moved));
     ASSERT_EQ(0u, entry.m_FrustumHash);
     ASSERT_TRUE(dmRender::Enable(m_Context, item, false));
-    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2));
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2, 17));
 
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, item));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+}
+
+// Filling a reserved dispatch after its neighbors must preserve traversal order,
+// including passes that skip the depth sort.
+TEST_F(dmRenderTest, ReservedDispatchOrder)
+{
+    dmRender::HRenderItemDispatch dispatches[3];
+    dmRender::HRenderItem items[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(dispatches); ++i)
+    {
+        dispatches[i] = dmRender::RegisterRenderListDispatch(m_Context, NoopDrawDispatch, 0, 0);
+        items[i] = dmRender::NewRenderItem(m_Context, dispatches[i], i);
+        ASSERT_TRUE(dmRender::SetMaterial(m_Context, items[i], 0));
+        ASSERT_TRUE(dmRender::Enable(m_Context, items[i], true));
+    }
+
+    dmRender::RenderListBegin(m_Context);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatches[0]);
+    dmRender::HRenderListDispatch reserved = dmRender::ReserveRenderListDispatch(m_Context);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatches[2]);
+    dmRender::SubmitRenderListDispatch(m_Context, dispatches[1], reserved);
+    dmRender::RenderListEnd(m_Context);
+
+    const dmRender::SortOrder orders[] = { dmRender::SORT_NONE, dmRender::SORT_BACK_TO_FRONT };
+    for (uint32_t pass = 0; pass < DM_ARRAY_SIZE(orders); ++pass)
+    {
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, orders[pass]));
+        ASSERT_EQ(3u, m_Context->m_RenderListScratch.m_SortBuffer.Size());
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+        {
+            ASSERT_EQ((uint32_t)items[i], m_Context->m_RenderListScratch.m_SortBuffer[i]);
+        }
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, items[i]));
+        dmRender::UnregisterRenderListDispatch(m_Context, dispatches[i]);
+    }
 }
 
 // Verifies retained items coexist with legacy submissions, updates invalidate

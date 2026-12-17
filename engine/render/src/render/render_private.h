@@ -640,9 +640,6 @@ namespace dmRender
 
     bool FindTagListRange(RenderListRange* ranges, uint32_t num_ranges, uint32_t tag_list_key, RenderListRange& range);
 
-    // Restore logical text/debug order for equal sort keys, independent of persistent slot reuse.
-    void SortRenderListBatchByUserData(const RenderListDispatchParams& params);
-
     // Set the renderer's time and clear submitted lights at the start of a frame,
     // on the render owner. Leaves the game's recording time unchanged.
     void BeginRenderFrameExecution(HRenderContext context, float time, float dt);

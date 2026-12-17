@@ -24,6 +24,8 @@
 
 namespace dmGameSystem
 {
+    struct ComponentRenderDispatch;
+
     // The producer queues zero-reference worlds for render-owner destruction. Renderer
     // state is otherwise renderer-owned; diagnostics cross owners through atomic counters.
     struct ComponentRenderStateContext
@@ -36,11 +38,11 @@ namespace dmGameSystem
         // owner detaches the list under m_WorldsPendingDestroyMutex and destroys the
         // worlds outside the lock.
         HComponentRenderWorld       m_WorldsPendingDestroy;
+        // Only the game owner accesses this pointer while writing a capture.
+        ComponentRenderDispatch*    m_CurrentCapture;
         int32_atomic_t              m_WorldCount;
         int32_atomic_t              m_Result;
-        // Both flags are accessed only by the game owner.
         uint8_t                     m_HasWorlds : 1;
-        uint8_t                     m_InCapture : 1;
     };
 
     // One lifetime record, independent of the mutable component world. References and
@@ -54,6 +56,7 @@ namespace dmGameSystem
         void*                        m_InitData;
         void*                        m_State;
         HComponentRenderWorld        m_Next;
+        dmRender::RenderFrameId      m_LastReservedFrame;
         uint32_t                     m_InitSize;
         uint32_t                     m_References;
         dmRender::RenderFrameResult  m_InitResult;
@@ -63,13 +66,13 @@ namespace dmGameSystem
         uint8_t                      m_Initialized;
     };
 
-    // Internal dispatch packet in the immutable arena. The world pointer is protected by
-    // a frame reference; producer pointers are never stored. Payload tables start at
-    // the next table index, so only their count needs to be stored.
+    // A frame reference keeps the world alive. Its input tables follow this
+    // record. The reserved position is only used when mixing inline dispatches.
     struct ComponentRenderDispatch
     {
-        HComponentRenderWorld m_World;
-        uint32_t              m_TableCount;
+        HComponentRenderWorld         m_World;
+        uint32_t                      m_TableCount;
+        dmRender::HRenderListDispatch m_ReservedDispatch;
     };
 
     static void RecordError(HComponentRenderStateContext context, dmRender::RenderFrameResult result)
@@ -134,7 +137,7 @@ namespace dmGameSystem
         void* renderer_context, const void* init_data, uint32_t init_size)
     {
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
-        assert(!context->m_InCapture);
+        assert(!context->m_CurrentCapture);
 
         if (!callbacks.m_Initialize || !callbacks.m_Consume || !callbacks.m_EndFrame || !callbacks.m_Destroy ||
             (init_size && !init_data) || GetComponentRenderStateWorldCount(context) == INT32_MAX)
@@ -197,7 +200,7 @@ namespace dmGameSystem
     {
         HComponentRenderStateContext context = world->m_Context;
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
-        assert(!context->m_InCapture && !world->m_Closed);
+        assert(!context->m_CurrentCapture && !world->m_Closed);
         world->m_Closed = true;
         ReleaseWorldReference(context, world);
     }
@@ -207,7 +210,7 @@ namespace dmGameSystem
     {
         HComponentRenderStateContext context = world->m_Context;
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
-        assert(!context->m_InCapture);
+        assert(!context->m_CurrentCapture);
 
         if (world->m_Closed)
         {
@@ -241,9 +244,10 @@ namespace dmGameSystem
         ComponentRenderDispatch* dispatch = (ComponentRenderDispatch*)data;
         dispatch->m_World = world;
         dispatch->m_TableCount = 0;
-        context->m_InCapture = true;
+        dispatch->m_ReservedDispatch = dmRender::RENDERLIST_INVALID_DISPATCH;
+        context->m_CurrentCapture = dispatch;
         result = write_inputs(frame, producer_context);
-        context->m_InCapture = false;
+        context->m_CurrentCapture = 0;
 
         if (result != dmRender::RENDER_FRAME_OK)
         {
@@ -252,6 +256,16 @@ namespace dmGameSystem
 
         dispatch->m_TableCount = dmRender::GetRenderFrameUsage(frame).m_TableCount - (dispatch_index + 1);
         return dmRender::RENDER_FRAME_OK;
+    }
+
+    void ReserveInlineDispatch(HComponentRenderStateContext context, dmRender::HRenderContext render_context, dmRender::RenderFrameId frame_id)
+    {
+        ComponentRenderDispatch* dispatch = context->m_CurrentCapture;
+        if (dispatch->m_World->m_LastReservedFrame != frame_id)
+        {
+            dispatch->m_ReservedDispatch = dmRender::ReserveRenderListDispatch(render_context);
+            dispatch->m_World->m_LastReservedFrame = frame_id;
+        }
     }
 
     void BeginComponentRenderFrameConsumption(HComponentRenderStateContext context, const dmRender::RenderFrameView& frame)
@@ -277,6 +291,7 @@ namespace dmGameSystem
             inputs.m_Frame = &frame;
             inputs.m_FirstTable = i + 1;
             inputs.m_TableCount = dispatch->m_TableCount;
+            inputs.m_ReservedDispatch = dispatch->m_ReservedDispatch;
 
             i += dispatch->m_TableCount;
             if (!world->m_Initialized)
@@ -319,6 +334,7 @@ namespace dmGameSystem
             inputs.m_Frame = &frame;
             inputs.m_FirstTable = i + 1;
             inputs.m_TableCount = dispatch->m_TableCount;
+            inputs.m_ReservedDispatch = dispatch->m_ReservedDispatch;
 
             i += dispatch->m_TableCount;
             if (world->m_InitResult == dmRender::RENDER_FRAME_OK)
@@ -372,7 +388,7 @@ namespace dmGameSystem
         assert(GetComponentRenderStateWorldCount(context) == 0);
 
         // All pumps have stopped/joined; no queue callback can still reach this context.
-        assert(!context->m_InCapture);
+        assert(!context->m_CurrentCapture);
         if (context->m_WorldsPendingDestroyMutex)
         {
             dmMutex::Delete(context->m_WorldsPendingDestroyMutex);

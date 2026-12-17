@@ -99,6 +99,7 @@ namespace dmGameSystem
         SpriteDrawBuffers*           m_Buffers;
         uint32_t                     m_ActiveCount;
         uint32_t                     m_PreviousCount;
+        uint32_t                     m_NextOrder;
         uint32_t                     m_VertexBytes;
         uint32_t                     m_IndexCount;
     };
@@ -1239,6 +1240,10 @@ namespace dmGameSystem
             default:
             {
                 assert(params.m_Operation == dmRender::RENDER_LIST_OPERATION_BATCH);
+
+                // A slot can hold a different sprite after deletion or disabling.
+                // Only break ties within the batch, preserving the pass's depth order.
+                dmRender::SortRenderListBatchByUserData(params);
                 RenderBatch(state, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
             }
         }
@@ -1299,7 +1304,7 @@ namespace dmGameSystem
 
     // Resolve shared inputs once, then apply each sprite's own transform.
     static void PrepareSpriteItems(dmRender::HRenderContext context, SpriteRenderState* state,
-                                   const SpriteRenderData* input, const SpriteRenderTransform* transforms)
+                                   const SpriteRenderData* input, const SpriteRenderTransform* transforms, uint32_t order_base)
     {
         uint32_t first = state->m_ActiveCount;
         uint32_t end = first + input->m_Count;
@@ -1355,7 +1360,13 @@ namespace dmGameSystem
             Vector4 size_and_pivot(transform.m_Width, transform.m_Height,
                                    transform.m_FlipHorizontal ? -pivot_x : pivot_x,
                                    transform.m_FlipVertical ? -pivot_y : pivot_y);
-            bool moved = dmRender::UpdateRenderItem(context, item.m_Item, transform.m_World, tag_list_key, input->m_MixedHash);
+
+            // Sort ties by the sprite's logical order in the high bits. The low
+            // bits still index the dense item array used to generate vertices.
+            uint32_t order = order_base + transform.m_RenderOrder;
+            state->m_NextOrder = dmMath::Max(state->m_NextOrder, order + 1);
+            uint64_t user_data = ((uint64_t)order << 32) | i;
+            bool moved = dmRender::UpdateRenderItem(context, item.m_Item, transform.m_World, tag_list_key, input->m_MixedHash, user_data);
             if (moved || memcmp(&item.m_SizeAndPivot, &size_and_pivot, sizeof(Vector4)) != 0)
             {
                 SetSpriteBounds(context, item.m_Item, transform.m_World, size_and_pivot);
@@ -1425,6 +1436,9 @@ namespace dmGameSystem
             state->m_Items[index].m_Item = dmRender::NewRenderItem(context, renderer->m_RenderDispatch, index);
         }
 
+        // A second capture of this world follows the first one at equal depth.
+        uint32_t order_base = state->m_NextOrder;
+
         // The first table contains every transform. Draw tables can be
         // interleaved with copied texture, constant and attribute data.
         const SpriteRenderTransform* transforms = (const SpriteRenderTransform*)table->m_Data;
@@ -1439,7 +1453,7 @@ namespace dmGameSystem
             const SpriteRenderData* inputs = (const SpriteRenderData*)draws.m_Data;
             for (uint32_t j = 0; j < draws.m_Count; ++j)
             {
-                PrepareSpriteItems(context, state, &inputs[j], transforms);
+                PrepareSpriteItems(context, state, &inputs[j], transforms, order_base);
                 transforms += inputs[j].m_Count;
             }
         }
@@ -1452,7 +1466,7 @@ namespace dmGameSystem
             ResizeSpriteBuffers(renderer, context);
         }
 
-        dmRender::SubmitRenderListDispatch(context, renderer->m_RenderDispatch);
+        dmRender::SubmitRenderListDispatch(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch);
         DM_PROPERTY_ADD_U32(rmtp_Sprite, count);
         return dmRender::RENDER_FRAME_OK;
     }
@@ -1482,6 +1496,7 @@ namespace dmGameSystem
         state->m_Animations.SetSize(0);
         state->m_AnimationIndices.Clear();
         state->m_ActiveCount = 0;
+        state->m_NextOrder = 0;
     }
 
     static void DestroySpriteRenderer(void* render_context, void* renderer_state)

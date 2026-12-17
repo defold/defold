@@ -91,7 +91,17 @@ namespace dmRender
         context->m_RenderItemDispatches[dispatch] = 0;
     }
 
+    HRenderListDispatch ReserveRenderListDispatch(HRenderContext context)
+    {
+        return AllocateRenderListDispatch(context, 0, 0, 0);
+    }
+
     void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch)
+    {
+        SubmitRenderListDispatch(context, dispatch, RENDERLIST_INVALID_DISPATCH);
+    }
+
+    void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved)
     {
         assert(dispatch < context->m_RenderItemDispatches.Size() && context->m_RenderItemDispatches[dispatch]);
         RenderItemDispatch& registration = *context->m_RenderItemDispatches[dispatch];
@@ -101,15 +111,35 @@ namespace dmRender
         }
 
         const RenderListDispatch& d = registration.m_Dispatch;
-        HRenderListDispatch       frame_dispatch = AllocateRenderListDispatch(context, d.m_DispatchFn, d.m_VisibilityFn, d.m_UserData);
-        if (frame_dispatch == RENDERLIST_INVALID_DISPATCH)
+        dmArray<HRenderItemDispatch>& submitted = context->m_SubmittedRenderItemDispatches;
+        if (reserved == RENDERLIST_INVALID_DISPATCH)
         {
-            return;
+            registration.m_FrameDispatch = AllocateRenderListDispatch(context, d.m_DispatchFn, d.m_VisibilityFn, d.m_UserData);
+            if (registration.m_FrameDispatch == RENDERLIST_INVALID_DISPATCH)
+            {
+                return;
+            }
+
+            submitted.Push(dispatch);
+        }
+        else
+        {
+            context->m_RenderListDispatch[reserved] = d;
+            registration.m_FrameDispatch = reserved;
+
+            // SORT_NONE walks the submitted list directly. Keep it in the same
+            // order as the dispatch indices used by the depth sort.
+            uint32_t position = submitted.Size();
+            submitted.SetSize(position + 1);
+            while (position && context->m_RenderItemDispatches[submitted[position - 1]]->m_FrameDispatch > reserved)
+            {
+                submitted[position] = submitted[position - 1];
+                --position;
+            }
+
+            submitted[position] = dispatch;
         }
 
-        context->m_RenderListDispatch[frame_dispatch] = d;
-        registration.m_FrameDispatch = frame_dispatch;
-        context->m_SubmittedRenderItemDispatches.Push(dispatch);
         if (d.m_VisibilityFn)
         {
             // Custom culling may read new captured inputs even when the camera
@@ -302,7 +332,7 @@ namespace dmRender
         return true;
     }
 
-    bool UpdateRenderItem(HRenderContext context, HRenderItem handle, const Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key)
+    bool UpdateRenderItem(HRenderContext context, HRenderItem handle, const Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key, uint64_t user_data)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
         if (!item)
@@ -312,6 +342,11 @@ namespace dmRender
 
         uint32_t index = (uint32_t)handle;
         RenderListEntry& entry = context->m_RenderList[index];
+        if (entry.m_UserData != user_data)
+        {
+            entry.m_UserData = user_data;
+        }
+
         SetItemTagListKey(context, item, index, tag_list_key);
         if (entry.m_BatchKey != batch_key)
         {

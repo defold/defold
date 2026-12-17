@@ -115,7 +115,14 @@ namespace dmGameSystem
 
     bool BeginFrame(HContext context)
     {
-        return CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin");
+        if (!CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin"))
+        {
+            return false;
+        }
+
+        context->m_BeginInlineList = context->m_Params.m_RenderContext &&
+                                     GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY;
+        return true;
     }
 
     static dmResource::Result BeginGameMutation(HContext context)
@@ -190,11 +197,12 @@ namespace dmGameSystem
 
     bool Render(HContext context, dmGameObject::HCollection collection)
     {
-        if (context->m_Params.m_RenderContext && GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
+        if (context->m_BeginInlineList)
         {
-            // Start the list once after PreRender. Captured components will append
-            // to the same list when the inline consumer runs.
+            // Start once after PreRender. Later collections in this frame must
+            // keep the submissions and reserved dispatches from earlier ones.
             dmRender::RenderListBegin(context->m_Params.m_RenderContext);
+            context->m_BeginInlineList = false;
         }
 
         if (RenderComponents(context->m_ComponentRenderContext, collection))

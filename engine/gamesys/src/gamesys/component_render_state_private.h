@@ -274,6 +274,9 @@ namespace dmGameSystem
      */
     dmRender::RenderFrameResult CaptureComponentRenderWorld(HComponentRenderWorld world, dmRender::HRenderFrameStorage frame, FComponentRenderWriteInputs write_inputs, void* producer_context);
 
+    /** Reserve one inline dispatch for the current world, even if it is visited twice. */
+    void ReserveInlineDispatch(HComponentRenderStateContext context, dmRender::HRenderContext render_context, dmRender::RenderFrameId frame_id);
+
     /**
      * Call Consume for each component capture on the render owner, initializing its
      * renderer state first if needed. Failed initialization cleans up partial state and

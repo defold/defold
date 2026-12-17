@@ -616,6 +616,15 @@ namespace dmGameSystem
         }
     }
 
+    void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params)
+    {
+        ComponentRenderContext* context = params.m_CaptureContext;
+        if (context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY && context->m_RenderContext)
+        {
+            ReserveInlineDispatch(context->m_StateContext, context->m_RenderContext, context->m_Capture.m_FrameId);
+        }
+    }
+
     dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)
     {
         dmHashTable64<uint8_t>& retained = params.m_CaptureContext->m_RetainedResources;

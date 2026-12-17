@@ -78,14 +78,19 @@ Use `RetainComponentRenderResource(params, resource)` to
    renderer reuses cached visibility while the frustum, transform and bounds
    stay the same. A change in size or atlas pivot updates bounds even if the
    sprite has stayed in place.
-3. Each pass culls, sorts and batches those items. The sprite dispatch builds
-   and uploads geometry for the visible batches. `EndSpriteFrame` releases
-   pointers into the packet after the last pass.
+3. Each pass culls, sorts and batches those items. When two sprites in a batch
+   have identical sort keys, their logical sprite indices break the tie. Deleting
+   another sprite can move them in memory without changing which one draws first.
+   The sprite dispatch builds and uploads geometry for the visible batches.
+   `EndSpriteFrame` releases pointers into the packet after the last pass.
 
 ## Inline frame boundaries
 
-Unmigrated components still submit render data directly. The production gamesys
-context selects legacy preparation so their existing order remains unchanged:
+Unmigrated components still submit render data directly. During inline traversal,
+each sprite world with active sprites reserves its place in the render list.
+The consumer fills that place later, so sprites keep their draw order relative
+to other components at the same depth. When the consumer builds the entire list,
+it visits the worlds in order and needs no reservations.
 
 `BeginRender → PreRender → Render (list reset and components) → render messages →
 SubmitRender → PostUpdate → EndRender → profiler/PostRender/presentation`

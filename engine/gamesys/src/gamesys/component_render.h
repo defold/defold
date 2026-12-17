@@ -16,6 +16,7 @@
 #define DM_GAMESYS_COMPONENT_RENDER_H
 
 #include <gameobject/gameobject.h>
+#include <render/render.h>
 #include <render/render_frame_storage.h>
 #include <resource/resource.h>
 
@@ -34,6 +35,8 @@ namespace dmGameSystem
         const dmRender::RenderFrameView* m_Frame;
         uint32_t                         m_FirstTable;
         uint32_t                         m_TableCount;
+        // Inline traversal can reserve a place among components that submit immediately.
+        dmRender::HRenderListDispatch    m_ReservedDispatch;
     };
 
     /**
@@ -144,6 +147,13 @@ namespace dmGameSystem
      * @return RENDER_FRAME_OK on success; any error rejects the complete frame capture
      */
     typedef dmRender::RenderFrameResult (*FComponentRenderCapture)(const ComponentRenderCaptureParams& params);
+
+    /**
+     * Keep this component's place in the inline render list. Call once during
+     * capture if the world will submit a dispatch. When the consumer builds
+     * the entire list, it already visits the components in order.
+     */
+    void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params);
 
     /**
      * Keep a resource alive until the frame is cancelled or retired. Components
