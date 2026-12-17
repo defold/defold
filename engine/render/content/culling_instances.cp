@@ -151,7 +151,10 @@ void write_instance(uint slot, mat4 world, uint index)
     // A nonnegative offset requests an inverse-transpose view-space normal matrix.
     if (instance_params.x >= 0.0)
     {
-        mat4 normal = transpose(inverse(view * world));
+        // Adreno 530 rejects the optimized matrix multiply when the world
+        // matrix comes from an OpPhi. Compute view * world one column at a time.
+        mat4 view_world = mat4(view * world[0], view * world[1], view * world[2], view * world[3]);
+        mat4 normal = transpose(inverse(view_world));
         uint dimension = uint(instance_params.z);
         for (uint i = 0; i < dimension * dimension; ++i)
         {
