@@ -21,6 +21,7 @@
 #include <gamesys/components/comp_collision_object.h>
 #include <gamesys/physics_ddf.h>
 
+#include "components/box2d/comp_collision_object_box2d.h"
 #include "components/bullet3d/comp_collision_object_bullet3d.h"
 #include "gamesys_private.h"
 #include "scripts/bullet3d/script_bullet3d.h"
@@ -28,7 +29,6 @@
 
 #if defined(DM_PHYSICS_BOX2D_V3)
 #include <physics/box2d/box2d_physics.h>
-#include "components/box2d/comp_collision_object_box2d.h"
 #else
 #include <Box2D/Box2D.h>
 #include <physics/box2d_defold/box2d_defold_physics.h>
@@ -923,6 +923,78 @@ TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 }
 #endif
 
+#if !defined(DM_PHYSICS_BOX2D_V3)
+static int CountTouchingContacts(b2Body* body)
+{
+    int touching = 0;
+    for (b2ContactEdge* edge = body->GetContactList(); edge; edge = edge->next)
+    {
+        if (edge->contact->IsTouching())
+        {
+            ++touching;
+        }
+    }
+
+    return touching;
+}
+
+#endif
+
+// Native shapes on a Defold body must not send contact points or trigger events using the body's user data.
+TEST_P(PhysicsWorkerListenerTest, NativeShapesOnDefoldBody)
+{
+    SpawnListener();
+    // Only the two extra circles on this body touch the floor. The listener expects just /body and /floor.
+    dmGameObject::HInstance visitor = Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/visitor"), 0,
+                                            Point3(30, 40, 0), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, visitor);
+    uint32_t component_type = 0;
+    dmGameObject::HComponent component = 0;
+    dmGameObject::HComponentWorld component_world = 0;
+    ASSERT_EQ(dmGameObject::RESULT_OK,
+              dmGameObject::GetComponent(visitor, dmHashString64("body-co"), &component_type, &component, &component_world));
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    const float scale = physics_world->m_Context->m_Scale;
+#if defined(DM_PHYSICS_BOX2D_V3)
+    b2BodyId body = ((dmPhysics::Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component))->m_BodyId;
+    b2Circle circle = { { 0.0f, -39.5f * scale }, scale };
+    b2ShapeDef def = b2DefaultShapeDef();
+    def.density = 0.0f;
+    def.enableSensorEvents = true;
+    b2ShapeId solid = b2CreateCircleShape(body, &def, &circle);
+    def.isSensor = true;
+    b2ShapeId sensor = b2CreateCircleShape(body, &def, &circle);
+#else
+    b2Body* body = (b2Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component);
+    b2CircleShape circle;
+    circle.m_p.Set(0.0f, -39.5f * scale);
+    circle.m_radius = scale;
+    b2Fixture* solid = body->CreateFixture(&circle, 0.0f);
+    b2Fixture* sensor = body->CreateFixture(&circle, 0.0f);
+    sensor->SetSensor(true);
+#endif
+
+    EXPECT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    EXPECT_TRUE(dmGameObject::PostUpdate(m_Collection));
+#if defined(DM_PHYSICS_BOX2D_V3)
+    b2ContactData contact;
+    b2ShapeId overlap;
+    EXPECT_EQ(1, b2Shape_GetContactData(solid, &contact, 1));
+    EXPECT_EQ(1, b2Shape_GetSensorData(sensor, &overlap, 1));
+#else
+    EXPECT_EQ(2, CountTouchingContacts(body));
+    // The fixtures borrow the stack-allocated circle.
+    body->DestroyFixture(sensor);
+    body->DestroyFixture(solid);
+#endif
+    EXPECT_EQ(0u, physics_world->m_TriggerOverlaps.m_OverlapCache.Size());
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_getglobal(L, "worker_callbacks");
+    EXPECT_EQ(1, lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Native bodies with null user data must not crash or interrupt the Lua listener's Defold contacts.
 TEST_P(PhysicsWorkerListenerTest, NativeContactsStayInBox2D)
 {
@@ -977,16 +1049,7 @@ TEST_P(PhysicsWorkerListenerTest, NativeContactsStayInBox2D)
     b2Body_SetTransform(native_dynamic, body_def.position, b2Rot_identity);
 #else
     // Box2D 2 includes the sensor in the body's contact list.
-    int touching = 0;
-    for (b2ContactEdge* edge = native_dynamic->GetContactList(); edge; edge = edge->next)
-    {
-        if (edge->contact->IsTouching())
-        {
-            ++touching;
-        }
-    }
-
-    ASSERT_EQ(3, touching);
+    ASSERT_EQ(3, CountTouchingContacts(native_dynamic));
     native_dynamic->SetTransform(body_def.position, 0.0f);
 #endif
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));

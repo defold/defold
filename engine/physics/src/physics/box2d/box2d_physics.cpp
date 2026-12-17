@@ -587,8 +587,9 @@ namespace dmPhysics
             ContactPoint cp;
             FromB2(contact.manifold.normal, cp.m_Normal, 1.0f);
             FromB2(rv, cp.m_RelativeVelocity, inv_scale);
-            cp.m_UserDataA = b2Body_GetUserData(bodyIdA);
-            cp.m_UserDataB = b2Body_GetUserData(bodyIdB);
+            // A native shape without user data can share a body with a Defold shape.
+            cp.m_UserDataA = prepared.m_UserDataA ? b2Body_GetUserData(bodyIdA) : 0;
+            cp.m_UserDataB = prepared.m_UserDataB ? b2Body_GetUserData(bodyIdB) : 0;
             cp.m_MassA = b2Body_GetMass(bodyIdA);
             cp.m_MassB = b2Body_GetMass(bodyIdB);
             cp.m_GroupA = prepared.m_GroupA;
