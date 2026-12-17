@@ -15,8 +15,25 @@ uncrustify -c com.dynamo.cr/.uncrustify.cfg -l JAVA -f com.dynamo.cr/com.dynamo.
 ```
 
 The command writes to standard output. Review the result, especially chained calls and `switch` expressions, and apply formatting only around your edits.
-Format files containing Java text blocks (`"""`) by hand because Uncrustify 0.83.0 can split the delimiters.
+Format files containing [text blocks](#text-blocks) by hand because Uncrustify 0.83.0 can split the `"""` delimiters.
 Leave generated ANTLR sources and third-party files such as `IconExe.java` and `BobNLS.java` unchanged.
+
+### Text blocks
+
+Follow the [Java style guidelines for text blocks](https://docs.oracle.com/en/java/javase/25/text-blocks/index.html). Use a text block when it makes a multiline string easier to read.
+Put the opening `"""` at the end of the assignment or argument line. In Bob, indent the content eight spaces beyond that line's indentation.
+Put the closing `"""` on its own line, aligned with the left margin of the content.
+
+```java
+String shader = """
+        void main() {
+            gl_Position = position;
+        }
+        """;
+```
+
+Java removes the common indentation and preserves the relative indentation inside the string.
+This example includes a final newline. To omit it, end the last content line with a backslash (`\`).
 
 ## Build locally
 

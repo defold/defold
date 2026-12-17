@@ -18,7 +18,7 @@ Use braces for control-flow bodies and switch cases. Grouped case labels share a
 
 ### Bob Java
 
-Bob follows the [OpenJDK Java Style Guidelines](https://cr.openjdk.org/~alundblad/styleguide/index-v6.html). Use [com.dynamo.cr/.uncrustify.cfg](../../com.dynamo.cr/.uncrustify.cfg) with `-l JAVA`. See the [Bob formatting instructions](../../com.dynamo.cr/README.md#java-code-style) for usage and limitations.
+Bob follows the [OpenJDK Java Style Guidelines](https://cr.openjdk.org/~alundblad/styleguide/index-v6.html). Use [com.dynamo.cr/.uncrustify.cfg](../../com.dynamo.cr/.uncrustify.cfg) with `-l JAVA` as described in the [Bob formatting instructions](../../com.dynamo.cr/README.md#java-code-style). Format files containing [Java text blocks](../../com.dynamo.cr/README.md#text-blocks) by hand.
 
 ## Diagnostic messages
 

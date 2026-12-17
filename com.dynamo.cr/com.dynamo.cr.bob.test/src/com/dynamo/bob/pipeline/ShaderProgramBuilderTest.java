@@ -1834,8 +1834,7 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testGenerateErrorsWithProjectPath() throws Exception {
-        String src =
-                """
+        String src = """
                 #version wrong-version
                 void main(){
                    gl_FragColor = vec4(1.0);
@@ -1854,20 +1853,19 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testShaderCompilePipelines() throws Exception {
-        String shaderNewPipeline =
-                """
-            #version 140
-            uniform my_uniforms
-            {
-                vec4 tint;
-            };
+        String shaderNewPipeline = """
+                #version 140
+                uniform my_uniforms
+                {
+                    vec4 tint;
+                };
 
-            out vec4 color;
-            void main()
-            {
-                color = tint;
-            }
-            """;
+                out vec4 color;
+                void main()
+                {
+                    color = tint;
+                }
+                """;
 
         ShaderDesc shaderDesc = addAndBuildShaderDesc("/test_new_pipeline.fp", shaderNewPipeline, "/test_new_pipeline.shbundle");
 
@@ -1880,14 +1878,13 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         assertEquals("my_uniforms", s.getTypes(0).getName());
         assertEquals("tint", s.getTypes(0).getMembers(0).getName());
 
-        String shaderLegacyPipeline =
-                """
-            uniform vec4 tint;
-            void main()
-            {
-                gl_FragColor = tint;
-            }
-            """;
+        String shaderLegacyPipeline = """
+                uniform vec4 tint;
+                void main()
+                {
+                    gl_FragColor = tint;
+                }
+                """;
 
         shaderDesc = addAndBuildShaderDesc("/test_old_pipeline.fp", shaderLegacyPipeline, "/test_old_pipeline.shbundle");
         assertTrue(shaderDesc.getShadersCount() > 0);

@@ -110,8 +110,7 @@ public class ShaderCompilePipelineTest {
     @Test
     public void testSimple() throws Exception {
 
-        String vsShader =
-                """
+        String vsShader = """
                 #version 140
                 in vec4 position;
                 uniform uniforms
@@ -152,8 +151,7 @@ public class ShaderCompilePipelineTest {
 
         ShaderCompilePipeline.destroyShaderPipeline(pipelineVertex);
 
-        String fsShader =
-                """
+        String fsShader = """
                 #version 140
                 out vec4 color;
                 uniform fs_uniforms
@@ -218,8 +216,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testRemapResourceBindings() throws Exception {
-        String vsShader =
-                """
+        String vsShader = """
                 #version 140
                 in highp vec4 position;
                 in mediump vec2 texcoord0;
@@ -235,8 +232,7 @@ public class ShaderCompilePipelineTest {
                 }
                 """;
 
-        String fsShader =
-                """
+        String fsShader = """
                 #version 140
                 in mediump vec2 var_texcoord0;
                 out vec4 out_fragColor;
@@ -280,8 +276,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testRejectsCrossStageStorageBufferAccessMismatch() throws Exception {
-        String vsShader =
-                """
+        String vsShader = """
                 #version 430
                 readonly buffer Shared
                 {
@@ -293,8 +288,7 @@ public class ShaderCompilePipelineTest {
                 }
                 """;
 
-        String fsShader =
-                """
+        String fsShader = """
                 #version 430
                 buffer Shared
                 {
@@ -367,8 +361,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testAreTypesEqual() throws IOException, CompileExceptionError {
-        String vsShader =
-                """
+        String vsShader = """
                 #version 430
                 in highp vec4 position;
                 struct nested
@@ -400,8 +393,7 @@ public class ShaderCompilePipelineTest {
                 }
                 """;
 
-        String fsShader =
-                """
+        String fsShader = """
                 #version 430
                 out vec4 out_fragColor;
 
@@ -484,8 +476,7 @@ public class ShaderCompilePipelineTest {
     }
 
     private void assertRemapInputOutputs(ShaderCompilePipeline.Options options) throws Exception {
-        String vsShader =
-                """
+        String vsShader = """
                 #version 140
                 in vec3 position;
                 in vec2 texcoord0;
@@ -502,8 +493,7 @@ public class ShaderCompilePipelineTest {
                 }
                 """;
 
-        String fsShader =
-                """
+        String fsShader = """
                 #version 140
                 in vec2 var_texcoord0;
                 in vec3 var_position;
@@ -557,8 +547,7 @@ public class ShaderCompilePipelineTest {
         // The unused first fragment varying is optimized away after glslang
         // assigns locations, leaving the two live fragment inputs at locations
         // 1 and 2 while the corresponding vertex outputs occupy locations 0 and 1.
-        String vsShader =
-                """
+        String vsShader = """
                 precision mediump float;
                 precision highp int;
                 uniform mediump mat4 view_proj;
@@ -575,8 +564,7 @@ public class ShaderCompilePipelineTest {
                 }
                 """;
 
-        String fsShader =
-                """
+        String fsShader = """
                 precision mediump float;
                 #ifdef GL_FRAGMENT_PRECISION_HIGH
                     precision highp int;
@@ -633,8 +621,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testLegacyRejectsCrossStageVaryingTypeMismatch() throws Exception {
-        String vsShader =
-                """
+        String vsShader = """
                 attribute vec4 position;
                 varying vec2 var_texcoord0;
                 void main()
@@ -643,8 +630,7 @@ public class ShaderCompilePipelineTest {
                     gl_Position = position;
                 }
                 """;
-        String fsShader =
-                """
+        String fsShader = """
                 varying vec3 var_texcoord0;
                 void main()
                 {
@@ -667,8 +653,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testFailingCrossCompilation() throws IOException, CompileExceptionError {
-        String fsShader =
-                """
+        String fsShader = """
                 #version 140
                 uniform sampler2D sampler_2d;
                 out vec4 color;
@@ -735,18 +720,17 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testExtraDefines() throws Exception {
-        String fsShader =
-                """
-               #version 140
-               out vec4 color;
-               void main() {
-               #ifdef TEST_DEFINE
-                    color = vec4(1.0);
-               #else
-                    color = vec4(0.25);
-               #endif
-               }
-               """;
+        String fsShader = """
+                #version 140
+                out vec4 color;
+                void main() {
+                #ifdef TEST_DEFINE
+                     color = vec4(1.0);
+                #else
+                     color = vec4(0.25);
+                #endif
+                }
+                """;
 
         ShaderCompilePipeline.ShaderModuleDesc fsDesc = new ShaderCompilePipeline.ShaderModuleDesc();
         fsDesc.source = fsShader;
@@ -764,8 +748,7 @@ public class ShaderCompilePipelineTest {
         assertTrue(compiledStr.contains("color = vec4(1.0);"));
         ShaderCompilePipeline.destroyShaderPipeline(pipelineFragment);
 
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 void main() {
                 #ifdef TEST_DEFINE
                      gl_FragColor = vec4(1.0);
@@ -790,8 +773,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testWGSLFlippedEntryPointNameCollision() throws Exception {
-        String vsShader =
-                """
+        String vsShader = """
                 #version 140
                 in vec4 main_flipped;
                 void main() {
@@ -818,8 +800,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testUnusedResources() throws Exception {
-        String fsShader =
-                """
+        String fsShader = """
                 #version 140
                 in vec4 in_used;
                 in vec4 in_unused_1;
@@ -861,8 +842,7 @@ public class ShaderCompilePipelineTest {
         ShaderCompilePipeline.destroyShaderPipeline(pipelineFragment);
 
         // Do the same test, but with the legacy pipeline
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 varying vec4 in_used;
                 varying vec4 in_unused_1;
                 varying vec4 in_unused_2;
@@ -899,8 +879,7 @@ public class ShaderCompilePipelineTest {
 
     @Test
     public void testLegacyPipelineGlesSm100HighpPrecisionWorkaround() throws Exception {
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 varying vec4 frag_color;
                 void main() {
                     gl_FragColor = frag_color;

@@ -271,8 +271,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String vsShaderLegacy = """
                 void main() {}
                 """;
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 varying mediump vec2 var_texcoord0;
                 varying lowp vec4 var_color;
                 varying lowp float var_page_index;
@@ -286,8 +285,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test_vp.vp", vsShaderLegacy);
         addFile("/test_fp.fp", fsShaderLegacy);
 
-        String materialSrc =
-                """
+        String materialSrc = """
                 name: "test_material"
                 vertex_program: "/test_vp.vp"
                 fragment_program: "/test_fp.fp"
@@ -365,8 +363,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
     }
 
     private String makeMaterial(int[] tintRgb) {
-        String materialFormat =
-                """
+        String materialFormat = """
                 name: "sprite"
                 tags: "tile"
                 vertex_program: "/test_vp.vp"
@@ -390,8 +387,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String vsShaderLegacy = """
                 void main() {}
                 """;
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 uniform vec4 tint;
                 void main() {
                     gl_FragColor = tint;
