@@ -101,11 +101,11 @@
            [javafx.beans.value ChangeListener]
            [javafx.event Event EventHandler]
            [javafx.geometry Bounds HPos Point2D Rectangle2D VPos]
-           [javafx.scene Group Node Parent Scene]
+           [javafx.scene Node Parent Scene]
            [javafx.scene.canvas Canvas GraphicsContext]
            [javafx.scene.control Button CheckBox Tab TextField TreeItem TreeView]
            [javafx.scene.input Clipboard DataFormat InputMethodEvent InputMethodRequests KeyCode KeyEvent MouseButton MouseDragEvent MouseEvent ScrollEvent]
-           [javafx.scene.layout ColumnConstraints GridPane Pane Priority]
+           [javafx.scene.layout ColumnConstraints GridPane Pane Priority Region]
            [javafx.scene.paint Color LinearGradient Paint]
            [javafx.scene.shape Rectangle]
            [javafx.scene.text Font FontSmoothingType Text TextAlignment]
@@ -4258,12 +4258,12 @@
 
 (def ^:private prop-signature-help-bottom
   (fx/make-binding-prop
-    (fn bind-signature-help-bottom [^Group group bottom]
-      (let [layout-y (.layoutYProperty group)]
+    (fn bind-signature-help-bottom [^Region card bottom]
+      (let [layout-y (.layoutYProperty card)]
         (b/bind! layout-y
                  (b/map (fn signature-help-card-y [^Bounds bounds]
                           (- (double bottom) (.getHeight bounds)))
-                        (.layoutBoundsProperty group)))
+                        (.layoutBoundsProperty card)))
         (fn unbind-signature-help-bottom [] (b/unbind! layout-y))))
     fx.lifecycle/scalar))
 
@@ -4410,8 +4410,7 @@
                   :clip {:fx/type fx.rectangle/lifecycle :width max-width :height max-height}
                   :children [{:fx/type fx.group/lifecycle
                               :managed false
-                              prop-signature-help-bottom max-height
-                              :children [card]}]})
+                              :children [(assoc card prop-signature-help-bottom max-height)]}]})
           :stylesheets [(str (io/resource "editor.css"))])]}}}))
 
 (defn repaint-view! [view-node elapsed-time {:keys [cursor-visible editable] :as _opts}]
