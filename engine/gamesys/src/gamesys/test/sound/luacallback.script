@@ -9,10 +9,18 @@ function init(self)
     self.sound_done = 0
     self.count = 0
     sound.play("#sound", nil, sound_evt_callback)
+
+    -- The first play holds the fixture's only sound instance.
+    local rejected = function() self.rejected_called = true end
+    self.rejected_callback = setmetatable({ rejected }, { __mode = "v" })
+    sound.play("#sound", nil, rejected)
 end
 
 function final(self)
     assert(self.sound_done == 1)
+    collectgarbage("collect")
+    assert(not self.rejected_called, "a rejected play invoked its callback")
+    assert(self.rejected_callback[1] == nil, "a rejected play retained its callback")
 end
 
 function update(self, dt)

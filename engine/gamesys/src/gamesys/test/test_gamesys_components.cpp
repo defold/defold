@@ -244,6 +244,132 @@ TEST_F(SoundTest, LuaCallback)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
+class SoundBroadcastTest : public ScriptBaseTest
+{
+    public:
+    SoundBroadcastTest()
+    {
+        SetContentFolder("sound");
+        m_ExtraConfig = "[sound]\nmax_sound_instances = 2\n";
+    }
+
+    void RunBroadcast(uint32_t free_slots)
+    {
+        lua_pushinteger(m_Scriptlibcontext.m_LuaState, free_slots);
+        lua_setglobal(m_Scriptlibcontext.m_LuaState, "free_slots");
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast.goc", dmHashString64("/pair")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/broadcast_controller.goc", dmHashString64("/controller")));
+        if (free_slots == 2)
+        {
+            // Start both voices, then let the null backend finish the non-looping voice.
+            ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+            ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        }
+
+        WaitForTestsDone(20, false, 0);
+    }
+
+    void RunPlayRelay(const char* prototype)
+    {
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, prototype, dmHashString64("/player")));
+        WaitForTestsDone(20, false, 0);
+    }
+
+    void RunWithReplacedSender(bool complete_play)
+    {
+        dmGameObject::HCollection pending = dmGameObject::NewCollection("pending", m_Factory, m_Register, 1, 0);
+        ASSERT_NE((dmGameObject::HCollection)0, pending);
+        dmMessage::HSocket socket = dmGameObject::GetMessageSocket(pending);
+        ASSERT_TRUE(dmGameObject::Init(pending));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, pending, "/sound/valid_sound.goc", dmHashString64("/target")));
+
+        ASSERT_TRUE(dmGameObject::Init(m_Collection));
+        const char* owner = "/sound/callback_owner.goc";
+        dmhash_t id = dmHashString64("/sender");
+        dmGameObject::HInstance original = Spawn(m_Factory, m_Collection, owner, id);
+        ASSERT_NE((dmGameObject::HInstance)0, original);
+        if (complete_play)
+        {
+            ASSERT_TRUE(dmGameObject::DispatchMessages(pending, &socket, 1));
+        }
+
+        dmGameObject::Delete(m_Collection, original, false);
+        ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, owner, id));
+
+        if (complete_play)
+        {
+            ASSERT_TRUE(dmGameObject::Update(pending, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(pending));
+        }
+        else
+        {
+            // Collection unload consumes pending requests without dispatching them.
+            ASSERT_EQ(2u, dmMessage::Consume(socket));
+        }
+
+        dmGameObject::DeleteCollection(pending);
+        WaitForTestsDone(20, false, 0);
+    }
+
+};
+
+// A second component rejecting a broadcast must leave the accepted play's callback intact.
+TEST_F(SoundBroadcastTest, OneComponentAccepts)
+{
+    RunBroadcast(1);
+}
+
+// If both components reject the play, freeing its callback twice can swap later callbacks.
+TEST_F(SoundBroadcastTest, BothComponentsReject)
+{
+    RunBroadcast(0);
+}
+
+// The second component finishes before the first loop and must deliver the only callback.
+TEST_F(SoundBroadcastTest, SecondComponentFinishesFirst)
+{
+    RunBroadcast(2);
+}
+
+// A script forwarding play_sound through sound.play(".") must not receive its own requests.
+TEST_F(SoundBroadcastTest, ScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay.goc");
+}
+
+// GUI scripts must also receive only the explicit play_sound and the requested completion.
+TEST_F(SoundBroadcastTest, GuiScriptForwardsPlayOnce)
+{
+    RunPlayRelay("/sound/play_relay_gui.goc");
+}
+
+// Dropping a queued play must not release a replacement script's callback at the same URL.
+TEST_F(SoundBroadcastTest, SenderReplacedBeforeDispatch)
+{
+    RunWithReplacedSender(false);
+}
+
+// A queued completion for the original script must not invoke its replacement's callback.
+TEST_F(SoundBroadcastTest, SenderReplacedBeforeCompletion)
+{
+    RunWithReplacedSender(true);
+}
+
+// Reloading a GUI must release the old sound callback without invoking it or losing the new one.
+TEST_F(SoundBroadcastTest, GuiReloadReleasesCallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sound/callback_reload.goc", dmHashString64("/player")));
+    dmMessage::HSocket socket = dmGameObject::GetMessageSocket(m_Collection);
+    ASSERT_TRUE(dmGameObject::DispatchMessages(m_Collection, &socket, 1));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/sound/callback_reload.guic", 0));
+    WaitForTestsDone(20, false, 0);
+}
+
 TEST_F(SoundTest, DelayedSoundStoppedBeforePlay)
 {
     // import 'resource' lua api among others

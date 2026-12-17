@@ -83,6 +83,11 @@ def cases(full, rich):
     # the exact prebaked curve payload exported by Fontc, including magnification.
     for source in VECTOR_SOURCES:
         add(source, True, 'face_only', outline_alpha=0, outline=0)
+        # Bottom-center pixel (x, y, area covered) sampled from the font outlines
+        # independently of Defold. See data/reference/README.md for the geometry.
+        bottom_edge = (33, 44, .3373) if source.startswith('ttf') else (30, 46, .3465)
+        add(source, True, 'round_edge', text='O', size=24, outline_alpha=0, outline=0, bottom_edge=bottom_edge,
+            description='Verifies that a scaled O retains antialiasing below its rounded outline (#14000).')
         add(source, True, 'effects', shadow_alpha=1, shadow_blur=2, shadow_x=6, shadow_y=-6)
         add(source, True, 'scaled', text='Example', size=80, outline_alpha=0, outline=0)
         add(source, True, 'depth_overlap', text='Depth', size=80, outline_alpha=0, outline=0)
@@ -337,6 +342,17 @@ def compare_case(actual_path: Path | str, expected_path: Path | str, case: dict,
             else:
                 _copy_file(source, destination / name)
                 result["paths"][key] = name
+        if 'bottom_edge' in case and actual_path.is_file():
+            # A clipped reference must not hide lost coverage on the last row.
+            x, y, expected_coverage = case['bottom_edge']
+            with Image.open(actual_path) as actual:
+                if x >= actual.width or y >= actual.height:
+                    raise ValueError('Vector edge sample lies outside the capture')
+                coverage = _rgb(actual, _background(case)).convert('L').getpixel((x, y)) / 255.0
+            result['bottom_edge_coverage'] = coverage
+            result['display_zoom'] = 4
+            if abs(coverage - expected_coverage) > .05:
+                edge_failures.append(f'Vector bottom edge at ({x}, {y}) covers {coverage:.1%}, expected {expected_coverage:.1%} ± 5 percentage points')
         if case.get('edge_scale') and actual_path.is_file():
             # A matching baseline with the same broken edge must never pass.
             with Image.open(actual_path) as actual:

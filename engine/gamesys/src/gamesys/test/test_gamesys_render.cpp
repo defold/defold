@@ -16,6 +16,7 @@
 #include "../resources/res_model_buffers.h"
 #include "../resources/res_meshset.h"
 #include "../resources/res_rig_scene.h"
+#include "../resources/res_skeleton.h"
 #include <gamesys/model_ddf.h>
 
 #if defined(DM_SANITIZE_ADDRESS) && !defined(_MSC_VER)
@@ -2527,6 +2528,60 @@ TEST_F(ModelTest, RetainedTransformsWithDisabledIdentityMesh)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A rigid attachment follows its parent bone. Applying the same pose to a
+// skinned mesh here would transform it twice when the shader applies skinning.
+TEST_F(ModelTest, RigidAndSkinnedMeshBoneTransforms)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameSystem::ModelResource* fox;
+    dmGameSystem::ModelResource* attachment;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/fox.modelc", (void**)&fox));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/dynamic_vertex_attributes.modelc", (void**)&attachment));
+    ASSERT_EQ(1u, fox->m_Meshes.Size());
+    ASSERT_EQ(1u, attachment->m_Meshes.Size());
+
+    // Put both meshes under the same animated node.
+    dmGameSystem::MeshInfo rigid = attachment->m_Meshes[0];
+    rigid.m_Model = fox->m_Meshes[0].m_Model;
+    const dmhash_t saved_bone_id = rigid.m_Model->m_BoneId;
+    rigid.m_Model->m_BoneId = dmHashString64("b_Spine01_02");
+    const uint32_t* bone_index = fox->m_RigScene->m_SkeletonRes->m_BoneIndices.Get(rigid.m_Model->m_BoneId);
+    ASSERT_NE((const uint32_t*)0, bone_index);
+    fox->m_Meshes.OffsetCapacity(1);
+    fox->m_Meshes.Push(rigid);
+
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    uint32_t                 type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, dmHashString64("model"), &type, &component, 0));
+    dmGameObject::HInstance bone = dmGameSystem::CompModelGetNodeInstance((dmGameSystem::HModelComponent)component, *bone_index);
+    ASSERT_NE((dmGameObject::HInstance)0, bone);
+    const Matrix4 local = dmTransform::ToMatrix4(rigid.m_Model->m_Local);
+    const Matrix4 expected[] = { dmGameObject::GetWorldMatrix(instance) * local, dmGameObject::GetWorldMatrix(bone) * local };
+    ASSERT_EQ(2u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(expected); ++i)
+    {
+        const Matrix4 actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, i).m_WorldTransform;
+        for (uint32_t column = 0; column < 4; ++column)
+        {
+            // Bone game objects compose matrices while the rig composes transforms.
+            EXPECT_NEAR(0.0f, length(expected[i].getCol(column) - actual.getCol(column)), 0.001f);
+        }
+    }
+
+    dmGameObject::Delete(m_Collection, instance, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    fox->m_Meshes.Pop();
+    rigid.m_Model->m_BoneId = saved_bone_id;
+    dmResource::Release(m_Factory, attachment);
+    dmResource::Release(m_Factory, fox);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(ModelTest, GetAABB)
 {
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
@@ -2639,6 +2694,107 @@ TEST_F(ModelTest, PlayAnimMessage)
 
     ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "play_anim_message_done", 5));
 
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+struct ModelAnimationCallbackCounts
+{
+    uint32_t m_Completed;
+    uint32_t m_Destroyed;
+};
+
+static void CountModelAnimationCompletion(void* context, dmRig::RigEventType event_type, void*)
+{
+    if (event_type == dmRig::RIG_EVENT_TYPE_COMPLETED)
+    {
+        ++((ModelAnimationCallbackCounts*)context)->m_Completed;
+    }
+}
+
+static void CountModelAnimationCallbackDestruction(void* context)
+{
+    ++((ModelAnimationCallbackCounts*)context)->m_Destroyed;
+}
+
+static void PlayModelAnimationOnce(dmGameObject::HInstance instance, ModelAnimationCallbackCounts* counts)
+{
+    uint32_t                      type;
+    dmGameObject::HComponentWorld world;
+    dmGameObject::HComponent      component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, dmHashString64("model"), &type, &component, &world));
+
+    // Start at the end so the next rig update delivers the completion event.
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayAnimation((dmGameSystem::HModelWorld)world, (dmGameSystem::HModelComponent)component,
+                                                                     dmHashString64("Run"), dmRig::PLAYBACK_ONCE_FORWARD, 0.0f, 1.0f, 1.0f,
+                                                                     CountModelAnimationCompletion, counts, 0, CountModelAnimationCallbackDestruction, 0));
+}
+
+// Deleting a model must release only its own pending callback and overrides.
+// The surviving model and the replacement must each receive their own completion.
+TEST_F(ModelTest, CallbackAndOverrideOwnershipOnDelete)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* prototype = "/model/benchmark_animated.goc";
+    dmGameObject::HInstance original = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/original"));
+    ASSERT_NE((dmGameObject::HInstance)0, original);
+    dmGameObject::HInstance survivor = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/survivor"));
+    ASSERT_NE((dmGameObject::HInstance)0, survivor);
+
+    const dmhash_t model = dmHashString64("model");
+    struct
+    {
+        dmhash_t    m_Property;
+        const char* m_Path;
+        dmhash_t    m_Default;
+        void*       m_Resource;
+    } overrides[] = {
+        { dmHashString64("material"), "/model/pose_only.materialc", 0, 0 },
+        { dmHashString64("texture0"), "/model/texture_valid_png.texturec", 0, 0 },
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(overrides); ++i)
+    {
+        const dmhash_t property = overrides[i].m_Property;
+        const dmhash_t value = dmHashString64(overrides[i].m_Path);
+        overrides[i].m_Default = GetHashProperty(original, model, property);
+        ASSERT_NE(overrides[i].m_Default, value);
+        ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, overrides[i].m_Path, &overrides[i].m_Resource));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetResourceProperty(original, model, property, value));
+        ASSERT_EQ(value, GetHashProperty(original, model, property));
+    }
+
+    ModelAnimationCallbackCounts pending = {};
+    ModelAnimationCallbackCounts surviving = {};
+    PlayModelAnimationOnce(original, &pending);
+    PlayModelAnimationOnce(survivor, &surviving);
+    ASSERT_EQ(0u, pending.m_Destroyed);
+
+    dmGameObject::Delete(m_Collection, original, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(0u, pending.m_Completed);
+    ASSERT_EQ(1u, pending.m_Destroyed);
+    ASSERT_EQ(0u, surviving.m_Destroyed);
+
+    dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/replacement"));
+    ASSERT_NE((dmGameObject::HInstance)0, replacement);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(overrides); ++i)
+    {
+        const dmhash_t value = GetHashProperty(replacement, model, overrides[i].m_Property);
+        EXPECT_EQ(overrides[i].m_Default, value);
+        EXPECT_EQ(1u, dmResource::GetRefCount(m_Factory, overrides[i].m_Resource));
+        dmResource::Release(m_Factory, overrides[i].m_Resource);
+    }
+
+    ModelAnimationCallbackCounts active = {};
+    PlayModelAnimationOnce(replacement, &active);
+    ASSERT_EQ(0u, active.m_Completed);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(1u, surviving.m_Completed);
+    ASSERT_EQ(1u, surviving.m_Destroyed);
+    ASSERT_EQ(1u, active.m_Completed);
+    ASSERT_EQ(1u, active.m_Destroyed);
+    ASSERT_EQ(0u, pending.m_Completed);
+    ASSERT_EQ(1u, pending.m_Destroyed);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

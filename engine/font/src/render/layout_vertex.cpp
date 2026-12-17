@@ -496,6 +496,11 @@ static void SetGlyphColorEffect(FontGlyphVertex* vertices, const GlyphColorEffec
 
 typedef TextGradientBounds SpatialGradientBounds;
 
+static float GetGlyphRenderScale(const FontLayoutVertexConfig& config, const TextGlyph& glyph)
+{
+    return glyph.m_RenderScale * (config.m_GlyphScale != 0.0f ? config.m_GlyphScale : 1.0f);
+}
+
 static SpatialGradientBounds GetGlyphUnpaddedBounds(const FontLayoutVertexConfig& config, const TextGlyph& glyph, float x, float y)
 {
     FontGlyphOptions options;
@@ -505,7 +510,7 @@ static SpatialGradientBounds GetGlyphUnpaddedBounds(const FontLayoutVertexConfig
     FontGlyph metrics = {};
     FontGetGlyphByIndex(glyph.m_Font, glyph.m_GlyphIndex, &options, &metrics);
     // Glyph banks retain baked metrics; dynamic fonts were measured at the styled size.
-    const float           scale = FontGetType(glyph.m_Font) == FONT_TYPE_GLYPH_BANK ? glyph.m_RenderScale : 1.0f;
+    const float           scale = FontGetType(glyph.m_Font) == FONT_TYPE_GLYPH_BANK ? GetGlyphRenderScale(config, glyph) : 1.0f;
     SpatialGradientBounds bounds = { x + metrics.m_LeftBearing * scale, y - metrics.m_Descent * scale, x + (metrics.m_LeftBearing + metrics.m_Width) * scale, y + metrics.m_Ascent * scale };
     return bounds;
 }
@@ -888,11 +893,6 @@ static const TextGlyphRenderData* GetGlyphRenderData(const FontLayoutVertexConfi
     }
 
     return data;
-}
-
-static float GetGlyphRenderScale(const FontLayoutVertexConfig& config, const TextGlyph& glyph)
-{
-    return glyph.m_RenderScale * (config.m_GlyphScale != 0.0f ? config.m_GlyphScale : 1.0f);
 }
 
 // Resolves the final outline and shadow values shared by glyph and decoration

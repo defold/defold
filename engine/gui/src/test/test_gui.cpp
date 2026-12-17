@@ -4699,7 +4699,12 @@ TEST_F(dmGuiTest, NoRenderOfDisabledTree)
     dmGui::RenderScene(m_Scene, render_params, &count);
     ASSERT_EQ(3u, count);
 
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, child, true));
     dmGui::SetNodeEnabled(m_Scene, parent, false);
+    ASSERT_FALSE(dmGui::GetNodeEnabled(m_Scene, parent, false));
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, child, false));
+    ASSERT_FALSE(dmGui::GetNodeEnabled(m_Scene, child, true));
+    ASSERT_TRUE(dmGui::GetNodeVisible(m_Scene, parent));
     dmGui::RenderScene(m_Scene, render_params, &count);
 
     ASSERT_EQ(1u, count);
@@ -4725,6 +4730,9 @@ TEST_F(dmGuiTest, TurnOffNodeVisibility)
     ASSERT_EQ(3u, count);
 
     dmGui::SetNodeVisible(m_Scene, parent, false);
+    ASSERT_FALSE(dmGui::GetNodeVisible(m_Scene, parent));
+    ASSERT_TRUE(dmGui::GetNodeVisible(m_Scene, child));
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, parent, false));
     dmGui::RenderScene(m_Scene, render_params, &count);
 
     ASSERT_EQ(2u, count);
