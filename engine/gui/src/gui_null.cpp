@@ -34,6 +34,11 @@ namespace dmGui
         return 0;
     }
 
+    HScene LuaCheckScene(lua_State* L)
+    {
+        return 0;
+    }
+
     void LuaPushNode(lua_State* L, HScene scene, HNode node)
     {
     }
@@ -182,6 +187,16 @@ namespace dmGui
     }
 
     void* GetSceneUserData(HScene scene)
+    {
+        return 0;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return 0;
+    }
+
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance)
     {
         return 0;
     }
@@ -975,7 +990,7 @@ namespace dmGui
         return false;
     }
 
-    bool IsNodeEnabled(HScene scene, HNode node, bool recursive)
+    bool GetNodeEnabled(HScene scene, HNode node, bool recursive)
     {
         return false;
     }

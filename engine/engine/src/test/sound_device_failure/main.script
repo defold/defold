@@ -1,0 +1,31 @@
+local function play(self, url)
+    local function done()
+        self.called = true
+    end
+    local id = sound.play(url, nil, done)
+    assert(type(id) == "number")
+    self.callbacks[id] = done
+end
+
+-- Each rejected play must return the only available slot and release its callback (#10349).
+function init(self)
+    self.callbacks = setmetatable({}, { __mode = "v" })
+    for i = 1, 4 do
+        play(self, "#sound")
+    end
+    msg.post("#script", "check_callbacks")
+end
+
+function on_message(self, message_id)
+    if message_id == hash("check_callbacks") then
+        collectgarbage("collect")
+        sys.exit((not self.called and next(self.callbacks) == nil) and 0 or 1)
+    end
+end
+
+-- The system queue outlives Lua. It must never take ownership of a play callback.
+function final(self)
+    play(self, "@system:")
+    collectgarbage("collect")
+    assert(next(self.callbacks) == nil, "system socket retained a sound callback")
+end

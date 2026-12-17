@@ -126,6 +126,68 @@ static void SetVectorColor(GlyphVertex& vertex, const Vector4& color)
     vertex.m_VectorColor[3] = ToUNorm8(color.getW());
 }
 
+struct VectorGlyphPadding
+{
+    float m_X;
+    float m_Y;
+};
+
+// Maximum change of a projected line equation over a one-pixel offset in either axis.
+static float PixelExtent(const Vector3& line)
+{
+    return fabsf(line.getX()) + fabsf(line.getY());
+}
+
+static VectorGlyphPadding GetVectorGlyphPadding(const Matrix4& clip, float half_width, float half_height,
+                                                float x, float y, float width, float height)
+{
+    // Map the glyph plane into homogeneous framebuffer coordinates (X, Y, W).
+    const Vector4 p = clip.getCol3() + clip.getCol0() * x + clip.getCol1() * y;
+    const Vector3 origin(p.getX() * half_width, p.getY() * half_height, p.getW());
+    const Vector3 dx(clip.getCol0().getX() * half_width, clip.getCol0().getY() * half_height, clip.getCol0().getW());
+    const Vector3 dy(clip.getCol1().getX() * half_width, clip.getCol1().getY() * half_height, clip.getCol1().getW());
+
+    // These are the rows of the inverse projection before dividing by its determinant.
+    const Vector3 left = cross(dy, origin);
+    const Vector3 bottom = cross(origin, dx);
+    const Vector3 divisor = cross(dx, dy);
+    const float det = fabsf(dot(divisor, origin));
+    VectorGlyphPadding padding = {};
+    if (det > 0.0f)
+    {
+        // Slug's coverage ramp extends half a pixel and MSAA samples can lie
+        // another half pixel out. Use the largest |W| of the four corners
+        // and account for the change in the inverse denominator over a pixel.
+        const float dw = dx.getZ() * width;
+        const float dh = dy.getZ() * height;
+        const float max_w = fabsf(p.getW() + (dw + dh) * 0.5f) + (fabsf(dw) + fabsf(dh)) * 0.5f;
+        const float denominator = det - max_w * PixelExtent(divisor);
+        // If the pixel crosses the projection horizon, use the local derivative.
+        const float scale = max_w / (denominator > 0.0f ? denominator : det);
+        // The opposite edges are at x = width and y = height in this local frame.
+        padding.m_X = dmMath::Max(PixelExtent(left), PixelExtent(left - divisor * width)) * scale;
+        padding.m_Y = dmMath::Max(PixelExtent(bottom), PixelExtent(bottom - divisor * height)) * scale;
+    }
+
+    return padding;
+}
+
+// Legacy gradients interpolate the four packed colors on two triangles. Their
+// shared diagonal runs from top left to bottom right through the glyph center.
+static void ExtendVectorCornerColors(GlyphVertex* vertices, float margin)
+{
+    for (uint32_t channel = 0; channel < 4; ++channel)
+    {
+        const int diagonal = vertices[1].m_VectorColor[channel] + vertices[2].m_VectorColor[channel];
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            // Vector faces can reuse the bitmap outline stream for signed
+            // corrections. The face stream holds the glyph's band count.
+            vertices[i].m_OutlineColor[channel] = (2 * vertices[i].m_VectorColor[channel] - diagonal) * (margin / 255.0f);
+        }
+    }
+}
+
 // The caller clears the planned vertex range, including missing glyphs.
 static void OutputGlyphVector(uint32_t vertexindex,
                               const dmVMath::Matrix4& transform,
@@ -139,10 +201,11 @@ static void OutputGlyphVector(uint32_t vertexindex,
                               float curve_start,
                               float curve_count,
                               const float* banding,
-                              float sdf_u0,
-                              float sdf_v0,
-                              float sdf_u1,
-                              float sdf_v1,
+                              uint32_t band_count,
+                              float u_min,
+                              float v_min,
+                              float u_max,
+                              float v_max,
                               bool bitmap_effect,
                               float sdf_outline,
                               float offset_x,
@@ -174,7 +237,8 @@ static void OutputGlyphVector(uint32_t vertexindex,
         v.m_VectorTexcoord[0] = u; \
         v.m_VectorTexcoord[1] = vv; \
         v.m_VectorTexcoord[2] = curve_count; \
-        v.m_VectorTexcoord[3] = 0.0f; \
+        v.m_VectorTexcoord[3] = layer_mode; \
+        v.m_FaceColor[0] = (float)band_count; \
         if (bitmap_effect) \
         { \
             v.m_VectorEffectParams[0] = sdf_outline; \
@@ -185,10 +249,13 @@ static void OutputGlyphVector(uint32_t vertexindex,
             v.m_Position[2] = curve_start; \
         }
 
-    SET_VECTOR_VERTEX(v1, 0.0f, 0.0f)
-    SET_VECTOR_VERTEX(v2, 0.0f, 1.0f)
-    SET_VECTOR_VERTEX(v3, 1.0f, 0.0f)
-    SET_VECTOR_VERTEX(v6, 1.0f, 1.0f)
+    // Bitmap rows run downwards. Vector quad coordinates run upwards.
+    const float bottom = bitmap_effect ? v_max : v_min;
+    const float top = bitmap_effect ? v_min : v_max;
+    SET_VECTOR_VERTEX(v1, u_min, bottom)
+    SET_VECTOR_VERTEX(v2, u_min, top)
+    SET_VECTOR_VERTEX(v3, u_max, bottom)
+    SET_VECTOR_VERTEX(v6, u_max, top)
 
     if (face_colors)
     {
@@ -203,20 +270,6 @@ static void OutputGlyphVector(uint32_t vertexindex,
         memcpy(v2.m_VectorColor, v1.m_VectorColor, sizeof(v1.m_VectorColor));
         memcpy(v3.m_VectorColor, v1.m_VectorColor, sizeof(v1.m_VectorColor));
         memcpy(v6.m_VectorColor, v1.m_VectorColor, sizeof(v1.m_VectorColor));
-    }
-
-    if (bitmap_effect)
-    {
-        GlyphVertex* quad[4] = { &v1, &v2, &v3, &v6 };
-        const float u[4] = { sdf_u0, sdf_u0, sdf_u1, sdf_u1 };
-        // Bitmap rows run downwards; vector quad coordinates run upwards.
-        const float v[4] = { sdf_v1, sdf_v0, sdf_v1, sdf_v0 };
-        for (uint32_t i = 0; i < 4; ++i)
-        {
-            quad[i]->m_VectorTexcoord[0] = u[i];
-            quad[i]->m_VectorTexcoord[1] = v[i];
-            quad[i]->m_VectorTexcoord[3] = layer_mode; // 1 = outline, 2 = shadow.
-        }
     }
 
     #undef SET_VECTOR_VERTEX
@@ -337,6 +390,15 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
     float sdf_atlas_width = 0.0f;
     float sdf_atlas_height = 0.0f;
 
+    int32_t viewport_x, viewport_y;
+    uint32_t viewport_width, viewport_height;
+    dmGraphics::GetViewport(font_map->m_GraphicsContext, &viewport_x, &viewport_y, &viewport_width, &viewport_height);
+    const float half_width = 0.5f * viewport_width;
+    const float half_height = 0.5f * viewport_height;
+    const Matrix4& view_proj = GetViewProjectionMatrix(GetMaterialRenderContext(material));
+    Matrix4 clip = view_proj * te.m_Transform;
+    VectorGlyphPadding padding = GetVectorGlyphPadding(clip, half_width, half_height, 0, 0, 0, 0);
+
     for (uint32_t i = 0; i < line_count; ++i)
     {
         const TextLine& line = lines[i];
@@ -367,6 +429,8 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                     FontGetTextArcTransform(&arc, pivot, line_start_y, (float*)&cluster_transform);
                 }
                 cluster_transform = te.m_Transform * cluster_transform;
+                clip = view_proj * cluster_transform;
+                padding = GetVectorGlyphPadding(clip, half_width, half_height, 0, 0, 0, 0);
             }
             if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(g->m_Codepoint))
                 continue;
@@ -495,6 +559,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
+                                  font_map->m_VectorFontBands,
                                   sdf_u0,
                                   sdf_v0,
                                   sdf_u1,
@@ -524,6 +589,7 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
+                                  font_map->m_VectorFontBands,
                                   sdf_u0,
                                   sdf_v0,
                                   sdf_u1,
@@ -540,24 +606,46 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
 
             if (emit_face)
             {
+                const float ascent = glyph->m_Outline.m_Ascent * font_scale;
+                const float descent = glyph->m_Outline.m_Descent * font_scale;
+                const float bearing = glyph->m_Outline.m_LeftBearing * font_scale;
+                if (clip.getCol0().getW() != 0.0f || clip.getCol1().getW() != 0.0f)
+                {
+                    padding = GetVectorGlyphPadding(clip, half_width, half_height, x + bearing, y - descent, glyph_width, ascent + descent);
+                }
+
                 uint32_t colors[4];
                 FontPackGlyphFaceColors(render_data.m_FaceColors, colors);
+                const bool varies_x = colors[0] != colors[1] || colors[2] != colors[3];
+                const bool varies_y = colors[0] != colors[2] || colors[1] != colors[3];
+                VectorGlyphPadding margin = padding;
+                float du = padding.m_X / glyph_width;
+                float dv = padding.m_Y / dmMath::Max(0.0001f, ascent + descent);
+                if (varies_x && varies_y)
+                {
+                    // Keep the triangle diagonal fixed in glyph space.
+                    du = dv = dmMath::Max(du, dv);
+                    margin.m_X = du * glyph_width;
+                    margin.m_Y = dv * (ascent + descent);
+                }
+
                 OutputGlyphVector(glyph_face_vertexindex,
                                   cluster_transform,
                                   x,
                                   y,
-                                  glyph_width,
+                                  glyph_width + 2.0f * margin.m_X,
                                   glyph->m_Outline.m_Width * font_scale,
-                                  glyph->m_Outline.m_LeftBearing * font_scale,
-                                  glyph->m_Outline.m_Ascent * font_scale,
-                                  glyph->m_Outline.m_Descent * font_scale,
+                                  bearing,
+                                  ascent + margin.m_Y,
+                                  descent + margin.m_Y,
                                   cache_glyph->m_VectorCurveTexel,
                                   cache_glyph->m_VectorCurveCount,
                                   cache_glyph->m_VectorBanding,
-                                  0.0f,
-                                  0.0f,
-                                  0.0f,
-                                  0.0f,
+                                  font_map->m_VectorFontBands,
+                                  -du,
+                                  -dv,
+                                  1.0f + du,
+                                  1.0f + dv,
                                   false,
                                   layer_data.m_SdfOutline,
                                   0.0f,
@@ -566,12 +654,17 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                   face_color,
                                   colors,
                                   vertices);
+                if (varies_x || varies_y)
+                {
+                    ExtendVectorCornerColors(vertices + glyph_face_vertexindex, varies_x ? du : dv);
+                }
 
                 const float              origin_x = x - render_data.m_OffsetX;
                 const float              origin_y = y - render_data.m_OffsetY;
-                const float              left = origin_x + glyph->m_Outline.m_LeftBearing * font_scale;
-                const TextGradientBounds bounds = { left, origin_y - glyph->m_Outline.m_Descent * font_scale, left + glyph->m_Outline.m_Width * font_scale, origin_y + glyph->m_Outline.m_Ascent * font_scale };
-                ApplyVectorSpatialGradient(config, line, *g, bounds, bounds, &spatial_cache, vertices + glyph_face_vertexindex);
+                const float              left = origin_x + bearing;
+                const TextGradientBounds bounds = { left, origin_y - descent, left + glyph_width, origin_y + ascent };
+                const TextGradientBounds quad = { left - margin.m_X, origin_y - descent - margin.m_Y, left + glyph_width + margin.m_X, origin_y + ascent + margin.m_Y };
+                ApplyVectorSpatialGradient(config, line, *g, bounds, quad, &spatial_cache, vertices + glyph_face_vertexindex);
             }
         }
     }

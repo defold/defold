@@ -119,9 +119,20 @@ namespace dmGameSystem
 
         const ModelBuffersHeader& header = resource->m_Header;
         resource->m_VertexBuffer = dmGraphics::NewVertexBuffer(context, header.m_VertexSize, (const uint8_t*)params->m_Buffer + header.m_VertexOffset, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        if (!resource->m_VertexBuffer)
+        {
+            delete resource;
+            return dmResource::RESULT_OUT_OF_RESOURCES;
+        }
         if (header.m_IndexSize)
         {
             resource->m_IndexBuffer = dmGraphics::NewIndexBuffer(context, header.m_IndexSize, (const uint8_t*)params->m_Buffer + header.m_IndexOffset, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            if (!resource->m_IndexBuffer)
+            {
+                dmGraphics::DeleteVertexBuffer(resource->m_VertexBuffer);
+                delete resource;
+                return dmResource::RESULT_OUT_OF_RESOURCES;
+            }
         }
         for (uint32_t i = 0; i < resource->m_Ranges.Size(); ++i)
         {

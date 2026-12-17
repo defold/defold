@@ -18,11 +18,15 @@
 #include "../profiler_private.h"
 #include "../profiler.h"
 
+// Exercise the frame functions used by the release engine so missing stubs fail at link time.
 TEST(ProfilerExt, ProfilerStubs)
 {
     dmProfiler::SetUpdateFrequency(30);
     dmProfiler::ToggleProfiler();
-    dmProfiler::RenderProfiler(0, 0, 0, 0);
+    HProfile profile = dmProfiler::BeginFrame();
+    ASSERT_EQ(0u, profile);
+    dmProfiler::RenderProfiler(profile, 0, 0, 0);
+    ASSERT_EQ(PROFILE_RESULT_NOT_INITIALIZED, dmProfiler::EndFrame(profile));
 }
 
 int main(int argc, char **argv)

@@ -29,7 +29,8 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :as test-support]
-            [util.coll :as coll])
+            [util.coll :as coll]
+            [util.fn :as fn])
   (:import [com.dynamo.gamesys.proto TextureSetProto$TextureSet Tile$TileSet]
            [java.awt.image BufferedImage]
            [java.io File]
@@ -78,6 +79,27 @@
         (is (quad-lines? vertices))
         (is (= (repeat 8 (vec (repeat 4 (float 0.15))))
                (map #(subvec % 3) vertices)))))))
+
+;; A one-frame animation decodes only its tile.
+(deftest sparse-animation-frame-decoding
+  (test-util/with-loaded-project
+    (let [node-id
+          (test-util/resource-node project "/tilesource/valid.tilesource")
+
+          texture-set (g/node-value node-id :texture-set)
+          page-index (fn/make-call-logger (:page-indices texture-set))
+
+          inputs
+          {:texture-set (assoc texture-set :page-indices page-index)
+           :uv-transforms (g/node-value node-id :uv-transforms)}]
+      (is (= {}
+             (tile-source/produce-anim-data
+               (assoc-in inputs [:texture-set :animations] []))))
+      (is (= [] (fn/call-logger-calls page-index)))
+      (let [frames
+            (get-in (tile-source/produce-anim-data inputs) ["anim" :frames])]
+        (is (= 1 (count frames)))
+        (is (= [[0]] (fn/call-logger-calls page-index)))))))
 
 (deftest tile-source-validation
   (test-util/with-loaded-project

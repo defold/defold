@@ -15,6 +15,8 @@
 #ifndef DM_SCRIPT_VMATH_H
 #define DM_SCRIPT_VMATH_H
 
+#include <dlib/vmath.h>
+
 extern "C"
 {
 #include <lua/lua.h>
@@ -22,6 +24,12 @@ extern "C"
 
 namespace dmScript
 {
+    // Check a message field at the top of the Lua stack, including its numeric components.
+    const dmVMath::Vector3* CheckVector3Field(lua_State* L, const char* name);
+    const dmVMath::Vector4* CheckVector4Field(lua_State* L, const char* name);
+    const dmVMath::Quat*    CheckQuatField(lua_State* L, const char* name);
+    const dmVMath::Matrix4* CheckMatrix4Field(lua_State* L, const char* name);
+
     void InitializeVmath(lua_State* L);
 }
 

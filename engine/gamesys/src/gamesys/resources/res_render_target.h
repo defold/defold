@@ -25,6 +25,9 @@ namespace dmGameSystem
     {
         TextureResource*          m_ColorAttachmentResources[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS];
         TextureResource*          m_DepthAttachmentResource;
+        // SetResource can reload the target using only its path hash. Keep the original
+        // target path to rebuild attachment paths such as <target>_color_0.texturec.
+        char*                     m_Path;
         dmhash_t                  m_ColorAttachmentPaths[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS];
         dmhash_t                  m_DepthAttachmentPath;
         dmGraphics::HRenderTarget m_RenderTarget;

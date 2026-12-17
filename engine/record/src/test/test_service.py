@@ -886,6 +886,11 @@ class RecordingServiceTest(unittest.TestCase):
         status = self.wait_status()
         self.assertEqual("failed", status["state"])
         self.assertEqual('test start failed: "capture\\device"\n\b\f', status["failure"])
+        # The worker can report failure before the next recorder update removes the file receipt.
+        deadline = time.monotonic() + 10
+        while status["file"] is not None and time.monotonic() < deadline:
+            status = self.request("GET", "/recording/status")
+        self.assertIsNone(status["file"])
         self.assertEqual([], list(pathlib.Path(self.directory.name).iterdir()))
         self.request("GET", "/test/restart")
         type(self).instance_id = self.request("GET", "/recording/capabilities")["instance_id"]
