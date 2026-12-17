@@ -80,6 +80,7 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD(type, "ResourceType");
         GET_FLD_TYPESTR(offset, "I");
         GET_FLD_TYPESTR(arrayStride, "I");
+        GET_FLD_TYPESTR(matrixStride, "I");
         GET_FLD_TYPESTR(rowMajor, "Z");
     }
     {
@@ -215,6 +216,7 @@ jobject C2J_CreateResourceMember(JNIEnv* env, TypeInfos* types, const ResourceMe
     dmJNI::SetObjectDeref(env, obj, types->m_ResourceMemberJNI.type, C2J_CreateResourceType(env, types, &src->m_Type));
     dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.offset, src->m_Offset);
     dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.arrayStride, src->m_ArrayStride);
+    dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.matrixStride, src->m_MatrixStride);
     dmJNI::SetBoolean(env, obj, types->m_ResourceMemberJNI.rowMajor, src->m_RowMajor);
     return obj;
 }
@@ -557,6 +559,7 @@ bool J2C_CreateResourceMember(JNIEnv* env, TypeInfos* types, jobject obj, Resour
     }
     out->m_Offset = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.offset);
     out->m_ArrayStride = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.arrayStride);
+    out->m_MatrixStride = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.matrixStride);
     out->m_RowMajor = dmJNI::GetBoolean(env, obj, types->m_ResourceMemberJNI.rowMajor);
     return true;
 }

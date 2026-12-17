@@ -375,6 +375,63 @@ public class ShaderProgramBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // Both builders must reject a companion whose matrix order differs even
+    // though its serialized material reflection has the same member offsets.
+    @Test
+    public void testVisibleInstanceMatrixOrder() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
+        String source = """
+            #version 430
+            #define DM_USE_INSTANCE_TRANSFORM_BUFFER
+            %s
+            in vec4 position;
+            #if defined(DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER)
+            layout(row_major)
+            #endif
+            uniform Constants
+            {
+                mat4 view_proj;
+            };
+
+            void main()
+            {
+                gl_Position = view_proj * dm_instance_world() * position;
+            }
+            """.formatted(helper);
+        assertVisibleInstanceVariant(source, false);
+    }
+
+    // Equal member offsets can still hide a different matrix stride when a
+    // following member has an explicit offset in a storage block.
+    @Test
+    public void testVisibleInstanceMatrixStride() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        String helper = new String(getProject().getResource("/builtins/materials/instance_transforms.glsl").getContent(), StandardCharsets.UTF_8);
+        String source = """
+            #version 430
+            #define DM_USE_INSTANCE_TRANSFORM_BUFFER
+            %s
+            in vec4 position;
+            #if defined(DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER)
+            layout(std140, set = 1, binding = 0)
+            #else
+            layout(std430, set = 1, binding = 0)
+            #endif
+            readonly buffer Constants
+            {
+                mat2 local_matrix;
+                layout(offset = 64) vec4 tint;
+            };
+
+            void main()
+            {
+                gl_Position = dm_instance_world() * vec4(local_matrix * position.xy, position.zw) + tint;
+            }
+            """.formatted(helper);
+        assertVisibleInstanceVariant(source, false);
+    }
+
     // Both builders must keep the original shader when the variant needs a
     // different mesh stream or cannot consume the renderer's two packed arrays.
     @Test

@@ -319,6 +319,7 @@ public class Shaderc {
         public ResourceType type;
         public int offset = 0;
         public int arrayStride = 0;
+        public int matrixStride = 0;
         public boolean rowMajor = false;
     };
     public static class ResourceTypeInfo {

@@ -222,6 +222,7 @@ namespace dmShaderc
         ResourceType    m_Type;
         uint32_t        m_Offset;
         uint32_t        m_ArrayStride;
+        uint32_t        m_MatrixStride;
         bool            m_RowMajor;
     };
 

@@ -618,6 +618,77 @@ public class ShaderProgramBuilder extends Builder {
             sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
     }
 
+    // ShaderDesc omits matrix order and strides. Check those SPIR-V layout
+    // decorations before the companion shares the parent's material bindings.
+    private static boolean sameMemoryLayout(List<Shaderc.ResourceTypeInfo> parentTypes, Shaderc.ResourceType a,
+                                            List<Shaderc.ResourceTypeInfo> variantTypes, Shaderc.ResourceType b) {
+        if (a.useTypeIndex != b.useTypeIndex) {
+            return false;
+        }
+        if (!a.useTypeIndex) {
+            return true;
+        }
+
+        if (a.typeIndex >= parentTypes.size() || b.typeIndex >= variantTypes.size()) {
+            return false;
+        }
+        Shaderc.ResourceMember[] members = parentTypes.get(a.typeIndex).members;
+        Shaderc.ResourceMember[] otherMembers = variantTypes.get(b.typeIndex).members;
+        if (members.length != otherMembers.length) {
+            return false;
+        }
+        for (int i = 0; i < members.length; ++i) {
+            Shaderc.ResourceMember member = members[i];
+            Shaderc.ResourceMember other = otherMembers[i];
+            if (member.offset != other.offset || member.arrayStride != other.arrayStride ||
+                member.matrixStride != other.matrixStride ||
+                member.rowMajor != other.rowMajor ||
+                !sameMemoryLayout(parentTypes, member.type, variantTypes, other.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameMemoryLayouts(SPIRVReflector parent, List<Shaderc.ShaderResource> original,
+                                             SPIRVReflector variant, List<Shaderc.ShaderResource> bindings,
+                                             boolean ignoreInstanceBuffers) {
+        List<Shaderc.ResourceTypeInfo> parentTypes = parent.getTypes();
+        List<Shaderc.ResourceTypeInfo> variantTypes = variant.getTypes();
+        int expectedCount = original.size() + (ignoreInstanceBuffers ? 2 : 0);
+        if (bindings.size() != expectedCount) {
+            return false;
+        }
+        for (Shaderc.ShaderResource binding : original) {
+            Shaderc.ShaderResource match = null;
+            for (Shaderc.ShaderResource other : bindings) {
+                if (binding.nameHash == other.nameHash && binding.set == other.set && binding.binding == other.binding) {
+                    match = other;
+                    break;
+                }
+            }
+            if (match == null || binding.blockSize != match.blockSize ||
+                !sameMemoryLayout(parentTypes, binding.type, variantTypes, match.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasCompatibleMemoryLayouts(ShaderCompilePipeline parent, ShaderCompilePipeline variant,
+                                                      Set<ShaderDesc.ShaderType> shaderTypes) {
+        for (ShaderDesc.ShaderType type : shaderTypes) {
+            SPIRVReflector original = parent.getReflectionData(type);
+            SPIRVReflector companion = variant.getReflectionData(type);
+            if (!sameMemoryLayouts(original, original.getUBOs(), companion, companion.getUBOs(), false) ||
+                !sameMemoryLayouts(original, original.getSsbos(), companion, companion.getSsbos(),
+                                   type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Removing the matrix may renumber locations. The mesh still supplies the
     // same vertex attributes, matched by name in the graphics backend.
     private static boolean hasCompatibleVertexInputs(SPIRVReflector parent, SPIRVReflector variant,
@@ -764,7 +835,8 @@ public class ShaderProgramBuilder extends Builder {
             SPIRVReflector parentVertex = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
             SPIRVReflector variantVertex = variant.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
             if (!hasCompatibleVertexInputs(parentVertex, variantVertex, matrixInput.nameHash) ||
-                !hasInstanceBuffers(variantVertex)) {
+                !hasInstanceBuffers(variantVertex) ||
+                !hasCompatibleMemoryLayouts(pipeline, variant, shaderTypes)) {
                 return;
             }
 
