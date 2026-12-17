@@ -682,7 +682,7 @@
             (assoc-in [:user-data :dependency-classifications] dependency-classifications))))))
 
 (defn- node-load-info->prerequisite-proj-paths [{:keys [dependency-classifications]}]
-  (dependency-classifications/prerequisite-proj-paths dependency-classifications))
+  (dependency-classifications/select dependency-classifications :editor-prerequisite))
 
 (defn- check-missing-load-prerequisites [basis {:keys [node-id resource] :as node-load-info} proj-path->resource]
   (let [[missing-proj-path missing-resource]

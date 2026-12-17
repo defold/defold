@@ -81,8 +81,3 @@
       (keep (fn [[proj-path classifications-set]]
               (when (coll/some classifications-set selected-classifications)
                 proj-path))))))
-
-(defn prerequisite-proj-paths
-  "Returns an eduction of proj-paths classified as :editor-prerequisite."
-  [dependency-classifications]
-  (select dependency-classifications :editor-prerequisite))

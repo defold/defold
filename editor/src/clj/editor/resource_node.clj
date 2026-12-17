@@ -312,7 +312,7 @@
     (when-not (g/error? dependency-classifications)
       (case dependency-purview
         :only-prerequisites
-        (dependency-classifications/prerequisite-proj-paths dependency-classifications)
+        (dependency-classifications/select dependency-classifications :editor-prerequisite)
 
         :all-dependencies
         (coll/keys dependency-classifications)))))
