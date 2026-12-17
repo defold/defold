@@ -65,12 +65,13 @@
             [util.http-server :as http-server]
             [util.path :as path])
   (:import [clojure.lang IRef]
+           [com.sun.javafx.stage WindowHelper]
            [java.io StringWriter]
            [java.nio.file.attribute PosixFilePermission]
            [java.util.concurrent CompletableFuture TimeUnit]
            [java.util.zip ZipEntry]
            [javafx.scene Node Scene]
-           [javafx.scene.control Button CheckBox Labeled Tab]
+           [javafx.scene.control Button CheckBox Labeled Tab TextField]
            [javafx.scene.layout StackPane]
            [javafx.stage Stage]
            [org.apache.commons.compress.archivers.zip ZipArchiveInputStream]
@@ -709,7 +710,7 @@ end")))
       "        initializations = initializations + 1"
       "        return initializations"
       "    end)"
-      "    return ui.label {text = tostring(value)}"
+      "    return ui.string_field {value = tostring(value)}"
       "end)"
       "return {get_panes = function() return {editor.pane {"
       "    id = 'test.counter', title = 'Counter', location = 'bottom', render = pane"
@@ -729,9 +730,7 @@ end")))
           contexts
           [(handler/->context :global {:main-stage stage :app-view app-view :prefs prefs})]
 
-          text
-          (fn text []
-            (ui/run-now (.getText ^Labeled (.lookup scene ".ext-label"))))]
+          field (fn field [] (.lookup scene ".ext-text-field"))]
       (reload-editor-scripts! project
                               :prefs prefs
                               :set-panes! (partial app-view/set-extension-panes! app-view))
@@ -740,23 +739,35 @@ end")))
         (.layout (.getRoot scene))
         (app-view/initialize-panes! app-view scene prefs test-util/localization))
       (try
-        (is (= "1" (text)))
+        (ui/run-now
+          (.applyCss (.getRoot scene))
+          (.layout (.getRoot scene))
+          (WindowHelper/setFocused stage true)
+          (let [^TextField input (field)]
+            (is (= "1" (.getText input)))
+            (.requestFocus input)
+            (is (.isFocused input))
+            (.setText input "draft")))
         (let [mounted-watches
               (count (.getWatches ^IRef test-util/localization))]
-          (testing "A region toggle preserves use_state and its subscription"
+          (testing "A region toggle cancels the draft and preserves use_state and its subscription"
             (ui/run-now (test-util/handler-run :window.toggle-bottom-pane contexts nil))
-            (is (ui/run-now (nil? (.lookup scene ".ext-label"))))
+            (ui/run-now
+              (is (nil? (field)))
+              (.requestFocus (.getRoot scene)))
             (is (= mounted-watches (count (.getWatches ^IRef test-util/localization))))
             (ui/run-now (test-util/handler-run :window.toggle-bottom-pane contexts nil))
-            (is (= "1" (text))))
+            (is (= "1" (ui/run-now (.getText ^TextField (field))))))
           (testing "An individual pane toggle unmounts its component"
             (ui/run-now (test-util/handler-run :window.toggle-pane contexts :test.counter))
-            (is (ui/run-now (nil? (.lookup scene ".ext-label"))))
+            (is (ui/run-now (nil? (field))))
             (is (< (count (.getWatches ^IRef test-util/localization)) mounted-watches))))
         (ui/run-now (app-view/show-panes! scene [:test.counter]))
-        (is (= "2" (text)))
+        (is (= "2" (ui/run-now (.getText ^TextField (field)))))
         (finally
-          (ui/run-now (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))))))
+          (ui/run-now
+            (WindowHelper/setFocused stage false)
+            (ui/advance-ui-user-data-component! scene :editor.app-view/ui nil)))))))
 
 ;; Conflicting pane registrations are excluded individually, including reserved
 ;; built-ins and duplicate IDs across locations and scripts.

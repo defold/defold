@@ -609,31 +609,45 @@
 
     nil))
 
-(defn- on-value-field-focus-changed [rt maybe-lua-value text on_value_changed to_value edit swap-state {focused :value owner-window :window}]
-  (when (and (not focused)
-             (meaningful-value-field-edit? edit maybe-lua-value text))
-    (let [maybe-new-lua-value (try
-                                (rt/->clj rt value-field-value-coercer (rt/invoke-immediate-1 rt to_value (rt/->lua edit)))
-                                (catch LuaError _))]
+(defn- commit-value-field-on-blur [rt maybe-lua-value text on_value_changed to_value edit swap-state owner-window]
+  (when (meaningful-value-field-edit? edit maybe-lua-value text)
+    (let [new-value
+          (try
+            (let [converted (rt/invoke-immediate-1 rt to_value (rt/->lua edit))]
+              (rt/->clj rt value-field-value-coercer converted))
+            (catch LuaError _))]
       ;; nil result or error from `to_value` means couldn't convert => discard edit
-      (if (nil? maybe-new-lua-value)
+      (if (nil? new-value)
         (swap-state dissoc :edit)
         ;; new value!
-        (do (swap-state #(-> % (assoc :value maybe-new-lua-value) (dissoc :edit)))
-            (notify-value-field-change owner-window rt on_value_changed maybe-lua-value maybe-new-lua-value))))))
+        (do
+          (swap-state #(-> % (assoc :value new-value) (dissoc :edit)))
+          (notify-value-field-change owner-window rt on_value_changed maybe-lua-value new-value))))))
 
-(def ^:private ext-with-extra-value-field-props
-  (fx/make-ext-with-props
-    {:text (fx.prop/make
-             (fx.mutator/setter
-               (fn [^TextField text-field text]
-                 (when-not (= text (.getText text-field))
-                   (.setText text-field text)
-                   (.selectAll text-field))))
-             fx.lifecycle/scalar)
-     :on-focused-changed (fx.prop/make
-                           (fx.mutator/property-change-listener #(.focusedProperty ^TextField %))
-                           property-change-listener-with-source-owner-window-lifecycle)}))
+(defn- value-field-focus-listener [rt value text on_value_changed to_value edit swap-state]
+  ;; Hiding a pane can detach the field and clear focus during rendering.
+  ;; Discard the draft even when cljfx suppresses callbacks.
+  (reify ChangeListener
+    (changed [_ observable _ focused]
+      (when-not focused
+        (let [^Node field (.getBean ^ReadOnlyProperty observable)
+              scene (.getScene field)]
+          (cond
+            (nil? scene)
+            (swap-state dissoc :edit)
+
+            (not fx.lifecycle/*in-progress?*)
+            (when-let [window (.getWindow scene)]
+              (commit-value-field-on-blur rt value text on_value_changed to_value edit swap-state window))))))))
+
+(def ^:private prop-value-field-text
+  (fx.prop/make
+    (fx.mutator/setter
+      (fn set-value-field-text [^TextField text-field text]
+        (when-not (= text (.getText text-field))
+          (.setText text-field text)
+          (.selectAll text-field))))
+    fx.lifecycle/scalar))
 
 (defn- value-field-view-impl-2
   [{:keys [text                                             ;; text of the current value
@@ -651,15 +665,14 @@
     :or {enabled true}}]
   (let [{:keys [edit]} state]
     (wrap-in-alignment-container
-      {:fx/type ext-with-extra-value-field-props
-       :props {:text (or edit text)
-               :on-focused-changed #(on-value-field-focus-changed rt value text on_value_changed to_value edit swap-state %)}
-       :desc (-> {:fx/type fxui/text-field
-                  :disable (not enabled)
-                  :on-text-changed #(swap-state assoc :edit %)
-                  :on-key-pressed #(on-value-field-key-pressed rt value text on_value_changed to_value edit swap-state %)}
-                 (set-tooltip-and-issue tooltip issue localization-state)
-                 (cond-> issue (assoc :color (:severity issue))))}
+      (-> {:fx/type fxui/text-field
+           :disable (not enabled)
+           prop-value-field-text (or edit text)
+           :on-focused-changed (value-field-focus-listener rt value text on_value_changed to_value edit swap-state)
+           :on-text-changed #(swap-state assoc :edit %)
+           :on-key-pressed #(on-value-field-key-pressed rt value text on_value_changed to_value edit swap-state %)}
+          (set-tooltip-and-issue tooltip issue localization-state)
+          (cond-> issue (assoc :color (:severity issue))))
       alignment
       true)))
 

@@ -1728,10 +1728,11 @@
     {:content (fx.prop/make
                 (fx.mutator/adder-remover
                   (fn add-scroll-pane-content [^ScrollPane scroll-pane ^Region content]
-                    (.setContent scroll-pane content)
-                    (when content
-                      (let [^Region scroll-bar
-                            (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
+                    ;; The content may contain a matching scrollbar.
+                    (let [^Region scroll-bar
+                          (.lookup scroll-pane ".ext-scroll-pane>.scroll-bar:horizontal")]
+                      (.setContent scroll-pane content)
+                      (when content
                         (.bind (.minHeightProperty content)
                                (Bindings/createDoubleBinding
                                  (fn []
