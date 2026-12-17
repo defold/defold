@@ -7245,8 +7245,7 @@ namespace dmGraphics
         const bool backbuffer = context->m_CurrentRenderTarget == context->m_MainRenderTarget;
         if (backbuffer && !IsContextFeatureSupported(_context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
         {
-            dmLogError("Cannot read pixels from the Vulkan backbuffer because the swapchain does not support readback.");
-            return;
+            return READ_PIXELS_INVALID_STATE;
         }
 
         uint32_t layer = 0;

@@ -117,7 +117,7 @@ static void CreateOnWorker(void* data)
     request->m_Result = NewContext(params, &request->m_Context);
 }
 
-// Cocoa window creation must be rejected before GLFW can abort on a worker thread.
+// Cocoa window creation must be rejected on a worker thread.
 TEST(IblcHost, RejectWrongThreadCreation)
 {
     ThreadRequest request;

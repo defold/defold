@@ -15,7 +15,6 @@
 #include <Cocoa/Cocoa.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
-#include <glfw/glfw3.h>
 
 namespace dmIblc
 {
@@ -30,19 +29,21 @@ namespace dmIblc
         MainThreadCall* call = (MainThreadCall*)data;
         @autoreleasepool
         {
-            // GLFW replaces the application delegate and clears it on termination.
             // Preserve the JVM host's delegate, menus and activation policy.
             NSApplication* app = [NSApplication sharedApplication];
             id delegate = [[app delegate] retain];
             NSMenu* menu = [[app mainMenu] retain];
+            NSMenu* services = [[app servicesMenu] retain];
+            NSMenu* windows = [[app windowsMenu] retain];
             NSApplicationActivationPolicy policy = [app activationPolicy];
-            // GLFW registers ApplePressAndHoldEnabled=NO process-wide.
+            // The Cocoa window backend registers ApplePressAndHoldEnabled=NO process-wide.
             NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
             NSDictionary* registration = [[defaults volatileDomainForName : NSRegistrationDomain] copy];
-            glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
             call->m_Callback(call->m_Data);
             [app setDelegate: delegate];
             [app setMainMenu: menu];
+            [app setServicesMenu: services];
+            [app setWindowsMenu: windows];
             [app setActivationPolicy: policy];
             if (registration)
             {
@@ -54,9 +55,10 @@ namespace dmIblc
             }
 
             [registration release];
+            [windows release];
+            [services release];
             [menu release];
             [delegate release];
-            glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_TRUE);
         }
     }
 

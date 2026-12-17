@@ -61,7 +61,7 @@ namespace dmIblc
 
     // Owns one hidden platform window, job system and dmGraphics context.
     // Only one IBL context may exist at a time; do not share the graphics/platform
-    // globals with another host. Call on the main thread (required by GLFW).
+    // globals with another host. Call on the main thread.
     // On failure, *context is zero and any acquired resources are released.
     Result NewContext(const ContextParams& params, HContext* context);
 

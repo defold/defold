@@ -285,10 +285,7 @@ IBLC_TEST_BACKEND=vulkan cmake --build tmp/iblc-build --target run_test_iblc_rea
 OpenGL, DirectX, WebGPU and null adapters currently return `READ_PIXELS_UNSUPPORTED`
 for typed readback. The POC should explicitly select Metal or Vulkan.
 
-On macOS, Vulkan's adapter probe currently emits a GLFW-not-initialized diagnostic
-before the window is created. The static Vulkan loader must be configured during
-that probe, before GLFW initialization. Context creation and readback succeed;
-cleaning up this probe diagnostic is separate follow-up work. Vulkan validation
+Vulkan validation
 layers are enabled in the tests only with `-DWITH_VULKAN_VALIDATION=ON` and the
 corresponding SDK dependencies installed.
 
@@ -300,7 +297,7 @@ successful context using `dmIblc::DeleteContext(context)` on the creating thread
 The native host owns the window, graphics context and job system; bake passes can
 use the graphics handle through the private module interface.
 
-GLFW window operations belong on the main thread. macOS creation checks this
+Window operations belong on the main thread. macOS creation checks this
 explicitly; deletion checks thread ownership on all desktop platforms. A rejected
 deletion leaves the context alive for its owner to release. The graphics/platform
 APIs use process-wide state, so only one IBL context can be active. The host must
@@ -351,7 +348,7 @@ currently occupies the main thread for its GPU work; progress/cancellation and
 moving rendering off that thread remain future work.
 
 The macOS wrapper preserves the host application's delegate, menu, activation
-policy and registered user defaults around GLFW initialization/termination.
+policy and registered user defaults while creating and destroying Cocoa windows.
 It does not take ownership of the JavaFX event loop. Concurrent or reentrant
 bakes are rejected with `RESULT_CONTEXT_IN_USE` (-2), rather than queued. The
 guard also covers image decoding and result transfer. Exclusive ownership of
