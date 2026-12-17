@@ -724,7 +724,8 @@ namespace dmPhysics
     {
         if (b2Shape_IsValid(shape_id))
         {
-            return ToOpaqueHandle(b2Shape_GetBody(shape_id));
+            // Match OverlapCacheAdd so an ignored shape cannot end another shape's overlap on the same body.
+            return b2Shape_GetUserData(shape_id) ? ToOpaqueHandle(b2Shape_GetBody(shape_id)) : 0;
         }
 
         const uint64_t* body_id = world->m_DestroyedGridShapeBodies.Get(ToOpaqueHandle(shape_id));

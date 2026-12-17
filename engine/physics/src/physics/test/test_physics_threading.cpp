@@ -357,6 +357,84 @@ TEST(Box2DThreading, CollisionCancellationIncludesSensors)
     dmThread::FreeTls(key);
 }
 
+static void CountTriggerEnter(const dmPhysics::TriggerEnter& trigger, void* user_data)
+{
+    ++*(uint32_t*)user_data;
+}
+
+static void CountTriggerExit(const dmPhysics::TriggerExit& trigger, void* user_data)
+{
+    ++*(uint32_t*)user_data;
+}
+
+// A native shape without user data must not end a Defold shape's overlap on the same body.
+TEST(Box2DThreading, NativeShapeLeavesTriggerFirst)
+{
+    for (int workers = 0; workers <= 3; workers += 3)
+    {
+        dmPhysics::HContext2D context = 0;
+        CreateContext(workers, &context);
+        context->m_TriggerOverlapCapacity = 1;
+        dmPhysics::NewWorldParams params;
+        params.m_MaxCollisionObjectsCount = 2;
+        dmPhysics::HWorld2D world = dmPhysics::NewWorld2D(context, params);
+        dmPhysics::SetGravity2D(world, dmVMath::Vector3(0.0f));
+
+        dmPhysics::HCollisionShape2D trigger_shape = dmPhysics::NewCircleShape2D(context, 2.0f);
+        dmPhysics::HCollisionShape2D visitor_shape = dmPhysics::NewCircleShape2D(context, 0.4f);
+        dmPhysics::CollisionObjectData data;
+        data.m_UserData = &visitor_shape;
+        dmPhysics::HCollisionObject2D visitor = dmPhysics::NewCollisionObject2D(world, data, &visitor_shape, 1);
+        data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_TRIGGER;
+        data.m_Mass = 0.0f;
+        data.m_UserData = &trigger_shape;
+        dmPhysics::HCollisionObject2D trigger = dmPhysics::NewCollisionObject2D(world, data, &trigger_shape, 1);
+        b2ShapeId sensor = ((dmPhysics::Body*)trigger)->m_Shapes[0]->m_ShapeId;
+        b2BodyId body = ((dmPhysics::Body*)visitor)->m_BodyId;
+
+        uint32_t enters = 0;
+        uint32_t exits = 0;
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 1.0f / 60.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_TriggerEnteredCallback = CountTriggerEnter;
+        step.m_TriggerEnteredUserData = &enters;
+        step.m_TriggerExitedCallback = CountTriggerExit;
+        step.m_TriggerExitedUserData = &exits;
+        dmPhysics::StepWorld2D(world, step);
+        EXPECT_EQ(1U, enters);
+
+        b2ShapeDef def = b2DefaultShapeDef();
+        def.density = 0.0f;
+        def.enableSensorEvents = true;
+        b2Circle circle = { { 1.7f, 0.0f }, 0.2f };
+        b2CreateCircleShape(body, &def, &circle);
+        dmPhysics::StepWorld2D(world, step);
+        b2ShapeId overlaps[2];
+        EXPECT_EQ(2, b2Shape_GetSensorData(sensor, overlaps, 2));
+
+        b2Pos position = { 1.0f, 0.0f };
+        b2Body_SetTransform(body, position, b2Rot_identity);
+        dmPhysics::StepWorld2D(world, step);
+        ASSERT_EQ(1, b2Shape_GetSensorData(sensor, overlaps, 2));
+        EXPECT_EQ((void*)&visitor_shape, b2Shape_GetUserData(overlaps[0]));
+        EXPECT_EQ(0U, exits);
+
+        position.x = 5.0f;
+        b2Body_SetTransform(body, position, b2Rot_identity);
+        dmPhysics::StepWorld2D(world, step);
+        EXPECT_EQ(1U, enters);
+        EXPECT_EQ(1U, exits);
+
+        dmPhysics::DeleteCollisionObject2D(world, visitor);
+        dmPhysics::DeleteCollisionObject2D(world, trigger);
+        dmPhysics::DeleteCollisionShape2D(visitor_shape);
+        dmPhysics::DeleteCollisionShape2D(trigger_shape);
+        dmPhysics::DeleteWorld2D(context, world);
+        dmPhysics::DeleteContext2D(context);
+    }
+}
+
 struct BufferedEventScene
 {
     dmPhysics::HContext2D         m_Context;
