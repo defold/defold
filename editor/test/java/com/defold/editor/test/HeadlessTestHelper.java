@@ -22,6 +22,7 @@ import java.io.UncheckedIOException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import javafx.application.Platform;
 
 public class HeadlessTestHelper {
     public static void main(String[] args) {
@@ -41,7 +42,7 @@ public class HeadlessTestHelper {
                 try (BufferedReader input = new BufferedReader(new InputStreamReader(System.in))) {
                     for (String command; (command = input.readLine()) != null;) {
                         if (command.equals("stop")) {
-                            System.exit(0);
+                            Platform.exit();
                         }
                     }
                 } catch (IOException error) {
