@@ -228,3 +228,26 @@ class MainWorkflowTests(unittest.TestCase):
                 self.assertIn("github.event_name != 'repository_dispatch'", cache['if'])
             else:
                 self.assertEqual(policy, cache['if'], job)
+
+    # Contrib packaging needs all targets. Editor tests need just their host and the shared ARM64 output.
+    def test_contrib_engine_artifacts(self):
+        upload = next(s for s in JOBS['bld-eng']['steps'] if s.get('with', {}).get('name') == 'dynamo-home-${{ matrix.platform }}')
+        for job, platform, share in (
+            ('build-bob', None, False),
+            ('build-editor', None, True),
+            ('test-editor-linux', 'x86_64-linux', True),
+            ('test-editor-windows', '${{ matrix.platform }}', True),
+        ):
+            steps = JOBS[job]['steps']
+            fetch = next(s for s in steps if s.get('uses') == './.github/actions/download-engine-artifacts')
+            self.assertEqual(upload['if'], fetch['if'], job)
+            inputs = fetch.get('with', {})
+            self.assertEqual(platform, inputs.get('platform'), job)
+            self.assertEqual(share, inputs.get('include-share', False), job)
+        targets, host, chmod, shared = action_steps('download-engine-artifacts')
+        self.assertEqual('dynamo-home-*', targets['with']['pattern'])
+        self.assertTrue(targets['with']['merge-multiple'])
+        self.assertEqual('dynamo-home-${{ inputs.platform }}', host['with']['name'])
+        self.assertEqual("runner.os != 'Windows'", chmod['if'])
+        self.assertEqual('engine-share', shared['with']['name'])
+        self.assertEqual('tmp/dynamo_home/share', shared['with']['path'])

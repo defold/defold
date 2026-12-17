@@ -9,7 +9,14 @@ The Defold CI jobs are divided into separate GitHub Actions workflows:
 * [PR - Release notes](/.github/workflows/check-release-notes.yml) - Checks release notes metadata for pull requests without building the engine or editor.
 * [Engine Nightly](/.github/workflows/engine-nightly.yml) - Runs desktop, Android emulator and web jobs against `dev`. Sanitizer coverage varies by target and includes AddressSanitizer(ASAN), UndefinedBehaviorSanitizer(UBSAN), ThreadSanitizer(TSAN) and MemorySanitizer(MSAN).
 
-The workflow files listed above sets up the jobs and distributes them to multiple workers to build, test and release the engine and/or editor. The bulk of the work is done in the [ci.py](/ci/ci.py) script.
+[Main](/.github/workflows/main-ci.yml) defines the job dependencies, platform matrix,
+permissions and build commands. The [local actions](/.github/actions/) handle toolchain
+setup, dependency caches and artifact transfers. [ci.py](/ci/ci.py) runs the builds.
+
+When a repository dispatch builds an older commit, the engine, Bob and editor
+jobs load only `.github/actions/` from the workflow revision after checkout.
+This makes new actions available while keeping HEAD and the build scripts at the
+requested commit. Keep helpers that must match the workflow in that directory.
 
 `Main` uses the event's commit for every public build, test, release-note, and
 publication job; private builds receive it as `public_sha`. Push and manual workflow
