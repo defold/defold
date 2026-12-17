@@ -2908,6 +2908,7 @@ error.material-not-defined-in-mesh = "{material}" is not defined in the Mesh. Us
 error.material-expects-paged-atlas = The Material expects a paged Atlas, but the selected {property} is not paged.
 error.material-does-not-support-paged-atlases = The Material does not support paged Atlases, but the selected {property} is paged.
 error.material-max-page-count-insufficient = The Material's "Max Page Count" is not sufficient for the number of pages in the selected {property}.
+error.material-sampler-not-declared = The shaders read the sampler "{sampler}", but the Material does not declare it. Add it to the Material's samplers to set its filter and wrap modes.
 error.model-unsupported-file-format = {property} "{resource}" has unsupported format {format}. Defold supports only {supported_formats} files for {property}.
 error.model-skinned-material = Material "{material}" in slot "{slot}" requires skinning attributes ({attributes}), but mesh {mesh_index} in "{scene}" has no skin data. Use a non-skinned material.
 error.model-load-failed = The file "{file}" failed to load:\n{error}
