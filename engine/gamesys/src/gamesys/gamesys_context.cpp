@@ -31,8 +31,8 @@ namespace dmGameSystem
         HContext context = (HContext)user_context;
         if (!dmRender::IsRenderExecutionOwner(dmRender::GetRenderExecution(context->m_Params.m_RenderContext), dmRender::EXECUTION_OWNER_GAME))
         {
-            // Legacy inline rendering has no captured component readers. Resource
-            // types that support recreation on a worker retain that calling convention.
+            // Inline preparation has no concurrent render owner. Resource types
+            // that support recreation on a worker retain that calling convention.
             DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
             if (!context->m_ComponentRenderContext ||
                 RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
@@ -121,7 +121,7 @@ namespace dmGameSystem
     static dmResource::Result BeginGameMutation(HContext context)
     {
         // Preserve synchronous setters in legacy inline callbacks, including render
-        // scripts and PostUpdate. Captured frames always use the barrier.
+        // scripts and PostUpdate. Consumer preparation always uses the barrier.
         if (!context->m_ComponentRenderContext || !RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
         {
             return dmResource::RESULT_OK;
@@ -192,8 +192,8 @@ namespace dmGameSystem
     {
         if (context->m_Params.m_RenderContext && GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
         {
-            // Keep the legacy list reset after PreRender, immediately before component
-            // traversal. Snapshot lists are instead prepared on the consumer.
+            // Start the list once after PreRender. Captured components will append
+            // to the same list when the inline consumer runs.
             dmRender::RenderListBegin(context->m_Params.m_RenderContext);
         }
 

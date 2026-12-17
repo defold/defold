@@ -1,9 +1,8 @@
 
 # The renderer frame
 
-This document describes how game data becomes draw calls, including the internal
-snapshot path being built for decoupled rendering. Production still renders inline;
-built-in components have not yet migrated to snapshots.
+Production rendering runs inline. Sprites now draw from a snapshot of their
+game data. Other built-in renderers still submit items from their game worlds.
 
 See [Consumer preparation validation](RENDER_CONSUMER_VALIDATION.md) for regression
 coverage, CPU benchmark results and the limits of those measurements.
@@ -23,14 +22,15 @@ same thread; the internal threaded tests run the same consumer on another thread
    matrices, predicates, constants and per-draw camera values are copied into the
    same packet. Publication happens only when component capture and command
    recording both succeed. Failure cancels the whole unpublished packet.
-4. **Prepare on the consumer.** `BeginRenderFrameConsumption` applies captured
-   timing, resets submitted lights and begins the render list. Component consumers
-   update their renderer-owned items from the captured inputs, then submit them.
+4. **Prepare on the consumer.** With consumer preparation, the renderer applies
+   the saved timing, resets lights and starts the render list. In the default
+   build it keeps the list started by gamesys. In both cases, each component
+   consumer updates its render items from the captured inputs and submits them.
 5. **Execute every pass.** Finalize the list, then replay commands in order.
    Each draw selects, culls, sorts and batches the items for that pass.
 6. **Finish CPU readers.** After all passes, each component's `EndFrame` clears its
-   borrowed input bindings. `EndRenderFrameConsumption` then clears render objects,
-   debug and text data once for the complete frame.
+   borrowed input bindings. The owner that started the render list also clears
+   render objects, debug and text data once for the complete frame.
 7. **Retire on the game owner.** Release packet references and reuse the CPU slot.
    GPU work can still be running: CPU retirement does not authorize deleting GPU
    resources or reusing upload bytes that the backend still needs.
@@ -40,23 +40,21 @@ delete its renderer state while an accepted packet still refers to it.
 
 ## Choosing a component path during migration
 
-The engine uses one path for all components. Both builds run inline. The frame
-queue can also run the captured path on a separate thread in tests.
+Both builds run inline. They use the same capture and draw code for migrated
+components. The frame queue can also run the consumer on another thread in tests.
 
-| Build | Who prepares the render list | What happens when a component draws |
+| Build | Who starts the render list | What happens with unmigrated renderers |
 | --- | --- | --- |
-| Default | Game owner | The original render callback reads its game world. |
-| `--with-threaded-rendering` | Render owner | The capture callback saves inputs. The consumer uses those inputs for every pass. |
+| Default | Game owner | They submit directly. The consumer adds captured items before closing the same list. |
+| `--with-threaded-rendering` | Render owner | Creating a component that needs an unmigrated renderer fails. |
 
-During migration, supply a `ComponentRenderType` alongside the original render
-callback in `REGISTER_COMPONENT_TYPE`. Gamesys selects the callbacks when the
-type is registered. Keep simulation and capture on the game owner. Create,
-update and destroy the component's renderer state on the render owner.
+To migrate a component, pass a `ComponentRenderType` to `REGISTER_COMPONENT_TYPE`
+and remove the old render callback. Gamesys uses the capture callback whenever
+one is registered. Keep simulation and capture on the game owner. Create,
+update and destroy renderer state on the render owner.
 
-Collections create worlds for every registered type. An unused legacy renderer
-therefore has an empty world that capture skips. Creating an instance that
-needs that renderer fails with the component type in the log, including when
-spawning at runtime. Scripts and other components without a render callback
+Collections create worlds for every registered type. Consumer preparation
+skips unused legacy worlds. Scripts and other components without a render callback
 can run in both builds. A collection proxy only visits child collections, so
 their captures join the parent's frame.
 
@@ -67,6 +65,22 @@ cancels the frame. Later frames reuse the storage in that slot.
 
 Use `RetainComponentRenderResource(params, resource)` to
 [keep shared resources alive](RENDER_RESOURCE_LIFETIME.md) during capture.
+
+## Sprite rendering
+
+1. `CompSpriteUpdate` advances animation and sends messages. After the final
+   transforms, `CaptureSprites` saves each sprite's world matrix, size and flips.
+   Consecutive sprites with matching animation, bindings and slice settings
+   share a `SpriteRenderData` record. Sprites with overrides, constants or dynamic
+   attributes get individual records. The frame retains the resources it uses.
+2. `ConsumeSprites` in `comp_sprite_render.cpp` resolves geometry and material
+   settings once per record. Each sprite still gets its own render item. The
+   renderer reuses cached visibility while the frustum, transform and bounds
+   stay the same. A change in size or atlas pivot updates bounds even if the
+   sprite has stayed in place.
+3. Each pass culls, sorts and batches those items. The sprite dispatch builds
+   and uploads geometry for the visible batches. `EndSpriteFrame` releases
+   pointers into the packet after the last pass.
 
 ## Inline frame boundaries
 
@@ -80,7 +94,7 @@ Here, `BeginRender` sets both recording/execution timing and resets lights;
 `EndRender` clears render objects, debug and text after `PostUpdate`, including
 failed or skipped drawing. Consumption preserves these inline submissions.
 
-Snapshot contexts instead use `BeginRender` only to set game-owned recording time,
+Contexts with consumer preparation use `BeginRender` only to set game-owned recording time,
 and `EndRender` does nothing. Their consumer owns renderer setup and cleanup.
 Legacy preparation requires inline execution.
 
@@ -177,7 +191,7 @@ the render context or graphics API. Production threading remains gated off.
   still require safe lifetime and mutation rules.
 - Frame metadata and camera preparation still query window/display state on the
   producer. Owner-routed surface queries and context-loss handling remain later work.
-- Built-in component, light, debug/text, profiler and extension submissions remain
+- Other built-in components, lights, debug/text, profiler and extension submissions remain
   on the serialized production path until migrated.
 - Culling and geometry preparation are serial on the render owner. Jobification,
   GPU culling and production native/web executors are separate steps.

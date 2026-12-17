@@ -75,7 +75,7 @@ static void CheckCounter(const char* name, uint32_t value, uint32_t max_calls)
     ASSERT_TRUE(false);
 }
 
-class ComponentCounterTest : public GamesysTest<const char*>
+class ComponentCounterTest : public InlineRenderTest<GamesysTest<const char*> >
 {
     public:
     void Run(bool sprite, uint32_t enabled_count, bool world_space = false)
@@ -108,13 +108,14 @@ class ComponentCounterTest : public GamesysTest<const char*>
 
         for (uint32_t frame = 0; frame < 2; ++frame)
         {
-            dmRender::ClearRenderObjects(m_RenderContext);
             dmGraphics::ResetDrawCount();
             HProfile profile = ProfileFrameBegin();
-            dmRender::RenderListBegin(m_RenderContext);
-            ASSERT_TRUE(dmGameObject::Render(m_Collection));
-            dmRender::RenderListEnd(m_RenderContext);
-            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+            ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+            dmGameSystem::BeginRender(m_GameSystem, 0, m_UpdateContext.m_DT, false);
+            ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+            ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+            ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+            dmGameSystem::EndRender(m_GameSystem);
             ProfileFrameEnd(profile);
 
             ASSERT_EQ(enabled_count, dmRender::TestGetSortedRenderListCount(m_RenderContext));

@@ -321,13 +321,15 @@ namespace dmGameSystem
 
         // prio: 1000 comp_light.cpp
 
+        ComponentRenderType sprite_render_type;
+        GetSpriteRenderType(*sprite_context, &sprite_render_type);
         REGISTER_COMPONENT_TYPE("spritec", 1100, sprite_context,
                 CompSpriteNewWorld, CompSpriteDeleteWorld,
                 CompSpriteCreate, CompSpriteDestroy, 0, 0, CompSpriteAddToUpdate, CompSpriteGetComponent,
-                CompSpriteUpdate, CompSpriteLateUpdate, 0, CompSpriteRender, 0, CompSpriteOnMessage, 0,
+                CompSpriteUpdate, 0, 0, 0, 0, CompSpriteOnMessage, 0,
                 CompSpriteOnReload, CompSpriteGetProperty, CompSpriteSetProperty,
                 0, CompSpriteIterProperties,
-                1, 0);
+                1, &sprite_render_type);
 
         // prio: 1200  comp_tilegrid.cpp
 

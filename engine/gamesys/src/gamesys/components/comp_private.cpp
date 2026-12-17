@@ -590,9 +590,14 @@ void CopyRenderConstants(HComponentRenderConstants dst, HComponentRenderConstant
 
 void EnableRenderObjectConstants(dmRender::RenderObject* ro, HComponentRenderConstants constants)
 {
-    ro->m_ConstantBuffer = constants->m_ConstantBuffer;
-    dmRender::ClearNamedConstantBuffer(ro->m_ConstantBuffer);
-    dmRender::SetNamedConstants(ro->m_ConstantBuffer, constants->m_RenderConstants.Begin(), constants->m_RenderConstants.Size());
+    ro->m_ConstantBuffer = UpdateRenderConstantsNamedBuffer(constants);
+}
+
+dmRender::HNamedConstantBuffer UpdateRenderConstantsNamedBuffer(HComponentRenderConstants constants)
+{
+    dmRender::ClearNamedConstantBuffer(constants->m_ConstantBuffer);
+    dmRender::SetNamedConstants(constants->m_ConstantBuffer, constants->m_RenderConstants.Begin(), constants->m_RenderConstants.Size());
+    return constants->m_ConstantBuffer;
 }
 
 dmRender::HNamedConstantBuffer GetRenderConstantsNamedBuffer(HComponentRenderConstants constants)

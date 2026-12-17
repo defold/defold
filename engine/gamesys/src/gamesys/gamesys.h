@@ -353,7 +353,8 @@ namespace dmGameSystem
      * Call Finalize and DeleteContext even if Initialize is never reached.
      * The renderer must outlive the resource factory, including after Finalize.
      * @param params Borrowed services, kept alive through Finalize
-     * @param preparation Choose legacy submissions or captured inputs for the whole engine
+     * @param preparation Choose who starts the render list. Legacy preparation also
+     *                    allows unmigrated components to submit directly inline.
      * @return New context, or null on render-bridge allocation failure
      */
     HContext NewContext(const ContextParams& params, dmRender::RenderFramePreparation preparation);
@@ -375,7 +376,7 @@ namespace dmGameSystem
      * @param context Game-system instance
      * @param type Game-side component registration
      * @param render_type Capture and renderer callbacks, or null for an unmigrated type.
-     *                    Legacy preparation keeps the original game-side render callback.
+     *                    Registered capture callbacks take precedence in both modes.
      * @return Game-object registration result
      */
     dmGameObject::Result RegisterComponentType(HContext context, const dmGameObject::ComponentType& type, const ComponentRenderType* render_type);
@@ -392,7 +393,7 @@ namespace dmGameSystem
     /**
      * Set the time and delta time for the frame being recorded. Call after simulation,
      * before PreRender and component capture, following a successful BeginFrame.
-     * With captured inputs, the frame currently being rendered is left unchanged.
+     * With consumer preparation, the frame currently being rendered is left unchanged.
      * Legacy inline rendering also updates the renderer's time and clears submitted lights.
      * When present_inline is true, keep captured-resource changes blocked until
      * PresentFrame finishes the inline frame. This call does not present the frame.
@@ -409,9 +410,9 @@ namespace dmGameSystem
      * can change or delete game data. Requires a successful BeginFrame. SubmitRender
      * adds the render commands and submits the frame later; this call does neither.
      *
-     * Legacy components still use their inline render callbacks, with the render list
-     * reset here before those callbacks run. For captured inputs, the render side builds
-     * the list later. Call once for the root collection; collection proxies include
+     * Inline preparation starts the render list here for legacy components. Migrated
+     * components add their items during consumption, before the list is finalized.
+     * Call once for the root collection. Collection proxies include
      * their child collections automatically. Capture failures are logged and cancel the frame.
      * @param context Game-system instance
      * @param collection Root collection to render
@@ -489,6 +490,7 @@ namespace dmGameSystem
         PhysicsContext* physics_context,
         ModelContext* model_context);
 
+    /** Register isolated test components without a frame queue. Use Initialize to draw captured components. */
     dmGameObject::Result RegisterComponentTypes(dmResource::HFactory factory,
                                                   dmGameObject::HRegister regist,
                                                   dmRender::HRenderContext render_context,

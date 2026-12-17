@@ -42,10 +42,16 @@ resource factory must stay alive until all those references have been released.
 
 ## Waiting for frames before changing a resource
 
-The barrier applies to captured frames, including inline execution.
-In the default build, gamesys uses the original render callbacks and ordinary
-Lua setters still take effect immediately in render scripts, extension render
-hooks and `PostUpdate` callbacks.
+The barrier applies when the consumer prepares the render list, even when it
+runs inline. In the default build, gamesys starts the list and Lua setters
+still take effect immediately in render scripts, extension render hooks and
+`PostUpdate` callbacks.
+
+Sprites use captured inputs in both builds. A frame retains the sprite
+resource and any overridden materials and texture sets. During consumption
+the renderer looks up the current default bindings on the retained resource.
+This keeps inline reloads from leaving the frame with a pointer to a replaced
+texture array or material handle.
 
 - **Reserved but empty.** A frame slot reserved before simulation can stay
   reserved during the reload.
@@ -69,9 +75,9 @@ finalization while the barrier is active.
 
 In legacy inline mode, a worker thread can reload a resource if its callbacks
 support running on that thread. The engine rejects attempts to register a
-component that captures render data while any resource mutation is in progress. Once
-rendering uses captured data, the game owner must start resource changes and
-release the frame references.
+component that captures render data while any resource mutation is in progress.
+With consumer preparation the game owner must start resource changes and release
+the frame references.
 
 ## Replacing resources and refreshing bindings
 

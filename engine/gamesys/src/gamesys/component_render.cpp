@@ -117,7 +117,8 @@ namespace dmGameSystem
         dmRender::RenderFrameQueueParams params = {};
         params.m_Execution = context->m_Execution;
         params.m_Limits = context->m_Limits;
-        params.m_AllowStorageGrowth = context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER;
+        // Inline frames also carry captured inputs, which can exceed the initial reserve.
+        params.m_AllowStorageGrowth = true;
         // Graphics-free contexts consume component inputs only.
         params.m_Consume = context->m_RenderContext ? ConsumeFrame : ConsumeComponentRenderFrame;
         params.m_ConsumeContext = context->m_RenderContext ? (void*)context : context->m_StateContext;
@@ -310,8 +311,7 @@ namespace dmGameSystem
     static dmGameObject::Result PrepareComponentRenderType(HComponentRenderContext context,
         const ComponentRenderType& type, bool* created_queue)
     {
-        if (context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
-            dmGameObject::HasComponentWorldCreationStarted(context->m_Register) ||
+        if (dmGameObject::HasComponentWorldCreationStarted(context->m_Register) ||
             !type.m_Capture || !type.m_RenderCallbacks.m_Initialize ||
             !type.m_RenderCallbacks.m_Consume || !type.m_RenderCallbacks.m_EndFrame || !type.m_RenderCallbacks.m_Destroy)
         {
@@ -384,7 +384,7 @@ namespace dmGameSystem
         const dmGameObject::ComponentType& type, const ComponentRenderType* render_type)
     {
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
-        if (!render_type || context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
+        if (!render_type)
         {
             return dmGameObject::RegisterComponentType(context->m_Register, type);
         }

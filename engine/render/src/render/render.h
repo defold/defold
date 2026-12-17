@@ -333,6 +333,13 @@ namespace dmRender
 
     dmScript::HContext GetScriptContext(HRenderContext render_context);
 
+    /**
+     * Enable a captured render item and update its sort keys and transform.
+     * Returns true when the item was disabled or moved and needs fresh bounds.
+     * Callers must also refresh bounds when the local geometry changes.
+     */
+    bool UpdateRenderItem(HRenderContext context, HRenderItem item, const dmVMath::Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key);
+
     void RenderListBegin(HRenderContext render_context);
     void RenderListEnd(HRenderContext render_context);
 

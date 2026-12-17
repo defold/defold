@@ -1333,7 +1333,7 @@ TEST(ComponentRender, SharedResourceAcrossComponentTypes)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Only captured frames need a mutation barrier, even before the first type migrates.
+// The mutation policy follows list preparation, even before the first type migrates.
 TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
 {
     const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
@@ -1378,21 +1378,23 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
     }
 }
 
-// A type with both implementations must still use only its original callback in a normal build.
-TEST(ComponentRender, LegacyPreparationIgnoresCaptureBindings)
+// Inline list preparation supports a migrated type alongside an unmigrated one.
+// Each type must render exactly once, even if it supplies both callbacks.
+TEST(ComponentRender, InlinePreparationUsesRegisteredCapture)
 {
     ComponentRenderFixture fixture;
-    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
-    ASSERT_EQ(dmGameObject::RESULT_INVALID_OPERATION, RegisterRenderer(&fixture, 0));
-    dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_only");
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 2, false, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    ASSERT_EQ(dmGameObject::RESULT_OK, RegisterRenderer(&fixture, 0));
+    dmGameObject::HCollection collection = NewCollection(&fixture, "inline_capture");
     ASSERT_NE((dmGameObject::HCollection)0, collection);
     ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
     ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
     dmGameSystem::EndResourceMutation(fixture.m_Context);
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
     ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
-    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
-    ASSERT_EQ(0u, dmGameSystem::GetComponentRenderWorldCount(fixture.m_Render));
+    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
+    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
+    ASSERT_EQ(1u, dmGameSystem::GetComponentRenderWorldCount(fixture.m_Render));
     DeleteCollection(&fixture, collection);
     DeleteComponentRenderFixture(&fixture);
 }

@@ -1864,6 +1864,38 @@ TEST_F(dmRenderTest, PersistentRenderItemExplicitOrder)
     dmGraphics::DeleteProgram(m_GraphicsContext, program);
 }
 
+// A captured item keeps its culling result until the transform or bounds
+// change. Explicit transform setters must still invalidate visibility.
+TEST_F(dmRenderTest, CapturedRenderItemVisibility)
+{
+    uint32_t drawn = 0;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, PersistentItemDispatch, 0, &drawn);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    uint32_t key = dmRender::RegisterMaterialTagList(m_Context, 0, 0);
+    dmRender::RenderListEntry& entry = m_Context->m_RenderList[(uint32_t)item];
+
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 1));
+    ASSERT_TRUE(dmRender::SetBoundingSphere(m_Context, item, Point3(0, 0, 0), 1.0f));
+    entry.m_FrustumHash = 123;
+    ASSERT_FALSE(dmRender::UpdateRenderItem(m_Context, item, Matrix4::identity(), key, 2));
+    ASSERT_EQ(123u, entry.m_FrustumHash);
+    ASSERT_EQ(2u, entry.m_BatchKey);
+
+    Matrix4 moved = Matrix4::translation(Vector3(10, 0, 0));
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2));
+    ASSERT_EQ(0u, entry.m_FrustumHash);
+    ASSERT_EQ(10.0f, entry.m_WorldPosition.getX());
+
+    entry.m_FrustumHash = 123;
+    ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, item, moved));
+    ASSERT_EQ(0u, entry.m_FrustumHash);
+    ASSERT_TRUE(dmRender::Enable(m_Context, item, false));
+    ASSERT_TRUE(dmRender::UpdateRenderItem(m_Context, item, moved, key, 2));
+
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, item));
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+}
+
 // Verifies retained items coexist with legacy submissions, updates invalidate
 // callback visibility, and recycled handles cannot mutate replacement items.
 TEST_F(dmRenderTest, PersistentRenderItemLifecycle)

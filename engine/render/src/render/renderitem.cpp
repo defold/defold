@@ -210,15 +210,23 @@ namespace dmRender
         return ((uint64_t)item.m_Generation << 32) | index;
     }
 
+    static void SetItemTransform(PersistentRenderItem* item, RenderListEntry& entry, const Matrix4& world_transform)
+    {
+        item->m_WorldTransform = world_transform;
+        entry.m_WorldPosition = Point3(world_transform.getTranslation());
+        entry.m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
+    }
+
     bool SetWorldTransform(HRenderContext context, HRenderItem handle, const Matrix4& world_transform)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
         if (!item)
+        {
             return false;
-        item->m_WorldTransform = world_transform;
-        RenderListEntry& entry = context->m_RenderList[(uint32_t)handle];
-        entry.m_WorldPosition = Point3(world_transform.getTranslation());
-        entry.m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
+        }
+
+        // Callers can explicitly invalidate custom visibility with the same matrix.
+        SetItemTransform(item, context->m_RenderList[(uint32_t)handle], world_transform);
         return true;
     }
 
@@ -267,20 +275,61 @@ namespace dmRender
         return true;
     }
 
+    static void SetItemTagListKey(HRenderContext context, PersistentRenderItem* item, uint32_t index, uint32_t key)
+    {
+        RenderListEntry& entry = context->m_RenderList[index];
+        if (entry.m_TagListKey != key)
+        {
+            if (item->m_Enabled)
+            {
+                RecordRenderItemCacheChange(context, *context->m_RenderItemDispatches[item->m_Dispatch], index);
+            }
+
+            entry.m_TagListKey = key;
+        }
+    }
+
     bool SetMaterial(HRenderContext context, HRenderItem handle, HMaterial material)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
         if (!item)
-            return false;
-        RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[item->m_Dispatch];
-        uint32_t            key = material ? GetMaterialTagListKey(material) : RegisterMaterialTagList(context, 0, 0);
-        RenderListEntry&    entry = context->m_RenderList[(uint32_t)handle];
-        if (entry.m_TagListKey != key)
         {
-            if (item->m_Enabled)
-                RecordRenderItemCacheChange(context, dispatch, (uint32_t)handle);
-            entry.m_TagListKey = key;
+            return false;
         }
+
+        uint32_t key = material ? GetMaterialTagListKey(material) : RegisterMaterialTagList(context, 0, 0);
+        SetItemTagListKey(context, item, (uint32_t)handle, key);
+        return true;
+    }
+
+    bool UpdateRenderItem(HRenderContext context, HRenderItem handle, const Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key)
+    {
+        PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
+        if (!item)
+        {
+            return false;
+        }
+
+        uint32_t index = (uint32_t)handle;
+        RenderListEntry& entry = context->m_RenderList[index];
+        SetItemTagListKey(context, item, index, tag_list_key);
+        if (entry.m_BatchKey != batch_key)
+        {
+            entry.m_BatchKey = batch_key;
+        }
+
+        // Preserve the cached frustum result for stationary items. Reused
+        // slots need fresh bounds even if their first transform is identity.
+        if (!item->m_Enabled)
+        {
+            Enable(context, handle, true);
+        }
+        else if (memcmp(&item->m_WorldTransform, &world_transform, sizeof(Matrix4)) == 0)
+        {
+            return false;
+        }
+
+        SetItemTransform(item, entry, world_transform);
         return true;
     }
 
