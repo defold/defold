@@ -1,0 +1,6 @@
+name: "morph_pose_override"
+tags: "model"
+vertex_program: "/builtins/materials/model_skinned.vp"
+fragment_program: "/model/morph_pose_override.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+samplers { name: "morph_targets" wrap_u: WRAP_MODE_CLAMP_TO_EDGE wrap_v: WRAP_MODE_CLAMP_TO_EDGE filter_min: FILTER_MODE_MIN_NEAREST filter_mag: FILTER_MODE_MAG_NEAREST }

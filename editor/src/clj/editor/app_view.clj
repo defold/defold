@@ -947,7 +947,7 @@
   (try
     (report-build-launch-progress!
       (localization/message "progress.rebooting-engine" {"engine" (targets/target-message target)}))
-    (let [target (assoc target :debugger-port (when debug (engine/debugger-port target)))]
+    (let [target (assoc target :debugger-port nil)]
       (when (targets/launched-target? target)
         (targets/update-launched-target! target (select-keys target [:debugger-port])))
       (engine/reboot! target (local-url target web-server) debug focus)

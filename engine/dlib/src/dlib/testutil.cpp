@@ -27,29 +27,25 @@
     #define DM_HOSTFS ""
 #endif
 
-namespace dmTestUtil
-{
-
 static void SetupFS()
 {
-    static int first = 1;
-    if (!first)
-        return;
-    first = 0;
-
 #if defined(__EMSCRIPTEN__)
-  // mount the current folder as a NODEFS instance inside of emscripten
-  EM_ASM(
-    try {
-        FS.mkdir('/node_vfs'); // Not yet sure how to use DM_HOSTFS directly
-        FS.mount(NODEFS, { root: '.' }, '/node_vfs');
-    } catch (err) {
-        console.log("Error", err)
-    }
-  );
+    // Pthreads send filesystem calls to the main runtime thread, which owns the mount.
+    MAIN_THREAD_EM_ASM({
+        if (!FS.analyzePath('/node_vfs').exists)
+        {
+            FS.mkdir('/node_vfs');
+            if (ENVIRONMENT_IS_NODE)
+            {
+                FS.mount(NODEFS, { root: '.' }, '/node_vfs');
+            }
+        }
+    });
 #endif
-
 }
+
+namespace dmTestUtil
+{
 
 const char* MakeHostPath(char* dst, uint32_t dst_len, const char* path)
 {

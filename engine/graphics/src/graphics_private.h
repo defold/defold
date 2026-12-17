@@ -242,6 +242,9 @@ namespace dmGraphics
         dmArray<ShaderResourceTypeInfo> m_TypeInfos;
     };
 
+    void ResolveVertexDeclaration(const VertexDeclaration* declaration, const dmArray<ShaderResourceBinding>& inputs,
+                                  dmArray<VertexDeclaration::Stream>& streams, VertexDeclaration* resolved);
+
     // GLSL has one SSBO binding namespace. Match the shader pipeline's dense,
     // lexicographic (set, binding) mapping, including resources shared by stages.
     inline uint32_t GetStorageBufferBindingIndex(const dmArray<ShaderResourceBinding>& resources, uint32_t index)

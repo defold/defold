@@ -47,6 +47,7 @@
 
 @property (nonatomic) BOOL keyboardActive;
 @property (nonatomic) BOOL safeAreaChanged;
+@property (nonatomic) BOOL safeAreaCheckPending;
 // TODO: Cooldown "timer" *hack* for backspace and enter release
 #define TEXT_KEY_COOLDOWN (10)
 @property (nonatomic) int textkeyActive;

@@ -106,6 +106,7 @@ namespace dmGraphics
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA32F;
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA16F;
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_R32UI;
+        m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA32UI;
 
         // Synthetic limits for the null adapter — these are not queried from any
         // hardware, just generous defaults that roughly mirror Vulkan / D3D12
@@ -549,6 +550,10 @@ namespace dmGraphics
 
     static HVertexBuffer NullNewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailVertexBufferCreation)
+        {
+            return 0;
+        }
         VertexBuffer* vb = new VertexBuffer();
         vb->m_Buffer = new char[size];
         vb->m_Copy = 0x0;
@@ -601,6 +606,10 @@ namespace dmGraphics
 
     static HIndexBuffer NullNewIndexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailIndexBufferCreation)
+        {
+            return 0;
+        }
         IndexBuffer* ib = new IndexBuffer();
         ib->m_Buffer = new char[size];
         ib->m_Copy = 0x0;
@@ -650,13 +659,6 @@ namespace dmGraphics
         return 65536;
     }
 
-    static HVertexDeclaration NullNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
-    {
-        HVertexDeclaration vertex_declaration = NewVertexDeclaration(context, stream_declaration);
-        vertex_declaration->m_Stride = stride;
-        return vertex_declaration;
-    }
-
     static HVertexDeclaration NullNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration;
@@ -684,6 +686,13 @@ namespace dmGraphics
             vd->m_StepFunction = stream_declaration->m_StepFunction;
         }
         return vd;
+    }
+
+    static HVertexDeclaration NullNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
+    {
+        HVertexDeclaration vertex_declaration = NullNewVertexDeclaration(context, stream_declaration);
+        vertex_declaration->m_Stride = stride;
+        return vertex_declaration;
     }
 
     static void EnableVertexStream(HContext _context, uint32_t binding_index, uint16_t stream, uint16_t size, Type type, uint16_t stride, const void* vertex_buffer)

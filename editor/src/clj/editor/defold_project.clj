@@ -2036,18 +2036,38 @@
     (some? (resource/abs-path resource))
     false))
 
+(defn- drawable-scene-view? [basis node-id]
+  (and (g/node-kw-instance? basis :editor.scene/SceneView node-id)
+       (some? (g/raw-property-value basis node-id :drawable))))
+
+(defn- retain-node-outline? [basis node-id]
+  ;; For complex scenes, the :scene and :node-outline evaluations can saturate
+  ;; the LRU cache, which ends up causing thrashing. This output can actually be
+  ;; rather expensive to produce for nodes that highlight when their properties
+  ;; are overridden. In an attempt to mitigate the situation, we retain cached
+  ;; :node-outline outputs for resources that may override properties on
+  ;; referenced resources.
+  ;; TODO: Revisit our LRU caching strategy.
+  (case (g/node-type-kw basis node-id)
+    (:editor.collection/CollectionNode :editor.game-object/GameObjectNode :editor.gui/GuiSceneNode) true
+    false))
+
 (defn cache-retain?
   ([endpoint]
    (case (g/endpoint-label endpoint)
      (:repaint-info :scene-view-ids :tick-info) true
      (:build-targets) (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
+     (:node-outline) (retain-node-outline? (g/now) (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? (g/now) (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? (g/now) (g/endpoint-node-id endpoint))
      false))
   ([basis endpoint]
    (case (g/endpoint-label endpoint)
      (:repaint-info :scene-view-ids :tick-info) true
      (:build-targets) (project-resource-node? basis (g/endpoint-node-id endpoint))
+     (:node-outline) (retain-node-outline? basis (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? basis (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? basis (g/endpoint-node-id endpoint))
      false)))
 
 (defn- cached-build-target-output? [node-id label evaluation-context]

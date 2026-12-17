@@ -175,10 +175,12 @@ namespace dmResource
     {
         HFactory m_Factory;
         HJobContext m_Jobs;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         dmMutex::HMutex m_Mutex;
+#endif
 #if defined(DM_HAS_THREADS)
         dmConditionVariable::HConditionVariable m_Changed;
-        dmThread::TlsKey m_CallerKey;
+        dmThread::TlsKey                        m_CallerKey;
 #endif
         dmHashTable64<uint32_t> m_ByPath;
         // Retain indices across callbacks and unlocked work: growth and Free move nodes.
@@ -792,7 +794,9 @@ namespace dmResource
         for (uint32_t work = 0; work < LOAD_WORK_COUNT; ++work)
             context->m_Queues[work].m_Work = (LoadWork)work;
         context->m_Pins.m_Work = LOAD_WORK_COUNT;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         context->m_Mutex = dmMutex::New();
+#endif
 #if defined(DM_HAS_THREADS)
         context->m_Changed = dmConditionVariable::New();
         context->m_CallerKey = dmThread::AllocTls();
@@ -1137,7 +1141,6 @@ namespace dmResource
         LoadContext* context = request->m_Context;
         uint32_t index;
         LoadData* load;
-        HResourceType type;
         const char* path;
         dmhash_t path_hash;
         void* resource;
@@ -1153,7 +1156,6 @@ namespace dmResource
             // pending. Its owner will publish final readiness through the graph.
             result = result == RESULT_PENDING ? node->m_CreateResult : result;
             load = node->m_Load;
-            type = node->m_Type;
             path = node->m_Path;
             path_hash = node->m_PathHash;
             resource = node->m_Resource;
@@ -1167,12 +1169,7 @@ namespace dmResource
         }
         if (load->m_Destroy)
         {
-            ResourceDestroyParams params = {};
-            params.m_Factory = context->m_Factory;
-            params.m_Type = type;
-            params.m_Context = type->m_Context;
-            params.m_Resource = &load->m_Descriptor;
-            type->m_DestroyFunction(&params);
+            DestroyUnpublishedResource(context->m_Factory, &load->m_Descriptor);
         }
         DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
         LoadNode* node = GetLoadNode(context, index);
@@ -1841,7 +1838,9 @@ namespace dmResource
         dmConditionVariable::Delete(context->m_Changed);
         dmThread::FreeTls(context->m_CallerKey);
 #endif
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
         dmMutex::Delete(context->m_Mutex);
+#endif
         delete context;
     }
 } // namespace dmResource

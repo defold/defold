@@ -263,6 +263,14 @@ static WebGPUTexture* WebGPUNewTextureInternal(const TextureCreationParams& para
 static void WebGPUSetTextureParamsInternal(WebGPUTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
 {
     TRACE_CALL;
+    // A sampler2D reads depth through an unfilterable-float binding.
+    if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH)
+    {
+        minfilter = TEXTURE_FILTER_NEAREST;
+        magfilter = TEXTURE_FILTER_NEAREST;
+        max_anisotropy = 1.0f;
+    }
+
     texture->m_Sampler = WebGPUGetOrCreateSampler(g_WebGPUContext, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
 }
 
@@ -993,8 +1001,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
     {
         if (context->m_CurrentVertexBuffers[i] && context->m_CurrentVertexDeclaration[i] && context->m_CurrentVertexDeclaration[i]->m_StreamCount)
         {
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_PipelineHash, sizeof(context->m_CurrentVertexDeclaration[i]->m_PipelineHash));
-            dmHashUpdateBuffer64(&pipeline_hash_state, &context->m_CurrentVertexDeclaration[i]->m_StepFunction, sizeof(context->m_CurrentVertexDeclaration[i]->m_StepFunction));
+            HashVertexDeclarationWithStride(&pipeline_hash_state, context->m_CurrentVertexDeclaration[i]);
         }
     }
 
@@ -1244,7 +1251,7 @@ static void WebGPUSetSwapInterval(HContext _context, uint32_t swap_interval)
         context->m_PresentMode = present_mode;
         // Reconfigure in BeginFrame, after the current surface texture has
         // been presented and released.
-        context->m_SwapIntervalChanged = 1;
+        context->m_SurfaceNeedsConfigure = 1;
     }
 }
 #endif
@@ -1292,7 +1299,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
             : WGPUCompositeAlphaMode_Premultiplied;
 #endif
         wgpuSurfaceConfigure(context->m_Surface, &surface_conf);
-        context->m_SwapIntervalChanged = 0;
+        context->m_SurfaceNeedsConfigure = 0;
     }
 
     // A presentation-mode change does not require new render attachments.
@@ -1489,7 +1496,17 @@ static void requestDeviceCallback(WGPURequestDeviceStatus status, WGPUDevice dev
 
         if (surface_initialized)
         {
-            WebGPUConfigure(context, context->m_OriginalWidth, context->m_OriginalHeight);
+#if defined(__EMSCRIPTEN__)
+            dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+            // Emscripten applies these dimensions to the canvas, so preserve an initially invalid surface.
+            uint32_t width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            uint32_t height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+            if (width != 0 && height != 0)
+            {
+                WebGPUConfigure(context, width, height);
+            }
+
             dmLogInfo("WebGPU: Created device");
         }
     }
@@ -1579,8 +1596,6 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
     context->m_BaseContext.m_Window = params.m_Window;
     context->m_BaseContext.m_DisableDepthStencil = params.m_DisableDepthStencil;
     assert(dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED));
-    context->m_OriginalWidth   = params.m_Width;
-    context->m_OriginalHeight  = params.m_Height;
     context->m_BaseContext.m_Width  = params.m_Width;
     context->m_BaseContext.m_Height = params.m_Height;
     context->m_BaseContext.m_PrintDeviceInfo = params.m_PrintDeviceInfo;
@@ -2036,20 +2051,34 @@ static void WebGPUEndComputePass(WebGPUContext* context)
     }
 }
 
+static bool WebGPUIsFrameValid(WebGPUContext* context)
+{
+    HWindow window = context->m_BaseContext.m_Window;
+    return context->m_WindowResizeGeneration == dmPlatform::GetWindowResizeGeneration(window) &&
+           dmPlatform::GetWindowWidth(window) != 0 && dmPlatform::GetWindowHeight(window) != 0;
+}
+
 static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
 {
     TRACE_CALL;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
     if (context->m_CommandEncoder)
     {
         WebGPUEndComputePass(context);
         WebGPUEndRenderPass(context);
 
-        const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
-        wgpuQueueSubmit(context->m_Queue, 1, &buffer);
-        wgpuCommandBufferRelease(buffer);
+        if (!context->m_FrameBegun || WebGPUIsFrameValid(context))
+        {
+            const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
+            wgpuQueueSubmit(context->m_Queue, 1, &buffer);
+            wgpuCommandBufferRelease(buffer);
+            context->m_LastSubmittedRenderPass = context->m_RenderPasses;
+        }
+
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
-        context->m_LastSubmittedRenderPass = context->m_RenderPasses;
     }
 }
 
@@ -2521,6 +2550,11 @@ static void WebGPUClear(HContext _context, uint32_t flags, uint8_t red, uint8_t 
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     // Attachment load ops apply at pass start. A stencil-only draw inside the
     // active pass avoids closing it and reloading the color and depth attachments.
     if (flags == BUFFER_TYPE_STENCIL_BIT && WebGPUClearStencilInPass(context, stencil))
@@ -2594,20 +2628,42 @@ static void WebGPUBeginFrame(HContext _context)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+    if (GetWindowWidth(_context) == 0 || GetWindowHeight(_context) == 0)
+    {
+        return;
+    }
+
     ++context->m_BindGroupCacheFrame;
     WebGPUPruneBindGroups(context);
     {
         const uint32_t window_width = GetWindowWidth(_context);
         const uint32_t window_height = GetWindowHeight(_context);
-        if (!context->m_MainRenderTarget || context->m_SwapIntervalChanged || window_width != context->m_MainRenderTarget->m_Width || window_height != context->m_MainRenderTarget->m_Height) // (re)create
+        if (!context->m_MainRenderTarget || context->m_SurfaceNeedsConfigure || window_width != context->m_MainRenderTarget->m_Width || window_height != context->m_MainRenderTarget->m_Height) // (re)create
+        {
             WebGPUConfigure(context, window_width, window_height);
+#if defined(__EMSCRIPTEN__)
+            // Configuration writes the canvas attributes before a texture is acquired.
+            dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+            if (GetWindowWidth(_context) == 0 || GetWindowHeight(_context) == 0)
+            {
+                return;
+            }
+
+#endif
+        }
+
         WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUSurfaceTexture surfaceColorTexture = WGPU_SURFACE_TEXTURE_INIT;
 #else
         WGPUSurfaceTexture surfaceColorTexture = {};
 #endif
+        context->m_WindowResizeGeneration = dmPlatform::GetWindowResizeGeneration(context->m_BaseContext.m_Window);
         wgpuSurfaceGetCurrentTexture(context->m_Surface, &surfaceColorTexture);
+        context->m_FrameBegun = 1;
         // Each acquired canvas texture begins a new presentation frame. Opaque
         // HTML5 surfaces need alpha initialized before the first main-target
         // pass; alphaMode:opaque only affects presentation, not destination-
@@ -2713,13 +2769,32 @@ static void WebGPUFlip(HContext _context)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*)_context;
+    if (!context->m_FrameBegun)
+    {
+        return;
+    }
+
     if (context->m_BaseContext.m_VerifyGraphicsCalls && context->m_HasValidationError)
+    {
         dmLogFatal("WebGPU validation failed; see the preceding uncaptured error");
+    }
+
     WebGPUSubmitCommandEncoder(context);
+    bool frame_valid = WebGPUIsFrameValid(context);
+    if (!frame_valid)
+    {
+        wgpuSurfaceUnconfigure(context->m_Surface);
+        context->m_SurfaceNeedsConfigure = 1;
+    }
+
     context->m_CurrentRenderTarget = NULL;
     {
 #if !defined(__EMSCRIPTEN__)
-        wgpuSurfacePresent(context->m_Surface);
+        if (frame_valid)
+        {
+            wgpuSurfacePresent(context->m_Surface);
+        }
+
 #endif
         {
             WebGPUTexture* texture;
@@ -2774,6 +2849,7 @@ static void WebGPUFlip(HContext _context)
             }
         }
     }
+    context->m_FrameBegun = 0;
 #if defined(__EMSCRIPTEN__)
     dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
 #endif
@@ -3157,8 +3233,9 @@ static uint32_t WebGPUGetMaxElementsIndices(HContext context)
     return -1;
 }
 
-static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVertexStreamDeclaration stream_declaration)
+static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
 {
+    TRACE_CALL;
     VertexDeclaration* vd = new VertexDeclaration();
     memset(vd, 0, sizeof(VertexDeclaration));
 
@@ -3183,36 +3260,15 @@ static VertexDeclaration* CreateAndFillVertexDeclaration(HashState64* hash, HVer
         vd->m_Streams[i].m_Reserved0 = 0;
         memset(vd->m_Streams[i].m_Reserved1, 0, sizeof(vd->m_Streams[i].m_Reserved1));
         vd->m_Stride += DM_ALIGN(stream.m_Size * GetTypeSize(stream.m_Type), 4);
-
-        dmHashUpdateBuffer64(hash, &stream.m_Size, sizeof(stream.m_Size));
-        dmHashUpdateBuffer64(hash, &stream.m_Type, sizeof(stream.m_Type));
-        dmHashUpdateBuffer64(hash, &vd->m_Streams[i].m_Type, sizeof(vd->m_Streams[i].m_Type));
     }
-    return vd;
-}
-
-static HVertexDeclaration WebGPUNewVertexDeclaration(HContext context, HVertexStreamDeclaration stream_declaration)
-{
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &vd->m_Stride, sizeof(vd->m_Stride));
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
     vd->m_StepFunction = stream_declaration->m_StepFunction;
     return vd;
 }
 
 static HVertexDeclaration WebGPUNewVertexDeclarationStride(HContext context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
 {
-    TRACE_CALL;
-    HashState64 decl_hash_state;
-    dmHashInit64(&decl_hash_state, false);
-    VertexDeclaration* vd = CreateAndFillVertexDeclaration(&decl_hash_state, stream_declaration);
-    dmHashUpdateBuffer64(&decl_hash_state, &stride, sizeof(stride));
-    vd->m_Stride       = stride;
-    vd->m_PipelineHash = dmHashFinal64(&decl_hash_state);
-    vd->m_StepFunction = stream_declaration->m_StepFunction;
+    HVertexDeclaration vd = WebGPUNewVertexDeclaration(context, stream_declaration);
+    vd->m_Stride = stride;
     return vd;
 }
 
@@ -3243,47 +3299,12 @@ static void WebGPUEnableVertexDeclaration(HContext _context, HVertexDeclaration 
     WebGPUProgram* program         = (WebGPUProgram*)_program;
     VertexDeclaration* declaration = (VertexDeclaration*)_declaration;
 
-    // TODO: Instancing!
-
-    context->m_VertexDeclaration[binding_index]                = {};
-    context->m_VertexDeclaration[binding_index].m_Stride       = declaration->m_Stride;
-    context->m_VertexDeclaration[binding_index].m_StepFunction = declaration->m_StepFunction;
-    context->m_VertexDeclaration[binding_index].m_PipelineHash = declaration->m_PipelineHash;
-
-    context->m_EnabledVertexDeclarations[binding_index] = _declaration;
-    context->m_CurrentVertexDeclaration[binding_index]  = &context->m_VertexDeclaration[binding_index];
+    VertexDeclaration* resolved = &context->m_VertexDeclaration[binding_index];
+    ResolveVertexDeclaration(declaration, program->m_BaseProgram.m_ShaderMeta.m_Inputs,
+                             context->m_VertexDeclarationStreams[binding_index], resolved);
+    context->m_EnabledVertexDeclarations[binding_index] = declaration;
+    context->m_CurrentVertexDeclaration[binding_index]  = resolved;
     context->m_CurrentVertexBufferOffsets[binding_index] = base_offset;
-
-    dmArray<VertexDeclaration::Stream>& streams = context->m_VertexDeclarationStreams[binding_index];
-    streams.EnsureSize(declaration->m_StreamCount);
-    memset(streams.Begin(), 0, sizeof(VertexDeclaration::Stream) * declaration->m_StreamCount);
-    context->m_VertexDeclaration[binding_index].m_Streams = streams.Begin();
-
-    uint32_t stream_ix = 0;
-    uint32_t num_inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs.Size();
-
-    for (int i = 0; i < declaration->m_StreamCount; ++i)
-    {
-        for (int j = 0; j < num_inputs; ++j)
-        {
-            ShaderResourceBinding& input = program->m_BaseProgram.m_ShaderMeta.m_Inputs[j];
-
-            if (input.m_StageFlags & SHADER_STAGE_FLAG_VERTEX && input.m_NameHash == declaration->m_Streams[i].m_NameHash)
-            {
-                VertexDeclaration::Stream& stream = context->m_VertexDeclaration[binding_index].m_Streams[stream_ix];
-                stream.m_NameHash  = input.m_NameHash;
-                stream.m_Location  = input.m_Binding;
-                stream.m_Type      = declaration->m_Streams[i].m_Type;
-                stream.m_Offset    = declaration->m_Streams[i].m_Offset;
-                stream.m_Size      = declaration->m_Streams[i].m_Size;
-                stream.m_Normalize = declaration->m_Streams[i].m_Normalize;
-                stream_ix++;
-
-                context->m_VertexDeclaration[binding_index].m_StreamCount++;
-                break;
-            }
-        }
-    }
 }
 
 static void WebGPUDisableVertexDeclaration(HContext _context, HVertexDeclaration declaration)
@@ -3546,14 +3567,9 @@ static void WebGPUCreateProgramLayoutVariant(WebGPUContext* context, WebGPUProgr
 }
 
 // Texture formats are only known after binding. Cache compatible layouts so
-// float32 bone data can coexist with normally filtered color textures.
+// depth and float32 bone data can coexist with normally filtered color textures.
 static void WebGPUUpdateTextureBindingLayouts(WebGPUContext* context)
 {
-    if (context->m_Float32Filterable)
-    {
-        return;
-    }
-
     WebGPUProgram* program = context->m_CurrentProgram;
     uint32_t unfilterable_bindings[MAX_SET_COUNT] = {};
     const dmArray<ShaderResourceBinding>& resources = program->m_BaseProgram.m_ShaderMeta.m_Textures;
@@ -3585,9 +3601,15 @@ static void WebGPUUpdateTextureBindingLayouts(WebGPUContext* context)
         }
 
         WebGPUTexture* texture = context->m_CurrentTextureUnits[binding->m_TextureUnit];
-        if (texture && (texture->m_Format == WGPUTextureFormat_R32Float ||
-                        texture->m_Format == WGPUTextureFormat_RG32Float ||
-                        texture->m_Format == WGPUTextureFormat_RGBA32Float))
+        if (!texture)
+        {
+            continue;
+        }
+
+        const bool float32_color = texture->m_Format == WGPUTextureFormat_R32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RG32Float ||
+                                   texture->m_Format == WGPUTextureFormat_RGBA32Float;
+        if (texture->m_Base.m_Format == TEXTURE_FORMAT_DEPTH || (float32_color && !context->m_Float32Filterable))
         {
             unfilterable_bindings[resource.m_Set] |= 1u << resource.m_Binding;
         }
@@ -3962,6 +3984,11 @@ static void WebGPUDrawElements(HContext _context, PrimitiveType prim_type, uint3
     assert(_context);
     assert(index_buffer);
     WebGPUContext* context                         = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     context->m_CurrentPipelineState.m_PrimtiveType = prim_type;
     WebGPUSetupRenderPipeline(context, (WebGPUBuffer*)index_buffer, type);
     wgpuRenderPassEncoderDrawIndexed(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4), 0, 0);
@@ -3972,6 +3999,11 @@ static void WebGPUDraw(HContext _context, PrimitiveType prim_type, uint32_t firs
     TRACE_CALL;
     assert(_context);
     WebGPUContext* context                         = (WebGPUContext*)_context;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     context->m_CurrentPipelineState.m_PrimtiveType = prim_type;
     WebGPUSetupRenderPipeline(context, NULL, TYPE_BYTE);
     wgpuRenderPassEncoderDraw(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first, 0);
@@ -4648,6 +4680,14 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::PollEvents(context->m_BaseContext.m_Window);
+#endif
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
     WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
     HTexture color_handle = 0;
     if (rt)
@@ -5836,6 +5876,11 @@ WGPUTextureView dmGraphics::WebGPUGetTextureView(HContext _context, HTexture _te
 HTexture dmGraphics::WebGPUGetActiveSwapChainTexture(HContext _context)
 {
     WebGPUContext* context = (WebGPUContext*) _context;
+    if (!context->m_MainRenderTarget)
+    {
+        return 0;
+    }
+
     if (context->m_MainRenderTarget->m_Multisample == 1)
         return context->m_MainRenderTarget->m_Base.m_TextureColor[0];
     else

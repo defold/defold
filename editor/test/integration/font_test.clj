@@ -34,6 +34,7 @@
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.scene :as scene]
+            [editor.scene-cache :as scene-cache]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.gl-support :as gl-support]
@@ -281,6 +282,28 @@
               backward (render-data-hash (render ::batch [0.125 0.0]))]
           (is (not= forward backward))
           (is (= forward (render-data-hash (render ::batch [0.0 0.125])))))))))
+
+;; Validating a preview font map must not acquire a scene-cached renderer,
+;; which can be closed while a background caller is still validating text.
+(deftest markup-validation-does-not-acquire-a-scene-renderer
+  (test-util/with-loaded-project
+    (g/clear-system-cache!)
+    (let [font-node
+          (test-util/resource-node project "/builtins/fonts/default.font")
+
+          font-map (g/valid-node-value font-node :font-map)
+          renderer-spec (:native-renderer-spec font-map)
+
+          cached-renderer
+          (fn cached-renderer []
+            (scene-cache/lookup-object ::font/native-measure-renderers renderer-spec nil))]
+      (is renderer-spec)
+      (is (nil? (font/markup-error font-node :text font-map "Game Over")))
+      (is (g/error-warning?
+            (font/markup-error font-node :text font-map "<color>Game Over</size>")))
+      (is (nil? (cached-renderer)))
+      (font/measure font-map "Game Over")
+      (is (cached-renderer)))))
 
 (deftest rich-text-layer-capability-validation
   (let [bm-font-error (font/markup-error 0 :text

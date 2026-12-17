@@ -14,6 +14,8 @@
 
 (ns editor.slice9-test
   (:require [clojure.test :refer :all]
+            [editor.gl.texture :as texture]
+            [editor.graphics :as graphics]
             [editor.image :as image]
             [editor.slice9 :as slice9]
             [editor.sprite :as sprite]
@@ -254,17 +256,213 @@
 ;; margin is nonzero.
 (deftest sprite-outline-buffer-test
   (let [margins [2.0 0.0 0.0 0.0]
-        scene (sprite/produce-scene {:_node-id 1
-                                     :aabb nil
-                                     :material-shader nil
-                                     :scene-infos [{:animation {:frames [frame]}}]
-                                     :size-mode :size-mode-manual
-                                     :size [32.5 24.25]
-                                     :slice9 margins
-                                     :blend-mode :blend-mode-alpha
-                                     :material-attribute-infos nil
-                                     :vertex-attribute-bytes nil})
-        quad-count (get-in scene [:children 0 :renderable :user-data :quad-count])
-        {:keys [line-data]} (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center)]
-    (is (= 9 quad-count))
-    (is (= (* quad-count 8) (count line-data)))))
+
+        scene
+        (sprite/produce-scene
+          {:_node-id 1
+           :aabb nil
+           :material-shader nil
+           :scene-infos [{:animation {:frames [frame]}}]
+           :size-mode :size-mode-manual
+           :size [32.5 24.25]
+           :slice9 margins
+           :blend-mode :blend-mode-alpha
+           :material-attribute-infos nil
+           :vertex-attribute-bytes nil})
+
+        line-data
+        (get-in scene [:children 0 :renderable :user-data :initial-frame-data :line-data])]
+    (is (= 72 (count line-data)))
+    (is (= (:line-data
+             (texture-set/vertex-data frame :size-mode-manual [32.5 24.25] margins :pivot-center))
+           line-data))))
+
+;; Verifies per-sampler UVs, the missing-frame fallback, and playback state
+;; reuse and invalidation across sprite edits.
+(deftest sprite-animation-frame-data-test
+  (let [next-frame (assoc frame :page-index 2 :pivot [0.0 0.0])
+        secondary-frame (assoc frame :page-index 3)
+        size [64.0 32.0]
+
+        animation
+        {:frames [frame next-frame] :fps 1 :playback :playback-loop-forward}
+
+        inputs
+        {:scene-infos [{:animation animation}
+                       {:animation {:frames [secondary-frame]}}]
+         :size-mode :size-mode-manual
+         :size size}
+
+        scene (sprite/produce-scene inputs)
+        initial-data (get-in scene [:renderable :user-data :initial-frame-data])
+        {:keys [update-fn initial-state]} (:updatable scene)
+        next-state (update-fn initial-state {:dt 1.0})
+        next-data (:frame-data next-state)
+
+        vertex-data
+        #(texture-set/vertex-data % :size-mode-manual size nil :pivot-center)]
+    (is (= (vertex-data frame) (first (:texcoord-datas initial-data))))
+    (is (= (select-keys (vertex-data secondary-frame) [:page-index :texture-transform :uv-data])
+           (get-in initial-data [:texcoord-datas 1])))
+    (is (= (vertex-data next-frame) (first (:texcoord-datas next-data))))
+    (is (= (vec (repeat 6 [0.0 0.0])) (get-in next-data [:texcoord-datas 1 :uv-data])))
+    (is (= (:line-data (vertex-data next-frame)) (:line-data next-data)))
+    (is (identical? next-data (:frame-data (update-fn next-state {:dt 0.0}))))
+    (is (identical? (:updatable scene) (get-in scene [:children 0 :updatable])))
+    (let [new-scene
+          (sprite/produce-scene (assoc inputs :blend-mode :blend-mode-add))
+
+          paused-state
+          ((get-in new-scene [:updatable :update-fn]) next-state {:dt 0.0})]
+      (is (= (:frame-data next-state) (:frame-data paused-state)))
+      (is (not= next-state paused-state)))
+    (let [edited-inputs
+          (-> inputs
+              (assoc :size [32.0 16.0])
+              (assoc-in [:scene-infos 0 :animation :playback] :playback-none))
+
+          edited-scene (sprite/produce-scene edited-inputs)
+          edited-update (get-in edited-scene [:updatable :update-fn])
+          edited-state (edited-update next-state {:dt 0.0})]
+      (is (= (texture-set/vertex-data next-frame :size-mode-manual [32.0 16.0] nil :pivot-center)
+             (first (:texcoord-datas (:frame-data edited-state)))))
+      (is (identical? (get-in edited-scene [:renderable :user-data :initial-frame-data])
+                      (:frame-data (edited-update (assoc next-state :frame 10) {:dt 0.0})))))))
+
+;; Missing animations leave zero UVs in their original slots while subsequent
+;; samplers use their own frame's page and flip.
+(deftest sprite-secondary-sampler-slots-test
+  (let [animation {:frames [frame]}
+
+        normal-frame
+        (assoc frame
+          :page-index 1
+          :flip-horizontal true
+          :tex-coords [[0.0 0.0] [0.0 0.5] [0.5 0.5] [0.5 0.0]])
+
+        scene-infos
+        (sprite/produce-scene-infos
+          {:scene-infos [{:sampler "diffuse"
+                          :anim-data {"walk" animation}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "empty"
+                          :anim-data {}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "mask"
+                          :anim-data {"idle" animation}
+                          :gpu-texture @texture/white-pixel}
+                         {:sampler "normal"
+                          :anim-data {"walk" {:frames [normal-frame]}}
+                          :gpu-texture @texture/white-pixel}]
+           :default-animation "walk"
+           :default-tex-params {}
+           :material-samplers []})
+
+        scene
+        (sprite/produce-scene
+          {:scene-infos scene-infos
+           :size-mode :size-mode-auto
+           :size [32 32]})
+
+        channels
+        (get-in scene [:renderable :user-data :initial-frame-data :texcoord-datas])]
+    (is (= [["diffuse" [0]] ["empty" [1]] ["mask" [2]] ["normal" [3]]]
+           (mapv (juxt :sampler (comp :texture-units :gpu-texture)) scene-infos)))
+    (is (= [2 0 0 1] (mapv :page-index channels)))
+    (is (= (vec (repeat 6 [0.0 0.0]))
+           (:uv-data (channels 1))
+           (:uv-data (channels 2))))
+    (is (= [[0.5 0.0] [0.0 0.0] [0.5 0.5] [0.0 0.0] [0.0 0.5] [0.5 0.5]]
+           (:uv-data (channels 3))))))
+
+;; Two nine-slice sprites share scratch storage. A missing middle sampler must
+;; overwrite all 54 UVs and preserve both the next sampler and the next sprite.
+(deftest missing-slice9-sampler-overwrites-reused-buffer-test
+  (let [present {:frames [frame]}
+
+        frame-data
+        (fn frame-data [middle]
+          (let [scene
+                (sprite/produce-scene
+                  {:size-mode :size-mode-manual
+                   :size [64.0 32.0]
+                   :slice9 [2.0 3.0 4.0 5.0]
+                   :scene-infos (mapv #(hash-map :animation %)
+                                      [present middle present])})]
+            (get-in scene [:renderable :user-data :initial-frame-data])))
+
+        full (frame-data present)
+        missing (frame-data {:frames []})
+
+        texcoord
+        {:semantic-type :semantic-type-texcoord
+         :vector-type :vector-type-vec2
+         :data-type :type-float}
+
+        stride (* 3 2 Float/BYTES)
+        layout {:size stride :attributes [texcoord texcoord texcoord]}
+        buffer (ByteBuffer/allocate (* 2 54 stride))
+
+        read-channel
+        (fn read-channel [sprite-index channel]
+          (coll/into-> (range 54) []
+            (map (fn [vertex]
+                   (let [offset
+                         (+ (* stride
+                               (+ (long vertex)
+                                  (* 54
+                                     (long sprite-index))))
+                            (* 2
+                               Float/BYTES
+                               (long channel)))]
+                     [(.getFloat buffer offset)
+                      (.getFloat buffer (+ offset Float/BYTES))])))))
+
+        expected
+        (mapv #(mapv float %)
+              (get-in full [:texcoord-datas 1 :uv-data]))]
+    (graphics/put-attribute-data! buffer layout [full full])
+    (.clear buffer)
+    (graphics/put-attribute-data! buffer layout [missing full])
+    (is (= (vec (repeat 54 [0.0 0.0])) (read-channel 0 1)))
+    (is (= expected (read-channel 0 2) (read-channel 1 1)))))
+
+;; All samplers use the driving mesh's vertex order, even when the secondary
+;; image is rotated and its own mesh has a different number of vertices.
+(deftest trimmed-sprite-secondary-uv-test
+  (let [primary
+        (assoc frame
+          :use-geometries true
+          :flip-horizontal true
+          :indices [0 1 2]
+          :vertex-coords [[0.5 -0.5] [-0.5 -0.5] [0.0 0.5]]
+          :vertex-tex-coords [[0.0 0.0] [1.0 0.0] [0.5 1.0]])
+
+        secondary-data
+        (texture-set/make-anim-data
+          {:width 256
+           :height 128
+           :geometries [{:rotated true
+                         :width 128
+                         :height 64
+                         :center-x 128
+                         :center-y 64
+                         :trim-mode :sprite-trim-mode-off}]
+           :tex-coords (float-bytes (coll/into-> (:tex-coords frame) [] cat))
+           :tex-dims (float-bytes [128 64])
+           :frame-indices [0]
+           :page-indices [0]
+           :animations [{:id "image" :start 0 :end 1}]}
+          [nil])
+
+        scene
+        (sprite/produce-scene
+          {:size-mode :size-mode-auto
+           :size [128.0 64.0]
+           :scene-infos [{:animation {:frames [primary]}}
+                         {:animation (secondary-data "image")}]})
+
+        data (get-in scene [:renderable :user-data :initial-frame-data])]
+    (is (= 3 (count (:position-data data))))
+    (is (= [[0.375 1.0] [0.375 0.0] [0.625 0.5]]
+           (get-in data [:texcoord-datas 1 :uv-data])))))

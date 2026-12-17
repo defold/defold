@@ -66,10 +66,11 @@ namespace dmExtension
      * Update all extensions
      * Each extension must have been initialized ok
      * @param params parameters
+     * @param time accumulated engine simulation time in seconds, including this update
      * @param dt engine update delta in seconds
      * @return RESULT_OK on success
      */
-    Result Update(Params* params, float dt);
+    Result Update(Params* params, float time, float dt);
 
     /**
      * Call pre render functions for extensions

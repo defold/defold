@@ -214,6 +214,7 @@ appid = com.defold.save-data-project
 default_texture_min_filter = nearest
 default_texture_mag_filter = nearest
 max_draw_calls = 512
+max_render_commands = 2048
 max_characters = 4096
 max_font_batches = 128
 max_debug_vertices = 8192
@@ -264,6 +265,10 @@ position_iterations = 2
 sub_step_count = 3
 worker_count = 3
 
+[box3d]
+sub_step_count = 3
+worker_count = 1
+
 [profiler]
 track_cpu = 1
 track_detailed_memory = 1
@@ -277,6 +282,7 @@ clear_color_red = 0.0
 clear_color_green = 0.0
 clear_color_blue = 0.0
 clear_color_alpha = 0.0
+vector_font_bands = 16
 
 [resource]
 http_cache = 1

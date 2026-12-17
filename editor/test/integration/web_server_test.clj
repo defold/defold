@@ -410,6 +410,7 @@
                 (is (contains? (get json-body "paths") "/console/stream"))
                 (is (contains? (get json-body "paths") "/preview/{path}"))
                 (is (get-in json-body ["paths" "/info" "get" "responses" "200"]))
+                (is (get-in json-body ["paths" "/targets" "get" "responses" "200"]))
                 (let [get-ref (get-in json-body ["paths" "/ref" "get"])
                       param-names (into #{} (map #(get % "name")) (get get-ref "parameters"))]
                   (is get-ref)

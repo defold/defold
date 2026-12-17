@@ -1,0 +1,22 @@
+name: "box3d_body_transform"
+embedded_instances {
+  id: "parent"
+  children: "child"
+  data: ""
+  position { x: 10 y: 0 z: 0 }
+  rotation { x: 1 y: 0 z: 0 w: 0 }
+}
+embedded_instances {
+  id: "child"
+  data: "components { id: \"co\" component: \"/physics/kinematic.collisionobject\" }\n"
+        "components { id: \"script\" component: \"/physics/box3d_body_transform.script\" }\n"
+        "embedded_components { id: \"proxy\" type: \"collectionproxy\" data: \"collection: \\\"/physics/box3d_proxy.collection\\\"\" }\n"
+  position { x: 2 y: 0 z: 0 }
+  rotation { x: 0 y: 0 z: 0 w: 1 }
+}
+embedded_instances {
+  id: "dynamic"
+  data: "components { id: \"co\" component: \"/physics/dynamic.collisionobject\" }"
+  position { x: 100 y: 0 z: 0 }
+  rotation { x: 0 y: 0 z: 0 w: 1 }
+}

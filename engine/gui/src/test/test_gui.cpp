@@ -1881,6 +1881,55 @@ TEST_F(dmGuiTest, ScriptGetSet)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
+// gui.set must update Euler angles from the quaternion and reject a vector4 with the same components.
+TEST_F(dmGuiTest, SetRotationProperty)
+{
+    const char* source =
+        "function init(self)\n"
+        "  local node = gui.new_box_node(vmath.vector3(), vmath.vector3(1))\n"
+        "  local q = vmath.quat_rotation_z(math.rad(45))\n"
+        "  gui.set(node, 'rotation', q)\n"
+        "  assert(gui.get_rotation(node) == q)\n"
+        "  assert(math.abs(gui.get_euler(node).z - 45) < 0.001)\n"
+        "  local ok, err = pcall(gui.set, node, 'rotation', vmath.vector4(q.x, q.y, q.z, q.w))\n"
+        "  assert(not ok and err:find('must be a vmath.quat', 1, true))\n"
+        "end";
+    ASSERT_TRUE(SetScript(m_Script, source));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+}
+
+// A vector3 write must preserve the fourth component of each individual node property.
+TEST_F(dmGuiTest, Vector3SettersPreserveFourthComponent)
+{
+    dmGui::HNode node = dmGui::NewNode(m_Scene, Point3(0.0f), Vector3(1.0f), dmGui::NODE_TYPE_TEXT, 0);
+    dmGui::SetNodeId(m_Scene, node, "text");
+    const dmGui::Property properties[] = {
+        dmGui::PROPERTY_POSITION, dmGui::PROPERTY_SCALE, dmGui::PROPERTY_COLOR, dmGui::PROPERTY_OUTLINE, dmGui::PROPERTY_SHADOW
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        dmGui::SetNodeProperty(m_Scene, node, properties[i], Vector4(0, 0, 0, (i + 1) * 0.125f));
+    }
+
+    const char* source =
+        "function init(self)\n"
+        "  local node, value = gui.get_node('text'), vmath.vector3(1, 2, 3)\n"
+        "  for _, set in ipairs({gui.set_position, gui.set_scale, gui.set_color, gui.set_outline, gui.set_shadow}) do\n"
+        "    set(node, value)\n"
+        "  end\n"
+        "end";
+    ASSERT_TRUE(SetScript(m_Script, source));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::InitScene(m_Scene));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        Vector4 value = dmGui::GetNodeProperty(m_Scene, node, properties[i]);
+        EXPECT_EQ(1.0f, (float)value.getX());
+        EXPECT_EQ(2.0f, (float)value.getY());
+        EXPECT_EQ(3.0f, (float)value.getZ());
+        EXPECT_EQ((i + 1) * 0.125f, (float)value.getW());
+    }
+}
+
 TEST_F(dmGuiTest, ScriptInput)
 {
     const char* s = "function update(self)\n"
@@ -1896,7 +1945,7 @@ TEST_F(dmGuiTest, ScriptInput)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -1906,7 +1955,7 @@ TEST_F(dmGuiTest, ScriptInput)
     ASSERT_EQ(dmGui::RESULT_OK, r);
 }
 
-// Verifies every source hash reaches GUI callbacks without changing input consumption.
+// Verifies GUI callbacks receive each source hash and nil for an unknown source, and can consume both.
 TEST_F(dmGuiTest, ScriptInputSources)
 {
     const char* script = "function on_input(self, action_id, action)\n"
@@ -1921,7 +1970,7 @@ TEST_F(dmGuiTest, ScriptInputSources)
         dmHID::INPUT_SOURCE_KEYBOARD, dmHID::INPUT_SOURCE_TEXT, dmHID::INPUT_SOURCE_MOUSE,
         dmHID::INPUT_SOURCE_TOUCH, dmHID::INPUT_SOURCE_GAMEPAD, dmHID::INPUT_SOURCE_ACCELEROMETER,
     };
-    dmGui::InputAction action;
+    dmGameObject::InputAction action;
     ASSERT_EQ(dmHID::INPUT_SOURCE_KEYBOARD, action.m_Source);
     action.m_ActionId = dmHashString64("test_action");
     for (uint32_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
@@ -1937,6 +1986,57 @@ TEST_F(dmGuiTest, ScriptInputSources)
         ASSERT_EQ(dmHashString64(names[i]), dmScript::CheckHash(L, -1));
         lua_pop(L, 1);
     }
+
+    action.m_Source = dmHID::INPUT_SOURCE_ACCELEROMETER + 1;
+    bool consumed = false;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DispatchInput(m_Scene, &action, 1, &consumed));
+    ASSERT_TRUE(consumed);
+    lua_getglobal(L, "input_source_received");
+    ASSERT_TRUE(lua_isnil(L, -1));
+    lua_pop(L, 1);
+}
+
+// The shared input count is a byte length for text and a contact count for multitouch.
+TEST_F(dmGuiTest, ScriptTextAndTouchInput)
+{
+    const char* script = "function on_input(self, action_id, action)\n"
+                         "    if action_id == hash('multitouch') then\n"
+                         "        assert(action.text == nil)\n"
+                         "        assert(#action.touch == 2)\n"
+                         "        assert(action.touch[1].id == 7 and action.touch[1].pressed)\n"
+                         "        assert(action.touch[2].id == 8 and action.touch[2].released)\n"
+                         "        assert(action.touch[2].screen_x == 21 and action.touch[2].screen_dy == -2)\n"
+                         "    else\n"
+                         "        local expected = action_id == hash('marked_text') and '' or 'abc'\n"
+                         "        assert(action.text == expected and action.touch == nil and action.value == nil)\n"
+                         "    end\n"
+                         "    return true\n"
+                         "end";
+    ASSERT_TRUE(SetScript(m_Script, script));
+
+    dmGameObject::InputAction actions[3];
+    actions[0].m_ActionId = dmHashString64("marked_text");
+    actions[0].m_Source = dmHID::INPUT_SOURCE_TEXT;
+    actions[0].m_HasText = 1;
+    actions[1].m_ActionId = dmHashString64("multitouch");
+    actions[1].m_Source = dmHID::INPUT_SOURCE_TOUCH;
+    actions[1].m_Count = 2;
+    actions[1].m_Touch[0].m_Id = 7;
+    actions[1].m_Touch[0].m_Phase = dmHID::PHASE_BEGAN;
+    actions[1].m_Touch[1].m_Id = 8;
+    actions[1].m_Touch[1].m_Phase = dmHID::PHASE_CANCELLED;
+    actions[1].m_Touch[1].m_ScreenX = 21;
+    actions[1].m_Touch[1].m_ScreenDY = -2;
+    actions[2].m_ActionId = dmHashString64("text");
+    actions[2].m_Source = dmHID::INPUT_SOURCE_TEXT;
+    actions[2].m_HasText = 1;
+    actions[2].m_Count = dmStrlCpy(actions[2].m_Text, "abc", sizeof(actions[2].m_Text));
+
+    bool consumed[3] = {};
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DispatchInput(m_Scene, actions, DM_ARRAY_SIZE(actions), consumed));
+    ASSERT_TRUE(consumed[0]);
+    ASSERT_TRUE(consumed[1]);
+    ASSERT_TRUE(consumed[2]);
 }
 
 // Verifies separate mouse, touch, and accelerometer GUI payloads without consumption leaking into the next callback.
@@ -1965,7 +2065,7 @@ TEST_F(dmGuiTest, ScriptUnnamedInputSources)
                          "    input_accelerometer_received = input_accelerometer_received + 1\n"
                          "end\n";
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetScript(m_Script, LuaSourceFromStr(script)));
-    dmGui::InputAction actions[2];
+    dmGameObject::InputAction actions[2];
     actions[0].m_PositionSet = 1;
     actions[0].m_X = 1.0f;
     actions[0].m_Y = 2.0f;
@@ -2014,7 +2114,7 @@ TEST_F(dmGuiTest, ScriptInputConsume)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2037,7 +2137,7 @@ TEST_F(dmGuiTest, ScriptInputMouseMovement)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2114,7 +2214,7 @@ TEST_F(dmGuiTest, MissingSetSceneInDispatchInputBug)
     r = dmGui::SetScript(m_Script, LuaSourceFromStr(s));
     ASSERT_EQ(dmGui::RESULT_OK, r);
 
-    dmGui::InputAction input_action;
+    dmGameObject::InputAction input_action;
     input_action.m_ActionId = dmHashString64("SPACE");
     bool consumed;
     r = dmGui::DispatchInput(m_Scene, &input_action, 1, &consumed);
@@ -2860,7 +2960,7 @@ TEST_F(dmGuiTest, ScriptErroneousReturnValues)
     data->m_B = 0;
     r = dmGui::DispatchMessage(m_Scene, message);
     ASSERT_NE(dmGui::RESULT_OK, r);
-    dmGui::InputAction action;
+    dmGameObject::InputAction action;
     action.m_ActionId = 1;
     action.m_Value = 1.0f;
     bool consumed;
@@ -4599,7 +4699,12 @@ TEST_F(dmGuiTest, NoRenderOfDisabledTree)
     dmGui::RenderScene(m_Scene, render_params, &count);
     ASSERT_EQ(3u, count);
 
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, child, true));
     dmGui::SetNodeEnabled(m_Scene, parent, false);
+    ASSERT_FALSE(dmGui::GetNodeEnabled(m_Scene, parent, false));
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, child, false));
+    ASSERT_FALSE(dmGui::GetNodeEnabled(m_Scene, child, true));
+    ASSERT_TRUE(dmGui::GetNodeVisible(m_Scene, parent));
     dmGui::RenderScene(m_Scene, render_params, &count);
 
     ASSERT_EQ(1u, count);
@@ -4625,6 +4730,9 @@ TEST_F(dmGuiTest, TurnOffNodeVisibility)
     ASSERT_EQ(3u, count);
 
     dmGui::SetNodeVisible(m_Scene, parent, false);
+    ASSERT_FALSE(dmGui::GetNodeVisible(m_Scene, parent));
+    ASSERT_TRUE(dmGui::GetNodeVisible(m_Scene, child));
+    ASSERT_TRUE(dmGui::GetNodeEnabled(m_Scene, parent, false));
     dmGui::RenderScene(m_Scene, render_params, &count);
 
     ASSERT_EQ(2u, count);
@@ -5761,6 +5869,68 @@ TEST_F(dmGuiTest, CloneNodeAndBackwardLoopAnimAtWrap)
     ASSERT_EQ(dmGui::GetNodeFlipbookCursor(m_Scene, node), dmGui::GetNodeFlipbookCursor(m_Scene, clone));
 
     dmGui::RemoveTexture(m_Scene, dmHashString64("t1"));
+}
+
+// A GUI created before a valid window size is available must use the configured project dimensions.
+TEST_F(dmGuiTest, ZeroSizeInitialPhysicalResolution)
+{
+    dmGui::NewContextParams params;
+    params.m_ScriptContext = m_ScriptContext;
+    params.m_DefaultProjectWidth = 640;
+    params.m_DefaultProjectHeight = 480;
+    const uint32_t sizes[][2] = { { 0, 0 }, { 800, 0 }, { 0, 600 } };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+    {
+        params.m_PhysicalWidth = sizes[i][0];
+        params.m_PhysicalHeight = sizes[i][1];
+        dmGui::HContext context = dmGui::NewContext(&params);
+        uint32_t width, height;
+        dmGui::GetPhysicalResolution(context, width, height);
+        ASSERT_EQ(640u, width);
+        ASSERT_EQ(480u, height);
+        dmGui::DeleteContext(context, m_ScriptContext);
+    }
+}
+
+// Zero-size resizes must retain GUI geometry for parenting and coordinate conversions (#9196).
+TEST_F(dmGuiTest, ZeroSizePhysicalResolution)
+{
+    dmGui::SetDefaultResolution(m_Context, 100, 100);
+    dmGui::SetSceneResolution(m_Scene, 100, 100);
+    dmGui::SetPhysicalResolution(m_Context, 200, 100);
+    dmGui::UpdateSafeAreaAdjust(m_Context, dmGui::SAFE_AREA_BOTH, 200, 100, 10, 5, 10, 5);
+    dmGui::HNode parent = dmGui::NewNode(m_Scene, Point3(10, 20, 0), Vector3(20, 20, 0), dmGui::NODE_TYPE_BOX, 0);
+    dmGui::HNode child = dmGui::NewNode(m_Scene, Point3(40, 50, 0), Vector3(10, 10, 0), dmGui::NODE_TYPE_BOX, 0);
+    Vector4 screen = _GET_NODE_SCENE_POSITION(m_Scene, child);
+    const uint32_t sizes[][2] = { { 0, 0 }, { 400, 0 }, { 0, 300 } };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+    {
+        dmGui::SetPhysicalResolution(m_Context, sizes[i][0], sizes[i][1]);
+        dmGui::UpdateSafeAreaAdjust(m_Context, dmGui::SAFE_AREA_BOTH, sizes[i][0], sizes[i][1], 10, 5, 10, 5);
+        uint32_t width, height;
+        dmGui::GetPhysicalResolution(m_Context, width, height);
+        ASSERT_EQ(200u, width);
+        ASSERT_EQ(100u, height);
+        ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, parent, true));
+        Vector4 actual = _GET_NODE_SCENE_POSITION(m_Scene, child);
+        ASSERT_NEAR(screen.getX(), actual.getX(), 0.0001f);
+        ASSERT_NEAR(screen.getY(), actual.getY(), 0.0001f);
+        Point3 local = dmGui::ScreenToLocalPosition(m_Scene, child, Point3(screen.getXYZ()));
+        Point3 position = dmGui::GetNodePosition(m_Scene, child);
+        ASSERT_NEAR(position.getX(), local.getX(), 0.0001f);
+        ASSERT_NEAR(position.getY(), local.getY(), 0.0001f);
+        dmGui::SetScreenPosition(m_Scene, child, Point3(screen.getXYZ()));
+        actual = _GET_NODE_SCENE_POSITION(m_Scene, child);
+        ASSERT_NEAR(screen.getX(), actual.getX(), 0.0001f);
+        ASSERT_NEAR(screen.getY(), actual.getY(), 0.0001f);
+        ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(m_Scene, child, dmGui::INVALID_HANDLE, true));
+    }
+
+    dmGui::SetPhysicalResolution(m_Context, 300, 200);
+    uint32_t width, height;
+    dmGui::GetPhysicalResolution(m_Context, width, height);
+    ASSERT_EQ(300u, width);
+    ASSERT_EQ(200u, height);
 }
 
 // Check consistancy of get_screen_position/set_screen_position functions

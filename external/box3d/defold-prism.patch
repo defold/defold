@@ -1,0 +1,79 @@
+diff --git a/src/convex_manifold_wide.inl b/src/convex_manifold_wide.inl
+index cbb293b..cd7012b 100644
+--- a/src/convex_manifold_wide.inl
++++ b/src/convex_manifold_wide.inl
+@@ -248,6 +248,52 @@ static inline int b3FilterEdgeCandidates( const b3HullData* hull, const float* p
+ #define NF ( B3_MAX_HULL_FACES + B3_SIMD_WIDTH )
+ #define NV ( B3_MAX_HULL_VERTICES + B3_SIMD_WIDTH )
+ 
++// Check the actual edges and face normals. A right prism has rim edges in its cap
++// planes and longitudinal edges parallel to its extrusion axis.
++static bool b3IsRightPrism( const b3HullData* hull, int axis )
++{
++	const b3HullHalfEdge* edges = b3GetHullEdges( hull );
++	int vertexStride = b3GetHullSoaStride( hull->vertexCount );
++	int normalStride = b3GetHullSoaStride( hull->faceCount );
++	const float* vertices = b3GetHullSoaVertices( hull );
++	const float* normals = b3GetHullSoaNormals( hull );
++	int u = ( axis + 1 ) % 3;
++	int v = ( axis + 2 ) % 3;
++	const float* height = vertices + axis * vertexStride;
++	const float* vertexU = vertices + u * vertexStride;
++	const float* vertexV = vertices + v * vertexStride;
++	const float* axial = normals + axis * normalStride;
++	const float* normalU = normals + u * normalStride;
++	const float* normalV = normals + v * normalStride;
++
++	for ( int i = 0; i < hull->edgeCount; i += 2 )
++	{
++		int a = edges[i].origin;
++		int b = edges[i + 1].origin;
++		int f = edges[i].face;
++		int g = edges[i + 1].face;
++		if ( axial[f] == 0.0f && axial[g] == 0.0f )
++		{
++			// Two side faces meet along the extrusion axis.
++			if ( vertexU[a] != vertexU[b] || vertexV[a] != vertexV[b] )
++			{
++				return false;
++			}
++		}
++		else
++		{
++			// A rim edge joins a cap to a side face.
++			int cap = axial[f] != 0.0f ? f : g;
++			int side = cap == f ? g : f;
++			if ( axial[side] != 0.0f || normalU[cap] != 0.0f || normalV[cap] != 0.0f || height[a] != height[b] )
++			{
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
+ // SIMD separating axis test based on an implementation developed by Cairn Overturf.
+ // See his article: https://cairnc.github.io/posts/improvements-to-the-separating-axis/
+ b3AxisQuery B3_WIDE( b3ComputeSeparatingAxis )( const b3HullData* hullA, const b3HullData* hullB, b3Transform xfB,
+@@ -464,6 +510,21 @@ b3AxisQuery B3_WIDE( b3ComputeSeparatingAxis )( const b3HullData* hullA, const b
+ 	B3_VALIDATE( earlyReturn == false ||
+ 				 centerDistance >= b3MaxFloat( res.faceA.separation, res.faceB.separation ) + radiusBound );
+ 
++	// With a common extrusion axis, every edge cross product is zero or parallel to a face
++	// normal. A nonzero rotation about another axis still needs the general edge tests.
++	const float rotation[3] = { xfB.q.v.x, xfB.q.v.y, xfB.q.v.z };
++	// Try the extrusion axis used by b3CreateCylinder first.
++	const int axes[3] = { 1, 0, 2 };
++	for ( int i = 0; i < 3; ++i )
++	{
++		int axis = axes[i];
++		if ( rotation[( axis + 1 ) % 3] == 0.0f && rotation[( axis + 2 ) % 3] == 0.0f &&
++			 b3IsRightPrism( hullA, axis ) && ( hullA == hullB || b3IsRightPrism( hullB, axis ) ) )
++		{
++			return res;
++		}
++	}
++
+ 	// Gather edges of A that can feasibly create a separating axis that beats the maximum face separation.
+ 	int halfEdgeCountA = hullA->edgeCount;
+ 	const b3HullHalfEdge* halfEdgesA = b3GetHullEdges( hullA );

@@ -69,6 +69,8 @@ foreach(_render_test IN ITEMS
   render_configure_test(${_render_test})
 endforeach()
 
+defold_test_run_on_pthread(test_render_execution)
+
 target_sources(test_render_frame_queue PRIVATE "${RENDER_TEST_ROOT}/render_frame_benchmark.cpp")
 target_sources(test_render_script PRIVATE "${RENDER_TEST_ROOT}/render_script_benchmark.cpp")
 target_sources(test_render PRIVATE "${RENDER_TEST_ROOT}/render_consumer_benchmark.cpp")
@@ -159,7 +161,8 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-ma
   endif()
   # Match the graphics image suite: hosted GPU execution is Linux/Vulkan only.
   set(_gltf_run_tests ON)
-  if(DEFINED ENV{GITHUB_ACTIONS} AND NOT TARGET_PLATFORM MATCHES "linux$")
+  # System X11 and GPU drivers do not maintain MSAN shadow memory.
+  if(WITH_MSAN OR (DEFINED ENV{GITHUB_ACTIONS} AND NOT TARGET_PLATFORM MATCHES "linux$"))
     set(_gltf_run_tests OFF)
   endif()
   set(_gltf_test_environment)

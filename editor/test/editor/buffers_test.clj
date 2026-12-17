@@ -18,7 +18,8 @@
             [support.test-support :refer [array=]]
             [util.num :as num])
   (:import [com.google.protobuf ByteString]
-           [java.nio ByteBuffer CharBuffer DoubleBuffer FloatBuffer IntBuffer LongBuffer ShortBuffer]))
+           [java.nio ByteBuffer CharBuffer DoubleBuffer FloatBuffer IntBuffer LongBuffer ShortBuffer]
+           [javax.vecmath Matrix4d Vector3d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -290,9 +291,53 @@
   (is (every? false? (map b/buffer-data-type? [nil 1 "string" :keyword (Object.) #{}])))
   (is (every? true? (map b/buffer-data-type? b/buffer-data-types))))
 
+;; Resizing a reused buffer must update its topology and advance its version.
+(deftest update-buffer-data-in-place-test
+  (doseq [[initial-size updated-size] [[24 12] [12 24] [24 0] [0 24] [24 24]]]
+    (testing (str "Resizing from " initial-size " to " updated-size " bytes")
+      (let [buffer
+            (doto (b/new-byte-buffer 24 :byte-order/native)
+              (.limit (int initial-size)))
+
+            original (b/make-buffer-data buffer 41)
+
+            updated
+            (b/update-buffer-data
+              original
+              (fn [^ByteBuffer buffer byte-size]
+                (.limit buffer (int byte-size)))
+              updated-size)
+
+            expected
+            (b/make-buffer-data
+              (b/new-byte-buffer updated-size :byte-order/native)
+              42)]
+        (is (identical? buffer (.-data updated)))
+        (is (= updated-size (count updated)))
+        (is (not= original updated))
+        (is (= expected updated))
+        (is (= (hash expected) (hash updated)))
+        (is (zero? (compare expected updated)))))))
+
 ;; -----------------------------------------------------------------------------
 ;; Buffer push! and put! tests
 ;; -----------------------------------------------------------------------------
+
+;; Checks that chained writers return their destination and put translation
+;; in the fourth column consumed by a mat4 shader attribute.
+(deftest push-mat4-and-float-array-test
+  (let [buffer (b/new-byte-buffer (* 18 Float/BYTES) :byte-order/native)
+
+        matrix
+        (doto (Matrix4d.)
+          (.setIdentity)
+          (.setTranslation (Vector3d. 10.0 20.0 30.0)))]
+    (is (identical? buffer (b/push-mat4-floats! buffer matrix)))
+    (is (identical? buffer
+                    (b/push-float-array! buffer (float-array [7 8]))))
+    (.flip buffer)
+    (is (= (mapv float [1 0 0 0  0 1 0 0  0 0 1 0  10 20 30 1  7 8])
+           (into [] (b/make-buffer-data (.asFloatBuffer buffer)))))))
 
 (defn- element-at-offset-fn [buffer-data-type]
   (case buffer-data-type

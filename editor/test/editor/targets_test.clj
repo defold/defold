@@ -13,7 +13,8 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns editor.targets-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.test :refer :all]
             [editor.console :as console]
             [editor.engine :as engine]
@@ -21,9 +22,11 @@
             [editor.process :as process]
             [editor.targets :as targets]
             [editor.ui :as ui]
+            [editor.web-server :as web-server]
             [integration.test-util :as test-util]
             [support.process-util :as process-util]
             [util.fn :as fn]
+            [util.http-client :as http]
             [util.http-server :as http-server])
   (:import [com.dynamo.system.proto System$Exit]
            [java.io BufferedReader InputStream]
@@ -168,6 +171,55 @@
                    (targets/kill-launched-target! ~'target)))))
            (finally
              (ui/run-now (.close stage#))))))))
+
+;; Discovered devices expose their display name and engine URL only.
+(deftest remote-target-info-test
+  (let [{:keys [targets-atom] :as context} (make-context)]
+    (targets/update-targets! context [(make-iphone-device-info)])
+    (is (= {:name "iPhone" :url "http://192.168.0.10:8001"}
+           (web-server/target-info (first @targets-atom))))))
+
+(defn- get-targets [url]
+  (let [{:keys [status headers body]}
+        @(http/request (str url "/targets") :as :string)]
+    (is (= 200 status))
+    (is (= "application/json" (get headers "content-type")))
+    (json/read-str body :key-fn keyword)))
+
+;; /targets distinguishes multiple instances by name, keeps single launches
+;; unnumbered and lists the child PID even before the engine reports its URL.
+;; The debugger endpoint appears when reported and disappears on reboot.
+(deftest launched-targets-endpoint-test
+  (with-open [server (http-server/start!
+                       (http-server/router-handler (web-server/built-in-routes nil)))]
+    (let [url (http-server/local-url server)]
+      (when (is (= [] (get-targets url)))
+        (with-launched-target (constantly http-server/internal-server-error)
+          (let [pid (.pid process)]
+            (targets/update-launched-target! target {:name "dmengine" :url nil})
+            (is (= [{:name "dmengine" :pid pid}] (get-targets url)))
+            (targets/update-launched-target!
+              target
+              {:url (:url target) :address "127.0.0.1" :log-port "12345"})
+            (is (= [{:name "dmengine" :pid pid :url (:url target)}] (get-targets url)))
+            (targets/update-launched-target!
+              target
+              (engine/parse-launched-target-info "Lua DAP debugger listening on 127.0.0.1:49152"))
+            (let [expected
+                  {:name "dmengine"
+                   :pid pid
+                   :url (:url target)
+                   :debugger {:host "127.0.0.1" :port 49152}}]
+              (is (= [expected] (get-targets url)))
+              (is (= expected
+                     (web-server/target-info (targets/latest target)))))
+            (targets/update-launched-target! target {:debugger-port nil})
+            (doseq [[instance-index expected-name] [[1 "dmengine (1)"]
+                                                    [2 "dmengine (2)"]]]
+              (targets/update-launched-target! target {:instance-index instance-index})
+              (is (= [{:name expected-name :pid pid :url (:url target)}]
+                     (get-targets url))))))
+        (is (= [] (get-targets url)))))))
 
 ;; An unregistered target still acknowledges input after Stop, guarding against
 ;; stale stop requests without relying on the scheduling of process destruction.

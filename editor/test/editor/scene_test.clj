@@ -14,22 +14,26 @@
 
 (ns editor.scene-test
   (:require [clojure.test :refer :all]
+            [dynamo.graph :as g]
             [editor.camera :as camera]
             [editor.camera-editor :as camera-editor]
+            [editor.defold-project :as project]
             [editor.geom :as geom]
             [editor.gl.pass :as pass]
             [editor.math :as math]
             [editor.outline :as outline]
             [editor.pose :as pose]
             [editor.scene :as scene]
+            [support.test-support :refer [with-clean-system]]
             [util.coll :refer [pair]])
-  (:import [javax.vecmath Vector3d]))
+  (:import [com.jogamp.opengl GLAutoDrawable]
+           [javax.vecmath Vector3d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
 (defn- flatten-scene [scene preview-overrides]
-  (#'scene/flatten-scene scene preview-overrides #{} #{} #{} math/identity-mat4))
+  (scene/produce-world-space-scene {:scene scene :preview-overrides preview-overrides}))
 
 (defn- scene-renderables-by-pass [scene local-camera]
   (-> {:scene scene
@@ -285,6 +289,194 @@
            (->> (get renderables-by-pass pass/transparent)
                 (scene/render-sort)
                 (mapv :node-id))))))
+
+;; Equal keys share an instance across the scene. Distinct keys and unbatchable
+;; draws retain their batch boundaries.
+(deftest shared-scene-batch-keys-test
+  (let [batch-keys
+        (mapv #(when % {:material % :textures [:atlas]}) [:a :a nil nil :b :a])
+
+        scene
+        {:node-id :root
+         :children (mapv (fn [node-id batch-key]
+                           {:node-id node-id
+                            :renderable {:passes [pass/transparent]
+                                         :batch-key batch-key}})
+                         (range (count batch-keys))
+                         batch-keys)}
+
+        renderables
+        (get-in (flatten-scene scene nil) [:renderables pass/transparent])
+
+        shared-keys (mapv :batch-key renderables)]
+    (is (not (identical? (batch-keys 0) (batch-keys 1))))
+    (is (= batch-keys shared-keys))
+    (is (identical? (shared-keys 0) (shared-keys 1)))
+    (is (identical? (shared-keys 0) (shared-keys 5)))
+    (is (= [[0 2] [2 3] [3 4] [4 5] [5 6]]
+           (scene/batch-render nil {} renderables :batch-key)))))
+
+;; Flattening shares equal compound selection keys but leaves scalar keys alone.
+(deftest scene-selection-batch-keys-test
+  (let [batch-keys [(String. "shared") (String. "shared")]
+
+        children
+        (mapv (fn [node-id batch-key]
+                {:node-id node-id
+                 :renderable {:passes [pass/selection]
+                              :batch-key batch-key
+                              :select-batch-key [:texture batch-key]}})
+              [1 2]
+              batch-keys)
+
+        scene {:node-id 3 :children children}
+
+        [first-renderable second-renderable :as renderables]
+        (get-in (flatten-scene scene nil) [:renderables pass/selection])]
+    (is (identical? (batch-keys 0) (:batch-key first-renderable)))
+    (is (identical? (batch-keys 1) (:batch-key second-renderable)))
+    (is (= [:texture "shared"] (:select-batch-key first-renderable)))
+    (is (identical? (:select-batch-key first-renderable)
+                    (:select-batch-key second-renderable)))
+    (is (= [[0 2]]
+           (scene/batch-render nil {} renderables :select-batch-key)))))
+
+;; A shared draw batch key must not merge instances in the selection pass
+;; when their renderer omits the selection batch key.
+(deftest claimed-scene-selection-batches-test
+  (let [source
+        {:node-id 1
+         :renderable {:passes [pass/selection]
+                      :batch-key 1}}
+
+        scene
+        {:node-id 2
+         :children [(scene/claim-scene source 3 "first")
+                    (scene/claim-scene source 4 "second")]}
+
+        renderables
+        (get-in (flatten-scene scene nil) [:renderables pass/selection])]
+    (is (= [3 4] (mapv :picking-node-id renderables)))
+    (is (= [[0 1] [1 2]]
+           (scene/batch-render nil {} renderables :select-batch-key)))))
+
+;; Checks stable draw order for tied and missing keys when sorting a mixed pass.
+(deftest render-sort-stable-test
+  (let [renderables
+        [{:node-id :back :render-key [false -1.0 0]}
+         {:node-id :first-unkeyed}
+         {:node-id :first-tied :render-key [false 0.0 1]}
+         {:node-id :second-unkeyed}
+         {:node-id :second-tied :render-key [false 0.0 1]}]]
+    (is (= [:first-unkeyed :second-unkeyed :back :first-tied :second-tied]
+           (mapv :node-id (scene/render-sort renderables))))))
+
+;; Checks that a visible scene survives LRU pressure and releases its retained
+;; world data when the view is suspended or deleted.
+(deftest retain-visible-world-space-scene-test
+  ;; The with-clean-system lint hook evaluates its configuration as a test form.
+  #_{:clj-kondo/ignore [:missing-test-assertion]}
+  (with-clean-system {:cache-size 1 :cache-retain? project/cache-retain?}
+    (let [view (g/make-node! scene/SceneView)
+          other-view (g/make-node! scene/SceneView)
+          endpoint (g/endpoint view :world-space-scene)
+          drawable (reify GLAutoDrawable)]
+      (g/node-value view :world-space-scene)
+      (g/set-property! view :drawable drawable)
+      (is (not (contains? (g/cache) endpoint)))
+      (let [world (g/node-value view :world-space-scene)]
+        (g/node-value other-view :world-space-scene)
+        (is (identical? world (get (g/cache) endpoint))))
+      (g/set-property! view :drawable nil)
+      (is (not (contains? (g/cache) endpoint)))
+      (g/node-value view :world-space-scene)
+      (g/node-value other-view :world-space-scene)
+      (is (not (contains? (g/cache) endpoint)))
+      (g/set-property! view :drawable drawable)
+      (g/node-value view :world-space-scene)
+      (g/delete-node! view)
+      (is (not (contains? (g/cache) endpoint))))))
+
+(g/defnode OverlaySceneSource
+  (property scene-value g/Any)
+  (output scene g/Any :cached (g/fnk [scene-value] scene-value)))
+
+;; Checks that changes to the root info text, custom overlay, and error reach
+;; the view, and that cursor changes reuse the cached overlay data.
+(deftest scene-overlay-data-test
+  (with-clean-system
+    (let [source (g/make-node! OverlaySceneSource)
+          view (g/make-node! scene/SceneView)
+          overlay {:visible false}
+          error :scene-error]
+      (g/transact (g/connect source :scene view :scene))
+      (g/set-property! source :scene-value {:info-text "Preview"})
+      (is (= "Preview" (g/node-value view :info-text)))
+      (is (= "Preview"
+             (get-in (g/node-value view :overlay-anchor-pane-props) [:children 0 :text])))
+
+      (g/set-property! source
+        :scene-value
+        {:info-text "Custom"
+         :overlay-anchor-pane-props overlay})
+      (is (= "Custom" (g/node-value view :info-text)))
+      (is (= overlay (g/node-value view :overlay-anchor-pane-props)))
+      (let [source-scene (g/endpoint source :scene)]
+        (is (contains? (g/cache) source-scene))
+        (g/clear-system-cache! g/*the-system* source)
+        (g/set-property! view :cursor-pos [100.0 200.0])
+        (is (= overlay (g/node-value view :overlay-anchor-pane-props)))
+        (is (not (contains? (g/cache) source-scene))))
+
+      (g/set-property! source
+        :scene-value
+        {:overlay-anchor-pane-props overlay
+         :error error})
+      (is (= error
+             (get-in (g/node-value view :overlay-anchor-pane-props) [:children 0 :error]))))))
+
+;; Checks that rotating a cached scene reverses depth order while preserving
+;; world transforms, indexed topmost draws, and the selected outline priority.
+(deftest project-world-space-scene-test
+  (let [child
+        (fn child [id z options]
+          {:node-id id
+           :pose (pose/translation-pose 0.0 0.0 z)
+           :renderable (assoc options :passes [pass/transparent pass/outline pass/selection])})
+
+        scene
+        {:node-id :root
+         :children [(child :near -1.0 {})
+                    (child :far -10.0 {})
+                    (child :last 0.0 {:topmost? true :index 2})
+                    (child :first 0.0 {:topmost? true :index 1})]}
+
+        world-space-scene
+        (scene/produce-world-space-scene {:scene scene :selection [:near]})
+
+        camera (camera/make-camera)
+
+        project
+        (fn project [camera]
+          (scene/project-scene-render-data {:world-space-scene world-space-scene
+                                            :local-camera camera}))
+
+        front (project camera)
+
+        back
+        (project (assoc camera :rotation (math/euler->quat [0.0 180.0 0.0])))
+
+        order
+        (fn order [data pass]
+          (mapv :node-id (scene/render-sort (get-in data [:renderables pass]))))]
+    (is (= [:far :near :first :last] (order front pass/transparent)))
+    (is (= [:near :far :first :last] (order back pass/transparent)))
+    (is (= [:near :far :first :last] (order back pass/selection)))
+    (is (= [:far :first :last :near] (order back pass/outline)))
+    (is (= (get-in back [:renderables pass/selection 0])
+           (first (:selected-renderables back))))
+    (is (identical? (get-in front [:renderables pass/transparent 0 :world-transform])
+                    (get-in back [:renderables pass/transparent 0 :world-transform])))))
 
 (deftest invalid-fixed-orthographic-camera-inset-test
   (let [renderable {:node-id :camera

@@ -24,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 
 import com.dynamo.bob.*;
 import com.dynamo.bob.fs.DefaultFileSystem;
@@ -424,17 +423,35 @@ public class ShaderProgramBuilder extends Builder {
         return resourceBindingBuilder;
     }
 
-    static private void ResolveSamplerIndices(ArrayList<Shaderc.ShaderResource> textures, HashMap<Integer, Integer> idToTextureIndexMap) {
-        for (int i=0; i < textures.size(); i++) {
-            Shaderc.ShaderResource texture = textures.get(i);
+    static private int findTextureIndex(ShaderDesc.ShaderReflection.Builder builder, String name, int begin, int end) {
+        for (int i = begin; i < end; i++) {
+            ShaderDesc.ResourceBinding texture = builder.getTextures(i);
+            if (texture.getType().getShaderType() != ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER && texture.getName().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
 
-            if (texture.type.baseType != Shaderc.BaseType.BASE_TYPE_SAMPLER) {
-                String constructedSamplerName = texture.name + "_separated";
-
-                for (Shaderc.ShaderResource other : textures) {
-                    if (other.name.equals(constructedSamplerName)) {
-                        idToTextureIndexMap.put(other.id, i);
-                    }
+    // A split sampler pairs with the texture in its own stage. A texture used by both stages can be kept only in the
+    // vertex reflection while its sampler remains in the fragment reflection, so fall back to the whole merged list.
+    static private void resolveSamplerTextureIndices(ShaderDesc.ShaderReflection.Builder builder, ArrayList<Integer> stageTextureStarts) {
+        final String samplerSuffix = "_separated";
+        for (int stage = 0; stage + 1 < stageTextureStarts.size(); stage++) {
+            int stageBegin = stageTextureStarts.get(stage);
+            int stageEnd = stageTextureStarts.get(stage + 1);
+            for (int i = stageBegin; i < stageEnd; i++) {
+                String samplerName = builder.getTextures(i).getName();
+                if (!samplerName.endsWith(samplerSuffix)) {
+                    continue;
+                }
+                String textureName = samplerName.substring(0, samplerName.length() - samplerSuffix.length());
+                int textureIndex = findTextureIndex(builder, textureName, stageBegin, stageEnd);
+                if (textureIndex < 0) {
+                    textureIndex = findTextureIndex(builder, textureName, 0, builder.getTexturesCount());
+                }
+                if (textureIndex >= 0) {
+                    builder.getTexturesBuilder(i).setSamplerTextureIndex(textureIndex);
                 }
             }
         }
@@ -442,10 +459,14 @@ public class ShaderProgramBuilder extends Builder {
 
     static private ShaderDesc.ShaderReflection.Builder makeShaderReflectionBuilder(ArrayList<SPIRVReflector> reflectors) throws CompileExceptionError {
         ShaderDesc.ShaderReflection.Builder builder = ShaderDesc.ShaderReflection.newBuilder();
+        ArrayList<Integer> stageTextureStarts = new ArrayList<>();
 
         for (SPIRVReflector reflector : reflectors) {
+            stageTextureStarts.add(builder.getTexturesCount());
             fillShaderReflectionBuilder(builder, reflector);
         }
+        stageTextureStarts.add(builder.getTexturesCount());
+        resolveSamplerTextureIndices(builder, stageTextureStarts);
         return builder;
     }
 
@@ -458,9 +479,6 @@ public class ShaderProgramBuilder extends Builder {
         ArrayList<Shaderc.ResourceTypeInfo> types   = reflector.getTypes();
 
         int typeMemberOffset = builder.getTypesCount();
-
-        HashMap<Integer, Integer> idToTextureIndex = new HashMap<>();
-        ResolveSamplerIndices(textures, idToTextureIndex);
 
         for (Shaderc.ShaderResource input : inputs) {
             ShaderDesc.ResourceBinding.Builder resourceBindingBuilder = SPIRVResourceToResourceBindingBuilder(input, typeMemberOffset);
@@ -486,12 +504,6 @@ public class ShaderProgramBuilder extends Builder {
 
         for (Shaderc.ShaderResource texture : textures) {
             ShaderDesc.ResourceBinding.Builder resourceBindingBuilder = SPIRVResourceToResourceBindingBuilder(texture, typeMemberOffset);
-
-            Integer textureIndex = idToTextureIndex.get(texture.id);
-            if (textureIndex != null) {
-                resourceBindingBuilder.setSamplerTextureIndex(textureIndex);
-            }
-
             builder.addTextures(resourceBindingBuilder);
         }
 
@@ -654,7 +666,7 @@ public class ShaderProgramBuilder extends Builder {
         return desc;
     }
 
-    private static void compileStandalone(Project project, String[] args) throws IOException, CompileExceptionError {
+    private static void compileStandalone(Project project, String[] args, ShaderDesc.Language language) throws IOException, CompileExceptionError {
         // Keep modules, preprocessing roots, options and compiler state local to each program.
         ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
 
@@ -682,9 +694,12 @@ public class ShaderProgramBuilder extends Builder {
             throw new CompileExceptionError("Unable to build shader - no shader compiler found.");
         }
 
-        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
-            IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
-            compileOptions.platform = platform;
+        IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
+        compileOptions.platform = platform;
+        if (language != null) {
+            compileOptions.shaderAdapters = "";
+            compileOptions.forceIncludeShaderLanguages.add(language);
+        } else {
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
@@ -700,7 +715,9 @@ public class ShaderProgramBuilder extends Builder {
             {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
             }
+        }
 
+        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(outputPath))) {
             try {
                 ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(modules, outputPath, compileOptions);
                 ShaderDescBuildResult shaderDescResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
@@ -713,6 +730,11 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static void compileStandalonePrograms(Project project, String[] args) throws IOException, CompileExceptionError {
+        ShaderDesc.Language language = null;
+        if (args.length >= 2 && args[0].equals("--language")) {
+            language = ShaderDesc.Language.valueOf("LANGUAGE_" + args[1]);
+            args = Arrays.copyOfRange(args, 2, args.length);
+        }
         boolean batch = args.length > 0 && args[0].equals("--batch");
         boolean validArguments = batch ? args.length > 1 && (args.length - 1) % 5 == 0
                 : args.length == 4 || args.length == 5;
@@ -724,16 +746,17 @@ public class ShaderProgramBuilder extends Builder {
         project.scanJavaClasses();
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
-                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5));
+                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);
             }
         } else {
-            compileStandalone(project, args);
+            compileStandalone(project, args, language);
         }
     }
 
     // Running standalone:
     // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.ShaderProgramBuilder <path-in.fp|vp|cp> <path-out.fpc|vpc|cpc> <platform> <content-root>
     // For paired stages: <path-in.vp> <path-in.fp> <path-out.spc> <platform> <content-root>
+    // Prefix --language GLSL_SM330 or --language HLSL_60 to build for just one shader language.
     // Prefix --batch to compile multiple five-argument pairs in one JVM.
     public static void main(String[] args) throws IOException, CompileExceptionError {
         System.setProperty("java.awt.headless", "true");

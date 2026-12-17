@@ -493,20 +493,33 @@
   (delete? entries))
 
 (defn- prepare-drop [project source-entries hovered-entry data]
-  (let [hovered-path (entry-item-id-path hovered-entry)]
-    ;; Block dropping a row onto itself or inside its own subtree.
-    (when (coll/not-any? #(util/seq-starts-with? hovered-path (entry-item-id-path %)) source-entries)
+  (let [basis (g/now)
+
+        ;; Compare override roots since the same node can appear under
+        ;; multiple instances of a collection.
+        root-node-id
+        (fn root-node-id [entry]
+          (g/override-root basis (-> entry entry-item :node-id)))
+
+        source-node-ids (coll/into-> source-entries #{} (map root-node-id))
+
+        ;; Block dropping a row onto itself or inside its own subtree.
+        inside-source
+        (loop [entry hovered-entry]
+          (when entry
+            (or (contains? source-node-ids (root-node-id entry))
+                (recur (entry-parent entry)))))]
+    (when-not inside-source
       (when-let [{:keys [item target-entry] :as prepared} (prepare-paste project hovered-entry data)]
         ;; The receiving row may be an ancestor of the hovered row.
-        (let [basis (g/now)
-              target-node-id (g/override-root basis (:node-id item))
+        (let [target-node-id (g/override-root basis (:node-id item))
               target-key-path (:key-path (entry-selection-id target-entry))]
           (when (coll/not-any?
                   (fn dropping-into-source-parent? [source-entry]
                     (when-let [parent (entry-parent source-entry)]
                       (let [parent-item (entry-item parent)]
                         (or (and (= target-key-path (:key-path (entry-selection-id parent)))
-                                 (= target-node-id (g/override-root basis (:node-id parent-item))))
+                                 (= target-node-id (root-node-id parent)))
                             (= target-node-id (some->> parent-item :alt-outline :node-id (g/override-root basis)))))))
                   source-entries)
             prepared))))))

@@ -211,8 +211,7 @@ namespace dmLiveUpdate
             return RESULT_NOT_INITIALIZED;
 
         dmResourceMounts::HContext mounts = g_LiveUpdate.m_ResourceMounts;
-        dmMutex::HMutex mutex = dmResourceMounts::GetMutex(mounts);
-        DM_MUTEX_SCOPED_LOCK(mutex);
+        DM_MUTEX_SCOPED_LOCK(dmResourceMounts::GetMutex(mounts));
 
         dmResource::Result result = dmResourceMounts::RemoveAndUnmountByNameHash(mounts, name_hash);
         if (result != dmResource::RESULT_OK)

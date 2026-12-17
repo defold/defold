@@ -62,11 +62,13 @@ namespace dmHttpClient
 
         ~PoolCreator()
         {
-            dmMutex::Lock(m_Mutex);
-            if (m_Pool) {
-                dmConnectionPool::Delete(m_Pool);
+            {
+                DM_MUTEX_SCOPED_LOCK(m_Mutex);
+                if (m_Pool)
+                {
+                    dmConnectionPool::Delete(m_Pool);
+                }
             }
-            dmMutex::Unlock(m_Mutex);
             dmMutex::Delete(m_Mutex);
         }
 

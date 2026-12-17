@@ -19,7 +19,7 @@
 #include "sound.h"
 #include "dsp/sound_dsp.h"
 
-#if defined(__EMSCRIPTEN__) && !defined(DM_NO_THREAD_SUPPORT)
+#if defined(__EMSCRIPTEN__) && !defined(DM_DISABLE_THREADS)
 #include <emscripten.h>
 #define DM_SOUND_WASM_SUPPORT_THREADS 1
 #endif

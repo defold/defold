@@ -174,7 +174,7 @@ class LiveUpdateMountTest : public jc_test_base_class
         uint64_t start = dmTime::GetMonotonicTime();
         while (!g_AddMountResult.m_Done && dmTime::GetMonotonicTime() - start < 10000000)
         {
-            dmExtension::Update(&g_Params, 0.0f);
+            dmExtension::Update(&g_Params, 0.0f, 0.0f);
             if (!g_AddMountResult.m_Done)
             {
                 dmTime::Sleep(1000);
