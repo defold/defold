@@ -1,0 +1,56 @@
+local delayed = { delay = 60 }
+
+local function later_done(self, message_id, message)
+    assert(message_id == hash("sound_stopped"))
+    assert(message.play_id == self.later_id, "wrong play ID for later callback")
+    assert(self.first_finished and not tests_done)
+    tests_done = true
+end
+
+local function first_done(self, message_id, message)
+    assert(message.play_id == self.first_id, "wrong play ID for first callback")
+    assert(not self.first_finished)
+    self.first_finished = true
+    if free_slots == 2 then
+        assert(message_id == hash("sound_done"))
+        -- Reuse the callback slot before stopping the loop to catch duplicate events.
+        self.later_id = sound.play("#other", delayed, later_done)
+        sound.stop("/pair#a")
+    else
+        assert(message_id == hash("sound_stopped"))
+    end
+    sound.stop("#other")
+end
+
+function init(self)
+    tests_done = false
+    if free_slots == 2 then
+        self.first_id = sound.play("/pair", nil, first_done)
+        return
+    end
+
+    -- Reserve a slot and use its stop event to wait for the slot to be freed.
+    msg.post("#other", "play_sound", { delay = 60, play_id = 100 })
+    if free_slots == 0 then
+        sound.play("#other", delayed)
+        local rejected = function() error("rejected callback fired") end
+        self.rejected = setmetatable({ rejected }, { __mode = "v" })
+        sound.play("/pair", delayed, rejected)
+    else
+        self.first_id = sound.play("/pair", delayed, first_done)
+    end
+    sound.stop("#other")
+end
+
+function on_message(self, message_id, message)
+    assert(message_id == hash("sound_stopped") and message.play_id == 100)
+    if free_slots == 0 then
+        collectgarbage("collect")
+        assert(self.rejected[1] == nil, "rejected callback was retained")
+        self.first_id = sound.play("/pair#a", delayed, first_done)
+    end
+    -- Releasing the same reference twice can give both new plays the same callback slot.
+    self.later_id = sound.play("#other", delayed, later_done)
+    assert(self.first_id ~= self.later_id)
+    sound.stop("/pair")
+end

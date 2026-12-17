@@ -2506,10 +2506,13 @@ namespace dmGui
     Result DispatchMessage(HScene scene, dmMessage::Message* message)
     {
         int custom_ref = LUA_NOREF;
-        if (message->m_UserData2) {
-            // NOTE: By convention m_FunctionRef is offset by LUA_NOREF, see message.h in dlib
-            custom_ref = message->m_UserData2 + LUA_NOREF;
-            // RunScript method will DeRef the custom_ref if it is not LUA_NOREF
+        if (message->m_UserData2)
+        {
+            custom_ref = dmScript::TakeMessageCallback(message, scene->m_ScriptInstance.m_UniqueScriptId);
+            if (custom_ref == LUA_NOREF)
+            {
+                return RESULT_OK;
+            }
         }
 
         Result r = RunScript(scene, SCRIPT_FUNCTION_ONMESSAGE, custom_ref, (void*)message);
