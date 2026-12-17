@@ -330,18 +330,35 @@ namespace dmRender
     // Keep the previous allocation usable until its replacement succeeds.
     static bool ResizeStorageBuffer(HRenderContext context, dmGraphics::HStorageBuffer* buffer, uint64_t size, bool replace)
     {
-        if (size > UINT32_MAX)
-        {
-            return false;
-        }
-
         dmGraphics::HContext graphics = context->m_GraphicsContext;
-        if (*buffer && !replace && dmGraphics::GetStorageBufferSize(graphics, *buffer) >= size)
+        uint64_t current_size = *buffer ? dmGraphics::GetStorageBufferSize(graphics, *buffer) : 0;
+        if (!replace && current_size >= size)
         {
             return true;
         }
 
-        dmGraphics::HStorageBuffer replacement = dmGraphics::NewStorageBuffer(graphics, (uint32_t)size, 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        dmGraphics::GraphicsContextLimits limits = {};
+        dmGraphics::GetGraphicsContextLimits(graphics, limits);
+        uint64_t max_size = dmMath::Min((uint64_t)UINT32_MAX, limits.m_MaxStorageBufferRange) & ~3ULL;
+        if (size > max_size)
+        {
+            return false;
+        }
+
+        // Grow reused outputs geometrically. Exact-size reallocations for every
+        // scene increment can retain many old GPU allocations until frame end.
+        uint64_t capacity = size;
+        if (!replace && current_size)
+        {
+            capacity = dmMath::Max(size, dmMath::Min(current_size * 2, max_size));
+        }
+
+        dmGraphics::HStorageBuffer replacement = dmGraphics::NewStorageBuffer(graphics, (uint32_t)capacity, 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        if (!replacement && capacity != size)
+        {
+            replacement = dmGraphics::NewStorageBuffer(graphics, (uint32_t)size, 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        }
+
         if (!replacement)
         {
             return false;

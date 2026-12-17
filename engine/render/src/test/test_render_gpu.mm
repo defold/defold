@@ -474,6 +474,7 @@ class GpuPipelineFailureTest : public GpuIndirectTest
         g_FailedComputePipelines = 0;
         SetUpContext();
     }
+
 };
 
 // The Adreno 530 can accept a shader module but reject its compute pipeline.
@@ -503,12 +504,14 @@ TEST_F(GpuPipelineFailureTest, CpuCullingAfterPipelineFailure)
         ASSERT_EQ(view, capture.m_Ids[0]);
         ASSERT_EQ(0u, capture.m_GpuItems);
     }
+
     ASSERT_EQ(1u, g_FailedComputePipelines);
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
+
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 #endif
@@ -1046,6 +1049,51 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
 
     ASSERT_EQ(2u, m_Render->m_GpuCullingContext.m_Batches.Size());
     for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
+// A growing batch must reserve output capacity and reuse it for the next draw.
+TEST_F(GpuIndirectTest, GrowBatchOutputCapacity)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem items[4];
+    uint32_t slots[4];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, 0);
+        slots[i] = (uint32_t)items[i];
+        dmRender::SetBoundingOBB(m_Render, items[i], Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    dmRender::RenderObject object;
+    object.m_VertexCount = 3;
+    object.m_IndexType = dmGraphics::TYPE_UNSIGNED_SHORT;
+    const uint32_t expected_bytes[] = { 64, 128, 256, 256 };
+    dmGraphics::HStorageBuffer third_output = 0;
+    for (uint32_t count = 1; count <= DM_ARRAY_SIZE(items); ++count)
+    {
+        dmRender::ClearRenderObjects(m_Render);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, count, WORLD_LAYOUT));
+        dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+        ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+        ASSERT_EQ(expected_bytes[count - 1], dmGraphics::GetStorageBufferSize(m_Graphics, batch->m_InstanceBuffer));
+        if (count == 3)
+        {
+            third_output = batch->m_InstanceBuffer;
+        }
+        else if (count == 4)
+        {
+            ASSERT_EQ(third_output, batch->m_InstanceBuffer);
+        }
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
     {
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
