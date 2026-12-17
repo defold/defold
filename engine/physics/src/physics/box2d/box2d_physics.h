@@ -145,7 +145,6 @@ namespace dmPhysics
         SetWorldTransformCallback   m_SetWorldTransformCallback;
 
         dmArray<Body*>              m_Bodies;
-        dmHashTable64<uint32_t>     m_BodyIndices;
         dmArray<ContactPair>        m_ContactBuffer;
         dmArray<b2ContactId>        m_TouchingContacts;
         dmHashTable64<uint32_t>     m_TouchingContactIndices;

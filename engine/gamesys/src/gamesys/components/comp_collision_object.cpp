@@ -674,6 +674,13 @@ namespace dmGameSystem
 
     bool CollisionCallback(void* user_data_a, uint16_t group_a, void* user_data_b, uint16_t group_b, void* user_data)
     {
+        // Native Box2D bodies and fixtures without a collision component leave user data null.
+        // Skip this pair and continue reporting the remaining collisions.
+        if (!user_data_a || !user_data_b)
+        {
+            return true;
+        }
+
         CollisionUserData* cud = (CollisionUserData*)user_data;
         if (cud->m_Count < cud->m_Context->m_MaxCollisionCount)
         {
@@ -747,6 +754,11 @@ namespace dmGameSystem
 
     bool ContactPointCallback(const dmPhysics::ContactPoint& contact_point, void* user_data)
     {
+        if (!contact_point.m_UserDataA || !contact_point.m_UserDataB)
+        {
+            return true;
+        }
+
         CollisionUserData* cud = (CollisionUserData*) user_data;
         if (cud->m_Count < cud->m_Context->m_MaxContactPointCount)
         {

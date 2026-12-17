@@ -1638,9 +1638,9 @@ namespace dmGameSystem
     /*# Sets a physics world event listener. If a function is set, physics messages will no longer be sent to on_message.
      * Only one physics world event listener can be set at a time.
      *
-     * With Box2D 3, the listener reports contacts between Defold collision objects.
-     * Solid contact reports follow Box2D's begin and end touch events.
-     * Enable contact events on at least one of the two shapes before Box2D creates the contact.
+     * With Box2D, collision, contact point and trigger events require a Defold collision object on both sides.
+     * With Box2D 3, solid contact reports follow Box2D's begin and end touch events.
+     * Defold enables contact events by default. At least one shape must have them enabled when Box2D creates the contact.
      *
      * @name physics.set_event_listener
      *

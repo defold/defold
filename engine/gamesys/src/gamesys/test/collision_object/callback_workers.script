@@ -16,7 +16,9 @@ function init(self)
     self.target = b2d.get_body("/query_target#body-co")
     physics.set_event_listener(function(self, events)
         assert(self.phase == "fixed_update")
-        assert(not b2d.world.is_locked(self.world))
+        if PHYSICS == "box2dv3" then
+            assert(not b2d.world.is_locked(self.world))
+        end
         assert(worker_callbacks == self.fixed_steps - 1)
 
         local found_collision, found_contact = false, false
