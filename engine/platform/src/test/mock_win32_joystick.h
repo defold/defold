@@ -30,12 +30,13 @@ static IDirectInput8W* g_DirectInput;
 static IDirectInputDevice8W g_DirectDevices[16];
 static WORD g_DirectProducts[16] = { 0x028e, 0x028e };
 static uint32_t g_DirectDeviceCount;
+static bool g_ReverseDirectOrder;
 static HRESULT g_DirectStatus, g_DirectRead, g_DirectEnumResult;
 static uint32_t g_DirectReads;
 static uint32_t g_DirectEnumerations;
 static uint32_t g_DirectButtonCount;
 static uint32_t g_DirectHatCount;
-static DIJOYSTATE2 g_DirectState, g_SecondDirectState;
+static DIJOYSTATE2 g_DirectStates[DM_ARRAY_SIZE(g_DirectDevices)];
 static UINT g_RawInputDeviceCount;
 static UINT g_FirstRawInputDevice;
 static UINT g_RawInputListReads;
@@ -188,12 +189,12 @@ static ULONG STDMETHODCALLTYPE MockReleaseDevice(IDirectInputDevice8W*)
 static HRESULT STDMETHODCALLTYPE MockGetDeviceState(IDirectInputDevice8W* device, DWORD size, void* data)
 {
     ++g_DirectReads;
-    if (size != sizeof(g_DirectState))
+    if (size != sizeof(DIJOYSTATE2))
     {
         return DIERR_INVALIDPARAM;
     }
 
-    *(DIJOYSTATE2*)data = device == &g_DirectDevices[0] ? g_DirectState : g_SecondDirectState;
+    *(DIJOYSTATE2*)data = g_DirectStates[device - g_DirectDevices];
     return g_DirectRead;
 }
 
@@ -218,8 +219,9 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         instance.tszInstanceName[0] = L'J';
         for (uint32_t i = 0; i < g_DirectDeviceCount; ++i)
         {
-            instance.guidProduct.Data1 = MAKELONG(0x045e, g_DirectProducts[i]);
-            instance.guidInstance.Data1 = i + 1;
+            uint32_t index = g_ReverseDirectOrder ? g_DirectDeviceCount - 1 - i : i;
+            instance.guidProduct.Data1 = MAKELONG(0x045e, g_DirectProducts[index]);
+            instance.guidInstance.Data1 = index + 1;
             if (callback(&instance, data) == DIENUM_STOP)
             {
                 break;
@@ -255,9 +257,11 @@ static void InitMockDirectInput()
     for (unsigned i = 0; i < DM_ARRAY_SIZE(g_DirectDevices); ++i)
     {
         g_DirectDevices[i].lpVtbl = &device;
+        g_DirectStates[i] = DIJOYSTATE2();
     }
 
     g_DirectDeviceCount = 1;
+    g_ReverseDirectOrder = false;
     static IDirectInput8WVtbl driver = {};
     driver.CreateDevice = MockCreateDevice;
     driver.EnumDevices = MockEnumDevices;
@@ -273,11 +277,9 @@ static void InitMockDirectInput()
     g_SecondDeviceIsXInput = true;
     g_DirectButtonCount = 1;
     g_DirectHatCount = 1;
-    g_DirectState = DIJOYSTATE2();
-    g_DirectState.lX = 32767;
-    g_DirectState.rgbButtons[0] = 0x80;
-    g_DirectState.rgdwPOV[0] = 9000;
-    g_SecondDirectState = DIJOYSTATE2();
+    g_DirectStates[0].lX = 32767;
+    g_DirectStates[0].rgbButtons[0] = 0x80;
+    g_DirectStates[0].rgdwPOV[0] = 9000;
 }
 
 #endif

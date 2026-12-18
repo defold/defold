@@ -64,7 +64,7 @@ namespace dmPlatform
         HWND                 m_Listener;
         HDEVNOTIFY           m_Notification;
         DWORD                m_LastXInputScan;
-        bool                 m_Initialized, m_Rescan;
+        bool                 m_Initialized, m_Rescan, m_RetryDirect;
     } g_Joysticks;
 
     DM_STATIC_ASSERT(DM_ARRAY_SIZE(g_Joysticks.m_Devices) <= sizeof(uint16_t) * 8, gamepad_slots_must_fit_pending_event_masks);
@@ -557,38 +557,113 @@ namespace dmPlatform
         return input.m_Name && !input.m_Filtered && (!id || id == product);
     }
 
-    // New interfaces take precedence over a working DirectInput pad of the same model.
-    static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
+    static uint32_t CountActiveDirectInput(DWORD product)
     {
+        uint32_t count = 0;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+        {
+            const Joystick& device = g_Joysticks.m_Devices[i];
+            if (device.m_Direct && device.m_LastHardwareId == product)
+            {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    static uint32_t CountInterfaces(const dmArray<DIDEVICEINSTANCEW>& devices, DWORD product, bool paired_only)
+    {
+        uint32_t count = 0;
         for (unsigned i = 0; i < devices.Size(); ++i)
         {
-            const DIDEVICEINSTANCEW& device = devices[i];
-            if (WasFiltered(device.guidInstance) || GetRawInputProduct(products, device.guidProduct.Data1) == RAW_INPUT_XINPUT)
+            if (devices[i].guidProduct.Data1 == product && (!paired_only || WasFiltered(devices[i].guidInstance)))
             {
-                XInputUser* owner = FindFilteredOwner(users, device.guidProduct.Data1, false);
-                if (owner)
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    // Raw Input can see a second pad before its DirectInput interface is enumerated.
+    static uint32_t CountXInputPaths(const dmArray<RawInputDevice>& products, DWORD product)
+    {
+        uint32_t count = 0;
+        for (unsigned i = 0; i < products.Size(); ++i)
+        {
+            if (products[i].m_Product == product && products[i].m_Type == RAW_INPUT_XINPUT)
+            {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
+    {
+        // Reserve live aliases before considering a new interface of the same model.
+        for (unsigned pass = 0; pass < 2; ++pass)
+        {
+            for (unsigned i = 0; i < devices.Size(); ++i)
+            {
+                const DIDEVICEINSTANCEW& device = devices[i];
+                DWORD product = device.guidProduct.Data1;
+                bool paired = WasFiltered(device.guidInstance);
+                if (paired != (pass == 0) || (!paired && GetRawInputProduct(products, product) != RAW_INPUT_XINPUT))
+                {
+                    continue;
+                }
+
+                // A new sample could belong to the working pad, even if an old
+                // alias survived its owner. Let MatchActiveDevices decide.
+                bool active = CountActiveDirectInput(product) != 0;
+                XInputUser* owner = FindFilteredOwner(users, product, active);
+                if (owner && (!active || (paired && g_Joysticks.m_Aliases[owner - users].m_Product == product)))
                 {
                     owner->m_Filtered = &device;
                 }
             }
         }
 
-        // Two users can share a product ID. An incomplete set of interfaces
-        // cannot tell us which user owns the slot that was already working.
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
             XInputUser& input = users[i];
-            if (input.m_Slot < 0 && input.m_Filtered)
+            if (!input.m_Filtered)
             {
-                for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
+                continue;
+            }
+
+            DWORD product = input.m_Filtered->guidProduct.Data1;
+            uint32_t ready = 0;
+            for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
+            {
+                const XInputUser& user = users[j];
+                if (input.m_Slot < 0 && user.m_Slot < 0 && CanMatch(user, product))
                 {
-                    if (users[j].m_Slot < 0 && CanMatch(users[j], input.m_Filtered->guidProduct.Data1))
-                    {
-                        input.m_Filtered = 0;
-                        break;
-                    }
+                    // Another user could own this interface. Resolve the active slots first.
+                    input.m_Filtered = 0;
+                    break;
+                }
+
+                if (user.m_Filtered && user.m_Filtered->guidProduct.Data1 == product &&
+                    (user.m_Slot >= 0 || user.m_StateResult == ERROR_SUCCESS))
+                {
+                    ++ready;
                 }
             }
+
+            // An XInput slot can predate the first successful enumeration.
+            // Only confirmed pairs can exclude new interfaces from their group.
+            bool paired = input.m_Slot >= 0 && g_Joysticks.m_Aliases[i].m_Product == product;
+            uint32_t count = CountInterfaces(devices, product, paired);
+            if (!paired)
+            {
+                count = dmMath::Max(count, CountXInputPaths(products, product));
+            }
+
+            input.m_Deferred = input.m_Filtered && count > 1 && ready < count;
         }
     }
 
@@ -655,6 +730,7 @@ namespace dmPlatform
 
         uint32_t candidates = 0;
         uint32_t deferred = 0;
+        uint32_t ambiguous = 0;
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
             Joystick& device = g_Joysticks.m_Devices[i];
@@ -676,11 +752,19 @@ namespace dmPlatform
             uint32_t group = 0;
             uint32_t group_size = 0;
             uint32_t known = 0;
+            uint32_t identified = 0;
             XInputUser* owner = 0;
             XInputUser* single = 0;
+            XInputUser* unidentified = 0;
+            uint32_t interfaces = CountActiveDirectInput(product) + CountInterfaces(devices, product, false);
             for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
             {
                 XInputUser& input = users[j];
+                if (input.m_Filtered && input.m_Filtered->guidProduct.Data1 == product)
+                {
+                    --interfaces;
+                }
+
                 if (CanMatch(input, product))
                 {
                     single = group ? 0 : &input;
@@ -689,6 +773,7 @@ namespace dmPlatform
                     if (KnownProduct(input))
                     {
                         ++known;
+                        identified |= 1u << j;
                     }
 
                     ready &= input.m_StateResult == ERROR_SUCCESS;
@@ -696,13 +781,31 @@ namespace dmPlatform
                     {
                         owner = &input;
                     }
+                    else if (!input.m_HardwareId && input.m_DirectSlot < 0)
+                    {
+                        unidentified = &input;
+                    }
                 }
             }
 
             // A product ID identifies a model, so every matching path needs a user.
             // Users without IDs can fill the gap only if they cover all remaining paths.
             const UnpairedPaths paths = CountUnpairedPaths(users, products, product);
-            ready &= paths.m_Matching > 0 && (known >= paths.m_Matching || group_size >= paths.m_Total);
+            if (interfaces > 1 && type == RAW_INPUT_XINPUT)
+            {
+                // Only retire an unidentified user if this group accounts
+                // for every remaining path.
+                bool complete = !missing_path && paths.m_Matching == paths.m_Total && paths.m_Matching >= interfaces;
+                ambiguous |= complete ? group : identified;
+            }
+
+            ready &= paths.m_Matching >= interfaces && (known >= paths.m_Matching || group_size >= paths.m_Total);
+            // Once known users have taken their slots, an unidentified user can
+            // complete the group only if all remaining paths belong to this model.
+            if (!owner && known && !missing_path && group_size == paths.m_Matching && group_size == paths.m_Total)
+            {
+                owner = unidentified;
+            }
 
             // Some drivers export the optional query but never support it. Require the
             // same single candidate on two consecutive scans before switching without an ID.
@@ -741,19 +844,33 @@ namespace dmPlatform
 
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
-            users[i].m_Deferred = (deferred & (1u << i)) != 0;
+            if (deferred & (1u << i))
+            {
+                XInputUser& input = users[i];
+                input.m_DirectSlot = -1;
+                // Retire an existing user only when DirectInput can supply the group.
+                input.m_Deferred = input.m_Slot < 0 || (ambiguous & (1u << i));
+            }
         }
     }
 
     static void PublishXInput(DWORD user, XInputUser& input)
     {
         int slot = input.m_Slot;
+        if (slot >= 0 && input.m_Deferred)
+        {
+            // Reopen the whole ambiguous group through DirectInput below.
+            Disconnect(slot, true);
+            input.m_Slot = -1;
+            return;
+        }
+
         if (!input.m_Name || (slot < 0 && (input.m_Deferred || input.m_StateResult == ERROR_DEVICE_NOT_CONNECTED)))
         {
             return;
         }
 
-        if (input.m_DirectSlot >= 0 && !input.m_Deferred)
+        if (input.m_DirectSlot >= 0)
         {
             const Joystick& direct = g_Joysticks.m_Devices[input.m_DirectSlot];
             DirectInputAlias& alias = g_Joysticks.m_Aliases[user];
@@ -820,7 +937,7 @@ namespace dmPlatform
     static void DiscoverJoysticks(bool rescan, bool active_direct)
     {
         XInputUser users[XUSER_MAX_COUNT] = {};
-        bool scan_direct = rescan;
+        bool scan_direct = rescan || g_Joysticks.m_RetryDirect;
         bool check_interfaces = false;
 
         if (g_Joysticks.m_Drivers.m_State)
@@ -848,8 +965,10 @@ namespace dmPlatform
         dmArray<DIDEVICEINSTANCEW> devices;
         dmArray<RawInputDevice> products;
         IDirectInput8W* direct = g_Joysticks.m_Drivers.m_Direct;
-        bool enumerated = direct && (scan_direct || check_interfaces) &&
-                          SUCCEEDED(direct->EnumDevices(DI8DEVCLASS_GAMECTRL, CollectDirectInput, &devices, DIEDFL_ATTACHEDONLY));
+        bool scan = direct && (scan_direct || check_interfaces);
+        bool enumerated = scan && SUCCEEDED(direct->EnumDevices(DI8DEVCLASS_GAMECTRL, CollectDirectInput, &devices, DIEDFL_ATTACHEDONLY));
+        // A failed enumeration need not be followed by another device notification.
+        g_Joysticks.m_RetryDirect = scan && !enumerated;
         if (enumerated && g_Joysticks.m_Drivers.m_State && (devices.Size() || active_direct))
         {
             ReadRawInput(products);
@@ -891,16 +1010,22 @@ namespace dmPlatform
                 continue;
             }
 
-            if (GetRawInputProduct(products, device.guidProduct.Data1) == RAW_INPUT_XINPUT)
+            DWORD product = device.guidProduct.Data1;
+            if (GetRawInputProduct(products, product) == RAW_INPUT_XINPUT)
             {
                 // A handover can resolve ambiguous ownership after the first pass.
-                XInputUser* owner = FindFilteredOwner(users, device.guidProduct.Data1, true);
+                XInputUser* owner = FindFilteredOwner(users, product, true);
                 if (owner)
                 {
                     owner->m_Filtered = &device;
                     DirectInputAlias& alias = g_Joysticks.m_Aliases[owner - users];
                     alias.m_Instance = device.guidInstance;
-                    alias.m_Product = device.guidProduct.Data1;
+                    alias.m_Product = product;
+                }
+                else if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) > 1 || CountXInputPaths(products, product) > 1)
+                {
+                    // Keep the new pad usable until the group can switch together.
+                    OpenDirectInput(device);
                 }
             }
             else if (scan_direct)
@@ -941,7 +1066,8 @@ namespace dmPlatform
         // A device notification can arrive before XInput has a sample or a hardware ID.
         const bool rescan = g_Joysticks.m_Rescan;
         const DWORD retry_ms = 3000;
-        if (rescan || (g_Joysticks.m_Drivers.m_State && now_ms - g_Joysticks.m_LastXInputScan >= retry_ms))
+        bool retry = g_Joysticks.m_Drivers.m_State || g_Joysticks.m_RetryDirect;
+        if (rescan || (retry && now_ms - g_Joysticks.m_LastXInputScan >= retry_ms))
         {
             Win32JoystickDispatch dispatch;
             g_Joysticks.m_Rescan = false;

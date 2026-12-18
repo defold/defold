@@ -195,7 +195,7 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     EXPECT_EQ(0.0f, packet.m_Axis[0]);
 
     g_DirectRead = DI_OK;
-    g_DirectState.lX = -32768;
+    g_DirectStates[0].lX = -32768;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_FALSE(packet.m_InputLost);
@@ -341,8 +341,8 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
 TEST_F(Win32GamepadTest, MultipleLegacyHats)
 {
     g_DirectHatCount = 2;
-    g_DirectState.rgdwPOV[0] = 0xffffffff;
-    g_DirectState.rgdwPOV[1] = 0;
+    g_DirectStates[0].rgdwPOV[0] = 0xffffffff;
+    g_DirectStates[0].rgdwPOV[1] = 0;
     ConnectDirectInput();
     ASSERT_EQ(2U, dmHID::GetGamepadHatCount(m_Gamepad));
     ASSERT_EQ(9U, dmHID::GetGamepadButtonCount(m_Gamepad));
@@ -350,9 +350,9 @@ TEST_F(Win32GamepadTest, MultipleLegacyHats)
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 4) | (1U << 8), packet.m_Buttons[0]);
 
-    g_DirectState.rgdwPOV[0] = 22500; // Down and left
-    g_DirectState.rgdwPOV[1] = 9000; // Right
-    g_DirectState.rgbButtons[0] = 0;
+    g_DirectStates[0].rgdwPOV[0] = 22500; // Down and left
+    g_DirectStates[0].rgdwPOV[1] = 9000; // Right
+    g_DirectStates[0].rgbButtons[0] = 0;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 1) | (1U << 2) | (1U << 7), packet.m_Buttons[0]);
@@ -362,16 +362,16 @@ TEST_F(Win32GamepadTest, MultipleLegacyHats)
 TEST_F(Win32GamepadTest, LegacyHatWithFullButtonArray)
 {
     g_DirectButtonCount = 32;
-    g_DirectState.rgdwPOV[0] = 0;
-    g_DirectState.rgbButtons[27] = 0x80;
+    g_DirectStates[0].rgdwPOV[0] = 0;
+    g_DirectStates[0].rgbButtons[27] = 0x80;
     ConnectDirectInput();
     ASSERT_EQ(32U, dmHID::GetGamepadButtonCount(m_Gamepad));
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ(1U | (1U << 4) | (1U << 31), packet.m_Buttons[0]);
 
-    g_DirectState.rgdwPOV[0] = 0xffffffff;
-    g_DirectState.rgbButtons[28] = 0x80;
+    g_DirectStates[0].rgdwPOV[0] = 0xffffffff;
+    g_DirectStates[0].rgbButtons[28] = 0x80;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 4) | (1U << 31), packet.m_Buttons[0]);
