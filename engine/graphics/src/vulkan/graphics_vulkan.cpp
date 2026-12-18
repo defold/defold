@@ -5246,6 +5246,8 @@ namespace dmGraphics
             CreateGraphicsProgram(context, program, program->m_VertexModule, program->m_FragmentModule);
         }
 
+        // The reused program now owns a new layout after its old one was queued for deletion.
+        program->m_Destroyed = 0;
         return true;
     }
 
