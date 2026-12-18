@@ -327,9 +327,10 @@ namespace dmRender
     // not generation-checked handles. The sorted cache is reconciled before drawing.
     struct RenderItemDispatch
     {
-        // Callback metadata copied into the frame's RenderListDispatch table on submission.
-        // Owns neither the callbacks nor their user data.
-        RenderListDispatch m_Dispatch;
+        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
+        // the tag key from before its first edit so an old cached entry can be found,
+        // including after deletion or slot reuse. Small edits patch the caches in place.
+        RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
 
         // Current enabled slots, densely packed and unsorted. Enable appends; disable
         // swaps out the slot using PersistentRenderItem::m_EnabledIndex for constant-time removal.
@@ -343,14 +344,14 @@ namespace dmRender
         // ranges directly, so unchanged item indices do not need copying each frame.
         dmArray<RenderItemRange> m_Ranges;
 
+        // Callback metadata copied into the frame's RenderListDispatch table on submission.
+        // Owns neither the callbacks nor their user data.
+        RenderListDispatch m_Dispatch;
+
         // Change this when the list of GPU batches changes, even if the item count
         // stays the same. Moving an item only updates its transform buffer.
         uint64_t m_GpuBatchRevision;
 
-        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
-        // the tag key from before its first edit so an old cached entry can be found,
-        // including after deletion or slot reuse. Small edits patch the caches in place.
-        RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
         // Number of valid m_Changes records; cleared after patching or a full rebuild.
         uint32_t m_NumChanges;
 
