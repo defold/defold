@@ -204,6 +204,7 @@ struct DX12Test : public jc_test_base_class
     ComPtr<ID3D12InfoQueue> m_Info;
     ComPtr<ID3D12CommandAllocator> m_Allocator;
     ComPtr<ID3D12Fence> m_Fence;
+    ComPtr<ID3D12Fence> m_FrameFence;
     uint64_t m_FenceValue;
     dmArray<HTexture> m_Textures;
 
@@ -244,6 +245,11 @@ struct DX12Test : public jc_test_base_class
         RequireHR(m_Context->m_Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_Allocator.Get(), 0, IID_PPV_ARGS(&m_Context->m_CommandList)));
         RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_Fence)));
         m_FenceValue = 0;
+        // BeginFrame normally reserves the next value on the frame fence. Keep it
+        // independent of SubmitAndWait so fixture submissions cannot satisfy a read.
+        RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_FrameFence)));
+        GetFrame().m_Fence = m_FrameFence.Get();
+        GetFrame().m_FenceValue = 1;
         GetFrame().m_CommandAllocator = m_Allocator.Get();
         m_Context->m_BaseContext.m_DefaultTextureMinFilter = TEXTURE_FILTER_NEAREST;
         m_Context->m_BaseContext.m_DefaultTextureMagFilter = TEXTURE_FILTER_NEAREST;
@@ -294,6 +300,7 @@ struct DX12Test : public jc_test_base_class
         m_Context->m_CommandQueue->Release();
         m_Allocator.Reset();
         m_Fence.Reset();
+        m_FrameFence.Reset();
         for (UINT64 i = 0; i < m_Info->GetNumStoredMessages(); ++i)
         {
             SIZE_T size = 0;
@@ -2371,6 +2378,25 @@ TEST_F(DX12Test, SamplerModesAndFormatCapabilities)
     ASSERT_EQ(D3D12_FILTER_MIN_POINT_MAG_MIP_LINEAR, m_Context->m_TextureSamplers[linear].m_Desc.Filter);
     int32_t aniso = CreateTextureSampler(m_Context, TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 4, 8);
     ASSERT_EQ(D3D12_FILTER_ANISOTROPIC, m_Context->m_TextureSamplers[aniso].m_Desc.Filter);
+}
+
+// Each synchronous read must wait for its own clear and leave a new value reserved for Flip.
+TEST_F(DX12Test, ReadbackAdvancesFrameFence)
+{
+    HRenderTarget target = CreateTestRenderTarget(1, 1);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    for (uint32_t i = 1; i <= 2; ++i)
+    {
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, (uint8_t)i, 0, 0, 255, 1.0f, 0);
+        uint8_t pixel[4] = {};
+        ASSERT_EQ(RESULT_OK, ReadRenderTarget(GetContext(), target, BUFFER_TYPE_COLOR0_BIT, ReadbackParams(), pixel, sizeof(pixel)));
+        ASSERT_EQ(i, pixel[0]);
+        ASSERT_EQ((uint64_t)i, m_FrameFence->GetCompletedValue());
+        ASSERT_EQ((uint64_t)i + 1, GetFrame().m_FenceValue);
+        ASSERT_EQ((uint64_t)0, m_Fence->GetCompletedValue());
+    }
+
+    DeleteRenderTarget(GetContext(), target);
 }
 
 // Verifies the public readback contract on 2D, multisample and cube targets.
