@@ -158,8 +158,8 @@ public final class OggUtil {
     }
 
     private static boolean hasSignature(OggPacket packet, byte[] signature) {
-        return packet.bytes.longValue() >= signature.length &&
-                Arrays.equals(signature, packet.packet.getByteArray(0, signature.length));
+        return packet.bytes.longValue() >= signature.length
+            && Arrays.equals(signature, packet.packet.getByteArray(0, signature.length));
     }
 
     /**
@@ -220,8 +220,8 @@ public final class OggUtil {
             checkResult(consumed, "read");
             // libogg skips damaged pages and trailing partial pages. Never turn
             // that recovery into a successful, silently truncated build output.
-            if (consumed != source.length || inputBytes != source.length || codec == null || !eos ||
-                    (codec == Codec.VORBIS && headerPackets != 3)) {
+            if (consumed != source.length || inputBytes != source.length || codec == null || !eos
+                    || (codec == Codec.VORBIS && headerPackets != 3)) {
                 throw new IOException("Invalid or truncated Ogg audio file.");
             }
             return codec == Codec.OPUS ? source : output.toByteArray();
@@ -283,8 +283,8 @@ public final class OggUtil {
                     completed++;
                 }
             }
-            if (headerPackets + completed > 3 || eos ||
-                    (headerPackets + completed == 3 && (header[header.length - 1] & 0xff) == 255)) {
+            if (headerPackets + completed > 3 || eos
+                    || (headerPackets + completed == 3 && (header[header.length - 1] & 0xff) == 255)) {
                 throw new IOException("Vorbis headers must end on a separate page before the audio.");
             }
         }
@@ -322,7 +322,7 @@ public final class OggUtil {
                     outputBuffer = new byte[65307];
                     headerBuffer = new HeaderBuffer();
                 }
-                byte[] signature = { (byte)(1 + 2 * headerPackets), 'v', 'o', 'r', 'b', 'i', 's' };
+                byte[] signature = { (byte) (1 + 2 * headerPackets), 'v', 'o', 'r', 'b', 'i', 's' };
                 if (!hasSignature(packet, signature) || packet.number != headerPackets) {
                     throw new IOException("Expected the Vorbis identification, comment and setup headers.");
                 }

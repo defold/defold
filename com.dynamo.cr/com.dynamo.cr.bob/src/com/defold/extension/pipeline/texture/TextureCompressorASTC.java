@@ -76,20 +76,20 @@ public class TextureCompressorASTC implements ITextureCompressor {
     private static final HashMap<TextureImage.TextureFormat, int[]> pixelFormatToBlockSize = new HashMap<>();
 
     static {
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_4X4, new int[] {4,4});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_5X4, new int[] {5,4});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_5X5, new int[] {5,5});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_6X5, new int[] {6,5});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_6X6, new int[] {6,6});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X5, new int[] {8,5});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X6, new int[] {8,6});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X8, new int[] {8,8});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X5, new int[] {10,5});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X6, new int[] {10,6});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X8, new int[] {10,8});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X10, new int[] {10,10});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_12X10, new int[] {12,10});
-        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_12X12, new int[] {12,12});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_4X4, new int[] {4, 4});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_5X4, new int[] {5, 4});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_5X5, new int[] {5, 5});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_6X5, new int[] {6, 5});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_6X6, new int[] {6, 6});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X5, new int[] {8, 5});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X6, new int[] {8, 6});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X8, new int[] {8, 8});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X5, new int[] {10, 5});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X6, new int[] {10, 6});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X8, new int[] {10, 8});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X10, new int[] {10, 10});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_12X10, new int[] {12, 10});
+        pixelFormatToBlockSize.put(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_12X12, new int[] {12, 12});
     }
 
     public boolean supportsTextureFormat(TextureImage.TextureFormat format) {
@@ -143,8 +143,7 @@ public class TextureCompressorASTC implements ITextureCompressor {
         return ((width + blockSizeX - 1) / blockSizeX) * ((height + blockSizeY - 1) / blockSizeY) * 16;
     }
 
-    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input)
-    {
+    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
         // Debug
         // System.out.printf(String.format("Compressing using compressor '%s' and preset '%s'\n", getName(), preset.getName()));
 

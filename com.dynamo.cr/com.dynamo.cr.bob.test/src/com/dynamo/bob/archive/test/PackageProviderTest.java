@@ -31,16 +31,22 @@ public class PackageProviderTest {
     public static class Fixture implements PackageProvider {
         static List<Property> properties = List.of();
         public String getId() { return "fixture"; }
+
         public String getDisplayName() { return "Fixture Settings"; }
+
         public List<Property> getProperties() { return properties; }
+
         public List<Artifact> describeOutputs(Context context, PackageResolver.Package pkg) { throw new AssertionError("Schema discovery must not describe artifacts"); }
+
         public void write(Context context, PackageResolver.Package pkg, List<PreparedResource> resources, byte[] manifest, Path directory) { throw new AssertionError("Schema discovery must not write artifacts"); }
     }
 
     private IClassScanner scanner(Set<String> classNames) {
         return new IClassScanner() {
             public Set<String> scan(String pkg) { return classNames; }
+
             public ClassLoader getClassLoader() { return getClass().getClassLoader(); }
+
             public void addUrl(File file) { throw new UnsupportedOperationException(); }
         };
     }

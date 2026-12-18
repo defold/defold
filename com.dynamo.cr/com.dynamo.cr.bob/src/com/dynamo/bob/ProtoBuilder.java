@@ -40,7 +40,7 @@ public abstract class ProtoBuilder<B extends GeneratedMessage.Builder<B>> extend
     private HashMap<IResource, B> srcBuilders = new HashMap<>();
 
     private static Map<String, Class<? extends GeneratedMessage>> extToMessageClass = new HashMap<String, Class<? extends GeneratedMessage>>();
-    private static Map<Class<? extends GeneratedMessage>,  byte[]> classToProtoDigest = new HashMap<Class<? extends GeneratedMessage>,  byte[]>();
+    private static Map<Class<? extends GeneratedMessage>, byte[]> classToProtoDigest = new HashMap<Class<? extends GeneratedMessage>, byte[]>();
 
     public ProtoBuilder() {
         protoParams = getClass().getAnnotation(ProtoParams.class);
@@ -115,7 +115,7 @@ public abstract class ProtoBuilder<B extends GeneratedMessage.Builder<B>> extend
             try {
                 Method newBuilder = klass.getDeclaredMethod("newBuilder");
                 return (GeneratedMessage.Builder) newBuilder.invoke(null);
-            } catch(Exception e) {
+            } catch (Exception e) {
                 throw new RuntimeException(e);
             }
         } else {
@@ -151,7 +151,7 @@ public abstract class ProtoBuilder<B extends GeneratedMessage.Builder<B>> extend
                 }
             } else if (isResource && value instanceof String) {
                 boolean isOptional = !fieldDescriptor.isRequired() && !fieldDescriptor.isRepeated();
-                String resValue =  (String) value;
+                String resValue = (String) value;
                 // We don't require optional fields to be filled
                 // if such a field has no value - just ignore it
                 if (isOptional && resValue.isEmpty()) {
@@ -185,9 +185,9 @@ public abstract class ProtoBuilder<B extends GeneratedMessage.Builder<B>> extend
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
         createSubTasks(getSrcBuilder(input), taskBuilder);
         return taskBuilder.build();
     }
@@ -195,7 +195,7 @@ public abstract class ProtoBuilder<B extends GeneratedMessage.Builder<B>> extend
     @SuppressWarnings("unchecked")
     @Override
     public void build(Task task) throws CompileExceptionError,
-            IOException {
+    IOException {
 
         B builder = getSrcBuilder(task.firstInput());
         builder = transform(task, task.firstInput(), builder);

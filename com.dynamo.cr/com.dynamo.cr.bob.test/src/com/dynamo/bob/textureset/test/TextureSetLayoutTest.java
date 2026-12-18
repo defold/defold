@@ -69,9 +69,9 @@ public class TextureSetLayoutTest {
     public void testBasic1() throws CompileExceptionError {
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, 16, 16),
-                            rect("1", 1, 16, 16),
-                            rect("2", 2, 16, 16),
-                            rect("3", 3, 16, 16));
+                rect("1", 1, 16, 16),
+                rect("2", 2, 16, 16),
+                rect("3", 3, 16, 16));
 
         Layout layout = packedLayout(0, rectangles).get(0);
         assertThat(layout.getWidth(), is(32));
@@ -86,12 +86,12 @@ public class TextureSetLayoutTest {
     public void testBasic2() throws CompileExceptionError {
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, 16, 16),
-                            rect("1", 1, 8, 8),
-                            rect("2", 2, 8, 8),
-                            rect("3", 3, 8, 8),
-                            rect("4", 4, 8, 8),
-                            rect("5", 5, 8, 8),
-                            rect("6", 6, 8, 8));
+                rect("1", 1, 8, 8),
+                rect("2", 2, 8, 8),
+                rect("3", 3, 8, 8),
+                rect("4", 4, 8, 8),
+                rect("5", 5, 8, 8),
+                rect("6", 6, 8, 8));
 
         // 0034
         // 00
@@ -124,8 +124,8 @@ public class TextureSetLayoutTest {
     public void testBasic4() throws CompileExceptionError {
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, 32, 12),
-                            rect("1", 1, 16, 2),
-                            rect("2", 2, 16, 2));
+                rect("1", 1, 16, 2),
+                rect("2", 2, 16, 2));
 
         Layout layout = packedLayout(0, rectangles).get(0);
         assertThat(layout.getWidth(), is(32));
@@ -140,9 +140,9 @@ public class TextureSetLayoutTest {
         int size = 16;
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, size, size),
-                            rect("1", 1, size, size),
-                            rect("2", 2, size, size),
-                            rect("3", 3, size, size));
+                rect("1", 1, size, size),
+                rect("2", 2, size, size),
+                rect("3", 3, size, size));
 
         int margin = 2;
         Layout layout = packedLayout(margin, rectangles).get(0);
@@ -159,9 +159,9 @@ public class TextureSetLayoutTest {
         int size = 15;
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, size, size),
-                            rect("1", 1, size, size),
-                            rect("2", 2, size, size),
-                            rect("3", 3, size, size));
+                rect("1", 1, size, size),
+                rect("2", 2, size, size),
+                rect("3", 3, size, size));
         int margin = 2;
         Layout layout = packedLayout(margin, rectangles).get(0);
         assertThat(layout.getWidth(), is(64));
@@ -169,7 +169,7 @@ public class TextureSetLayoutTest {
         assertRect(layout, 0, "0", 0, margin, margin);
         assertRect(layout, 1, "1", 1, margin, (margin + size + margin));
         assertRect(layout, 2, "2", 2, (margin + size + margin), margin);
-        assertRect(layout, 3, "3", 3, margin, margin +(size + margin) * margin);
+        assertRect(layout, 3, "3", 3, margin, margin + (size + margin) * margin);
     }
 
     @Test
@@ -186,7 +186,7 @@ public class TextureSetLayoutTest {
     public void testBasicPaged() throws CompileExceptionError {
         List<TextureSetLayout.Rect> rectangles
             = Arrays.asList(rect("0", 0, 32, 32),
-                            rect("1", 1, 16, 16));
+                rect("1", 1, 16, 16));
 
         List<Layout> layouts = packedLayoutPaged(0, rectangles, 32, 32);
         assertEquals(2, layouts.size());
@@ -216,10 +216,10 @@ public class TextureSetLayoutTest {
         List<Rect> rects = new ArrayList<Rect>();
 
         int previousY = 1;
-        for (int y=startRange; y<endRange; ++y) {
+        for (int y = startRange; y < endRange; ++y) {
             int yLength = nextLength(y, previousY) * scale;
             int previousX = 1;
-            for (int x=startRange; x<endRange; ++x) {
+            for (int x = startRange; x < endRange; ++x) {
                 int xLength = nextLength(x, previousX) * scale;
                 rects.add(rect(String.format("%d", rects.size()), rects.size(), xLength, yLength));
                 previousX = x;
@@ -268,8 +268,8 @@ public class TextureSetLayoutTest {
         List<Rect> outputRectangles = layout.getRectangles();
         int numRectangles = outputRectangles.size();
 
-        for (int i=0; i<numRectangles; ++i) {
-            for (int j=i+1; j<numRectangles; ++j) {
+        for (int i = 0; i < numRectangles; ++i) {
+            for (int j = i + 1; j < numRectangles; ++j) {
                 assertFalse(isOverlapping(outputRectangles.get(i), outputRectangles.get(j)));
             }
         }
@@ -280,11 +280,11 @@ public class TextureSetLayoutTest {
 
         List<Rect> rectangles
             = Arrays.asList(rect("0", 0, 16, 4),
-                            rect("1", 1, 16, 4),
-                            rect("2", 2, 16, 4),
-                            rect("3", 3, 16, 4));
+                rect("1", 1, 16, 4),
+                rect("2", 2, 16, 4),
+                rect("3", 3, 16, 4));
 
-        Layout layout = gridLayout(0, rectangles, new Grid(2,2) );
+        Layout layout = gridLayout(0, rectangles, new Grid(2, 2));
 
         assertEquals(32, layout.getWidth());
         assertEquals(8, layout.getHeight());
@@ -296,7 +296,7 @@ public class TextureSetLayoutTest {
         List<Rect> rectangles
             = List.of(rect("0", 0, 32, 16));
 
-        Layout layout = gridLayout(0, rectangles, new Grid(2,2) );
+        Layout layout = gridLayout(0, rectangles, new Grid(2, 2));
 
         assertEquals(64, layout.getWidth());
         assertEquals(32, layout.getHeight());
@@ -306,15 +306,15 @@ public class TextureSetLayoutTest {
     public void testGridNoOverlaps() throws CompileExceptionError {
         List<Rect> rectangles
             = Arrays.asList(rect("0", 0, 16, 4),
-                            rect("1", 1, 16, 4),
-                            rect("2", 2, 16, 4),
-                            rect("3", 3, 16, 4));
-        Layout layout = gridLayout(0, rectangles, new Grid(2,2) );
+                rect("1", 1, 16, 4),
+                rect("2", 2, 16, 4),
+                rect("3", 3, 16, 4));
+        Layout layout = gridLayout(0, rectangles, new Grid(2, 2));
         List<Rect> outputRectangles = layout.getRectangles();
         int numRectangles = outputRectangles.size();
 
-        for (int i=0; i<numRectangles; ++i) {
-            for (int j=i+1; j<numRectangles; ++j) {
+        for (int i = 0; i < numRectangles; ++i) {
+            for (int j = i + 1; j < numRectangles; ++j) {
                 assertFalse(isOverlapping(outputRectangles.get(i), outputRectangles.get(j)));
             }
         }
@@ -324,9 +324,9 @@ public class TextureSetLayoutTest {
     public void testLargeLayout() throws CompileExceptionError {
         List<Rect> rectangles
             = Arrays.asList(rect("0", 0, 1000, 800),
-                            rect("1", 1, 800, 1000),
-                            rect("2", 2, 1000, 100),
-                            rect("3", 3, 800, 100));
+                rect("1", 1, 800, 1000),
+                rect("2", 2, 1000, 100),
+                rect("3", 3, 800, 100));
         Layout layout = packedLayout(0, rectangles).get(0);
 
         assertEquals(2048, layout.getWidth());
@@ -337,7 +337,7 @@ public class TextureSetLayoutTest {
     public void testMixedOrientationFit() throws CompileExceptionError {
         List<Rect> rectangles
             = Arrays.asList(rect("0", 0, 1089, 417),
-                            rect("1", 1, 369, 1080));
+                rect("1", 1, 369, 1080));
         List<Layout> layouts = packedLayout(0, rectangles);
         assertEquals(1, layouts.size());
 
@@ -361,8 +361,8 @@ public class TextureSetLayoutTest {
         List<Rect> rects = new ArrayList<Rect>(PORTRAIT_ATLAS_RECTS.length);
         for (int i = 0; i < PORTRAIT_ATLAS_RECTS.length; i++) {
             rects.add(rect(Integer.toString(i), i,
-                           PORTRAIT_ATLAS_RECTS[i][0] + grow,
-                           PORTRAIT_ATLAS_RECTS[i][1] + grow));
+                    PORTRAIT_ATLAS_RECTS[i][0] + grow,
+                    PORTRAIT_ATLAS_RECTS[i][1] + grow));
         }
         return rects;
     }
@@ -380,7 +380,7 @@ public class TextureSetLayoutTest {
             List<Layout> layouts = packedLayout(0, portraitAtlasRects(extrudeBorders));
             assertEquals(1, layouts.size());
             Layout layout = layouts.get(0);
-            long area = (long)layout.getWidth() * layout.getHeight();
+            long area = (long) layout.getWidth() * layout.getHeight();
             assertTrue(String.format("extrudeBorders=%d packed to a smaller page area", extrudeBorders), area >= previousArea);
             if (layout.getOccupancy() >= 0.88f) {
                 occupancyCount++;

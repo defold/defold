@@ -182,8 +182,8 @@ public class HTML5BundlerTest {
     @Test
     public void testExcludedWebGPUOmitsProbe() throws Exception {
         assertLoaderWebGPU(Platform.WasmWeb, "wasm-web",
-                "platforms:\n  web:\n    context:\n      symbols: [GraphicsAdapterWebGPU]\n" +
-                "      excludeSymbols: [GraphicsAdapterWebGPU]\n", false);
+                "platforms:\n  web:\n    context:\n      symbols: [GraphicsAdapterWebGPU]\n"
+                + "      excludeSymbols: [GraphicsAdapterWebGPU]\n", false);
     }
 
     // A shared loader must retain the probe when either bundled engine architecture includes WebGPU.
