@@ -83,6 +83,16 @@ exit "${LAUNCHER_TEST_EXIT_CODE:-0}"
         self.assertIn("arg=EditorMain\narg=--project=path with spaces/game.project\n", output)
         self.assertIn(f"launcher={self.launcher}\n", output)
 
+    # A headless launch must pass an existing project to Java exactly once.
+    # Guards against AppKit delivering the command-line project a second time
+    # as a file-open event, which made headless reject the arguments.
+    def test_headless_passes_project_once(self):
+        project = self.directory / "game.project"
+        project.write_text("[project]\n")
+        _, code, output = self.launch("--headless", "--port", "0", str(project))
+        self.assertEqual(0, code, output)
+        self.assertEqual(1, output.count(f"arg={project}\n"), output)
+
     # Relative and PATH launches must record an absolute executable path that
     # can start another editor after changing directories (issue #7729).
     def test_relaunches_after_relative_and_path_launches(self):
