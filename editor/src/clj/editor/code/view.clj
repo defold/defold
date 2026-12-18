@@ -28,7 +28,6 @@
             [cljfx.fx.list-view :as fx.list-view]
             [cljfx.fx.pane :as fx.pane]
             [cljfx.fx.popup :as fx.popup]
-            [cljfx.fx.rectangle :as fx.rectangle]
             [cljfx.fx.region :as fx.region]
             [cljfx.fx.scroll-pane :as fx.scroll-pane]
             [cljfx.fx.stack-pane :as fx.stack-pane]
@@ -4407,7 +4406,6 @@
                   :pref-height max-height
                   :max-height max-height
                   :pick-on-bounds false
-                  :clip {:fx/type fx.rectangle/lifecycle :width max-width :height max-height}
                   :children [{:fx/type fx.group/lifecycle
                               :managed false
                               :children [(assoc card prop-signature-help-bottom max-height)]}]})
