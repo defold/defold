@@ -29,27 +29,35 @@
 (set! *warn-on-reflection* true)
 
 (defn child-process
-  "Launch a Java helper command (keyword) or a Clojure form in a child."
+  "Launch a Java helper, main class, or Clojure form in a child."
   [operation options command-or-form arguments]
   (let [java-helper (keyword? command-or-form)
-        options (if java-helper
-                  options
-                  ;; ProcessBuilder's Windows legacy quoting strips embedded
-                  ;; quotes, so pass Clojure forms through the environment.
-                  (assoc-in options [:env "DEFOLD_PROCESS_TEST_FORM"]
-                            (pr-str (list 'do command-or-form '(flush) '(System/exit 0)))))
-        classpath (if java-helper
-                    (eduction
-                      (map (fn [^Class cls]
-                             (io/file (-> cls .getProtectionDomain .getCodeSource .getLocation .toURI))))
-                      [ProcessTestHelper NativeLibrary])
-                    (string/split (System/getProperty "java.class.path")
-                                  (re-pattern (Pattern/quote File/pathSeparator))))
-        main-args (if java-helper
-                    [(.getName ProcessTestHelper) (name command-or-form)]
-                    ["clojure.main" "-e"
-                     "(load-string (System/getenv (name :DEFOLD_PROCESS_TEST_FORM)))"
-                     "-"])]
+        main-class (class? command-or-form)
+
+        options
+        (if (or java-helper main-class)
+          options
+          ;; ProcessBuilder's Windows legacy quoting strips embedded
+          ;; quotes, so pass Clojure forms through the environment.
+          (assoc-in options [:env "DEFOLD_PROCESS_TEST_FORM"]
+                    (pr-str (list 'do command-or-form '(flush) '(System/exit 0)))))
+
+        classpath
+        (if java-helper
+          (eduction
+            (map (fn [^Class cls]
+                   (io/file (-> cls .getProtectionDomain .getCodeSource .getLocation .toURI))))
+            [ProcessTestHelper NativeLibrary])
+          (string/split (System/getProperty "java.class.path")
+                        (re-pattern (Pattern/quote File/pathSeparator))))
+
+        main-args
+        (cond
+          java-helper [(.getName ProcessTestHelper) (name command-or-form)]
+          main-class [(.getName ^Class command-or-form)]
+          :else ["clojure.main" "-e"
+                 "(load-string (System/getenv (name :DEFOLD_PROCESS_TEST_FORM)))"
+                 "-"])]
     (apply operation options
            (.getAbsolutePath (io/file (System/getProperty "java.home") "bin" (if (os/is-win32?) "java.exe" "java")))
            "--enable-native-access=ALL-UNNAMED"
@@ -66,7 +74,9 @@
 
 (defmacro with-child-process [options form arguments & body]
   `(task/with-open [executor# (Executors/newVirtualThreadPerTaskExecutor)]
-     (let [~(with-meta 'process {:tag 'Process}) (child-process process/start! ~options ~form ~arguments)
+     (let [options# ~options
+           timeout-ms# (long (get options# :timeout-ms 60000))
+           ~(with-meta 'process {:tag 'Process}) (child-process process/start! (dissoc options# :timeout-ms) ~form ~arguments)
            ^Callable interaction-fn# (bound-fn interact-with-child# []
                                        (with-open [stdin# (process/in ~'process)
                                                    stdout# (process/out ~'process)
@@ -87,9 +97,9 @@
                                          (close [_#]
                                            (.destroyForcibly ~'process)))]
          (try
-           (.get interaction# 60 TimeUnit/SECONDS)
+           (.get interaction# timeout-ms# TimeUnit/MILLISECONDS)
            (catch TimeoutException cause#
              (throw (doto (TimeoutException.
-                            (format "Child process %s interaction timed out after 60 seconds."
-                                    (.pid ~'process)))
+                            (format "Child process %s interaction timed out after %s milliseconds."
+                                    (.pid ~'process) timeout-ms#))
                       (.initCause cause#)))))))))

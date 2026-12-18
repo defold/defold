@@ -98,6 +98,7 @@ public class ExtenderUtilTest {
     public void tearDown() throws Exception {
         project.dispose();
     }
+
     @Test
     public void testIsAndroidAssetDirectory() throws Exception {
         assertTrue(ExtenderUtil.isAndroidAssetDirectory(project, "extension1/res/android/res/"));
@@ -260,8 +261,8 @@ public class ExtenderUtilTest {
         byte[] migrated = findResource(ExtenderUtil.getExtensionSources(project, Platform.X86_64Win32, null),
                 ExtenderUtil.appManifestPath).getContent();
         String expected = yaml.replace("graphics_vulkan.lib", "graphics_vulkan")
-                .replace("excludeLibs: [graphics]", "excludeLibs: [graphics, graphics_dx12]")
-                .replace("excludeSymbols: [GraphicsAdapterOpenGL]", "excludeSymbols: [GraphicsAdapterOpenGL, GraphicsAdapterDX12]");
+                    .replace("excludeLibs: [graphics]", "excludeLibs: [graphics, graphics_dx12]")
+                    .replace("excludeSymbols: [GraphicsAdapterOpenGL]", "excludeSymbols: [GraphicsAdapterOpenGL, GraphicsAdapterDX12]");
         assertEquals((Object) new Yaml().load(expected), (Object) new Yaml().load(new String(migrated, StandardCharsets.UTF_8)));
         assertArrayEquals(original, project.getResource("vulkan.appmanifest").getContent());
         createFile(fileSystem, "vulkan.appmanifest", migrated);
@@ -575,7 +576,7 @@ public class ExtenderUtilTest {
                             : desktop ? List.of("record", "record_script", "record_service") : List.of("record", "record_script");
                     assertEquals(platform, Map.of(key, List.of("custom"), "defines", List.of("CUSTOM"),
                             "excludeLibs", libraries, "excludeSymbols", desktop ? List.of("ScriptRecord", "EngineRecord")
-                                    : List.of("ScriptRecord")), platformValue.get("context"));
+                            : List.of("ScriptRecord")), platformValue.get("context"));
                     assertArrayEquals(original, project.getResource("null-record.appmanifest").getContent());
                     createFile(fileSystem, "null-record.appmanifest", migrated);
                     assertArrayEquals(migrated, new ExtenderUtil.FSAppManifestResource(
@@ -591,24 +592,24 @@ public class ExtenderUtilTest {
     @Test
     public void testRecordingExclusionMigrationEdgeCases() throws Exception {
         for (String[] contexts : List.of(
-                new String[]{"{excludeLibs: [record, vpx]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
-                new String[]{"{excludeLibs: [record, vpx, record_service, openh264], excludeSymbols: [EngineRecord]}",
-                        "{excludeLibs: [record, record_service, openh264, record_script], excludeSymbols: [EngineRecord, ScriptRecord]}"},
-                new String[]{"{excludeLibs: [record, record_script], libs: [librecord.lib, record_null, record_script.lib, librecord_service, custom]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: [custom]}"},
-                new String[]{"{excludeLibs: [record], libs: [record_null]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
-                new String[]{"{excludeLibs: [record], excludeSymbols: [ScriptRecord], libs: [record_null]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
-                new String[]{"{excludeLibs: null, excludeSymbols: null, libs: [record_null]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
-                new String[]{"{excludeLibs: [record, record_null]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
-                new String[]{"{excludeLibs: [record, record_null, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}",
-                        "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
-                new String[]{"{excludeLibs: [custom, record_null, record_null.lib, librecord_null, librecord_null.lib], defines: [CUSTOM]}",
-                        "{excludeLibs: [custom], defines: [CUSTOM]}"})) {
+                new String[] {"{excludeLibs: [record, vpx]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
+                new String[] {"{excludeLibs: [record, vpx, record_service, openh264], excludeSymbols: [EngineRecord]}",
+                              "{excludeLibs: [record, record_service, openh264, record_script], excludeSymbols: [EngineRecord, ScriptRecord]}"},
+                new String[] {"{excludeLibs: [record, record_script], libs: [librecord.lib, record_null, record_script.lib, librecord_service, custom]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: [custom]}"},
+                new String[] {"{excludeLibs: [record], libs: [record_null]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
+                new String[] {"{excludeLibs: [record], excludeSymbols: [ScriptRecord], libs: [record_null]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
+                new String[] {"{excludeLibs: null, excludeSymbols: null, libs: [record_null]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord], libs: []}"},
+                new String[] {"{excludeLibs: [record, record_null]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
+                new String[] {"{excludeLibs: [record, record_null, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}",
+                              "{excludeLibs: [record, record_script, record_service, openh264], excludeSymbols: [ScriptRecord, EngineRecord]}"},
+                new String[] {"{excludeLibs: [custom, record_null, record_null.lib, librecord_null, librecord_null.lib], defines: [CUSTOM]}",
+                              "{excludeLibs: [custom], defines: [CUSTOM]}"})) {
             createFile(fileSystem, "record.appmanifest", ("platforms: {linux: {context: " + contexts[0] + "}}").getBytes(StandardCharsets.UTF_8));
             byte[] migrated = new ExtenderUtil.FSAppManifestResource(
                     project.getResource("record.appmanifest"), project.getRootDirectory(), ExtenderUtil.appManifestPath, null).getContent();
@@ -773,8 +774,8 @@ public class ExtenderUtilTest {
         assertFalse("AudioDecoderVorbis".matches(osx.get("excludeSymbols").get(0)));
         assertTrue("AudioDecoderCustomVorbis".matches(osx.get("excludeSymbols").get(0)));
         var android = platformContext(platforms, "android").get("excludeSymbols");
-        assertTrue(android.stream().anyMatch("AudioDecoderVorbis"::matches));
-        assertTrue(android.stream().anyMatch("AudioDecoderWav"::matches));
+        assertTrue(android.stream().anyMatch("AudioDecoderVorbis" ::matches));
+        assertTrue(android.stream().anyMatch("AudioDecoderWav" ::matches));
         createFile(fileSystem, "regex.appmanifest", migrated);
         assertArrayEquals(migrated, resource.getContent());
     }
@@ -922,21 +923,21 @@ public class ExtenderUtilTest {
     @Test
     public void testLegacyBullet3DAppManifestCompatibility() throws Exception {
         String manifestYaml =
-                "context:\n" +
-                "    excludeLibs: [LinearMath, BulletDynamics, BulletCollision]\n" +
-                "platforms:\n" +
-                "    x86_64-win32:\n" +
-                "        context:\n" +
-                "            excludeLibs: [libLinearMath, libBulletDynamics, libBulletCollision, libphysics_3d]\n" +
-                "            excludeSymbols: []\n" +
-                "    x86_64-linux:\n" +
-                "        context:\n" +
-                "            excludeLibs: [LinearMath, BulletDynamics, BulletCollision, script_bullet3d]\n" +
-                "            excludeSymbols: [ScriptBullet3DExt]\n" +
-                "    arm64-linux:\n" +
-                "        context:\n" +
-                "            excludeLibs: [LinearMath, BulletDynamics]\n" +
-                "            excludeSymbols: []\n";
+                "context:\n"
+                + "    excludeLibs: [LinearMath, BulletDynamics, BulletCollision]\n"
+                + "platforms:\n"
+                + "    x86_64-win32:\n"
+                + "        context:\n"
+                + "            excludeLibs: [libLinearMath, libBulletDynamics, libBulletCollision, libphysics_3d]\n"
+                + "            excludeSymbols: []\n"
+                + "    x86_64-linux:\n"
+                + "        context:\n"
+                + "            excludeLibs: [LinearMath, BulletDynamics, BulletCollision, script_bullet3d]\n"
+                + "            excludeSymbols: [ScriptBullet3DExt]\n"
+                + "    arm64-linux:\n"
+                + "        context:\n"
+                + "            excludeLibs: [LinearMath, BulletDynamics]\n"
+                + "            excludeSymbols: []\n";
         createFile(fileSystem, "legacy.appmanifest", manifestYaml.getBytes(StandardCharsets.UTF_8));
 
         IResource resource = project.getResource("legacy.appmanifest");

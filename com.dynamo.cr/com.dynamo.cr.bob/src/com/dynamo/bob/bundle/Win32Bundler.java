@@ -50,9 +50,9 @@ public class Win32Bundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
     }
 
     @Override

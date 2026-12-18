@@ -23,7 +23,6 @@
 #include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
-#include <sys/wait.h>
 #endif
 
 #include <dlib/dlib.h>
@@ -47,6 +46,7 @@
 #ifdef __linux__
 #include <langinfo.h>
 #include <locale.h>
+#include <signal.h>
 #include <sys/auxv.h>
 #include <sys/sysinfo.h>
 #endif
@@ -247,6 +247,14 @@ static bool ConfigGetString(ReplaceContext* context, const char* key, char* buf,
     return false;
 }
 
+#if defined(DM_LAUNCHER_CONSOLE)
+static BOOL WINAPI ConsoleControlHandler(DWORD ctrl_type)
+{
+    bool keep_waiting_for_editor = ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT;
+    return keep_waiting_for_editor;
+}
+#endif
+
 int Launch(int argc, char **argv) {
     char default_resources_path[DMPATH_MAX_PATH];
     char config_path[DMPATH_MAX_PATH];
@@ -377,7 +385,14 @@ int Launch(int argc, char **argv) {
 
     args[i++] = (char*) main;
 #if defined(__MACH__)
-    char** fileList = ReceiveFileOpenEvent();
+    bool headless = false;
+    for (int j = 1; j < argc && strcmp(argv[j], "--") != 0; ++j) {
+        if (strcmp(argv[j], "--headless") == 0) {
+            headless = true;
+            break;
+        }
+    }
+    char** fileList = headless ? NULL : ReceiveFileOpenEvent();
     if(fileList) {
       char** p = fileList;
       while(*p && i < max_args - 1) {
@@ -422,7 +437,15 @@ int Launch(int argc, char **argv) {
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     si.dwFlags |= STARTF_USESTDHANDLES;
 
-    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, CREATE_NO_WINDOW, 0, 0, (LPSTARTUPINFOA)&si, &pi);
+#if defined(DM_LAUNCHER_CONSOLE)
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD creation_flags = 0;
+    SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
+#else
+    DWORD creation_flags = CREATE_NO_WINDOW;
+#endif
+
+    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, (LPSTARTUPINFOA)&si, &pi);
     if (!ret) {
         char* msg;
         DWORD err = GetLastError();
@@ -445,9 +468,11 @@ int Launch(int argc, char **argv) {
     dmConfigFile::Delete(config);
 
     return exit_code;
-#elif defined(__MACH__)
-    // Replace the launcher so it does not remain registered with AppKit while
-    // blocking on the JVM. The editor starts a new launcher when restarting.
+#else
+    // Replace the launcher with the JVM so signals sent to the launcher PID
+    // reach the editor, and on macOS so the launcher does not remain
+    // registered with AppKit while blocking on the JVM. The editor starts a
+    // new launcher when restarting.
     fflush(stdout);
     fflush(stderr);
     execv(args[0], (char *const *) args);
@@ -455,50 +480,26 @@ int Launch(int argc, char **argv) {
     char buf[2048];
     strerror_r(errno, buf, sizeof(buf));
     dmLogFatal("Failed to launch application: %s", buf);
+#if defined(__MACH__)
     FreeFileList(fileList);
+#endif
     delete[] args;
     dmConfigFile::Delete(config);
     return 127;
-#else
-
-    pid_t pid = fork();
-    if (pid == 0) {
-        int er = execv(args[0], (char *const *) args);
-        if (er < 0) {
-            char buf[2048];
-            strerror_r(errno, buf, sizeof(buf));
-            dmLogFatal("Failed to launch application: %s", buf);
-            exit(127);
-        }
-    }
-    int stat;
-    wait(&stat);
-
-    delete[] args;
-    dmConfigFile::Delete(config);
-
-    if (WIFEXITED(stat)) {
-        return WEXITSTATUS(stat);
-    } else {
-        return 127;
-    }
 #endif
 }
 
 int main(int argc, char **argv) {
-#if defined(__MACH__)
+#if defined(__MACH__) || defined(__linux__)
     // The updater may close our output pipes while exiting. Failed startup
     // log writes must not terminate the launcher before it starts the JVM.
     signal(SIGPIPE, SIG_IGN);
-#elif defined(__linux__)
+#endif
+#if defined(__linux__)
     ConfigureJavaFilenameLocale();
 #endif
     dmLogInfo("Launcher version %s", DEFOLD_SHA1);
-    int ret = Launch(argc, argv);
-    while (ret == 17) {
-        ret = Launch(argc, argv);
-    }
-    return ret;
+    return Launch(argc, argv);
 }
 
 #undef RESOURCES_PATH_KEY

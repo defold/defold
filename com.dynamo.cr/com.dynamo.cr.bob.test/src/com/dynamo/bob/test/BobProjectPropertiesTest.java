@@ -63,7 +63,7 @@ public class BobProjectPropertiesTest {
     void testValue(String p, String c, String k, Object expected) throws IOException, ParseException {
         BobProjectProperties properties = createProperties();
         load(properties, p);
-        Map<String, Map<String, Object>> map = properties.createTypedMap(new BobProjectProperties.PropertyType[]{BobProjectProperties.PropertyType.BOOL});
+        Map<String, Map<String, Object>> map = properties.createTypedMap(new BobProjectProperties.PropertyType[] {BobProjectProperties.PropertyType.BOOL});
 
         Object actual = map.get(c).get(k);
         assertEquals(expected, actual);
@@ -93,7 +93,7 @@ public class BobProjectPropertiesTest {
     public void testExtensionMetaProperties() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         createFile(contentRoot, "game.project", "[project]\ntitle = random\ncustom_property = just content");
         createFile(contentRoot, "extension1/ext.manifest", "name: Extension1\n");
-        createFile(contentRoot, "extension1/"+BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_property.private = 1");
+        createFile(contentRoot, "extension1/" + BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_property.private = 1");
 
         try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
             project.loadProjectFile(true);
@@ -107,7 +107,7 @@ public class BobProjectPropertiesTest {
     public void testOverrideExtensionMetaProperties() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         createFile(contentRoot, "game.project", "[project]\ntitle = random\ncustom_property = just content");
         createFile(contentRoot, "extension1/ext.manifest", "name: Extension1\n");
-        createFile(contentRoot, "extension1/"+BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_property.private = 1");
+        createFile(contentRoot, "extension1/" + BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_property.private = 1");
         createFile(contentRoot, BobProjectProperties.PROPERTIES_PROJECT_FILE, "[project]\ncustom_property.private = 0");
 
         try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
@@ -122,9 +122,9 @@ public class BobProjectPropertiesTest {
     public void testMergedStringArrayValueIncludesExtensionDefaults() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         createFile(contentRoot, "game.project", "[project]\ntitle = random\ncustom_resources = /project_resource");
         createFile(contentRoot, "extension1/ext.manifest", "name: Extension1\n");
-        createFile(contentRoot, "extension1/"+BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_resources.default = /extension1_resource");
+        createFile(contentRoot, "extension1/" + BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_resources.default = /extension1_resource");
         createFile(contentRoot, "extension2/ext.manifest", "name: Extension2\n");
-        createFile(contentRoot, "extension2/"+BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_resources.default = /extension2_resource");
+        createFile(contentRoot, "extension2/" + BobProjectProperties.PROPERTIES_FILE, "[project]\ncustom_resources.default = /extension2_resource");
 
         try (Project project = new Project(new DefaultFileSystem(), contentRoot, "build")) {
             project.loadProjectFile(true);
@@ -132,7 +132,7 @@ public class BobProjectPropertiesTest {
 
             String[] customResources = properties.getStringArrayValueMerged("project", "custom_resources", new String[0]);
             assertEquals(new HashSet<>(Arrays.asList("/extension1_resource", "/extension2_resource", "/project_resource")),
-                         new HashSet<>(Arrays.asList(customResources)));
+                    new HashSet<>(Arrays.asList(customResources)));
         }
     }
 

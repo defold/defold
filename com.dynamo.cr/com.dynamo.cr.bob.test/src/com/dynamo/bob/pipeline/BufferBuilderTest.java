@@ -59,10 +59,10 @@ public class BufferBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testMixedStreams() {
         BufferDesc desc = BufferDesc.newBuilder()
-            .addStreams(stream(1, ValueType.VALUE_TYPE_FLOAT32, 3).addAllF(Arrays.asList(1f, 2f, 3f, 4f, 5f, 6f)))
-            .addStreams(stream(2, ValueType.VALUE_TYPE_INT8, 3).addAllI(Arrays.asList(-1, 2, -3, 4)))
-            .addStreams(stream(3, ValueType.VALUE_TYPE_UINT8, 3))
-            .build();
+                    .addStreams(stream(1, ValueType.VALUE_TYPE_FLOAT32, 3).addAllF(Arrays.asList(1f, 2f, 3f, 4f, 5f, 6f)))
+                    .addStreams(stream(2, ValueType.VALUE_TYPE_INT8, 3).addAllI(Arrays.asList(-1, 2, -3, 4)))
+                    .addStreams(stream(3, ValueType.VALUE_TYPE_UINT8, 3))
+                    .build();
         ByteBuffer expected = ByteBuffer.allocate(104).order(ByteOrder.LITTLE_ENDIAN);
         expected.put(new byte[] {'B', 'U', 'F', 'C', 1, 0, 3, 0, 2, 0, 0, 0, 20, 0, 0, 0});
         expected.putLong(1).putInt(0).put((byte) 8).put((byte) 3).putShort((short) 0);
@@ -78,16 +78,16 @@ public class BufferBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testAllTypes() {
         BufferDesc desc = BufferDesc.newBuilder()
-            .addStreams(stream(1, ValueType.VALUE_TYPE_UINT8, 1).addUi(255))
-            .addStreams(stream(2, ValueType.VALUE_TYPE_UINT16, 1).addUi(0x1234))
-            .addStreams(stream(3, ValueType.VALUE_TYPE_UINT32, 1).addUi(0x89abcdef))
-            .addStreams(stream(4, ValueType.VALUE_TYPE_UINT64, 1).addUi64(0x0123456789abcdefL))
-            .addStreams(stream(5, ValueType.VALUE_TYPE_INT8, 1).addI(-2))
-            .addStreams(stream(6, ValueType.VALUE_TYPE_INT16, 1).addI(-12345))
-            .addStreams(stream(7, ValueType.VALUE_TYPE_INT32, 1).addI(-123456789))
-            .addStreams(stream(8, ValueType.VALUE_TYPE_INT64, 1).addI64(-1234567890123456789L))
-            .addStreams(stream(9, ValueType.VALUE_TYPE_FLOAT32, 1).addF(-1.5f))
-            .build();
+                    .addStreams(stream(1, ValueType.VALUE_TYPE_UINT8, 1).addUi(255))
+                    .addStreams(stream(2, ValueType.VALUE_TYPE_UINT16, 1).addUi(0x1234))
+                    .addStreams(stream(3, ValueType.VALUE_TYPE_UINT32, 1).addUi(0x89abcdef))
+                    .addStreams(stream(4, ValueType.VALUE_TYPE_UINT64, 1).addUi64(0x0123456789abcdefL))
+                    .addStreams(stream(5, ValueType.VALUE_TYPE_INT8, 1).addI(-2))
+                    .addStreams(stream(6, ValueType.VALUE_TYPE_INT16, 1).addI(-12345))
+                    .addStreams(stream(7, ValueType.VALUE_TYPE_INT32, 1).addI(-123456789))
+                    .addStreams(stream(8, ValueType.VALUE_TYPE_INT64, 1).addI64(-1234567890123456789L))
+                    .addStreams(stream(9, ValueType.VALUE_TYPE_FLOAT32, 1).addF(-1.5f))
+                    .build();
         byte[] packed = BufferBuilder.buildBuffer(desc);
         assertEquals(200, packed.length);
         ByteBuffer expected = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
@@ -129,7 +129,7 @@ public class BufferBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testIncompleteElement() {
         BufferDesc desc = BufferDesc.newBuilder()
-            .addStreams(stream(1, ValueType.VALUE_TYPE_INT16, 2).addI(1).addI(2).addI(3)).build();
+                    .addStreams(stream(1, ValueType.VALUE_TYPE_INT16, 2).addI(1).addI(2).addI(3)).build();
         byte[] packed = BufferBuilder.buildBuffer(desc);
         assertEquals(36, packed.length);
         assertArrayEquals(new byte[] {1, 0, 2, 0}, Arrays.copyOfRange(packed, 32, 36));

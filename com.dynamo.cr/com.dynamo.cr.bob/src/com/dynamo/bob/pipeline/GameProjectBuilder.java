@@ -82,12 +82,12 @@ public class GameProjectBuilder extends Builder {
     private static final String EXT_GAMEPADSC = ".gamepadsc";
 
     static final String[][] ROOT_NODES = new String[][] {
-            {"bootstrap", "main_collection", "/logic/main.collectionc"},
-            {"bootstrap", "render", "/builtins/render/default.renderc"},
-            {"bootstrap", "debug_init_script", null},
-            {"input", "game_binding", "/input/game.input_bindingc"},
-            {"input", "gamepads", DEFAULT_GAMEPADS},
-            {"display", "display_profiles", "/builtins/render/default.display_profilesc"}};
+        {"bootstrap", "main_collection", "/logic/main.collectionc"},
+        {"bootstrap", "render", "/builtins/render/default.renderc"},
+        {"bootstrap", "debug_init_script", null},
+        {"input", "game_binding", "/input/game.input_bindingc"},
+        {"input", "gamepads", DEFAULT_GAMEPADS},
+        {"display", "display_profiles", "/builtins/render/default.display_profilesc"}};
 
     private String[] gameProjectDependencies;
     private PackageBuilder packages;
@@ -163,9 +163,9 @@ public class GameProjectBuilder extends Builder {
 
         project.createPublisher();
         TaskBuilder builder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.disableMinifyPath().changeExt(".projectc").disableCache());
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.disableMinifyPath().changeExt(".projectc").disableCache());
 
         for (IResource propertyFile : project.getPropertyFilesAsResources()) {
             builder.addInput(propertyFile);
@@ -271,7 +271,7 @@ public class GameProjectBuilder extends Builder {
         TimeProfiler.stop();
 
         long tend = System.currentTimeMillis();
-        logger.info("GameProjectBuilder.createArchive took %f", (tend-tstart)/1000.0);
+        logger.info("GameProjectBuilder.createArchive took %f", (tend - tstart) / 1000.0);
         TimeProfiler.stop();
     }
 
@@ -428,12 +428,12 @@ public class GameProjectBuilder extends Builder {
         File indexFile = project.createTempFile("defold.index_", ".arci");
         File dataFile = project.createTempFile("defold.data_", ".arcd");
         List<IResource> outputs = List.of(".arci", ".arcd", ".dmanifest").stream()
-                .map(extension -> project.getGameProjectResource().disableMinifyPath().changeExt(extension)).toList();
+                    .map(extension -> project.getGameProjectResource().disableMinifyPath().changeExt(extension)).toList();
         boolean writePackages = selection.stream().anyMatch(name -> !name.equals("base"));
         try (PackageWriter writer = writePackages ? new PackageWriter(project, plan, baseCompression) : null) {
             archive.setPreparedResourceConsumer(writer);
             try (RandomAccessFile index = createRandomAccessFile(indexFile);
-                 RandomAccessFile data = createRandomAccessFile(dataFile)) {
+            RandomAccessFile data = createRandomAccessFile(dataFile)) {
                 createArchive(archive, resources, index, data, excluded, baseCompression, buildGraph);
             }
             project.setArchiveBuilder(archive);

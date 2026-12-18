@@ -53,7 +53,7 @@ public class FolderPublisher extends Publisher {
     public void start() throws CompileExceptionError {
         try {
             PublisherSettings settings = this.getPublisherSettings();
-            
+
             // Determine output directory name
             String destDirName = "defold_resources_" + this.platform + String.valueOf(System.currentTimeMillis() / 1000);
             if (this.directoryName != null) {
@@ -63,7 +63,7 @@ public class FolderPublisher extends Publisher {
             if (folderName != null && !folderName.isEmpty()) {
                 destDirName = folderName;
             }
-            
+
             // Use output directory setting as base directory
             String outputDirectoryPath = settings.getOutputDirectory();
             if (outputDirectoryPath != null && !outputDirectoryPath.isEmpty()) {
@@ -71,7 +71,7 @@ public class FolderPublisher extends Publisher {
             } else {
                 this.outputDirectory = new File(destDirName);
             }
-            
+
             // Make path absolute if it's relative
             if (!this.outputDirectory.isAbsolute()) {
                 File cwd = new File(this.projectRoot);
@@ -124,7 +124,7 @@ public class FolderPublisher extends Publisher {
                 data.transferTo(outputStream);
                 outputStream.flush();
             }
-            
+
             logger.info("Wrote file: %s", outputFile.getAbsolutePath());
         } catch (FileNotFoundException exception) {
             throw new CompileExceptionError("Unable to create file for liveupdate resource: " + exception.getMessage(), exception);
@@ -154,7 +154,7 @@ public class FolderPublisher extends Publisher {
                 outputStream.write(data);
                 outputStream.flush();
             }
-            
+
             logger.fine("Wrote file: %s", outputFile.getAbsolutePath());
         } catch (FileNotFoundException exception) {
             throw new CompileExceptionError("Unable to create file for liveupdate resource: " + exception.getMessage(), exception);

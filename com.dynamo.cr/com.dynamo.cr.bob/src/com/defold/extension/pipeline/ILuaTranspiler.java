@@ -108,12 +108,12 @@ public interface ILuaTranspiler {
 
         @Override
         public String toString() {
-            return "Issue{" +
-                    "severity=" + severity +
-                    ", resourcePath='" + resourcePath + '\'' +
-                    ", lineNumber=" + lineNumber +
-                    ", message='" + message + '\'' +
-                    '}';
+            return "Issue{"
+                + "severity=" + severity
+                + ", resourcePath='" + resourcePath + '\''
+                + ", lineNumber=" + lineNumber
+                + ", message='" + message + '\''
+                + '}';
         }
     }
 

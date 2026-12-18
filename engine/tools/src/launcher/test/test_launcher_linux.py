@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,11 @@ class LauncherTest(unittest.TestCase):
         self.launcher = self.install / "Defold"
         shutil.copy2(LAUNCHER, self.launcher)
         java = self.install / "Java Stub"
-        java.write_text("#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n")
+        java.write_text('''#!/bin/sh
+if [ -n "$LAUNCHER_TEST_PID_FILE" ]; then printf '%s' "$$" > "$LAUNCHER_TEST_PID_FILE"; fi
+printf 'arg=%s\n' "$@"
+exit 0
+''')
         java.chmod(0o755)
         (self.install / "config").write_text(
             "[launcher]\n"
@@ -63,6 +68,30 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(0, child.returncode, child.stdout)
         self.assertIn("arg=EditorMain\n", child.stdout)
         self.assertIn("arg=--project=path with spaces/game.project\n", child.stdout)
+
+    # Simulate the old editor closing the new launcher's output pipe on restart.
+    # Logging must not kill the launcher with SIGPIPE; the PID file verifies
+    # that the Java stub starts in the original process despite the closed pipe.
+    def test_restart_survives_closed_output_pipe(self):
+        pid_file = self.directory / "java.pid"
+        env = dict(os.environ, LAUNCHER_TEST_PID_FILE=str(pid_file))
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            process = subprocess.Popen([str(self.launcher)], env=env,
+                                       stdout=write_end, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        finally:
+            os.close(write_end)
+        with process:
+            try:
+                code = process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                self.fail("Launcher did not exit within 15 seconds")
+        self.assertEqual(0, code)
+        self.assertEqual(str(process.pid), pid_file.read_text())
 
     # Absolute launches must preserve their executable path across a relaunch.
     def test_absolute_launch(self):

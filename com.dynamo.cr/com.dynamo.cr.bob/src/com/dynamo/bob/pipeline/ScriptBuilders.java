@@ -40,5 +40,4 @@ public class ScriptBuilders {
     @ProtoParams(srcClass = LuaModule.class, messageClass = LuaModule.class)
     @BuilderParams(name = "RenderScript", inExts = ".render_script", outExt = ".render_scriptc", paramsForSignature = {"use-uncompressed-lua-source", "use-lua-bytecode-delta", "platform", "architectures", "variant", "prometheus-disabled"})
     public static class RenderScriptBuilder extends LuaBuilder {}
-
 }

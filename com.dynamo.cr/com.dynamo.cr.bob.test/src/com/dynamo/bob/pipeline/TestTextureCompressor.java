@@ -32,9 +32,9 @@ public class TestTextureCompressor implements ITextureCompressor {
 
     @Override
     public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
-        assert(expectedOptionOne == preset.getOptionInt("test_int"));
-        assert(expectedOptionTwo == preset.getOptionFloat("test_float"));
-        assert(expectedOptionThree.equals(preset.getOptionString("test_string")));
+        assert (expectedOptionOne == preset.getOptionInt("test_int"));
+        assert (expectedOptionTwo == preset.getOptionFloat("test_float"));
+        assert (expectedOptionThree.equals(preset.getOptionString("test_string")));
         didRun = true;
         return expectedBytes;
     }

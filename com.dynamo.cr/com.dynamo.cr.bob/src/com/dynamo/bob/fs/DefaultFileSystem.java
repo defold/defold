@@ -113,5 +113,4 @@ public class DefaultFileSystem extends AbstractFileSystem<DefaultFileSystem, Def
             IOUtils.closeQuietly(os);
         }
     }
-
 }

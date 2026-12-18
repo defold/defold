@@ -18,15 +18,15 @@ package com.defold.extension.pipeline.texture;
  * NOTE: Public API for ITextureCompressor
  */
 public class TextureCompressorParams {
-    private String      path;
-    private int         mipMapLevel;
-    private int         width;
-    private int         height;
-    private int         depth;          // 1 for regular texture
-    private int         numChannels;
-    private int         pixelFormat;    // Corresponds to Texc.PixelFormat enum
-    private int         pixelFormatOut; // Corresponds to Texc.PixelFormat enum
-    private int         colorSpace;     // Corresponds to Texc.ColorFormat enum
+    private String path;
+    private int mipMapLevel;
+    private int width;
+    private int height;
+    private int depth;                  // 1 for regular texture
+    private int numChannels;
+    private int pixelFormat;            // Corresponds to Texc.PixelFormat enum
+    private int pixelFormatOut;         // Corresponds to Texc.PixelFormat enum
+    private int colorSpace;             // Corresponds to Texc.ColorFormat enum
 
     public TextureCompressorParams(String path, int mipMapLevel, int width, int height, int depth, int numChannels, int pixelFormat, int pixelFormatOut, int colorSpace) {
         this.path = path;
