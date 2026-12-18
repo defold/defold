@@ -86,9 +86,9 @@ public class MacOSBundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
 
         String applicationLocalizationsStr = projectProperties.getStringValue("osx", "localizations", null);
         List<String> applicationLocalizations = BundleHelper.createArrayFromString(applicationLocalizationsStr);
@@ -96,7 +96,6 @@ public class MacOSBundler implements IBundler {
 
         String title = projectProperties.getStringValue("project", "title", "dmengine");
         properties.put("bundle-name", projectProperties.getStringValue("osx", "bundle_name", IOSBundler.derivedBundleName(title)));
-
     }
 
     @Override
@@ -202,8 +201,7 @@ public class MacOSBundler implements IBundler {
         // Create list of dSYM binaries
         File extenderBuildDir = new File(project.getRootDirectory(), "build");
         List<File> symbolDirectories = IOSBundler.getSymbolDirsFromArchitectures(extenderBuildDir, architectures);
-        if (symbolDirectories.size() > 0)
-        {
+        if (symbolDirectories.size() > 0) {
             File bundleSymbolsDir = new File(bundleDir, String.format("%s.dSYM", title));
             IOSBundler.generateSymbols(bundleSymbolsDir, exeName, symbolDirectories);
         }
@@ -221,13 +219,13 @@ public class MacOSBundler implements IBundler {
             logger.info("Adding entitlements");
             File entitlementsFile = createEntitlementsFile(project, variant);
             Result r = Exec.execResult(
-                "codesign",
-                "--deep",
-                "--force",
-                "--options", "runtime",
-                "--entitlements", entitlementsFile.getAbsolutePath(),
-                "--sign", "-",
-                appDir.getAbsolutePath());
+                    "codesign",
+                    "--deep",
+                    "--force",
+                    "--options", "runtime",
+                    "--entitlements", entitlementsFile.getAbsolutePath(),
+                    "--sign", "-",
+                    appDir.getAbsolutePath());
             if (r.ret != 0) {
                 throw new IOException(new String(r.stdOutErr));
             }

@@ -79,8 +79,7 @@ public class IOSBundler implements IBundler {
             List<File> bins = ExtenderUtil.getNativeExtensionEngineBinaries(project, architecture);
             if (bins == null) {
                 bins = Bob.getDefaultDmengineFiles(architecture, variant);
-            }
-            else {
+            } else {
                 logger.info("Using extender binary for " + architecture.getPair());
             }
 
@@ -99,7 +98,7 @@ public class IOSBundler implements IBundler {
         for (Platform architecture : architectures) {
 
             File platformDir = new File(buildDir, architecture.getExtenderPair());
-            for (String prefix: prefixes) {
+            for (String prefix : prefixes) {
                 File symbolsDir = new File(platformDir, prefix + "dmengine.dSYM");
                 if (symbolsDir.exists()) {
                     File symbols = new File(symbolsDir, SYMBOL_EXE_RELATIVE_PATH);
@@ -162,9 +161,9 @@ public class IOSBundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
 
 
         List<String> applicationQueriesSchemes = new ArrayList<String>();
@@ -180,17 +179,17 @@ public class IOSBundler implements IBundler {
         properties.put("application-queries-schemes", applicationQueriesSchemes);
         properties.put("bundle-name", projectProperties.getStringValue("ios", "bundle_name", derivedBundleName(title)));
         properties.put("bundle-version", projectProperties.getStringValue("ios", "bundle_version",
-            projectProperties.getStringValue("project", "version", "1.0")
+                projectProperties.getStringValue("project", "version", "1.0")
         ));
 
         String launchScreen = projectProperties.getStringValue("ios", "launch_screen", "LaunchScreen");
         properties.put("launch-screen", FilenameUtils.getBaseName(launchScreen));
 
         List<String> orientationSupport = new ArrayList<String>();
-        if(projectProperties.getBooleanValue("display", "dynamic_orientation", false)==false) {
+        if (projectProperties.getBooleanValue("display", "dynamic_orientation", false) == false) {
             Integer displayWidth = projectProperties.getIntValue("display", "width", 960);
             Integer displayHeight = projectProperties.getIntValue("display", "height", 640);
-            if((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
+            if ((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
                 orientationSupport.add("LandscapeRight");
                 orientationSupport.add("LandscapeLeft");
             } else {
@@ -208,7 +207,6 @@ public class IOSBundler implements IBundler {
         String applicationLocalizationsStr = projectProperties.getStringValue("ios", "localizations", null);
         List<String> applicationLocalizations = BundleHelper.createArrayFromString(applicationLocalizationsStr);
         properties.put("application-localizations", applicationLocalizations);
-
     }
 
     public static void validateSceneManifest(String manifest) throws IOException {
@@ -289,8 +287,7 @@ public class IOSBundler implements IBundler {
 
                 codesign(file, identity);
             }
-        }
-        else {
+        } else {
             System.out.print("No ./Framework folder to sign\n");
         }
 
@@ -308,8 +305,7 @@ public class IOSBundler implements IBundler {
                 // -f discards the previous signature, so carry the entitlements over
                 codesign(file, identity, "--preserve-metadata=entitlements");
             }
-        }
-        else {
+        } else {
             System.out.print("No ./PlugIns folder to sign\n");
         }
     }
@@ -407,16 +403,14 @@ public class IOSBundler implements IBundler {
         if (shouldSign) {
             if (provisioningProfile == null) {
                 throw new IOException("Cannot sign application without a provisioning profile, missing --mobileprovisioning argument.");
-            }
-            else if (identity == null) {
+            } else if (identity == null) {
                 throw new IOException("Cannot sign application without a signing identity, missing --identity argument.");
             }
         }
 
         if (shouldSign) {
             logger.info("Code signing enabled.");
-        }
-        else {
+        } else {
             logger.info("Code signing disabled.");
         }
 
@@ -471,14 +465,12 @@ public class IOSBundler implements IBundler {
                     }
 
                     FileUtils.writeByteArrayToFile(target, r.getContent());
-                }
-                catch (IOException e) {
+                } catch (IOException e) {
                     logger.severe("Failed copying %s to %s\n", r.getPath(), target);
                     throw e;
                 }
             }
-        } else
-        {
+        } else {
             logger.warning("ios.launch_screen is not set");
         }
 
@@ -495,13 +487,11 @@ public class IOSBundler implements IBundler {
 
             try {
                 FileUtils.writeByteArrayToFile(target, source.getContent());
-            }
-            catch (IOException e) {
+            } catch (IOException e) {
                 logger.severe("Failed copying %s to %s\n", source.getPath(), target);
                 throw e;
             }
-        }
-        else {
+        } else {
             logger.warning("ios.icons_asset is not set");
         }
 
@@ -540,7 +530,7 @@ public class IOSBundler implements IBundler {
         BundleHelper.lipoBinaries(exe, binaries);
 
         BundleHelper.throwIfCanceled(canceled);
-        if( strip_executable ) {
+        if (strip_executable) {
             BundleHelper.stripExecutable(exe);
         }
 
@@ -597,8 +587,7 @@ public class IOSBundler implements IBundler {
         // Create list of dSYM binaries
         File extenderBuildDir = new File(project.getRootDirectory(), "build");
         List<File> symbolDirectories = getSymbolDirsFromArchitectures(extenderBuildDir, architectures);
-        if (symbolDirectories.size() > 0)
-        {
+        if (symbolDirectories.size() > 0) {
             File bundleSymbolsDir = new File(bundleDir, String.format("%s.dSYM", title));
             generateSymbols(bundleSymbolsDir, exeName, symbolDirectories);
         }
@@ -699,8 +688,7 @@ public class IOSBundler implements IBundler {
         // to import the resulting zip files.
         if (swiftSupportDir.exists()) {
             processBuilder = new ProcessBuilder("zip", "-qr", zipFileTmp.getAbsolutePath(), payloadDir.getName(), swiftSupportDir.getName());
-        }
-        else {
+        } else {
             processBuilder = new ProcessBuilder("zip", "-qr", zipFileTmp.getAbsolutePath(), payloadDir.getName());
         }
 
@@ -711,10 +699,9 @@ public class IOSBundler implements IBundler {
         logProcess(process);
 
         BundleHelper.throwIfCanceled(canceled);
-        Files.move( Paths.get(zipFileTmp.getAbsolutePath()), Paths.get(zipFile.getAbsolutePath()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(Paths.get(zipFileTmp.getAbsolutePath()), Paths.get(zipFile.getAbsolutePath()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         logger.info("Finished ipa: " + BundleHelper.getFileDescription(zipFile));
 
         BundleHelper.moveBundleIfNeed(project, bundleDir);
     }
-
 }

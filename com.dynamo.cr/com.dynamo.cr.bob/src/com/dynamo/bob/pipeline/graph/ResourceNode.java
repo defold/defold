@@ -43,6 +43,7 @@ public class ResourceNode {
         this(resource.getPath());
         this.resource = resource;
     }
+
     public ResourceNode(final String relativeFilepath) {
         if (relativeFilepath.startsWith("/")) {
             this.relativeFilepath = relativeFilepath;

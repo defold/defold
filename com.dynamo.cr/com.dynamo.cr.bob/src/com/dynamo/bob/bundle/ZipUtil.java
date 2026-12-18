@@ -28,66 +28,64 @@ import java.util.zip.ZipOutputStream;
 public class ZipUtil {
 
 
-	// baseDir:		/absolute/path/to/base/dir
-	// file:		/absolute/path/to/base/dir/some/dir/in/zip/foo.bar
-	// result:		some/dir/in/zip/foo.bar
-	private static String stripBaseDir(File baseDir, File file) {
-		String absoluteBase = baseDir.getAbsolutePath();
-		if (!absoluteBase.endsWith(File.separator)) {
-			absoluteBase = absoluteBase + File.separator;
-		}
-		String absoluteFile = file.getAbsolutePath();
-		String strippedPath = absoluteFile.replace(absoluteBase, "");
-		return strippedPath;
-	}
+    // baseDir:		/absolute/path/to/base/dir
+    // file:		/absolute/path/to/base/dir/some/dir/in/zip/foo.bar
+    // result:		some/dir/in/zip/foo.bar
+    private static String stripBaseDir(File baseDir, File file) {
+        String absoluteBase = baseDir.getAbsolutePath();
+        if (!absoluteBase.endsWith(File.separator)) {
+            absoluteBase = absoluteBase + File.separator;
+        }
+        String absoluteFile = file.getAbsolutePath();
+        String strippedPath = absoluteFile.replace(absoluteBase, "");
+        return strippedPath;
+    }
 
-	private static void zipFile(ZipOutputStream zipOut, File baseDir, File file) throws IOException {
-		final String filePath = stripBaseDir(baseDir, file).replace('\\', '/');
-		final long fileSize = file.length();
+    private static void zipFile(ZipOutputStream zipOut, File baseDir, File file) throws IOException {
+        final String filePath = stripBaseDir(baseDir, file).replace('\\', '/');
+        final long fileSize = file.length();
 
-		ZipEntry ze = new ZipEntry(filePath);
-		ze.setSize(fileSize);
+        ZipEntry ze = new ZipEntry(filePath);
+        ze.setSize(fileSize);
 
-		// Some files need to be STORED instead of DEFLATED to
-		// get "correct" memory mapping at runtime.
-		boolean isAsset = filePath.startsWith("assets");
-		if (isAsset) {
-			// Set up an uncompressed file, unfortunately need to calculate crc32 and other data for this to work.
-			// https://www.infoworld.com/article/2071337/creating-zip-and-jar-files.html
-			CRC32 crc = FileUtil.calculateCrc32(file);
-			ze.setCrc(crc.getValue());
-			ze.setCompressedSize(fileSize);
-		}
-		ze.setMethod(isAsset ? ZipEntry.STORED : ZipEntry.DEFLATED);
+        // Some files need to be STORED instead of DEFLATED to
+        // get "correct" memory mapping at runtime.
+        boolean isAsset = filePath.startsWith("assets");
+        if (isAsset) {
+            // Set up an uncompressed file, unfortunately need to calculate crc32 and other data for this to work.
+            // https://www.infoworld.com/article/2071337/creating-zip-and-jar-files.html
+            CRC32 crc = FileUtil.calculateCrc32(file);
+            ze.setCrc(crc.getValue());
+            ze.setCompressedSize(fileSize);
+        }
+        ze.setMethod(isAsset ? ZipEntry.STORED : ZipEntry.DEFLATED);
 
-		zipOut.putNextEntry(ze);
-		FileUtil.writeToStream(file, zipOut);
-		zipOut.closeEntry();
-	}
+        zipOut.putNextEntry(ze);
+        FileUtil.writeToStream(file, zipOut);
+        zipOut.closeEntry();
+    }
 
-	private static void zipDir(ZipOutputStream zipOut, File baseDir, File dir, ICanceled canceled) throws IOException {
-		for (File f : dir.listFiles()) {
-			if (f.isDirectory()) {
-				zipDir(zipOut, baseDir, f, canceled);
-			}
-			else {
-				zipFile(zipOut, baseDir, f);
-			}
-			BundleHelper.throwIfCanceled(canceled);
-		}
-	}
+    private static void zipDir(ZipOutputStream zipOut, File baseDir, File dir, ICanceled canceled) throws IOException {
+        for (File f : dir.listFiles()) {
+            if (f.isDirectory()) {
+                zipDir(zipOut, baseDir, f, canceled);
+            } else {
+                zipFile(zipOut, baseDir, f);
+            }
+            BundleHelper.throwIfCanceled(canceled);
+        }
+    }
 
-	/**
-	* Zip a all files and folders (recursively) in a dir
-	*/
-	public static void zipDirRecursive(File inDir, File outFile, ICanceled canceled) throws IOException {
-		ZipOutputStream zipOut = null;
-		try {
-			zipOut = new ZipOutputStream(new FileOutputStream(outFile));
-			zipDir(zipOut, inDir, inDir, canceled);
-		}
-		finally {
-			IOUtils.closeQuietly(zipOut);
-		}
-	}
+    /**
+     * Zip a all files and folders (recursively) in a dir
+     */
+    public static void zipDirRecursive(File inDir, File outFile, ICanceled canceled) throws IOException {
+        ZipOutputStream zipOut = null;
+        try {
+            zipOut = new ZipOutputStream(new FileOutputStream(outFile));
+            zipDir(zipOut, inDir, inDir, canceled);
+        } finally {
+            IOUtils.closeQuietly(zipOut);
+        }
+    }
 }

@@ -788,6 +788,10 @@ namespace dmGraphics
             DX12RenderTarget* main_rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
             assert(main_rt);
             main_rt->m_DsvFormat = depth_format;
+
+            // An empty scissor is valid draw state. Set the default here and on resize, never when resuming a pass.
+            const D3D12_RECT bounds = { 0, 0, (LONG) context->m_BackBufferWidth, (LONG) context->m_BackBufferHeight };
+            main_rt->m_Scissor = bounds;
         }
 
         context->m_FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
@@ -1737,10 +1741,6 @@ namespace dmGraphics
             context->m_RtvHandle = rtv_handle;
         if (dsv_handle_ptr)
             context->m_DsvHandle = dsv_handle;
-
-        // Preserve the requested rectangle across pass breaks (readback/compute/target switches).
-        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID && rt->m_Scissor.right == 0 && rt->m_Scissor.bottom == 0)
-            ResetRenderTargetScissor(context, rt);
 
         // Bind render target(s) and optional depth-stencil
         D3D12_CPU_DESCRIPTOR_HANDLE* rtv_handle_ptr = num_attachments > 0 ? &context->m_RtvHandle : NULL;
@@ -3556,6 +3556,9 @@ namespace dmGraphics
         return cached_pipeline;
     }
 
+    // Some DX12 drivers still rasterize with an all-zero rectangle. Keep zero area with a nonzero height.
+    static const D3D12_RECT EMPTY_SCISSOR = { 0, 0, 0, 1 };
+
     static inline void SetViewportAndScissorHelper(DX12Context* context, DX12RenderTarget* rt, int32_t x, int32_t y, int32_t width, int32_t height)
     {
         D3D12_VIEWPORT viewport;
@@ -3580,6 +3583,10 @@ namespace dmGraphics
         }
 
         scissor = context->m_PipelineState.m_ScissorTestEnabled ? rt->m_Scissor : GetRenderTargetBounds(context, rt);
+        if (scissor.right <= scissor.left || scissor.bottom <= scissor.top)
+        {
+            scissor = EMPTY_SCISSOR;
+        }
 
         context->m_CommandList->RSSetViewports(1, &viewport);
         context->m_CommandList->RSSetScissorRects(1, &scissor);
@@ -3893,8 +3900,7 @@ namespace dmGraphics
             context->m_PipelineState.m_CullFaceType == FACE_TYPE_FRONT_AND_BACK &&
             (prim_type == PRIMITIVE_TRIANGLES || prim_type == PRIMITIVE_TRIANGLE_STRIP))
         {
-            const D3D12_RECT empty_scissor = {};
-            context->m_CommandList->RSSetScissorRects(1, &empty_scissor);
+            context->m_CommandList->RSSetScissorRects(1, &EMPTY_SCISSOR);
             // Restore the requested scissor on the next draw, including topology-only changes.
             context->m_ViewportChanged = 1;
         }
@@ -4752,7 +4758,10 @@ namespace dmGraphics
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
             ctx->m_BaseContext.m_OffscreenTargetBound = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
+            {
+                ctx->m_ViewportChanged = 1;
                 BeginRenderPass(ctx, ctx->m_MainRenderTarget);
+            }
         }
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; i++)
         {

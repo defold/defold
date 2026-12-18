@@ -54,7 +54,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
     @Override
     public List<Layout> createLayout(List<Rect> srcRects) throws CompileExceptionError {
         ArrayList<RectNode> srcNodes = new ArrayList<RectNode>(srcRects.size());
-        for(Rect r : srcRects) {
+        for (Rect r : srcRects) {
             RectNode n = new RectNode(r);
             n.rect.setWidth(n.rect.getWidth() + settings.paddingX);
             n.rect.setHeight(n.rect.getHeight() + settings.paddingY);
@@ -70,13 +70,13 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
 
         // Repackage into layouts.
         ArrayList<Layout> result = new ArrayList<Layout>(pages.size());
-        for(Page page : pages) {
+        for (Page page : pages) {
             ArrayList<Rect> rects = new ArrayList<Rect>(page.outputRects.size());
-            for(RectNode node : page.outputRects) {
+            for (RectNode node : page.outputRects) {
                 Rect finalRect = new Rect(node.rect.getId(), node.rect.getIndex(), node.rect.getPage(),
-                                           node.rect.getX() + settings.paddingX, node.rect.getY() + settings.paddingY,
-                                           node.rect.getWidth() - settings.paddingX, node.rect.getHeight() - settings.paddingY,
-                                           node.rect.getRotated());
+                        node.rect.getX() + settings.paddingX, node.rect.getY() + settings.paddingY,
+                        node.rect.getWidth() - settings.paddingX, node.rect.getHeight() - settings.paddingY,
+                        node.rect.getRotated());
                 rects.add(finalRect);
             }
             int layoutWidth = 1 << getExponentNextOrMatchingPowerOfTwo(page.width);
@@ -85,11 +85,11 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             // Validate atlas size limits
             if (layoutWidth > MAX_ATLAS_DIMENSION || layoutHeight > MAX_ATLAS_DIMENSION) {
                 throw new CompileExceptionError(String.format(
-                    "Atlas layout size (%dx%d) exceeds maximum allowed dimensions (%dx%d). " +
-                    "Consider reducing image sizes, using multiple atlases, or using a multi-page atlas.",
-                    layoutWidth, layoutHeight, MAX_ATLAS_DIMENSION, MAX_ATLAS_DIMENSION));
+                        "Atlas layout size (%dx%d) exceeds maximum allowed dimensions (%dx%d). "
+                        + "Consider reducing image sizes, using multiple atlases, or using a multi-page atlas.",
+                        layoutWidth, layoutHeight, MAX_ATLAS_DIMENSION, MAX_ATLAS_DIMENSION));
             }
-            
+
             Layout layout = new Layout(layoutWidth, layoutHeight, rects);
             result.add(layout);
         }
@@ -114,21 +114,21 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             maxRectHeight = Math.max(maxRectHeight, rect.getHeight());
             maxMinSide = Math.max(maxMinSide, Math.min(rect.getWidth(), rect.getHeight()));
             maxMaxSide = Math.max(maxMaxSide, Math.max(rect.getWidth(), rect.getHeight()));
-            totalRectArea += (long)rect.getWidth() * (long)rect.getHeight();
+            totalRectArea += (long) rect.getWidth() * (long) rect.getHeight();
             if (settings.rotation) {
                 if ((rect.getWidth() > settings.maxPageWidth - settings.paddingX || rect.getHeight() > settings.maxPageHeight - settings.paddingY)
-                    && (rect.getWidth() > settings.maxPageHeight - settings.paddingY || rect.getHeight() > settings.maxPageWidth - settings.paddingX)) {
+                        && (rect.getWidth() > settings.maxPageHeight - settings.paddingY || rect.getHeight() > settings.maxPageWidth - settings.paddingX)) {
                     throw new RuntimeException("Image does not fit with max page size " + settings.maxPageWidth + "x" + settings.maxPageHeight
-                        + " and padding " + settings.paddingX + "," + settings.paddingY + ": " + rect);
+                            + " and padding " + settings.paddingX + "," + settings.paddingY + ": " + rect);
                 }
             } else {
                 if (rect.getWidth() > settings.maxPageWidth - settings.paddingX) {
                     throw new RuntimeException("Image does not fit with max page width " + settings.maxPageWidth + " and paddingX "
-                        + settings.paddingX + ": " + rect);
+                            + settings.paddingX + ": " + rect);
                 }
                 if (rect.getHeight() > settings.maxPageHeight - settings.paddingY) {
                     throw new RuntimeException("Image does not fit in max page height " + settings.maxPageHeight + " and paddingY "
-                        + settings.paddingY + ": " + rect);
+                            + settings.paddingY + ": " + rect);
                 }
             }
         }
@@ -154,8 +154,8 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                 bestResult = packAtSize(false, maxSize - settings.paddingX, maxSize - settings.paddingY, inputRects, rectStats, settings.rotation);
             }
 
-             bestResult.width = Math.max(bestResult.width, bestResult.height);
-             bestResult.height = Math.max(bestResult.width, bestResult.height);
+            bestResult.width = Math.max(bestResult.width, bestResult.height);
+            bestResult.height = Math.max(bestResult.width, bestResult.height);
         } else {
             BinarySearch widthSearch = new BinarySearch(minWidth, settings.maxPageWidth);
             BinarySearch heightSearch = new BinarySearch(minHeight, settings.maxPageHeight);
@@ -219,7 +219,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
         return bestResult;
     }
 
-    private Page getBest (Page result1, Page result2) {
+    private Page getBest(Page result1, Page result2) {
         if (result1 == null) return result2;
         if (result2 == null) return result1;
         return result1.occupancy > result2.occupancy ? result1 : result2;
@@ -227,14 +227,14 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
 
     static int getExponentNextOrMatchingPowerOfTwo(int value) {
         int exponent = 0;
-        while (value > (1<<exponent)) {
+        while (value > (1 << exponent)) {
             ++exponent;
         }
         return exponent;
     }
 
     private boolean canFitInPage(int width, int height, RectStats stats, boolean fully, boolean checkRotation) {
-        long availableArea = (long)width * (long)height;
+        long availableArea = (long) width * (long) height;
         if (fully && availableArea < stats.totalArea) {
             return false;
         }
@@ -253,19 +253,19 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
     static class BinarySearch {
         int min, max, low, high, current;
 
-        public BinarySearch (int min, int max) {
+        public BinarySearch(int min, int max) {
             this.min = getExponentNextOrMatchingPowerOfTwo(min);
             this.max = getExponentNextOrMatchingPowerOfTwo(max);
         }
 
-        public int reset () {
+        public int reset() {
             low = min;
             high = max;
             current = (low + high) >>> 1;
             return 1 << current;
         }
 
-        public int next (boolean result) {
+        public int next(boolean result) {
             if (low >= high) return -1;
             if (result)
                 low = current + 1;
@@ -341,7 +341,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
         private final HashMap<Integer, ArrayList<RectNode>> verticalEdges = new HashMap<Integer, ArrayList<RectNode>>();
         private final HashMap<Integer, ArrayList<RectNode>> horizontalEdges = new HashMap<Integer, ArrayList<RectNode>>();
 
-        public void init (int width, int height) {
+        public void init(int width, int height) {
             binWidth = width;
             binHeight = height;
 
@@ -355,7 +355,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
         }
 
         /** Packs a single image. Order is defined externally. */
-        public RectNode insert (RectNode rect, FreeRectChoiceHeuristic method) {
+        public RectNode insert(RectNode rect, FreeRectChoiceHeuristic method) {
             RectNode newNode = scoreRect(rect, method);
             if (newNode.rect.getHeight() == 0) return null;
 
@@ -382,7 +382,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
         }
 
         /** For each rectangle, packs each one then chooses the best and packs that. Slow! */
-        public Page pack (ArrayList<RectNode> rects, FreeRectChoiceHeuristic method) {
+        public Page pack(ArrayList<RectNode> rects, FreeRectChoiceHeuristic method) {
             rects = new ArrayList<RectNode>(rects);
             while (!rects.isEmpty()) {
                 int bestRectIndex = -1;
@@ -417,7 +417,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return result;
         }
 
-        public Page getResult () {
+        public Page getResult() {
             int w = 0, h = 0;
             for (int i = 0; i < usedRectangles.size(); i++) {
                 RectNode node = usedRectangles.get(i);
@@ -432,15 +432,13 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return result;
         }
 
-        private void placeRect (RectNode node) {
+        private void placeRect(RectNode node) {
             int numRectanglesToProcess = freeRectangles.size();
             for (int i = 0; i < numRectanglesToProcess;) {
                 if (splitFreeNode(freeRectangles.get(i), node)) {
                     freeRectangles.remove(i);
                     --numRectanglesToProcess;
-                }
-                else
-                {
+                } else {
                     ++i;
                 }
             }
@@ -472,7 +470,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             list.add(node);
         }
 
-        private RectNode scoreRect (RectNode node, FreeRectChoiceHeuristic method) {
+        private RectNode scoreRect(RectNode node, FreeRectChoiceHeuristic method) {
             int width = node.rect.getWidth();
             int height = node.rect.getHeight();
             int rotatedWidth = height - settings.paddingY + settings.paddingX;
@@ -481,22 +479,22 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
 
             RectNode newNode = null;
             switch (method) {
-            case BestShortSideFit:
-                newNode = findPositionForNewNodeBestShortSideFit(width, height, rotatedWidth, rotatedHeight, rotate);
-                break;
-            case BottomLeftRule:
-                newNode = findPositionForNewNodeBottomLeft(width, height, rotatedWidth, rotatedHeight, rotate);
-                break;
-            case ContactPointRule:
-                newNode = findPositionForNewNodeContactPoint(width, height, rotatedWidth, rotatedHeight, rotate);
-                newNode.score1 = -newNode.score1; // Reverse since we are minimizing, but for contact point score bigger is better.
-                break;
-            case BestLongSideFit:
-                newNode = findPositionForNewNodeBestLongSideFit(width, height, rotatedWidth, rotatedHeight, rotate);
-                break;
-            case BestAreaFit:
-                newNode = findPositionForNewNodeBestAreaFit(width, height, rotatedWidth, rotatedHeight, rotate);
-                break;
+                case BestShortSideFit:
+                    newNode = findPositionForNewNodeBestShortSideFit(width, height, rotatedWidth, rotatedHeight, rotate);
+                    break;
+                case BottomLeftRule:
+                    newNode = findPositionForNewNodeBottomLeft(width, height, rotatedWidth, rotatedHeight, rotate);
+                    break;
+                case ContactPointRule:
+                    newNode = findPositionForNewNodeContactPoint(width, height, rotatedWidth, rotatedHeight, rotate);
+                    newNode.score1 = -newNode.score1; // Reverse since we are minimizing, but for contact point score bigger is better.
+                    break;
+                case BestLongSideFit:
+                    newNode = findPositionForNewNodeBestLongSideFit(width, height, rotatedWidth, rotatedHeight, rotate);
+                    break;
+                case BestAreaFit:
+                    newNode = findPositionForNewNodeBestAreaFit(width, height, rotatedWidth, rotatedHeight, rotate);
+                    break;
             }
 
             // Cannot fit the current rectangle.
@@ -509,16 +507,16 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
         }
 
         // / Computes the ratio of used surface area.
-        private float getOccupancy () {
+        private float getOccupancy() {
             int usedSurfaceArea = 0;
             for (int i = 0; i < usedRectangles.size(); i++)
                 usedSurfaceArea += usedRectangles.get(i).rect.getArea();
-            return (float)usedSurfaceArea / (binWidth * binHeight);
+            return (float) usedSurfaceArea / (binWidth * binHeight);
         }
 
-        private RectNode findPositionForNewNodeBottomLeft (int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate) {
+        private RectNode findPositionForNewNodeBottomLeft(int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate) {
             RectNode bestNode = new RectNode();
-            bestNode.rect = new Rect(null, 0,0,0,0,0);
+            bestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             bestNode.score1 = Integer.MAX_VALUE; // best y, score2 is best x
 
             boolean doRotate = rotate && width != height;
@@ -547,10 +545,10 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return bestNode;
         }
 
-        private RectNode findPositionForNewNodeBestShortSideFit (int width, int height, int rotatedWidth, int rotatedHeight,
-            boolean rotate) {
+        private RectNode findPositionForNewNodeBestShortSideFit(int width, int height, int rotatedWidth, int rotatedHeight,
+                boolean rotate) {
             RectNode bestNode = new RectNode();
-            bestNode.rect = new Rect(null, 0,0,0,0,0);
+            bestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             bestNode.score1 = Integer.MAX_VALUE;
 
             boolean doRotate = rotate && width != height;
@@ -578,7 +576,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                     int flippedLongSideFit = Math.max(flippedLeftoverHoriz, flippedLeftoverVert);
 
                     if (flippedShortSideFit < bestNode.score1
-                        || (flippedShortSideFit == bestNode.score1 && flippedLongSideFit < bestNode.score2)) {
+                            || (flippedShortSideFit == bestNode.score1 && flippedLongSideFit < bestNode.score2)) {
                         bestNode.rect = new Rect(currentNode.rect.getId(), currentNode.rect.getIndex(), currentNode.rect.getX(), currentNode.rect.getY(), rotatedWidth, rotatedHeight);
                         bestNode.score1 = flippedShortSideFit;
                         bestNode.score2 = flippedLongSideFit;
@@ -590,10 +588,10 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return bestNode;
         }
 
-        private RectNode findPositionForNewNodeBestLongSideFit (int width, int height, int rotatedWidth, int rotatedHeight,
-            boolean rotate) {
+        private RectNode findPositionForNewNodeBestLongSideFit(int width, int height, int rotatedWidth, int rotatedHeight,
+                boolean rotate) {
             RectNode bestNode = new RectNode();
-            bestNode.rect = new Rect(null, 0,0,0,0,0);
+            bestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             bestNode.score2 = Integer.MAX_VALUE;
 
             for (int i = 0; i < freeRectangles.size(); i++) {
@@ -630,9 +628,9 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return bestNode;
         }
 
-        private RectNode findPositionForNewNodeBestAreaFit (int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate) {
+        private RectNode findPositionForNewNodeBestAreaFit(int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate) {
             RectNode bestNode = new RectNode();
-            bestNode.rect = new Rect(null, 0,0,0,0,0);
+            bestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             bestNode.score1 = Integer.MAX_VALUE; // best area fit, score2 is best short side fit
 
             for (int i = 0; i < freeRectangles.size(); i++) {
@@ -686,7 +684,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                     RectNode currentNode = rightEdgeNodes.get(i);
                     if (currentNode.rect.getX() == x + width) {
                         score += commonIntervalLength(currentNode.rect.getY(), currentNode.rect.getY() + currentNode.rect.getHeight(), y,
-                            y + height);
+                                y + height);
                     }
                 }
             }
@@ -697,7 +695,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                     RectNode currentNode = leftEdgeNodes.get(i);
                     if (currentNode.rect.getX() + currentNode.rect.getWidth() == x) {
                         score += commonIntervalLength(currentNode.rect.getY(), currentNode.rect.getY() + currentNode.rect.getHeight(), y,
-                            y + height);
+                                y + height);
                     }
                 }
             }
@@ -708,7 +706,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                     RectNode currentNode = topEdgeNodes.get(i);
                     if (currentNode.rect.getY() == y + height) {
                         score += commonIntervalLength(currentNode.rect.getX(), currentNode.rect.getX() + currentNode.rect.getWidth(), x, x
-                            + width);
+                                + width);
                     }
                 }
             }
@@ -719,7 +717,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
                     RectNode currentNode = bottomEdgeNodes.get(i);
                     if (currentNode.rect.getY() + currentNode.rect.getHeight() == y) {
                         score += commonIntervalLength(currentNode.rect.getX(), currentNode.rect.getX() + currentNode.rect.getWidth(), x, x
-                            + width);
+                                + width);
                     }
                 }
             }
@@ -728,7 +726,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
 
         private RectNode evaluateContactPoint(int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate, Rect currRect) {
             RectNode bestNode = new RectNode();
-            bestNode.rect = new Rect(null, 0,0,0,0,0);
+            bestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             bestNode.score1 = -1; // best contact score
 
             // Try to place the rectangle in upright (non-rotated) orientation.
@@ -741,7 +739,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             }
 
             if (rotate && currRect.getWidth() >= rotatedWidth && currRect.getHeight() >= rotatedHeight) {
-            	// This was width,height -- bug fixed?
+                // This was width,height -- bug fixed?
                 int score = contactPointScoreNode(currRect.getX(), currRect.getY(), rotatedWidth, rotatedHeight);
                 if (score > bestNode.score1) {
                     bestNode.rect = new Rect(currRect.getId(), currRect.getIndex(), currRect.getX(), currRect.getY(), rotatedWidth, rotatedHeight);
@@ -755,7 +753,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
 
         private RectNode findPositionForNewNodeContactPoint(int width, int height, int rotatedWidth, int rotatedHeight, boolean rotate) {
             RectNode globalBestNode = new RectNode();
-            globalBestNode.rect = new Rect(null, 0,0,0,0,0);
+            globalBestNode.rect = new Rect(null, 0, 0, 0, 0, 0);
             globalBestNode.score1 = Integer.MIN_VALUE; // maximize contact points
 
             if (freeRectangles.size() < 100) {
@@ -769,21 +767,21 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             } else {
                 // Big set: parallel scan
                 globalBestNode = freeRectangles.parallelStream()
-                    .map(currentNode -> evaluateContactPoint(width, height, rotatedWidth, rotatedHeight, rotate, currentNode.rect))
-                    .reduce((best1, best2) -> (best1.score1 > best2.score1) ? best1 : best2)
-                    .orElse(globalBestNode);
+                            .map(currentNode -> evaluateContactPoint(width, height, rotatedWidth, rotatedHeight, rotate, currentNode.rect))
+                            .reduce((best1, best2) -> (best1.score1 > best2.score1) ? best1 : best2)
+                            .orElse(globalBestNode);
             }
 
             return globalBestNode;
         }
 
-        private boolean splitFreeNode (RectNode freeNode, RectNode usedNode) {
+        private boolean splitFreeNode(RectNode freeNode, RectNode usedNode) {
             Rect freeRect = freeNode.rect;
             Rect usedRect = usedNode.rect;
             // Test with SAT if the rectangles even intersect.
             if (usedRect.getX() >= freeRect.getX() + freeRect.getWidth() || usedRect.getX() + usedRect.getWidth() <= freeRect.getX()
-                || usedRect.getY() >= freeRect.getY() + freeRect.getHeight() || usedRect.getY() + usedRect.getHeight() <= freeRect.getY())
-                    return false;
+                    || usedRect.getY() >= freeRect.getY() + freeRect.getHeight() || usedRect.getY() + usedRect.getHeight() <= freeRect.getY())
+                return false;
 
             // We add up to four new free rectangles to the free rectangles list below. None of these
             // four newly added free rectangles can overlap any other three, so keep a mark of them
@@ -827,43 +825,33 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             return true;
         }
 
-        private void insertNewFreeRectangle(RectNode newFreeRect)
-        {
-            for(int i = 0; i < newFreeRectanglesLastSize;)
-            {
+        private void insertNewFreeRectangle(RectNode newFreeRect) {
+            for (int i = 0; i < newFreeRectanglesLastSize;) {
                 // This new free rectangle is already accounted for?
                 if (isContainedIn(newFreeRect.rect, newFreeRectangles.get(i).rect))
                     return;
 
                 // Does this new free rectangle obsolete a previous new free rectangle?
-                if (isContainedIn(newFreeRectangles.get(i).rect, newFreeRect.rect))
-                {
+                if (isContainedIn(newFreeRectangles.get(i).rect, newFreeRect.rect)) {
                     // Remove i'th new free rectangle, but do so by retaining the order
                     // of the older vs newest free rectangles that we may still be placing
                     // in calling function SplitFreeNode().
                     newFreeRectangles.set(i, newFreeRectangles.get(--newFreeRectanglesLastSize));
                     newFreeRectangles.remove(newFreeRectanglesLastSize);
-                }
-                else
-                {
+                } else {
                     ++i;
                 }
             }
             newFreeRectangles.add(newFreeRect);
         }
 
-        private void pruneFreeList () {
+        private void pruneFreeList() {
             // Test all newly introduced free rectangles against old free rectangles.
-            for(int i = 0; i < freeRectangles.size(); ++i)
-            {
-                for(int j = 0; j < newFreeRectangles.size();)
-                {
-                    if (isContainedIn(newFreeRectangles.get(j).rect, freeRectangles.get(i).rect))
-                    {
+            for (int i = 0; i < freeRectangles.size(); ++i) {
+                for (int j = 0; j < newFreeRectangles.size();) {
+                    if (isContainedIn(newFreeRectangles.get(j).rect, freeRectangles.get(i).rect)) {
                         newFreeRectangles.remove(j);
-                    }
-                    else
-                    {
+                    } else {
                         ++j;
                     }
                 }
@@ -874,7 +862,7 @@ public class MaxRectsLayoutStrategy implements TextureSetLayoutStrategy {
             newFreeRectangles.clear();
         }
 
-        private boolean isContainedIn (Rect a, Rect b) {
+        private boolean isContainedIn(Rect a, Rect b) {
             return a.getX() >= b.getX() && a.getY() >= b.getY() && a.getX() + a.getWidth() <= b.getX() + b.getWidth() && a.getY() + a.getHeight() <= b.getY() + b.getHeight();
         }
     }
