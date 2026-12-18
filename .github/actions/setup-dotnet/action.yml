@@ -1,0 +1,31 @@
+name: Set up .NET SDK
+description: Install the pinned SDK into an isolated directory and select it for the build.
+inputs:
+  version:
+    description: Exact .NET SDK version
+    required: true
+  cache:
+    description: Allow restoring and saving the SDK on trusted builds
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Cache .NET SDK
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/defold-dotnet
+        key: ${{ runner.os }}-${{ runner.arch }}-dotnet-sdk-${{ inputs.version }}-v2
+    - name: Install .NET SDK
+      shell: bash
+      env:
+        DOTNET_INSTALL_DIR: ${{ runner.temp }}/defold-dotnet
+        DOTNET_SDK_VERSION: ${{ inputs.version }}
+      # Run on cache hits too to set PATH and DOTNET_ROOT for subsequent steps.
+      run: python ci/setup_dotnet.py
+    - name: Pin .NET SDK
+      shell: bash
+      env:
+        SDK_VERSION: ${{ inputs.version }}
+      run: |
+        printf '{"sdk":{"version":"%s"}}\n' "$SDK_VERSION" > global.json

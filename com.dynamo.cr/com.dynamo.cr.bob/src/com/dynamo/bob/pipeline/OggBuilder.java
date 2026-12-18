@@ -41,12 +41,12 @@ public class OggBuilder extends Builder {
         oggzValidateExePath = Bob.getOptionalHostExeOnce("oggz-validate", oggzValidateExePath);
         boolean soundStreaming = project.option("sound-stream-enabled", "false").equals("true");
         // Streamed sounds must be readable directly from the archive.
-        Task.OutputFlags[] flags = soundStreaming ? new Task.OutputFlags[]{Task.OutputFlags.UNCOMPRESSED} : new Task.OutputFlags[0];
+        Task.OutputFlags[] flags = soundStreaming ? new Task.OutputFlags[] {Task.OutputFlags.UNCOMPRESSED} : new Task.OutputFlags[0];
         return Task.newBuilder(this)
                 .setName(params.name())
                 .addInput(input)
                 .addOutput(input.changeExt(params.outExt()), flags)
-                // Invalidate outputs from the previous byte-for-byte copy builder.
+            // Invalidate outputs from the previous byte-for-byte copy builder.
                 .addExtraCacheKey("strip-vorbis-metadata-v1")
                 .build();
     }

@@ -216,7 +216,7 @@ public class ManifestBuilder {
            exclude an entire Collection that is loaded through a CollectionProxy
            and thus create a partial archive that has to be updated through
            LiveUpdate before that CollectionProxy can be loaded.
-        */
+         */
         if (node == null) {
             return new HashSet<ResourceNode>();
         }

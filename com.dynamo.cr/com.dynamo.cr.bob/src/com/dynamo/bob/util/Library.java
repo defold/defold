@@ -217,7 +217,7 @@ public final class Library {
         final List<Future<Result>> tasks = new ArrayList<>();
         private final CompletableFuture<Void> response = new CompletableFuture<>();
 
-        <T> HttpResponse.BodyHandler<T> trackResponse(HttpResponse.BodyHandler<T> handler) {
+        < T > HttpResponse.BodyHandler<T> trackResponse(HttpResponse.BodyHandler<T> handler) {
             return info -> {
                 // Any HEAD or GET headers prove reachability, even for a 404 or a slow body.
                 response.complete(null);
@@ -254,7 +254,7 @@ public final class Library {
     }
 
     private static Result fetchTask(URI uri, TaggedResult cachedResult, Path libDir, String email, String auth, IProgress progress,
-                                    HostDownloads downloads) {
+            HostDownloads downloads) {
         try (progress) {
             URI sanitizedUri;
             try {

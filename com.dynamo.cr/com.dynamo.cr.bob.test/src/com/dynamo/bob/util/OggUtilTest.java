@@ -120,11 +120,11 @@ public class OggUtilTest {
             boolean lastPage = startSegment + segments == segmentCount;
             byte[] page = new byte[27 + segments + length];
             ByteBuffer fields = fields(page);
-            fields.put(new byte[]{'O', 'g', 'g', 'S', 0});
-            fields.put((byte)(sequence == 0 ? 2 : startSegment > 0 ? 1 : 0));
-            fields.putLong(lastPage ? 0 : -1).putInt(serial).putInt(sequence++).putInt(0).put((byte)segments);
+            fields.put(new byte[] {'O', 'g', 'g', 'S', 0});
+            fields.put((byte) (sequence == 0 ? 2 : startSegment > 0 ? 1 : 0));
+            fields.putLong(lastPage ? 0 : -1).putInt(serial).putInt(sequence++).putInt(0).put((byte) segments);
             for (int i = 0; i < segments; i++) {
-                fields.put((byte)Math.min(255, packet.length - offset - 255 * i));
+                fields.put((byte) Math.min(255, packet.length - offset - 255 * i));
             }
             fields.put(packet, offset, length);
             fields.putInt(22, checksum(page));
@@ -138,7 +138,7 @@ public class OggUtilTest {
         byte[] comments = new byte[20 + vendor.length + comment.length];
         ByteBuffer fields = fields(comments);
         fields.put(EMPTY_COMMENTS, 0, 7).putInt(vendor.length).put(vendor);
-        fields.putInt(1).putInt(comment.length).put(comment).put((byte)1);
+        fields.putInt(1).putInt(comment.length).put(comment).put((byte) 1);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         int sequence = writeHeader(output, original.packets.get(0), original.serial, 0);
         sequence = writeHeader(output, comments, original.serial, sequence);
@@ -185,9 +185,9 @@ public class OggUtilTest {
     public void testHeaderBoundaries() throws Exception {
         byte[] source = fixture("test.ogg");
         assertAudioUnchanged(source, OggUtil.stripMetadata(source));
-        for (int commentPacketSize : new int[]{20, 254, 255, 256, 65024, 65025, 65026}) {
+        for (int commentPacketSize : new int[] {20, 254, 255, 256, 65024, 65025, 65026}) {
             byte[] comment = new byte[commentPacketSize - 20];
-            Arrays.fill(comment, (byte)'A');
+            Arrays.fill(comment, (byte) 'A');
             source = withComments(fixture("test.ogg"), new byte[0], comment);
             assertAudioUnchanged(source, OggUtil.stripMetadata(source));
         }
@@ -216,7 +216,7 @@ public class OggUtilTest {
     public void testInvalidInput() throws Exception {
         assertInvalid(new byte[0]);
         assertInvalid("not an ogg".getBytes(StandardCharsets.UTF_8));
-        for (String name : new String[]{"test.ogg", "opus-audio.ogg"}) {
+        for (String name : new String[] {"test.ogg", "opus-audio.ogg"}) {
             byte[] source = fixture(name);
             assertInvalid(Arrays.copyOf(source, source.length - 1));
             assertInvalid(Arrays.copyOf(source, 58));

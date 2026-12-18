@@ -1,10 +1,36 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci'))
 
 import cache_key
+import prune_caches
+
+
+class CacheMaintenanceTests(unittest.TestCase):
+    # Recognize the current composite and the previous inline key, but keep caches for unknown layouts.
+    def test_branch_cache_key(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = '.github/workflows/main-ci.yml'
+        action = '.github/actions/cache-dependencies/action.yml'
+        overrides = {}
+
+        def read_text(path, sha):
+            self.assertEqual('build', sha)
+            return overrides[path] if path in overrides else (root / path).read_text(encoding='utf-8')
+
+        api = mock.Mock()
+        api.read_text.side_effect = read_text
+        expected = cache_key.cache_key(lambda path: read_text(path, 'build'))
+        self.assertEqual(expected, prune_caches.branch_cache_key(api, 'build'))
+        overrides[action] = 'key: unknown'
+        self.assertIsNone(prune_caches.branch_cache_key(api, 'build'))
+        overrides[workflow] = 'key: ${{ runner.os }}-default-${{ steps.dcache-key.outputs.key }}'
+        self.assertEqual(expected, prune_caches.branch_cache_key(api, 'build'))
+        overrides[workflow] = 'uses: another-action'
+        self.assertIsNone(prune_caches.branch_cache_key(api, 'build'))
 
 
 class EditorLibraryDownloadTests(unittest.TestCase):

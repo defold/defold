@@ -34,7 +34,7 @@ import org.junit.Test;
 public class ModelBuffersTest {
     private Mesh.Builder mesh() {
         return Mesh.newBuilder().setAabbMin(Vector3.getDefaultInstance()).setAabbMax(Vector3.getDefaultInstance())
-                .addAllPositions(List.of(1.0f, 2.0f, 3.0f)).setIndices(ByteString.copyFrom(new byte[]{0, 0}));
+                .addAllPositions(List.of(1.0f, 2.0f, 3.0f)).setIndices(ByteString.copyFrom(new byte[] {0, 0}));
     }
 
     private MeshSet meshSet(Mesh mesh) {
@@ -66,7 +66,7 @@ public class ModelBuffersTest {
     }
 
     private byte[] compile(List<Mesh> meshes) {
-        return ModelImporterJni.CompileModelBuffers(meshes.stream().map(this::nativeMesh).toArray(Modelimporter.Mesh[]::new));
+        return ModelImporterJni.CompileModelBuffers(meshes.stream().map(this::nativeMesh).toArray(Modelimporter.Mesh[] ::new));
     }
 
     private ModelBuffers.Compiled compile(MeshSet source) {
@@ -76,7 +76,7 @@ public class ModelBuffersTest {
                 for (Mesh mesh : model.getMeshesList()) meshes.add(nativeMesh(mesh));
             }
         }
-        byte[] buffers = ModelImporterJni.CompileModelBuffers(meshes.toArray(Modelimporter.Mesh[]::new));
+        byte[] buffers = ModelImporterJni.CompileModelBuffers(meshes.toArray(Modelimporter.Mesh[] ::new));
         MeshSet.Builder indexed = source.toBuilder();
         int index = 0;
         for (List<Model.Builder> models : List.of(indexed.getModelsBuilderList(), indexed.getRawModelsBuilderList())) {
@@ -94,7 +94,7 @@ public class ModelBuffersTest {
     @Test
     public void staticLayout() {
         ByteBuffer data = ByteBuffer.wrap(compile(List.of(mesh().build()))).order(ByteOrder.LITTLE_ENDIAN);
-        assertArrayEquals(new byte[]{'D', 'M', 'M', 'B'}, Arrays.copyOf(data.array(), 4));
+        assertArrayEquals(new byte[] {'D', 'M', 'M', 'B'}, Arrays.copyOf(data.array(), 4));
         assertEquals(2, data.getInt(4));
         assertEquals(1, data.getInt(16));
         assertEquals(1, data.getInt(40));
@@ -114,10 +114,10 @@ public class ModelBuffersTest {
     @Test
     public void mixedLayouts() {
         Mesh skin = mesh().addAllWeights(List.of(0.75f, 0.25f, 0.0f, 0.0f))
-                .addAllBoneIndices(List.of(2, 7, 0, 0)).build();
+                    .addAllBoneIndices(List.of(2, 7, 0, 0)).build();
         Modelimporter.Mesh rigid = nativeMesh(mesh().build());
         Modelimporter.Mesh skinned = nativeMesh(skin);
-        ByteBuffer data = ByteBuffer.wrap(ModelImporterJni.CompileModelBuffers(new Modelimporter.Mesh[]{rigid, skinned})).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer data = ByteBuffer.wrap(ModelImporterJni.CompileModelBuffers(new Modelimporter.Mesh[] {rigid, skinned})).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(2, data.getInt(16));
         assertNotEquals(rigid.bufferIndex, skinned.bufferIndex);
         int range = 36 + skinned.bufferIndex * 28;
@@ -137,7 +137,7 @@ public class ModelBuffersTest {
     public void geometryIdentity() {
         Mesh first = mesh().build();
         Mesh second = first.toBuilder().setMaterialIndex(4).setMorphTargetTexture("/different.texturec")
-                .setMorphTargetCount(1).addMorphBaseWeights(0.5f).build();
+                    .setMorphTargetCount(1).addMorphBaseWeights(0.5f).build();
         var compiled = compile(meshSet(first));
         assertArrayEquals(compiled.data(), compile(meshSet(second)).data());
         assertFalse(Arrays.equals(compiled.data(), compile(List.of(first.toBuilder().setPositions(0, 2.0f).build()))));

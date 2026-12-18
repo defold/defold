@@ -132,7 +132,7 @@ public class GltfMountPointTest {
             System.arraycopy(Base64.getDecoder().decode(GEOMETRY_BUFFER_BASE64), 0, binary, 0, 42);
             System.arraycopy(png, 0, binary, 44, png.length);
             String embedded = source.replace(buffers, "\"buffers\":[{\"byteLength\":" + binary.length + "}]")
-                    .replace("\"buffer\":1,\"byteOffset\":0", "\"buffer\":0,\"byteOffset\":44");
+                        .replace("\"buffer\":1,\"byteOffset\":0", "\"buffer\":0,\"byteOffset\":44");
             assertFalse(embedded.equals(source));
             fileSystem.addFile("models/robot.glb", glbFromJson(embedded, binary));
             IResource image = fileSystem.get("models/robot.glb/images/BufferImage_0.ktx2");
@@ -163,7 +163,7 @@ public class GltfMountPointTest {
                 .replace("data:image/png;base64," + Base64.getEncoder().encodeToString(png), "data:;base64," + Base64.getEncoder().encodeToString(Ktx2TextureGeneratorTest.fixture("uastc")));
         fileSystem.addFile("models/robot.gltf", source.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
-        GltfMaterialResource material = (GltfMaterialResource)fileSystem.get("models/robot.gltf/materials/Paint_0.material");
+        GltfMaterialResource material = (GltfMaterialResource) fileSystem.get("models/robot.gltf/materials/Paint_0.material");
         assertSamplerBinding(material.getSamplerBindings(), "PbrMetallicRoughness_baseColorTexture", 0, 0, 1, "/models/robot.gltf/images/DataImage_0.ktx2");
         assertArrayEquals(Ktx2TextureGeneratorTest.fixture("uastc"), fileSystem.get("models/robot.gltf/images/DataImage_0.ktx2").getContent());
     }
@@ -176,9 +176,9 @@ public class GltfMountPointTest {
 
         IResource material = fileSystem.get("/models/robot.gltf/materials/Paint_0.material");
         assertTrue(material instanceof GltfMaterialResource);
-        assertEquals("models/robot.gltf", ((GltfResource)material).getSourceResource().getPath());
+        assertEquals("models/robot.gltf", ((GltfResource) material).getSourceResource().getPath());
 
-        GltfMeshResource mesh = (GltfMeshResource)fileSystem.get("models/robot.gltf/meshes/Body_0");
+        GltfMeshResource mesh = (GltfMeshResource) fileSystem.get("models/robot.gltf/meshes/Body_0");
         assertNotNull(mesh);
         assertEquals("models/robot.gltf", mesh.getSourceResource().getPath());
         assertEquals(GltfResource.Kind.MESH, mesh.getKind());
@@ -271,10 +271,10 @@ public class GltfMountPointTest {
         assertTrue(material instanceof GltfContainer.MaterialAsset);
         assertEquals("/nested/robot.gltf/materials/Paint_0.material", material.resourcePath());
         assertEquals("Paint", material.name());
-        GltfContainer.MaterialAsset materialAsset = (GltfContainer.MaterialAsset)material;
+        GltfContainer.MaterialAsset materialAsset = (GltfContainer.MaterialAsset) material;
         assertEquals("Paint", materialAsset.materialDesc().getName());
         assertEquals("/nested/external.png", materialAsset.samplerBindings()
-                .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
+                    .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
 
         var externalImage = extraction.externalImages().get(0);
         assertEquals("/nested/external.png", externalImage.resourcePath());
@@ -284,7 +284,7 @@ public class GltfMountPointTest {
 
         var embeddedImage = extraction.assets().get(1);
         byte[] firstRead = embeddedImage.content().toByteArray();
-        firstRead[0] = (byte)(firstRead[0] + 1);
+        firstRead[0] = (byte) (firstRead[0] + 1);
         assertArrayEquals(png, embeddedImage.content().toByteArray());
 
         try {
@@ -334,8 +334,8 @@ public class GltfMountPointTest {
             });
             assertTrue(inspected.diagnostics().isEmpty());
             assertTrue(extracted.diagnostics().isEmpty());
-            var inspectedMaterial = (GltfContainer.MaterialAsset)inspected.assets().get(0);
-            var extractedMaterial = (GltfContainer.MaterialAsset)extracted.assets().get(0);
+            var inspectedMaterial = (GltfContainer.MaterialAsset) inspected.assets().get(0);
+            var extractedMaterial = (GltfContainer.MaterialAsset) extracted.assets().get(0);
             var bindings = inspectedMaterial.samplerBindings();
             assertEquals(bindings, extractedMaterial.samplerBindings());
             assertSamplerBinding(bindings, "PbrMetallicRoughness_baseColorTexture",
@@ -362,18 +362,18 @@ public class GltfMountPointTest {
     @Test
     public void testInspectionKeepsMissingExternalImagesAndBindings() throws Exception {
         String source = withExternalImageBuffer(gltf("missing.png"), png.length)
-                .replace("data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64, "missing.bin");
+                    .replace("data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64, "missing.bin");
         for (String sourcePath : List.of("models/robot.gltf", "/models/robot.gltf")) {
             GltfContainer.Extraction extraction = GltfContainer.inspect(
                     new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)), sourcePath);
             assertTrue(extraction.diagnostics().isEmpty());
             assertEquals(4, extraction.assets().size());
-            GltfContainer.MaterialAsset material = (GltfContainer.MaterialAsset)extraction.assets().get(0);
+            GltfContainer.MaterialAsset material = (GltfContainer.MaterialAsset) extraction.assets().get(0);
             assertEquals(5, material.samplerBindings().size());
             assertEquals("/models/missing.png", extraction.externalImages().get(0).resourcePath());
-            GltfContainer.ImageAsset embedded = (GltfContainer.ImageAsset)extraction.assets().get(1);
+            GltfContainer.ImageAsset embedded = (GltfContainer.ImageAsset) extraction.assets().get(1);
             assertArrayEquals(png, embedded.content().toByteArray());
-            GltfContainer.ImageAsset buffer = (GltfContainer.ImageAsset)extraction.assets().get(2);
+            GltfContainer.ImageAsset buffer = (GltfContainer.ImageAsset) extraction.assets().get(2);
             assertEquals(new GltfContainer.ImageLocation("/models/image.bin", 0, png.length), buffer.location());
         }
     }
@@ -393,10 +393,10 @@ public class GltfMountPointTest {
             assertEquals(imageResourcePath, inspected.externalImages().get(0).resourcePath());
             assertEquals(List.of("/models/robot.gltf/materials/Paint_0.material", "/models/robot.gltf/images/DataImage_0.png", "/models/robot.gltf/images/BufferImage_0.png", "/models/robot.gltf/meshes/Body_0"),
                     inspected.assets().stream().map(GltfContainer.Asset::resourcePath).toList());
-            var material = (GltfContainer.MaterialAsset)inspected.assets().get(0);
+            var material = (GltfContainer.MaterialAsset) inspected.assets().get(0);
             assertEquals(imageResourcePath, material.samplerBindings().get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
             assertEquals(material.samplerBindings(),
-                    ((GltfContainer.MaterialAsset)extracted.assets().get(0)).samplerBindings());
+                    ((GltfContainer.MaterialAsset) extracted.assets().get(0)).samplerBindings());
         }
     }
 
@@ -417,9 +417,9 @@ public class GltfMountPointTest {
             assertTrue(extraction.diagnostics().isEmpty());
             assertEquals(1, extraction.assets().size());
             assertEquals((binary.length + 3) & ~3, stream.available());
-            GltfContainer.ImageLocation location = ((GltfContainer.ImageAsset)extraction.assets().get(0)).location();
+            GltfContainer.ImageLocation location = ((GltfContainer.ImageAsset) extraction.assets().get(0)).location();
             assertEquals("/models/image.glb", location.resourcePath());
-            assertArrayEquals(png, Arrays.copyOfRange(glb, (int)location.offset(), (int)(location.offset() + location.length())));
+            assertArrayEquals(png, Arrays.copyOfRange(glb, (int) location.offset(), (int) (location.offset() + location.length())));
         }
     }
 
@@ -471,14 +471,14 @@ public class GltfMountPointTest {
 
         IResource material = fileSystem.get("models/robot.glb/materials/Paint_0.material");
         assertTrue(material instanceof GltfMaterialResource);
-        assertEquals("models/robot.glb", ((GltfResource)material).getSourceResource().getPath());
+        assertEquals("models/robot.glb", ((GltfResource) material).getSourceResource().getPath());
 
-        GltfMeshResource mesh = (GltfMeshResource)fileSystem.get("models/robot.glb/meshes/Body_0");
+        GltfMeshResource mesh = (GltfMeshResource) fileSystem.get("models/robot.glb/meshes/Body_0");
         assertNotNull(mesh);
         assertEquals("Body", mesh.getName());
         assertFalse(mesh.isNameGenerated());
 
-        GltfImageResource image = (GltfImageResource)fileSystem.get("models/robot.glb/images/BufferImage_0.png");
+        GltfImageResource image = (GltfImageResource) fileSystem.get("models/robot.glb/images/BufferImage_0.png");
         assertNotNull(image);
         assertArrayEquals(png, image.getContent());
         assertEquals("buffer-view", image.getSourceKind());
@@ -503,7 +503,7 @@ public class GltfMountPointTest {
 
         for (String containerPath : list("models/named.gltf", "models/named.glb")) {
             String meshPath = containerPath + "/meshes/mymesh_0";
-            GltfMeshResource mesh = (GltfMeshResource)fileSystem.get(meshPath);
+            GltfMeshResource mesh = (GltfMeshResource) fileSystem.get(meshPath);
             assertNotNull(mesh);
             assertEquals(meshPath, mesh.getPath());
             assertEquals(0, mesh.getIndex());
@@ -643,7 +643,7 @@ public class GltfMountPointTest {
     @Test
     public void testGeneratedPbrMaterial() throws Exception {
         fileSystem.addMountPoint(mountPoint);
-        GltfMaterialResource resource = (GltfMaterialResource)fileSystem.get("models/robot.gltf/materials/Paint_0.material");
+        GltfMaterialResource resource = (GltfMaterialResource) fileSystem.get("models/robot.gltf/materials/Paint_0.material");
 
         MaterialDesc.Builder builder = MaterialDesc.newBuilder();
         TextFormat.merge(new String(resource.getContent(), StandardCharsets.UTF_8), builder);
@@ -699,7 +699,7 @@ public class GltfMountPointTest {
     @Test
     public void testMaterialSamplerBindingsFollowNativeTextureGraph() throws Exception {
         fileSystem.addMountPoint(mountPoint);
-        GltfMaterialResource resource = (GltfMaterialResource)fileSystem.get(
+        GltfMaterialResource resource = (GltfMaterialResource) fileSystem.get(
                 "models/robot.gltf/materials/Paint_0.material");
 
         Map<String, GltfContainer.SamplerBinding> bindings = resource.getSamplerBindings();
@@ -740,7 +740,7 @@ public class GltfMountPointTest {
 
         var extraction = GltfContainer.extract(source.getBytes(StandardCharsets.UTF_8), "models/robot.gltf",
                 (path, uri) -> { throw new AssertionError("Unexpected read: " + uri); });
-        var material = (GltfContainer.MaterialAsset)extraction.assets().get(0);
+        var material = (GltfContainer.MaterialAsset) extraction.assets().get(0);
         assertSamplerBinding(material.samplerBindings(), "PbrMetallicRoughness_baseColorTexture",
                 0, 0, 1, "/models/preferred.png");
         var preferred = extraction.externalImages().get(1);
@@ -761,7 +761,7 @@ public class GltfMountPointTest {
         fileSystem.addFile("models/untextured.gltf", untextured.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
-        GltfMaterialResource baseColorResource = (GltfMaterialResource)fileSystem.get(
+        GltfMaterialResource baseColorResource = (GltfMaterialResource) fileSystem.get(
                 "models/base-color-only.gltf/materials/Paint_0.material");
         MaterialDesc baseColorMaterial = baseColorResource.getMaterialDesc();
         assertEquals(1, baseColorMaterial.getSamplersCount());
@@ -789,7 +789,7 @@ public class GltfMountPointTest {
         assertEquals(Modelimporter.AlphaMode.ALPHA_MODE_BLEND, sourceMaterial.alphaMode);
         assertTrue(sourceMaterial.doubleSided);
 
-        GltfMaterialResource untexturedResource = (GltfMaterialResource)fileSystem.get(
+        GltfMaterialResource untexturedResource = (GltfMaterialResource) fileSystem.get(
                 "models/untextured.gltf/materials/Paint_0.material");
         MaterialDesc untexturedMaterial = untexturedResource.getMaterialDesc();
         assertEquals(0, untexturedMaterial.getSamplersCount());
@@ -824,11 +824,11 @@ public class GltfMountPointTest {
     @Test
     public void testVirtualResourcesAreReadOnlyAndProduceNormalOutputs() throws Exception {
         fileSystem.addMountPoint(mountPoint);
-        GltfResource resource = (GltfResource)fileSystem.get("models/robot.gltf/materials/Paint_0.material");
+        GltfResource resource = (GltfResource) fileSystem.get("models/robot.gltf/materials/Paint_0.material");
 
         byte[] firstRead = resource.getContent();
         byte original = firstRead[0];
-        firstRead[0] = (byte)(firstRead[0] + 1);
+        firstRead[0] = (byte) (firstRead[0] + 1);
         assertEquals(original, resource.getContent()[0]);
 
         assertSetContentFails(resource);
@@ -852,14 +852,14 @@ public class GltfMountPointTest {
         fileSystem.addFile("models/missing-image.gltf", gltf("missing.png").getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
         var container = mountPoint.getContainer("models/missing-image.gltf");
-        var material = (GltfMaterialResource)container.getResource("materials/Paint_0.material");
+        var material = (GltfMaterialResource) container.getResource("materials/Paint_0.material");
         assertNull(container.getResource("images/ExternalImage_0.png"));
         assertNotNull(container.getResource("images/DataImage_0.png"));
         assertNotNull(container.getResource("images/BufferImage_0.png"));
         assertTrue(container.getDiagnostics().isEmpty());
         assertEquals(5, material.getSamplerBindings().size());
         assertEquals("/models/missing.png", material.getSamplerBindings()
-                .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
+                    .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
         fileSystem.addFile("models/missing.png", png);
         assertSame(container, mountPoint.getContainer("models/missing-image.gltf"));
     }
@@ -867,7 +867,7 @@ public class GltfMountPointTest {
     @Test
     public void testUnsupportedImageProducesDiagnostic() throws Exception {
         String unsupported = gltf("data:image/webp;base64," + Base64.getEncoder().encodeToString(png))
-                .replaceFirst("image/png", "image/webp");
+                    .replaceFirst("image/png", "image/webp");
         fileSystem.addFile("models/unsupported.gltf", unsupported.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
@@ -895,27 +895,27 @@ public class GltfMountPointTest {
     public void testJpegImageUsesJpgVirtualExtension() throws Exception {
         byte[] jpeg = createJpeg(0xff8844);
         String jpegSource = gltf("data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg))
-                .replaceFirst("image/png", "image/jpeg");
+                    .replaceFirst("image/png", "image/jpeg");
         fileSystem.addFile("models/jpeg.gltf", jpegSource.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
-        GltfImageResource image = (GltfImageResource)mountPoint.get("models/jpeg.gltf/images/ExternalImage_0.jpg");
+        GltfImageResource image = (GltfImageResource) mountPoint.get("models/jpeg.gltf/images/ExternalImage_0.jpg");
         assertNotNull(image);
         assertArrayEquals(jpeg, image.getContent());
         assertEquals("image/jpeg", image.getMimeType());
-        GltfMaterialResource material = (GltfMaterialResource)mountPoint.get(
+        GltfMaterialResource material = (GltfMaterialResource) mountPoint.get(
                 "models/jpeg.gltf/materials/Paint_0.material");
         assertEquals("/models/jpeg.gltf/images/ExternalImage_0.jpg", material.getSamplerBindings()
-                .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
+                    .get("PbrMetallicRoughness_baseColorTexture").imageResourcePath());
     }
 
     @Test
     public void testEmbeddedImageMimeTypeIsInferredFromBytes() throws Exception {
         var source = gltf("data:;base64," + Base64.getEncoder().encodeToString(png))
-                .replaceFirst(",\"mimeType\":\"image/png\"", "");
+                    .replaceFirst(",\"mimeType\":\"image/png\"", "");
         fileSystem.addFile("models/inferred-mime.gltf", source.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
-        var image = (GltfImageResource)mountPoint.get("models/inferred-mime.gltf/images/ExternalImage_0.png");
+        var image = (GltfImageResource) mountPoint.get("models/inferred-mime.gltf/images/ExternalImage_0.png");
         assertNotNull(image);
         assertArrayEquals(png, image.getContent());
         assertEquals("image/png", image.getMimeType());
@@ -926,11 +926,11 @@ public class GltfMountPointTest {
         String payload = Base64.getEncoder().encodeToString(png);
         String encodedPayload = payload.replace("=", "%3D");
         String source = gltf("external.png")
-                .replace("data:image/png;base64," + payload, "data:image/png;base64," + encodedPayload);
+                    .replace("data:image/png;base64," + payload, "data:image/png;base64," + encodedPayload);
         fileSystem.addFile("models/percent-data.gltf", source.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
-        GltfImageResource image = (GltfImageResource)mountPoint.get("models/percent-data.gltf/images/DataImage_0.png");
+        GltfImageResource image = (GltfImageResource) mountPoint.get("models/percent-data.gltf/images/DataImage_0.png");
         assertNotNull(image);
         assertArrayEquals(png, image.getContent());
         assertEquals("image/png", image.getMimeType());
@@ -945,7 +945,7 @@ public class GltfMountPointTest {
         mountPoint.walk("", new FileSystemWalker(), results);
         assertTrue(results.contains("models/live.gltf/materials/Paint_0.material"));
 
-        GltfMaterialResource first = (GltfMaterialResource)mountPoint.get("models/live.gltf/materials/Paint_0.material");
+        GltfMaterialResource first = (GltfMaterialResource) mountPoint.get("models/live.gltf/materials/Paint_0.material");
         assertEquals("Paint", first.getMaterialDesc().getName());
 
         fileSystem.get("models/live.gltf").remove();
@@ -963,7 +963,7 @@ public class GltfMountPointTest {
         mountPoint.walk("", new FileSystemWalker(), results);
         assertTrue(results.contains("models/live.gltf/materials/Chrome_0.material"));
 
-        GltfMaterialResource second = (GltfMaterialResource)mountPoint.get("models/live.gltf/materials/Chrome_0.material");
+        GltfMaterialResource second = (GltfMaterialResource) mountPoint.get("models/live.gltf/materials/Chrome_0.material");
         assertNotSame(first, second);
         assertEquals("Paint", first.getMaterialDesc().getName());
         assertEquals("Chrome", second.getMaterialDesc().getName());
@@ -1083,7 +1083,7 @@ public class GltfMountPointTest {
         fileSystem.addFile("models/external-buffer.gltf", externalBuffer.getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
-        GltfImageResource image = (GltfImageResource)mountPoint.get(
+        GltfImageResource image = (GltfImageResource) mountPoint.get(
                 "models/external-buffer.gltf/images/BufferImage_0.png");
         assertNotNull(image);
         assertArrayEquals(png, image.getContent());
@@ -1093,7 +1093,7 @@ public class GltfMountPointTest {
     @Test
     public void testExtractionSkipsExternalGeometryWhenResolvingImages() throws Exception {
         String source = withExternalImageBuffer(gltf("external.png"), png.length)
-                .replace("data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64, "geometry.bin");
+                    .replace("data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64, "geometry.bin");
         byte[] sourceBytes = source.getBytes(StandardCharsets.UTF_8);
 
         for (byte[] geometry : new byte[][] {Base64.getDecoder().decode(GEOMETRY_BUFFER_BASE64), new byte[1], null}) {
@@ -1127,14 +1127,14 @@ public class GltfMountPointTest {
         writeIntBigEndian(oversizedHeader, 20, 100000);
         CRC32 crc = new CRC32();
         crc.update(oversizedHeader, 12, 17);
-        writeIntBigEndian(oversizedHeader, 29, (int)crc.getValue());
+        writeIntBigEndian(oversizedHeader, 29, (int) crc.getValue());
 
         fileSystem.addFile("models/oversized-header.png", oversizedHeader);
         fileSystem.addFile("models/oversized-image.gltf",
                 gltf("data:image/png;base64," + Base64.getEncoder().encodeToString(oversizedHeader)).getBytes(StandardCharsets.UTF_8));
         fileSystem.addMountPoint(mountPoint);
 
-        GltfImageResource image = (GltfImageResource)mountPoint.get("models/oversized-image.gltf/images/ExternalImage_0.png");
+        GltfImageResource image = (GltfImageResource) mountPoint.get("models/oversized-image.gltf/images/ExternalImage_0.png");
         assertNotNull(image);
         assertEquals(100000, image.getWidth());
         assertEquals(100000, image.getHeight());
@@ -1184,7 +1184,7 @@ public class GltfMountPointTest {
         fileSystem.addFile("models/robot.gltf", updatedGltf.getBytes(StandardCharsets.UTF_8));
         GltfContainer sourceUpdated = mountPoint.getContainer("models/robot.gltf");
         assertNotSame(imageRestored, sourceUpdated);
-        GltfMaterialResource material = (GltfMaterialResource)sourceUpdated.getResource("materials/Chrome_0.material");
+        GltfMaterialResource material = (GltfMaterialResource) sourceUpdated.getResource("materials/Chrome_0.material");
         assertEquals("Chrome", material.getMaterialDesc().getName());
     }
 
@@ -1206,7 +1206,7 @@ public class GltfMountPointTest {
     private GltfImageResource imageResource(String pathName) {
         IResource resource = fileSystem.get("models/robot.gltf/images/" + pathName + ".png");
         assertTrue(resource instanceof GltfImageResource);
-        return (GltfImageResource)resource;
+        return (GltfImageResource) resource;
     }
 
     private static List<String> meshPaths(GltfContainer container) {
@@ -1294,8 +1294,8 @@ public class GltfMountPointTest {
     }
 
     private static void assertSamplerBinding(
-            Map<String, GltfContainer.SamplerBinding> bindings, String samplerName,
-            int materialIndex, int textureIndex, int imageIndex, String imageResourcePath) {
+        Map<String, GltfContainer.SamplerBinding> bindings, String samplerName,
+        int materialIndex, int textureIndex, int imageIndex, String imageResourcePath) {
         GltfContainer.SamplerBinding binding = bindings.get(samplerName);
         assertNotNull(binding);
         assertEquals(samplerName, binding.samplerName());
@@ -1322,10 +1322,10 @@ public class GltfMountPointTest {
     }
 
     private static void writeIntBigEndian(byte[] bytes, int offset, int value) {
-        bytes[offset] = (byte)(value >>> 24);
-        bytes[offset + 1] = (byte)(value >>> 16);
-        bytes[offset + 2] = (byte)(value >>> 8);
-        bytes[offset + 3] = (byte)value;
+        bytes[offset] = (byte) (value >>> 24);
+        bytes[offset + 1] = (byte) (value >>> 16);
+        bytes[offset + 2] = (byte) (value >>> 8);
+        bytes[offset + 3] = (byte) value;
     }
 
     private String withExternalImageBuffer(String source, int declaredLength) {
@@ -1336,13 +1336,13 @@ public class GltfMountPointTest {
 
     private static String withoutMaterialTextureSlots(String source, boolean keepBaseColorTexture) {
         String result = source
-                .replace(",\"metallicRoughnessTexture\":{\"index\":1}", "")
-                .replace("\"normalTexture\":{\"index\":1,\"scale\":0.75},", "")
-                .replace("\"occlusionTexture\":{\"index\":2,\"strength\":0.5},", "")
-                .replace("\"emissiveTexture\":{\"index\":3},", "");
+                    .replace(",\"metallicRoughnessTexture\":{\"index\":1}", "")
+                    .replace("\"normalTexture\":{\"index\":1,\"scale\":0.75},", "")
+                    .replace("\"occlusionTexture\":{\"index\":2,\"strength\":0.5},", "")
+                    .replace("\"emissiveTexture\":{\"index\":3},", "");
         return keepBaseColorTexture
-                ? result
-                : result.replace(",\"baseColorTexture\":{\"index\":0}", "");
+            ? result
+            : result.replace(",\"baseColorTexture\":{\"index\":0}", "");
     }
 
     private static void assertSetContentFails(IResource resource) throws Exception {
@@ -1380,40 +1380,40 @@ public class GltfMountPointTest {
     private String gltf(String externalImageUri) {
         String pngBase64 = Base64.getEncoder().encodeToString(png);
         return "{"
-                + "\"asset\":{\"version\":\"2.0\"},"
-                + "\"scene\":0,"
-                + "\"scenes\":[{\"nodes\":[0]}],"
-                + "\"nodes\":[{\"mesh\":0,\"name\":\"Node0\"}],"
-                + "\"meshes\":[{\"name\":\"Body\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],"
-                + "\"buffers\":["
-                + "{\"uri\":\"data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64 + "\",\"byteLength\":42},"
-                + "{\"uri\":\"data:application/octet-stream;base64," + pngBase64 + "\",\"byteLength\":" + png.length + "}],"
-                + "\"bufferViews\":["
-                + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
-                + "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},"
-                + "{\"buffer\":1,\"byteOffset\":0,\"byteLength\":" + png.length + "}],"
-                + "\"accessors\":["
-                + "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
-                + "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
-                + "\"samplers\":[{\"name\":\"NearestSampler\",\"wrapS\":33071,\"wrapT\":33648,\"minFilter\":9984,\"magFilter\":9728}],"
-                + "\"images\":["
-                + "{\"name\":\"ExternalImage\",\"uri\":\"" + externalImageUri + "\",\"mimeType\":\"image/png\"},"
-                + "{\"name\":\"DataImage\",\"uri\":\"data:image/png;base64," + pngBase64 + "\"},"
-                + "{\"name\":\"BufferImage\",\"bufferView\":2,\"mimeType\":\"image/png\"}],"
-                + "\"textures\":["
-                + "{\"name\":\"ExternalTexture\",\"sampler\":0,\"source\":0},"
-                + "{\"name\":\"DataTexture\",\"sampler\":0,\"source\":1},"
-                + "{\"name\":\"BufferTexture\",\"sampler\":0,\"source\":2},"
-                + "{\"name\":\"ExternalAgain\",\"sampler\":0,\"source\":0}],"
-                + "\"materials\":[{"
-                + "\"name\":\"Paint\","
-                + "\"pbrMetallicRoughness\":{"
-                + "\"baseColorFactor\":[0.25,0.5,0.75,1],\"metallicFactor\":0.6,\"roughnessFactor\":0.4,"
-                + "\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":1}},"
-                + "\"normalTexture\":{\"index\":1,\"scale\":0.75},"
-                + "\"occlusionTexture\":{\"index\":2,\"strength\":0.5},"
-                + "\"emissiveTexture\":{\"index\":3},\"emissiveFactor\":[0.1,0.2,0.3],"
-                + "\"alphaMode\":\"BLEND\",\"doubleSided\":true}]}";
+            + "\"asset\":{\"version\":\"2.0\"},"
+            + "\"scene\":0,"
+            + "\"scenes\":[{\"nodes\":[0]}],"
+            + "\"nodes\":[{\"mesh\":0,\"name\":\"Node0\"}],"
+            + "\"meshes\":[{\"name\":\"Body\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],"
+            + "\"buffers\":["
+            + "{\"uri\":\"data:application/octet-stream;base64," + GEOMETRY_BUFFER_BASE64 + "\",\"byteLength\":42},"
+            + "{\"uri\":\"data:application/octet-stream;base64," + pngBase64 + "\",\"byteLength\":" + png.length + "}],"
+            + "\"bufferViews\":["
+            + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            + "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},"
+            + "{\"buffer\":1,\"byteOffset\":0,\"byteLength\":" + png.length + "}],"
+            + "\"accessors\":["
+            + "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+            + "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+            + "\"samplers\":[{\"name\":\"NearestSampler\",\"wrapS\":33071,\"wrapT\":33648,\"minFilter\":9984,\"magFilter\":9728}],"
+            + "\"images\":["
+            + "{\"name\":\"ExternalImage\",\"uri\":\"" + externalImageUri + "\",\"mimeType\":\"image/png\"},"
+            + "{\"name\":\"DataImage\",\"uri\":\"data:image/png;base64," + pngBase64 + "\"},"
+            + "{\"name\":\"BufferImage\",\"bufferView\":2,\"mimeType\":\"image/png\"}],"
+            + "\"textures\":["
+            + "{\"name\":\"ExternalTexture\",\"sampler\":0,\"source\":0},"
+            + "{\"name\":\"DataTexture\",\"sampler\":0,\"source\":1},"
+            + "{\"name\":\"BufferTexture\",\"sampler\":0,\"source\":2},"
+            + "{\"name\":\"ExternalAgain\",\"sampler\":0,\"source\":0}],"
+            + "\"materials\":[{"
+            + "\"name\":\"Paint\","
+            + "\"pbrMetallicRoughness\":{"
+            + "\"baseColorFactor\":[0.25,0.5,0.75,1],\"metallicFactor\":0.6,\"roughnessFactor\":0.4,"
+            + "\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":1}},"
+            + "\"normalTexture\":{\"index\":1,\"scale\":0.75},"
+            + "\"occlusionTexture\":{\"index\":2,\"strength\":0.5},"
+            + "\"emissiveTexture\":{\"index\":3},\"emissiveFactor\":[0.1,0.2,0.3],"
+            + "\"alphaMode\":\"BLEND\",\"doubleSided\":true}]}";
     }
 
     private static String meshMetadataGltf(String... names) {
@@ -1430,20 +1430,20 @@ public class GltfMountPointTest {
         }
 
         return "{"
-                + "\"asset\":{\"version\":\"2.0\"},"
-                + "\"scene\":0,"
-                + "\"scenes\":[{\"nodes\":[0]}],"
-                + "\"nodes\":[{\"mesh\":0}],"
-                + "\"meshes\":[" + meshes + "],"
-                + "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
-                + GEOMETRY_BUFFER_BASE64 + "\",\"byteLength\":42}],"
-                + "\"bufferViews\":["
-                + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
-                + "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
-                + "\"accessors\":["
-                + "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
-                + "\"min\":[0,0,0],\"max\":[1,1,0]},"
-                + "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]}";
+            + "\"asset\":{\"version\":\"2.0\"},"
+            + "\"scene\":0,"
+            + "\"scenes\":[{\"nodes\":[0]}],"
+            + "\"nodes\":[{\"mesh\":0}],"
+            + "\"meshes\":[" + meshes + "],"
+            + "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+            + GEOMETRY_BUFFER_BASE64 + "\",\"byteLength\":42}],"
+            + "\"bufferViews\":["
+            + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            + "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+            + "\"accessors\":["
+            + "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+            + "\"min\":[0,0,0],\"max\":[1,1,0]},"
+            + "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]}";
     }
 
     private static String jsonString(String value) {
@@ -1509,7 +1509,7 @@ public class GltfMountPointTest {
         glb.putInt(0x4e4f534a);
         glb.put(jsonBytes);
         while (glb.position() < 20 + paddedJsonLength) {
-            glb.put((byte)' ');
+            glb.put((byte) ' ');
         }
         glb.putInt(paddedGeometryLength);
         glb.putInt(0x004e4942);

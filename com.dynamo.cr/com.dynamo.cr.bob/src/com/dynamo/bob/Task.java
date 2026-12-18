@@ -255,8 +255,7 @@ public class Task {
      * @param keys A set of keys to add
      */
     private void updateDigestWithExtraCacheKeys(MessageDigest digest, Set<String> keys) {
-        if (keys.isEmpty())
-        {
+        if (keys.isEmpty()) {
             return;
         }
         List<String> sortedKeys = new ArrayList<String>(keys);
@@ -294,5 +293,4 @@ public class Task {
     public Task getProductOf() {
         return productOf;
     }
-
 }

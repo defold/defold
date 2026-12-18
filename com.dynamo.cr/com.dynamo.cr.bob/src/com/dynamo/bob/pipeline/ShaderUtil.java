@@ -35,25 +35,23 @@ import com.dynamo.bob.pipeline.antlr.glsl.GLSLLexer;
 public class ShaderUtil {
     public static class Common {
         // Used in editor
-        public static final int     MAX_ARRAY_SAMPLERS                   = 8;
+        public static final int MAX_ARRAY_SAMPLERS = 8;
 
-        public static final Pattern regexUniformKeywordPattern           = Pattern.compile("((?<keyword>uniform)\\s+|(?<layout>layout\\s*\\(.*\\n*.*\\)\\s*)\\s+|(?<precision>lowp|mediump|highp)\\s+)*(?<type>\\S+)\\s+(?<identifier>\\S+)\\s*(?<any>.*)\\s*;");
+        public static final Pattern regexUniformKeywordPattern = Pattern.compile("((?<keyword>uniform)\\s+|(?<layout>layout\\s*\\(.*\\n*.*\\)\\s*)\\s+|(?<precision>lowp|mediump|highp)\\s+)*(?<type>\\S+)\\s+(?<identifier>\\S+)\\s*(?<any>.*)\\s*;");
         public static final Pattern regexUniformBlockBeginKeywordPattern = Pattern.compile("((?<keyword>uniform)\\s+|(?<layout>layout\\s*\\(.*\\n*.*\\)\\s*)\\s+)*(?<type>\\S+)(?<any>.*)");
-        public static String        includeDirectiveReplaceBaseStr       = "[^\\S\r\n]?\\s*\\#include\\s+(?:<%s>|\"%s\")";
-        public static String        includeDirectiveBaseStr              = "^\\s*\\#include\\s+(?:<(?<pathbrackets>[^\"<>|\b]+)>|\"(?<pathquotes>[^\"<>|\b]+)\")\\s*(?://.*)?$";
-        public static final Pattern includeDirectivePattern              = Pattern.compile(includeDirectiveBaseStr);
-        public static final Pattern arrayArraySamplerPattern             = Pattern.compile("^\\s*uniform(?<qualifier>.*)sampler2DArray\\s+(?<uniform>\\w+);$");
-        public static final Pattern regexVersionStringPattern            = Pattern.compile("^\\h*#\\h*version\\h+(?<version>\\d+)(\\h+(?<profile>\\S+))?\\h*\\r?\\n");
+        public static String includeDirectiveReplaceBaseStr = "[^\\S\r\n]?\\s*\\#include\\s+(?:<%s>|\"%s\")";
+        public static String includeDirectiveBaseStr = "^\\s*\\#include\\s+(?:<(?<pathbrackets>[^\"<>|\b]+)>|\"(?<pathquotes>[^\"<>|\b]+)\")\\s*(?://.*)?$";
+        public static final Pattern includeDirectivePattern = Pattern.compile(includeDirectiveBaseStr);
+        public static final Pattern arrayArraySamplerPattern = Pattern.compile("^\\s*uniform(?<qualifier>.*)sampler2DArray\\s+(?<uniform>\\w+);$");
+        public static final Pattern regexVersionStringPattern = Pattern.compile("^\\h*#\\h*version\\h+(?<version>\\d+)(\\h+(?<profile>\\S+))?\\h*\\r?\\n");
 
-        public static class GLSLShaderInfo
-        {
-            public int    version;
+        public static class GLSLShaderInfo {
+            public int version;
             public String profile;
         }
 
-        public static class GLSLCompileResult
-        {
-            public String         source;
+        public static class GLSLCompileResult {
+            public String source;
             public String[]       arraySamplers = new String[0];
             public SPIRVReflector reflector = new SPIRVReflector();
 
@@ -69,22 +67,20 @@ public class ShaderUtil {
             }
         }
 
-        public static GLSLShaderInfo getShaderInfo(String source)
-        {
+        public static GLSLShaderInfo getShaderInfo(String source) {
             GLSLShaderInfo info = null;
             Matcher versionMatcher = regexVersionStringPattern.matcher(source.substring(0, Math.min(source.length(), 128)));
             if (versionMatcher.find()) {
-                info                 = new GLSLShaderInfo();
+                info = new GLSLShaderInfo();
                 String shaderVersion = versionMatcher.group("version");
                 String shaderProfile = versionMatcher.group("profile");
-                info.version         = Integer.parseInt(shaderVersion);
-                info.profile         = shaderProfile == null ? "" : shaderProfile;
+                info.version = Integer.parseInt(shaderVersion);
+                info.profile = shaderProfile == null ? "" : shaderProfile;
             }
             return info;
         }
 
-        public static String stripComments(String source)
-        {
+        public static String stripComments(String source) {
             CharStream stream = CharStreams.fromString(source);
             GLSLLexer lexer = new GLSLLexer(stream);
             CommonTokenStream tokens = new CommonTokenStream(lexer, GLSLLexer.COMMENTS);
@@ -98,8 +94,7 @@ public class ShaderUtil {
                         // Insert a new line instead of each line of the multiline comment
                         int linesInComment = token.getText().split("\r\n|\r|\n").length - 1;
                         rewriter.replace(token, System.lineSeparator().repeat(linesInComment));
-                    }
-                    else {
+                    } else {
                         rewriter.delete(token);
                     }
                 }
@@ -123,8 +118,8 @@ public class ShaderUtil {
         }
 
         public static String compileGLSL(String shaderSource, ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage,
-                                         boolean isDebug, boolean useLatestFeatures, boolean splitTextureSamplers,
-                                         Shaderc.ShaderPrecision defaultFloatPrecision, Shaderc.ShaderPrecision defaultIntPrecision) throws CompileExceptionError {
+                boolean isDebug, boolean useLatestFeatures, boolean splitTextureSamplers,
+                Shaderc.ShaderPrecision defaultFloatPrecision, Shaderc.ShaderPrecision defaultIntPrecision) throws CompileExceptionError {
 
             ByteArrayOutputStream os = new ByteArrayOutputStream();
             PrintWriter writer = new PrintWriter(os);
@@ -157,15 +152,15 @@ public class ShaderUtil {
             boolean gles;
 
             if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM430) {
-                version       = 430;
-                gles          = false;
+                version = 430;
+                gles = false;
                 gles3Standard = true;
             } else {
-                gles = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 ||
-                       shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300;
+                gles = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300;
 
-                gles3Standard = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300 ||
-                                shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330;
+                gles3Standard = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300
+                        || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330;
 
                 if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300) {
                     version = 300;
@@ -225,39 +220,39 @@ public class ShaderUtil {
         }
 
         private static class ShaderDataTypeConversionEntry {
-            public String                    asStr;
+            public String asStr;
             public ShaderDesc.ShaderDataType asDataType;
             public ShaderDataTypeConversionEntry(String str, ShaderDesc.ShaderDataType dataType) {
-                this.asStr      = str;
+                this.asStr = str;
                 this.asDataType = dataType;
             }
         }
 
         private static final ArrayList<ShaderDataTypeConversionEntry> shaderDataTypeConversionLut = new ArrayList<>(Arrays.asList(
-                new ShaderDataTypeConversionEntry("int",            ShaderDesc.ShaderDataType.SHADER_TYPE_INT),
-                new ShaderDataTypeConversionEntry("uint",           ShaderDesc.ShaderDataType.SHADER_TYPE_UINT),
-                new ShaderDataTypeConversionEntry("float",          ShaderDesc.ShaderDataType.SHADER_TYPE_FLOAT),
-                new ShaderDataTypeConversionEntry("vec2",           ShaderDesc.ShaderDataType.SHADER_TYPE_VEC2),
-                new ShaderDataTypeConversionEntry("vec3",           ShaderDesc.ShaderDataType.SHADER_TYPE_VEC3),
-                new ShaderDataTypeConversionEntry("vec4",           ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4),
-                new ShaderDataTypeConversionEntry("mat2",           ShaderDesc.ShaderDataType.SHADER_TYPE_MAT2),
-                new ShaderDataTypeConversionEntry("mat3",           ShaderDesc.ShaderDataType.SHADER_TYPE_MAT3),
-                new ShaderDataTypeConversionEntry("mat4",           ShaderDesc.ShaderDataType.SHADER_TYPE_MAT4),
-                new ShaderDataTypeConversionEntry("sampler2D",      ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D),
-                new ShaderDataTypeConversionEntry("sampler3D",      ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER3D),
-                new ShaderDataTypeConversionEntry("samplerCube",    ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_CUBE),
+                new ShaderDataTypeConversionEntry("int", ShaderDesc.ShaderDataType.SHADER_TYPE_INT),
+                new ShaderDataTypeConversionEntry("uint", ShaderDesc.ShaderDataType.SHADER_TYPE_UINT),
+                new ShaderDataTypeConversionEntry("float", ShaderDesc.ShaderDataType.SHADER_TYPE_FLOAT),
+                new ShaderDataTypeConversionEntry("vec2", ShaderDesc.ShaderDataType.SHADER_TYPE_VEC2),
+                new ShaderDataTypeConversionEntry("vec3", ShaderDesc.ShaderDataType.SHADER_TYPE_VEC3),
+                new ShaderDataTypeConversionEntry("vec4", ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4),
+                new ShaderDataTypeConversionEntry("mat2", ShaderDesc.ShaderDataType.SHADER_TYPE_MAT2),
+                new ShaderDataTypeConversionEntry("mat3", ShaderDesc.ShaderDataType.SHADER_TYPE_MAT3),
+                new ShaderDataTypeConversionEntry("mat4", ShaderDesc.ShaderDataType.SHADER_TYPE_MAT4),
+                new ShaderDataTypeConversionEntry("sampler2D", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D),
+                new ShaderDataTypeConversionEntry("sampler3D", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER3D),
+                new ShaderDataTypeConversionEntry("samplerCube", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER_CUBE),
                 new ShaderDataTypeConversionEntry("sampler2DArray", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY),
-                new ShaderDataTypeConversionEntry("ubo",            ShaderDesc.ShaderDataType.SHADER_TYPE_UNIFORM_BUFFER),
-                new ShaderDataTypeConversionEntry("uvec2",          ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC2),
-                new ShaderDataTypeConversionEntry("uvec3",          ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC3),
-                new ShaderDataTypeConversionEntry("uvec4",          ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC4),
-                new ShaderDataTypeConversionEntry("texture2D",      ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D),
+                new ShaderDataTypeConversionEntry("ubo", ShaderDesc.ShaderDataType.SHADER_TYPE_UNIFORM_BUFFER),
+                new ShaderDataTypeConversionEntry("uvec2", ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC2),
+                new ShaderDataTypeConversionEntry("uvec3", ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC3),
+                new ShaderDataTypeConversionEntry("uvec4", ShaderDesc.ShaderDataType.SHADER_TYPE_UVEC4),
+                new ShaderDataTypeConversionEntry("texture2D", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D),
                 new ShaderDataTypeConversionEntry("texture2DArray", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY),
-                new ShaderDataTypeConversionEntry("textureCube",    ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE_CUBE),
-                new ShaderDataTypeConversionEntry("utexture2D",     ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D),
-                new ShaderDataTypeConversionEntry("uimage2D",       ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D),
-                new ShaderDataTypeConversionEntry("image2D",        ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D),
-                new ShaderDataTypeConversionEntry("sampler",        ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER)
+                new ShaderDataTypeConversionEntry("textureCube", ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE_CUBE),
+                new ShaderDataTypeConversionEntry("utexture2D", ShaderDesc.ShaderDataType.SHADER_TYPE_UTEXTURE2D),
+                new ShaderDataTypeConversionEntry("uimage2D", ShaderDesc.ShaderDataType.SHADER_TYPE_UIMAGE2D),
+                new ShaderDataTypeConversionEntry("image2D", ShaderDesc.ShaderDataType.SHADER_TYPE_IMAGE2D),
+                new ShaderDataTypeConversionEntry("sampler", ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER)
             ));
 
         public static ShaderDesc.ShaderDataType stringTypeToShaderType(String typeAsString) {
@@ -289,8 +284,8 @@ public class ShaderUtil {
         }
 
         public static boolean isRequired(ShaderDesc.Language shaderLanguage) {
-            return shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM120 ||
-                   shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100;
+            return shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM120
+                || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100;
         }
 
         public static String samplerNameToSliceSamplerName(String samplerName, int slice) {
@@ -306,19 +301,19 @@ public class ShaderUtil {
             ArrayList<String> arraySamplers = new ArrayList<String>();
             ArrayList<String> shaderBody = new ArrayList<>();
 
-            String arrayReplaceTextureRegex  = "texture2DArray\\s*\\((([^,]+)),\\s*";
-            String uniformArrayFormat        = "uniform %s sampler2D %s_%d;";
+            String arrayReplaceTextureRegex = "texture2DArray\\s*\\((([^,]+)),\\s*";
+            String uniformArrayFormat = "uniform %s sampler2D %s_%d;";
 
             Scanner scanner = new Scanner(shaderSource);
             while (scanner.hasNextLine()) {
                 String line = scanner.nextLine();
                 Matcher samplerMatcher = Common.arrayArraySamplerPattern.matcher(line);
 
-                if(samplerMatcher.find()) {
+                if (samplerMatcher.find()) {
                     String uniformName = samplerMatcher.group("uniform");
-                    String qualifier   = samplerMatcher.group("qualifier");
+                    String qualifier = samplerMatcher.group("qualifier");
 
-                    for (int i=0; i < maxPageCount; i++) {
+                    for (int i = 0; i < maxPageCount; i++) {
                         String pageUniform = String.format(uniformArrayFormat, qualifier, uniformName, i);
                         shaderBody.add(pageUniform);
                     }
@@ -336,15 +331,15 @@ public class ShaderUtil {
             }
 
             String shaderBodyStr = String.join("\n", shaderBody);
-            shaderBodyStr        = shaderBodyStr.replaceAll(arrayReplaceTextureRegex, "texture2DArray_$1(");
+            shaderBodyStr = shaderBodyStr.replaceAll(arrayReplaceTextureRegex, "texture2DArray_$1(");
 
             for (String samplerName : arraySamplers) {
                 String texture2DReplaceTextureRegex = String.format("\\b%s\\s*\\(\\s*%s\\s*,", textureLookup, Pattern.quote(samplerName));
                 String texture2DReplaceTextureReplacement = String.format("texture2DArray_%s(", samplerName);
-                shaderBodyStr = shaderBodyStr.replaceAll(texture2DReplaceTextureRegex,  texture2DReplaceTextureReplacement);
+                shaderBodyStr = shaderBodyStr.replaceAll(texture2DReplaceTextureRegex, texture2DReplaceTextureReplacement);
             }
 
-            result.source        = shaderBodyStr + "\n";
+            result.source = shaderBodyStr + "\n";
             result.arraySamplers = arraySamplers.toArray(new String[0]);
 
             return result;
@@ -388,29 +383,29 @@ public class ShaderUtil {
             public String output = "";
         }
 
-        private static final String[] opaqueUniformTypesPrefix    = { "sampler", "image", "atomic_uint", "texture2D", "utexture2D", "uimage2D" };
+        private static final String[] opaqueUniformTypesPrefix = { "sampler", "image", "atomic_uint", "texture2D", "utexture2D", "uimage2D" };
         private static final Pattern regexPrecisionKeywordPattern = Pattern.compile("(?<keyword>precision)\\s+(?<precision>lowp|mediump|highp)\\s+(?<type>float|int)\\s*;");
-        private static final Pattern regexFragDataArrayPattern    = Pattern.compile("gl_FragData\\[(?<index>\\d+)\\]");
-        private static final Pattern regexCombinedSamplerPattern  = Pattern.compile("^sampler(?<type>Cube|2DArray|2D|3D)$");
+        private static final Pattern regexFragDataArrayPattern = Pattern.compile("gl_FragData\\[(?<index>\\d+)\\]");
+        private static final Pattern regexCombinedSamplerPattern = Pattern.compile("^sampler(?<type>Cube|2DArray|2D|3D)$");
 
         private static final String[][] vsKeywordReps = {{"varying", "out"}, {"attribute", "in"}, {"texture2D", "texture"}, {"texture2DArray", "texture"}, {"textureCube", "texture"}};
         private static final String[][] fsKeywordReps = {{"varying", "in"}, {"texture2D", "texture"}, {"texture2DArray", "texture"}, {"textureCube", "texture"}};
 
         private static final String dmEngineGeneratedRep = "_DMENGINE_GENERATED_";
 
-        private static final String glUBRep                     = dmEngineGeneratedRep + "UB_";
-        private static final String glUBRepVs                   = glUBRep + "VS_";
-        private static final String glUBRepFs                   = glUBRep + "FS_";
-        private static final String glVertexIDKeyword           = "gl_VertexID";
-        private static final String glFragColorKeyword          = "gl_FragColor";
-        private static final String glFragDataKeyword           = "gl_FragData";
-        private static final String glVertexIDRep               = "gl_VertexIndex";
-        private static final String glFragColorRep              = dmEngineGeneratedRep + glFragColorKeyword;
-        private static final String glFragColorAttrRep          = "\n%sout vec4 " + glFragColorRep + "%s;\n";
+        private static final String glUBRep = dmEngineGeneratedRep + "UB_";
+        private static final String glUBRepVs = glUBRep + "VS_";
+        private static final String glUBRepFs = glUBRep + "FS_";
+        private static final String glVertexIDKeyword = "gl_VertexID";
+        private static final String glFragColorKeyword = "gl_FragColor";
+        private static final String glFragDataKeyword = "gl_FragData";
+        private static final String glVertexIDRep = "gl_VertexIndex";
+        private static final String glFragColorRep = dmEngineGeneratedRep + glFragColorKeyword;
+        private static final String glFragColorAttrRep = "\n%sout vec4 " + glFragColorRep + "%s;\n";
         private static final String glFragColorAttrLayoutPrefix = "layout(location = %d) ";
         private static boolean isOpaqueType(String type) {
-            for( String opaqueTypePrefix : opaqueUniformTypesPrefix) {
-                if(type.startsWith(opaqueTypePrefix)) {
+            for (String opaqueTypePrefix : opaqueUniformTypesPrefix) {
+                if (type.startsWith(opaqueTypePrefix)) {
                     return true;
                 }
             }
@@ -420,7 +415,7 @@ public class ShaderUtil {
         public static Result transformTextureUniforms(String input) throws CompileExceptionError {
             Result result = new Result();
 
-            if(input.isEmpty()) {
+            if (input.isEmpty()) {
                 return result;
             }
 
@@ -430,23 +425,22 @@ public class ShaderUtil {
             ArrayList<String[]> lineReplacements = new ArrayList<>();
             String[] inputLines = input.split("\\r?\\n");
 
-            for(String line : inputLines) {
+            for (String line : inputLines) {
 
-                if(line.contains("uniform"))
-                {
+                if (line.contains("uniform")) {
                     Matcher uniformMatcher = Common.regexUniformKeywordPattern.matcher(line);
 
                     if (uniformMatcher.find()) {
                         String keyword = uniformMatcher.group("keyword");
 
-                        if(keyword != null) {
-                            String layout     = uniformMatcher.group("layout");
-                            String type       = uniformMatcher.group("type");
+                        if (keyword != null) {
+                            String layout = uniformMatcher.group("layout");
+                            String type = uniformMatcher.group("type");
                             String identifier = uniformMatcher.group("identifier");
 
                             if (isOpaqueType(type)) {
                                 Matcher combinedSamplerMatcher = regexCombinedSamplerPattern.matcher(type);
-                                if(combinedSamplerMatcher.find()) { // Use the separated sampler/texture
+                                if (combinedSamplerMatcher.find()) { // Use the separated sampler/texture
                                     String lines = "";
                                     String samplerType = combinedSamplerMatcher.group("type");
                                     lines += line.replaceAll("\\b" + type + "\\b", "texture" + samplerType) + System.lineSeparator();
@@ -462,7 +456,7 @@ public class ShaderUtil {
                     }
                 }
 
-                for(String[] replace : lineReplacements) {
+                for (String[] replace : lineReplacements) {
                     line = line.replaceAll(replace[0], replace[1]);
                 }
                 output.add(line + System.lineSeparator());
@@ -477,7 +471,7 @@ public class ShaderUtil {
         public static Result transform(String input, ShaderDesc.ShaderType shaderType, String targetProfile, int targetVersion, boolean useLatestFeatures, boolean splitTextureSamplers, Shaderc.ShaderPrecision defaultFloatPrecision, Shaderc.ShaderPrecision defaultIntPrecision) throws CompileExceptionError {
             Result result = new Result();
 
-            if(input.isEmpty()) {
+            if (input.isEmpty()) {
                 return result;
             }
 
@@ -512,7 +506,7 @@ public class ShaderUtil {
 
             // Patch qualifiers (reserved keywords so word boundary replacement is safe)
             String[][] keywordReps = (shaderType == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) ? vsKeywordReps : fsKeywordReps;
-            for ( String[] keywordRep : keywordReps) {
+            for (String[] keywordRep : keywordReps) {
                 input = input.replaceAll("\\b" + keywordRep[0] + "\\b", keywordRep[1]);
             }
 
@@ -529,18 +523,15 @@ public class ShaderUtil {
             boolean output_glFragColor = input.contains(glFragColorKeyword);
             boolean output_glFragData = input.contains(glFragDataKeyword);
 
-            if (output_glFragColor)
-            {
+            if (output_glFragColor) {
                 input = input.replaceAll("\\b" + glFragColorKeyword + "\\b", glFragColorRep + "_0");
             }
 
-            if (output_glFragData)
-            {
+            if (output_glFragData) {
                 input = input.replaceAll("\\b" + glFragDataKeyword + "\\[(\\d+)\\]", glFragColorRep + "_$1");
             }
 
-            if (useLatestFeatures && output_glVertexID)
-            {
+            if (useLatestFeatures && output_glVertexID) {
                 input = input.replaceAll("\\b" + glVertexIDKeyword + "\\b", glVertexIDRep);
             }
 
@@ -549,7 +540,7 @@ public class ShaderUtil {
             // Find the first non directive line
             Pattern directiveLinePattern = Pattern.compile("^\\s*(#|//).*");
             int patchLineIndex = 0;
-            for(String line : inputLines) {
+            for (String line : inputLines) {
                 line = line.trim();
                 if (line.startsWith("#line")) { // The next line is where the used code starts
                     break;
@@ -570,20 +561,19 @@ public class ShaderUtil {
 
             // Multi-instance patching
             int ubIndex = 0;
-            for(String line : inputLines) {
+            for (String line : inputLines) {
 
-                if(line.contains("uniform") && useLatestFeatures)
-                {
+                if (line.contains("uniform") && useLatestFeatures) {
                     Matcher uniformMatcher = Common.regexUniformKeywordPattern.matcher(line);
 
                     if (uniformMatcher.find()) {
                         String keyword = uniformMatcher.group("keyword");
-                        if(keyword != null) {
-                            String layout     = uniformMatcher.group("layout");
-                            String precision  = uniformMatcher.group("precision");
-                            String type       = uniformMatcher.group("type");
+                        if (keyword != null) {
+                            String layout = uniformMatcher.group("layout");
+                            String precision = uniformMatcher.group("precision");
+                            String type = uniformMatcher.group("type");
                             String identifier = uniformMatcher.group("identifier");
-                            String any        = uniformMatcher.group("any");
+                            String any = uniformMatcher.group("any");
 
                             if (layout == null) {
                                 layout = "layout(set=" + layoutSet + ")";
@@ -594,7 +584,7 @@ public class ShaderUtil {
 
                                 if (splitTextureSamplers) {
                                     Matcher combinedSamplerMatcher = regexCombinedSamplerPattern.matcher(type);
-                                    if(combinedSamplerMatcher.find()) { // Use the separated sampler/texture
+                                    if (combinedSamplerMatcher.find()) { // Use the separated sampler/texture
                                         String lines = "";
                                         String samplerType = combinedSamplerMatcher.group("type");
                                         lines += layout + " " + line.replaceAll("\\b" + type + "\\b", "texture" + samplerType) + System.lineSeparator();
@@ -612,18 +602,18 @@ public class ShaderUtil {
                                     line = layout + " " + line;
                                 }
                             } else {
-                                line = "\n" + layout + " " + keyword + " " + ubBase + ubIndex++ + " { " +
-                                (precision == null ? "" : (precision + " ")) + type + " " + identifier + " " + (any == null ? "" : (any + " ")) + "; };";
+                                line = "\n" + layout + " " + keyword + " " + ubBase + ubIndex++ + " { "
+                                        + (precision == null ? "" : (precision + " ")) + type + " " + identifier + " " + (any == null ? "" : (any + " ")) + "; };";
                             }
                         }
                     } else {
                         Matcher uniforBlockBeginMatcher = Common.regexUniformBlockBeginKeywordPattern.matcher(line);
                         if (uniforBlockBeginMatcher.find()) {
                             String keyword = uniforBlockBeginMatcher.group("keyword");
-                            if(keyword != null) {
+                            if (keyword != null) {
                                 String layout = uniforBlockBeginMatcher.group("layout");
-                                String type   = uniforBlockBeginMatcher.group("type");
-                                String any    = uniforBlockBeginMatcher.group("any");
+                                String type = uniforBlockBeginMatcher.group("type");
+                                String any = uniforBlockBeginMatcher.group("any");
 
                                 boolean blockScopeBegin = line.contains("{");
 
@@ -635,20 +625,19 @@ public class ShaderUtil {
                             }
                         }
                     }
-                }
-                else if (line.contains("precision")) {
+                } else if (line.contains("precision")) {
                     // Check if precision keyword present and store index if so, for post patch tasks
                     Matcher precisionMatcher = regexPrecisionKeywordPattern.matcher(line);
-                    if(precisionMatcher.find()) {
+                    if (precisionMatcher.find()) {
                         String type = precisionMatcher.group("type");
-                        if(type.equals("float")) {
+                        if (type.equals("float")) {
                             floatPrecisionIndex = output.size();
                         } else if (type.equals("int")) {
                             intPrecisionIndex = output.size();
                         }
                     }
                 }
-                for( String[] replace : lineReplacements) {
+                for (String[] replace : lineReplacements) {
                     line = line.replaceAll(replace[0], replace[1]);
                 }
                 output.add(line + System.lineSeparator());
@@ -657,17 +646,17 @@ public class ShaderUtil {
             // Post patching
             if (shaderType == ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT) {
                 // if we have patched glFragColor
-                if(output_glFragColor || output_glFragData) {
+                if (output_glFragColor || output_glFragData) {
 
                     boolean isEsTargetProfile = targetProfile.equals("es");
 
                     // insert precision if not found, as it is mandatory for out attributes
-                    if(floatPrecisionIndex < 0 && isEsTargetProfile) {
+                    if (floatPrecisionIndex < 0 && isEsTargetProfile) {
                         String floatPrecision = defaultFloatPrecision == Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP ? "highp" : "mediump";
                         String floatPrecisionAttrRep = "precision " + floatPrecision + " float;\n";
                         output.add(patchLineIndex++, floatPrecisionAttrRep);
                     }
-                    if(intPrecisionIndex < 0 && isEsTargetProfile) {
+                    if (intPrecisionIndex < 0 && isEsTargetProfile) {
                         String intPrecision = defaultIntPrecision == Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP ? "highp" : "mediump";
                         String intPrecisionAttrRep = "precision " + intPrecision + " int;\n";
                         output.add(patchLineIndex++, intPrecisionAttrRep);
@@ -677,8 +666,7 @@ public class ShaderUtil {
                     for (int i = 0; i < maxColorOutputs; i++) {
                         String colorOutputLayoutPrefix = "";
                         // For ES targets we need to add a layout specification for the outputs
-                        if (isEsTargetProfile && maxColorOutputs > 1)
-                        {
+                        if (isEsTargetProfile && maxColorOutputs > 1) {
                             colorOutputLayoutPrefix = String.format(glFragColorAttrLayoutPrefix, i);
                         }
                         output.add(patchLineIndex++, String.format(glFragColorAttrRep, colorOutputLayoutPrefix, "_" + i));

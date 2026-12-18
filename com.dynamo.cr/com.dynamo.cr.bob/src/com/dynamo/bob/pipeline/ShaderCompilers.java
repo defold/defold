@@ -38,10 +38,10 @@ public class ShaderCompilers {
     public static final String SHADER_ADAPTER_DX12 = "dx12";
 
     public static boolean usesGlesShaderLanguages(Platform platform) {
-        return platform.matchesOS(OS.OS_ID_ANDROID) ||
-               platform.matchesOS(OS.OS_ID_WEB) ||
-               platform.matchesOS(OS.OS_ID_IOS) ||
-               (platform.isLinux() && platform.getArch().equals("arm64"));
+        return platform.matchesOS(OS.OS_ID_ANDROID)
+            || platform.matchesOS(OS.OS_ID_WEB)
+            || platform.matchesOS(OS.OS_ID_IOS)
+            || (platform.isLinux() && platform.getArch().equals("arm64"));
     }
 
     public static List<String> getDefaultShaderAdapters(Platform platform) {
@@ -73,17 +73,17 @@ public class ShaderCompilers {
     }
 
     private static int readU32LE(byte[] data, int offset) {
-        return (data[offset] & 0xff) |
-               ((data[offset + 1] & 0xff) << 8) |
-               ((data[offset + 2] & 0xff) << 16) |
-               ((data[offset + 3] & 0xff) << 24);
+        return (data[offset] & 0xff)
+            | ((data[offset + 1] & 0xff) << 8)
+            | ((data[offset + 2] & 0xff) << 16)
+            | ((data[offset + 3] & 0xff) << 24);
     }
 
     private static boolean chunkFourCCEquals(byte[] data, int offset, String fourCC) {
-        return data[offset] == (byte) fourCC.charAt(0) &&
-               data[offset + 1] == (byte) fourCC.charAt(1) &&
-               data[offset + 2] == (byte) fourCC.charAt(2) &&
-               data[offset + 3] == (byte) fourCC.charAt(3);
+        return data[offset] == (byte) fourCC.charAt(0)
+            && data[offset + 1] == (byte) fourCC.charAt(1)
+            && data[offset + 2] == (byte) fourCC.charAt(2)
+            && data[offset + 3] == (byte) fourCC.charAt(3);
     }
 
     private static boolean containsAscii(byte[] data, int begin, int end, String needle) {
@@ -116,8 +116,8 @@ public class ShaderCompilers {
         // D3DCompiler stores input signatures in DXBC ISGN/ISG1 chunks. We only
         // need to know whether the pixel shader consumes gl_FragCoord, which is
         // represented as an SV_Position input semantic in that chunk.
-        if (shaderData.length < 32 ||
-            !chunkFourCCEquals(shaderData, 0, "DXBC")) {
+        if (shaderData.length < 32
+                || !chunkFourCCEquals(shaderData, 0, "DXBC")) {
             return false;
         }
 
@@ -132,8 +132,8 @@ public class ShaderCompilers {
             if (chunkOffset < 0 || chunkOffset + 8 > shaderData.length) {
                 continue;
             }
-            if (!chunkFourCCEquals(shaderData, chunkOffset, "ISGN") &&
-                !chunkFourCCEquals(shaderData, chunkOffset, "ISG1")) {
+            if (!chunkFourCCEquals(shaderData, chunkOffset, "ISGN")
+                    && !chunkFourCCEquals(shaderData, chunkOffset, "ISG1")) {
                 continue;
             }
 
@@ -150,6 +150,7 @@ public class ShaderCompilers {
 
         return false;
     }
+
     public static class CommonShaderCompiler implements IShaderCompiler {
         private final Platform platform;
         private final ShaderCompilePipeline.Options baseOptions;
@@ -215,13 +216,13 @@ public class ShaderCompilers {
             return shaderLanguages;
         }
 
-        private static void validateModules(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> descs) throws CompileExceptionError{
+        private static void validateModules(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> descs) throws CompileExceptionError {
             if (descs.isEmpty())
                 throw new CompileExceptionError("No shader modules");
 
-            int vsCount=0, fsCount=0, computeCount=0;
+            int vsCount = 0, fsCount = 0, computeCount = 0;
             for (ShaderCompilePipeline.ShaderModuleDesc desc : descs) {
-                switch(desc.type) {
+                switch (desc.type) {
                     case SHADER_TYPE_COMPUTE -> computeCount++;
                     case SHADER_TYPE_VERTEX -> vsCount++;
                     case SHADER_TYPE_FRAGMENT -> fsCount++;
@@ -233,8 +234,8 @@ public class ShaderCompilers {
         }
 
         private static boolean shaderLanguageRequiresSplitTextureSamplers(ShaderDesc.Language shaderLanguage) {
-            return shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL ||
-                   shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60;
+            return shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL
+                || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60;
         }
 
         public ShaderProgramBuilder.ShaderCompileResult compile(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> shaderModules, String resourceOutputPath, CompileOptions compileOptions) throws IOException, CompileExceptionError {
@@ -268,8 +269,8 @@ public class ShaderCompilers {
             opts.glslEsDefaultIntPrecision = compileOptions.glslEsDefaultIntPrecision;
 
             for (ShaderDesc.Language shaderLanguage : shaderLanguages) {
-                opts.splitTextureSamplers |= shaderLanguageRequiresSplitTextureSamplers(shaderLanguage) &&
-                                             shaderLanguage != ShaderDesc.Language.LANGUAGE_HLSL_60;
+                opts.splitTextureSamplers |= shaderLanguageRequiresSplitTextureSamplers(shaderLanguage)
+                        && shaderLanguage != ShaderDesc.Language.LANGUAGE_HLSL_60;
             }
 
             ShaderCompilePipeline pipeline = null;
@@ -281,115 +282,115 @@ public class ShaderCompilers {
                 EnumSet<ShaderDesc.ShaderType> shaderTypes = EnumSet.noneOf(ShaderDesc.ShaderType.class);
                 Shaderc.HLSLRootSignature hlslRootSignature = null;
 
-            for (ShaderDesc.Language shaderLanguage : shaderLanguages) {
+                for (ShaderDesc.Language shaderLanguage : shaderLanguages) {
 
-                boolean arrayTextureFallbackRequired = ShaderUtil.VariantTextureArrayFallback.isRequired(shaderLanguage);
+                    boolean arrayTextureFallbackRequired = ShaderUtil.VariantTextureArrayFallback.isRequired(shaderLanguage);
 
-                boolean isHLSL = shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60;
-                boolean create_hlsl_root_signature = isHLSL &&
-                    opts.hLSLOutputMode != Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
-                List<Shaderc.ShaderCompileResult> compiled_shaders = new ArrayList<>();
-                List<ShaderDesc.ShaderType> compiled_shader_types = new ArrayList<>();
-                List<Boolean> compiled_shader_variant_flags = new ArrayList<>();
+                    boolean isHLSL = shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60;
+                    boolean create_hlsl_root_signature = isHLSL
+                            && opts.hLSLOutputMode != Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
+                    List<Shaderc.ShaderCompileResult> compiled_shaders = new ArrayList<>();
+                    List<ShaderDesc.ShaderType> compiled_shader_types = new ArrayList<>();
+                    List<Boolean> compiled_shader_variant_flags = new ArrayList<>();
 
-                for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
+                    for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
 
-                    boolean variantTextureArray = false;
-                    Shaderc.ShaderCompileResult crossCompileResult = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
+                        boolean variantTextureArray = false;
+                        Shaderc.ShaderCompileResult crossCompileResult = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
 
-                    shaderTypes.add(shaderModule.type);
+                        shaderTypes.add(shaderModule.type);
 
-                    if (arrayTextureFallbackRequired) {
-                        ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(new String(crossCompileResult.data), compileOptions.maxPageCount, shaderLanguage);
-                        if (variantCompileResult != null && variantCompileResult.arraySamplers.length > 0) {
-                            crossCompileResult.data = variantCompileResult.source.getBytes();
-                            variantTextureArray = true;
+                        if (arrayTextureFallbackRequired) {
+                            ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(new String(crossCompileResult.data), compileOptions.maxPageCount, shaderLanguage);
+                            if (variantCompileResult != null && variantCompileResult.arraySamplers.length > 0) {
+                                crossCompileResult.data = variantCompileResult.source.getBytes();
+                                variantTextureArray = true;
+                            }
+                        }
+
+                        compiled_shaders.add(crossCompileResult);
+                        compiled_shader_types.add(shaderModule.type);
+                        compiled_shader_variant_flags.add(variantTextureArray);
+                    }
+
+                    boolean hLSLMoveSVPositionToFront = false;
+                    // Stage interfaces must agree even when source output skips binary root signatures.
+                    if (isHLSL && !isComputeType && compiled_shaders.size() > 1) {
+                        int fragmentShaderIndex = compiled_shader_types.indexOf(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+                        if (fragmentShaderIndex >= 0 && hLSLShaderHasSVPositionInput(compiled_shaders.get(fragmentShaderIndex).data, opts.hLSLOutputMode)) {
+                            hLSLMoveSVPositionToFront = true;
+                            for (int i = 0; i < compiled_shaders.size(); ++i) {
+                                Shaderc.ShaderCompileResult recompiledShader = pipeline.crossCompile(compiled_shader_types.get(i), shaderLanguage, null, true);
+                                compiled_shaders.set(i, recompiledShader);
+                            }
                         }
                     }
 
-                    compiled_shaders.add(crossCompileResult);
-                    compiled_shader_types.add(shaderModule.type);
-                    compiled_shader_variant_flags.add(variantTextureArray);
-                }
-
-                boolean hLSLMoveSVPositionToFront = false;
-                // Stage interfaces must agree even when source output skips binary root signatures.
-                if (isHLSL && !isComputeType && compiled_shaders.size() > 1) {
-                    int fragmentShaderIndex = compiled_shader_types.indexOf(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
-                    if (fragmentShaderIndex >= 0 && hLSLShaderHasSVPositionInput(compiled_shaders.get(fragmentShaderIndex).data, opts.hLSLOutputMode)) {
-                        hLSLMoveSVPositionToFront = true;
-                        for (int i = 0; i < compiled_shaders.size(); ++i) {
-                            Shaderc.ShaderCompileResult recompiledShader = pipeline.crossCompile(compiled_shader_types.get(i), shaderLanguage, null, true);
-                            compiled_shaders.set(i, recompiledShader);
-                        }
-                    }
-                }
-
-                if (create_hlsl_root_signature) {
-                    hlslRootSignature = pipeline.createRootSignature(shaderLanguage, compiled_shaders);
-                    if (hlslRootSignature == null) {
-                        throw new CompileExceptionError("Failed to create HLSL root signature: native merge returned null");
-                    }
-                    if (hlslRootSignature.lastError != null && !hlslRootSignature.lastError.isEmpty()) {
-                        throw new CompileExceptionError("Failed to create HLSL root signature: " + hlslRootSignature.lastError);
-                    }
-
-                    // Xbox precompiled validation compares runtime root signature against each emplaced shader signature.
-                    // Recompile all stages with the merged signature so both blobs carry the same emplaced signature.
-                    boolean recompileWithMergedRootSignature = platform != Platform.X86_64Win32;
-                    if (recompileWithMergedRootSignature && compiled_shaders.size() > 1 && hlslRootSignature.hLSLRootSignature != null && hlslRootSignature.hLSLRootSignature.length > 0) {
-                        String mergedRootSignatureText = ShadercJni.HLSLRootSignatureToString(hlslRootSignature.hLSLRootSignature);
-                        if (mergedRootSignatureText == null || mergedRootSignatureText.isEmpty()) {
-                            throw new CompileExceptionError("Failed to convert merged HLSL root signature to text for shared-root-signature recompile");
-                        }
-                        if (platform == Platform.X86_64Win32) {
-                            mergedRootSignatureText = Win32ShaderCompiler.ensureInputAssemblerRootFlag(mergedRootSignatureText);
-                        }
-
-                        for (int i = 0; i < shaderModules.size(); ++i) {
-                            ShaderCompilePipeline.ShaderModuleDesc shaderModule = shaderModules.get(i);
-                            Shaderc.ShaderCompileResult recompiledShader = pipeline.crossCompile(shaderModule.type, shaderLanguage, mergedRootSignatureText, hLSLMoveSVPositionToFront);
-                            recompiledShader.hLSLRootSignature = hlslRootSignature.hLSLRootSignature;
-                            compiled_shaders.set(i, recompiledShader);
-                        }
-
+                    if (create_hlsl_root_signature) {
                         hlslRootSignature = pipeline.createRootSignature(shaderLanguage, compiled_shaders);
                         if (hlslRootSignature == null) {
-                            throw new CompileExceptionError("Failed to create HLSL root signature after shared-root-signature recompile");
+                            throw new CompileExceptionError("Failed to create HLSL root signature: native merge returned null");
                         }
                         if (hlslRootSignature.lastError != null && !hlslRootSignature.lastError.isEmpty()) {
-                            throw new CompileExceptionError("Failed to create HLSL root signature after shared-root-signature recompile: " + hlslRootSignature.lastError);
+                            throw new CompileExceptionError("Failed to create HLSL root signature: " + hlslRootSignature.lastError);
+                        }
+
+                        // Xbox precompiled validation compares runtime root signature against each emplaced shader signature.
+                        // Recompile all stages with the merged signature so both blobs carry the same emplaced signature.
+                        boolean recompileWithMergedRootSignature = platform != Platform.X86_64Win32;
+                        if (recompileWithMergedRootSignature && compiled_shaders.size() > 1 && hlslRootSignature.hLSLRootSignature != null && hlslRootSignature.hLSLRootSignature.length > 0) {
+                            String mergedRootSignatureText = ShadercJni.HLSLRootSignatureToString(hlslRootSignature.hLSLRootSignature);
+                            if (mergedRootSignatureText == null || mergedRootSignatureText.isEmpty()) {
+                                throw new CompileExceptionError("Failed to convert merged HLSL root signature to text for shared-root-signature recompile");
+                            }
+                            if (platform == Platform.X86_64Win32) {
+                                mergedRootSignatureText = Win32ShaderCompiler.ensureInputAssemblerRootFlag(mergedRootSignatureText);
+                            }
+
+                            for (int i = 0; i < shaderModules.size(); ++i) {
+                                ShaderCompilePipeline.ShaderModuleDesc shaderModule = shaderModules.get(i);
+                                Shaderc.ShaderCompileResult recompiledShader = pipeline.crossCompile(shaderModule.type, shaderLanguage, mergedRootSignatureText, hLSLMoveSVPositionToFront);
+                                recompiledShader.hLSLRootSignature = hlslRootSignature.hLSLRootSignature;
+                                compiled_shaders.set(i, recompiledShader);
+                            }
+
+                            hlslRootSignature = pipeline.createRootSignature(shaderLanguage, compiled_shaders);
+                            if (hlslRootSignature == null) {
+                                throw new CompileExceptionError("Failed to create HLSL root signature after shared-root-signature recompile");
+                            }
+                            if (hlslRootSignature.lastError != null && !hlslRootSignature.lastError.isEmpty()) {
+                                throw new CompileExceptionError("Failed to create HLSL root signature after shared-root-signature recompile: " + hlslRootSignature.lastError);
+                            }
+                        }
+                    }
+
+                    // Build shader descs after root signature merge so any patched HLSL blobs are preserved.
+                    for (int i = 0; i < compiled_shaders.size(); ++i) {
+                        Shaderc.ShaderCompileResult compiledShader = compiled_shaders.get(i);
+                        ShaderDesc.ShaderType compiledShaderType = compiled_shader_types.get(i);
+                        boolean variantTextureArray = compiled_shader_variant_flags.get(i);
+
+                        ShaderDesc.Shader.Builder builder = ShaderProgramBuilder.makeShaderBuilder(compiledShader, shaderLanguage, compiledShaderType);
+                        shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
+
+                        if (variantTextureArray) {
+                            builder.setVariantTextureArray(true);
                         }
                     }
                 }
 
-                // Build shader descs after root signature merge so any patched HLSL blobs are preserved.
-                for (int i = 0; i < compiled_shaders.size(); ++i) {
-                    Shaderc.ShaderCompileResult compiledShader = compiled_shaders.get(i);
-                    ShaderDesc.ShaderType compiledShaderType = compiled_shader_types.get(i);
-                    boolean variantTextureArray = compiled_shader_variant_flags.get(i);
+                ShaderProgramBuilder.ShaderCompileResult compileResult = new ShaderProgramBuilder.ShaderCompileResult();
+                compileResult.shaderBuildResults = shaderBuildResults;
+                compileResult.setShaderSourcePaths(shaderModules);
 
-                    ShaderDesc.Shader.Builder builder = ShaderProgramBuilder.makeShaderBuilder(compiledShader, shaderLanguage, compiledShaderType);
-                    shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
-
-                    if (variantTextureArray) {
-                        builder.setVariantTextureArray(true);
-                    }
+                for (ShaderDesc.ShaderType type : shaderTypes) {
+                    compileResult.reflectors.add(pipeline.getReflectionData(type));
                 }
-            }
 
-            ShaderProgramBuilder.ShaderCompileResult compileResult = new ShaderProgramBuilder.ShaderCompileResult();
-            compileResult.shaderBuildResults = shaderBuildResults;
-            compileResult.setShaderSourcePaths(shaderModules);
+                ShaderProgramBuilder.buildVisibleInstanceProgram(resourceOutputPath, shaderModules, opts,
+                        pipeline, shaderLanguages, shaderTypes, compileResult);
 
-            for (ShaderDesc.ShaderType type : shaderTypes) {
-                compileResult.reflectors.add(pipeline.getReflectionData(type));
-            }
-
-            ShaderProgramBuilder.buildVisibleInstanceProgram(resourceOutputPath, shaderModules, opts,
-                pipeline, shaderLanguages, shaderTypes, compileResult);
-
-            compileResult.hlslRootSignature = hlslRootSignature != null ? hlslRootSignature.hLSLRootSignature : null;
+                compileResult.hlslRootSignature = hlslRootSignature != null ? hlslRootSignature.hLSLRootSignature : null;
 
                 return compileResult;
             } finally {
@@ -417,9 +418,9 @@ public class ShaderCompilers {
         } else if (platform == Platform.X86_64Win32 || platform == Platform.X86_64Linux) {
             shaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
             shaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM430); // Compute
-        } else if (platform == Platform.Arm64Linux || platform == Platform.Armv7Android || platform == Platform.Arm64Android ||
-                platform == Platform.X86_64Android ||
-                platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb) {
+        } else if (platform == Platform.Arm64Linux || platform == Platform.Armv7Android || platform == Platform.Arm64Android
+                || platform == Platform.X86_64Android
+                || platform == Platform.WasmWeb || platform == Platform.WasmPthreadWeb) {
             shaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
             shaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
         }

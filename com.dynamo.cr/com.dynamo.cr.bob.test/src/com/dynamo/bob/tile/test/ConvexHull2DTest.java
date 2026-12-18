@@ -60,9 +60,9 @@ public class ConvexHull2DTest {
         ConvexHull2D.PointF[] pointsf = ConvexHull2D.imageConvexHullCorners(mask, width, height, targetCount);
         Point[] points = new Point[pointsf.length];
         for (int i = 0; i < pointsf.length; ++i) {
-            double x = (pointsf[i].x + 0.5) * (double)width;
-            double y = (pointsf[i].y + 0.5) * (double)height;
-            points[i] = new Point((int)x, (int)y);
+            double x = (pointsf[i].x + 0.5) * (double) width;
+            double y = (pointsf[i].y + 0.5) * (double) height;
+            points[i] = new Point((int) x, (int) y);
         }
         return new HashSet<Point>(Arrays.asList(points));
     }
@@ -160,17 +160,17 @@ public class ConvexHull2DTest {
     private static void plotTexelARGB(byte[] data, int width, int height, int x, int y, int r, int g, int b, int a) {
         final int bytes_per_pixel = 4;
         int index = y * height * bytes_per_pixel + x * bytes_per_pixel;
-        data[index+0] = (byte)a;
-        data[index+1] = (byte)r;
-        data[index+2] = (byte)g;
-        data[index+3] = (byte)b;
+        data[index + 0] = (byte) a;
+        data[index + 1] = (byte) r;
+        data[index + 2] = (byte) g;
+        data[index + 3] = (byte) b;
     }
 
     private static BufferedImage getTestImage(byte[] data, int width, int height) {
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         IntBuffer intBuf = ByteBuffer.wrap(data)
-                                     .order(ByteOrder.LITTLE_ENDIAN)
-                                     .asIntBuffer();
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .asIntBuffer();
         int[] array = new int[intBuf.remaining()];
         intBuf.get(array);
         image.setRGB(0, 0, width, height, array, 0, width);
@@ -189,7 +189,7 @@ public class ConvexHull2DTest {
         for (ConvexHull2D.PointF p : points) {
             double dx = point.getX() - p.getX();
             double dy = point.getY() - p.getY();
-            if ( (dx*dx+dy*dy) < 0.001 ) {
+            if ((dx * dx + dy * dy) < 0.001) {
                 return true;
             }
         }
@@ -198,7 +198,7 @@ public class ConvexHull2DTest {
 
 
     private ConvexHull2D.PointF sub(ConvexHull2D.PointF a, ConvexHull2D.PointF b) {
-        return new ConvexHull2D.PointF(b.getX()-a.getX(), b.getY()-a.getY());
+        return new ConvexHull2D.PointF(b.getX() - a.getX(), b.getY() - a.getY());
     }
 
     private double simpleCross(ConvexHull2D.PointF a, ConvexHull2D.PointF b) {
@@ -226,18 +226,18 @@ public class ConvexHull2DTest {
         offset = 0;
         data = createImageBytes(width, height);
 
-        plotTexelARGB(data, width, height,       offset  ,        offset , 1,2,3,4);
-        plotTexelARGB(data, width, height, width-offset-1, height-offset-1, 1,2,3,4);
-        plotTexelARGB(data, width, height,       offset  , height-offset-1, 1,2,3,4);
-        plotTexelARGB(data, width, height, width-offset-1,        offset , 1,2,3,4);
+        plotTexelARGB(data, width, height, offset, offset, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, width - offset - 1, height - offset - 1, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, offset, height - offset - 1, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, width - offset - 1, offset, 1, 2, 3, 4);
         image = getTestImage(data, width, height);
 
         points = ConvexHull2D.imageConvexHullCorners(getImageAlpha(image), width, height, 4);
 
         assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.5, -0.5)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.5,  0.5)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF( 0.5, -0.5)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF( 0.5,  0.5)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.5, 0.5)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(0.5, -0.5)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(0.5, 0.5)));
 
         // *****************************************************************************************
         width = 64;
@@ -245,18 +245,18 @@ public class ConvexHull2DTest {
         offset = 16;
         data = createImageBytes(width, height);
 
-        plotTexelARGB(data, width, height,       offset  ,        offset , 1,2,3,4);
-        plotTexelARGB(data, width, height, width-offset-1, height-offset-1, 1,2,3,4);
-        plotTexelARGB(data, width, height,       offset  , height-offset-1, 1,2,3,4);
-        plotTexelARGB(data, width, height, width-offset-1,        offset , 1,2,3,4);
+        plotTexelARGB(data, width, height, offset, offset, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, width - offset - 1, height - offset - 1, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, offset, height - offset - 1, 1, 2, 3, 4);
+        plotTexelARGB(data, width, height, width - offset - 1, offset, 1, 2, 3, 4);
         image = getTestImage(data, width, height);
 
         points = ConvexHull2D.imageConvexHullCorners(getImageAlpha(image), width, height, 4);
 
         assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.25, -0.25)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.25,  0.25)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF( 0.25, -0.25)));
-        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF( 0.25,  0.25)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(-0.25, 0.25)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(0.25, -0.25)));
+        assertTrue(hasArrayItem(points, new ConvexHull2D.PointF(0.25, 0.25)));
 
         // Assert CCW
         assertTrue(simpleCross(sub(points[1], points[0]), sub(points[2], points[0])) < 0);
@@ -285,5 +285,4 @@ public class ConvexHull2DTest {
         assertThat(points, hasItem(new Point(218, 361)));
         assertThat(points, hasItem(new Point(243, 303)));
     }
-
 }

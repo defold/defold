@@ -48,53 +48,53 @@ public class TextureUtilTest {
     public void testWriteGenerateResultCanAlignFirstImageData() throws Exception {
         byte[] byteImageData = new byte[5];
         for (int i = 0; i < byteImageData.length; ++i) {
-            byteImageData[i] = (byte)i;
+            byteImageData[i] = (byte) i;
         }
 
         byte[] floatImageData = new byte[16];
         for (int i = 0; i < floatImageData.length; ++i) {
-            floatImageData[i] = (byte)(i + 16);
+            floatImageData[i] = (byte) (i + 16);
         }
 
         TextureImage.Image byteImage = TextureImage.Image.newBuilder()
-                .setWidth(1)
-                .setHeight(1)
-                .setDepth(1)
-                .setOriginalWidth(1)
-                .setOriginalHeight(1)
-                .setOriginalDepth(1)
-                .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA)
-                .addMipMapOffset(0)
-                .addMipMapSize(byteImageData.length)
-                .addMipMapSizeCompressed(byteImageData.length)
-                .addMipMapDimensions(1)
-                .addMipMapDimensions(1)
-                .setDataSize(byteImageData.length)
-                .build();
+                    .setWidth(1)
+                    .setHeight(1)
+                    .setDepth(1)
+                    .setOriginalWidth(1)
+                    .setOriginalHeight(1)
+                    .setOriginalDepth(1)
+                    .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA)
+                    .addMipMapOffset(0)
+                    .addMipMapSize(byteImageData.length)
+                    .addMipMapSizeCompressed(byteImageData.length)
+                    .addMipMapDimensions(1)
+                    .addMipMapDimensions(1)
+                    .setDataSize(byteImageData.length)
+                    .build();
 
         TextureImage.Image floatImage = TextureImage.Image.newBuilder()
-                .setWidth(1)
-                .setHeight(1)
-                .setDepth(1)
-                .setOriginalWidth(1)
-                .setOriginalHeight(1)
-                .setOriginalDepth(1)
-                .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA32F)
-                .addMipMapOffset(0)
-                .addMipMapSize(floatImageData.length)
-                .addMipMapSizeCompressed(floatImageData.length)
-                .addMipMapDimensions(1)
-                .addMipMapDimensions(1)
-                .setDataSize(floatImageData.length)
-                .build();
+                    .setWidth(1)
+                    .setHeight(1)
+                    .setDepth(1)
+                    .setOriginalWidth(1)
+                    .setOriginalHeight(1)
+                    .setOriginalDepth(1)
+                    .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA32F)
+                    .addMipMapOffset(0)
+                    .addMipMapSize(floatImageData.length)
+                    .addMipMapSizeCompressed(floatImageData.length)
+                    .addMipMapDimensions(1)
+                    .addMipMapDimensions(1)
+                    .setDataSize(floatImageData.length)
+                    .build();
 
         TextureGenerator.GenerateResult generateResult = new TextureGenerator.GenerateResult();
         generateResult.textureImage = TextureImage.newBuilder()
-                .addAlternatives(byteImage)
-                .addAlternatives(floatImage)
-                .setType(TextureImage.Type.TYPE_2D_ARRAY)
-                .setCount(1)
-                .build();
+                    .addAlternatives(byteImage)
+                    .addAlternatives(floatImage)
+                    .setType(TextureImage.Type.TYPE_2D_ARRAY)
+                    .setCount(1)
+                    .build();
         generateResult.imageDatas = new ArrayList<>();
         generateResult.imageDatas.add(byteImageData);
         generateResult.imageDatas.add(floatImageData);
@@ -167,7 +167,7 @@ public class TextureUtilTest {
         final String palettisedFile = "test/def_854_with_palette.png";
         BufferedImage palettisedImage = ImageIO.read(new FileInputStream(palettisedFile));
 
-        assert(BufferedImage.TYPE_BYTE_INDEXED == palettisedImage.getType());
+        assert (BufferedImage.TYPE_BYTE_INDEXED == palettisedImage.getType());
 
         int width = palettisedImage.getWidth();
         int height = palettisedImage.getHeight();
@@ -180,7 +180,7 @@ public class TextureUtilTest {
         palettisedImage.getRGB(0, 0, width, height, palettisedPixels, 0, width);
         depalettisedImage.getRGB(0, 0, width, height, depalettisedPixels, 0, width);
 
-        for (int i=0; i<palettisedPixels.length; ++i) {
+        for (int i = 0; i < palettisedPixels.length; ++i) {
             assertEquals(palettisedPixels[i], depalettisedPixels[i]);
         }
     }
@@ -204,8 +204,8 @@ public class TextureUtilTest {
         assertEquals(height, srcHeight + 2 * paddingAmount);
 
         int paddingRGBA = paddingColour.getRGB();
-        for (int y=0; y<height; ++y) {
-            for (int x=0; x<width; ++x) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
                 boolean isPadding = false;
                 int outputColour = paddedImage.getRGB(x, y);
 
@@ -226,7 +226,7 @@ public class TextureUtilTest {
                     assertEquals(paddingRGBA, outputColour);
                 } else {
                     int comparisonColour = image.getRGB(sx, sy);
-                    boolean comparisonTransparent = 0 == ((comparisonColour>>24)&0xff);
+                    boolean comparisonTransparent = 0 == ((comparisonColour >> 24) & 0xff);
                     if (comparisonTransparent) {
                         assertEquals(outputColour, paddingRGBA);
                     } else {
@@ -246,31 +246,30 @@ public class TextureUtilTest {
         PathSettings p3 = PathSettings.newBuilder().setProfile("match3").setPath("/**/subdir/**/*.txt").build();
         PathSettings p4 = PathSettings.newBuilder().setProfile("match4").setPath("**").build();
         TextureProfiles texProfiles = TextureProfiles.newBuilder()
-                .addPathSettings(p1)
-                .addPathSettings(p2)
-                .addPathSettings(p3)
-                .addPathSettings(p4)
-                .addProfiles(TextureProfile.newBuilder().setName("match1").build())
-                .addProfiles(TextureProfile.newBuilder().setName("match2").build())
-                .addProfiles(TextureProfile.newBuilder().setName("match3").build())
-                .addProfiles(TextureProfile.newBuilder().setName("match4").build())
-                .build();
+                    .addPathSettings(p1)
+                    .addPathSettings(p2)
+                    .addPathSettings(p3)
+                    .addPathSettings(p4)
+                    .addProfiles(TextureProfile.newBuilder().setName("match1").build())
+                    .addProfiles(TextureProfile.newBuilder().setName("match2").build())
+                    .addProfiles(TextureProfile.newBuilder().setName("match3").build())
+                    .addProfiles(TextureProfile.newBuilder().setName("match4").build())
+                    .build();
 
-        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "test.png" ).getName());
-        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "a/test.png" ).getName());
-        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/test.png" ).getName());
+        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "test.png").getName());
+        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "a/test.png").getName());
+        assertEquals("match1", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/test.png").getName());
 
-        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "test.jpg" ).getName());
-        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "a/test.jpg" ).getName());
-        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/c.jpg" ).getName());
+        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "test.jpg").getName());
+        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "a/test.jpg").getName());
+        assertEquals("match2", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/c.jpg").getName());
 
-        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "subdir/a.txt" ).getName());
-        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "a/subdir/b.txt" ).getName());
-        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "a/subdir/b/c.txt" ).getName());
+        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "subdir/a.txt").getName());
+        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "a/subdir/b.txt").getName());
+        assertEquals("match3", TextureUtil.getTextureProfileByPath(texProfiles, "a/subdir/b/c.txt").getName());
 
-        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a.bin" ).getName());
-        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a/a.bin" ).getName());
-        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/c.bin" ).getName());
+        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a.bin").getName());
+        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a/a.bin").getName());
+        assertEquals("match4", TextureUtil.getTextureProfileByPath(texProfiles, "a/b/c.bin").getName());
     }
-
 }

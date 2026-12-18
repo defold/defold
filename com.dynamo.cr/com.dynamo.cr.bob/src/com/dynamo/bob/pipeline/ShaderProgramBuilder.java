@@ -44,7 +44,7 @@ import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 
-@BuilderParams(name="ShaderProgram", inExts= {".shbundle", ".shbundlec"}, outExt=".spc",
+@BuilderParams(name = "ShaderProgram", inExts = {".shbundle", ".shbundlec"}, outExt = ".spc",
         // See configurePreBuildProjectOptions in Project.java
         paramsForSignature = {
             "platform", "architectures", ShaderCompilers.SHADER_ADAPTERS_OPTION,
@@ -87,10 +87,10 @@ public class ShaderProgramBuilder extends Builder {
         public ArrayList<ShaderBuildResult> shaderBuildResults;
         public ArrayList<SPIRVReflector>    reflectors = new ArrayList<>();
         public byte[]                       hlslRootSignature;
-        public String                       vertexProgram;
-        public String                       fragmentProgram;
-        public String                       computeProgram;
-        private VisibleInstanceProgram      visibleInstanceProgram;
+        public String vertexProgram;
+        public String fragmentProgram;
+        public String computeProgram;
+        private VisibleInstanceProgram visibleInstanceProgram;
 
         public void setShaderSourcePaths(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> shaderModules) {
             for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
@@ -114,8 +114,8 @@ public class ShaderProgramBuilder extends Builder {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input);
+                    .setName(params.name())
+                    .addInput(input);
 
         ShaderProgramBuilderBundle.ModuleBundle modules = ShaderProgramBuilderBundle.ModuleBundle.load(input);
         for (String path : modules.getModules()) {
@@ -168,7 +168,7 @@ public class ShaderProgramBuilder extends Builder {
 
         String platform = this.project.getPlatformStrings()[0];
         Platform platformKey = Platform.get(platform);
-        if(platformKey == null) {
+        if (platformKey == null) {
             throw new CompileExceptionError("Unknown platform for shader program '" + resourceOutputPath + "'': " + platform);
         }
 
@@ -218,8 +218,8 @@ public class ShaderProgramBuilder extends Builder {
             addUniqueShaderLanguage(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
         }
 
-        IShaderCompiler shaderCompiler              = project.getShaderCompiler(platformKey);
-        ShaderCompileResult shaderCompilerResult    = shaderCompiler.compile(this.modulesDescs, resourceOutputPath, compileOptions);
+        IShaderCompiler shaderCompiler = project.getShaderCompiler(platformKey);
+        ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(this.modulesDescs, resourceOutputPath, compileOptions);
         ShaderDescBuildResult shaderDescBuildResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
 
         handleShaderDescBuildResult(shaderDescBuildResult, resourceOutputPath);
@@ -233,12 +233,19 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     private boolean getOutputSpirvFlag() { return getOutputShaderFlag("output-spirv"); }
+
     private boolean getOutputHlslFlag() { return getOutputShaderFlag("output-hlsl"); }
+
     private boolean getOutputWGSLFlag() { return getOutputShaderFlag("output-wgsl"); }
+
     private boolean getOutputMSLFlag() { return getOutputShaderFlag("output-msl"); }
+
     private boolean getOutputGLSLFlag() { return getOutputShaderFlag("output-glsl"); }
+
     private boolean getOutputGLSLESFlag(int version) { return getOutputShaderFlag("output-glsles" + version); }
+
     private boolean getOutputGLSLFlag(int version) { return getOutputShaderFlag("output-glsl" + version); }
+
     private boolean getExcludeGlesSm100Flag() { return getOutputShaderFlag("exclude-gles-sm100"); }
 
     static public ShaderDescBuildResult buildResultsToShaderDescBuildResults(ShaderCompileResult shaderCompileresult) throws CompileExceptionError {
@@ -284,7 +291,7 @@ public class ShaderProgramBuilder extends Builder {
 
     static private void handleShaderDescBuildResult(ShaderDescBuildResult result, String resourceOutputPath) throws CompileExceptionError {
         if (result.buildWarnings != null) {
-            for(String warningStr : result.buildWarnings) {
+            for (String warningStr : result.buildWarnings) {
                 System.err.println(warningStr);
             }
             throw new CompileExceptionError("Errors when producing output " + resourceOutputPath);
@@ -350,7 +357,7 @@ public class ShaderProgramBuilder extends Builder {
         throw new CompileExceptionError("Unsupported shader type " + type);
     }
 
-    static private ShaderDesc.ShaderDataType DataTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError{
+    static private ShaderDesc.ShaderDataType DataTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError {
         if (type.baseType == Shaderc.BaseType.BASE_TYPE_FP32) {
             if (type.vectorSize == 1) {
                 return ShaderDesc.ShaderDataType.SHADER_TYPE_FLOAT;
@@ -373,7 +380,7 @@ public class ShaderProgramBuilder extends Builder {
                     return ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4;
                 }
             }
-        }  else if (type.baseType == Shaderc.BaseType.BASE_TYPE_INT32) {
+        } else if (type.baseType == Shaderc.BaseType.BASE_TYPE_INT32) {
             if (type.columnCount == 1) {
                 return ShaderDesc.ShaderDataType.SHADER_TYPE_INT;
             }
@@ -392,14 +399,14 @@ public class ShaderProgramBuilder extends Builder {
         errorMsg += "BaseType: " + type.baseType + "\n";
         errorMsg += "Columncount: " + type.columnCount + "\n";
         errorMsg += "DimensionType: " + type.dimensionType + "\n";
-        errorMsg += "ArraySize: " +  type.arraySize + "\n";
+        errorMsg += "ArraySize: " + type.arraySize + "\n";
         throw new CompileExceptionError("Unsupported shader type:\n" + errorMsg);
     }
 
     public static ShaderDesc.ShaderDataType resourceTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError {
-        if (type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLED_IMAGE ||
-            type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLER ||
-            type.baseType == Shaderc.BaseType.BASE_TYPE_IMAGE) {
+        if (type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLED_IMAGE
+                || type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLER
+                || type.baseType == Shaderc.BaseType.BASE_TYPE_IMAGE) {
             return TextureToShaderDataType(type);
         } else {
             return DataTypeToShaderDataType(type);
@@ -495,12 +502,12 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static private void fillShaderReflectionBuilder(ShaderDesc.ShaderReflection.Builder builder, SPIRVReflector reflector) throws CompileExceptionError {
-        ArrayList<Shaderc.ShaderResource> inputs    = reflector.getInputs();
-        ArrayList<Shaderc.ShaderResource> outputs   = reflector.getOutputs();
-        ArrayList<Shaderc.ShaderResource> ubos      = reflector.getUBOs();
-        ArrayList<Shaderc.ShaderResource> ssbos     = reflector.getSsbos();
-        ArrayList<Shaderc.ShaderResource> textures  = reflector.getTextures();
-        ArrayList<Shaderc.ResourceTypeInfo> types   = reflector.getTypes();
+        ArrayList<Shaderc.ShaderResource> inputs = reflector.getInputs();
+        ArrayList<Shaderc.ShaderResource> outputs = reflector.getOutputs();
+        ArrayList<Shaderc.ShaderResource> ubos = reflector.getUBOs();
+        ArrayList<Shaderc.ShaderResource> ssbos = reflector.getSsbos();
+        ArrayList<Shaderc.ShaderResource> textures = reflector.getTextures();
+        ArrayList<Shaderc.ResourceTypeInfo> types = reflector.getTypes();
 
         int typeMemberOffset = builder.getTypesCount();
 
@@ -953,9 +960,9 @@ public class ShaderProgramBuilder extends Builder {
                     default -> throw new IllegalArgumentException("Unsupported HLSL output type: " + output.type);
                 };
                 builder.addHlslShaderOutputs(ShaderDesc.HLSLShaderOutput.newBuilder()
-                    .setLocation(output.location)
-                    .setComponentType(componentType)
-                    .setComponentCount(output.componentCount));
+                            .setLocation(output.location)
+                            .setComponentType(componentType)
+                            .setComponentCount(output.componentCount));
             }
         }
 
@@ -1008,14 +1015,14 @@ public class ShaderProgramBuilder extends Builder {
         String outputPath, platform, contentRoot;
 
         if (args.length == 4) {
-            outputPath   = args[1];
-            platform     = args[2];
-            contentRoot  = args[3];
+            outputPath = args[1];
+            platform = args[2];
+            contentRoot = args[3];
             modules.add(GetShaderDesc(project, args[0], contentRoot));
         } else {
-            outputPath   = args[2];
-            platform     = args[3];
-            contentRoot  = args[4];
+            outputPath = args[2];
+            platform = args[3];
+            contentRoot = args[4];
             modules.add(GetShaderDesc(project, args[0], contentRoot));
             modules.add(GetShaderDesc(project, args[1], contentRoot));
         }
@@ -1055,8 +1062,7 @@ public class ShaderProgramBuilder extends Builder {
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
 
-            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
-            {
+            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5)) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
             }
         }
@@ -1083,8 +1089,8 @@ public class ShaderProgramBuilder extends Builder {
         boolean validArguments = batch ? args.length > 1 && (args.length - 1) % 5 == 0
                 : args.length == 4 || args.length == 5;
         if (!validArguments) {
-            throw new IllegalArgumentException("Expected shader input(s), output, platform and content root; " +
-                    "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
+            throw new IllegalArgumentException("Expected shader input(s), output, platform and content root; "
+                    + "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
         }
 
         project.scanJavaClasses();
