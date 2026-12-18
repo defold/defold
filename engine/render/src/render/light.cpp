@@ -488,16 +488,22 @@ namespace dmRender
         return GenerateUniformBuffer(render_context);
     }
 
+    static void DeleteLightUniformBuffer(HRenderContext render_context)
+    {
+        if (render_context->m_LightUniformBuffer)
+        {
+            dmGraphics::DeleteUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);
+            render_context->m_LightUniformBuffer = 0;
+            render_context->m_LightBufferBound   = 0;
+        }
+    }
+
     void SetLightBufferCount(HRenderContext render_context, uint32_t max_lights)
     {
         assert(render_context);
         assert(render_context->m_RenderLightsIndices.Size() == 0);
 
-        if (render_context->m_LightUniformBuffer)
-        {
-            dmGraphics::DeleteUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);
-        }
-        render_context->m_LightUniformBuffer = 0;
+        DeleteLightUniformBuffer(render_context);
 
         if (max_lights > UINT16_MAX)
         {
@@ -542,11 +548,7 @@ namespace dmRender
 
     void FinalizeLightData(HRenderContext render_context)
     {
-        if (render_context->m_LightUniformBuffer)
-        {
-            dmGraphics::DeleteUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);
-        }
-        render_context->m_LightUniformBuffer = 0;
+        DeleteLightUniformBuffer(render_context);
         render_context->m_LightBufferDirty = 1;
 
         uint32_t prototype_capacity = render_context->m_LightPrototypes.Capacity();
@@ -653,6 +655,15 @@ namespace dmRender
         }
     }
 
+    static inline void UnbindLightBuffer(HRenderContext render_context)
+    {
+        if (render_context->m_LightBufferBound)
+        {
+            dmGraphics::DisableUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);
+            render_context->m_LightBufferBound = 0;
+        }
+    }
+
     static void ApplyLightBufferForBinding(HRenderContext render_context, uint16_t light_buffer_set, uint16_t light_buffer_binding)
     {
         dmGraphics::HUniformBuffer light_buffer = EnsureLightUniformBuffer(render_context);
@@ -666,18 +677,20 @@ namespace dmRender
             WriteLightInstanceData(render_context, light_buffer);
         }
 
+        // Graphics permits multiple bindings for one buffer. A new program can
+        // use the previous LightBuffer slot for a different uniform block.
+        if (render_context->m_LightBufferSet != light_buffer_set || render_context->m_LightBufferBinding != light_buffer_binding)
+        {
+            UnbindLightBuffer(render_context);
+        }
+
         dmGraphics::EnableUniformBuffer(render_context->m_GraphicsContext,
                                         light_buffer,
                                         light_buffer_set,
                                         light_buffer_binding);
-    }
-
-    static inline void UnbindLightBuffer(HRenderContext render_context)
-    {
-        if (render_context->m_LightUniformBuffer)
-        {
-            dmGraphics::DisableUniformBuffer(render_context->m_GraphicsContext, render_context->m_LightUniformBuffer);
-        }
+        render_context->m_LightBufferSet     = light_buffer_set;
+        render_context->m_LightBufferBinding = light_buffer_binding;
+        render_context->m_LightBufferBound   = 1;
     }
 
     void ApplyMaterialProgramLightBuffers(HRenderContext render_context, HMaterial material)

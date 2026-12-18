@@ -532,6 +532,9 @@ namespace dmRender
         int32_atomic_t              m_IsContextLost;
         int32_atomic_t              m_NextVertexLayoutVersion;
         uint16_t                    m_MaxLightCount;
+        uint16_t                    m_LightBufferSet;
+        uint16_t                    m_LightBufferBinding;
+        uint16_t                    m_LightBufferBound             : 1;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;
         uint16_t                    m_StencilBufferCleared          : 1;

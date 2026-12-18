@@ -7423,6 +7423,46 @@ TEST_F(dmRenderTest, LightBufferTestSetLightInstanceUpdates)
     dmRender::DeleteLightPrototype(m_Context, prototype);
 }
 
+// A lit compute pass and draw can use different LightBuffer slots. The old slot
+// must be free for the next program's own uniforms, even without an unlit pass.
+TEST_F(dmRenderTest, LightBufferMovesBetweenProgramBindings)
+{
+    dmRender::ComputeProgram compute = {};
+    compute.m_HasLightBuffer     = 1;
+    compute.m_LightBufferSet     = 0;
+    compute.m_LightBufferBinding = 1;
+    dmRender::ApplyComputeProgramLightBuffers(m_Context, &compute);
+    dmGraphics::HUniformBuffer light = dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 1);
+    ASSERT_NE((dmGraphics::HUniformBuffer) 0, light);
+
+    dmRender::Material material;
+    material.m_HasLightBuffer     = 1;
+    material.m_LightBufferSet     = 1;
+    material.m_LightBufferBinding = 6;
+    dmRender::ApplyMaterialProgramLightBuffers(m_Context, &material);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 1));
+    ASSERT_EQ(light, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 1, 6));
+
+    // Reuse the vacated slot, then change just the set and just the binding.
+    dmGraphics::HUniformBuffer other = dmGraphics::NewUniformBuffer(m_GraphicsContext, 0, sizeof(Vector4));
+    dmGraphics::EnableUniformBuffer(m_GraphicsContext, other, 0, 1);
+    compute.m_LightBufferBinding = 6;
+    dmRender::ApplyComputeProgramLightBuffers(m_Context, &compute);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 1, 6));
+    ASSERT_EQ(light, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 6));
+
+    compute.m_LightBufferBinding = 2;
+    dmRender::ApplyComputeProgramLightBuffers(m_Context, &compute);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 6));
+    ASSERT_EQ(light, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 2));
+
+    material.m_HasLightBuffer = 0;
+    dmRender::ApplyMaterialProgramLightBuffers(m_Context, &material);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 2));
+    ASSERT_EQ(other, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 1));
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, other);
+}
+
 TEST(Constants, Constant)
 {
     dmhash_t original_name_hash = dmHashString64("test_constant");
