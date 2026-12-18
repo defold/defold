@@ -18,7 +18,9 @@ For the easiest build setup, you can install [Android Studio](https://developer.
 Once installed, you need to also install the NDK.
 Open "Settings" -> "Languages & Frameworks" -> "Android SDK". From the "SDK Tools" tab choose "NDK (Side by side)".
 
-For a local installation, the build prefers the configured Build Tools version and the newest installed NDK matching the configured major version. If either is unavailable, it looks for another installed version. The target and minimum API levels are defined in [sdk.py](build_tools/sdk.py).
+Building the engine and VkQuality requires **NDK r30 or newer**. The build checks `Pkg.Revision` in the NDK's `source.properties`, including for explicit CMake overrides. It prefers the pinned revision, then the latest update of the same major version, then a newer NDK. If CMake reports a toolchain change, rerun the original configure command with `--fresh`.
+
+The compile platform, preferred Build Tools version and shared native minimum, `ANDROID_NDK_API_VERSION`, are defined in [sdk.py](build_tools/sdk.py). Defold includes this minimum in the SDK used to build native extensions.
 
 #### Version specific builds
 
@@ -120,6 +122,14 @@ The [Android platform backend](engine/platform/src/native/android/) handles the 
 
 [android_init.c](engine/platform/src/native/android/android_init.c) handles the app commands and sets the iconified state. It checks the EGL surface for OpenGL and the native window for a backend that manages its own surface. The engine polls events as part of its input update.
 
+### Editor discovery on Android 17
+
+Defold compiles against Android 37.2. New games target API 37 and require API 21. You can set `android.target_sdk_version` in `game.project` to API 21 or higher.
+
+On Android 17 and later, a debug game targeting API 37 or higher asks for local network access at startup. Grant it so the editor can discover the game and hot reload over Wi-Fi. After a denial, the game can still run and you can grant the permission in the device's app settings.
+
+Projects with a custom Android manifest can copy the two `debug-local-network` sections from the [built-in manifest](engine/engine/content/builtins/manifests/android/AndroidManifest.xml). Release games that use the LAN for their own features should declare and request `android.permission.ACCESS_LOCAL_NETWORK` when the player uses that feature. See [Android's local network permission guide](https://developer.android.com/privacy-and-security/local-network-permission).
+
 ### Pulling APKs from a device
 
 Use `adb shell pm list packages` to find the package name, then list its installed APKs. For example:
@@ -139,15 +149,36 @@ and is also required when building Bob on desktop hosts.
 
 For the distinction between minimum and target API levels, see Android’s [uses-sdk reference](https://developer.android.com/guide/topics/manifest/uses-sdk-element.html) and [platform versions](https://developer.android.com/about/versions).
 
-### AAPT2 binaries
+### Updating bundletool and AAPT2 in Bob
 
-Bob uses `aapt2` to compile and package Android resources. When updating Build Tools, update the corresponding `aapt2` archives in [packages](packages/) and their entries in [scripts/build.py](scripts/build.py). Bob's [tools.json](com.dynamo.cr/com.dynamo.cr.bob/tools.json) maps the installed host binaries into the JAR.
+Full Bob ships `libexec/bundletool-all.jar`. This JAR contains AAPT2 for Linux x86-64, Windows x86-64, and both Intel and Apple silicon Macs. Bob extracts the host executable for resource compilation and linking, and passes the same executable to bundletool when generating APK sets.
+
+The packager pins Google's bundletool release and the standalone AAPT2 release from Google Maven. To upgrade either tool, update its version and SHA-256 digests in the packager. The AAPT2 Maven classifiers are `linux`, `osx`, and `windows`. [Packaging script](scripts/package/package_android_bundletool.py) · [bundletool releases](https://github.com/google/bundletool/releases) · [AAPT2 releases on Google Maven](https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2/maven-metadata.xml)
+
+Use a Defold build shell at the repository root.
+
+```sh
+python3 scripts/package/package_android_bundletool.py
+./scripts/build.py install_ext_packages
+./scripts/build.py build_bob
+```
+
+The first command writes `packages/bundletool-all-common.tar.gz` with the three host executables and their notices replaced inside bundletool. For an offline rebuild, pass `--inputs <directory>` containing the original bundletool release JAR and the three AAPT2 classifier JARs.
+
+This smoke test prints both tool versions and builds a project as an APK and an AAB to exercise resource linking and APK generation.
+
+```sh
+bob=com.dynamo.cr/com.dynamo.cr.bob/dist/bob.jar
+java -cp "$bob" com.dynamo.bob.tools.AndroidTools aapt2 version
+java -cp "$bob" com.dynamo.bob.tools.AndroidTools bundletool version
+java -jar "$bob" --root /path/to/project --platform arm64-android --archive --bundle-format apk,aab build bundle
+```
 
 ### Creating the android tar ball
 
 Creating a new android package is straight forward:
 
-    APILEVEL=36
+    APILEVEL=37.2
     mkdir -p sdkpack_android
     cd sdkpack_android
     mkdir -p share/java
@@ -159,15 +190,26 @@ Creating a new android package is straight forward:
 
 ### Update build script
 
-Update `ANDROID_TARGET_API_LEVEL` in `build_tools/sdk.py`. The common package
+Update `ANDROID_SDK_PLATFORM` in `build_tools/sdk.py`. The common package
 list in `scripts/build.py` uses `sdk.ANDROID_PACKAGE` to select the matching
 archive automatically.
 
-Check references to `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_TARGET_API_LEVEL` and `ANDROID_PLATFORM` in the build scripts and CI workflows when changing SDK versions.
+Check references to `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_SDK_PLATFORM` and `ANDROID_PLATFORM` in the build scripts and CI workflows when changing SDK versions.
 
 ### Update Extender
 
-Update the matching Android image in Extender so native extensions build with the same SDK, Build Tools and NDK as the engine. See the [Android image definition](https://github.com/defold/extender/blob/dev/server/docker/Dockerfile.android.ndk25_sdk36-env).
+Use the same NDK, compile platform and Build Tools for the Extender worker. Set all three Android entries in [platform.sdks.json](share/platform.sdks.json) to its versioned route. The route must exist on each build server before distributing an engine SDK that selects it. See the [Android image definition](https://github.com/defold/extender/blob/dev/server/docker/Dockerfile.android.sdk-env).
+
+### Verify the Android packages
+
+Bundle a stock game and a game with native extensions as both APK and AAB. Check the ELF segments of the 64-bit libraries inside each package, including libraries supplied by extensions. Use the NDK's `llvm-readelf` and the SDK Build Tools' `zipalign`.
+
+```sh
+python3 scripts/check_android_elf.py --readelf "$READELF" Game.apk Game.aab
+zipalign -c -P 16 4 Game.apk
+```
+
+Install the game on an API 21 device and a 16 KB device. For the AAB, generate device-specific APKs with bundletool and check alignment in the split containing the native libraries.
 
 ### Reinstall and rebuild
 

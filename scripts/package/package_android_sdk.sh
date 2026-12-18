@@ -1,111 +1,59 @@
 #!/usr/bin/env bash
-# USAGE:
-#
-#     ./package_android_sdk.sh
-#
-# * Needs to be run on each host platform
-# * Needs Java 8 (or possible 9 or 10 with a hack) due to Google's installer
-#
+# Install Google's SDK packages for a host and archive them for build.py.
+set -euo pipefail
 
-set -e
+script_dir=$(cd "$(dirname "$0")" && pwd)
+eval "$(python3 "$script_dir/../../build_tools/set_sdk_vars.py" ANDROID_SDK_PLATFORM ANDROID_BUILD_TOOLS_VERSION)"
+tools_id=17093898 # Android SDK Command-line Tools 24.0
+sdkmanager=sdkmanager
+case "$(uname -s)" in
+    Darwin) native=darwin; tools_host="mac_$(uname -m)" ;;
+    Linux) native=linux; tools_host=linux ;;
+    MINGW*|MSYS*|CYGWIN*) native=win; tools_host=win; sdkmanager=sdkmanager.bat ;;
+    *) echo "Unsupported SDK Manager host" >&2; exit 1 ;;
+esac
+case "${1:-$native}" in
+    darwin) host=darwin; export REPO_OS_OVERRIDE=macosx ;;
+    linux) host=linux; export REPO_OS_OVERRIDE=linux ;;
+    win|windows) host=win; export REPO_OS_OVERRIDE=windows ;;
+    *) echo "Usage: $0 [darwin|linux|win]" >&2; exit 1 ;;
+esac
 
-ANDROID_PLATFORM=36
-ANDROID_TARGET_API_LEVEL=36
-ANDROID_BUILD_TOOLS_VERSION=36.1.0
-
-PLATFORM=android-${ANDROID_PLATFORM}
-
-HOST=`uname | tr '[:upper:]' '[:lower:]'`
-SDKMANAGER="sdkmanager"
-D8TOOL="d8"
-
-TOOLHOSTNAME=$HOST
-if [ "$HOST" == "darwin" ]; then
-	TOOLHOSTNAME="mac"
+out="$PWD/local_sdks"
+cache="$out/_tmpdir/$native"
+name="android-sdk-$host-android-$ANDROID_SDK_PLATFORM-$ANDROID_BUILD_TOOLS_VERSION"
+mkdir -p "$cache"
+if [[ -f "$out/$name.tar.gz" ]]; then
+    echo "Found $out/$name.tar.gz"
+    exit 0
 fi
-
-if [ "$TERM" == "cygwin" ]; then
-	HOST="win"
-	TOOLHOSTNAME="win"
-	SDKMANAGER="sdkmanager.bat"
-	D8TOOL="d8.bat"
+stage=$(mktemp -d "$cache/pack.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+tools_zip="commandlinetools-${tools_host}-${tools_id}_latest.zip"
+if [[ ! -f "$cache/$tools_zip" ]]; then
+    curl -fL --retry 3 "https://dl.google.com/android/repository/$tools_zip" -o "$stage/$tools_zip"
+    mv "$stage/$tools_zip" "$cache/$tools_zip"
 fi
-
-if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-	HOST="win"
-	TOOLHOSTNAME="win"
-	SDKMANAGER="sdkmanager.bat"
-	D8TOOL="d8.bat"
-fi
-
-echo TOOLHOSTNAME $TOOLHOSTNAME
-
-# Contains the sdkmanager, which is used to install the sdk
-ANDROID_TOOLS_FILENAME=commandlinetools-${TOOLHOSTNAME}-6200805_latest.zip
-ANDROID_TOOLS_URL=https://dl.google.com/android/repository/${ANDROID_TOOLS_FILENAME}
-
-PWD=`pwd`
-TARGET_PATH=${PWD}/local_sdks
-TMP=${TARGET_PATH}/_tmpdir/${HOST}
-
-ANDROID_SDK_NAME=android-sdk-${HOST}-android-${ANDROID_TARGET_API_LEVEL}-${ANDROID_BUILD_TOOLS_VERSION}
-ANDROID_SDK_INSTALLDIR=${TMP}/${ANDROID_SDK_NAME}
-
-TMP_ANDROID_HOME=${TMP}/android_home/${ANDROID_SDK_NAME}
-
-
-if [ ! -e "${TMP}" ]; then
-	mkdir -p ${TMP}
-fi
-
-
-if [ ! -e "${TMP}/${ANDROID_TOOLS_FILENAME}" ]; then
-	echo "Downloading sdkmanager" ${ANDROID_TOOLS_URL}
-	(cd ${TMP} && wget -q ${ANDROID_TOOLS_URL})
+unzip -q "$cache/$tools_zip" -d "$stage"
+sdk="$stage/$name"
+mkdir -p "$sdk"
+printf 'y\n' | "$stage/cmdline-tools/bin/$sdkmanager" --sdk_root="$sdk" --channel=0 \
+    "platforms;android-$ANDROID_SDK_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "platform-tools"
+if [[ "$host" == win ]]; then
+    d8=d8.bat
+    adb=adb.exe
 else
-	echo "Found downloaded package" ${TMP}/${ANDROID_TOOLS_FILENAME}
+    d8=d8
+    adb=adb
+    # SDK Manager can give only the installing user execute access to Unix tools.
+    # Extender unpacks the archive as root and runs the tools as its worker user.
+    chmod -R a+rX "$sdk"
+    test -x "$sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION/$d8"
+    test -x "$sdk/platform-tools/$adb"
 fi
-
-if [ ! -d "${ANDROID_SDK_INSTALLDIR}" ]; then
-	echo "Unpacking sdkmanager" ${ANDROID_TOOLS_URL}
-	mkdir -p ${ANDROID_SDK_INSTALLDIR}
-	(cd ${ANDROID_SDK_INSTALLDIR} && unzip -q ${TMP}/${ANDROID_TOOLS_FILENAME})
-else
-	echo "Found unpacked sdkmanager" ${ANDROID_SDK_INSTALLDIR}
-fi
-
-echo "cd ${ANDROID_SDK_INSTALLDIR}"
-
-# Doesn't work with JDK for arm64 on mac
-
-# Since Android SDK only works with JDK8, here's a config hack (for JDK 9 and 10, not 11)
-# e.g. export PATH=/usr/lib/jdk/jdk-10.0.2/bin:$PATH
-#export JAVA_OPTS="-XX:+IgnoreUnrecognizedVMOptions --add-modules java.se.ee"
-
-if [ ! -e ${ANDROID_SDK_INSTALLDIR}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/${D8TOOL} ]; then
-	mkdir -p ${TMP_ANDROID_HOME}
-
-	(cd ${ANDROID_SDK_INSTALLDIR} && echo y | ./tools/bin/${SDKMANAGER} --verbose --sdk_root=${TMP_ANDROID_HOME} "tools" "platform-tools" )
-	(cd ${ANDROID_SDK_INSTALLDIR} && echo y | ./tools/bin/${SDKMANAGER} --verbose --sdk_root=${TMP_ANDROID_HOME} "extras;android;m2repository" "platforms;android-${ANDROID_TARGET_API_LEVEL}" "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" )
-
-	# make sure it installed properly!
-	ls -la ${TMP_ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/${D8TOOL}
-
-	echo "Removing folders..."
-	rm -rf ${TMP_ANDROID_HOME}/extras/android/m2repository/com/android/support/test
-	rm -rf ${TMP_ANDROID_HOME}/emulator
-else
-	echo "Found" ${TMP_ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/${D8TOOL}
-	echo "Skipping reinstallation"
-fi
-
-OUT_ARCHIVE=${TARGET_PATH}/${ANDROID_SDK_NAME}.tar.gz
-if [ ! -e ${OUT_ARCHIVE} ]; then
-	echo "Packing ${OUT_ARCHIVE}..."
-
-	(cd ${TMP_ANDROID_HOME}/.. && GZIP=-9 tar -czf ${OUT_ARCHIVE} ${ANDROID_SDK_NAME})
-
-	echo "Wrote ${OUT_ARCHIVE}"
-else
-	echo "Found ${OUT_ARCHIVE}"
-fi
+test -f "$sdk/platforms/android-$ANDROID_SDK_PLATFORM/android.jar"
+test -f "$sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION/$d8"
+test -f "$sdk/platform-tools/$adb"
+COPYFILE_DISABLE=1 tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+mv "$stage/$name.tar.gz" "$out/"
+echo "Wrote $out/$name.tar.gz"

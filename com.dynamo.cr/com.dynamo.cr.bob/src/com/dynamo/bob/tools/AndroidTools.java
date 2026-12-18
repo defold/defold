@@ -21,22 +21,24 @@ import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
 import com.dynamo.bob.util.TimeProfiler;
+import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 
 public class AndroidTools {
     private static Logger logger = Logger.getLogger(AndroidTools.class.getName());
 
     private static boolean initialized = false;
+    private static File bundletoolJar;
 
     private static void extractOptionalResource(File rootFolder, String path, boolean executable) throws IOException {
         File f = new File(rootFolder, path);
@@ -52,19 +54,13 @@ public class AndroidTools {
 
     /**
      * Execute a command.
-     * Sets LD_LIBRARY_PATH on Linux before running the command.
-     * TODO: Could this be done in com.dynamo.bob.util.Exec instead?
      * @param args List of arguments
      * @return The result
      */
     public static Result exec(List<String> args) throws IOException {
         init();
         logger.info("exec: " + String.join(" ", args));
-        Map<String, String> env = new HashMap<String, String>();
-        if (Platform.getHostPlatform() == Platform.X86_64Linux || Platform.getHostPlatform() == Platform.Arm64Linux) {
-            env.put("LD_LIBRARY_PATH", Bob.getPath(String.format("%s/lib", Platform.getHostPlatform().getPair())));
-        }
-        Result res = Exec.execResultWithEnvironment(env, args);
+        Result res = Exec.execResult(args.toArray(String[]::new));
         String stdout = new String(res.stdOutErr, StandardCharsets.UTF_8);
         if (res.ret != 0) {
             throw new IOException(stdout);
@@ -79,56 +75,41 @@ public class AndroidTools {
         return exec(Arrays.asList(args));
     }
 
-    private static String getAapt2Name() {
-        if (Platform.getHostPlatform() == Platform.X86_64Win32)
-            return "aapt2.exe";
-        return "aapt2";
-    }
-
-    private static String getAapt2BundletoolPlatformName(Platform hostPlatform) throws IOException {
-        if (hostPlatform == Platform.X86_64Win32)
-            return "windows";
-        if (hostPlatform == Platform.X86_64Linux)
-            return "linux";
-        if (hostPlatform == Platform.X86_64MacOS || hostPlatform == Platform.Arm64MacOS)
-            return "macos";
-        throw new IOException("aapt2 is not available for host platform " + hostPlatform.getPair());
+    private static synchronized File getBundletoolJar() throws IOException {
+        if (bundletoolJar == null) {
+            URL source = Bob.class.getResource("/libexec/bundletool-all.jar");
+            if (source == null) {
+                source = new File(Bob.getLibExecPath("bundletool-all.jar")).toURI().toURL();
+            }
+            // A shared DM_BOB_ROOTFOLDER can contain tools extracted by older Bob versions.
+            String digest;
+            try (InputStream input = source.openStream()) {
+                digest = DigestUtils.sha256Hex(input);
+            }
+            File jar = new File(Bob.getRootFolder(), "bundletool/" + digest + "/bundletool-all.jar");
+            Bob.atomicCopy(source, jar, false);
+            bundletoolJar = jar;
+        }
+        return bundletoolJar;
     }
 
     private static String getAapt2Path() throws IOException {
-        Platform hostPlatform = Platform.getHostPlatform();
-        RuntimeException missingPackedAapt2 = null;
-        try {
-            return Bob.getExe(hostPlatform, "aapt2");
-        } catch (RuntimeException e) {
-            missingPackedAapt2 = e;
+        Platform host = Platform.getHostPlatform();
+        String entry;
+        if (host == Platform.X86_64Win32) {
+            entry = "windows/aapt2.exe";
+        } else if (host == Platform.X86_64Linux) {
+            entry = "linux/aapt2";
+        } else if (host == Platform.X86_64MacOS || host == Platform.Arm64MacOS) {
+            entry = "macos/aapt2";
+        } else {
+            throw new IOException("aapt2 is not available for host platform " + host.getPair());
         }
-
-        String aapt2Name = getAapt2Name();
-        String bundletoolPlatformName;
-        try {
-            bundletoolPlatformName = getAapt2BundletoolPlatformName(hostPlatform);
-        } catch (IOException e) {
-            e.addSuppressed(missingPackedAapt2);
-            throw e;
-        }
-        String bundletoolEntry = bundletoolPlatformName + "/" + aapt2Name;
-        File bundletool = new File(Bob.getLibExecPath("bundletool-all.jar"));
-        File aapt2File = new File(bundletool.getParent(), aapt2Name);
-        if (!aapt2File.exists())
-        {
-            try {
-                ToolsHelper.extractFile(bundletool, bundletoolEntry, aapt2File);
-                aapt2File.setExecutable(true);
-            } catch (Exception e) {
-                IOException ioe = new IOException(String.format(
-                    "Failed to prepare aapt2 for host platform '%s'. Missing packed tool '/libexec/%s/%s' and failed to extract '%s' from '%s' to '%s'.",
-                    hostPlatform.getPair(), hostPlatform.getPair(), aapt2Name, bundletoolEntry, bundletool.getAbsolutePath(), aapt2File.getAbsolutePath()), e);
-                ioe.addSuppressed(missingPackedAapt2);
-                throw ioe;
-            }
-        }
-        return aapt2File.getAbsolutePath();
+        File jar = getBundletoolJar();
+        File executable = new File(jar.getParentFile(), entry);
+        URL source = URI.create("jar:" + jar.toURI().toASCIIString().replace("!", "%21") + "!/" + entry).toURL();
+        Bob.atomicCopy(source, executable, true);
+        return executable.getAbsolutePath();
     }
 
     public static synchronized void init() {
@@ -138,15 +119,6 @@ public class AndroidTools {
             Bob.init();
             File rootFolder = Bob.getRootFolder();
             try {
-                // Android SDK aapt is dynamically linked against libc++.so, we need to extract it so that
-                // aapt will find it later when AndroidBundler is run.
-                String libcFilename = Platform.getHostPlatform().getLibPrefix() + "c++" + Platform.getHostPlatform().getLibSuffix();
-                URL libcUrl = Bob.class.getResource("/lib/" + Platform.getHostPlatform().getPair() + "/" + libcFilename);
-                if (libcUrl != null) {
-                    File f = new File(rootFolder, Platform.getHostPlatform().getPair() + "/lib/" + libcFilename);
-                    Bob.atomicCopy(libcUrl, f, false);
-                }
-
                 // NOTE: android.jar and classes.dex are only available in "full bob", i.e. from CI
                 URL androidJar = Bob.class.getResource("/lib/android.jar");
                 if (androidJar != null) {
@@ -161,8 +133,6 @@ public class AndroidTools {
                 extractOptionalResource(rootFolder, "libexec/armv7-android/libvkquality.so", false);
                 extractOptionalResource(rootFolder, "libexec/arm64-android/libvkquality.so", false);
                 extractOptionalResource(rootFolder, "libexec/x86_64-android/libvkquality.so", false);
-
-                getAapt2Path();
 
             } catch (Exception e) {
                 throw new RuntimeException("Failed to initialize Android tools for host platform " + Platform.getHostPlatform().getPair(), e);
@@ -221,8 +191,13 @@ public class AndroidTools {
         // bundletool's bundled protobuf uses sun.misc.Unsafe, which makes the JVM print deprecation warnings
         args.add("--sun-misc-unsafe-memory-access=allow");
         args.add("-jar");
-        args.add(Bob.getLibExecPath("bundletool-all.jar"));
+        args.add(getBundletoolJar().getAbsolutePath());
         args.addAll(bundletoolargs);
+        // Reuse Bob's extracted tool when generating APK sets, including from a cache path containing '!'.
+        if (!bundletoolargs.isEmpty() && bundletoolargs.get(0).equals("build-apks")
+                && bundletoolargs.stream().noneMatch(arg -> arg.equals("--aapt2") || arg.startsWith("--aapt2="))) {
+            args.add("--aapt2=" + getAapt2Path());
+        }
 
         return exec(args);
     }

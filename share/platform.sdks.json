@@ -1,7 +1,7 @@
 {
-    "armv7-android": ["android", "ndk25_sdk36"],
-    "arm64-android": ["android", "ndk25_sdk36"],
-    "x86_64-android": ["android", "ndk25_sdk36"],
+    "armv7-android": ["android", "ndk30_sdk37_2"],
+    "arm64-android": ["android", "ndk30_sdk37_2"],
+    "x86_64-android": ["android", "ndk30_sdk37_2"],
     "wasm-web": ["emsdk", "406"],
     "wasm_pthread-web": ["emsdk", "406"],
     "x86_64-win32": ["winsdk", "2026_145136231"],
