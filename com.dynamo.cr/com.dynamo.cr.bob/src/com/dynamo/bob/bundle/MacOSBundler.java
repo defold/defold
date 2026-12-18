@@ -58,13 +58,9 @@ public class MacOSBundler implements IBundler {
         if (custom == null) {
             return BundleHelper.copyResourceToTempFile(project, defaults);
         }
-        byte[] content = custom.getContent();
-        if (content == null) {
-            throw new IOException("Missing osx.entitlements file '" + custom.getPath() + "'.");
-        }
 
         try (InputStream input = MacOSBundler.class.getResourceAsStream(defaults)) {
-            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.DEFAULTS, content);
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.DEFAULTS, custom);
         } catch (ConfigurationException e) {
             throw new IOException("Unable to merge osx.entitlements file '" + custom.getPath() + "'. " + e.getMessage(), e);
         }

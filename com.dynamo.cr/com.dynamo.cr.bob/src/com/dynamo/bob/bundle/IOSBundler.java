@@ -316,12 +316,11 @@ public class IOSBundler implements IBundler {
 
     static File createEntitlementsFile(Project project, File decodedProfile) throws IOException {
         IResource custom = project.getResource("ios", "entitlements", false);
-        // A missing file is optional when merging, but the full override needs the original bytes.
-        byte[] content = custom != null && custom.exists() ? custom.getContent() : null;
         if (project.getProjectProperties().getBooleanValue("ios", "override_entitlements", false)) {
             if (custom == null) {
                 throw new IOException("Override Entitlements was enabled in game.project but no custom entitlements file was provided.");
             }
+            byte[] content = AppleEntitlements.readCustom(custom);
             if (content == null) {
                 throw new IOException("Missing ios.entitlements file '" + custom.getPath() + "'.");
             }
@@ -331,10 +330,10 @@ public class IOSBundler implements IBundler {
         }
 
         try (InputStream input = Files.newInputStream(decodedProfile.toPath())) {
-            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.PROVISIONING_PROFILE, content);
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.PROVISIONING_PROFILE, custom);
         } catch (ConfigurationException e) {
             String profile = project.option("mobileprovisioning", decodedProfile.getPath());
-            String context = content == null ? "" : " with ios.entitlements file '" + custom.getPath() + "'";
+            String context = custom != null && custom.exists() ? " with ios.entitlements file '" + custom.getPath() + "'" : "";
             throw new IOException("Unable to process provisioning profile '" + profile + "'" + context + ". " + e.getMessage(), e);
         }
     }

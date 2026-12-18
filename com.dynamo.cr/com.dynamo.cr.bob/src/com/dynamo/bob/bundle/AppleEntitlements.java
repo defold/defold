@@ -15,6 +15,7 @@
 package com.dynamo.bob.bundle;
 
 import com.dynamo.bob.Project;
+import com.dynamo.bob.fs.IResource;
 import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.apache.commons.configuration2.io.FileHandler;
 import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
@@ -82,10 +83,20 @@ final class AppleEntitlements {
         return base.replaceChildren(entries.values());
     }
 
-    static File createFile(Project project, InputStream input, Source source, byte[] custom) throws IOException, ConfigurationException {
+    static byte[] readCustom(IResource custom) throws IOException {
+        return custom != null && custom.exists() ? custom.getContent() : null;
+    }
+
+    static File createFile(Project project, InputStream input, Source source, IResource custom) throws IOException, ConfigurationException {
+        byte[] content = readCustom(custom);
+        // iOS falls back to the provisioning profile if the configured file is missing.
+        if (source == Source.DEFAULTS && custom != null && content == null) {
+            throw new IOException("Missing osx.entitlements file '" + custom.getPath() + "'.");
+        }
+
         ImmutableNode entitlements = read(input, source == Source.PROVISIONING_PROFILE);
-        if (custom != null) {
-            ImmutableNode overrides = read(new ByteArrayInputStream(custom), false);
+        if (content != null) {
+            ImmutableNode overrides = read(new ByteArrayInputStream(content), false);
             entitlements = merge(entitlements, overrides, source, "");
         }
 
