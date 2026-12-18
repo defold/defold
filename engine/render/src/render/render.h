@@ -203,9 +203,9 @@ namespace dmRender
         uint32_t                        m_MaxDebugVertexCount;
         /// Enable GPU culling and indirect draws for eligible model instances.
         /// Unsupported contexts retain CPU culling and direct draws.
-        uint8_t                         m_GpuDrivenInstancingEnabled;
+        uint8_t                         m_GpuDrivenInstancingEnabled : 1;
         /// Request threaded rendering. Defaults to false; subject to renderer capabilities.
-        bool                            m_UseThread;
+        uint8_t                         m_UseThread : 1;
     };
 
     // True when this context has initialized the GPU culling program.
