@@ -28,6 +28,7 @@
   (:import [com.defold.editor.test HeadlessTestHelper]
            [com.dynamo.bob Platform]
            [java.io BufferedReader ByteArrayOutputStream Writer]
+           [java.lang AutoCloseable]
            [java.lang.management ManagementFactory]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent LinkedBlockingQueue]
