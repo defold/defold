@@ -594,10 +594,10 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
     const bool is_cube_texture = texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ||
                                  texture->m_Base.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
     const uint16_t texture_depth = dmMath::Max((uint16_t)1, params.m_Depth);
-    const uint8_t upload_layer_count = is_cube_texture
-        ? (uint8_t)GetLayerCount(TEXTURE_TYPE_CUBE_MAP)
+    const uint16_t upload_layer_count = is_cube_texture
+        ? GetLayerCount(TEXTURE_TYPE_CUBE_MAP)
         : (is_array_texture ? dmMath::Max((uint8_t)1, params.m_LayerCount) : 1);
-    const uint8_t texture_layer_count = dmMath::Max(texture->m_Base.m_PageCount, upload_layer_count);
+    const uint16_t texture_layer_count = dmMath::Max(texture->m_Base.m_PageCount, upload_layer_count);
     uint32_t current_storage_width;
     uint32_t current_storage_height;
     uint32_t new_storage_width;

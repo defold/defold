@@ -529,6 +529,7 @@ TEST_F(DX12Test, MaximumArrayLayersAndCubemapMips)
     pixels.SetCapacity(2048 * 4);
     pixels.SetSize(pixels.Capacity());
     memset(pixels.Begin(), 77, pixels.Size());
+    pixels[2047 * 4] = 123;
     TextureParams params;
     params.m_Format = TEXTURE_FORMAT_RGBA;
     params.m_Data = pixels.Begin();
@@ -536,9 +537,16 @@ TEST_F(DX12Test, MaximumArrayLayersAndCubemapMips)
     params.m_Width = params.m_Height = 1;
     SetTexture(GetContext(), array, params);
     ASSERT_EQ(2048u, GetTextureData(array)->m_ResourceStates.Size());
+    ASSERT_EQ(2048u, GetTextureInfo(GetContext(), array).m_PageCount);
+    ReadbackParams region;
+    region.m_Slice = 2047;
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), array, region, pixel, sizeof(pixel)));
+    ASSERT_EQ(123, pixel[0]);
+    region.m_Slice = 2048;
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, dmGraphics::ReadTexture(GetContext(), array, region, pixel, sizeof(pixel)));
+
     dmArray<uint8_t> bytes;
-    ReadTexture(array, 0, 2047, bytes);
-    ASSERT_EQ(77, bytes[0]);
     HTexture cube = CreateTestTexture(TEXTURE_TYPE_CUBE_MAP, 8, 8, 1, 4);
     for (uint32_t mip = 0; mip < 4; ++mip)
     {

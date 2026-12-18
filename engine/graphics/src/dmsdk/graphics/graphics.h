@@ -1294,7 +1294,7 @@ namespace dmGraphics
      * @member m_Height [type:uint16_t] base height in pixels
      * @member m_Depth [type:uint16_t] base depth
      * @member m_MipMapCount [type:uint8_t] number of mip levels
-     * @member m_PageCount [type:uint8_t] number of pages or cube faces
+     * @member m_PageCount [type:uint16_t] number of pages or cube faces
      */
     struct TextureInfo
     {
@@ -1306,7 +1306,7 @@ namespace dmGraphics
         uint16_t      m_Height;
         uint16_t      m_Depth;
         uint8_t       m_MipMapCount;
-        uint8_t       m_PageCount;
+        uint16_t      m_PageCount;
     };
 
     /*# pixel readback region

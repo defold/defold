@@ -542,7 +542,7 @@ namespace dmGraphics
     TextureFormat GetSupportedCompressionFormatForType(HContext context, TextureFormat format, uint32_t width, uint32_t height, TextureType type);
     TextureFormat GetSupportedCompressionFormat(HContext context, TextureFormat format, uint32_t width, uint32_t height);
     bool          GetAstcTextureFormat(const void* mem, uint32_t memsize, dmGraphics::TextureFormat* out);
-    uint8_t       GetTexturePageCount(HTexture texture);
+    uint16_t      GetTexturePageCount(HTexture texture);
 
     /**
      * Check a 2D upload against the texture's current size and allocated mip levels.

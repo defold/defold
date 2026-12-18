@@ -3067,6 +3067,40 @@ TEST_F(dmGraphicsTest, ReadbackTargetInfo)
     ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadRenderTarget(m_Context, target, BUFFER_TYPE_COLOR2_BIT, ReadbackParams(), bytes, sizeof(bytes)));
 }
 
+// Exercise layer bounds above 255 on hosts without a DX12 device.
+TEST_F(dmGraphicsTest, ReadbackLargeArray)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture texture = NewTexture(m_Context, creation);
+    uint8_t pixels[2048 * 4] = {};
+    pixels[2046 * 4] = 77;
+    pixels[2047 * 4] = 123;
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = pixels;
+    upload.m_DataSize = sizeof(pixels);
+    SetTexture(m_Context, texture, upload);
+
+    // Simulate the layer count reported by the backend after allocating the array.
+    GetAssetFromContainer<Texture>(m_Context->m_AssetHandleContainer, texture)->m_PageCount = 2048;
+    ASSERT_EQ(2048u, GetTextureInfo(m_Context, texture).m_PageCount);
+    ASSERT_EQ(2048u, GetTexturePageCount(texture));
+    ReadbackParams region;
+    region.m_Slice = 2046;
+    region.m_LayerCount = 2;
+    uint8_t result[8] = {};
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    ASSERT_EQ(77, result[0]);
+    ASSERT_EQ(123, result[4]);
+    region.m_Slice = 2047;
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    DeleteTexture(m_Context, texture);
+}
+
 // Validate offsets, default extents and destination capacity before touching any bytes.
 TEST_F(dmGraphicsTest, ReadbackTextureRegion)
 {

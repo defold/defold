@@ -36,8 +36,8 @@ namespace dmGraphics
         uint16_t       m_OriginalWidth;
         uint16_t       m_OriginalHeight;
         uint16_t       m_OriginalDepth;
+        uint16_t       m_PageCount;
         uint8_t        m_MipMapCount;
-        uint8_t        m_PageCount;
         uint8_t        m_UsageHintFlags;
         uint16_t       m_NumTextureIds;
         uint32_t       m_ResourceSize;

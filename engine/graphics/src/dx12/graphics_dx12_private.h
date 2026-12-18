@@ -77,7 +77,6 @@ namespace dmGraphics
         ID3D12Resource*                m_Resource;
         D3D12_RESOURCE_DESC            m_ResourceDesc;
         dmArray<D3D12_RESOURCE_STATES> m_ResourceStates;
-        uint16_t                       m_LayerCount;
         uint16_t                       m_TextureSamplerIndex;
     };
 

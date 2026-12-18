@@ -4012,7 +4012,7 @@ namespace dmGraphics
         return g_functions.m_GetPipelineState(context);
     }
 
-    uint8_t GetTexturePageCount(HTexture texture)
+    uint16_t GetTexturePageCount(HTexture texture)
     {
         GraphicsContext* gc = (GraphicsContext*) GetInstalledContext();
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);

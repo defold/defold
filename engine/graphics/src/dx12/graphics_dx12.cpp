@@ -1285,7 +1285,7 @@ namespace dmGraphics
             view_desc.Texture2DArray.MostDetailedMip = 0;
             view_desc.Texture2DArray.MipLevels       = texture->m_Base.m_MipMapCount;
             view_desc.Texture2DArray.FirstArraySlice = 0;  // Start from the first slice
-            view_desc.Texture2DArray.ArraySize       = texture->m_LayerCount;  // Number of slices
+            view_desc.Texture2DArray.ArraySize       = texture->m_Base.m_PageCount;  // Number of slices
             view_desc.Texture2DArray.PlaneSlice      = 0;  // This is generally 0 for 2D arrays (1D textures have planes)
         }
         else if (texture->m_ResourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
@@ -5129,9 +5129,13 @@ namespace dmGraphics
         tex->m_Base.m_Width       = params.m_Width;
         tex->m_Base.m_Height      = params.m_Height;
         tex->m_Base.m_Depth       = dmMath::Max((uint16_t)1, params.m_Depth);
-        tex->m_LayerCount = params.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : dmMath::Max((uint16_t)1, (uint16_t) params.m_LayerCount);
         tex->m_Base.m_MipMapCount = params.m_MipMapCount;
-        tex->m_Base.m_PageCount   = params.m_LayerCount;
+        tex->m_Base.m_PageCount   = params.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : dmMath::Max((uint16_t)1, (uint16_t) params.m_LayerCount);
+        if (params.m_Type == TEXTURE_TYPE_2D_ARRAY)
+        {
+            // Large arrays can specify their layer count via the 16-bit depth field.
+            tex->m_Base.m_PageCount = dmMath::Max(tex->m_Base.m_PageCount, tex->m_Base.m_Depth);
+        }
         tex->m_Base.m_NumTextureIds   = 1;
         tex->m_Base.m_UsageHintFlags    = params.m_UsageHintBits;
 
@@ -5315,7 +5319,7 @@ namespace dmGraphics
         const bool color_attachment = tex->m_Resource && (tex->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
         // Only the declared attachment format gets its render-target promotion. Other uploads must match the backing format.
         const TextureFormat storage_format = GetTextureStorageFormat(params.m_Format, color_attachment && params.m_Format == tex->m_Base.m_Format);
-        uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_LayerCount, (uint16_t) params.m_LayerCount));
+        uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_PageCount, (uint16_t) params.m_LayerCount));
         uint16_t tex_depth           = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_Depth, (uint16_t) params.m_Depth));
         if (tex->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
             tex_layer_count = dmMath::Max(tex_layer_count, tex_depth);
@@ -5356,7 +5360,7 @@ namespace dmGraphics
                 tex->m_Base.m_Width != params.m_Width ||
                 tex->m_Base.m_Height != params.m_Height ||
                 tex->m_Base.m_Depth != tex_depth ||
-                tex->m_LayerCount != tex_layer_count ||
+                tex->m_Base.m_PageCount != tex_layer_count ||
                 tex->m_ResourceDesc.DepthOrArraySize != depth_or_array_size;
             if (recreate_resource && color_attachment)
             {
@@ -5414,7 +5418,7 @@ namespace dmGraphics
             tex->m_Base.m_Width  = params.m_Width;
             tex->m_Base.m_Height = params.m_Height;
             tex->m_Base.m_Depth  = tex_depth;
-            tex->m_LayerCount = tex_layer_count;
+            tex->m_Base.m_PageCount = tex_layer_count;
         }
 
         if (!color_attachment)
