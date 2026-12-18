@@ -442,7 +442,13 @@ public final class GamepadConverter {
             return true;
         }
 
-        if (!guid.regionMatches(true, 8, "5e04", 0, 4)) {
+        // The two Stratus Duo XInput rows use the Xbox layout. The DirectInput
+        // row has a different GUID and button triggers that must stay physical.
+        boolean stratusDuoXInput = ("03000000381000003014000000000000".equalsIgnoreCase(guid) ||
+                                    "03000000381000003114000000000000".equalsIgnoreCase(guid)) &&
+                                   hasSdlPhysicalBinding(mapping.mappings, "lefttrigger", "a2") &&
+                                   hasSdlPhysicalBinding(mapping.mappings, "righttrigger", "a5");
+        if (!guid.regionMatches(true, 8, "5e04", 0, 4) && !stratusDuoXInput) {
             return false;
         }
 
