@@ -337,6 +337,10 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     for (uint32_t kind = 0; kind < 3; ++kind)
     {
         RenderTargetCreationParams params;
+        if (kind == 1 && !IsContextFeatureSupported(context, CONTEXT_FEATURE_MULTI_TARGET_RENDERING))
+        {
+            continue;
+        }
         params.m_SampleCount = kind == 1 ? 4 : 1;
         params.m_TextureType = kind == 2 ? TEXTURE_TYPE_CUBE_MAP : TEXTURE_TYPE_2D;
         params.m_ColorBufferCreationParams[0].m_Width = size;

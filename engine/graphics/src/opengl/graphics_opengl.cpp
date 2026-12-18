@@ -6294,7 +6294,8 @@ static void LogFrameBufferError(GLenum status)
         const PackSetting settings[] = {
             { GL_PACK_ALIGNMENT, 1, true },
 #if defined(GL_PACK_SWAP_BYTES)
-            { GL_PACK_SWAP_BYTES, 0, true },
+            // Emscripten exposes desktop enums even when the context is WebGL.
+            { GL_PACK_SWAP_BYTES, 0, !context->m_IsShaderLanguageGles },
 #endif
             { GL_PACK_ROW_LENGTH, 0, pack_subimage },
             { GL_PACK_SKIP_ROWS, 0, pack_subimage },
