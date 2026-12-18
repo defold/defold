@@ -230,10 +230,14 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
     }
 
     @Override
-    Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws CompileExceptionError, IOException {
+    Shaderc.ShaderCompileResult crossCompileStage(
+            ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage,
+            String rootSignatureOverride, boolean hLSLMoveSVPositionToFront)
+            throws CompileExceptionError, IOException {
         // HLSL recompilation uses the shared SPIR-V path, as the specialized entry points did.
         if (rootSignatureOverride != null || hLSLMoveSVPositionToFront) {
-            return super.crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
+            return super.crossCompileStage(shaderType, shaderLanguage,
+                    rootSignatureOverride, hLSLMoveSVPositionToFront);
         }
 
         ShaderModuleLegacy module = getShaderModule(shaderType);

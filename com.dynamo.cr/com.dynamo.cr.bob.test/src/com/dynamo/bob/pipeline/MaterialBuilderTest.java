@@ -121,7 +121,8 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         }
         for (String path : materials) {
             var material = MaterialDesc.parseFrom(project.getResource(path).changeExt(".materialc").getContent());
-            var program = Graphics.ShaderDesc.parseFrom(project.getResource(material.getProgram()).output().getContent());
+            var program = Graphics.ShaderDesc.parseFrom(
+                    project.getResource(material.getProgram()).output().getContent());
             var stages = EnumSet.noneOf(Graphics.ShaderDesc.ShaderType.class);
             for (var shader : program.getShadersList()) {
                 if (shader.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100) {
@@ -166,10 +167,14 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                         variant -> variant.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100));
             } catch (CompileExceptionError error) {
                 assertFalse(error.getMessage(), exclude);
-                assertTrue(error.getMessage(), error.getMessage().contains("Failed to compile fragment shader '/custom.fp'"));
-                assertTrue(error.getMessage(), error.getMessage().contains("shader.exclude_gles_sm100"));
-                assertTrue(error.getMessage(), error.getMessage().contains("OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)"));
-                assertTrue(error.getMessage(), error.getMessage().contains("Shader > Exclude GLES 2.0 in game.project."));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("Failed to compile fragment shader '/custom.fp'"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("shader.exclude_gles_sm100"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("Shader > Exclude GLES 2.0 in game.project."));
             }
         }
     }

@@ -127,10 +127,13 @@ public class ShaderProgramBuilderEditor {
 
                     try {
                         if (ShaderUtil.VariantTextureArrayFallback.isRequired(shaderLanguage)) {
-                            shaderBuildResults.add(ShaderProgramBuilder.buildTextureArrayVariant(pipeline, shaderModule.type, shaderLanguage));
+                            shaderBuildResults.add(ShaderProgramBuilder.buildTextureArrayVariant(
+                                    pipeline, shaderModule.type, shaderLanguage));
                         } else {
-                            Shaderc.ShaderCompileResult result = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
-                            Graphics.ShaderDesc.Shader.Builder builder = ShaderProgramBuilder.makeShaderBuilder(result, shaderLanguage, shaderModule.type);
+                            Shaderc.ShaderCompileResult result = pipeline.crossCompile(
+                                    shaderModule.type, shaderLanguage, null, false);
+                            Graphics.ShaderDesc.Shader.Builder builder =
+                                    ShaderProgramBuilder.makeShaderBuilder(result, shaderLanguage, shaderModule.type);
                             shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
                         }
                     } catch (CompileExceptionError e) {

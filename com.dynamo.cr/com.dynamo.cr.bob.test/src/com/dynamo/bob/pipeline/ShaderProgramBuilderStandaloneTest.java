@@ -124,7 +124,8 @@ public class ShaderProgramBuilderStandaloneTest {
         Path input = root.resolve("shader.cp");
         Path output = root.resolve("shader.spc");
         Files.writeString(input, "layout(local_size_x = 1) in;\nvoid main() {}\n");
-        compile(new String[] {input.toString(), output.toString(), Platform.getHostPlatform().getPair(), root.toString()});
+        compile(new String[] {input.toString(), output.toString(),
+                              Platform.getHostPlatform().getPair(), root.toString()});
         ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(output));
         assertTrue(desc.getShadersCount() > 0);
         for (ShaderDesc.Shader shader : desc.getShadersList()) {
@@ -141,7 +142,8 @@ public class ShaderProgramBuilderStandaloneTest {
             compile(batch(first, invalid));
             fail("Expected the second program to fail ES 1.00 validation");
         } catch (com.dynamo.bob.CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("Failed to compile fragment shader '" + invalid[1] + "'"));
+            assertTrue(e.getMessage(),
+                    e.getMessage().contains("Failed to compile fragment shader '" + invalid[1] + "'"));
             assertTrue(e.getMessage(), e.getMessage().contains("GLSL ES 1.00"));
         }
     }

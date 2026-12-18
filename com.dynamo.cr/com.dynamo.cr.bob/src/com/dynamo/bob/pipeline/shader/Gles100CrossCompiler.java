@@ -108,7 +108,8 @@ final class Gles100CrossCompiler {
             "--eliminate-dead-code-aggressive"     // Remove resources used only by the discarded branches.
     );
 
-    private static File optimizeForRetry(ShaderCompilePipeline variant, ShaderModule module) throws IOException, CompileExceptionError {
+    private static File optimizeForRetry(ShaderCompilePipeline variant, ShaderModule module)
+            throws IOException, CompileExceptionError {
         String path = module.desc.getDiagnosticPath();
         File prepared = variant.optimizeSpirv(path, module.unoptimizedSpirv, GLES100_PREPARE_PASSES);
         Gles100SpirvConditions conditions = new Gles100SpirvConditions(FileUtils.readFileToByteArray(prepared));
@@ -121,19 +122,23 @@ final class Gles100CrossCompiler {
         return variant.optimizeSpirv(path, prepared, GLES100_LOOP_PASSES);
     }
 
-    private Map<ShaderDesc.ShaderType, String> validate(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
+    private Map<ShaderDesc.ShaderType, String> validate(
+            List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
             throws IOException, CompileExceptionError {
         GlslSource vertex = sources.get(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
         GlslSource fragment = sources.get(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
-        Gles100Validator.Validation result = validator.validate(vertex == null ? null : vertex.glsl(),
-                                                               fragment == null ? null : fragment.glsl());
+        Gles100Validator.Validation result = validator.validate(
+                vertex == null ? null : vertex.glsl(),
+                fragment == null ? null : fragment.glsl());
         if (result.linkError() != null) {
-            throw shaderError("Failed to link " + shaderName(modules.get(0)) + " and " + shaderName(modules.get(1)), result.linkError());
+            throw shaderError("Failed to link " + shaderName(modules.get(0)) + " and " + shaderName(modules.get(1)),
+                    result.linkError());
         }
         return result.failures();
     }
 
-    Map<ShaderDesc.ShaderType, GlslSource> compile(List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
+    Map<ShaderDesc.ShaderType, GlslSource> compile(
+            List<ShaderModule> modules, Map<ShaderDesc.ShaderType, GlslSource> sources)
             throws IOException, CompileExceptionError {
         Map<ShaderDesc.ShaderType, String> failures = validate(modules, sources);
         // Legacy GLSL has no SPIR-V input for a retry.
@@ -163,9 +168,12 @@ final class Gles100CrossCompiler {
                 SPIRVReflector reflected = getStageReflection(original);
                 String inputKind = stage == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX
                         ? "vertex attribute" : "fragment input";
-                checkBindings(original, failure, inputKind, reflected.getInputs(), module.spirvReflector.getInputs());
-                checkBindings(original, failure, "sampler", reflected.getTextures(), module.spirvReflector.getTextures());
-                checkBindings(original, failure, "uniform block", reflected.getUBOs(), module.spirvReflector.getUBOs());
+                checkBindings(original, failure, inputKind,
+                        reflected.getInputs(), module.spirvReflector.getInputs());
+                checkBindings(original, failure, "sampler",
+                        reflected.getTextures(), module.spirvReflector.getTextures());
+                checkBindings(original, failure, "uniform block",
+                        reflected.getUBOs(), module.spirvReflector.getUBOs());
 
                 module.shaderInfo = original.shaderInfo;
                 retry.put(stage, variant.crossCompileGlslStage(stage, ShaderDesc.Language.LANGUAGE_GLES_SM100));
@@ -179,7 +187,8 @@ final class Gles100CrossCompiler {
                     throw compileError(module, error);
                 }
                 if (failures.containsKey(stage)) {
-                    checkRequiredExtensions(module, failures.get(stage), sources.get(stage).original(), retry.get(stage).original());
+                    checkRequiredExtensions(module, failures.get(stage),
+                            sources.get(stage).original(), retry.get(stage).original());
                 }
             }
             return retry;
@@ -216,7 +225,8 @@ final class Gles100CrossCompiler {
     }
 
     private static void checkBindings(ShaderModule original, String failure, String kind,
-                                      List<Shaderc.ShaderResource> reflected, List<Shaderc.ShaderResource> retry) throws CompileExceptionError {
+            List<Shaderc.ShaderResource> reflected, List<Shaderc.ShaderResource> retry)
+            throws CompileExceptionError {
         for (Shaderc.ShaderResource binding : retry) {
             if (reflected.stream().noneMatch(r -> r.nameHash == binding.nameHash)) {
                 throw compileError(original, "The GLSL ES 1.00 fallback requires " + kind + " '" + binding.name

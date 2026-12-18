@@ -64,7 +64,8 @@ public class ShaderCompilePipelineGles100Test {
     private String compileProgram(String vs, String fs) throws Exception {
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("gles100");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs),
+                    new ShaderCompilePipeline.Options());
             return compileAndValidateGles100Fragment(pipeline);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
@@ -112,7 +113,8 @@ public class ShaderCompilePipelineGles100Test {
             String message = e.getMessage();
             assertTrue(message, message.contains("for OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)."));
             assertTrue(message, message.contains(reason));
-            assertTrue(message, message.contains("To disable support for these graphics APIs, enable\nShader > Exclude GLES 2.0 in game.project."));
+            assertTrue(message, message.contains(
+                    "To disable support for these graphics APIs, enable\nShader > Exclude GLES 2.0 in game.project."));
             assertTrue(message, message.contains("shader.exclude_gles_sm100"));
             return message;
         }
@@ -120,8 +122,10 @@ public class ShaderCompilePipelineGles100Test {
     }
 
     private String compileAndValidateGles100Fragment(ShaderCompilePipeline pipeline) throws Exception {
-        byte[] vertex = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
-        byte[] fragment = pipeline.crossCompile(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+        byte[] vertex = pipeline.crossCompile(
+                ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
+        byte[] fragment = pipeline.crossCompile(
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, ShaderDesc.Language.LANGUAGE_GLES_SM100).data;
         assertValidGles100Program(vertex, fragment);
         return new String(fragment, StandardCharsets.UTF_8);
     }
@@ -198,7 +202,8 @@ public class ShaderCompilePipelineGles100Test {
                 void main() { gl_FragColor = webgl_tint; }
                 """), "test.spc", options);
         ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
-        String source = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        String source = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
         assertTrue(source, source.contains("uniform vec4 webgl_tint;"));
     }
 
@@ -577,15 +582,19 @@ public class ShaderCompilePipelineGles100Test {
                     gl_FragColor = color * float(--count);
                 }
                 """);
-        String vertex = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
-        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        String vertex = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
         assertTrue(vertex, vertex.contains("i++"));
         assertTrue(fragment, fragment.contains("k--"));
         assertTrue(fragment, fragment.contains("float(++count)"));
         assertTrue(fragment, fragment.contains("float(--count)"));
 
-        String vertex300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
-        String fragment300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        String vertex300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        String fragment300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
         assertTrue(vertex300, vertex300.contains("++i"));
         assertTrue(fragment300, fragment300.contains("-- k"));
     }
@@ -655,7 +664,8 @@ public class ShaderCompilePipelineGles100Test {
 
     private static String compileLegacyFragment(String source) throws Exception {
         ShaderDesc program = compileWebProgram(LEGACY_VERTEX, source);
-        return shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        return shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
     }
 
     // Whitespace around the colon must not reject a valid legacy extension or change its packaged spelling.
@@ -779,7 +789,9 @@ public class ShaderCompilePipelineGles100Test {
                     gl_FragData[1] = vec4(1.0);
                 }
                 """);
-        assertEquals(2, fragment.lines().filter(line -> line.equals("#extension GL_EXT_draw_buffers : require")).count());
+        assertEquals(2, fragment.lines()
+                .filter(line -> line.equals("#extension GL_EXT_draw_buffers : require"))
+                .count());
     }
 
     // Validate the extension-enabled path even though glslang does not define GL_EXT_draw_buffers itself.
@@ -868,7 +880,8 @@ public class ShaderCompilePipelineGles100Test {
     // "all : warn" enables only supported extensions. Missing ones must stay disabled in the fallback.
     @Test
     public void testGles100WarnKeepsUnavailableExtensionsDisabled() throws Exception {
-        for (String extension : List.of("GL_OES_standard_derivatives", "GL_EXT_shader_texture_lod", "GL_EXT_frag_depth")) {
+        for (String extension : List.of(
+                "GL_OES_standard_derivatives", "GL_EXT_shader_texture_lod", "GL_EXT_frag_depth")) {
             String operation = switch (extension) {
                 case "GL_OES_standard_derivatives" -> "gl_FragColor = vec4(dFdx(gl_FragCoord.x));";
                 case "GL_EXT_shader_texture_lod" -> "gl_FragColor = texture2DLodEXT(col, gl_FragCoord.xy, 1.0);";
@@ -1188,7 +1201,8 @@ public class ShaderCompilePipelineGles100Test {
             }
 
             @Override
-            protected Shaderc.ShaderCompileResult generateCrossCompiledShader(CrossCompileOptions options) throws CompileExceptionError {
+            protected Shaderc.ShaderCompileResult generateCrossCompiledShader(CrossCompileOptions options)
+                    throws CompileExceptionError {
                 ++compilations;
                 return super.generateCrossCompiledShader(options);
             }
@@ -1199,7 +1213,8 @@ public class ShaderCompilePipelineGles100Test {
         ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
         byte[] expected;
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, COLOR_FRAGMENT), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, COLOR_FRAGMENT),
+                    new ShaderCompilePipeline.Options());
             byte[] source = pipeline.crossCompile(fragment, target).data;
             assertEquals(2, pipeline.compilations);
             expected = source.clone();
@@ -1213,7 +1228,8 @@ public class ShaderCompilePipelineGles100Test {
 
         try {
             String next = COLOR_FRAGMENT.replace("vec4(1.0)", "vec4(0.0)");
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, next), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, next),
+                    new ShaderCompilePipeline.Options());
             assertFalse(java.util.Arrays.equals(expected, pipeline.crossCompile(fragment, target).data));
             assertEquals(4, pipeline.compilations);
         } finally {
@@ -1241,7 +1257,8 @@ public class ShaderCompilePipelineGles100Test {
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("lightLoop");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs),
+                    new ShaderCompilePipeline.Options());
             ShaderDesc.ShaderType fragment = ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT;
             byte[] spirv = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_SPIRV).data;
             byte[] es300 = pipeline.crossCompile(fragment, ShaderDesc.Language.LANGUAGE_GLES_SM300).data;
@@ -1314,7 +1331,8 @@ public class ShaderCompilePipelineGles100Test {
             String fragment = compileAndValidateGles100Fragment(pipeline);
             SPIRVReflector vertexReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
             SPIRVReflector fragmentReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
-            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
+            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()
+                    | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
             Shaderc.ShaderResource shared = getShaderResource(vertexReflection, "baseMap");
             assertNotNull(shared);
             assertEquals(bothStages, shared.stageFlags);
@@ -1353,10 +1371,12 @@ public class ShaderCompilePipelineGles100Test {
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("disabledSampler");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs),
+                    new ShaderCompilePipeline.Options());
             String fragment = compileAndValidateGles100Fragment(pipeline);
             assertFalse(fragment.contains("optionalMap"));
-            assertNull(getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
+            assertNull(getShaderResource(
+                    pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), "optionalMap"));
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
@@ -1371,7 +1391,8 @@ public class ShaderCompilePipelineGles100Test {
     // Checks that a sampler disabled on multiple paths stays absent from both ES 1.00 and shared reflection.
     @Test
     public void testGles100LoopSamplerFallback() throws Exception {
-        assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
+        assertDisabledSamplerRemoved("bool useMap = false; if (info.x > 0.5) useMap = false;",
+                "if (lights[i].x > info.w) discard;");
     }
 
     // Checks that an active vertex sampler cannot hide a disabled ES 1.00 fragment fetch during merging.
@@ -1383,13 +1404,16 @@ public class ShaderCompilePipelineGles100Test {
                 uniform sampler2D optionalMap;
                 void main() { gl_Position = position * texture(optionalMap, position.xy); }
                 """;
-        String fs = disabledSamplerFragment("bool useMap = false; if (info.x > 0.5) useMap = false;", "if (lights[i].x > info.w) discard;");
+        String fs = disabledSamplerFragment("bool useMap = false; if (info.x > 0.5) useMap = false;",
+                "if (lights[i].x > info.w) discard;");
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("vertexSampler");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs),
+                    new ShaderCompilePipeline.Options());
             String fragment = compileAndValidateGles100Fragment(pipeline);
             assertFalse(fragment.contains("optionalMap"));
-            Shaderc.ShaderResource texture = getShaderResource(pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX), "optionalMap");
+            Shaderc.ShaderResource texture = getShaderResource(
+                    pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX), "optionalMap");
             assertEquals(Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue(), texture.stageFlags);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
@@ -1417,7 +1441,8 @@ public class ShaderCompilePipelineGles100Test {
         IShaderCompiler.CompileOptions options = new IShaderCompiler.CompileOptions();
         options.maxPageCount = 2;
         IShaderCompiler compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
-        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(toShaderDescs(POSITION_VERTEX, fs), "arrayLoop.spc", options);
+        ShaderProgramBuilder.ShaderCompileResult result = compiler.compile(
+                toShaderDescs(POSITION_VERTEX, fs), "arrayLoop.spc", options);
         ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
         ShaderDesc.Shader vertex = null;
         ShaderDesc.Shader fragment = null;
@@ -1452,12 +1477,13 @@ public class ShaderCompilePipelineGles100Test {
         try {
             ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(POSITION_VERTEX, fs), options);
             var variant = pipeline.crossCompileTextureArrayVariant(type, language);
-            assertArrayEquals(new String[]{"atlas"}, variant.arraySamplers);
+            assertArrayEquals(new String[] {"atlas"}, variant.arraySamplers);
             assertTrue(variant.source.contains("sampler2D atlas_1;"));
             variant.arraySamplers[0] = "changed";
             byte[] raw = pipeline.crossCompile(type, language).data;
             assertTrue(new String(raw, StandardCharsets.UTF_8).contains("sampler2DArray atlas;"));
-            assertArrayEquals(new String[]{"atlas"}, pipeline.crossCompileTextureArrayVariant(type, language).arraySamplers);
+            assertArrayEquals(new String[] {"atlas"},
+                    pipeline.crossCompileTextureArrayVariant(type, language).arraySamplers);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
@@ -1498,7 +1524,8 @@ public class ShaderCompilePipelineGles100Test {
         return compileLoopWithOptionalOperation("", flag, operation);
     }
 
-    private String compileLoopWithOptionalOperation(String declarations, String flag, String operation) throws Exception {
+    private String compileLoopWithOptionalOperation(String declarations, String flag, String operation)
+            throws Exception {
         return compileProgram(POSITION_VERTEX, loopWithOptionalOperation(declarations, flag, operation));
     }
 
@@ -1534,7 +1561,8 @@ public class ShaderCompilePipelineGles100Test {
     // Changing only the y component leaves the x component false and the texture LOD operation disabled.
     @Test
     public void testGles100RejectsTextureLodExtensionAddedByRetry() throws Exception {
-        String fragment = loopWithOptionalOperation("", "bvec2 flags = bvec2(false); if (info.x > 0.5) flags.y = info.x > 0.2;",
+        String fragment = loopWithOptionalOperation("",
+                "bvec2 flags = bvec2(false); if (info.x > 0.5) flags.y = info.x > 0.2;",
                 "if (flags.x) color *= textureLod(col, gl_FragCoord.xy, 1.0);");
         assertRejectedProgram(POSITION_VERTEX, fragment, "fallback requires extension 'GL_EXT_shader_texture_lod'");
     }
@@ -1627,8 +1655,8 @@ public class ShaderCompilePipelineGles100Test {
     @Test
     public void testGles100RetryFoldsBothDirections() throws Exception {
         String fragment = compileLoopWithOptionalOperation("int mode = 0; if (info.x > 0.5) mode = 0;",
-                "if (mode == 0) color *= info.y; else color *= texelFetch(col, ivec2(0), 0);\n" +
-                "if (mode != 0) color *= texelFetch(col, ivec2(1), 0);");
+                "if (mode == 0) color *= info.y; else color *= texelFetch(col, ivec2(0), 0);\n"
+                + "if (mode != 0) color *= texelFetch(col, ivec2(1), 0);");
         assertTrue(fragment, fragment.contains("info.y"));
     }
 
@@ -1793,11 +1821,13 @@ public class ShaderCompilePipelineGles100Test {
 
         ShaderCompilePipeline pipeline = new ShaderCompilePipeline("nestedLoops");
         try {
-            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs), new ShaderCompilePipeline.Options());
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs(vs, fs),
+                    new ShaderCompilePipeline.Options());
             compileAndValidateGles100Fragment(pipeline);
             SPIRVReflector vsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
             SPIRVReflector fsReflection = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
-            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue() | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
+            int bothStages = Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()
+                    | Shaderc.ShaderStage.SHADER_STAGE_FRAGMENT.getValue();
             Shaderc.ShaderResource weights = getShaderResource(vsReflection, "weights");
             assertNotNull(weights);
             assertEquals(bothStages, weights.stageFlags);

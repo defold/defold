@@ -73,7 +73,8 @@ final class Gles100SpirvConditions {
                     if (firstFunction == 0) firstFunction = i;
                 }
                 case OP_LABEL -> block = words.get(i + 1);
-                case OP_BRANCH_CONDITIONAL -> branches.put(new Branch(block, words.get(i + 2), words.get(i + 3)), i + 1);
+                case OP_BRANCH_CONDITIONAL -> branches.put(
+                        new Branch(block, words.get(i + 2), words.get(i + 3)), i + 1);
                 // OpSelect has a result ID followed by its condition and two source IDs.
                 case OP_SELECT -> selectConditions.put(words.get(i + 2), i + 3);
             }
@@ -140,8 +141,11 @@ final class Gles100SpirvConditions {
     byte[] toByteArray() {
         if (newConstants.position() == 0) return spirv;
         // SPIR-V declares constants before functions. Existing IDs and block targets stay intact.
-        ByteBuffer result = ByteBuffer.allocate(spirv.length + newConstants.position() * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
-        result.asIntBuffer().put(words.slice(0, firstFunction)).put(newConstants.duplicate().flip())
+        ByteBuffer result = ByteBuffer.allocate(spirv.length + newConstants.position() * Integer.BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        result.asIntBuffer()
+                .put(words.slice(0, firstFunction))
+                .put(newConstants.duplicate().flip())
                 .put(words.slice(firstFunction, words.limit() - firstFunction));
         return result.array();
     }

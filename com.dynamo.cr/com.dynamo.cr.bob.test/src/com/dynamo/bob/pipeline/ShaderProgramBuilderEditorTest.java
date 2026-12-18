@@ -95,9 +95,10 @@ public class ShaderProgramBuilderEditorTest {
                 void main() { color = texture(pages, uv) * texture(ordinary, uv.xy); }
                 """;
         for (ShaderDesc.Language language : new ShaderDesc.Language[] {
-                ShaderDesc.Language.LANGUAGE_GLES_SM100,
-                ShaderDesc.Language.LANGUAGE_GLSL_SM120,
-                ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
+            ShaderDesc.Language.LANGUAGE_GLES_SM100,
+            ShaderDesc.Language.LANGUAGE_GLSL_SM120,
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330
+        }) {
             ShaderUtil.Common.GLSLCompileResult result = compile(fragment, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, language);
             assertArrayEquals(new String[] {"pages"}, result.arraySamplers);
             assertFalse(result.source.contains("sampler2DArray"));

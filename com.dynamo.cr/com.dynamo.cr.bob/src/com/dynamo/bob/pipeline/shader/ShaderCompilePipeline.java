@@ -776,7 +776,8 @@ public class ShaderCompilePipeline {
         return crossCompile(shaderType, shaderLanguage, null, false);
     }
 
-    GlslSource crossCompileGlslStage(ShaderDesc.ShaderType type, ShaderDesc.Language language) throws IOException, CompileExceptionError {
+    GlslSource crossCompileGlslStage(ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
         byte[] original = crossCompileStage(type, language, null, false).data;
         String glsl = new String(original, StandardCharsets.UTF_8);
         if (glsl.contains("sampler2DArray")) {
@@ -792,7 +793,8 @@ public class ShaderCompilePipeline {
             Map<ShaderDesc.ShaderType, GlslSource> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
             for (ShaderModule module : shaderModules) {
                 Gles100CrossCompiler.requireGraphicsStage(module);
-                sources.put(module.desc.type, crossCompileGlslStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100));
+                sources.put(module.desc.type,
+                        crossCompileGlslStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100));
             }
             Gles100Validator validator = new Gles100Validator(glslangExe, createTempFile(pipelineName, ".conf"),
                     createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"),
@@ -806,7 +808,8 @@ public class ShaderCompilePipeline {
         return source;
     }
 
-    public ShaderUtil.Common.GLSLCompileResult crossCompileTextureArrayVariant(ShaderDesc.ShaderType type, ShaderDesc.Language language)
+    public ShaderUtil.Common.GLSLCompileResult crossCompileTextureArrayVariant(
+            ShaderDesc.ShaderType type, ShaderDesc.Language language)
             throws IOException, CompileExceptionError {
         GlslSource source = language == ShaderDesc.Language.LANGUAGE_GLES_SM100
                 ? crossCompileGles100(type) : crossCompileGlslStage(type, language);
@@ -827,7 +830,10 @@ public class ShaderCompilePipeline {
         return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
     }
 
-    Shaderc.ShaderCompileResult crossCompileStage(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
+    Shaderc.ShaderCompileResult crossCompileStage(
+            ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage,
+            String rootSignatureOverride, boolean hLSLMoveSVPositionToFront)
+            throws IOException, CompileExceptionError {
         int version = ShaderLanguageToVersion(shaderLanguage);
         ShaderModule module = getShaderModule(shaderType);
         assert module != null;
@@ -860,13 +866,15 @@ public class ShaderCompilePipeline {
                 if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
                     throw Gles100CrossCompiler.compileError(module, reason);
                 }
-                throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType + ", to language: " + shaderLanguage + " failed, reason: " + reason);
+                throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType
+                        + ", to language: " + shaderLanguage + " failed, reason: " + reason);
             }
 
             // JG: spirv-cross renames samplers for GLSL based shaders, so we have to run a second pass to force renaming them back.
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
-                SPIRVReflector reflection = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 && options.splitTextureSamplers
+                SPIRVReflector reflection = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && options.splitTextureSamplers
                         ? Gles100CrossCompiler.getStageReflection(module) : module.spirvReflector;
                 result.data = RemapTextureSamplers(reflection.getTextures(), new String(result.data));
             }

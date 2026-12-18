@@ -179,8 +179,9 @@ public class ShaderProgramBuilder extends Builder {
         if (getOutputGLSLFlag()) {
             ArrayList<ShaderDesc.Language> glslLanguages = ShaderCompilers.GetSupportedOpenGLVersionsForPlatform(this.project.getPlatform());
             for (ShaderDesc.Language glslLanguage : glslLanguages) {
-                if (glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 &&
-                        (compileOptions.excludeGlesSm100 || modulesDescs.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)) {
+                if (glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && (compileOptions.excludeGlesSm100
+                                || modulesDescs.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)) {
                     continue;
                 }
                 addUniqueShaderLanguage(glslLanguage);
@@ -597,7 +598,8 @@ public class ShaderProgramBuilder extends Builder {
         }
     }
 
-    static ShaderBuildResult buildTextureArrayVariant(ShaderCompilePipeline pipeline, ShaderDesc.ShaderType type, ShaderDesc.Language language)
+    static ShaderBuildResult buildTextureArrayVariant(
+            ShaderCompilePipeline pipeline, ShaderDesc.ShaderType type, ShaderDesc.Language language)
             throws IOException, CompileExceptionError {
         Common.GLSLCompileResult glsl = pipeline.crossCompileTextureArrayVariant(type, language);
         ShaderDesc.Shader.Builder builder = ShaderDesc.Shader.newBuilder()

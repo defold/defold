@@ -54,6 +54,7 @@ final class Gles100Validator {
             "(\\bfor\\s*\\([^;{}]*;[^;{}]*;[\\s(]*)(\\+\\+|--)([\\s(]*[a-zA-Z_]\\w*)([\\s)]*\\))");
 
     record Validation(Map<ShaderType, String> failures, String linkError) {}
+
     private record Stage(String error, Set<String> varyings, Set<String> invariants, String preamble) {
         static Stage failed(String error) {
             return new Stage(error, Set.of(), Set.of(), null);
@@ -61,6 +62,7 @@ final class Gles100Validator {
     }
 
     private record ValidationLimits(String singleOutput, String drawBuffers) {}
+
     private static ValidationLimits validationLimits;
 
     private final String glslangExe;
@@ -71,7 +73,8 @@ final class Gles100Validator {
     private final boolean webGL;
     private String activeLimits;
 
-    Gles100Validator(String glslangExe, File config, File vertex, File fragment, boolean webGL) throws IOException, CompileExceptionError {
+    Gles100Validator(String glslangExe, File config, File vertex, File fragment, boolean webGL)
+            throws IOException, CompileExceptionError {
         this.glslangExe = glslangExe;
         this.config = config;
         this.vertex = vertex;
@@ -90,7 +93,8 @@ final class Gles100Validator {
 
     // The bundled glslang defaults are the same for every program. Query them once
     // and keep the temporary config file local to each pipeline.
-    private static synchronized ValidationLimits getValidationLimits(String glslangExe) throws IOException, CompileExceptionError {
+    private static synchronized ValidationLimits getValidationLimits(String glslangExe)
+            throws IOException, CompileExceptionError {
         if (validationLimits != null) {
             return validationLimits;
         }
@@ -175,7 +179,8 @@ final class Gles100Validator {
         if ((vs != null && vert == null) || (fs != null && frag == null)) {
             return new Validation(failures, null);
         }
-        String context = unavailable.isEmpty() ? "" : "Invalid shader without " + String.join(", ", unavailable) + ":\n";
+        String context = unavailable.isEmpty()
+                ? "" : "Invalid shader without " + String.join(", ", unavailable) + ":\n";
         if (vert != null && vert.error != null) failures.put(VERTEX, context + vert.error);
         if (frag != null && frag.error != null) failures.put(FRAGMENT, context + frag.error);
         if (failures.isEmpty() && vert != null && frag != null) {
@@ -195,7 +200,8 @@ final class Gles100Validator {
 
     // On #error glslang discards all output, including active extension directives.
     // Probe only for requirements. Never compile or package the probe's output.
-    private boolean requiresUnavailableExtension(File shader, String glsl, List<String> unavailable) throws IOException {
+    private boolean requiresUnavailableExtension(File shader, String glsl, List<String> unavailable)
+            throws IOException {
         if (unavailable.isEmpty() || !glsl.contains("require")) return false;
         String probe = ERROR_DIRECTIVE.matcher(glsl).replaceAll("");
         if (probe.equals(glsl)) return false;
@@ -215,7 +221,8 @@ final class Gles100Validator {
             if (text.stripLeading().startsWith("#")) continue;
             var name = WEBGL_RESERVED_NAME.matcher(text);
             if (name.find()) {
-                return "ERROR: generated shader line " + line + ": Identifier '" + name.group() + "' is reserved by WebGL.";
+                return "ERROR: generated shader line " + line
+                        + ": Identifier '" + name.group() + "' is reserved by WebGL.";
             }
         }
         return null;
@@ -223,7 +230,8 @@ final class Gles100Validator {
 
     // A missing required extension excludes this configuration from validation.
     // Other stage errors still have to be reported with the original shader path.
-    private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource) throws IOException {
+    private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource)
+            throws IOException {
         boolean checkNames = webGL && glsl.contains("webgl_");
         boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
                 && DEFINE.matcher(glsl).find();
@@ -290,7 +298,8 @@ final class Gles100Validator {
         var data = FRAG_DATA.matcher(glsl);
         if (color.find() && data.find()) {
             long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
-            return Stage.failed("ERROR: generated shader line " + line + ": Cannot use both gl_FragColor and gl_FragData.");
+            return Stage.failed("ERROR: generated shader line " + line
+                    + ": Cannot use both gl_FragColor and gl_FragData.");
         }
         // glslang rejects loop indices on the built-in array. Validate the same
         // subscripts on an ordinary array. The link preamble applies to both stages.
