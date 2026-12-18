@@ -2791,8 +2791,22 @@ namespace dmGraphics
         return GetRenderTargetTexture(context, render_target, GetAttachmentBufferType(attachment));
     }
 
+    static HTexture GetColorTexture(const RenderTarget* rt, BufferType attachment)
+    {
+        if (!(rt->m_BufferTypes & attachment))
+        {
+            return 0;
+        }
+        const uint32_t slot = GetBufferTypeIndex(attachment);
+        return rt->m_TextureColorResolve[slot] ? rt->m_TextureColorResolve[slot] : rt->m_TextureColor[slot];
+    }
+
     HTexture GetRenderTargetTexture(HContext context, HRenderTarget render_target, BufferType buffer_type)
     {
+        if (!context || render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
+        {
+            return 0;
+        }
         GraphicsContext* gc = (GraphicsContext*)context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
         const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
@@ -2803,8 +2817,7 @@ namespace dmGraphics
 
         if (IsColorBufferType(buffer_type))
         {
-            uint32_t index = GetBufferTypeIndex(buffer_type);
-            return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
+            return GetColorTexture(rt, buffer_type);
         }
         if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
@@ -2966,20 +2979,122 @@ namespace dmGraphics
         return t ? (uint32_t)t->m_UsageHintFlags : 0;
     }
 
+    static TextureInfo MakeTextureInfo(const Texture* texture)
+    {
+        TextureInfo info = {};
+        if (texture)
+        {
+            info.m_Type           = texture->m_Type;
+            info.m_Format         = texture->m_Format;
+            info.m_UsageHintFlags = texture->m_UsageHintFlags;
+            info.m_SampleCount    = 1;
+            info.m_Width          = texture->m_Width;
+            info.m_Height         = texture->m_Height;
+            info.m_Depth          = texture->m_Depth;
+            info.m_MipMapCount    = texture->m_MipMapCount;
+            info.m_PageCount      = texture->m_PageCount;
+        }
+        return info;
+    }
+
     TextureInfo GetTextureInfo(HContext context, HTexture texture)
     {
-        GraphicsContext* gc = (GraphicsContext*)context;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
-        const Texture* t = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, texture);
-        TextureInfo info;
-        info.m_Type = t ? t->m_Type : TEXTURE_TYPE_2D;
-        info.m_UsageHintFlags = t ? (uint32_t)t->m_UsageHintFlags : 0;
-        info.m_Width = t ? t->m_Width : 0;
-        info.m_Height = t ? t->m_Height : 0;
-        info.m_Depth = t ? t->m_Depth : 0;
-        info.m_MipMapCount = t ? t->m_MipMapCount : 0;
-        info.m_PageCount = t ? t->m_PageCount : 0;
-        return info;
+        if (!context || texture > MAX_ASSET_HANDLE_VALUE || GetAssetType(texture) != ASSET_TYPE_TEXTURE)
+        {
+            return TextureInfo();
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        return MakeTextureInfo(GetAssetFromContainer<Texture>(context->m_AssetHandleContainer, texture));
+    }
+
+    struct ReadbackSource
+    {
+        TextureInfo m_Info;
+        HTexture    m_Texture;
+        CubeMapFace m_CubeMapFace;
+    };
+
+    // Copy metadata and the selected resolve handle under one lock. Release it before
+    // entering the adapter, which may have to submit pending work and wait for the GPU.
+    static Result ResolveRenderTargetSource(HContext context, HRenderTarget target, BufferType attachment, ReadbackSource& source)
+    {
+        if (!context || (!IsColorBufferType(attachment) && attachment != BUFFER_TYPE_DEPTH_BIT && attachment != BUFFER_TYPE_STENCIL_BIT))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        const bool current = target == DM_RENDER_TARGET_CURRENTLY_BOUND;
+        if (current)
+        {
+            target = context->m_BoundRenderTarget;
+        }
+        TextureInfo& info = source.m_Info;
+        if (target == DM_RENDER_TARGET_BACKBUFFER)
+        {
+            if (attachment != BUFFER_TYPE_COLOR0_BIT)
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
+            info.m_Type        = TEXTURE_TYPE_2D;
+            info.m_Format      = TEXTURE_FORMAT_BGRA8U;
+            info.m_SampleCount = GetDefaultSampleCount(context->m_BackbufferSampleCount);
+            info.m_Width       = GetWindowWidth(context);
+            info.m_Height      = GetWindowHeight(context);
+            info.m_Depth       = 1;
+            info.m_MipMapCount = 1;
+            info.m_PageCount   = 1;
+            return RESULT_OK;
+        }
+
+        if (target > MAX_ASSET_HANDLE_VALUE || GetAssetType(target) != ASSET_TYPE_RENDER_TARGET)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, target);
+        if (!rt || !(rt->m_BufferTypes & attachment))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        if (IsColorBufferType(attachment))
+        {
+            source.m_Texture = GetColorTexture(rt, attachment);
+            if (!source.m_Texture)
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+            info = MakeTextureInfo(GetAssetFromContainer<Texture>(context->m_AssetHandleContainer, source.m_Texture));
+            if (!info.m_Width)
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
+        }
+        else
+        {
+            const TextureParams* params = GetRenderTargetTextureParams(rt, attachment);
+            info.m_Format = params->m_Format;
+            info.m_Width  = params->m_Width;
+            info.m_Height = params->m_Height;
+        }
+
+        info.m_Type        = rt->m_TextureType;
+        info.m_SampleCount = GetDefaultSampleCount(rt->m_SampleCount);
+        info.m_Depth       = 1;
+        info.m_MipMapCount = 1;
+        info.m_PageCount   = GetLayerCount(rt->m_TextureType);
+        if (current)
+        {
+            source.m_CubeMapFace = rt->m_CubeMapFace;
+        }
+        return RESULT_OK;
+    }
+
+    TextureInfo GetRenderTargetInfo(HContext context, HRenderTarget render_target, BufferType attachment)
+    {
+        ReadbackSource source = {};
+        return ResolveRenderTargetSource(context, render_target, attachment, source) == RESULT_OK ? source.m_Info : TextureInfo();
     }
 
     bool IsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
@@ -3124,7 +3239,7 @@ namespace dmGraphics
 
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
-        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
+        if (context->m_DisableDepthStencil && !context->m_BoundRenderTarget)
         {
             flags = FilterBackbufferFlags(context, flags);
             if (!flags)
@@ -3376,7 +3491,7 @@ namespace dmGraphics
 
     void EnableState(HContext context, State state)
     {
-        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
+        if (context->m_DisableDepthStencil && !context->m_BoundRenderTarget && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
         {
             WarnBackbufferDepthStencilDisabled(context);
         }
@@ -3472,12 +3587,23 @@ namespace dmGraphics
             return 0;
         }
 
-        return g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        HRenderTarget handle = g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        if (handle)
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, handle);
+            rt->m_BufferTypes = buffer_type_flags;
+        }
+        return handle;
     }
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
         g_functions.m_DeleteRenderTarget(context, render_target);
+        if (context->m_BoundRenderTarget == render_target)
+        {
+            context->m_BoundRenderTarget = DM_RENDER_TARGET_BACKBUFFER;
+        }
     }
 
     void SetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params)
@@ -3575,29 +3701,244 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    ReadbackLayout GetReadbackLayout(const Readback& read, TextureFormat storage_format, uint32_t row_alignment, uint32_t slice_alignment)
     {
-        // Validate before any adapter can submit work or modify the destination.
-        if (!buffer || !width || !height || x < 0 || y < 0 ||
-            uint64_t(width) * height > buffer_size / 4)
+        assert(row_alignment && !(row_alignment & (row_alignment - 1)));
+        assert(slice_alignment && !(slice_alignment & (slice_alignment - 1)));
+        ReadbackLayout layout;
+        layout.m_Format     = storage_format;
+        layout.m_PixelSize  = GetTextureFormatBitsPerPixel(storage_format) / 8;
+        layout.m_RowPitch   = (read.m_Params.m_Width * layout.m_PixelSize + row_alignment - 1) & ~(row_alignment - 1);
+        layout.m_SlicePitch = ((uint64_t)layout.m_RowPitch * read.m_Params.m_Height + slice_alignment - 1) & ~(uint64_t)(slice_alignment - 1);
+        layout.m_BufferSize = layout.m_SlicePitch * read.m_SliceCount;
+        return layout;
+    }
+
+    static void CopySwizzledPixels(const uint8_t* src, uint8_t* dst, uint32_t pixel_count)
+    {
+        for (uint32_t i = 0; i < pixel_count; ++i)
         {
-            dmLogError("ReadPixels: invalid destination or region");
+            const uint8_t red = src[0];
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = red;
+            dst[3] = src[3];
+            src += 4;
+            dst += 4;
+        }
+    }
+
+    static void CopyReadbackRow(const Readback& read, const ReadbackLayout& layout, bool swizzle, const uint8_t* src, uint8_t* dst)
+    {
+        const uint32_t width = read.m_Params.m_Width;
+        const uint32_t bytes = read.m_RowSize / width;
+        if (swizzle)
+        {
+            CopySwizzledPixels(src, dst, width);
+        }
+        else if (layout.m_PixelSize == bytes)
+        {
+            if (src != dst)
+            {
+                memcpy(dst, src, read.m_RowSize);
+            }
+        }
+        else
+        {
+            // Some adapters store extra channels for RGB and single-channel formats.
+            assert(bytes < layout.m_PixelSize);
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                memcpy(dst + x * bytes, src + x * layout.m_PixelSize, bytes);
+            }
+        }
+    }
+
+    void CopyReadback(const Readback& read, const ReadbackLayout& layout, const void* src, void* dst)
+    {
+        const uint32_t height = read.m_Params.m_Height;
+        const uint32_t slice_size = read.m_RowSize * height;
+        const bool swizzle = (layout.m_Format == TEXTURE_FORMAT_RGBA && read.m_Format == TEXTURE_FORMAT_BGRA8U) ||
+                             (layout.m_Format == TEXTURE_FORMAT_BGRA8U && read.m_Format == TEXTURE_FORMAT_RGBA);
+        const bool packed = layout.m_RowPitch == read.m_RowSize && layout.m_SlicePitch == slice_size;
+        if (packed && !read.m_FlipRows && !swizzle)
+        {
+            if (src != dst)
+            {
+                memcpy(dst, src, slice_size * read.m_SliceCount);
+            }
             return;
         }
 
-        g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
+        // GL writes directly into the caller's packed buffer. Save one row when flipping in place.
+        const bool swap_rows = src == dst && read.m_FlipRows;
+        assert(src != dst || packed);
+        dmArray<uint8_t> scratch;
+        if (swap_rows)
+        {
+            scratch.SetCapacity(read.m_RowSize);
+            scratch.SetSize(read.m_RowSize);
+        }
+        for (uint32_t i = 0; i < read.m_SliceCount; ++i)
+        {
+            const uint8_t* in = (const uint8_t*)src + i * layout.m_SlicePitch;
+            uint8_t* out = (uint8_t*)dst + i * slice_size;
+            const uint32_t row_count = swap_rows ? (height + 1) / 2 : height;
+            for (uint32_t row = 0; row < row_count; ++row)
+            {
+                const uint32_t y = read.m_FlipRows ? height - 1 - row : row;
+                uint8_t* to = out + row * read.m_RowSize;
+                if (swap_rows && y != row)
+                {
+                    memcpy(scratch.Begin(), to, read.m_RowSize);
+                }
+                CopyReadbackRow(read, layout, swizzle, in + (size_t)y * layout.m_RowPitch, to);
+                if (swap_rows && y != row)
+                {
+                    CopyReadbackRow(read, layout, swizzle, scratch.Begin(), out + y * read.m_RowSize);
+                }
+            }
+        }
     }
 
-    void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count)
+    static Result PrepareReadback(const TextureInfo& info, Readback& read, void* buffer, uint32_t buffer_size)
     {
-        uint8_t* pixels = (uint8_t*) buffer;
-        for (uint32_t i = 0; i < pixel_count; ++i)
+        ReadbackParams& p = read.m_Params;
+        const bool cube = info.m_Type == TEXTURE_TYPE_CUBE_MAP || info.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
+        const bool array = info.m_Type == TEXTURE_TYPE_2D_ARRAY || info.m_Type == TEXTURE_TYPE_TEXTURE_2D_ARRAY;
+        const bool volume = IsTextureType3D(info.m_Type) || info.m_Type == TEXTURE_TYPE_TEXTURE_3D;
+        if (!buffer || !info.m_Width || !info.m_Height || p.m_MipMap >= info.m_MipMapCount || p.m_MipMap >= 16 ||
+            (uint32_t)p.m_CubeMapFace >= (cube ? (uint32_t)CUBEMAP_FACE_COUNT : 1u))
         {
-            uint8_t red = pixels[0];
-            pixels[0] = pixels[2];
-            pixels[2] = red;
-            pixels += 4;
+            return RESULT_INVALID_ARGUMENT;
         }
+
+        const uint32_t w = dmMath::Max(1u, (uint32_t)info.m_Width >> p.m_MipMap);
+        const uint32_t h = dmMath::Max(1u, (uint32_t)info.m_Height >> p.m_MipMap);
+        const uint32_t d = volume ? dmMath::Max(1u, (uint32_t)info.m_Depth >> p.m_MipMap) : 1;
+        const uint32_t layers = array ? info.m_PageCount : 1;
+        if (p.m_X >= w || p.m_Y >= h || p.m_Z >= d || p.m_Slice >= layers ||
+            p.m_Width > w - p.m_X || p.m_Height > h - p.m_Y || !p.m_Depth || p.m_Depth > d - p.m_Z ||
+            !p.m_LayerCount || p.m_LayerCount > layers - p.m_Slice)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+        if (!p.m_Width)
+        {
+            p.m_Width = w - p.m_X;
+        }
+        if (!p.m_Height)
+        {
+            p.m_Height = h - p.m_Y;
+        }
+
+        if (IsTextureFormatCompressed(info.m_Format) || info.m_Format == TEXTURE_FORMAT_DEPTH || info.m_Format == TEXTURE_FORMAT_STENCIL ||
+            (info.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+        read.m_Format = info.m_Format;
+        read.m_RowSize = GetTextureFormatDataSize(info.m_Format, p.m_Width, 1);
+        read.m_SliceCount = p.m_Depth * p.m_LayerCount;
+        if ((uint64_t)read.m_RowSize * p.m_Height * read.m_SliceCount > buffer_size)
+        {
+            return RESULT_BUFFER_TOO_SMALL;
+        }
+
+        if (cube)
+        {
+            p.m_Slice = (uint32_t)p.m_CubeMapFace;
+        }
+        return RESULT_OK;
+    }
+
+    static bool IsOpenGLAdapter()
+    {
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        return family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES;
+    }
+
+    Result ReadTexture(HContext context, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
+    {
+        Readback read = {};
+        read.m_Params = params;
+        read.m_Texture = texture;
+        Result result = PrepareReadback(GetTextureInfo(context, texture), read, buffer, buffer_size);
+        return result == RESULT_OK ? g_functions.m_Readback(context, read, buffer) : result;
+    }
+
+    Result ReadRenderTarget(HContext context, HRenderTarget target, BufferType attachment, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
+    {
+        ReadbackSource source = {};
+        source.m_CubeMapFace = params.m_CubeMapFace;
+        Result result = ResolveRenderTargetSource(context, target, attachment, source);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+        if (!IsColorBufferType(attachment) || (!source.m_Texture && !IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK)))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        Readback read = {};
+        read.m_Texture = source.m_Texture;
+        read.m_Params = params;
+        read.m_Params.m_CubeMapFace = source.m_CubeMapFace;
+        result = PrepareReadback(source.m_Info, read, buffer, buffer_size);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        // Offscreen images and GL windows store the bottom row first.
+        read.m_FlipRows = source.m_Texture != 0 || IsOpenGLAdapter();
+        if (read.m_FlipRows)
+        {
+            read.m_Params.m_Y = source.m_Info.m_Height - params.m_Y - read.m_Params.m_Height;
+        }
+        return g_functions.m_Readback(context, read, buffer);
+    }
+
+    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    {
+        if (x < 0 || y < 0 || !width || !height)
+        {
+            return;
+        }
+
+        ReadbackSource source = {};
+        if (ResolveRenderTargetSource(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, source) != RESULT_OK ||
+            (source.m_Info.m_Format != TEXTURE_FORMAT_RGBA && source.m_Info.m_Format != TEXTURE_FORMAT_BGRA8U))
+        {
+            return;
+        }
+
+        Readback read = {};
+        read.m_Texture = source.m_Texture;
+        read.m_Params.m_X = x;
+        read.m_Params.m_Y = y;
+        read.m_Params.m_Width = width;
+        read.m_Params.m_Height = height;
+        read.m_Params.m_CubeMapFace = source.m_CubeMapFace;
+        if (PrepareReadback(source.m_Info, read, buffer, buffer_size) != RESULT_OK)
+        {
+            return;
+        }
+        if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_NULL)
+        {
+            memset(buffer, 0, read.m_RowSize * height);
+            return;
+        }
+
+        // Preserve the original bottom-left crop and BGRA row order.
+        read.m_Format = TEXTURE_FORMAT_BGRA8U;
+        read.m_FlipRows = IsOpenGLAdapter();
+        if (!read.m_FlipRows)
+        {
+            read.m_Params.m_Y = source.m_Info.m_Height - y - height;
+        }
+        g_functions.m_Readback(context, read, buffer);
     }
 
     void RunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

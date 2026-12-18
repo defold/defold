@@ -509,6 +509,16 @@ static void LogFrameBufferError(GLenum status)
 
     typedef void (* DM_PFNGLREADBUFFERPROC) (GLenum src);
     DM_PFNGLREADBUFFERPROC PFN_glReadBuffer = NULL;
+    typedef void (*DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC)(GLenum, GLenum, GLuint, GLint, GLint);
+    static DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC PFN_glFramebufferTextureLayer = 0;
+
+#if defined(GL_DOUBLEBUFFER)
+    typedef PFNGLENABLEIPROC DM_PFNGLINDEXEDSTATEPROC;
+#else
+    typedef void (* DM_PFNGLINDEXEDSTATEPROC) (GLenum target, GLuint index);
+#endif
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glEnablei = 0;
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glDisablei = 0;
 
     // Note: This is necessary for webgl and android to work since we don't load core functions with emsc,
     //       however we might want to do this the other way around perhaps? i.e special case for webgl
@@ -816,7 +826,7 @@ static void LogFrameBufferError(GLenum status)
     {
         PipelineState& ps_applied = context->m_PipelineState;
         PipelineState ps_dirty    = context->m_PipelineStateDirty;
-        if (context->m_BaseContext.m_DisableDepthStencil && !context->m_BaseContext.m_OffscreenTargetBound)
+        if (context->m_BaseContext.m_DisableDepthStencil && !context->m_BaseContext.m_BoundRenderTarget)
         {
             // Window systems may supply a pixel format with depth/stencil even when zero bits were requested.
             ps_dirty.m_DepthTestEnabled = 0;
@@ -1310,6 +1320,32 @@ static void LogFrameBufferError(GLenum status)
         return func;
     }
 
+    static void LoadIndexedScissorFunctions(HContext context)
+    {
+        const char* enable = 0;
+        const char* disable = 0;
+        const uint16_t major = context->m_AdapterVersionMajor;
+        const uint16_t minor = context->m_AdapterVersionMinor;
+        if (major > 4 || (major == 4 && minor >= 1) || OpenGLIsExtensionSupported(context, "GL_ARB_viewport_array"))
+        {
+            enable = "glEnablei";
+            disable = "glDisablei";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_OES_viewport_array"))
+        {
+            enable = "glEnableiOES";
+            disable = "glDisableiOES";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_NV_viewport_array"))
+        {
+            enable = "glEnableiNV";
+            disable = "glDisableiNV";
+        }
+
+        PFN_glEnablei = enable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, enable) : 0;
+        PFN_glDisablei = disable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, disable) : 0;
+    }
+
     static bool ValidateAsyncJobProcessing(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -1648,7 +1684,16 @@ static void LogFrameBufferError(GLenum status)
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glDrawBuffers,             "glDrawBuffers",        "draw_buffers",        "glDrawBuffers",           DM_PFNGLDRAWBUFFERSPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glRenderbufferStorageMultisample, "glRenderbufferStorageMultisample", "framebuffer_multisample", "glRenderbufferStorageMultisample", DM_PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glBlitFramebuffer, "glBlitFramebuffer", "framebuffer_blit", "glBlitFramebuffer", DM_PFNGLBLITFRAMEBUFFERPROC, _context);
-        DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glReadBuffer, "glReadBuffer", "", "glReadBuffer", DM_PFNGLREADBUFFERPROC, _context);
+    #if defined(__EMSCRIPTEN__)
+        // Emscripten links WebGL 2 core functions directly and skips core procedure lookup.
+        PFN_glReadBuffer = context->m_IsGles3Version ? glReadBuffer : 0;
+        PFN_glFramebufferTextureLayer = context->m_IsGles3Version ? glFramebufferTextureLayer : 0;
+    #else
+        PFN_glFramebufferTextureLayer = (DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC)dmPlatform::GetProcAddress(_context->m_Window, "glFramebufferTextureLayer");
+        const char* read_buffer = context->m_IsGles3Version ? "glReadBuffer" :
+                                  OpenGLIsExtensionSupported(_context, "GL_NV_read_buffer") ? "glReadBufferNV" : 0;
+        PFN_glReadBuffer = read_buffer ? (DM_PFNGLREADBUFFERPROC) dmPlatform::GetProcAddress(_context->m_Window, read_buffer) : 0;
+    #endif
     #ifdef ANDROID
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexSubImage3D,           "glTexSubImage3D",           "texture_array",           "glTexSubImage3D",           DM_PFNGLTEXSUBIMAGE3DPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexImage3D,              "glTexImage3D",              "texture_array",           "glTexImage3D",              DM_PFNGLTEXIMAGE3DPROC,              _context);
@@ -1721,6 +1766,11 @@ static void LogFrameBufferError(GLenum status)
             context->m_BaseContext.m_AdapterVersionMajor = (uint16_t)gl_major;
             context->m_BaseContext.m_AdapterVersionMinor = (uint16_t)gl_minor;
         }
+
+        LoadIndexedScissorFunctions(_context);
+        GLint samples = 0;
+        glGetIntegerv(GL_SAMPLES, &samples);
+        _context->m_BackbufferSampleCount = samples;
 
         // RGTC is core in desktop OpenGL 3.0+, even if the extension is not listed.
         bool rgtc_core = !context->m_IsShaderLanguageGles && context->m_BaseContext.m_AdapterVersionMajor >= 3;
@@ -2277,6 +2327,8 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
+    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask = ~0u);
+
     static void OpenGLClear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -2302,8 +2354,25 @@ static void LogFrameBufferError(GLenum status)
         gl_flags           |= (flags & BUFFER_TYPE_DEPTH_BIT)   ? GL_DEPTH_BUFFER_BIT   : 0;
         gl_flags           |= (flags & BUFFER_TYPE_STENCIL_BIT) ? GL_STENCIL_BUFFER_BIT : 0;
 
+        // glClear affects every enabled draw buffer. Restrict explicit secondary
+        // attachment clears, then restore the framebuffer's complete draw mask.
+        OpenGLRenderTarget* rt = 0;
+        const uint32_t secondary = flags & (BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT | BUFFER_TYPE_COLOR3_BIT);
+        if (secondary && !(flags & BUFFER_TYPE_COLOR0_BIT) && context->m_CurrentRenderTarget)
+        {
+            rt = GetAssetFromContainer<OpenGLRenderTarget>(_context->m_AssetHandleContainer, context->m_CurrentRenderTarget);
+            if (rt && (rt->m_BufferTypeFlags & secondary))
+            {
+                SetFramebufferColorBuffers(rt, secondary);
+                gl_flags |= GL_COLOR_BUFFER_BIT;
+            }
+        }
         glClear(gl_flags);
-        CHECK_GL_ERROR
+        CHECK_GL_ERROR;
+        if (rt)
+        {
+            SetFramebufferColorBuffers(rt);
+        }
     }
 
     static void OpenGLBeginFrame(HContext _context)
@@ -5040,10 +5109,54 @@ static void LogFrameBufferError(GLenum status)
         glBindFramebuffer(GL_FRAMEBUFFER, rt ? GetGLHandle(context, rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId());
     }
 
+    // Draw and read buffer selection is framebuffer state. Set it before checking
+    // completeness, including when COLOR0 is absent or there are gaps between outputs.
+    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask)
+    {
+        GLenum buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
+        GLenum first = GL_NONE;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (rt->m_Base.m_TextureColor[i])
+            {
+                const GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
+                buffers[i] = (mask & GetBufferTypeFromIndex(i)) ? attachment : GL_NONE;
+                if (!count)
+                {
+                    first = attachment;
+                }
+                count = i + 1;
+            }
+        }
+        if (count > 1)
+        {
+#if defined(__EMSCRIPTEN__)
+            glDrawBuffers(count, buffers);
+#else
+            if (PFN_glDrawBuffers)
+            {
+                PFN_glDrawBuffers(count, buffers);
+            }
+#endif
+            if (first != GL_COLOR_ATTACHMENT0 && PFN_glReadBuffer)
+            {
+                PFN_glReadBuffer(first);
+            }
+        }
+#if !defined(GL_ES_VERSION_2_0)
+        else if (!count)
+        {
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+        }
+#endif
+        CHECK_GL_ERROR;
+    }
+
     static HRenderTarget OpenGLNewRenderTarget(HContext _context, uint32_t buffer_type_flags, const RenderTargetCreationParams params)
     {
         OpenGLContext* context        = (OpenGLContext*) _context;
-        bool any_color_attachment_set = false;
         bool use_depth_attachment     = buffer_type_flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT;
         bool use_stencil_attachment   = buffer_type_flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT;
         bool depth_texture            = params.m_DepthTexture;
@@ -5118,9 +5231,10 @@ static void LogFrameBufferError(GLenum status)
             if (buffer_type_flags & color_buffer_flags[i])
             {
                 uint32_t color_buffer_index = GetBufferTypeIndex(color_buffer_flags[i]);
-                CreateRenderTargetAttachment(context, rt->m_ColorAttachments[i], ATTACHMENT_TYPE_TEXTURE, rt->m_Base.m_ColorTextureParams[color_buffer_index], params.m_ColorBufferCreationParams[color_buffer_index], &rt->m_Base.m_TextureColor[color_buffer_index]);
+                // GL stores the multisample data in renderbuffers. The texture is always persistent.
+                TextureCreationParams creation = GetResolveTextureCreationParams(params.m_ColorBufferCreationParams[color_buffer_index]);
+                CreateRenderTargetAttachment(context, rt->m_ColorAttachments[i], ATTACHMENT_TYPE_TEXTURE, rt->m_Base.m_ColorTextureParams[color_buffer_index], creation, &rt->m_Base.m_TextureColor[color_buffer_index]);
                 ++rt->m_Base.m_ColorAttachmentCount;
-                any_color_attachment_set = true;
             }
         }
 
@@ -5155,20 +5269,7 @@ static void LogFrameBufferError(GLenum status)
 
         ApplyRenderTargetAttachments(_context, rt, false);
 
-        // Disable color buffer
-        if (!any_color_attachment_set)
-        {
-        #if !defined(GL_ES_VERSION_2_0)
-            // TODO: Not available in OpenGL ES.
-            // According to this thread it should not be required but honestly I don't quite understand
-            // https://devforums.apple.com/message/495216#495216
-            glDrawBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-            glReadBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-        #endif
-        }
-
+        SetFramebufferColorBuffers(rt);
         CHECK_GL_FRAMEBUFFER_ERROR;
 
         if (rt->m_Base.m_SampleCount > 1)
@@ -5178,6 +5279,7 @@ static void LogFrameBufferError(GLenum status)
             rt->m_Id = AddNewGLHandle(context, multisample_handle);
             glBindFramebuffer(GL_FRAMEBUFFER, multisample_handle);
             CreateMultisampleRenderTargetAttachments(context, rt);
+            SetFramebufferColorBuffers(rt);
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
 
@@ -5279,6 +5381,23 @@ static void LogFrameBufferError(GLenum status)
         return dmPlatform::OpenGLGetDefaultFramebufferId();
     }
 
+    static void SetResolveScissorEnabled(bool enabled)
+    {
+        // Blits only use scissor zero. Global enable/disable would overwrite every viewport.
+        if (PFN_glEnablei && PFN_glDisablei)
+        {
+            (enabled ? PFN_glEnablei : PFN_glDisablei)(GL_SCISSOR_TEST, 0);
+        }
+        else if (enabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        else
+        {
+            glDisable(GL_SCISSOR_TEST);
+        }
+    }
+
     static void ResolveMultisampleRenderTarget(OpenGLContext* context, OpenGLRenderTarget* rt)
     {
         if (!rt || rt->m_Base.m_SampleCount <= 1)
@@ -5286,21 +5405,37 @@ static void LogFrameBufferError(GLenum status)
             return;
         }
 
+        // Blits obey the native scissor test, which extensions can change outside the pipeline cache.
+        const bool scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+        if (scissor_enabled)
+        {
+            SetResolveScissorEnabled(false);
+        }
+
         glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
+        GLenum draw_buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (rt->m_BufferTypeFlags & (BUFFER_TYPE_COLOR0_BIT << i))
             {
                 GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
                 PFN_glReadBuffer(attachment);
-                PFN_glDrawBuffers(1, &attachment);
+                // GLES requires COLOR_ATTACHMENTi in slot i. Enable just that slot for this blit.
+                draw_buffers[i] = attachment;
+                PFN_glDrawBuffers(i + 1, draw_buffers);
+                draw_buffers[i] = GL_NONE;
                 const TextureParams& params = rt->m_Base.m_ColorTextureParams[i];
                 PFN_glBlitFramebuffer(0, 0, params.m_Width, params.m_Height, 0, 0, params.m_Width, params.m_Height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 CHECK_GL_ERROR;
             }
         }
+
         glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+        if (scissor_enabled)
+        {
+            SetResolveScissorEnabled(true);
+        }
     }
 
     static void OpenGLSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
@@ -5361,39 +5496,7 @@ static void LogFrameBufferError(GLenum status)
         glBindFramebuffer(GL_FRAMEBUFFER, rt == NULL ? dmPlatform::OpenGLGetDefaultFramebufferId() : GetGLHandle(context, rt->m_Id));
         CHECK_GL_ERROR;
         context->m_CurrentRenderTarget = render_target;
-        context->m_BaseContext.m_OffscreenTargetBound = rt != NULL;
-
-    #if __EMSCRIPTEN__
-        #define DRAW_BUFFERS_FN glDrawBuffers
-    #else
-        #define DRAW_BUFFERS_FN PFN_glDrawBuffers
-    #endif
-
-        if (rt != NULL && DRAW_BUFFERS_FN != 0x0)
-        {
-            uint32_t num_buffers = 0;
-            GLuint buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
-
-            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; i++)
-            {
-                if (rt->m_Base.m_TextureColor[i])
-                {
-                    buffers[i] = GL_COLOR_ATTACHMENT0 + i;
-                    num_buffers++;
-                }
-                else
-                {
-                    buffers[i] = 0;
-                }
-            }
-
-            if (num_buffers > 1)
-            {
-                DRAW_BUFFERS_FN(num_buffers, buffers);
-            }
-        }
-
-    #undef DRAW_BUFFERS_FN
+        context->m_BaseContext.m_BoundRenderTarget = rt ? render_target : DM_RENDER_TARGET_BACKBUFFER;
 
         // Framebuffer status queries can stall WebGL. Creation and attachment changes
         // are checked separately; only verify ordinary binds when requested.
@@ -6178,54 +6281,231 @@ static void LogFrameBufferError(GLenum status)
         binding.m_TextureIdIndex = 0;
     }
 
-    static void OpenGLReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static GLenum ReadPackedPixels(OpenGLContext* context, const ReadbackParams& params, GLenum format, GLenum type, void* buffer)
     {
-        OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLRenderTarget* rt = context->m_CurrentRenderTarget ?
-            GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget) : 0;
-        const uint32_t target_width = rt ? rt->m_Base.m_ColorTextureParams[0].m_Width : dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        const uint32_t target_height = rt ? rt->m_Base.m_ColorTextureParams[0].m_Height : dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-        if ((rt && !(rt->m_BufferTypeFlags & BUFFER_TYPE_COLOR0_BIT)) ||
-            uint64_t(x) + width > target_width || uint64_t(y) + height > target_height)
+        // GLES 2 only guarantees alignment. Native extensions can override row size or order.
+        struct PackSetting
         {
-            dmLogError("OpenGLReadPixels: region is outside the color attachment");
-            return;
-        }
-
-        const bool select_read_buffer = rt && context->m_IsGles3Version && PFN_glReadBuffer;
-        GLint previous_read_buffer = 0;
-        if (select_read_buffer)
-            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
-        if (rt && rt->m_Base.m_SampleCount > 1)
-        {
-            ResolveMultisampleRenderTarget(context, rt);
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
-        }
-        if (select_read_buffer)
-            PFN_glReadBuffer(GL_COLOR_ATTACHMENT0);
-
-        // RGBA/UNSIGNED_BYTE is also supported on OpenGL ES, unlike BGRA.
-        glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-        CHECK_GL_ERROR;
-        if (rt && rt->m_Base.m_SampleCount > 1)
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
-        if (select_read_buffer)
-            PFN_glReadBuffer(previous_read_buffer);
-        SwizzleRGBAToBGRA(buffer, width * height);
-        unsigned int *pixels = (unsigned int*)buffer;
-        // flip vertically
-        for (uint32_t yi = 0; yi < (height / 2); ++yi)
-        {
-            for (uint32_t xi = 0; xi < width; ++xi)
+            GLenum m_Name;
+            GLint  m_Value;
+            bool   m_Supported;
+        };
+        const bool pack_subimage = context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pack_subimage");
+        const PackSetting settings[] = {
+            { GL_PACK_ALIGNMENT, 1, true },
+#if defined(GL_PACK_SWAP_BYTES)
+            { GL_PACK_SWAP_BYTES, 0, true },
+#endif
+            { GL_PACK_ROW_LENGTH, 0, pack_subimage },
+            { GL_PACK_SKIP_ROWS, 0, pack_subimage },
+            { GL_PACK_SKIP_PIXELS, 0, pack_subimage },
+            { GL_PACK_INVERT_MESA, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_MESA_pack_invert") },
+            { GL_PACK_REVERSE_ROW_ORDER_ANGLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_ANGLE_pack_reverse_row_order") },
+#if defined(DM_PLATFORM_MACOS)
             {
-                unsigned int offset1 = xi + (yi * width);
-                unsigned int offset2 = xi + ((height - 1 - yi) * width);
-                unsigned int pixel1 = pixels[offset1];
-                unsigned int pixel2 = pixels[offset2];
-                pixels[offset1] = pixel2;
-                pixels[offset2] = pixel1;
+                GL_PACK_ROW_BYTES_APPLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_APPLE_row_bytes")
+            },
+#endif
+        };
+        GLint previous[DM_ARRAY_SIZE(settings)] = {};
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
+        {
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported)
+            {
+                glGetIntegerv(setting.m_Name, &previous[i]);
+                if (previous[i] != setting.m_Value)
+                {
+                    glPixelStorei(setting.m_Name, setting.m_Value);
+                }
             }
         }
+
+        // A bound pixel pack buffer makes GL interpret the destination pointer as a byte offset.
+        GLint pack_buffer = 0;
+        if (context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pixel_buffer_object"))
+        {
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+            if (pack_buffer)
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            }
+        }
+
+        glReadPixels(params.m_X, params.m_Y, params.m_Width, params.m_Height, format, type, buffer);
+        const GLenum error = glGetError();
+        if (pack_buffer)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
+        {
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported && previous[i] != setting.m_Value)
+            {
+                glPixelStorei(setting.m_Name, previous[i]);
+            }
+        }
+
+        return error;
+    }
+
+    static Result OpenGLReadback(HContext _context, const Readback& read, void* buffer)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        const ReadbackParams& params = read.m_Params;
+        OpenGLTexture* texture = read.m_Texture ? GetAssetFromContainer<OpenGLTexture>(_context->m_AssetHandleContainer, read.m_Texture) : 0;
+        if (read.m_Texture && (!texture || !texture->m_TextureIds || !texture->m_Base.m_NumTextureIds))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        GLenum type = GL_UNSIGNED_BYTE;
+        GLenum format = GL_RGBA;
+        if (read.m_Format != TEXTURE_FORMAT_BGRA8U && read.m_Format != TEXTURE_FORMAT_RGBA)
+        {
+            if (read.m_Format == TEXTURE_FORMAT_RGBA32UI || read.m_Format == TEXTURE_FORMAT_LUMINANCE ||
+                read.m_Format == TEXTURE_FORMAT_LUMINANCE_ALPHA)
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+            GLint internal_format = 0;
+            GetOpenGLSetTextureParams(context, read.m_Format, internal_format, format, type);
+        }
+
+        const GLenum texture_type = texture ? GetOpenGLTextureType(texture->m_Base.m_Type) : GL_TEXTURE_2D;
+        const bool layered = texture_type == GL_TEXTURE_3D || texture_type == GL_TEXTURE_2D_ARRAY;
+        if (layered && !PFN_glFramebufferTextureLayer)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        // Only errors from setting up and reading this framebuffer belong to this call.
+        OpenGLClearGLError();
+        // GLES 2 can expose separate framebuffer bindings without glReadBuffer.
+        const bool separate = context->m_IsGles3Version ||
+                              OpenGLIsExtensionSupported(_context, "GL_ANGLE_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_NV_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_APPLE_framebuffer_multisample");
+        const GLenum read_target = separate ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
+        // The resolve texture may also be read directly through ReadTexture.
+        const HRenderTarget active = context->m_CurrentRenderTarget;
+        OpenGLRenderTarget* rt = texture && active ? GetAssetFromContainer<OpenGLRenderTarget>(_context->m_AssetHandleContainer, active) : 0;
+        bool resolve = false;
+        if (rt && rt->m_Base.m_SampleCount > 1)
+        {
+            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+            {
+                if (rt->m_Base.m_TextureColor[i] == read.m_Texture || rt->m_Base.m_TextureColorResolve[i] == read.m_Texture)
+                {
+                    resolve = true;
+                    break;
+                }
+            }
+        }
+        GLint previous_read_framebuffer = 0;
+        GLint previous_draw_framebuffer = 0;
+        glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+        if (resolve)
+        {
+            GLint previous_draw = 0;
+            GLint previous_msaa_attachment = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+            glGetIntegerv(GL_READ_BUFFER, &previous_msaa_attachment);
+            ResolveMultisampleRenderTarget(context, rt);
+            PFN_glReadBuffer(previous_msaa_attachment);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
+        }
+
+        // A temporary read FBO can select any mip, layer or face without changing
+        // the attachment configuration of the render target used for drawing.
+        GLuint framebuffer = 0;
+        if (texture)
+        {
+            glGenFramebuffers(1, &framebuffer);
+            if (!framebuffer)
+            {
+                glBindFramebuffer(read_target, previous_read_framebuffer);
+                OpenGLClearGLError();
+                return RESULT_ERROR;
+            }
+        }
+        else
+        {
+            framebuffer = dmPlatform::OpenGLGetDefaultFramebufferId();
+        }
+
+        if (separate && !framebuffer)
+        {
+            // Some drivers return black if an offscreen draw framebuffer stays bound.
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        else
+        {
+            glBindFramebuffer(read_target, framebuffer);
+        }
+
+        GLint previous_read_buffer = 0;
+        if (PFN_glReadBuffer && !texture)
+        {
+            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
+            PFN_glReadBuffer(framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+        }
+
+        Result result = RESULT_OK;
+        for (uint32_t i = 0; i < read.m_SliceCount; ++i)
+        {
+            if (texture)
+            {
+                const GLuint id = GetGLHandle(context, texture->m_TextureIds[0]);
+                if (layered)
+                {
+                    PFN_glFramebufferTextureLayer(read_target, GL_COLOR_ATTACHMENT0, id, params.m_MipMap, params.m_Z + params.m_Slice + i);
+                }
+                else
+                {
+                    const GLenum face = texture_type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + params.m_Slice : GL_TEXTURE_2D;
+                    glFramebufferTexture2D(read_target, GL_COLOR_ATTACHMENT0, face, id, params.m_MipMap);
+                }
+                if (glCheckFramebufferStatus(read_target) != GL_FRAMEBUFFER_COMPLETE)
+                {
+                    OpenGLClearGLError();
+                    result = RESULT_NOT_SUPPORTED;
+                    break;
+                }
+            }
+
+            uint8_t* pixels = (uint8_t*)buffer + i * read.m_RowSize * params.m_Height;
+            const GLenum error = ReadPackedPixels(context, params, format, type, pixels);
+            if (error != GL_NO_ERROR)
+            {
+                result = error == GL_INVALID_OPERATION || error == GL_INVALID_ENUM ? RESULT_NOT_SUPPORTED : RESULT_ERROR;
+                break;
+            }
+        }
+
+        if (PFN_glReadBuffer && !texture)
+        {
+            PFN_glReadBuffer(previous_read_buffer);
+        }
+        glBindFramebuffer(read_target, previous_read_framebuffer);
+        if (previous_draw_framebuffer)
+        {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+        }
+        if (texture)
+        {
+            glDeleteFramebuffers(1, &framebuffer);
+        }
+        if (result == RESULT_OK && (read.m_FlipRows || read.m_Format == TEXTURE_FORMAT_BGRA8U))
+        {
+            const TextureFormat storage_format = read.m_Format == TEXTURE_FORMAT_BGRA8U ? TEXTURE_FORMAT_RGBA : read.m_Format;
+            CopyReadback(read, GetReadbackLayout(read, storage_format), buffer, buffer);
+        }
+        return result;
     }
 
     static void OpenGLEnableState(HContext _context, State state)

@@ -1001,15 +1001,15 @@ static void RenderCapture(HContext context, const CaptureResources& resources, c
     }
 }
 
-static bool WriteCaptureImage(const char* filename, const uint8_t* pixels)
+static void ConvertCaptureToRGBA(const uint8_t* pixels, dmArray<uint8_t>& rgba)
 {
-    dmArray<uint8_t> rgba;
     rgba.SetCapacity(CAPTURE_BYTES);
     rgba.SetSize(CAPTURE_BYTES);
 
     // Metal, Vulkan, WebGPU and DX12 follow the production offscreen orientation.
     // Normalize rows only when exporting the image, preserving rasterizer winding.
-    bool flip_y = GetInstalledAdapterFamily() != ADAPTER_FAMILY_OPENGL;
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    const bool flip_y = family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES;
     for (uint32_t y = 0; y < CAPTURE_SIZE; ++y)
     {
         const uint8_t* source = pixels + (flip_y ? CAPTURE_SIZE - 1 - y : y) * CAPTURE_SIZE * 4;
@@ -1023,7 +1023,12 @@ static bool WriteCaptureImage(const char* filename, const uint8_t* pixels)
             destination[x + 3] = source[x + 3];
         }
     }
+}
 
+static bool WriteCaptureImage(const char* filename, const uint8_t* pixels)
+{
+    dmArray<uint8_t> rgba;
+    ConvertCaptureToRGBA(pixels, rgba);
     bool written = stbi_write_png(filename, CAPTURE_SIZE, CAPTURE_SIZE, 4, rgba.Begin(), CAPTURE_SIZE * 4) != 0;
     if (!written)
     {
@@ -1428,7 +1433,23 @@ static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& res
 
     RenderCapture(context, backbuffer, "triangle");
     if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
-        return CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, 0);
+    {
+        // The backbuffer is top-down BGRA. Check the same bottom-aligned region
+        // through both APIs, including on windows with a larger drawable.
+        const TextureInfo info = GetRenderTargetInfo(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT);
+        if (info.m_Width < CAPTURE_SIZE || info.m_Height < CAPTURE_SIZE || info.m_Format != TEXTURE_FORMAT_BGRA8U)
+        {
+            return false;
+        }
+        ReadbackParams region;
+        region.m_Y = info.m_Height - CAPTURE_SIZE;
+        region.m_Width = region.m_Height = CAPTURE_SIZE;
+        dmArray<uint8_t> pixels;
+        pixels.SetCapacity(CAPTURE_BYTES);
+        pixels.SetSize(CAPTURE_BYTES);
+        return ReadRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, region, pixels.Begin(), pixels.Size()) == RESULT_OK &&
+               CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin());
+    }
 
     uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
     const LogSeverity log_level = dmLogGetLevel();
@@ -1589,6 +1610,39 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
     ReadCapturePixels(context, pixels);
 
     bool valid = CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin());
+
+    // Compare an asymmetric top-left crop with the rows the existing PNG exporter writes.
+    if (strcmp(name, "triangle") == 0)
+    {
+        dmArray<uint8_t> expected;
+        ConvertCaptureToRGBA(pixels.Begin(), expected);
+        ReadbackParams region;
+        region.m_X = 3;
+        region.m_Y = CAPTURE_SIZE / 4;
+        region.m_Width = CAPTURE_SIZE - 7;
+        region.m_Height = CAPTURE_SIZE / 3;
+        const uint32_t row_size = region.m_Width * 4;
+        repeated.SetCapacity(CAPTURE_BYTES);
+        repeated.SetSize(CAPTURE_BYTES);
+        if (ReadRenderTarget(context, resources.m_Target, BUFFER_TYPE_COLOR0_BIT, region, repeated.Begin(), row_size * region.m_Height) != RESULT_OK)
+        {
+            dmLogError("Failed to read the triangle crop.");
+            valid = false;
+        }
+        else
+        {
+            for (uint32_t y = 0; y < region.m_Height; ++y)
+            {
+                const uint8_t* row = expected.Begin() + ((region.m_Y + y) * CAPTURE_SIZE + region.m_X) * 4;
+                if (memcmp(row, repeated.Begin() + y * row_size, row_size))
+                {
+                    dmLogError("Triangle readback mismatch at row %u.", y);
+                    valid = false;
+                    break;
+                }
+            }
+        }
+    }
 
     // A complete second render also checks that clears remove stale masks.
     if (strncmp(name, "stencil", 7) == 0)

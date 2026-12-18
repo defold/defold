@@ -202,7 +202,7 @@ namespace dmGraphics
             memset(m_ColorBufferLoadOps, 0, sizeof(m_ColorBufferLoadOps));
             memset(m_ColorBufferStoreOps, 0, sizeof(m_ColorBufferStoreOps));
             memset(m_ColorAttachmentClearValue, 0, sizeof(m_ColorAttachmentClearValue));
-            memset(m_ColorTextureParams, 0, sizeof(m_ColorTextureParams));
+            memset(m_ColorBufferTypes, 0, sizeof(m_ColorBufferTypes));
             memset(&m_DepthStencilTextureParams, 0, sizeof(m_DepthStencilTextureParams));
             memset(m_TextureColor, 0, sizeof(m_TextureColor));
             m_TextureDepthStencil = 0;
@@ -216,7 +216,7 @@ namespace dmGraphics
         float                 m_ColorAttachmentClearValue[MAX_BUFFER_COLOR_ATTACHMENTS][4];
         float                 m_DepthClearValue;
         uint32_t              m_StencilClearValue;
-        TextureParams         m_ColorTextureParams[MAX_BUFFER_COLOR_ATTACHMENTS];
+        BufferType            m_ColorBufferTypes[MAX_BUFFER_COLOR_ATTACHMENTS];
         TextureParams         m_DepthStencilTextureParams;
         MTL::ScissorRect      m_Scissor;
 
@@ -228,7 +228,7 @@ namespace dmGraphics
 
         uint16_t       m_Width;
         uint16_t       m_Height;
-        const uint16_t m_Id;
+        const uint32_t m_Id;
         uint32_t       m_Destroyed            : 1;
         uint32_t       m_IsBound              : 1;
         uint32_t       m_HasPendingClearColor : 1;
@@ -296,7 +296,6 @@ namespace dmGraphics
             MTL::PixelFormat m_DepthStencilFormat;
             // MetalGetSupportedSampleCounts admits values through 64.
             uint8_t          m_SampleCount;
-            uint8_t          m_ClearColor   : 1;
             uint8_t          m_ClearDepth   : 1;
             uint8_t          m_ClearStencil : 1;
         };
@@ -305,7 +304,7 @@ namespace dmGraphics
         {
             MTL::Function* m_VsFunction;
             MTL::Function* m_FsFunction;
-            uint8_t        m_ClearColor   : 1;
+            uint8_t        m_ColorWriteMaskBits : 4;
             uint8_t        m_ClearDepth   : 1;
         };
 
@@ -330,7 +329,8 @@ namespace dmGraphics
         HTexture                           m_TextureUnits[DM_MAX_TEXTURE_UNITS];
         VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];
         MetalViewport                      m_MainViewport;
-        MTL::ScissorRect                   m_MainScissor;
+        MTL::Viewport                      m_EncoderViewport;
+        MTL::ScissorRect                   m_EncoderScissor;
         HRenderTarget                      m_MainRenderTarget;
         MTL::Texture*                      m_MainDepthStencilTexture;
         MetalClearData                     m_ClearData;

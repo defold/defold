@@ -26,7 +26,6 @@
 
 static uint32_t                  g_Width, g_Height, g_Reads;
 static dmGraphics::AdapterFamily g_Adapter;
-static bool                      g_Backbuffer;
 
 // Exercise the real recorder and codec with a controlled top-down BGRA image.
 namespace dmGraphics
@@ -43,18 +42,21 @@ namespace dmGraphics
     {
         return g_Height;
     }
-    void SetRenderTarget(HContext, HRenderTarget target, const RenderTargetBindingParams&)
+    Result ReadRenderTarget(HContext, HRenderTarget target, BufferType attachment, const ReadbackParams& params, void* buffer, uint32_t size)
     {
-        g_Backbuffer = target == 0;
-    }
-    void ReadPixels(HContext, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t size)
-    {
-        ASSERT_TRUE(g_Backbuffer);
-        ASSERT_EQ(0, x);
-        ASSERT_EQ(0, y);
-        ASSERT_EQ(g_Width & ~1U, width);
-        ASSERT_EQ(g_Height & ~1U, height);
-        ASSERT_EQ(width * height * 4, size);
+        EXPECT_EQ(DM_RENDER_TARGET_BACKBUFFER, target);
+        EXPECT_EQ(BUFFER_TYPE_COLOR0_BIT, attachment);
+        EXPECT_EQ(0u, params.m_X);
+        EXPECT_EQ(g_Height & 1u, params.m_Y);
+        const uint32_t width = params.m_Width;
+        const uint32_t height = params.m_Height;
+        EXPECT_EQ(g_Width & ~1U, width);
+        EXPECT_EQ(g_Height & ~1U, height);
+        EXPECT_EQ(width * height * 4, size);
+        if (width * height * 4 > size)
+        {
+            return RESULT_BUFFER_TOO_SMALL;
+        }
         const uint8_t colors[4][4] = { { 0, 0, 255, 255 }, { 0, 255, 0, 255 }, { 255, 0, 0, 255 }, { 255, 255, 255, 255 } };
         for (uint32_t row = 0; row < height; ++row)
         {
@@ -64,6 +66,7 @@ namespace dmGraphics
             }
         }
         ++g_Reads;
+        return RESULT_OK;
     }
 } // namespace dmGraphics
 
@@ -78,7 +81,6 @@ protected:
         g_Height = 120;
         g_Reads = 0;
         g_Adapter = dmGraphics::ADAPTER_FAMILY_OPENGL;
-        g_Backbuffer = false;
         strcpy(m_Path, "/tmp/defold-record-linux-XXXXXX");
         int fd = mkstemp(m_Path);
         ASSERT_NE(-1, fd);
