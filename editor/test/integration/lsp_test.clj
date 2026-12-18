@@ -286,8 +286,8 @@
                    (a/close! in)
                    (<! (a/reduce conj [] out))))))))))
 
-;; Verifies project reference completions and their edits while ensuring
-;; unrelated containers remain unmaterialized.
+;; Component ids need only the owning game objects. URL completions also
+;; need their enclosing collections, including nested instances.
 (deftest project-completions-test
   (with-scratch-project "test/resources/project_lsp_completion_project"
     (let [lsp (lsp/get-lsp)
@@ -363,7 +363,20 @@
                   :type :plaintext}
                  (:insert completion))))
         (is (= #{"controller" "player-visual"}
-               (completion-labels! "/scripts/player.script" "local hash_punctuation = \"#player."))))
+               (completion-labels! "/scripts/player.script" "local hash_punctuation = \"#player.")))
+        (doseq [proj-path ["/main/main.collection" "/other/other.collection" "/other/duplicate.collection"]]
+          (is (not (resource-node/loaded? (test-util/resource-node project proj-path))) proj-path)))
+
+      (testing "Socket URLs from a game object in a nested collection"
+        (let [boss-node-id
+              (project/get-resource-node project "/scripts/boss.script")
+
+              lines (g/node-value boss-node-id :lines)
+              boss-urls (coll/into-> level-urls main-urls)]
+          (edit-file! lsp boss-node-id (conj lines "local socket = \"world:\""))
+          (is (= (coll/into-> boss-urls #{}
+                   (map #(str "world:" %)))
+                 (completion-labels! "/scripts/boss.script" "local socket = \"world:")))))
 
       (testing "Absolute urls in scripts"
         (is (= player-urls

@@ -706,14 +706,41 @@
           (is (= {:value 42} (g/node-value node-id :source-value evaluation-context)))
           (is (nil? (resource-io/evaluate-or-read-save-value! node-id evaluation-context))))))))
 
-;; Apply the selection at every step. Only a selection that includes both
-;; dependencies and prerequisites can follow the entire mixed chain.
+;; Select only direct referencers, then load their own editor prerequisites
+;; recursively even when the query only selects ordinary dependencies.
 (deftest materialize-resource-referencers-test
+  (call-with-prerequisite-project
+    {"/target.prereq" {}
+     "/direct.prereq" {:dependencies ["/target.prereq" "/other.prereq"]
+                       :editor-prerequisites ["/middle.prereq"]}
+     "/middle.prereq" {:editor-prerequisites ["/leaf.prereq"]}
+     "/leaf.prereq" {}
+     "/other.prereq" {}
+     "/indirect.prereq" {:dependencies ["/direct.prereq"]}
+     "/unselected.prereq" {:editor-prerequisites ["/target.prereq"]}
+     "/broken.prereq" {:fail true}}
+    test-dependencies-fn
+    (fn check-direct-referencers [project workspace load-fn-calls]
+      (let [target (test-util/resource workspace "/target.prereq")]
+        (g/with-auto-evaluation-context evaluation-context
+          (resource-node/materialize-resource-referencers!
+            #{} project [target] evaluation-context)
+          (resource-node/materialize-resource-referencers!
+            #{:dependency} project [] evaluation-context)
+          (is (= [] @load-fn-calls))
+          (resource-node/materialize-resource-referencers!
+            #{:dependency} project [target] evaluation-context))
+        (is (= ["/leaf.prereq" "/middle.prereq" "/direct.prereq"] @load-fn-calls))))))
+
+;; Apply the selection at every step. Only a selection that includes both
+;; dependencies and prerequisites can follow the entire mixed chain, including
+;; the cycle back to the dependency.
+(deftest materialize-transitive-resource-referencers-test
   (call-with-prerequisite-project
     {"/target.prereq" {:value 42}
      "/direct.prereq" {:editor-prerequisites ["/target.prereq"]}
      "/transitive.prereq" {:editor-prerequisites ["/direct.prereq"]}
-     "/dependency-only.prereq" {:dependencies ["/target.prereq"]}
+     "/dependency-only.prereq" {:dependencies ["/target.prereq" "/mixed-chain.prereq"]}
      "/mixed-chain.prereq" {:editor-prerequisites ["/dependency-only.prereq"]}
      "/unrelated.prereq" {:value 1}
      "/broken.prereq" {:fail true}}
@@ -725,7 +752,7 @@
             materialize-referencers!
             (fn materialize-referencers! [selected-classifications]
               (g/with-auto-evaluation-context evaluation-context
-                (resource-node/materialize-resource-referencers!
+                (resource-node/materialize-transitive-resource-referencers!
                   selected-classifications project [target-resource] evaluation-context)))]
         (materialize-referencers! #{})
         (is (= [] @load-fn-calls))
@@ -752,14 +779,18 @@
   (output dependency-classifications g/Any :cached :non-materializing
           (g/fnk [non-materializing-save-value] non-materializing-save-value)))
 
-;; A prerequisite-only query should leave unrelated files unread, even if
-;; their scanners can report prerequisites for other target extensions.
+;; A collection with an embedded game object can reference the script directly.
+;; A collection referencing a separate game object stays a shell, and unrelated
+;; file types remain unread even if they can report other prerequisites.
 (deftest prerequisite-referencer-filter-test
   (test-util/with-temp-project-content
     {"/target.script" ""
      "/referencer.go" {:components [{:id "script" :component "/target.script"}]}
      "/container.collection" {:name "container"
                               :instances [{:id "go" :prototype "/referencer.go"}]}
+     "/embedded.collection" {:name "embedded"
+                             :embedded-instances [{:id "go"
+                                                   :data {:components [{:id "script" :component "/target.script"}]}}]}
      "/unused.script" "return {}"
      "/unused.atlas" {}
      "/unused.font" {:font "/unused.fnt" :material "/unused.material"}}
@@ -767,8 +798,9 @@
       (g/with-auto-evaluation-context evaluation-context
         (resource-node/materialize-resource-referencers!
           #{:editor-prerequisite} project [target] evaluation-context))
-      (doseq [proj-path ["/referencer.go" "/container.collection"]]
-        (is (resource-node/loaded? (test-util/resource-node project proj-path))))
+      (doseq [proj-path ["/target.script" "/referencer.go" "/embedded.collection"]]
+        (is (resource-node/loaded? (test-util/resource-node project proj-path)) proj-path))
+      (is (not (resource-node/loaded? (test-util/resource-node project "/container.collection"))))
       (doseq [proj-path ["/unused.script" "/unused.atlas" "/unused.font"]]
         (let [node-id (test-util/resource-node project proj-path)]
           (is (nil? (g/raw-property-value (g/now) node-id :source-value+disk-sha256))
@@ -799,8 +831,8 @@
       (g/with-auto-evaluation-context evaluation-context
         (resource-node/materialize-resource-referencers!
           #{:dependency} project [sprite] evaluation-context))
-      (doseq [proj-path containers]
-        (is (resource-node/loaded? (test-util/resource-node project proj-path)) proj-path)))))
+      (is (resource-node/loaded? (test-util/resource-node project "/referencer.go")))
+      (is (not (resource-node/loaded? (test-util/resource-node project "/container.collection")))))))
 
 ;; Later plugin registrations must update resource kinds, component exts and
 ;; embedded references. Follow mixed classifications across different types
@@ -865,12 +897,17 @@
       (let [target (test-util/resource workspace "/target.newatlas")
             indirect (test-util/resource-node project "/indirect.component")]
         (g/with-auto-evaluation-context evaluation-context
-          (resource-node/materialize-resource-referencers!
+          (resource-node/materialize-transitive-resource-referencers!
             #{:dependency} project [target] evaluation-context))
         (is (= #{"/direct.consumer"} @reads))
         (is (not (resource-node/loaded? indirect)))
         (g/with-auto-evaluation-context evaluation-context
           (resource-node/materialize-resource-referencers!
+            #{:dependency :editor-dependency} project [target] evaluation-context))
+        (is (= #{"/direct.consumer"} @reads))
+        (is (not (resource-node/loaded? indirect)))
+        (g/with-auto-evaluation-context evaluation-context
+          (resource-node/materialize-transitive-resource-referencers!
             #{:dependency :editor-dependency} project [target] evaluation-context))
         (is (= #{"/direct.consumer" "/indirect.component"} @reads))
         (is (resource-node/loaded? indirect))))))
@@ -1350,8 +1387,8 @@
                     (is (= {:value 2} (g/node-value (test-util/resource-node project "/resources/changed.readcache") :save-value)))
                     (is (= 2 (@reads "/resources/changed.readcache")))))))))))))
 
-;; Loaded resources report current prerequisites, so unsaved reference edits
-;; determine which unmaterialized containers are discovered.
+;; Transitive discovery uses the current prerequisites of loaded resources,
+;; so unsaved reference edits determine which containers are discovered.
 (deftest materialize-resource-referencers-uses-live-references-test
   (test-util/with-temp-project-content
     {"/original.script" []
@@ -1366,11 +1403,15 @@
       (test-util/prop! component-node-id :path {:resource replacement-resource :overrides []})
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
-        (resource-node/materialize-resource-referencers!
+        (resource-node/materialize-transitive-resource-referencers!
           #{:editor-prerequisite} project [original-resource] evaluation-context))
       (is (not (resource-node/loaded? container-node-id)))
       (g/with-auto-evaluation-context evaluation-context
         (resource-node/materialize-resource-referencers!
+          #{:editor-prerequisite} project [replacement-resource] evaluation-context))
+      (is (not (resource-node/loaded? container-node-id)))
+      (g/with-auto-evaluation-context evaluation-context
+        (resource-node/materialize-transitive-resource-referencers!
           #{:editor-prerequisite} project [replacement-resource] evaluation-context))
       (is (resource-node/loaded? container-node-id)))))
 

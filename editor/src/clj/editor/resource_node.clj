@@ -313,62 +313,88 @@
     (when-not (g/error? dependency-classifications)
       (dependency-classifications/select dependency-classifications selected-classifications))))
 
-(defn- referencing-node-ids-by-proj-path
-  [workspace project referencer-exts selected-classifications evaluation-context]
-  (let [{:keys [proj-path->resource]}
-        (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
+(defn- reduce-referencers
+  "Calls rf with the result, node-id and selected proj-paths of each candidate."
+  [referencer-exts-fn selected-classifications project resources evaluation-context init rf]
+  (let [workspace (some-> resources first resource/workspace)
 
-        proj-path->resource-node-id
-        (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)]
-    (coll/reduce-kv-> proj-path->resource-node-id {}
-      (fn [result proj-path node-id]
-        (let [resource (proj-path->resource proj-path)]
-          (if (or (nil? resource)
-                  (not (resource/loaded? resource))
-                  (not (contains? referencer-exts (resource/type-ext resource))))
-            result
-            (let [referenced-proj-paths
-                  (referenced-proj-paths selected-classifications node-id resource evaluation-context)]
-              (coll/reduce-> referenced-proj-paths result
-                (fn [result referenced-proj-path]
-                  (update result referenced-proj-path coll/conj-vector node-id))))))))))
-
-(defn materialize-resource-referencers!
-  "Materializes direct and transitive referencers of the supplied resources.
-
-  Follows references matching any of the selected classifications. Pass
-  dependency-classifications/all to follow every reference."
-  [selected-classifications project resources {:keys [basis-ref] :as evaluation-context}]
-  {:pre [(dependency-classifications/classifications-set? selected-classifications)]}
-  (when-not (or (coll/empty? selected-classifications)
-                (coll/empty? resources))
-    (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
-          workspace (resource/workspace (first resources))
-
-          ;; Filter at the type level before evaluating any shell outputs.
-          ;; Include indirect referencers, e.g. a collection using a game
-          ;; object that references a script.
-          referencer-exts
-          (potential-dependencies/referencer-exts
+        ;; Filter at the type level before evaluating any shell outputs.
+        referencer-exts
+        (when (and workspace (coll/not-empty selected-classifications))
+          (referencer-exts-fn
             (g/node-value workspace :potential-dependencies-by-ext evaluation-context)
             selected-classifications
-            (coll/into-> resources #{} (map resource/type-ext)))]
-      (when (coll/not-empty referencer-exts)
-        (let [proj-path->referencing-node-ids
-              (referencing-node-ids-by-proj-path
-                workspace project referencer-exts selected-classifications evaluation-context)
+            (coll/into-> resources #{} (map resource/type-ext))))]
+    (if (coll/empty? referencer-exts)
+      init
+      (let [{:keys [proj-path->resource]}
+            (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
 
-              direct-referencing-node-ids
-              (coll/into-> resources [] ; De-duplicated by g/pre-traverse below.
-                (mapcat #(proj-path->referencing-node-ids (resource/proj-path %))))
+            proj-path->resource-node-id
+            (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)]
+        (coll/reduce-kv-> proj-path->resource-node-id init
+          (fn [result proj-path node-id]
+            (let [resource (proj-path->resource proj-path)]
+              (if (or (nil? resource)
+                      (not (resource/loaded? resource))
+                      (not (contains? referencer-exts (resource/type-ext resource))))
+                result
+                (rf result
+                    node-id
+                    (referenced-proj-paths selected-classifications node-id resource evaluation-context))))))))))
 
-              transitively-referencing-node-ids
-              (g/pre-traverse @basis-ref direct-referencing-node-ids
-                (fn [basis node-id]
-                  (let [proj-path (resource/proj-path (resource basis node-id))]
-                    (proj-path->referencing-node-ids proj-path))))]
-          (coll/run!-> transitively-referencing-node-ids
-            #(g/materialize-node! % evaluation-context)))))))
+(defn materialize-resource-referencers!
+  "Materializes direct referencers of the supplied resources.
+
+  The selection matches references to the supplied resources only. Each
+  referencer loads its own editor prerequisites recursively as usual."
+  [selected-classifications project resources evaluation-context]
+  {:pre [(dependency-classifications/classifications-set? selected-classifications)]}
+  (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
+        target-proj-paths (coll/into-> resources #{} (map resource/proj-path))
+
+        referencing-node-ids
+        (reduce-referencers
+          potential-dependencies/referencer-exts
+          selected-classifications project resources evaluation-context
+          []
+          (fn [node-ids node-id referenced-proj-paths]
+            (if (coll/any? target-proj-paths referenced-proj-paths)
+              (conj node-ids node-id)
+              node-ids)))]
+    (coll/run!-> referencing-node-ids
+      #(g/materialize-node! % evaluation-context))))
+
+(defn materialize-transitive-resource-referencers!
+  "Materializes direct and transitive referencers of the supplied resources.
+
+  Follows references matching any of the selected classifications at each
+  step. Pass dependency-classifications/all to follow every reference."
+  [selected-classifications project resources {:keys [basis-ref] :as evaluation-context}]
+  {:pre [(dependency-classifications/classifications-set? selected-classifications)]}
+  (let [evaluation-context (g/live-run-evaluation-context evaluation-context)
+
+        proj-path->referencing-node-ids
+        (reduce-referencers
+          potential-dependencies/transitive-referencer-exts
+          selected-classifications project resources evaluation-context
+          {}
+          (fn [result node-id referenced-proj-paths]
+            (coll/reduce-> referenced-proj-paths result
+              (fn [result referenced-proj-path]
+                (update result referenced-proj-path coll/conj-vector node-id)))))
+
+        direct-referencing-node-ids
+        (coll/into-> resources [] ; De-duplicated by g/pre-traverse below.
+          (mapcat #(proj-path->referencing-node-ids (resource/proj-path %))))
+
+        transitively-referencing-node-ids
+        (g/pre-traverse @basis-ref direct-referencing-node-ids
+          (fn [basis node-id]
+            (let [proj-path (resource/proj-path (resource basis node-id))]
+              (proj-path->referencing-node-ids proj-path))))]
+    (coll/run!-> transitively-referencing-node-ids
+      #(g/materialize-node! % evaluation-context))))
 
 (defn materialize-owner-resource-referencers!
   "Applies materialize-resource-referencers! to the owner resource of node-id."

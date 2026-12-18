@@ -54,21 +54,13 @@ The resource type's `:dependencies-fn` takes `read-opts`, the owning resource an
 
 The default Protobuf scanner finds dependencies in fields tagged `[(resource) = true]`. Scanners for resources with embedded content merge the classifications for each `proj-path`.
 
-The editor uses both game dependencies (`:dependency`) and editor dependencies (`:editor-dependency`) to order resources already selected for loading. For example, shader includes are editor dependencies because they do not appear as separate resources in the built game. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
+The editor uses both game dependencies (`:dependency`) and editor dependencies (`:editor-dependency`) to order resources already selected for loading. For example, the default font is an `:editor-dependency` to every `.gui` resource, since it is assigned to newly created Text objects. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
 
 An `:editor-prerequisite` must load before its consumer, even if it would otherwise remain a shell. This classification is independent of the other two. For example, `/game.project` needs the metadata from `.properties` files to load, so it classifies them as `#{:editor-prerequisite}`.
 
-Batch reads store the map in `:dependency-classifications` on the `node-load-info`. The cached `:dependency-classifications` output on a `ResourceNode` uses its current `save-value` or reads the `source-value` of an unloaded node without materializing it.
+Batch reads store the map in `:dependency-classifications` on the `node-load-info`. The cached `:dependency-classifications` output on a `ResourceNode` uses its current `save-value` or reads the `source-value` of an unloaded node without materializing it. The `editor.dependency-classifications` namespace provides helpers for working with these maps.
 
-The `editor.dependency-classifications` namespace provides helpers for working with these maps.
-
-- `(dependency-classifications/add classifications :editor-prerequisite proj-paths)` adds `:editor-prerequisite` to each supplied `proj-path`, preserving its existing classifications.
-- `(dependency-classifications/scan read-opts dependencies-fn owner-resource source-value)` calls a resource type's scanner and validates its result before you merge it with other classifications.
-- `(dependency-classifications/select classifications #{:dependency :editor-dependency})` returns a reducible (`IReduceInit`) that yields each `proj-path` with either classification once. Consume the result with `into` or `reduce` with an initial value.
-
-The editor uses sets to choose which references to follow. For example, pushing down overrides follows `#{:editor-prerequisite}`. Moving files and loading resources use `dependency-classifications/all` to follow every recorded path. An empty selection follows no references.
-
-When registering a resource type, declare the kinds of references its `:dependencies-fn` or custom `:dependency-classifications` output can report. The editor uses `:potential-dependencies` to find possible direct and transitive referencers before reading any files. An omitted classification has no potential targets. An undeclared reference can therefore be missed when moving files or pushing down overrides.
+When registering a resource type, declare the kinds of references its `:dependencies-fn` or custom `:dependency-classifications` output can report. The editor uses the file extensions listed among the `:potential-dependencies` to find possible direct and transitive referencers before reading any files. An undeclared reference can therefore be missed when moving files or pushing down overrides.
 
 For example, a sprite can reference a material, an atlas or a legacy tile set.
 

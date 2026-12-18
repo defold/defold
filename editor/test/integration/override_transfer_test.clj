@@ -943,8 +943,8 @@
         (is (not (empty? (transferred-properties source-node-id :all))))
         (is (empty? transfer-overrides-plans))))))
 
-;; Finds overrides in referencing collections from a component inside a game
-;; object while keeping unrelated containers unmaterialized.
+;; Pushing down overrides from a game object only needs the collections that
+;; instantiate it directly. Their enclosing collections should stay unloaded.
 (deftest push-down-go-overrides-from-book-go-to-shelf-collections-test
   (test-util/with-temp-project-content
     {"/book.script"
@@ -973,6 +973,10 @@
        {:id "referenced_book_two"
         :prototype "/book.go"}]}
 
+     "/room.collection"
+     {:name "room"
+      :collection-instances [{:id "shelf" :collection "/shelf_one.collection"}]}
+
      "/unrelated.go" {}
      "/unrelated.collection" {:name "unrelated"}
      "/unrelated.gui" {}}
@@ -982,7 +986,7 @@
             transfer-overrides-plans (push-down-overrides-plan-alternatives source-node-id :all)]
         (is (= [["Push Down \"text\" Override to 3 Descendants Across 2 Resources" :ok]]
                (mapv transfer-overrides-plan-info transfer-overrides-plans)))
-        (doseq [proj-path ["/unrelated.go" "/unrelated.collection" "/unrelated.gui"]]
+        (doseq [proj-path ["/room.collection" "/unrelated.go" "/unrelated.collection" "/unrelated.gui"]]
           (is (not (resource-node/loaded? (test-util/resource-node project proj-path)))))
         (properties/transfer-overrides! (first transfer-overrides-plans))
         (is (= {"/book.go"

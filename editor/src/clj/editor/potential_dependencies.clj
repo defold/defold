@@ -105,6 +105,19 @@
           (update result ext merge-dependencies embedded-dependencies))))))
 
 (defn referencer-exts
+  "Returns the exts that can directly refer to the targets."
+  [potential-dependencies-by-ext selected-classifications target-exts]
+  (coll/reduce-kv-> potential-dependencies-by-ext #{}
+    (fn [result ext potential-dependencies]
+      (if (coll/any?
+            (fn [classification]
+              (when-let [exts (potential-dependencies classification)]
+                (coll/any? exts target-exts)))
+            selected-classifications)
+        (conj result ext)
+        result))))
+
+(defn transitive-referencer-exts
   "Returns the exts that can directly or transitively refer to the targets."
   [potential-dependencies-by-ext selected-classifications target-exts]
   (let [referencer-exts-by-ext

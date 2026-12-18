@@ -1157,7 +1157,10 @@
               (keep (partial workspace/find-resource basis workspace))
               resource/xform-recursive-resources
               (remove resource/folder?))]
-        (resource-node/materialize-resource-referencers!
+        ;; Loading a direct referencer can migrate data to its own referencers.
+        ;; For example, a label using a moved font transfers its legacy scale
+        ;; to the game objects that reference the label.
+        (resource-node/materialize-transitive-resource-referencers!
           dependency-classifications/all project moved-resources evaluation-context)))))
 
 (defn code-preprocessors

@@ -114,7 +114,8 @@
                                              :character character}}
                                :newText url}}))))))
 
-(defn- completion-owner-root-ids [project resource-node-id resource {:keys [basis-ref] :as evaluation-context}]
+(defn- completion-owner-root-ids
+  [materialize-referencers! project resource-node-id resource {:keys [basis-ref] :as evaluation-context}]
   (let [script-node-ids
         (if (= "script" (resource/type-ext resource))
           #{resource-node-id}
@@ -127,8 +128,7 @@
         (mapv (partial resource-node/resource @basis-ref)
               script-node-ids)]
 
-    (resource-node/materialize-resource-referencers!
-      #{:editor-prerequisite} project script-resources evaluation-context)
+    (materialize-referencers! #{:editor-prerequisite} project script-resources evaluation-context)
     (owning-game-object-node-ids @basis-ref script-node-ids)))
 
 (defn- reference-completion-string [resource-node-id line character evaluation-context]
@@ -166,6 +166,31 @@
                   :else
                   (recur (inc index) quote string-start))))))))))
 
+(defn- complete-component-reference [project resource-node-id resource line character content evaluation-context]
+  ;; Completion suggestions include component ids from all game objects that
+  ;; reference our script.
+  (let [owner-root-ids
+        (completion-owner-root-ids
+          resource-node/materialize-resource-referencers!
+          project
+          resource-node-id
+          resource
+          evaluation-context)]
+    (complete-component-ids owner-root-ids line character content evaluation-context)))
+
+(defn- complete-url-reference [project resource-node-id resource socket line character content evaluation-context]
+  ;; Completion suggestions include URLs from all game objects that reference
+  ;; our script and all collections that reference those game objects
+  ;; transitively.
+  (let [owner-root-ids
+        (completion-owner-root-ids
+          resource-node/materialize-transitive-resource-referencers!
+          project
+          resource-node-id
+          resource
+          evaluation-context)]
+    (complete-urls project owner-root-ids socket line character content evaluation-context)))
+
 (defn- completion [project {{:keys [uri]} :textDocument
                             {:keys [line character]} :position}]
   (let [items
@@ -176,33 +201,14 @@
                 (when-let [content (reference-completion-string resource-node-id line character evaluation-context)]
                   (cond
                     (string/starts-with? content "#")
-                    (complete-component-ids
-                      (completion-owner-root-ids project resource-node-id requested-resource evaluation-context)
-                      line
-                      character
-                      content
-                      evaluation-context)
+                    (complete-component-reference project resource-node-id requested-resource line character content evaluation-context)
 
                     (string/starts-with? content "/")
-                    (complete-urls
-                      project
-                      (completion-owner-root-ids project resource-node-id requested-resource evaluation-context)
-                      nil
-                      line
-                      character
-                      content
-                      evaluation-context)
+                    (complete-url-reference project resource-node-id requested-resource nil line character content evaluation-context)
 
                     :else
                     (when-let [[_ socket] (re-matches #"([^#:]+):(?:/.*)?" content)]
-                      (complete-urls
-                        project
-                        (completion-owner-root-ids project resource-node-id requested-resource evaluation-context)
-                        socket
-                        line
-                        character
-                        content
-                        evaluation-context))))))
+                      (complete-url-reference project resource-node-id requested-resource socket line character content evaluation-context))))))
             []))]
     {:isIncomplete true
      :items items}))
