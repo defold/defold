@@ -112,9 +112,9 @@ public class HTML5Bundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
 
         float minPixelRatio = getPixelRatioLimit(projectProperties, "min_pixel_ratio");
         float maxPixelRatio = getPixelRatioLimit(projectProperties, "max_pixel_ratio");
@@ -169,7 +169,7 @@ public class HTML5Bundler implements IBundler {
         properties.put("DEFOLD_ENGINE_ARGUMENTS", engineArguments);
 
         String scaleMode = StringUtil.toUpperCase(projectProperties.getStringValue("html5", "scale_mode", "downscale_fit"));
-        properties.put("DEFOLD_SCALE_MODE_IS_"+scaleMode, true);
+        properties.put("DEFOLD_SCALE_MODE_IS_" + scaleMode, true);
 
         /// Legacy properties for backwards compatibility
         {
@@ -199,7 +199,7 @@ public class HTML5Bundler implements IBundler {
         // If the game archive is hosted somewhere else than index.html (typically a CDN) we let
         // the engine_template.html emit a preconnect hint for that origin. Must be done after the
         // local launch check above, since that resets the archive location prefix.
-        String archiveOrigin = getUrlOrigin((String)properties.get("DEFOLD_ARCHIVE_LOCATION_PREFIX"));
+        String archiveOrigin = getUrlOrigin((String) properties.get("DEFOLD_ARCHIVE_LOCATION_PREFIX"));
         properties.put("DEFOLD_HAS_ARCHIVE_ORIGIN", archiveOrigin != null);
         properties.put("DEFOLD_ARCHIVE_ORIGIN", archiveOrigin != null ? archiveOrigin : "");
 
@@ -262,11 +262,11 @@ public class HTML5Bundler implements IBundler {
                 long remaining = source.length();
                 while (0 < remaining) {
                     int splitFileSegmentSize = 2 * 1024 * 1024;
-                    int thisRead = (int)Math.min(splitFileSegmentSize, remaining);
+                    int thisRead = (int) Math.min(splitFileSegmentSize, remaining);
 
                     byte[] readBuffer = new byte[thisRead];
                     long bytesRead = input.read(readBuffer, 0, thisRead);
-                    assert(bytesRead == thisRead);
+                    assert (bytesRead == thisRead);
                     File output = new File(destDir, insertNumberBeforeExtension(source.getName(), subdivisions.size()));
                     writeChunk(output, readBuffer);
                     subdivisions.add(output);
@@ -276,8 +276,7 @@ public class HTML5Bundler implements IBundler {
 
                     remaining -= thisRead;
                 }
-            }
-            finally {
+            } finally {
                 IOUtils.closeQuietly(input);
             }
         }
@@ -289,7 +288,7 @@ public class HTML5Bundler implements IBundler {
             generator.writeString(source.getName());
             generator.writeFieldName("size");
             generator.writeNumber(source.length());
-            if(this.sha1 != null) {
+            if (this.sha1 != null) {
                 generator.writeFieldName("sha1");
                 StringBuilder sha1 = new StringBuilder(new BigInteger(1, this.sha1.digest()).toString(16));
                 while (sha1.length() < 40) {
@@ -322,8 +321,7 @@ public class HTML5Bundler implements IBundler {
             try {
                 output = new BufferedOutputStream(new FileOutputStream(dest));
                 output.write(data);
-            }
-            finally {
+            } finally {
                 IOUtils.closeQuietly(output);
             }
         }
@@ -352,8 +350,7 @@ public class HTML5Bundler implements IBundler {
             }
             String port = uri.getPort() != -1 ? ":" + uri.getPort() : "";
             return (protocolRelative ? "//" : scheme + "://") + host + port;
-        }
-        catch (URISyntaxException e) {
+        } catch (URISyntaxException e) {
             return null;
         }
     }
@@ -394,11 +391,10 @@ public class HTML5Bundler implements IBundler {
         List<File> binsWasm = ExtenderUtil.getNativeExtensionEngineBinaries(project, platform);
         if (binsWasm == null) {
             binsWasm = Bob.getDefaultDmengineFiles(platform, variant);
-        }
-        else {
+        } else {
             logger.info("Using extender binary for WASM");
         }
-        if(binsWasm != null) {
+        if (binsWasm != null) {
             // Copy dwarf debug file if it is generated
             String dwarfName = "dmengine.wasm.debug.wasm";
             if (variant.equals(Bob.VARIANT_RELEASE)) {
@@ -490,7 +486,7 @@ public class HTML5Bundler implements IBundler {
         // Copy symbols for relevant web pairs.
         String[] webSymbolPairs = new String[] {
             Platform.WasmWeb.getExtenderPair(),
-            Platform.WasmPthreadWeb.getExtenderPair()
+                Platform.WasmPthreadWeb.getExtenderPair()
         };
         for (String pair : webSymbolPairs) {
             String dir = FilenameUtils.concat(project.getBinaryOutputDirectory(), pair);
@@ -587,8 +583,7 @@ public class HTML5Bundler implements IBundler {
             generator.writeEndArray();
             generator.writeNumberField("total_size", totalSize);
             generator.writeEndObject();
-        }
-        finally {
+        } finally {
             if (null != generator) {
                 generator.close();
             }

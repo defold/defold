@@ -253,7 +253,11 @@ namespace dmGraphics
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT query = {};
             query.Format = GetDXGIFormatFromTextureFormat(formats[i]);
-            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+
+            // Integer textures support shader loads without filtered sampling.
+            const bool is_integer = formats[i] == TEXTURE_FORMAT_R32UI || formats[i] == TEXTURE_FORMAT_RGBA32UI;
+            const UINT shader_access = is_integer ? D3D12_FORMAT_SUPPORT1_SHADER_LOAD : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+            const UINT required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | shader_access;
 
             if (SUCCEEDED(context->m_Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &query, sizeof(query))) &&
                 (query.Support1 & required) == required)
@@ -784,6 +788,10 @@ namespace dmGraphics
             DX12RenderTarget* main_rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
             assert(main_rt);
             main_rt->m_DsvFormat = depth_format;
+
+            // An empty scissor is valid draw state. Set the default here and on resize, never when resuming a pass.
+            const D3D12_RECT bounds = { 0, 0, (LONG) context->m_BackBufferWidth, (LONG) context->m_BackBufferHeight };
+            main_rt->m_Scissor = bounds;
         }
 
         context->m_FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
@@ -1455,6 +1463,8 @@ namespace dmGraphics
     static void DX12Clear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         DX12Context* context = (DX12Context*) _context;
+
+        BeginRenderPass(context, context->m_CurrentRenderTarget);
         RenderTarget* current_rt = GetAssetFromContainer<RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
 
         const float r = ((float)red) / 255.0f;
@@ -1474,9 +1484,15 @@ namespace dmGraphics
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (!current_rt->m_TextureColor[i])
+            {
                 continue;
+            }
+
             if (flags & color_flags[i])
+            {
                 context->m_CommandList->ClearRenderTargetView(color_handle, clearColor, 0, NULL);
+            }
+
             color_handle.Offset(1, stride);
         }
 
@@ -1725,10 +1741,6 @@ namespace dmGraphics
             context->m_RtvHandle = rtv_handle;
         if (dsv_handle_ptr)
             context->m_DsvHandle = dsv_handle;
-
-        // Preserve the requested rectangle across pass breaks (readback/compute/target switches).
-        if (brt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID && rt->m_Scissor.right == 0 && rt->m_Scissor.bottom == 0)
-            ResetRenderTargetScissor(context, rt);
 
         // Bind render target(s) and optional depth-stencil
         D3D12_CPU_DESCRIPTOR_HANDLE* rtv_handle_ptr = num_attachments > 0 ? &context->m_RtvHandle : NULL;
@@ -2322,7 +2334,14 @@ namespace dmGraphics
             copy_src.PlacedFootprint             = layers[i].m_Footprint;
 
             cmd_list->CopyTextureRegion(&copy_dst, params.m_X, params.m_Y, params.m_Z, &copy_src, full_mip ? NULL : &box);
-            TransitionTexture(cmd_list, texture, D3D12_RESOURCE_STATE_GENERIC_READ, subresource_index, 1);
+
+            // A bound attachment can be cleared or drawn to again without restarting the render pass.
+            D3D12_RESOURCE_STATES post_upload_state = D3D12_RESOURCE_STATE_GENERIC_READ;
+            if (layers[i].m_PreviousState == D3D12_RESOURCE_STATE_RENDER_TARGET)
+            {
+                post_upload_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            }
+            TransitionTexture(cmd_list, texture, post_upload_state, subresource_index, 1);
         }
 
         // Submit command list if needed
@@ -3537,6 +3556,9 @@ namespace dmGraphics
         return cached_pipeline;
     }
 
+    // Some DX12 drivers still rasterize with an all-zero rectangle. Keep zero area with a nonzero height.
+    static const D3D12_RECT EMPTY_SCISSOR = { 0, 0, 0, 1 };
+
     static inline void SetViewportAndScissorHelper(DX12Context* context, DX12RenderTarget* rt, int32_t x, int32_t y, int32_t width, int32_t height)
     {
         D3D12_VIEWPORT viewport;
@@ -3561,6 +3583,10 @@ namespace dmGraphics
         }
 
         scissor = context->m_PipelineState.m_ScissorTestEnabled ? rt->m_Scissor : GetRenderTargetBounds(context, rt);
+        if (scissor.right <= scissor.left || scissor.bottom <= scissor.top)
+        {
+            scissor = EMPTY_SCISSOR;
+        }
 
         context->m_CommandList->RSSetViewports(1, &viewport);
         context->m_CommandList->RSSetScissorRects(1, &scissor);
@@ -3874,8 +3900,7 @@ namespace dmGraphics
             context->m_PipelineState.m_CullFaceType == FACE_TYPE_FRONT_AND_BACK &&
             (prim_type == PRIMITIVE_TRIANGLES || prim_type == PRIMITIVE_TRIANGLE_STRIP))
         {
-            const D3D12_RECT empty_scissor = {};
-            context->m_CommandList->RSSetScissorRects(1, &empty_scissor);
+            context->m_CommandList->RSSetScissorRects(1, &EMPTY_SCISSOR);
             // Restore the requested scissor on the next draw, including topology-only changes.
             context->m_ViewportChanged = 1;
         }
@@ -4733,7 +4758,10 @@ namespace dmGraphics
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
             ctx->m_BaseContext.m_OffscreenTargetBound = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
+            {
+                ctx->m_ViewportChanged = 1;
                 BeginRenderPass(ctx, ctx->m_MainRenderTarget);
+            }
         }
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; i++)
         {

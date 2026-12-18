@@ -156,6 +156,30 @@ class ReportTest(unittest.TestCase):
         self.assertGreater(result["effect_pixels"]["actual"]["outline"], 0)
         self.assertEqual(reference_bytes, self.expected.read_bytes())
 
+    # A missing or identically clipped reference must not hide a lost bottom row (#14000).
+    def test_vector_round_edge_coverage_is_independent_of_reference(self):
+        cases = {c['source']: c for c in report.cases(False, False) if c['scenario'] == 'round_edge'}
+        for source in report.VECTOR_SOURCES:
+            with self.subTest(source=source):
+                case = dict(cases[source], background=(0, 0, 0))
+                x, y, coverage = case['bottom_edge']
+                glyph = Image.new('RGB', (64, 64), 'black')
+                glyph.putpixel((x, y - 1), (255, 255, 255))
+                glyph.putpixel((x, y), (round(255 * coverage),) * 3)
+                glyph.save(self.actual)
+                for expected, status in ((self.actual, 'pass'), (self.expected, 'skipped')):
+                    result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
+                    self.assertEqual(status, result['status'], result['reason'])
+
+                glyph.paste('black', (0, y, glyph.width, y + 1))
+                glyph.save(self.actual)
+                for expected in (self.actual, self.expected):
+                    result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
+                    self.assertEqual('fail', result['status'], result['reason'])
+                    self.assertIn('Vector bottom edge', result['reason'])
+                    if expected == self.actual:
+                        self.assertEqual(100.0, result['likeness_percent'])
+
     def test_sdf_edge_width_is_independent_of_reference(self):
         # Draw a straight edge from its screen-space coverage, independently
         # of font distance encoding. The renderer samples this at 8x resolution.
@@ -211,7 +235,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], destination, {})
         stable.unlink()
         for page in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            contents = page.read_text()
+            contents = page.read_text(encoding="utf-8")
             self.assertEqual(3, contents.count('<img '))
             self.assertIn('<figcaption>Actual</figcaption>', contents)
             self.assertIn('<figcaption>Reference</figcaption>', contents)
@@ -240,7 +264,7 @@ class ReportTest(unittest.TestCase):
         report.build_report([result], output, {})
         case_page = next((output / 'cases').glob('*/index.html'))
         for page in (output / 'index.html', case_page):
-            html = page.read_text()
+            html = page.read_text(encoding="utf-8")
             self.assertEqual(3, html.count('class="zoomed" style="width: 512px"'))
             self.assertIn('image-rendering: pixelated', html)
             self.assertIn('Reference · native', html)
@@ -258,7 +282,7 @@ class ReportTest(unittest.TestCase):
         destination = self.root / 'quality-failure'
         report.build_report([result], destination, {})
         for path in (destination / 'index.html', next((destination / 'cases').glob('*/index.html'))):
-            page = path.read_text()
+            page = path.read_text(encoding="utf-8")
             self.assertEqual(3, page.count('<img '))
             self.assertIn('Independent coverage quality: FAIL', page)
             self.assertIn('Error (lower is better)', page)
@@ -775,9 +799,9 @@ class FontImageReportTest(unittest.TestCase):
                 vector = [c for c in cases if c['source'] in report.VECTOR_SOURCES]
                 self.assertEqual(set(report.VECTOR_SOURCES), {c['source'] for c in vector})
                 self.assertTrue(all(c['multi'] for c in vector))
-                self.assertEqual(4 * (11 if rich else 4) + (6 if rich else 4) + ((3 if rich else 2) if full else 0), len(vector))
+                self.assertEqual(4 * (12 if rich else 5) + (6 if rich else 4) + ((3 if rich else 2) if full else 0), len(vector))
                 count += len(cases)
-        self.assertEqual(625, count)
+        self.assertEqual(641, count)
 
     # Curved cases participate in every backend/configuration and keep both
     # rich-text decoration and shaped RTL coverage in the image comparison.
@@ -853,12 +877,34 @@ class FontImageReportTest(unittest.TestCase):
                 self.assertTrue((page.parent/'actual.png').exists())
                 self.assertTrue((page.parent/'difference.png').exists())
 
+    # Interrupted captures must flag only the broken metadata and still report the next valid backend.
+    def test_incomplete_capture_metadata(self):
+        case = report.cases(False, False)[0]
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            for configuration, data in [('legacy-plain', ''), ('legacy-rich', '{"backend":"dx12"}'),
+                                        ('full-plain', '{"backend":'), ('full-rich', '{"backend":"dx12"}')]:
+                image = root/'images'/configuration/(case['id']+'.png')
+                reference = root/'src/test/data/reference'/configuration/image.name
+                image.parent.mkdir(parents=True)
+                reference.parent.mkdir(parents=True)
+                Image.new('RGB', (8, 8), 'white').save(image)
+                shutil.copyfile(image, reference)
+                image.with_suffix('.json').write_text(data, encoding='utf-8')
+            with mock.patch.object(report, 'FONT_ROOT', root), mock.patch.object(report, 'cases', return_value=[case]):
+                summary = report.build_reports(root/'images', root/'report', {}, False)
+            self.assertEqual(2, summary['errors'])
+            self.assertEqual(2, summary['passed'])
+            results = json.loads((root/'report/results.json').read_text(encoding='utf-8'))
+            self.assertEqual('dx12', results['metadata']['backend'])
+            self.assertIn('Invalid capture metadata', (root/'report/index.html').read_text(encoding='utf-8'))
+
     # Missing captures must fail every declared case instead of hiding absent output.
     def test_missing_images_finish_a_failure_report(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             root=Path(temporary)
             summary=report.build_reports(root/'missing',root/'report',{},False)
-            self.assertEqual(625,summary['failed'])
+            self.assertEqual(641,summary['failed'])
             self.assertEqual(0,summary['completed'])
             self.assertEqual('fail',summary['status'])
             self.assertTrue((root/'report/index.html').exists())

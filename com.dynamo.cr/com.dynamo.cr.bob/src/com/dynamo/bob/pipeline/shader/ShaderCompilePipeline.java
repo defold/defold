@@ -56,7 +56,7 @@ public class ShaderCompilePipeline {
         public String externalToolArgs;
         public Platform targetPlatform;
         public Shaderc.ShaderPrecision glslEsDefaultFloatPrecision = Shaderc.ShaderPrecision.SHADER_PRECISION_MEDIUMP;
-        public Shaderc.ShaderPrecision glslEsDefaultIntPrecision   = Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP;
+        public Shaderc.ShaderPrecision glslEsDefaultIntPrecision = Shaderc.ShaderPrecision.SHADER_PRECISION_HIGHP;
     }
 
     public static class ShaderModuleDesc {
@@ -88,7 +88,7 @@ public class ShaderCompilePipeline {
     protected String pipelineName;
     protected ArrayList<ShaderModule> shaderModules = new ArrayList<>();
     protected ArrayList<File> tempFiles = new ArrayList<>();
-    protected Options options                       = null;
+    protected Options options = null;
 
     // Keep raw crossCompile() output available to plugins. Validation, packaging
     // and editor previews share the source with individual page samplers.
@@ -138,8 +138,8 @@ public class ShaderCompilePipeline {
             case LANGUAGE_GLES_SM300 -> 300;
             case LANGUAGE_GLSL_SM330 -> 330;
             case LANGUAGE_GLSL_SM430 -> 430;
-            case LANGUAGE_HLSL_60    -> 60;
-            case LANGUAGE_MSL_22     -> 22;
+            case LANGUAGE_HLSL_60 -> 60;
+            case LANGUAGE_MSL_22 -> 22;
             default -> 0;
         };
     }
@@ -153,18 +153,18 @@ public class ShaderCompilePipeline {
     }
 
     protected static boolean ShaderLanguageIsGLSL(ShaderDesc.Language shaderLanguage) {
-        return shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM120 ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300 ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330 ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM430;
+        return shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM120
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM430;
     }
 
     protected static boolean CanBeCrossCompiled(ShaderDesc.Language shaderLanguage) {
-        return ShaderLanguageIsGLSL(shaderLanguage) ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60 ||
-               shaderLanguage == ShaderDesc.Language.LANGUAGE_MSL_22;
+        return ShaderLanguageIsGLSL(shaderLanguage)
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60
+            || shaderLanguage == ShaderDesc.Language.LANGUAGE_MSL_22;
     }
 
     private static byte[] RemapTextureSamplers(ArrayList<Shaderc.ShaderResource> textures, String source) {
@@ -203,7 +203,7 @@ public class ShaderCompilePipeline {
         if (result.ret != 0) {
             String[] tokenizedResult = intermediateResourceToProjectPath(new String(result.stdOutErr), resourcePath).split(":", 2);
             String message = tokenizedResult[0];
-            if(tokenizedResult.length != 1) {
+            if (tokenizedResult.length != 1) {
                 message = tokenizedResult[1];
             }
             throw new CompileExceptionError(message);
@@ -212,10 +212,10 @@ public class ShaderCompilePipeline {
 
     protected void generateWGSL(String resourcePath, ShaderDesc.ShaderType shaderType, String pathFileInSpv, String pathFileOutWGSL) throws IOException, CompileExceptionError {
         Result result = Exec.execResult(tintExe,
-            "--format", "wgsl",
-            "--allow-non-uniform-derivatives", "true",
-            "-o", pathFileOutWGSL,
-            pathFileInSpv);
+                "--format", "wgsl",
+                "--allow-non-uniform-derivatives", "true",
+                "-o", pathFileOutWGSL,
+                pathFileInSpv);
         checkResult(resourcePath, result);
 
         if (shaderType == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
@@ -318,9 +318,9 @@ public class ShaderCompilePipeline {
         }
 
         Shaderc.ShaderCompilerOptions opts = new Shaderc.ShaderCompilerOptions();
-        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM430 ||
-            shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330 ||
-            shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300) {
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM430
+                || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLSL_SM330
+                || shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300) {
             // GL/ES has one SSBO binding namespace. Rank unique descriptor pairs
             // across all stages, matching GetStorageBufferBindingIndex in the
             // runtime. Leave reflection and non-GL shader decorations intact.
@@ -346,12 +346,12 @@ public class ShaderCompilePipeline {
             if (!storageBindings.isEmpty())
                 versionOut = Math.max(versionOut, shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM300 ? 310 : 430);
         }
-        opts.version                       = versionOut;
-        opts.entryPoint                    = "main";
-        opts.removeUnusedVariables         = 1;
-        opts.no420PackExtension            = 1;
-        opts.glslEsDefaultFloatPrecision   = this.options.glslEsDefaultFloatPrecision;
-        opts.glslEsDefaultIntPrecision     = this.options.glslEsDefaultIntPrecision;
+        opts.version = versionOut;
+        opts.entryPoint = "main";
+        opts.removeUnusedVariables = 1;
+        opts.no420PackExtension = 1;
+        opts.glslEsDefaultFloatPrecision = this.options.glslEsDefaultFloatPrecision;
+        opts.glslEsDefaultIntPrecision = this.options.glslEsDefaultIntPrecision;
         if (this.options.targetPlatform != null) {
             if (this.options.targetPlatform.matchesOS(OS.OS_ID_IOS)) {
                 opts.targetPlatform = Shaderc.ShaderCompilerPlatform.SHADER_COMPILER_PLATFORM_IOS;
@@ -362,8 +362,8 @@ public class ShaderCompilePipeline {
             }
         }
 
-        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60 &&
-            shaderType != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60
+                && shaderType != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
             // Keep graphics-stage interface variables intact for HLSL so VS->PS linkage stays stable.
             opts.removeUnusedVariables = 0;
         }
@@ -561,8 +561,8 @@ public class ShaderCompilePipeline {
         for (Shaderc.ShaderResource vertexSsbo : vertexModule.spirvReflector.getSsbos()) {
             for (Shaderc.ShaderResource fragmentSsbo : fragmentModule.spirvReflector.getSsbos()) {
                 boolean sameBinding = vertexSsbo.set == fragmentSsbo.set && vertexSsbo.binding == fragmentSsbo.binding;
-                boolean sameResource = vertexSsbo.name.equals(fragmentSsbo.name) &&
-                        SPIRVReflector.AreResourceTypesEqual(vertexModule.spirvReflector, fragmentModule.spirvReflector, vertexSsbo, fragmentSsbo);
+                boolean sameResource = vertexSsbo.name.equals(fragmentSsbo.name)
+                        && SPIRVReflector.AreResourceTypesEqual(vertexModule.spirvReflector, fragmentModule.spirvReflector, vertexSsbo, fragmentSsbo);
                 if (!sameBinding && !sameResource) {
                     continue;
                 }
@@ -755,14 +755,14 @@ public class ShaderCompilePipeline {
         // };
 
         Shaderc.ShaderResource hLSLNumWorkGroupsId = new Shaderc.ShaderResource();
-        hLSLNumWorkGroupsId.name             = "SPIRV_Cross_NumWorkgroups";
-        hLSLNumWorkGroupsId.nameHash         = MurmurHash.hash64(hLSLNumWorkGroupsId.name);
-        hLSLNumWorkGroupsId.instanceName     = null;
-        hLSLNumWorkGroupsId.blockSize        = 12; // uint3 == 3 x uint32
-        hLSLNumWorkGroupsId.binding          = (byte) workGroupId;
-        hLSLNumWorkGroupsId.set              = 0;
-        hLSLNumWorkGroupsId.stageFlags       = (byte) Shaderc.ShaderStage.SHADER_STAGE_COMPUTE.getValue();
-        hLSLNumWorkGroupsId.type             = type;
+        hLSLNumWorkGroupsId.name = "SPIRV_Cross_NumWorkgroups";
+        hLSLNumWorkGroupsId.nameHash = MurmurHash.hash64(hLSLNumWorkGroupsId.name);
+        hLSLNumWorkGroupsId.instanceName = null;
+        hLSLNumWorkGroupsId.blockSize = 12;        // uint3 == 3 x uint32
+        hLSLNumWorkGroupsId.binding = (byte) workGroupId;
+        hLSLNumWorkGroupsId.set = 0;
+        hLSLNumWorkGroupsId.stageFlags = (byte) Shaderc.ShaderStage.SHADER_STAGE_COMPUTE.getValue();
+        hLSLNumWorkGroupsId.type = type;
 
         module.spirvReflector.addUBO(hLSLNumWorkGroupsId);
     }
@@ -816,8 +816,8 @@ public class ShaderCompilePipeline {
     }
 
     public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
-        assert(rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
-        assert(!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
+        assert (rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
+        assert (!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = crossCompileGles100(shaderType).original().clone();
@@ -841,7 +841,7 @@ public class ShaderCompilePipeline {
         } else if (shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL) {
             // TODO: Move this into the crosscompile function, since we are actually crosscompiling.
             String shaderTypeStr = ShaderTypeToSpirvStage(shaderType);
-            String versionStr    = "v" + version;
+            String versionStr = "v" + version;
 
             File fileCrossCompiled = createTempFile(this.pipelineName, "." + versionStr + "." + shaderTypeStr);
 
@@ -884,7 +884,7 @@ public class ShaderCompilePipeline {
     }
 
     public Shaderc.HLSLRootSignature createRootSignature(ShaderDesc.Language shaderLanguage, List<Shaderc.ShaderCompileResult> shaders) {
-        assert(shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
+        assert (shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         Shaderc.ShaderCompileResult[] shaders_array = shaders.toArray(new Shaderc.ShaderCompileResult[0]);
         Shaderc.HLSLRootSignature result = ShadercJni.HLSLMergeRootSignatures(shaders_array);
         return result;

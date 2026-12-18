@@ -177,7 +177,7 @@
           aabb (g/node-value node-id :aabb)]
       (is (= aabb (:aabb scene)))
       (is (= node-id (:node-id scene)))
-      (is (= node-id (some-> scene :renderable :select-batch-key)))
+      (is (nil? (get-in scene [:renderable :select-batch-key])))
       (is (= :blend-mode-alpha (some-> scene :renderable :batch-key :blend-mode)))
       (is (= "Label" (some-> scene :renderable :user-data :text-data :text-layout :text)))
       (is (string/includes? (some-> scene :renderable :user-data :material-shader shader/vertex-shader-source) "gl_Position"))

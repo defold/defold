@@ -32,7 +32,7 @@ import java.util.List;
  */
 public class RigUtil {
     static double EPSILON = 0.0001;
-    
+
     @SuppressWarnings("serial")
     public static class LoadException extends Exception {
         public LoadException(String msg) {
@@ -138,7 +138,6 @@ public class RigUtil {
         public CurveIntepolation interpolation;
 
         public AnimationCurve() { interpolation = CurveIntepolation.BEZIER; }
-
     }
 
     public static class AnimationKey {
@@ -210,7 +209,7 @@ public class RigUtil {
 
         private int toCompInt() {
             // weight is [0.0, 1.0]
-            return (int)(Integer.MAX_VALUE * this.weight);
+            return (int) (Integer.MAX_VALUE * this.weight);
         }
 
         @Override
@@ -243,20 +242,20 @@ public class RigUtil {
 
         @Override
         public void addComposite(Point3d v) {
-            builder.addPositions((float)v.x).addPositions((float)v.y).addPositions((float)v.z);
+            builder.addPositions((float) v.x).addPositions((float) v.y).addPositions((float) v.z);
         }
 
         @Override
         public void add(double v) {
-            builder.addPositions((float)v);
+            builder.addPositions((float) v);
         }
 
         @Override
         public void duplicateLast() {
             int length = builder.getPositionsCount();
-            builder.addPositions(builder.getPositions(length-3));
-            builder.addPositions(builder.getPositions(length-2));
-            builder.addPositions(builder.getPositions(length-1));
+            builder.addPositions(builder.getPositions(length - 3));
+            builder.addPositions(builder.getPositions(length - 2));
+            builder.addPositions(builder.getPositions(length - 1));
         }
 
         @Override
@@ -267,12 +266,10 @@ public class RigUtil {
             } else {
                 return new Point3d(v[0], v[1], 0.0);
             }
-
         }
 
         @Override
-        public Point3d interpolate(double t, Point3d a, Point3d b)
-        {
+        public Point3d interpolate(double t, Point3d a, Point3d b) {
             Point3d out = new Point3d(a);
             out.interpolate(b, t);
             return out;
@@ -293,7 +290,7 @@ public class RigUtil {
 
         @Override
         public void addComposite(Quat4d v) {
-            this.builder.addRotations((float)v.x).addRotations((float)v.y).addRotations((float)v.z).addRotations((float)v.w);
+            this.builder.addRotations((float) v.x).addRotations((float) v.y).addRotations((float) v.z).addRotations((float) v.w);
         }
 
         @Override
@@ -304,10 +301,10 @@ public class RigUtil {
         @Override
         public void duplicateLast() {
             int length = builder.getRotationsCount();
-            builder.addRotations(builder.getRotations(length-4));
-            builder.addRotations(builder.getRotations(length-3));
-            builder.addRotations(builder.getRotations(length-2));
-            builder.addRotations(builder.getRotations(length-1));
+            builder.addRotations(builder.getRotations(length - 4));
+            builder.addRotations(builder.getRotations(length - 3));
+            builder.addRotations(builder.getRotations(length - 2));
+            builder.addRotations(builder.getRotations(length - 1));
         }
 
         @Override
@@ -317,8 +314,7 @@ public class RigUtil {
         }
 
         @Override
-        public Quat4d interpolate(double t, Quat4d a, Quat4d b)
-        {
+        public Quat4d interpolate(double t, Quat4d a, Quat4d b) {
             Quat4d out = new Quat4d();
             out.interpolate(a, b, t);
             return out;
@@ -332,21 +328,21 @@ public class RigUtil {
 
         @Override
         public void addComposite(Quat4d v) {
-            this.builder.addRotations((float)v.x).addRotations((float)v.y).addRotations((float)v.z).addRotations((float)v.w);
+            this.builder.addRotations((float) v.x).addRotations((float) v.y).addRotations((float) v.z).addRotations((float) v.w);
         }
 
         @Override
         public void add(double v) {
-            this.builder.addRotations((float)v);
+            this.builder.addRotations((float) v);
         }
 
         @Override
         public void duplicateLast() {
             int length = builder.getRotationsCount();
-            builder.addRotations(builder.getRotations(length-4));
-            builder.addRotations(builder.getRotations(length-3));
-            builder.addRotations(builder.getRotations(length-2));
-            builder.addRotations(builder.getRotations(length-1));
+            builder.addRotations(builder.getRotations(length - 4));
+            builder.addRotations(builder.getRotations(length - 3));
+            builder.addRotations(builder.getRotations(length - 2));
+            builder.addRotations(builder.getRotations(length - 1));
         }
 
         @Override
@@ -356,8 +352,7 @@ public class RigUtil {
         }
 
         @Override
-        public Quat4d interpolate(double t, Quat4d a, Quat4d b)
-        {
+        public Quat4d interpolate(double t, Quat4d a, Quat4d b) {
             Quat4d out = new Quat4d();
             out.interpolate(a, b, t);
             return out;
@@ -371,20 +366,20 @@ public class RigUtil {
 
         @Override
         public void addComposite(Vector3d v) {
-            builder.addScale((float)v.x).addScale((float)v.y).addScale((float)v.z);
+            builder.addScale((float) v.x).addScale((float) v.y).addScale((float) v.z);
         }
 
         @Override
         public void add(double v) {
-            builder.addScale((float)v);
+            builder.addScale((float) v);
         }
 
         @Override
         public void duplicateLast() {
             int length = builder.getScaleCount();
-            builder.addScale(builder.getScale(length-3));
-            builder.addScale(builder.getScale(length-2));
-            builder.addScale(builder.getScale(length-1));
+            builder.addScale(builder.getScale(length - 3));
+            builder.addScale(builder.getScale(length - 2));
+            builder.addScale(builder.getScale(length - 1));
         }
 
         @Override
@@ -394,8 +389,7 @@ public class RigUtil {
         }
 
         @Override
-        public Vector3d interpolate(double t, Vector3d a, Vector3d b)
-        {
+        public Vector3d interpolate(double t, Vector3d a, Vector3d b) {
             Vector3d out = new Vector3d(a);
             out.interpolate(b, t);
             return out;
@@ -410,7 +404,7 @@ public class RigUtil {
         return BezierUtil.curve(t, 0.0, curve.y0, curve.y1, 1.0);
     }
 
-    private static <T, Key extends RigUtil.AnimationKey> void sampleCurve(RigUtil.AnimationCurve curve, RigUtil.PropertyBuilder<T,Key> builder, double cursor, double t0, Key v0, double t1, Key v1) {
+    private static <T, Key extends RigUtil.AnimationKey> void sampleCurve(RigUtil.AnimationCurve curve, RigUtil.PropertyBuilder<T, Key> builder, double cursor, double t0, Key v0, double t1, Key v1) {
         double length = t1 - t0;
         double t = (cursor - t0) / length;
         if (curve != null && curve.interpolation == CurveIntepolation.BEZIER) {
@@ -419,7 +413,7 @@ public class RigUtil {
         builder.addComposite(builder.interpolate(t, builder.toComposite(v0), builder.toComposite(v1)));
     }
 
-    public static <T,Key extends RigUtil.AnimationKey> void sampleTrack(RigUtil.AbstractAnimationTrack<Key> track, RigUtil.PropertyBuilder<T, Key> propertyBuilder, double startTime, double duration, double sampleRate, double spf, boolean interpolate) {
+    public static <T, Key extends RigUtil.AnimationKey> void sampleTrack(RigUtil.AbstractAnimationTrack<Key> track, RigUtil.PropertyBuilder<T, Key> propertyBuilder, double startTime, double duration, double sampleRate, double spf, boolean interpolate) {
         if (track.keys.isEmpty()) {
             return;
         }
@@ -433,15 +427,15 @@ public class RigUtil {
         // We add one extra frame (+1) to have a keyframe when t == duration, we also need
         // to duplicate the last keyframe (see end of function) so that the linear
         // interpolation works correctly in runtime.
-        int sampleCount = (int)Math.ceil(duration * sampleRate) + 1;
+        int sampleCount = (int) Math.ceil(duration * sampleRate) + 1;
         double halfSample = spf / 2.0;
         int keyIndex = 0;
         int keyCount = track.keys.size();
         Key key = null;
         Key next = track.keys.get(keyIndex);
-        T endValue = propertyBuilder.toComposite(track.keys.get(keyCount-1));
-        int startI = (int)(startTime*sampleRate);
-        for (int i = startI; i < startI+sampleCount; ++i) {
+        T endValue = propertyBuilder.toComposite(track.keys.get(keyCount - 1));
+        int startI = (int) (startTime * sampleRate);
+        for (int i = startI; i < startI + sampleCount; ++i) {
             double cursor = i * spf;
             // Skip passed keys. Also handles corner case where the cursor is sufficiently close to the very first key frame.
             while ((next != null && next.t <= cursor) || (key == null && Math.abs(next.t - cursor) < EPSILON)) {
@@ -504,7 +498,7 @@ public class RigUtil {
 
         @Override
         public void add(double v) {
-            builder.addWeights((float)v);
+            builder.addWeights((float) v);
         }
 
         @Override
@@ -524,7 +518,7 @@ public class RigUtil {
         public float[] interpolate(double t, float[] a, float[] b) {
             float[] o = new float[dimensions];
             for (int i = 0; i < dimensions; ++i) {
-                o[i] = (float)((1.0 - t) * a[i] + t * b[i]);
+                o[i] = (float) ((1.0 - t) * a[i] + t * b[i]);
             }
             return o;
         }

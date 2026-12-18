@@ -63,10 +63,10 @@ public class LuaScanner {
      * @param endColumn   error end column, 0-indexed
      */
     public record ParseError(String message,
-                             int startLine,
-                             int startColumn,
-                             int endLine,
-                             int endColumn) {
+            int startLine,
+            int startColumn,
+            int endLine,
+            int endColumn) {
     }
 
     /**
@@ -77,10 +77,10 @@ public class LuaScanner {
      * @param code       result code
      */
     public record Result(boolean success,
-                         List<ParseError> errors,
-                         List<String> modules,
-                         List<Property> properties,
-                         String code) {
+            List<ParseError> errors,
+            List<String> modules,
+            List<Property> properties,
+            String code) {
     }
 
     /**
@@ -95,14 +95,14 @@ public class LuaScanner {
      * @param resourceKind set if property is a resource, resource kind, e.g. material, atlas etc.
      */
     public record Property(Status status,
-                           int startLine,
-                           int startColumn,
-                           int endLine,
-                           int endColumn,
-                           String name,
-                           PropertyType type,
-                           Object value,
-                           String resourceKind) {
+            int startLine,
+            int startColumn,
+            int endLine,
+            int endColumn,
+            String name,
+            PropertyType type,
+            Object value,
+            String resourceKind) {
 
         public enum Status {
             OK,
@@ -759,8 +759,7 @@ public class LuaScanner {
                     }
                     try {
                         resultArgs[count] = parseLuaNumber(val.getText(), num.getStart().getType());
-                    }
-                    catch (NumberFormatException e) {
+                    } catch (NumberFormatException e) {
                         return new InvalidValue("wrong number format: '" + val.getText() + "'");
                     }
                     count++;
@@ -768,7 +767,6 @@ public class LuaScanner {
                     // the value isn't a number
                     return new InvalidValue("invalid numeric argument: '" + val.getText() + "'");
                 }
-
             }
             // one value for example vmath.vector3(1), is valid, and all the values should be filled
             if (count == 1) {
@@ -831,9 +829,9 @@ public class LuaScanner {
     }
 
     private record Success(ParserRuleContext resultContext,
-                           PropertyType type,
-                           Object value,
-                           String resourceKind) implements ParsePropertyResult {
+            PropertyType type,
+            Object value,
+            String resourceKind) implements ParsePropertyResult {
         public Success(ParserRuleContext resultContext, PropertyType type, Object value) {
             this(resultContext, type, value, null);
         }
@@ -860,9 +858,8 @@ public class LuaScanner {
             if (type == LuaParser.INT || type == LuaParser.HEX || type == LuaParser.FLOAT || type == LuaParser.HEX_FLOAT) {
                 try {
                     return new Success(expCtx, PropertyType.PROPERTY_TYPE_NUMBER, parseLuaNumber(expCtx.getText(), type));
-                }
-                catch (NumberFormatException e) {
-                    return new InvalidValue("wrong number format: '" + expCtx.getText() +"'");
+                } catch (NumberFormatException e) {
+                    return new InvalidValue("wrong number format: '" + expCtx.getText() + "'");
                 }
             } else if (type == LuaParser.FALSE || type == LuaParser.TRUE) {
                 return new Success(expCtx, PropertyType.PROPERTY_TYPE_BOOLEAN, Boolean.parseBoolean(initialToken.getText()));

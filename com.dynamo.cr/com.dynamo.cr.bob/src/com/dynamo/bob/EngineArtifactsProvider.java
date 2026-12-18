@@ -138,8 +138,8 @@ public final class EngineArtifactsProvider {
             File file = getOrDownloadArtifact(artifactsURL, platform.getPair(), artifactPath, platform.getOs(), true);
             if (file == null || !file.exists() || file.length() == 0) {
                 throw new IOException(String.format(
-                        "The %s engine for %s (%s) is not available locally and could not be downloaded. " +
-                        "Check your internet connection and try again.", variant, platform.getPair(), exeName));
+                        "The %s engine for %s (%s) is not available locally and could not be downloaded. "
+                        + "Check your internet connection and try again.", variant, platform.getPair(), exeName));
             }
             binaryFiles.add(file);
         }

@@ -59,7 +59,7 @@ import com.google.protobuf.MessageOrBuilder;
 import org.apache.commons.io.FilenameUtils;
 
 @ProtoParams(srcClass = SceneDesc.class, messageClass = SceneDesc.class)
-@BuilderParams(name="Gui", inExts=".gui", outExt=".guic")
+@BuilderParams(name = "Gui", inExts = ".gui", outExt = ".guic")
 public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
     private final Map<String, Set<String>> fontStyleNames = new HashMap<>();
     private final Map<Integer, IGuiCustomNode> customNodes = new HashMap<>();
@@ -74,8 +74,8 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
     private void validateTextNode(String input, NodeDesc node, Map<String, Set<String>> styles) throws CompileExceptionError {
         if (node.getType() != Type.TYPE_TEXT)
             return;
-        if (!Float.isFinite(node.getArcRadius()) ||
-                !Float.isFinite(node.getArcAngle()) || node.getArcAngle() < 0.0f || node.getArcAngle() > 360.0f) {
+        if (!Float.isFinite(node.getArcRadius())
+                || !Float.isFinite(node.getArcAngle()) || node.getArcAngle() < 0.0f || node.getArcAngle() > 360.0f) {
             throw new CompileExceptionError(project.getResource(input), 0,
                     "Invalid GUI text arc parameters: Arc Radius must be finite, and Arc Angle must be within [0, 360]");
         }
@@ -90,20 +90,15 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         double attitude;
         double bank;
         double test = quat.x * quat.y + quat.z * quat.w;
-        if (test > 0.499)
-        { // singularity at north pole
+        if (test > 0.499) { // singularity at north pole
             heading = 2 * Math.atan2(quat.x, quat.w);
             attitude = Math.PI / 2;
             bank = 0;
-        }
-        else if (test < -0.499)
-        { // singularity at south pole
+        } else if (test < -0.499) { // singularity at south pole
             heading = -2 * Math.atan2(quat.x, quat.w);
             attitude = -Math.PI / 2;
             bank = 0;
-        }
-        else
-        {
+        } else {
             double sqx = quat.x * quat.x;
             double sqy = quat.y * quat.y;
             double sqz = quat.z * quat.z;
@@ -123,35 +118,35 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         double t1 = euler.y * Math.PI / 180;
         double t2 = euler.z * Math.PI / 180;
         double t3 = euler.x * Math.PI / 180;
-        double c1 = Math.cos(t1/2);
-        double s1 = Math.sin(t1/2);
-        double c2 = Math.cos(t2/2);
-        double s2 = Math.sin(t2/2);
-        double c3 = Math.cos(t3/2);
-        double s3 = Math.sin(t3/2);
-        double c1_c2 = c1*c2;
-        double s2_s3 = s2*s3;
-        quat.w = -s1*s2_s3 + c1_c2*c3;
-        quat.x =  s1*s2*c3 + s3*c1_c2;
-        quat.y =  s1*c2*c3 + s2_s3*c1;
-        quat.z = -s1*s3*c2 + s2*c1*c3;
+        double c1 = Math.cos(t1 / 2);
+        double s1 = Math.sin(t1 / 2);
+        double c2 = Math.cos(t2 / 2);
+        double s2 = Math.sin(t2 / 2);
+        double c3 = Math.cos(t3 / 2);
+        double s3 = Math.sin(t3 / 2);
+        double c1_c2 = c1 * c2;
+        double s2_s3 = s2 * s3;
+        quat.w = -s1 * s2_s3 + c1_c2 * c3;
+        quat.x = s1 * s2 * c3 + s3 * c1_c2;
+        quat.y = s1 * c2 * c3 + s2_s3 * c1;
+        quat.z = -s1 * s3 * c2 + s2 * c1 * c3;
         quat.normalize();
     }
 
     private static void transformTemplateChild(NodeDesc.Builder b, NodeDesc parentNode, HashMap<String, NodeDesc> defaultNodeMap, HashMap<String, NodeDesc> nodeMap) {
         // Apply parent layer if node layer isn't set and parent has it's set it should simply set the parents as this is otherwise inherited.
-        if((!b.hasLayer() || b.getLayer().isEmpty()) && (parentNode.hasLayer() && !parentNode.getLayer().isEmpty())) {
+        if ((!b.hasLayer() || b.getLayer().isEmpty()) && (parentNode.hasLayer() && !parentNode.getLayer().isEmpty())) {
             b.setLayer(parentNode.getLayer());
         }
 
         // Apply inherited alpha. Also set state of parent inherit alpha, otherwise we won't inherit from parents parent.
-        if(b.getInheritAlpha()) {
+        if (b.getInheritAlpha()) {
             b.setAlpha(b.getAlpha() * parentNode.getAlpha());
             b.setInheritAlpha(parentNode.getInheritAlpha());
         }
 
         // Apply Enabled. We want to disable the node if the parent Template is disabled.
-        if(b.getEnabled()) {
+        if (b.getEnabled()) {
             b.setEnabled(parentNode.getEnabled());
         }
 
@@ -181,28 +176,28 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
 
         // resolve parent and do recursive transform
         b.setParent(parentNode.getParent());
-        if(!parentNode.getParent().isEmpty()) {
+        if (!parentNode.getParent().isEmpty()) {
             parentNode = nodeMap.containsKey(parentNode.getParent()) ? nodeMap.get(parentNode.getParent()) : defaultNodeMap.get(parentNode.getParent());
-            if(parentNode.getType() == Type.TYPE_TEMPLATE) {
+            if (parentNode.getType() == Type.TYPE_TEMPLATE) {
                 transformTemplateChild(b, parentNode, defaultNodeMap, nodeMap);
             }
         }
     }
 
     private static void flattenTemplates(HashMap<String, ArrayList<NodeDesc>> scene, HashMap<String, HashMap<String, NodeDesc>> nodeMap) {
-        for(String layout : scene.keySet()) {
+        for (String layout : scene.keySet()) {
             ArrayList<NodeDesc> nodes = scene.get(layout);
             ArrayList<NodeDesc> newNodes = new ArrayList<NodeDesc>(nodes.size());
             HashMap<String, NodeDesc> defaultLayoutNodeMap = nodeMap.get("");
             HashMap<String, NodeDesc> layoutNodeMap = nodeMap.get(layout);
 
-            for(NodeDesc node : nodes) {
-                if(node.getType() == Type.TYPE_TEMPLATE) {
+            for (NodeDesc node : nodes) {
+                if (node.getType() == Type.TYPE_TEMPLATE) {
                     continue;
                 }
-                if(!node.getParent().isEmpty()) {
+                if (!node.getParent().isEmpty()) {
                     NodeDesc parent = layoutNodeMap.containsKey(node.getParent()) ? layoutNodeMap.get(node.getParent()) : defaultLayoutNodeMap.get(node.getParent());
-                    if(parent.getType() == Type.TYPE_TEMPLATE) {
+                    if (parent.getType() == Type.TYPE_TEMPLATE) {
                         NodeDesc.Builder b = node.toBuilder();
                         transformTemplateChild(b, parent, defaultLayoutNodeMap, layoutNodeMap);
                         node = b.build();
@@ -293,10 +288,10 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
 
     private static HashMap<String, HashMap<String, NodeDesc>> createNodeMap(HashMap<String, ArrayList<NodeDesc>> newScene) {
         HashMap<String, HashMap<String, NodeDesc>> map = new HashMap<String, HashMap<String, NodeDesc>>(newScene.size());
-        for(String layout : newScene.keySet()) {
+        for (String layout : newScene.keySet()) {
             ArrayList<NodeDesc> nodeArray = newScene.get(layout);
             HashMap<String, NodeDesc> nodeMap = new HashMap<String, NodeDesc>(nodeArray.size());
-            for(NodeDesc node : nodeArray) {
+            for (NodeDesc node : nodeArray) {
                 nodeMap.put(node.getId(), node);
             }
             map.put(layout, nodeMap);
@@ -333,48 +328,48 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         propertyBuilder.setType(propertyType);
 
         switch (propertyType) {
-        case TYPE_BOOLEAN:
-            if (!(value instanceof Boolean)) {
-                throw new IllegalArgumentException("Custom gui property '" + name + "' must have a boolean default value");
-            }
-            propertyBuilder.setBoolean((Boolean) value);
-            break;
-        case TYPE_NUMBER:
-            if (!(value instanceof Number)) {
-                throw new IllegalArgumentException("Custom gui property '" + name + "' must have a numeric default value");
-            }
-            propertyBuilder.setNumber(((Number) value).floatValue());
-            break;
-        case TYPE_HASH:
-            if (value instanceof Number) {
-                propertyBuilder.setHash(((Number) value).longValue());
-            } else {
-                propertyBuilder.setHash(hashPropertyName(value == null ? "" : value.toString()));
-            }
-            break;
-        case TYPE_STRING:
-            propertyBuilder.setString(value == null ? "" : value.toString());
-            break;
-        case TYPE_VECTOR3:
-            if (!(value instanceof Vector3)) {
-                throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Vector3 default value");
-            }
-            propertyBuilder.setVector3((Vector3) value);
-            break;
-        case TYPE_VECTOR4:
-            if (!(value instanceof Vector4)) {
-                throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Vector4 default value");
-            }
-            propertyBuilder.setVector4((Vector4) value);
-            break;
-        case TYPE_QUAT:
-            if (!(value instanceof Quat)) {
-                throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Quat default value");
-            }
-            propertyBuilder.setQuat((Quat) value);
-            break;
-        default:
-            throw new IllegalArgumentException("Unsupported custom gui property type '" + propertyType + "' for property '" + name + "'");
+            case TYPE_BOOLEAN:
+                if (!(value instanceof Boolean)) {
+                    throw new IllegalArgumentException("Custom gui property '" + name + "' must have a boolean default value");
+                }
+                propertyBuilder.setBoolean((Boolean) value);
+                break;
+            case TYPE_NUMBER:
+                if (!(value instanceof Number)) {
+                    throw new IllegalArgumentException("Custom gui property '" + name + "' must have a numeric default value");
+                }
+                propertyBuilder.setNumber(((Number) value).floatValue());
+                break;
+            case TYPE_HASH:
+                if (value instanceof Number) {
+                    propertyBuilder.setHash(((Number) value).longValue());
+                } else {
+                    propertyBuilder.setHash(hashPropertyName(value == null ? "" : value.toString()));
+                }
+                break;
+            case TYPE_STRING:
+                propertyBuilder.setString(value == null ? "" : value.toString());
+                break;
+            case TYPE_VECTOR3:
+                if (!(value instanceof Vector3)) {
+                    throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Vector3 default value");
+                }
+                propertyBuilder.setVector3((Vector3) value);
+                break;
+            case TYPE_VECTOR4:
+                if (!(value instanceof Vector4)) {
+                    throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Vector4 default value");
+                }
+                propertyBuilder.setVector4((Vector4) value);
+                break;
+            case TYPE_QUAT:
+                if (!(value instanceof Quat)) {
+                    throw new IllegalArgumentException("Custom gui property '" + name + "' must have a Quat default value");
+                }
+                propertyBuilder.setQuat((Quat) value);
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported custom gui property type '" + propertyType + "' for property '" + name + "'");
         }
 
         return propertyBuilder;
@@ -541,10 +536,10 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
 
     private static void ApplyLayoutOverrides(NodeDesc.Builder builder, HashMap<String, NodeDesc> nodeMapDefault, HashMap<String, NodeDesc> nodeMap) {
         NodeDesc parentSceneNode = (nodeMap == null) ? null : nodeMap.get(builder.getId());
-        if((parentSceneNode == null) && (nodeMapDefault != null)) {
+        if ((parentSceneNode == null) && (nodeMapDefault != null)) {
             parentSceneNode = nodeMapDefault.get(builder.getId());
         }
-        if(parentSceneNode != null && (parentSceneNode.getOverriddenFieldsCount() != 0 || parentSceneNode.getCustomPropertiesCount() != 0)) {
+        if (parentSceneNode != null && (parentSceneNode.getOverriddenFieldsCount() != 0 || parentSceneNode.getCustomPropertiesCount() != 0)) {
             ApplyOverriddenFieldValues(builder, parentSceneNode);
         }
         // opt fields ignored by run-time
@@ -553,13 +548,13 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
 
     private static ArrayList<NodeDesc> mergeNodes(GuiBuilder builder, String input, NodeDesc parentNode, List<NodeDesc> nodes, HashMap<String, NodeDesc> layoutNodes, HashMap<String, HashMap<String, NodeDesc>> parentSceneNodeMap, String layout, boolean applyDefaultLayout) throws CompileExceptionError {
         ArrayList<NodeDesc> newNodes = new ArrayList<NodeDesc>(nodes.size());
-        for(NodeDesc n : nodes) {
+        for (NodeDesc n : nodes) {
             // pick default node if no layout version exist
             NodeDesc node = (layoutNodes == null) ? n : (layoutNodes.containsKey(n.getId()) ? layoutNodes.get(n.getId()) : n);
             NodeDesc.Builder b = node.toBuilder();
 
             // insert parentNode as prefix to parent and node id
-            if(b.getParent().isEmpty()) {
+            if (b.getParent().isEmpty()) {
                 b.setParent(parentNode.getId());
             } else {
                 b.setParent(parentNode.getId() + "/" + b.getParent());
@@ -583,16 +578,16 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
     }
 
     public static HashMap<String, HashMap<String, NodeDesc>> createNodeMap(String templateId, SceneDesc.Builder sceneBuilder) {
-        HashMap<String, HashMap<String, NodeDesc>> map = new HashMap<String, HashMap<String, NodeDesc>>(sceneBuilder.getLayoutsCount()+1);
+        HashMap<String, HashMap<String, NodeDesc>> map = new HashMap<String, HashMap<String, NodeDesc>>(sceneBuilder.getLayoutsCount() + 1);
         HashMap<String, NodeDesc> nodeMap = new HashMap<String, NodeDesc>(sceneBuilder.getNodesCount());
         map.put("", nodeMap);
-        for(NodeDesc node : sceneBuilder.getNodesList()) {
+        for (NodeDesc node : sceneBuilder.getNodesList()) {
             nodeMap.put(templateId + node.getId(), node);
         }
-        for(LayoutDesc layout : sceneBuilder.getLayoutsList()) {
+        for (LayoutDesc layout : sceneBuilder.getLayoutsList()) {
             nodeMap = new HashMap<String, NodeDesc>(layout.getNodesCount());
             map.put(layout.getName(), nodeMap);
-            for(NodeDesc node : layout.getNodesList()) {
+            for (NodeDesc node : layout.getNodesList()) {
                 nodeMap.put(templateId + node.getId(), node);
             }
         }
@@ -623,18 +618,17 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         Map<String, IResource> sourceResources = new LinkedHashMap<>();
         List<ResourceDesc> newResourcesList = new ArrayList<>();
 
-        Set<String> materialNames          = new HashSet<String>();
+        Set<String> materialNames = new HashSet<String>();
         List<MaterialDesc> newMaterialList = new ArrayList<MaterialDesc>();
 
 
-        if(builder != null) {
+        if (builder != null) {
             // transform and register scene external resources (if compiling)
             String scriptPath = sceneBuilder.getScript();
             String suffix = BuilderUtil.getSuffix(scriptPath);
-            if (!suffix.isEmpty() && !suffix.equals("gui_script"))
-            {
-                 throw new CompileExceptionError(builder.project.getResource(input), 0, BobNLS.bind(Messages.BuilderUtil_WRONG_RESOURCE_TYPE,
-                         new String[] { scriptPath, suffix, "gui_script" } ));
+            if (!suffix.isEmpty() && !suffix.equals("gui_script")) {
+                throw new CompileExceptionError(builder.project.getResource(input), 0, BobNLS.bind(Messages.BuilderUtil_WRONG_RESOURCE_TYPE,
+                        new String[] { scriptPath, suffix, "gui_script" }));
             }
             sceneBuilder.setScript(ResourceUtil.minifyPathAndReplaceExt(scriptPath, ".gui_script", ".gui_scriptc"));
             sceneBuilder.setMaterial(ResourceUtil.minifyPathAndReplaceExt(sceneBuilder.getMaterial(), ".material", ".materialc"));
@@ -718,16 +712,16 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         List<String> layouts = new ArrayList<String>(sceneBuilder.getLayoutsCount());
         HashMap<String, ArrayList<NodeDesc>> newScene = new HashMap<String, ArrayList<NodeDesc>>(sceneBuilder.getLayoutsCount());
         newScene.put("", new ArrayList<NodeDesc>(sceneBuilder.getNodesCount()));
-        for(LayoutDesc layout : sceneBuilder.getLayoutsList()) {
+        for (LayoutDesc layout : sceneBuilder.getLayoutsList()) {
             newScene.put(layout.getName(), new ArrayList<NodeDesc>(layout.getNodesCount()));
             layouts.add(layout.getName());
         }
 
         // read and transform scene nodes, including reading template scenes recursively
         HashMap<String, HashMap<String, NodeDesc>> nodeMap = createNodeMap("", sceneBuilder);
-        for(NodeDesc node : sceneBuilder.getNodesList()) {
+        for (NodeDesc node : sceneBuilder.getNodesList()) {
             // ignore child hierarchy of template nodes
-            if(node.getTemplateNodeChild()) {
+            if (node.getTemplateNodeChild()) {
                 continue;
             }
 
@@ -736,9 +730,9 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
             // add current scene nodes
             newScene.get("").add(node);
             validateNodeResources(node, builder, input, fontNames, particlefxNames, textureNames, layerNames, materialNames);
-            for(String layout : layouts) {
+            for (String layout : layouts) {
                 NodeDesc n = nodeMap.get(layout).get(node.getId());
-                if(n != null) {
+                if (n != null) {
                     n = resolveCustomNode(builder, input, n);
                     validateNodeResources(n, builder, input, fontNames, particlefxNames, textureNames, layerNames, materialNames);
                     newScene.get(layout).add(n);
@@ -746,7 +740,7 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
             }
 
             // read in template scene (text version) and transform recursively
-            if(node.getType() == Type.TYPE_TEMPLATE) {
+            if (node.getType() == Type.TYPE_TEMPLATE) {
                 SceneDesc.Builder templateBuilder = sceneIO.readScene(node.getTemplate());
                 SceneResolution template = resolveScene(builder, node.getTemplate(), templateBuilder, sceneIO, false);
                 templateBuilder = template.scene();
@@ -756,19 +750,18 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
                 newScene.get("").addAll(nodes);
 
                 List<String> templateLayouts = new ArrayList<String>(templateBuilder.getLayoutsCount());
-                for(LayoutDesc layout : templateBuilder.getLayoutsList()) {
+                for (LayoutDesc layout : templateBuilder.getLayoutsList()) {
                     templateLayouts.add(layout.getName());
                 }
-                for(LayoutDesc layout : sceneBuilder.getLayoutsList()) {
+                for (LayoutDesc layout : sceneBuilder.getLayoutsList()) {
                     String templateLayoutName = null;
                     HashMap<String, NodeDesc> layoutNodes = null;
-                    if(templateLayouts.contains(layout.getName()))
-                    {
-                        for(LayoutDesc tl : templateBuilder.getLayoutsList()) {
-                            if(tl.getName().equals(layout.getName())) {
+                    if (templateLayouts.contains(layout.getName())) {
+                        for (LayoutDesc tl : templateBuilder.getLayoutsList()) {
+                            if (tl.getName().equals(layout.getName())) {
                                 templateLayoutName = tl.getName();
                                 layoutNodes = new HashMap<String, NodeDesc>(tl.getNodesCount());
-                                for(NodeDesc n : tl.getNodesList()) {
+                                for (NodeDesc n : tl.getNodesList()) {
                                     layoutNodes.put(n.getId(), n);
                                 }
                                 break;
@@ -778,14 +771,14 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
                     } else {
                         templateLayoutName = "";
                         layoutNodes = new HashMap<String, NodeDesc>(templateBuilder.getNodesCount());
-                        for(NodeDesc n : templateBuilder.getNodesList()) {
+                        for (NodeDesc n : templateBuilder.getNodesList()) {
                             layoutNodes.put(n.getId(), n);
                         }
                         nodes = mergeNodes(builder, input, node, templateBuilder.getNodesList(), layoutNodes, nodeMap, layout.getName(), true);
                     }
 
                     ArrayList<NodeDesc> layoutNodeList = newScene.get(layout.getName());
-                    if(layoutNodeList != null) {
+                    if (layoutNodeList != null) {
                         layoutNodeList.addAll(nodes);
                     }
                 }
@@ -828,8 +821,7 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
                     sourceResources.put(f.getName(), template.resources().get(f.getName()));
                     newResourcesList.add(f);
                 }
-
-            } else if(node.getType() == Type.TYPE_PARTICLEFX) {
+            } else if (node.getType() == Type.TYPE_PARTICLEFX) {
                 if (builder != null) {
                     String particlefxId = node.getParticlefx();
                     String particleFxPath = null;
@@ -846,7 +838,7 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
             }
         }
 
-        if(flattenTemplates) {
+        if (flattenTemplates) {
             nodeMap = createNodeMap(newScene);
             flattenTemplates(newScene, nodeMap);
         }
@@ -856,7 +848,7 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         sceneBuilder.addAllNodes(newScene.get(""));
 
         ArrayList<LayoutDesc> layoutDescList = new ArrayList<LayoutDesc>(sceneBuilder.getLayoutsCount());
-        for(LayoutDesc layout : sceneBuilder.getLayoutsList()) {
+        for (LayoutDesc layout : sceneBuilder.getLayoutsList()) {
             LayoutDesc.Builder b = layout.toBuilder();
             b.clearNodes();
             b.addAllNodes(newScene.get(layout.getName()));
@@ -911,11 +903,11 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         // Layout nodes will only have valid values for overridden properties.
         // Copy the non-overridden property values from the original scene nodes
         // into the layout nodes.
-        if(sceneBuilder.getLayoutsCount() > 0) {
+        if (sceneBuilder.getLayoutsCount() > 0) {
             Map<String, NodeDesc> sceneNodesById = sceneBuilder.getNodesList().stream().collect(Collectors.toMap(NodeDesc::getId, Function.identity()));
 
-            for(LayoutDesc.Builder layoutBuilder : sceneBuilder.getLayoutsBuilderList()) {
-                for(int i = 0, len = layoutBuilder.getNodesCount(); i < len; ++i) {
+            for (LayoutDesc.Builder layoutBuilder : sceneBuilder.getLayoutsBuilderList()) {
+                for (int i = 0, len = layoutBuilder.getNodesCount(); i < len; ++i) {
                     NodeDesc layoutNode = layoutBuilder.getNodes(i);
 
                     // Copy the original property values into our layout node,
@@ -1047,11 +1039,11 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder<?> taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()))
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()))
                 // Revalidate outputs cached before registered property types were checked.
-                .addExtraCacheKey("gui-custom-property-types-v1");
+                    .addExtraCacheKey("gui-custom-property-types-v1");
         SceneDesc.Builder sourceScene = getSrcBuilder(input);
         createSubTasks(sourceScene, taskBuilder);
         for (String key : migrationCacheKeys) {
@@ -1127,5 +1119,4 @@ public class GuiBuilder extends ProtoBuilder<SceneDesc.Builder> {
         customNodeContext = null;
         resolvedScene = null;
     }
-
 }

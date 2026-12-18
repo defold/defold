@@ -58,7 +58,7 @@ public final class GltfContainer {
 
     /** Immutable metadata for a glTF texture and its selected image. */
     public record TextureMetadata(int index, String name, int samplerIndex, int minFilter, int magFilter,
-                                  int wrapS, int wrapT, boolean basisu) {}
+            int wrapS, int wrapT, boolean basisu) {}
 
     /**
      * Immutable native-backed relationship from a generated material sampler to
@@ -66,7 +66,7 @@ public final class GltfContainer {
      * (starting with a slash), including embedded images beneath the source resource.
      */
     public record SamplerBinding(String samplerName, int materialIndex, int textureIndex,
-                                 int imageIndex, String imageResourcePath) {}
+            int imageIndex, String imageResourcePath) {}
 
     /**
      * Immutable, file-system-independent description of one virtual glTF asset.
@@ -80,14 +80,14 @@ public final class GltfContainer {
 
     /** A virtual Defold material backed by native ModelImporter material data. */
     public record MaterialAsset(String resourcePath, int index, String name, ByteString content,
-                                MaterialDesc materialDesc, Modelimporter.Material sourceMaterial,
-                                Map<String, SamplerBinding> samplerBindings) implements Asset {
+            MaterialDesc materialDesc, Modelimporter.Material sourceMaterial,
+            Map<String, SamplerBinding> samplerBindings) implements Asset {
         public MaterialAsset {
             samplerBindings = immutableSamplerBindings(samplerBindings);
         }
 
         MaterialAsset(String resourcePath, Modelimporter.Material sourceMaterial, MaterialDesc materialDesc,
-                      Map<String, SamplerBinding> samplerBindings) {
+                Map<String, SamplerBinding> samplerBindings) {
             this(resourcePath, sourceMaterial.index, sourceMaterial.name,
                     ByteString.copyFromUtf8(TextFormat.printToString(materialDesc)),
                     materialDesc, sourceMaterial, samplerBindings);
@@ -99,8 +99,8 @@ public final class GltfContainer {
      * Each texture belongs to one image; location is non-null when inspection defers reading its bytes.
      */
     public record ImageAsset(String resourcePath, int index, String name, String uri, String mimeType,
-                             String sourceKind, ByteString content, List<TextureMetadata> textures,
-                             ImageLocation location) implements Asset {
+            String sourceKind, ByteString content, List<TextureMetadata> textures,
+            ImageLocation location) implements Asset {
         public ImageAsset {
             textures = List.copyOf(textures);
         }
@@ -111,11 +111,11 @@ public final class GltfContainer {
 
     /** A virtual glTF mesh plus its immutable native-backed summary metadata. */
     public record MeshMetadata(String resourcePath, int index, String name, boolean nameGenerated,
-                               int primitiveCount, int vertexCount, ByteString content) implements Asset {}
+            int primitiveCount, int vertexCount, ByteString content) implements Asset {}
 
     /** External image reference with a project-absolute resource path (starting with a slash). */
     public record ImageReference(int index, String name, String resourcePath, String uri, String mimeType,
-                                 List<TextureMetadata> textures) {
+            List<TextureMetadata> textures) {
         public ImageReference {
             textures = List.copyOf(textures);
         }
@@ -123,7 +123,7 @@ public final class GltfContainer {
 
     /** Immutable result from the native-backed, file-system-independent extractor. */
     public record Extraction(List<Asset> assets, List<MeshMetadata> meshes, List<String> diagnostics,
-                             List<ImageReference> externalImages) {
+            List<ImageReference> externalImages) {
         public Extraction {
             assets = List.copyOf(assets);
             meshes = List.copyOf(meshes);
@@ -150,7 +150,7 @@ public final class GltfContainer {
     private final Map<String, byte[]> dependencyDigests;
 
     private GltfContainer(IResource sourceResource, List<GltfResource> resources, List<String> diagnostics,
-                          Map<String, byte[]> dependencyDigests) {
+            Map<String, byte[]> dependencyDigests) {
         this.sourceResource = sourceResource;
         this.resources = Collections.unmodifiableList(new ArrayList<GltfResource>(resources));
         this.diagnostics = Collections.unmodifiableList(new ArrayList<String>(diagnostics));
@@ -202,7 +202,7 @@ public final class GltfContainer {
      * Encoded asset content is immutable.
      */
     public static Extraction extract(byte[] sourceBytes, String sourcePath,
-                                     ModelImporterJni.DataResolver dataResolver) throws IOException {
+            ModelImporterJni.DataResolver dataResolver) throws IOException {
         if (sourceBytes == null) {
             throw new IllegalArgumentException("sourceBytes cannot be null");
         }
@@ -264,7 +264,7 @@ public final class GltfContainer {
                         buffer = decodeDataUri(bufferUri).content;
                         dataBuffers.put(image.bufferIndex, buffer);
                     }
-                    if ((long)image.bufferOffset + image.bufferSize > buffer.length) {
+                    if ((long) image.bufferOffset + image.bufferSize > buffer.length) {
                         throw new IOException("image buffer view exceeds its buffer");
                     }
                     return new ResolvedImage(null, mimeType, "buffer-view",
@@ -275,7 +275,7 @@ public final class GltfContainer {
                     location = new ImageLocation(resolveExternalResourcePath(sourcePath, bufferUri),
                             image.bufferOffset, image.bufferSize);
                 } else {
-                    if (source.binaryOffset() < 0 || (long)image.bufferOffset + image.bufferSize > source.binaryLength()) {
+                    if (source.binaryOffset() < 0 || (long) image.bufferOffset + image.bufferSize > source.binaryLength()) {
                         throw new IOException("image buffer view exceeds the GLB BIN chunk");
                     }
                     location = new ImageLocation(sourceResourcePath, source.binaryOffset() + image.bufferOffset, image.bufferSize);
@@ -398,7 +398,7 @@ public final class GltfContainer {
     }
 
     static Map<String, SamplerBinding> immutableSamplerBindings(
-            Map<String, SamplerBinding> samplerBindings) {
+        Map<String, SamplerBinding> samplerBindings) {
         return Collections.unmodifiableMap(
                 new LinkedHashMap<String, SamplerBinding>(samplerBindings));
     }
@@ -416,8 +416,8 @@ public final class GltfContainer {
             }
         }
         var models = Arrays.stream(scene.models)
-                .filter(model -> !model.nameIsGenerated && !isBlank(model.name))
-                .toArray(Modelimporter.Model[]::new);
+                    .filter(model -> !model.nameIsGenerated && !isBlank(model.name))
+                    .toArray(Modelimporter.Model[] ::new);
         var pathNameCandidates = new ArrayList<PathNameCandidate>(models.length);
         for (var model : models) {
             pathNameCandidates.add(new PathNameCandidate(model.index, model.name));
@@ -436,9 +436,9 @@ public final class GltfContainer {
                 }
             }
             var modelDesc = ModelProto.ModelDesc.newBuilder()
-                    .setMesh(sourceResourcePath)
-                    .setMeshIndex(model.index)
-                    .setMeshName(model.name);
+                        .setMesh(sourceResourcePath)
+                        .setMeshIndex(model.index)
+                        .setMeshName(model.name);
             var usedMaterials = new LinkedHashSet<Integer>();
             if (model.meshes != null) {
                 for (var primitive : model.meshes) {
@@ -450,18 +450,18 @@ public final class GltfContainer {
             for (var materialIndex : usedMaterials) {
                 var material = materials.get(materialIndex);
                 var binding = ModelProto.Material.newBuilder()
-                        .setName(material.materialDesc().getName())
-                        .setMaterial(material.resourcePath());
+                            .setName(material.materialDesc().getName())
+                            .setMaterial(material.resourcePath());
                 for (var sampler : material.samplerBindings().values()) {
                     binding.addTextures(ModelProto.Texture.newBuilder()
-                            .setSampler(sampler.samplerName())
-                            .setTexture(sampler.imageResourcePath()));
+                                .setSampler(sampler.samplerName())
+                                .setTexture(sampler.imageResourcePath()));
                 }
                 modelDesc.addMaterials(binding);
             }
             String resourcePath = sourceResourcePath + "/meshes/" + pathNames.get(model.index);
             meshes.add(new MeshMetadata(resourcePath, model.index, model.name, model.nameIsGenerated,
-                    primitiveCount, (int)vertexCount, ByteString.copyFromUtf8(TextFormat.printToString(modelDesc.build()))));
+                    primitiveCount, (int) vertexCount, ByteString.copyFromUtf8(TextFormat.printToString(modelDesc.build()))));
         }
         return meshes;
     }
@@ -469,7 +469,7 @@ public final class GltfContainer {
     private record PathNameCandidate(int index, String name) {}
 
     private static Map<Integer, String> resourcePathNames(List<PathNameCandidate> candidates,
-                                                          int maxPathNameBytes) {
+            int maxPathNameBytes) {
         var names = new LinkedHashMap<Integer, String>();
         var occurrenceCounts = new LinkedHashMap<String, Integer>();
         var maxNameBytesByComparisonName = new LinkedHashMap<String, Integer>();
@@ -595,7 +595,7 @@ public final class GltfContainer {
     }
 
     private static void extractMaterials(Modelimporter.Scene scene, String sourceResourcePath, Map<Integer, String> imagePaths,
-                                         List<Asset> assets) {
+            List<Asset> assets) {
         if (scene.materials == null) {
             return;
         }
@@ -624,8 +624,8 @@ public final class GltfContainer {
     }
 
     private static Map<Integer, String> extractImages(
-            Modelimporter.Scene scene, String sourceResourcePath, ImageResolver imageResolver,
-            List<Asset> assets, List<String> diagnostics, List<ImageReference> externalImages) {
+        Modelimporter.Scene scene, String sourceResourcePath, ImageResolver imageResolver,
+        List<Asset> assets, List<String> diagnostics, List<ImageReference> externalImages) {
         Map<Integer, String> imagePaths = new LinkedHashMap<Integer, String>();
         if (scene.images == null) {
             return imagePaths;
@@ -700,7 +700,7 @@ public final class GltfContainer {
     }
 
     private static Map<String, SamplerBinding> samplerBindings(
-            Modelimporter.Material material, Map<Integer, String> imagePaths) {
+        Modelimporter.Material material, Map<Integer, String> imagePaths) {
         Map<String, SamplerBinding> result = new LinkedHashMap<String, SamplerBinding>();
         for (Map.Entry<String, Modelimporter.TextureView> entry
                 : GltfMaterialResource.samplerTextureViews(material).entrySet()) {
@@ -718,7 +718,7 @@ public final class GltfContainer {
     }
 
     private static Modelimporter.Image referencedImage(
-            Modelimporter.Texture texture, Map<Integer, String> imagePaths) {
+        Modelimporter.Texture texture, Map<Integer, String> imagePaths) {
         if (texture.basisuImage != null && imagePaths.containsKey(texture.basisuImage.index)) {
             return texture.basisuImage;
         }
@@ -734,7 +734,7 @@ public final class GltfContainer {
     }
 
     private record ResolvedImage(String uri, String mimeType, String sourceKind,
-                                 byte[] content, ImageLocation location) {}
+            byte[] content, ImageLocation location) {}
 
     private static ResolvedImage resolveImage(Modelimporter.Image image) throws IOException {
         String uri = image.uri;
@@ -759,7 +759,7 @@ public final class GltfContainer {
     }
 
     private static List<TextureMetadata> textureMetadata(Modelimporter.Scene scene, int imageIndex,
-                                                        Map<Integer, String> imagePaths) {
+            Map<Integer, String> imagePaths) {
         List<TextureMetadata> result = new ArrayList<TextureMetadata>();
         if (scene.textures == null) {
             return result;
@@ -958,7 +958,7 @@ public final class GltfContainer {
     }
 
     private static byte[] resolveExternalResource(IFileSystem fileSystem, IResource sourceResource, String rawUri,
-                                                  DependencyTracker dependencyTracker) throws IOException {
+            DependencyTracker dependencyTracker) throws IOException {
         String path = resolveExternalResourcePath(sourceResource, rawUri).substring(1);
         IResource resource = fileSystem.get(path);
         if (resource == null || !resource.exists() || !resource.isFile()) {
@@ -1024,7 +1024,7 @@ public final class GltfContainer {
     }
 
     private record ResourceDataResolver(IFileSystem fileSystem, IResource sourceResource,
-                                        DependencyTracker dependencyTracker) implements ModelImporterJni.DataResolver {
+            DependencyTracker dependencyTracker) implements ModelImporterJni.DataResolver {
         @Override
         public byte[] getData(String path, String uri) {
             if (uri == null || uri.isEmpty()) {

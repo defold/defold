@@ -59,12 +59,11 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
         }
     }
 
-    private String getResultString(Exec.Result r, String resourcePath)
-    {
-        if (r.ret != 0 ) {
+    private String getResultString(Exec.Result r, String resourcePath) {
+        if (r.ret != 0) {
             String[] tokenizedResult = intermediateResourceToProjectPath(new String(r.stdOutErr), resourcePath).split(":", 2);
             String message = tokenizedResult[0];
-            if(tokenizedResult.length != 1) {
+            if (tokenizedResult.length != 1) {
                 message = tokenizedResult[1];
             }
             return message;
@@ -72,7 +71,7 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
         return null;
     }
 
-    private String compileSPIRVToWGSL(String resourcePath, ShaderDesc.ShaderType shaderType, byte[] shaderSource, String resourceOutput)  throws IOException, CompileExceptionError {
+    private String compileSPIRVToWGSL(String resourcePath, ShaderDesc.ShaderType shaderType, byte[] shaderSource, String resourceOutput) throws IOException, CompileExceptionError {
         File file_in_spv = createTempFile(FilenameUtils.getName(resourceOutput), ".spv");
         FileUtils.writeByteArrayToFile(file_in_spv, shaderSource);
 
@@ -81,7 +80,7 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
         return FileUtils.readFileToString(file_out_wgsl);
     }
 
-    private SPIRVCompileResult compileGLSLToSPIRV(ShaderModuleLegacy moduleLegacy, String resourceOutput, String targetProfile, boolean softFail, boolean splitTextureSamplers)  throws IOException, CompileExceptionError {
+    private SPIRVCompileResult compileGLSLToSPIRV(ShaderModuleLegacy moduleLegacy, String resourceOutput, String targetProfile, boolean softFail, boolean splitTextureSamplers) throws IOException, CompileExceptionError {
 
         SPIRVCompileResult res = new SPIRVCompileResult();
 
@@ -114,7 +113,7 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
                     file_in_compute.getAbsolutePath());
         } else {
             int version = 140;
-            if(targetProfile.equals("es")) {
+            if (targetProfile.equals("es")) {
                 version = 310;
             }
 
@@ -127,7 +126,7 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
 
                 // Update version for SPIR-V (GLES >= 310, Core >= 140)
                 es3Result.shaderVersion = es3Result.shaderVersion.isEmpty() ? "0" : es3Result.shaderVersion;
-                if(es3Result.shaderProfile.equals("es")) {
+                if (es3Result.shaderProfile.equals("es")) {
                     es3Result.shaderVersion = Integer.parseInt(es3Result.shaderVersion) < 310 ? "310" : es3Result.shaderVersion;
                 } else {
                     es3Result.shaderVersion = Integer.parseInt(es3Result.shaderVersion) < 140 ? "140" : es3Result.shaderVersion;
@@ -246,14 +245,14 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = FileUtils.readFileToByteArray(module.spirvFile);
             return result;
-        } else if(shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL) {
+        } else if (shaderLanguage == ShaderDesc.Language.LANGUAGE_WGSL) {
             String compileResult = compileSPIRVToWGSL(module.desc.resourcePath, shaderType, FileUtils.readFileToByteArray(module.spirvFile), this.pipelineName);
 
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = compileResult.getBytes();
             return result;
-        } else if(shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60 ||
-                  shaderLanguage == ShaderDesc.Language.LANGUAGE_MSL_22) {
+        } else if (shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60
+                || shaderLanguage == ShaderDesc.Language.LANGUAGE_MSL_22) {
             Shaderc.ShaderCompileResult result = this.generateCrossCompiledShader(new CrossCompileOptions(shaderType, shaderLanguage, this.ShaderLanguageToVersion(shaderLanguage)));
             if (result.data == null || !result.lastError.isEmpty()) {
                 throw new CompileExceptionError("Cannot cross-compile shader of type: " + shaderType + ", to language: " + shaderLanguage + ", reason: " + result.lastError);

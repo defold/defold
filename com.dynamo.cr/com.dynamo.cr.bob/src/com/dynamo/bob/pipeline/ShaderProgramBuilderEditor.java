@@ -68,8 +68,8 @@ public class ShaderProgramBuilderEditor {
     // Called from editor for producing a ShaderDesc with a list of finalized shaders,
     // fully transformed from source to context shaders based on a list of languages
     static public ShaderProgramBuilder.ShaderDescBuildResult makeShaderDescWithVariants(
-            String resourceOutputPath, ShaderCompilePipeline.ShaderModuleDesc[] shaderDescs,
-            Graphics.ShaderDesc.Language[] shaderLanguages, int maxPageCount, Shaderc.ShaderPrecision floatPrecision, Shaderc.ShaderPrecision intPrecision) throws IOException, CompileExceptionError {
+        String resourceOutputPath, ShaderCompilePipeline.ShaderModuleDesc[] shaderDescs,
+        Graphics.ShaderDesc.Language[] shaderLanguages, int maxPageCount, Shaderc.ShaderPrecision floatPrecision, Shaderc.ShaderPrecision intPrecision) throws IOException, CompileExceptionError {
 
         if (Arrays.asList(shaderLanguages).contains(Graphics.ShaderDesc.Language.LANGUAGE_HLSL_60)) {
             // DX12 needs stage IO remapping and a merged root signature, including
@@ -86,8 +86,8 @@ public class ShaderProgramBuilderEditor {
             }
             try {
                 return buildResultsToShaderDescBuildResults(
-                    ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32).compile(
-                        new ArrayList<>(Arrays.asList(shaderDescs)), resourceOutputPath, compileOptions));
+                        ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32).compile(
+                            new ArrayList<>(Arrays.asList(shaderDescs)), resourceOutputPath, compileOptions));
             } catch (CompileExceptionError e) {
                 ShaderProgramBuilder.ShaderDescBuildResult result = new ShaderProgramBuilder.ShaderDescBuildResult();
                 result.buildWarnings = new String[] { e.getMessage() };
@@ -134,7 +134,7 @@ public class ShaderProgramBuilderEditor {
                             shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
                         }
                     } catch (CompileExceptionError e) {
-                        shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(new String[]{e.getMessage()}));
+                        shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(new String[] {e.getMessage()}));
                     }
                 }
             }

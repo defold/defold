@@ -72,7 +72,7 @@ public class TaskBuilder {
     private boolean buildContainsChanges;
 
     // for executing the individual tasks
-    private ExecutorService  executorService;
+    private ExecutorService executorService;
     private int nThreads;
 
     public TaskBuilder(List<Task> tasks, Project project) {
@@ -148,7 +148,7 @@ public class TaskBuilder {
 
             Builder builder = task.getBuilder();
             Map<IResource, String> outputResourceToCacheKey = new HashMap<IResource, String>();
-            
+
             // build the task if outputs are missing
             // or signatures are not matching
             // or if the build contains changes and this task is building game.project
@@ -161,8 +161,7 @@ public class TaskBuilder {
                         outputResourceToCacheKey.put(r, key);
                         if (!r.isCacheable()) {
                             allResourcesCached = false;
-                        }
-                        else if (!resourceCache.contains(key)) {
+                        } else if (!resourceCache.contains(key)) {
                             allResourcesCached = false;
                         }
                     }
@@ -185,8 +184,7 @@ public class TaskBuilder {
                             }
                         }
                     }
-                }
-                else {
+                } else {
                     builder.build(task);
                     for (IResource r : outputResources) {
                         state.putSignature(r.getAbsPath(), taskSignature);
@@ -203,11 +201,9 @@ public class TaskBuilder {
                         break;
                     }
                 }
-            }
-            else {
+            } else {
                 taskResult.setResult(Result.SKIPPED);
             }
-
         } catch (CompileExceptionError e) {
             taskResult.setResult(Result.FAILED);
             taskResult.setLineNumber(e.getLineNumber());

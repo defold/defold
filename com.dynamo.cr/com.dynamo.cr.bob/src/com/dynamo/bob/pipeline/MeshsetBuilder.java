@@ -37,11 +37,12 @@ import com.dynamo.rig.proto.Rig.MeshSet;
 import com.dynamo.rig.proto.Rig.Skeleton;
 
 
-@BuilderParams(name="Meshset", inExts={".gltf",".glb"}, outExt=".meshsetc", paramsForSignature = {
-        "model-split-large-meshes",
-        "model-max-morph-target-texture-width",
-        "model-max-morph-target-texture-height"})
-public class MeshsetBuilder extends Builder  {
+@BuilderParams(name = "Meshset", inExts = {".gltf", ".glb"}, outExt = ".meshsetc", paramsForSignature = {
+    "model-split-large-meshes",
+    "model-max-morph-target-texture-width",
+    "model-max-morph-target-texture-height"
+})
+public class MeshsetBuilder extends Builder {
     private MeshSet meshSet;
     private byte[] modelBuffers;
     private final Map<Integer, ModelGeometry> modelGeometry = new HashMap<>();
@@ -91,7 +92,7 @@ public class MeshsetBuilder extends Builder  {
     }
 
     private static void addExternalBufferInputs(IResource sceneResource, Task.TaskBuilder<?> taskBuilder,
-                                                ModelUtil.ModelMetadata metadata)
+            ModelUtil.ModelMetadata metadata)
             throws CompileExceptionError {
         for (String uri : metadata.externalBufferUris()) {
             IResource resource = resolveExternalBuffer(sceneResource, uri);
@@ -161,11 +162,11 @@ public class MeshsetBuilder extends Builder  {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-            .setName(params.name())
-            .addInput(input)
-            .addOutput(input.changeExt(params.outExt()))
-            .addOutput(input.changeExt(".skeletonc"))
-            .addOutput(input.changeExt("_generated_0.animationsetc"));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()))
+                    .addOutput(input.changeExt(".skeletonc"))
+                    .addOutput(input.changeExt("_generated_0.animationsetc"));
 
         byte[] sceneContent;
         ModelUtil.ModelMetadata metadata;
@@ -297,10 +298,8 @@ public class MeshsetBuilder extends Builder  {
             // Skeleton
             {
                 Skeleton.Builder skeletonBuilder = Skeleton.newBuilder();
-                if (ModelUtil.getNumSkins(scene) > 0)
-                {
-                    if (!ModelUtil.loadSkeleton(scene, skeletonBuilder))
-                    {
+                if (ModelUtil.getNumSkins(scene) > 0) {
+                    if (!ModelUtil.loadSkeleton(scene, skeletonBuilder)) {
                         throw new CompileExceptionError(task.input(0), -1, "Failed to load skeleton");
                     }
                 }

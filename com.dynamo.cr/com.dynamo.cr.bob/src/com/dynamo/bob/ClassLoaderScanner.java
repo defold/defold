@@ -77,11 +77,11 @@ public class ClassLoaderScanner implements IClassScanner {
         JarFile jarFile = new JarFile(URLDecoder.decode(jarPath, "UTF-8"));
         try {
             Enumeration<JarEntry> entries = jarFile.entries();
-            while(entries.hasMoreElements()) {
+            while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
                 String entryName = entry.getName();
                 String className = null;
-                if(entryName.endsWith(".class") && entryName.startsWith(relPath) && entryName.length() > (relPath.length() + "/".length())) {
+                if (entryName.endsWith(".class") && entryName.startsWith(relPath) && entryName.length() > (relPath.length() + "/".length())) {
                     className = entryName.replace('/', '.').replace('\\', '.').replace(".class", "");
                     classes.add(className);
                 }

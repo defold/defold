@@ -41,16 +41,16 @@ public class ShaderProgramBuilderStandaloneTest {
         Path root = temporary.newFolder(name).toPath();
         Path vertex = root.resolve("shader.vp");
         Path fragment = root.resolve("shader.fp");
-        Files.writeString(vertex, "#version 450\nlayout(location=0) in vec4 position;\n" +
-                "void main() { gl_Position = position; }\n");
-        Files.writeString(fragment, "#version 450\n#include \"/color.glsl\"\n" +
-                "layout(location=0) out vec4 color;\nvoid main() { color = shader_color(); }\n");
+        Files.writeString(vertex, "#version 450\nlayout(location=0) in vec4 position;\n"
+                + "void main() { gl_Position = position; }\n");
+        Files.writeString(fragment, "#version 450\n#include \"/color.glsl\"\n"
+                + "layout(location=0) out vec4 color;\nvoid main() { color = shader_color(); }\n");
         Files.writeString(root.resolve("color.glsl"), "vec4 shader_color() { return vec4(" + color + "); }\n");
         return new String[] {vertex.toString(), fragment.toString(), root.resolve("shader.spc").toString(),
-                Platform.getHostPlatform().getPair(), root.toString()};
+                             Platform.getHostPlatform().getPair(), root.toString()};
     }
 
-    private String[] batch(String[]... programs) {
+    private String[] batch(String[] ... programs) {
         ArrayList<String> args = new ArrayList<>();
         args.add("--batch");
         for (String[] program : programs) {
@@ -81,6 +81,28 @@ public class ShaderProgramBuilderStandaloneTest {
         compile(batch(red, green));
         assertArrayEquals(expectedRed, Files.readAllBytes(Path.of(red[2])));
         assertArrayEquals(expectedGreen, Files.readAllBytes(Path.of(green[2])));
+    }
+
+    // An explicit language must exclude platform defaults, including Metal on the iOS simulator.
+    @Test
+    public void testBatchWithOneShaderLanguage() throws Exception {
+        String[] program = createProgram("integer texture", "1.0, 0.0, 0.0, 1.0");
+        Files.writeString(Path.of(program[1]), """
+                #version 450
+                uniform usampler2D bands;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = vec4(texelFetch(bands, ivec2(0), 0));
+                }
+                """);
+        for (String platform : new String[] {program[3], Platform.Arm64IosSim.getPair()}) {
+            compile(new String[] {"--language", "GLSL_SM330", "--batch", program[0], program[1], program[2], platform, program[4]});
+            ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(Path.of(program[2])));
+            assertEquals(2, desc.getShadersCount());
+            for (ShaderDesc.Shader shader : desc.getShadersList()) {
+                assertEquals(ShaderDesc.Language.LANGUAGE_GLSL_SM330, shader.getLanguage());
+            }
+        }
     }
 
     // The original four-argument interface must still compile a single shader stage.

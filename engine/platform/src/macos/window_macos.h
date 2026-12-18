@@ -55,6 +55,7 @@ struct dmWindow
     NSRect                                  m_WindowedFrame;
     CGFloat                                 m_Scale;
     uint32_t                                m_ResizeCallbackCount;
+    uint32_t                                m_ResizeGeneration;
     uint32_t                                m_Samples;
     dmPlatform::WindowPressedInput          m_Input;
     uint8_t                                 m_CursorLocked : 1;

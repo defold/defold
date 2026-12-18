@@ -91,8 +91,7 @@ public class TextureCompressorBasisU implements ITextureCompressor {
         return TextureCompressorName;
     }
 
-    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input)
-    {
+    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
         // Debug:
         // System.out.printf(String.format("Compressing using compressor '%s' and preset '%s'\n", getName(), preset.getName()));
 

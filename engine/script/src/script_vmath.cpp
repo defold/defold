@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include "script_vmath.h"
 #include "script.h"
 #include "script_private.h"
 
@@ -213,18 +214,6 @@ namespace dmScript
 #define MAX_CHARS_PER_QUAT    10 + 1 + (MAX_CHARS_PER_FLOAT * 4) + (2 * 3) + 1   // vmath.quat(x, y, z, w)
 #define MAX_CHARS_PER_MATRIX4 13 + 1 + (MAX_CHARS_PER_FLOAT * 16) + (2 * 15) + 1 // vmath.matrix4(m00, m01, ..., m33)
 
-    enum ScriptUserType
-    {
-        SCRIPT_TYPE_VECTOR3,
-        SCRIPT_TYPE_VECTOR4,
-        SCRIPT_TYPE_QUAT,
-        SCRIPT_TYPE_MATRIX4,
-        SCRIPT_TYPE_VECTOR,
-        SCRIPT_TYPE_UNKNOWN,
-    };
-
-    uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
-
     static inline bool CheckVector3Components(Vector3* v)
     {
         return !isnan(v->getX()) && !isnan(v->getY()) && !isnan(v->getZ());
@@ -247,6 +236,62 @@ namespace dmScript
             !isnan(m->getElem(0, 1)) && !isnan(m->getElem(1, 1)) && !isnan(m->getElem(2, 1)) && !isnan(m->getElem(3, 1)) &&
             !isnan(m->getElem(0, 2)) && !isnan(m->getElem(1, 2)) && !isnan(m->getElem(2, 2)) && !isnan(m->getElem(3, 2)) &&
             !isnan(m->getElem(0, 3)) && !isnan(m->getElem(1, 3)) && !isnan(m->getElem(2, 3)) && !isnan(m->getElem(3, 3));
+    }
+
+    static void MathFieldError(lua_State* L, const char* name, const char* type, const void* value)
+    {
+        if (value)
+        {
+            luaL_error(L, "Field '%s' contains a %s with a NaN component.", name, type);
+        }
+        else
+        {
+            luaL_error(L, "Field '%s' expects a %s, got %s.", name, type, luaL_typename(L, -1));
+        }
+    }
+
+    const Vector3* CheckVector3Field(lua_State* L, const char* name)
+    {
+        Vector3* v = ToVector3(L, -1);
+        if (!v || !CheckVector3Components(v))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_VECTOR3, v);
+        }
+
+        return v;
+    }
+
+    const Vector4* CheckVector4Field(lua_State* L, const char* name)
+    {
+        Vector4* v = ToVector4(L, -1);
+        if (!v || !CheckVector4Components(v))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_VECTOR4, v);
+        }
+
+        return v;
+    }
+
+    const Quat* CheckQuatField(lua_State* L, const char* name)
+    {
+        Quat* q = ToQuat(L, -1);
+        if (!q || !CheckQuatComponents(q))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_QUAT, q);
+        }
+
+        return q;
+    }
+
+    const Matrix4* CheckMatrix4Field(lua_State* L, const char* name)
+    {
+        Matrix4* m = ToMatrix4(L, -1);
+        if (!m || !CheckMatrix4Components(m))
+        {
+            MathFieldError(L, name, SCRIPT_TYPE_NAME_MATRIX4, m);
+        }
+
+        return m;
     }
 
     static ScriptUserType CheckUserData(lua_State* L, int index, void** userdata)
@@ -2088,17 +2133,23 @@ namespace dmScript
         return 1;
     }
 
-    /*# normalizes a vector
+    template <typename T>
+    static inline T NormalizeOrZero(const T& v)
+    {
+        const float length_sqr = dmVMath::LengthSqr(v);
+        return length_sqr == 0.0f ? T(0.0f) : v * (1.0f / sqrtf(length_sqr));
+    }
+
+    /*# normalizes a vector or quaternion
      *
-     * Normalizes a vector, i.e. returns a new vector with the same
-     * direction as the input vector, but with length 1.
+     * Returns a new value with the same direction as the input and length 1.
+     * For a zero-length vector, returns a zero vector of the same type.
      *
-     * [icon:attention] The length of the vector must be above 0, otherwise a
-     * division-by-zero will occur.
+     * [icon:attention] Quaternion inputs must have nonzero length.
      *
      * @name vmath.normalize
-     * @param v1 [type:vector3|vector4|quaternion] vector to normalize
-     * @return v [type:vector3|vector4|quaternion] new normalized vector
+     * @param v1 [type:vector3|vector4|quaternion] vector or quaternion to normalize
+     * @return v [type:vector3|vector4|quaternion] new normalized vector or quaternion
      * @examples
      *
      * ```lua
@@ -2106,6 +2157,7 @@ namespace dmScript
      * local norm_vec = vmath.normalize(vec)
      * print(norm_vec) --> vmath.vector3(0.26726123690605, 0.5345224738121, 0.80178368091583)
      * print(vmath.length(norm_vec)) --> 0.99999994039536
+     * print(vmath.normalize(vmath.vector3())) --> vmath.vector3(0, 0, 0)
      * ```
      */
     static int Normalize(lua_State* L)
@@ -2115,12 +2167,12 @@ namespace dmScript
         if (type == SCRIPT_TYPE_VECTOR3)
         {
             Vector3* v = (Vector3*)argument;
-            PushVector3(L, dmVMath::Normalize(*v));
+            PushOperatorResult(L, NormalizeOrZero(*v), 1);
         }
         else if (type == SCRIPT_TYPE_VECTOR4)
         {
             Vector4* v = (Vector4*)argument;
-            PushVector4(L, dmVMath::Normalize(*v));
+            PushOperatorResult(L, NormalizeOrZero(*v), 1);
         }
         else if (type == SCRIPT_TYPE_QUAT)
         {

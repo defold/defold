@@ -54,7 +54,7 @@ public class MathUtil {
         if (Float.isInfinite(q.getX()) || Float.isInfinite(q.getY()) || Float.isInfinite(q.getZ()) || Float.isInfinite(q.getW())) {
             return false;
         }
-        float lenSq = q.getX()*q.getX() + q.getY()*q.getY() + q.getZ()*q.getZ() + q.getW()*q.getW();
+        float lenSq = q.getX() * q.getX() + q.getY() * q.getY() + q.getZ() * q.getZ() + q.getW() * q.getW();
         return !(Math.abs(lenSq - 1.0f) > 1e-4f);
     }
 
@@ -68,17 +68,17 @@ public class MathUtil {
 
     public static Point3 vecmathToDDF(Point3d p) {
         Point3.Builder b = Point3.newBuilder();
-        return b.setX((float)p.getX()).setY((float)p.getY()).setZ((float)p.getZ()).build();
+        return b.setX((float) p.getX()).setY((float) p.getY()).setZ((float) p.getZ()).build();
     }
 
     public static Quat vecmathToDDF(Quat4d q) {
         Quat.Builder b = Quat.newBuilder();
-        return b.setX((float)q.getX()).setY((float)q.getY()).setZ((float)q.getZ()).setW((float)q.getW()).build();
+        return b.setX((float) q.getX()).setY((float) q.getY()).setZ((float) q.getZ()).setW((float) q.getW()).build();
     }
 
     public static Vector3 vecmathToDDF(Vector3d p) {
         Vector3.Builder b = Vector3.newBuilder();
-        return b.setX((float)p.getX()).setY((float)p.getY()).setZ((float)p.getZ()).build();
+        return b.setX((float) p.getX()).setY((float) p.getY()).setZ((float) p.getZ()).build();
     }
 
     public static Vector3 vecmathToDDF(float x, float y, float z) {
@@ -88,7 +88,7 @@ public class MathUtil {
 
     public static Vector3One vecmathToDDFOne(Vector3d p) {
         Vector3One.Builder b = Vector3One.newBuilder();
-        return b.setX((float)p.getX()).setY((float)p.getY()).setZ((float)p.getZ()).build();
+        return b.setX((float) p.getX()).setY((float) p.getY()).setZ((float) p.getZ()).build();
     }
 
     public static Vector3One vecmathToDDFOne(float x, float y, float z) {
@@ -98,12 +98,12 @@ public class MathUtil {
 
     public static Vector4 vecmathToDDF(Vector4d p) {
         Vector4.Builder b = Vector4.newBuilder();
-        return b.setX((float)p.getX()).setY((float)p.getY()).setZ((float)p.getZ()).setW((float)p.getW()).build();
+        return b.setX((float) p.getX()).setY((float) p.getY()).setZ((float) p.getZ()).setW((float) p.getW()).build();
     }
 
     public static Vector4One vecmathToDDFOne(Vector4d p) {
         Vector4One.Builder b = Vector4One.newBuilder();
-        return b.setX((float)p.getX()).setY((float)p.getY()).setZ((float)p.getZ()).setW((float)p.getW()).build();
+        return b.setX((float) p.getX()).setY((float) p.getY()).setZ((float) p.getZ()).setW((float) p.getW()).build();
     }
 
     public static Vector4One vecmathToDDFOne(float x, float y, float z, float w) {
@@ -123,16 +123,28 @@ public class MathUtil {
 
     public static Matrix4 vecmathToDDF(Matrix4d m) {
         Matrix4.Builder b = Matrix4.newBuilder();
-        b.setM00((float)m.m00); b.setM01((float)m.m01); b.setM02((float)m.m02); b.setM03((float)m.m03);
-        b.setM10((float)m.m10); b.setM11((float)m.m11); b.setM12((float)m.m12); b.setM13((float)m.m13);
-        b.setM20((float)m.m20); b.setM21((float)m.m21); b.setM22((float)m.m22); b.setM23((float)m.m23);
-        b.setM30((float)m.m30); b.setM31((float)m.m31); b.setM32((float)m.m32); b.setM33((float)m.m33);
+        b.setM00((float) m.m00);
+        b.setM01((float) m.m01);
+        b.setM02((float) m.m02);
+        b.setM03((float) m.m03);
+        b.setM10((float) m.m10);
+        b.setM11((float) m.m11);
+        b.setM12((float) m.m12);
+        b.setM13((float) m.m13);
+        b.setM20((float) m.m20);
+        b.setM21((float) m.m21);
+        b.setM22((float) m.m22);
+        b.setM23((float) m.m23);
+        b.setM30((float) m.m30);
+        b.setM31((float) m.m31);
+        b.setM32((float) m.m32);
+        b.setM33((float) m.m33);
         return b.build();
     }
 
     public static Transform vecmathIdentityTransform() {
         Transform.Builder b = Transform.newBuilder();
-        return b.setTranslation(vecmathToDDF(new Vector3d(0, 0, 0))).setRotation(vecmathToDDF(new Quat4d(0, 0, 0, 1))).setScale(vecmathToDDF(new Vector3d(1,1,1))).build();
+        return b.setTranslation(vecmathToDDF(new Vector3d(0, 0, 0))).setRotation(vecmathToDDF(new Quat4d(0, 0, 0, 1))).setScale(vecmathToDDF(new Vector3d(1, 1, 1))).build();
     }
 
     public static void rotate(Quat4d rotation, Point3d p) {
@@ -170,8 +182,7 @@ public class MathUtil {
 
     // Get quaternion rotation from a matrix
     // From: http://www.euclideanspace.com/maths/geometry/rotations/conversions/matrixToQuaternion/
-    public static void quaternionFromMatrix(Matrix3d m, Quat4d r)
-    {
+    public static void quaternionFromMatrix(Matrix3d m, Quat4d r) {
         double tr = m.m00 + m.m11 + m.m22;
 
         if (tr > 0.0) {
@@ -180,7 +191,7 @@ public class MathUtil {
             r.x = (m.m21 - m.m12) / S;
             r.y = (m.m02 - m.m20) / S;
             r.z = (m.m10 - m.m01) / S;
-        } else if ((m.m00 > m.m11)&(m.m00 > m.m22)) {
+        } else if ((m.m00 > m.m11) & (m.m00 > m.m22)) {
             double S = Math.sqrt(1.0 + m.m00 - m.m11 - m.m22) * 2.0; // S=4*rotation.x
             r.w = (m.m21 - m.m12) / S;
             r.x = 0.25 * S;
@@ -208,7 +219,7 @@ public class MathUtil {
         Matrix3d rotScale = new Matrix3d();
         m.getRotationScale(rotScale);
 
-        Vector3d rsColumns[] = new Vector3d[]{ new Vector3d(), new Vector3d(), new Vector3d() };
+        Vector3d rsColumns[] = new Vector3d[] { new Vector3d(), new Vector3d(), new Vector3d() };
         rotScale.getColumn(0, rsColumns[0]);
         rotScale.getColumn(1, rsColumns[1]);
         rotScale.getColumn(2, rsColumns[2]);
@@ -219,8 +230,8 @@ public class MathUtil {
         s.setZ(rsColumns[2].length());
 
         Matrix3d rotmat = new Matrix3d(m.m00 / s.x, m.m01 / s.y, m.m02 / s.z,
-                                       m.m10 / s.x, m.m11 / s.y, m.m12 / s.z,
-                                       m.m20 / s.x, m.m21 / s.y, m.m22 / s.z);
+                m.m10 / s.x, m.m11 / s.y, m.m12 / s.z,
+                m.m20 / s.x, m.m21 / s.y, m.m22 / s.z);
 
         // Get quaternion from rotation matrix
         quaternionFromMatrix(rotmat, r);
