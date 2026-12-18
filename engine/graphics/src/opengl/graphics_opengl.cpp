@@ -6382,6 +6382,11 @@ static void LogFrameBufferError(GLenum status)
             return RESULT_NOT_SUPPORTED;
         }
 
+        if (params.m_MipMap && !context->m_IsGles3Version && !OpenGLIsExtensionSupported(_context, "GL_OES_fbo_render_mipmap"))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
         // Only errors from setting up and reading this framebuffer belong to this call.
         OpenGLClearGLError();
         // GLES 2 can expose separate framebuffer bindings without glReadBuffer.
@@ -6456,12 +6461,36 @@ static void LogFrameBufferError(GLenum status)
             PFN_glReadBuffer(framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK);
         }
 
+        // Mutable textures can have only part of the mip chain uploaded. Make the
+        // requested level the base so framebuffer completeness does not depend on other levels.
+        const GLuint id = texture ? GetGLHandle(context, texture->m_TextureIds[0]) : 0;
+        const bool restrict_mip = params.m_MipMap && context->m_IsGles3Version;
+        GLint previous_texture = 0;
+        GLint base_level = 0;
+        GLint max_level = 0;
+        if (restrict_mip)
+        {
+            GLenum binding = GL_TEXTURE_BINDING_2D;
+            switch (texture_type)
+            {
+                case GL_TEXTURE_CUBE_MAP: binding = GL_TEXTURE_BINDING_CUBE_MAP; break;
+                case GL_TEXTURE_3D:       binding = GL_TEXTURE_BINDING_3D; break;
+                case GL_TEXTURE_2D_ARRAY: binding = GL_TEXTURE_BINDING_2D_ARRAY; break;
+            }
+
+            glGetIntegerv(binding, &previous_texture);
+            glBindTexture(texture_type, id);
+            glGetTexParameteriv(texture_type, GL_TEXTURE_BASE_LEVEL, &base_level);
+            glGetTexParameteriv(texture_type, GL_TEXTURE_MAX_LEVEL, &max_level);
+            glTexParameteri(texture_type, GL_TEXTURE_BASE_LEVEL, params.m_MipMap);
+            glTexParameteri(texture_type, GL_TEXTURE_MAX_LEVEL, params.m_MipMap);
+        }
+
         Result result = RESULT_OK;
         for (uint32_t i = 0; i < read.m_SliceCount; ++i)
         {
             if (texture)
             {
-                const GLuint id = GetGLHandle(context, texture->m_TextureIds[0]);
                 if (layered)
                 {
                     PFN_glFramebufferTextureLayer(read_target, GL_COLOR_ATTACHMENT0, id, params.m_MipMap, params.m_Z + params.m_Slice + i);
@@ -6488,6 +6517,12 @@ static void LogFrameBufferError(GLenum status)
             }
         }
 
+        if (restrict_mip)
+        {
+            glTexParameteri(texture_type, GL_TEXTURE_BASE_LEVEL, base_level);
+            glTexParameteri(texture_type, GL_TEXTURE_MAX_LEVEL, max_level);
+            glBindTexture(texture_type, previous_texture);
+        }
         if (PFN_glReadBuffer && !texture)
         {
             PFN_glReadBuffer(previous_read_buffer);

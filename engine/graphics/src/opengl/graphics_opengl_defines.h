@@ -646,6 +646,20 @@
 #define GL_UNIFORM_BLOCK_INDEX                           0x8A3A
 #endif
 
+// GLES 2 headers omit the mip range and layered binding queries used on GLES 3.
+#ifndef GL_TEXTURE_BASE_LEVEL
+#define GL_TEXTURE_BASE_LEVEL                            0x813C
+#endif
+#ifndef GL_TEXTURE_MAX_LEVEL
+#define GL_TEXTURE_MAX_LEVEL                             0x813D
+#endif
+#ifndef GL_TEXTURE_BINDING_3D
+#define GL_TEXTURE_BINDING_3D                            0x806A
+#endif
+#ifndef GL_TEXTURE_BINDING_2D_ARRAY
+#define GL_TEXTURE_BINDING_2D_ARRAY                      0x8C1D
+#endif
+
 // GLES 2 headers omit these pixel pack enums. Use them only on desktop GL and GLES 3.
 #ifndef GL_PACK_ROW_LENGTH
 #define GL_PACK_ROW_LENGTH                               0x0D02

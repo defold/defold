@@ -262,7 +262,13 @@ static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::
     creation.m_Type = type;
     creation.m_Width = 4;
     creation.m_Height = 4;
-    creation.m_MipMapCount = array || volume ? 1 : 2;
+    // GLES 2 cannot clamp the mip range, even with OES_fbo_render_mipmap.
+    // On newer contexts intentionally leave out level 2 to exercise partial chains.
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    const bool gles2 = (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && major < 3;
+    creation.m_MipMapCount = array || volume ? 1 : (gles2 ? 3 : 2);
     creation.m_Depth = volume ? 3 : 1;
     creation.m_LayerCount = array ? 3 : 1;
     HTexture texture = NewTexture(context, creation);
@@ -295,14 +301,29 @@ static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::
     region.m_LayerCount = array ? 2 : 1;
     region.m_Z = volume ? 1 : 0;
     region.m_Depth = volume ? 2 : 1;
-    region.m_MipMap = creation.m_MipMapCount - 1;
+    region.m_MipMap = array || volume ? 0 : 1;
     region.m_X = 1;
     region.m_Y = 1;
     region.m_Width = region.m_Height = 1;
     uint32_t result[2] = {};
     Result status = ReadTexture(context, texture, region, result, sizeof(result));
+    bool valid = status == RESULT_OK;
+    if (array || volume)
+    {
+        valid &= result[0] == data[21] && result[1] == data[37];
+    }
+    else
+    {
+        const bool base_only = gles2 && !IsExtensionSupported(context, "GL_OES_fbo_render_mipmap");
+        valid = base_only ? status == RESULT_NOT_SUPPORTED : valid && result[0] == 0xff020143u && !result[1];
+        // The temporary mip range must be restored, even if the read failed.
+        region.m_MipMap = 0;
+        uint32_t base_pixel = 0;
+        valid &= ReadTexture(context, texture, region, &base_pixel, sizeof(base_pixel)) == RESULT_OK;
+        valid &= base_pixel == 0xff020105u;
+    }
     DeleteTexture(context, texture);
-    if (status != RESULT_OK || (array || volume ? result[0] != data[21] || result[1] != data[37] : result[0] != data[3] || result[1]))
+    if (!valid)
     {
         dmLogError("Subresource readback for %s returned %d and pixels %08x %08x.", GetTextureTypeLiteral(type), status, result[0], result[1]);
         return false;
