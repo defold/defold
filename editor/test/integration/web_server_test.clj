@@ -24,7 +24,6 @@
             [editor.console :as console]
             [editor.doc :as doc]
             [editor.engine-profiler :as engine-profiler]
-            [editor.fs :as fs]
             [editor.gl :as gl]
             [editor.handler :as handler]
             [editor.hot-reload :as hot-reload]
@@ -254,9 +253,7 @@
             (if (= value a) b a))))
 
 (deftest prefs-endpoint-roundtrip-test
-  (let [prefs (prefs/make :scopes {:global (fs/create-temp-file!)
-                                   :project (fs/create-temp-file!)}
-                          :schemas [:default])]
+  (let [prefs (test-util/make-test-prefs)]
     (with-open [server (http-server/start! (http-server/router-handler (http-server.prefs/routes prefs)))]
       (let [url (http-server/local-url server)]
         (doseq [[path schema] (schema-leaves (prefs/schema prefs []))]

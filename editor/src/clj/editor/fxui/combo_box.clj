@@ -29,7 +29,6 @@
             [util.eduction :as e]
             [util.fn :as fn])
   (:import [java.util Collection]
-           [javafx.event EventHandler]
            [javafx.geometry Orientation]
            [javafx.scene Node TraversalDirection]
            [javafx.scene.control ListView ScrollBar]
@@ -91,14 +90,6 @@
         (= KeyCode/TAB key-code)
         (do (.consume e)
             (.requestFocusTraversal ^Node (.getSource e) (if (.isShiftDown e) TraversalDirection/PREVIOUS TraversalDirection/NEXT)))))))
-
-(def ^:private prop-filter-key-pressed
-  (fx/make-binding-prop
-    (fn [^Node node callback]
-      (let [^EventHandler handler callback]
-        (.addEventFilter node KeyEvent/KEY_PRESSED handler)
-        #(.removeEventFilter node KeyEvent/KEY_PRESSED handler)))
-    fx.lifecycle/callback))
 
 (defn- filter-popup-key-pressed [on-value-changed swap-state items item ^KeyEvent e]
   (let [key-code (.getCode e)]
@@ -225,7 +216,7 @@
                    :style-class "ext-combo-box-popup-background"}
                   {:fx/type fxui/vertical
                    :padding 1.0
-                   prop-filter-key-pressed #(filter-popup-key-pressed on-value-changed swap-state filtered-items selected-item %)
+                   fxui/prop-filter-key-pressed #(filter-popup-key-pressed on-value-changed swap-state filtered-items selected-item %)
                    :children
                    (-> []
                        (cond-> show-text-field

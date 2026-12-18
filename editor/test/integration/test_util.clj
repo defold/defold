@@ -22,6 +22,7 @@
             [editor.app-view :as app-view]
             [editor.atlas :as atlas]
             [editor.build :as build]
+            [editor.cljfx-form-view :as cljfx-form-view]
             [editor.code.data :as code.data]
             [editor.collection :as collection]
             [editor.defold-project :as project]
@@ -30,6 +31,7 @@
             [editor.field-expression :as field-expression]
             [editor.fs :as fs]
             [editor.game-object :as game-object]
+            [editor.graph-observer :as graph-observer]
             [editor.graph-util :as gu]
             [editor.handler :as handler]
             [editor.input :as input]
@@ -85,9 +87,9 @@
            [java.util UUID]
            [java.util.concurrent LinkedBlockingQueue]
            [java.util.zip ZipEntry ZipOutputStream]
-           [javafx.event ActionEvent]
+           [javafx.event ActionEvent Event]
            [javafx.scene Parent Scene]
-           [javafx.scene.control Button Cell ColorPicker Control Label ScrollBar Slider TextField ToggleButton]
+           [javafx.scene.control Button Cell ColorPicker Control Label ScrollBar Slider Tab TextField ToggleButton]
            [javafx.scene.input KeyCode KeyEvent]
            [javafx.scene.layout VBox]
            [javafx.scene.paint Color]
@@ -267,10 +269,11 @@
 (defn make-build-stage-test-prefs []
   (prefs/global "test/resources/test.editor_settings"))
 
-(defonce shared-test-prefs-file (fs/create-temp-file! "unit-test" "prefs.editor_settings"))
-(defn make-test-prefs []
-  (prefs/make :scopes {:global shared-test-prefs-file :project shared-test-prefs-file}
-              :schemas [:default]))
+(defn make-test-prefs
+  "Creates isolated global and project preferences backed by a fresh temp file."
+  []
+  (let [file (fs/create-temp-file! "unit-test" ".editor_settings")]
+    (prefs/make :scopes {:global file :project file} :schemas [:default])))
 
 (def localization
   (localization/make
@@ -606,6 +609,29 @@
 
 (def load-system-and-project (fn/memoize load-system-and-project-raw))
 
+(defn open-form!
+  ^AutoCloseable [workspace project parent resource-node]
+  (g/transact (cljfx-form-view/register-view-types workspace))
+  (let [make-view! (:make-view-fn (workspace/get-view-type workspace :form))
+
+        tab
+        (ui/run-now
+          (let [tab (Tab.)]
+            (make-view! parent resource-node
+                        {:tab tab
+                         :workspace workspace
+                         :project project
+                         :localization localization})
+            tab))]
+    (reify AutoCloseable
+      (close [_]
+        (ui/run-now (Event/fireEvent tab (Event. Tab/CLOSED_EVENT)))))))
+
+(defn refresh-form! []
+  (ui/run-now (graph-observer/refresh!))
+  ;; Wait for the cljfx render queued by the observer.
+  (ui/run-now nil))
+
 (defn clear-cached-projects! []
   (fn/clear-memoized! load-system-and-project))
 
@@ -882,19 +908,14 @@
 (defn outline [root path]
   (get-in (g/node-value root :node-outline) (interleave (repeat :children) path)))
 
-(defrecord OutlineItemIterator [root path]
-  outline/ItemIterator
-  (value [_this]
-    (outline root path))
-  (parent [_this]
-    (when (not (empty? path))
-      (->OutlineItemIterator root (butlast path)))))
-
-(defn- make-outline-item-iterator [root-node-id outline-path]
-  {:pre [(g/node-id? root-node-id)
-         (vector? outline-path)
-         (every? nat-int? outline-path)]}
-  (->OutlineItemIterator root-node-id outline-path))
+(defn outline-entry
+  "Returns the Outline entry at a path of child indices."
+  [root-node-id outline-path]
+  (reduce (fn [entry child-index]
+            (let [child (nth (:children (:item entry)) child-index)]
+              (outline/make-outline-entry entry child)))
+          (outline/make-outline-entry nil (g/node-value root-node-id :node-outline))
+          outline-path))
 
 (defn outline-node-info
   "Given a node-id, evaluate its :node-outline output and locate the child
@@ -954,17 +975,18 @@
   edited scene. The returned value could be placed on the clipboard and later
   pasted into an edited scene."
   [project root-node-id & outline-paths]
-  (let [item-iterators (mapv #(make-outline-item-iterator root-node-id %) outline-paths)]
-    (outline/copy project item-iterators)))
+  (let [entries
+        (mapv #(outline-entry root-node-id %) outline-paths)]
+    (outline/copy project entries)))
 
 (defn outline-cut!
   "Cut the specified parts of the edited scene and return a data representation
   of the cut nodes that can be placed on the clipboard."
   [project root-node-id outline-path & mode-outline-paths]
-  (let [item-iterators (into [(make-outline-item-iterator root-node-id outline-path)]
-                             (map #(make-outline-item-iterator root-node-id %))
-                             mode-outline-paths)]
-    (outline/cut! project item-iterators)))
+  (let [entries
+        (mapv #(outline-entry root-node-id %)
+              (cons outline-path mode-outline-paths))]
+    (outline/cut! project entries)))
 
 (defn outline-paste!
   "Paste the copied-data into the edited scene, similar to how the user would
@@ -972,9 +994,9 @@
   ([project root-node-id outline-path copied-data]
    (outline-paste! project root-node-id outline-path copied-data nil))
   ([project root-node-id outline-path copied-data select-fn]
-   (let [item-iterator (make-outline-item-iterator root-node-id outline-path)]
-     (assert (outline/paste? project item-iterator copied-data))
-     (outline/paste! project item-iterator copied-data select-fn))))
+   (let [entry (outline-entry root-node-id outline-path)]
+     (assert (outline/paste? project entry copied-data))
+     (outline/paste! project entry copied-data select-fn))))
 
 (defn outline-duplicate!
   "Simulate a copy-paste operation of the specified node in-place, typically how
