@@ -685,6 +685,16 @@
 #define GL_PACK_REVERSE_ROW_ORDER_ANGLE                  0x93A4
 #endif
 
+#ifndef GL_RGBA_INTEGER
+#define GL_RGBA_INTEGER                                  0x8D99
+#endif
+#ifndef GL_IMPLEMENTATION_COLOR_READ_FORMAT
+#define GL_IMPLEMENTATION_COLOR_READ_FORMAT              0x8B9B
+#endif
+#ifndef GL_IMPLEMENTATION_COLOR_READ_TYPE
+#define GL_IMPLEMENTATION_COLOR_READ_TYPE                0x8B9A
+#endif
+
 #ifndef GL_READ_BUFFER
 #define GL_READ_BUFFER                                   0x0C02
 #endif

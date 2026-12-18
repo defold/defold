@@ -6352,6 +6352,57 @@ static void LogFrameBufferError(GLenum status)
         return error;
     }
 
+    // Query only after binding a complete read framebuffer. The implementation pair
+    // depends on its attachment. The portable GLES alternatives return four channels.
+    static TextureFormat GetOpenGLReadFormat(OpenGLContext* context, TextureFormat requested, GLenum& format, GLenum& type)
+    {
+        format = GL_RGBA;
+        type = GL_UNSIGNED_BYTE;
+        if (requested == TEXTURE_FORMAT_BGRA8U || requested == TEXTURE_FORMAT_RGBA)
+        {
+            return TEXTURE_FORMAT_RGBA;
+        }
+
+        if (requested == TEXTURE_FORMAT_LUMINANCE || requested == TEXTURE_FORMAT_LUMINANCE_ALPHA ||
+            requested == TEXTURE_FORMAT_RGBA32UI)
+        {
+            return TEXTURE_FORMAT_COUNT;
+        }
+
+        GLint internal_format = 0;
+        GetOpenGLSetTextureParams(context, requested, internal_format, format, type);
+        if (!context->m_IsShaderLanguageGles || requested == TEXTURE_FORMAT_RGBA32F)
+        {
+            return requested;
+        }
+
+        GLint read_format = 0;
+        GLint read_type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &read_type);
+        if (format == (GLenum)read_format && type == (GLenum)read_type)
+        {
+            return requested;
+        }
+
+        if (requested == TEXTURE_FORMAT_R32UI)
+        {
+            format = GL_RGBA_INTEGER;
+            type = GL_UNSIGNED_INT;
+            return TEXTURE_FORMAT_RGBA32UI;
+        }
+
+        format = GL_RGBA;
+        if (type == GL_FLOAT || type == DMGRAPHICS_TYPE_HALF_FLOAT || type == DMGRAPHICS_TYPE_HALF_FLOAT_OES)
+        {
+            type = GL_FLOAT;
+            return TEXTURE_FORMAT_RGBA32F;
+        }
+
+        type = GL_UNSIGNED_BYTE;
+        return TEXTURE_FORMAT_RGBA;
+    }
+
     static Result OpenGLReadback(HContext _context, const Readback& read, void* buffer)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -6360,19 +6411,6 @@ static void LogFrameBufferError(GLenum status)
         if (read.m_Texture && (!texture || !texture->m_TextureIds || !texture->m_Base.m_NumTextureIds))
         {
             return RESULT_INVALID_ARGUMENT;
-        }
-
-        GLenum type = GL_UNSIGNED_BYTE;
-        GLenum format = GL_RGBA;
-        if (read.m_Format != TEXTURE_FORMAT_BGRA8U && read.m_Format != TEXTURE_FORMAT_RGBA)
-        {
-            if (read.m_Format == TEXTURE_FORMAT_RGBA32UI || read.m_Format == TEXTURE_FORMAT_LUMINANCE ||
-                read.m_Format == TEXTURE_FORMAT_LUMINANCE_ALPHA)
-            {
-                return RESULT_NOT_SUPPORTED;
-            }
-            GLint internal_format = 0;
-            GetOpenGLSetTextureParams(context, read.m_Format, internal_format, format, type);
         }
 
         const GLenum texture_type = texture ? GetOpenGLTextureType(texture->m_Base.m_Type) : GL_TEXTURE_2D;
@@ -6487,6 +6525,12 @@ static void LogFrameBufferError(GLenum status)
         }
 
         Result result = RESULT_OK;
+        GLenum format = 0;
+        GLenum type = 0;
+        Readback slice = read;
+        slice.m_SliceCount = 1;
+        ReadbackLayout layout;
+        dmArray<uint8_t> staging;
         for (uint32_t i = 0; i < read.m_SliceCount; ++i)
         {
             if (texture)
@@ -6508,13 +6552,40 @@ static void LogFrameBufferError(GLenum status)
                 }
             }
 
+            if (i == 0)
+            {
+                const TextureFormat storage = GetOpenGLReadFormat(context, read.m_Format, format, type);
+                if (storage == TEXTURE_FORMAT_COUNT)
+                {
+                    result = RESULT_NOT_SUPPORTED;
+                    break;
+                }
+
+                layout = GetReadbackLayout(slice, storage);
+                if (layout.m_RowPitch != read.m_RowSize)
+                {
+                    // Reuse a single expanded slice regardless of array or volume depth.
+                    if (layout.m_BufferSize > UINT32_MAX)
+                    {
+                        result = RESULT_NOT_SUPPORTED;
+                        break;
+                    }
+
+                    staging.SetCapacity((uint32_t)layout.m_BufferSize);
+                    staging.SetSize(staging.Capacity());
+                }
+            }
+
             uint8_t* pixels = (uint8_t*)buffer + i * read.m_RowSize * params.m_Height;
-            const GLenum error = ReadPackedPixels(context, params, format, type, pixels);
+            uint8_t* source = staging.Empty() ? pixels : staging.Begin();
+            const GLenum error = ReadPackedPixels(context, params, format, type, source);
             if (error != GL_NO_ERROR)
             {
                 result = error == GL_INVALID_OPERATION || error == GL_INVALID_ENUM ? RESULT_NOT_SUPPORTED : RESULT_ERROR;
                 break;
             }
+
+            CopyReadback(slice, layout, source, pixels);
         }
 
         if (restrict_mip)
@@ -6535,11 +6606,6 @@ static void LogFrameBufferError(GLenum status)
         if (texture)
         {
             glDeleteFramebuffers(1, &framebuffer);
-        }
-        if (result == RESULT_OK && (read.m_FlipRows || read.m_Format == TEXTURE_FORMAT_BGRA8U))
-        {
-            const TextureFormat storage_format = read.m_Format == TEXTURE_FORMAT_BGRA8U ? TEXTURE_FORMAT_RGBA : read.m_Format;
-            CopyReadback(read, GetReadbackLayout(read, storage_format), buffer, buffer);
         }
         return result;
     }

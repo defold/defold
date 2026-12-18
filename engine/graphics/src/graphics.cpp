@@ -3736,6 +3736,34 @@ namespace dmGraphics
         {
             CopySwizzledPixels(src, dst, width);
         }
+        else if (layout.m_Format == TEXTURE_FORMAT_RGBA32F &&
+                 (read.m_Format == TEXTURE_FORMAT_R16F || read.m_Format == TEXTURE_FORMAT_RG16F ||
+                  read.m_Format == TEXTURE_FORMAT_RGB16F || read.m_Format == TEXTURE_FORMAT_RGBA16F))
+        {
+            // GLES may expose half-float attachments only as four float32 components.
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                for (uint32_t c = 0; c < bytes / sizeof(uint16_t); ++c)
+                {
+                    float value;
+                    memcpy(&value, src + x * layout.m_PixelSize + c * sizeof(float), sizeof(value));
+                    const uint16_t half = dmMath::FloatToHalf(value);
+                    memcpy(dst + x * bytes + c * sizeof(half), &half, sizeof(half));
+                }
+            }
+        }
+        else if (layout.m_Format == TEXTURE_FORMAT_RGBA &&
+                 (read.m_Format == TEXTURE_FORMAT_RGB_16BPP || read.m_Format == TEXTURE_FORMAT_RGBA_16BPP))
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const uint8_t* p = src + x * 4;
+                const uint16_t pixel = read.m_Format == TEXTURE_FORMAT_RGB_16BPP
+                    ? ((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3)
+                    : ((p[0] >> 4) << 12) | ((p[1] >> 4) << 8) | ((p[2] >> 4) << 4) | (p[3] >> 4);
+                memcpy(dst + x * sizeof(pixel), &pixel, sizeof(pixel));
+            }
+        }
         else if (layout.m_PixelSize == bytes)
         {
             if (src != dst)

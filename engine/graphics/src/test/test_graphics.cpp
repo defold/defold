@@ -3583,6 +3583,45 @@ TEST(Graphics, ReadbackExpandedRGB)
     ASSERT_EQ(0, memcmp(expected, result, sizeof(expected)));
 }
 
+// GLES can return packed color attachments as normalized RGBA8. Preserve each bit field.
+TEST(Graphics, ReadbackPackedColor)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 2;
+    read.m_Params.m_Height = read.m_SliceCount = 1;
+    read.m_RowSize = 4;
+    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const uint8_t input[] = { 255, 0, 0, 255, 0, 255, 255, 0 };
+    uint16_t result[2] = {};
+    read.m_Format = TEXTURE_FORMAT_RGB_16BPP;
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0xf800, result[0]);
+    ASSERT_EQ(0x07ff, result[1]);
+    read.m_Format = TEXTURE_FORMAT_RGBA_16BPP;
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0xf00f, result[0]);
+    ASSERT_EQ(0x0ff0, result[1]);
+}
+
+// An RGBA32F fallback must narrow each channel to half before dropping the extra channels.
+TEST(Graphics, ReadbackExpandedHalfFloat)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 2;
+    read.m_Params.m_Height = read.m_SliceCount = 1;
+    read.m_RowSize = 8;
+    read.m_Format = TEXTURE_FORMAT_RG16F;
+    const float input[] = { -2, 0.5f, 0, 1, 4, 1, 0, 1 };
+    const uint16_t expected[] = { 0xc000, 0x3800, 0x4400, 0x3c00 };
+    uint8_t result[10] = {};
+    CopyReadback(read, GetReadbackLayout(read, TEXTURE_FORMAT_RGBA32F), input, result + 1);
+    ASSERT_EQ(0, memcmp(expected, result + 1, sizeof(expected)));
+    ASSERT_EQ(0, result[0]);
+    ASSERT_EQ(0, result[9]);
+}
+
 // In-place GL conversion must swizzle the odd middle row exactly once and leave the guard bytes untouched.
 TEST(Graphics, ReadbackInPlace)
 {

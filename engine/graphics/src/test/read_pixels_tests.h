@@ -59,11 +59,74 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
+// GLES drivers can accept RGB uploads but require RGBA readback. The extra bytes
+// must never reach the caller, including at the end of odd-width rows.
+static bool CheckRGBReadback(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES)
+    {
+        return true;
+    }
+
+    const uint8_t data[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 };
+    TextureCreationParams creation;
+    creation.m_Width = 3;
+    creation.m_Height = 2;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_Width = creation.m_Width;
+    upload.m_Height = creation.m_Height;
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data);
+    SetTexture(context, texture, upload);
+    uint8_t result[24];
+    memset(result, 0xa5, sizeof(result));
+    Result status = ReadTexture(context, texture, ReadbackParams(), result, sizeof(data));
+    DeleteTexture(context, texture);
+    if (status != RESULT_OK || memcmp(result, data, sizeof(data)) || result[sizeof(data)] != 0xa5)
+    {
+        dmLogError("RGB8 readback failed with result %d.", status);
+        return false;
+    }
+
+    return true;
+}
+
+// Float texture sampling alone does not guarantee a color-renderable framebuffer.
+static bool SupportsFloatReadback(dmGraphics::HContext context, dmGraphics::TextureFormat format)
+{
+    using namespace dmGraphics;
+    if (!IsTextureFormatSupported(context, format))
+    {
+        return false;
+    }
+
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    bool gles = family == ADAPTER_FAMILY_OPENGLES;
+#if defined(__EMSCRIPTEN__) || defined(ANDROID) || defined(DM_PLATFORM_IOS)
+    gles |= family == ADAPTER_FAMILY_OPENGL;
+#endif
+    if (!gles)
+    {
+        return true;
+    }
+
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    return major > 3 || (major == 3 && minor >= 2) ||
+           IsExtensionSupported(context, "GL_EXT_color_buffer_float") ||
+           IsExtensionSupported(context, "EXT_color_buffer_float") ||
+           (format == TEXTURE_FORMAT_RGBA32F && IsExtensionSupported(context, "WEBGL_color_buffer_float"));
+}
+
 // Check native float precision and tight packing of an odd-width texture crop.
 static bool CheckTextureReadback(dmGraphics::HContext context)
 {
     using namespace dmGraphics;
-    if (!IsTextureFormatSupported(context, TEXTURE_FORMAT_R32F))
+    if (!SupportsFloatReadback(context, TEXTURE_FORMAT_R32F))
     {
         return true;
     }
@@ -98,7 +161,7 @@ static bool CheckTextureReadback(dmGraphics::HContext context)
 static bool CheckFloatTargetReadback(dmGraphics::HContext context)
 {
     using namespace dmGraphics;
-    if (!IsTextureFormatSupported(context, TEXTURE_FORMAT_RGBA32F))
+    if (!SupportsFloatReadback(context, TEXTURE_FORMAT_RGBA32F))
     {
         return true;
     }
@@ -140,7 +203,7 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
     GraphicsContextLimits limits;
     GetGraphicsContextLimits(context, limits);
     if (limits.m_MaxColorAttachments < 3 || !IsContextFeatureSupported(context, CONTEXT_FEATURE_MULTI_TARGET_RENDERING) ||
-        !IsTextureFormatSupported(context, TEXTURE_FORMAT_RGBA32F))
+        !SupportsFloatReadback(context, TEXTURE_FORMAT_RGBA32F))
     {
         return true;
     }
@@ -339,7 +402,8 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
 {
     using namespace dmGraphics;
     const uint32_t size = 16;
-    bool valid = CheckTextureReadback(context);
+    bool valid = CheckRGBReadback(context);
+    valid &= CheckTextureReadback(context);
     valid &= CheckFloatTargetReadback(context);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D_ARRAY);
