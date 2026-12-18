@@ -1,0 +1,78 @@
+-- GUI cells: gui.new_texture content (one re-uploaded after every finished reload, one control
+-- that is never re-uploaded), a GUI particlefx and a dynamic-font text that takes new glyphs.
+
+local telemetry = require "modules.telemetry"
+
+local W, H = 64, 32
+
+local function texture_bytes(fn)
+    local t = {}
+    for y = 0, H - 1 do
+        for x = 0, W - 1 do
+            local r, g, b = fn(x, y)
+            t[#t + 1] = string.char(r, g, b, 255)
+        end
+    end
+    return table.concat(t)
+end
+
+local REUPLOAD = texture_bytes(function(x, y)
+    if (math.floor(x / 8) + math.floor(y / 8)) % 2 == 0 then
+        return 255, 255, 255
+    end
+    return 200, 30, 30
+end)
+
+local CONTROL = texture_bytes(function(x, y)
+    if math.floor(x / 4) % 2 == 0 then
+        return 20, 120, 255
+    end
+    return 255, 210, 0
+end)
+
+local function state(self)
+    return {
+        reuploads = self.reuploads,
+        reupload_errors = self.reupload_errors,
+        last_generation = self.generation,
+        textures_created = self.textures_created,
+        glyph_text = self.glyph_text,
+    }
+end
+
+function init(self)
+    self.reuploads = 0
+    self.reupload_errors = 0
+    self.generation = telemetry.reload_generation or 0
+    self.glyph_text = ""
+
+    local ok_a = gui.new_texture("tb_reupload", W, H, "rgba", REUPLOAD, false)
+    local ok_b = gui.new_texture("tb_control", W, H, "rgba", CONTROL, false)
+    self.textures_created = ok_a and ok_b
+    gui.set_texture(gui.get_node("new_texture_reupload"), "tb_reupload")
+    gui.set_texture(gui.get_node("new_texture_control"), "tb_control")
+    gui.play_particlefx(gui.get_node("fx"))
+    msg.post("#scene", "gui_state", state(self))
+end
+
+function update(self, dt)
+    local generation = telemetry.reload_generation or 0
+    if generation ~= self.generation then
+        self.generation = generation
+        local ok = gui.set_texture_data("tb_reupload", W, H, "rgba", REUPLOAD, false)
+        if ok then
+            self.reuploads = self.reuploads + 1
+        else
+            self.reupload_errors = self.reupload_errors + 1
+        end
+        msg.post("#scene", "gui_state", state(self))
+    end
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("glyphs") then
+        self.glyph_text = message.text
+        gui.set_text(gui.get_node("text_dynamic_new"), message.text)
+        msg.post("#scene", "gui_state", state(self))
+    end
+end

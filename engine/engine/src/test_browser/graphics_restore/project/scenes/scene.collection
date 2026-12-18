@@ -1,0 +1,502 @@
+name: "scene"
+scale_along_z: 0
+instances {
+  id: "scene"
+  prototype: "/scenes/go/scene.go"
+  position {
+    x: 0
+    y: 0
+    z: 0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "lights"
+  prototype: "/scenes/go/lights.go"
+  position {
+    x: 480
+    y: 320
+    z: 300
+  }
+  rotation {
+    x: -0.293578
+    y: 0.206422
+    z: -0.065085
+    w: 0.93111
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "sprite"
+  prototype: "/scenes/go/sprite.go"
+  position {
+    x: 70.0
+    y: 570.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "sprite_small"
+  prototype: "/scenes/go/sprite_small.go"
+  position {
+    x: 120.0
+    y: 520.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.258819
+    w: 0.965926
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "tilemap"
+  prototype: "/scenes/go/tilemap.go"
+  position {
+    x: 176
+    y: 496
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "particlefx"
+  prototype: "/scenes/go/particlefx.go"
+  position {
+    x: 400.0
+    y: 560.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "label_bitmap"
+  prototype: "/scenes/go/label_bitmap.go"
+  position {
+    x: 560.0
+    y: 560.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "label_df"
+  prototype: "/scenes/go/label_df.go"
+  position {
+    x: 720.0
+    y: 560.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "label_dynamic"
+  prototype: "/scenes/go/label_dynamic.go"
+  position {
+    x: 880.0
+    y: 595.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "label_dynamic_new"
+  prototype: "/scenes/go/label_dynamic_new.go"
+  position {
+    x: 880.0
+    y: 525.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "model_static"
+  prototype: "/scenes/go/model_static.go"
+  position {
+    x: 80.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.206422
+    y: 0.293578
+    z: 0.065085
+    w: 0.93111
+  }
+  scale3 {
+    x: 70
+    y: 70
+    z: 70
+  }
+}
+instances {
+  id: "model_skinned"
+  prototype: "/scenes/go/model_skinned.go"
+  position {
+    x: 240.0
+    y: 350.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.084186
+    y: 0.257834
+    z: 0.022558
+    w: 0.96225
+  }
+  scale3 {
+    x: 28
+    y: 28
+    z: 28
+  }
+}
+instances {
+  id: "model_attr"
+  prototype: "/scenes/go/model_attr.go"
+  position {
+    x: 400.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.17101
+    y: 0.17101
+    z: 0.030154
+    w: 0.969846
+  }
+  scale3 {
+    x: 110
+    y: 110
+    z: 110
+  }
+}
+instances {
+  id: "model_attr_passes"
+  prototype: "/scenes/go/model_attr_passes.go"
+  position {
+    x: 1040.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.17101
+    y: 0.17101
+    z: 0.030154
+    w: 0.969846
+  }
+  scale3 {
+    x: 110
+    y: 110
+    z: 110
+  }
+}
+instances {
+  id: "mesh_local"
+  prototype: "/scenes/go/mesh_local.go"
+  position {
+    x: 560.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 140.0
+    y: 140.0
+    z: 1
+  }
+}
+instances {
+  id: "mesh_runtime"
+  prototype: "/scenes/go/mesh_runtime.go"
+  position {
+    x: 720.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 140.0
+    y: 140.0
+    z: 1
+  }
+}
+instances {
+  id: "p1_default"
+  prototype: "/scenes/go/p1_default.go"
+  position {
+    x: 844.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 68
+    y: 140.0
+    z: 1
+  }
+}
+instances {
+  id: "p1_set"
+  prototype: "/scenes/go/p1_set.go"
+  position {
+    x: 916.0
+    y: 400.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 68
+    y: 140.0
+    z: 1
+  }
+}
+instances {
+  id: "cb_quad"
+  prototype: "/scenes/go/cb_quad.go"
+  position {
+    x: 80.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 140.0
+    y: 140.0
+    z: 1
+  }
+}
+instances {
+  id: "rt_src"
+  prototype: "/scenes/go/rt_src.go"
+  position {
+    x: 1064.0
+    y: 64.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
+}
+instances {
+  id: "rt_show_res"
+  prototype: "/scenes/go/rt_show_res.go"
+  position {
+    x: 240.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}
+instances {
+  id: "rt_show_rt"
+  prototype: "/scenes/go/rt_show_rt.go"
+  position {
+    x: 400.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}
+instances {
+  id: "rt_texture_a"
+  prototype: "/scenes/go/tex_quad.go"
+  position {
+    x: 560.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}
+instances {
+  id: "rt_texture_b"
+  prototype: "/scenes/go/tex_quad.go"
+  position {
+    x: 720.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}
+instances {
+  id: "file_texture"
+  prototype: "/scenes/go/gradient_quad.go"
+  position {
+    x: 880.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}

@@ -1,0 +1,16 @@
+mesh: "/builtins/assets/gltf/quad.gltf"
+name: "p1_set"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/p1.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/model_tex.png"
+  }
+  textures {
+    sampler: "pattern"
+    texture: "/images/pattern8.png"
+  }
+}
+create_go_bones: false
