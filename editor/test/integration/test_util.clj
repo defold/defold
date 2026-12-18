@@ -614,18 +614,22 @@
   (g/transact (cljfx-form-view/register-view-types workspace))
   (let [make-view! (:make-view-fn (workspace/get-view-type workspace :form))
 
-        tab
+        [tab view-id]
         (ui/run-now
           (let [tab (Tab.)]
-            (make-view! parent resource-node
-                        {:tab tab
-                         :workspace workspace
-                         :project project
-                         :localization localization})
-            tab))]
+            (pair tab
+                  (make-view! parent resource-node
+                              {:tab tab
+                               :workspace workspace
+                               :project project
+                               :localization localization}))))]
     (reify AutoCloseable
       (close [_]
-        (ui/run-now (Event/fireEvent tab (Event. Tab/CLOSED_EVENT)))))))
+        (ui/run-now
+          (try
+            (Event/fireEvent tab (Event. Tab/CLOSED_EVENT))
+            (finally
+              (g/transact {:undoable false} (g/delete-node view-id)))))))))
 
 (defn refresh-form! []
   (ui/run-now (graph-observer/refresh!))

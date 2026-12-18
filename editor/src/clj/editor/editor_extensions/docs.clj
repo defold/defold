@@ -130,11 +130,11 @@
          {:name "editor.pane.options"
           :type :struct
           :description "Options for an editor script pane"
-          :members [{:name "id" :types ["string"] :doc "use a stable, dot-separated pane identifier such as <code>\"my-extension.inspector\"</code> that is unique across all panes, including built-in panes."}
+          :members [{:name "id" :types ["string"] :doc "stable, nonempty identifier such as <code>\"tools.inspector\"</code>, unique across all panes (including built-in panes) and containing only letters, digits, <code>.</code>, <code>-</code>, <code>_</code> and <code>+</code>"}
                     {:name "title" :types ["string" "editor.message"] :doc "visible pane title"}
                     {:name "location" :types ["editor.pane.location"] :doc "initial placement in the editor"}
                     {:name "query?" :types ["editor.pane.query"] :doc "show the pane while the query matches"}
-                    {:name "render" :types ["fun(opts:editor.pane.context):editor.component|nil"] :doc "return pane content for the matched context, or nil to remove the tab and unmount its content."}]}
+                    {:name "render" :types ["fun(opts:editor.pane.context):editor.component|nil"] :doc "return an embeddable component such as <code>editor.ui.label</code> or <code>editor.ui.vertical</code> (excluding <code>editor.ui.tab</code> and <code>editor.ui.dialog</code>), or <code>nil</code> to remove the tab and unmount its content"}]}
          {:name "editor.pane"
           :type :function
           :description "Create a pane. Return an array of panes from get_panes() in an editor script. Panes without a query receive an empty table in render. When a query stops matching, its tab disappears."

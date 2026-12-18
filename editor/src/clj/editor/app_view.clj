@@ -2370,21 +2370,6 @@
                                      (error-reporting/report-exception! error)))))
                              (scene-cache/drop-context! nil)))
 
-      (error-reporting/init-disabled-functionality-notifier!
-        (fn notify-disabled-functionality! []
-          (notifications/show!
-            (workspace/notifications (project/workspace project))
-            {:id ::disabled-functionality
-             :type :warning
-             :message (localization/message "notification.disabled-functionality")
-             :actions [{:message (localization/message "notification.disabled-functionality.action.enable")
-                        :on-action ui/enable-disabled-functionality!}
-                       {:message (localization/message "notification.disabled-functionality.action.restart")
-                        :on-action #(ui/execute-command
-                                      (ui/contexts (ui/main-scene) true)
-                                      :app.restart
-                                      nil)}]})))
-
       (let [prev-localization-bundle (volatile! nil)
             reload-editor-scripts-notification-updater (make-reload-editor-scripts-notification-updater project)
             refresh-timer (ui/->timer
@@ -2411,10 +2396,20 @@
                                 ;; may play animations.
                                 ;; This performs graph mutations, so needs to
                                 ;; manage its own evaluation-contexts.
-                                (refresh-scene-views! app-view dt)
-                                (graph-observer/refresh!))))]
+                                (refresh-scene-views! app-view dt))))
+
+            ;; Use separate timer for graph observer because the notification
+            ;; that lets users restart the app refresh timer must still appear
+            ;; when that timer stops.
+            graph-observer-timer
+            (ui/->timer
+              "refresh-graph-observers"
+              (fn refresh-graph-observers! [_ _ _]
+                (when-not (ui/ui-disabled?)
+                  (graph-observer/refresh!))))]
         (ui/timer-stop-on-closed! stage refresh-timer)
-        [app-view refresh-timer]))))
+        (ui/timer-stop-on-closed! stage graph-observer-timer)
+        [app-view refresh-timer graph-observer-timer]))))
 
 (defn- make-info-box! [localization]
   (let [info-panel (HBox.)

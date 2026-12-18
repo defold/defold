@@ -20,7 +20,6 @@
             [editor.cljfx-form-view :as cljfx-form-view]
             [editor.code.view :as code-view]
             [editor.editor-tab :as editor-tab]
-            [editor.error-reporting :as error-reporting]
             [editor.properties-view :as properties-view]
             [editor.scene :as scene]
             [editor.scene-visibility :as scene-visibility]
@@ -28,8 +27,7 @@
             [editor.view :as view]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
-            [util.coll :as coll]
-            [util.fn :as fn])
+            [util.coll :as coll])
   (:import [javafx.collections ObservableList]
            [javafx.event Event]
            [javafx.scene Parent Scene]
@@ -268,8 +266,6 @@
             (is (= (editor-tab/view-node-id tab)
                    (g/node-feeding-into properties-view :displayed-node-properties))))
           (finally
-            ;; Release the project captured by make-app-view's global notifier.
-            (error-reporting/init-disabled-functionality-notifier! fn/constantly-nil)
             (doseq [^Tab tab (tab-pane-tabs editor-tabs-split)]
               (Event/fireEvent tab (Event. Tab/CLOSED_EVENT)))))))))
 

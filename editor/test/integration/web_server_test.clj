@@ -24,6 +24,7 @@
             [editor.console :as console]
             [editor.doc :as doc]
             [editor.engine-profiler :as engine-profiler]
+            [editor.fs :as fs]
             [editor.gl :as gl]
             [editor.handler :as handler]
             [editor.hot-reload :as hot-reload]
@@ -253,9 +254,21 @@
             (if (= value a) b a))))
 
 (deftest prefs-endpoint-roundtrip-test
-  (let [prefs (test-util/make-test-prefs)]
+  (let [global-prefs (prefs/global (fs/create-temp-file!))
+
+        make-project-prefs
+        (fn make-project-prefs []
+          (prefs/make :parent global-prefs :scopes {:project (fs/create-temp-file!)}))
+
+        prefs (make-project-prefs)]
     (with-open [server (http-server/start! (http-server/router-handler (http-server.prefs/routes prefs)))]
       (let [url (http-server/local-url server)]
+        (testing "A project preference stays local to the project that received the POST"
+          (let [response
+                @(http/request (str url "/prefs/run/instance-count") :method "POST" :body "2")]
+            (is (= 200 (:status response)))
+            (is (= 2 (prefs/get prefs [:run :instance-count])))
+            (is (= 1 (prefs/get (make-project-prefs) [:run :instance-count])))))
         (doseq [[path schema] (schema-leaves (prefs/schema prefs []))]
           (let [path-str (coll/join-to-string "/" (e/map name path))
                 path-url (str url "/prefs/" path-str)]

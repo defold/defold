@@ -758,7 +758,7 @@
           (call [_this item]
             (let [hidden-curves (g/node-value node-id :hidden-curves)]
               (doto (SimpleBooleanProperty. (not (contains? hidden-curves (:keyword item))))
-                (ui/observe (fn [_observable _old new]
+                (ui/observe (fn curve-visibility-changed [_observable _old new]
                               (let [kw (:keyword item)]
                                 (if new
                                   (g/transact
@@ -769,7 +769,7 @@
                                     (g/update-property node-id :hidden-curves conj kw))))))))))]
     (.setCellFactory
       list
-      (fn [_list]
+      (fn make-curve-list-cell [_list]
         (proxy [CheckBoxListCell] [selected-callback converter]
           (updateItem [item empty]
             (let [this ^CheckBoxListCell this]

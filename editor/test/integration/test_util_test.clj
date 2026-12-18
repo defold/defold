@@ -27,7 +27,22 @@
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
-            [support.test-support :as test-support]))
+            [support.test-support :as test-support])
+  (:import [javafx.scene.layout AnchorPane]))
+
+;; Closing a form must remove its graph connections on every open/close cycle.
+(deftest open-form-releases-view-test
+  (test-util/with-loaded-project
+    (let [node (test-util/resource-node project "/game.project")
+
+          form-connections
+          (fn form-connections [] (set (g/outputs (g/now) node :form-data)))
+
+          original (form-connections)]
+      (dotimes [_ 2]
+        (with-open [_ (test-util/open-form! workspace project (AnchorPane.) node)]
+          (is (= (inc (count original)) (count (form-connections)))))
+        (is (= original (form-connections)))))))
 
 ;; A fresh preferences handle must not inherit global or project settings
 ;; written by another test in the same process.

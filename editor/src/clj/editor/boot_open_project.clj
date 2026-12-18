@@ -35,6 +35,7 @@
             [editor.editor-extensions :as extensions]
             [editor.editor-extensions.server :as ext.server]
             [editor.engine-profiler :as engine-profiler]
+            [editor.error-reporting :as error-reporting]
             [editor.git :as git]
             [editor.gl.shader :as shader]
             [editor.hot-reload :as hot-reload]
@@ -189,11 +190,27 @@
     (ui/show! stage localization)
     (targets/start)
 
+    (error-reporting/init-disabled-functionality-notifier!
+      (fn notify-disabled-functionality! []
+        (notifications/show!
+          (workspace/notifications workspace)
+          {:id ::app-view/disabled-functionality
+           :type :warning
+           :message (localization/message "notification.disabled-functionality")
+           :actions [{:message (localization/message "notification.disabled-functionality.action.enable")
+                      :on-action ui/enable-disabled-functionality!}
+                     {:message (localization/message "notification.disabled-functionality.action.restart")
+                      :on-action (fn restart! []
+                                   (ui/execute-command
+                                     (ui/contexts (ui/main-scene) true)
+                                     :app.restart
+                                     nil))}]})))
+
     (let [^MenuBar menu-bar    (.lookup root "#menu-bar")
           ^Node menu-bar-space (.lookup root "#menu-bar-space")
           editor-tabs-split    (.lookup root "#editor-tabs-split")
 
-          [app-view ui-timer]
+          [app-view ui-timer graph-observer-timer]
           (app-view/make-app-view project stage menu-bar editor-tabs-split prefs localization)
 
           [curve-view curve-pane dispose-curve-view!]
@@ -532,6 +549,7 @@
           (prune-resource-prefs! prefs workspace)
 
           (ui/timer-start! ui-timer)
+          (ui/timer-start! graph-observer-timer)
           (slog/smoke-log "stage-loaded"))))
 
     root))

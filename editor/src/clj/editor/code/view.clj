@@ -4883,7 +4883,7 @@
 
 (defn structure-pane-definition []
   {:id :structure
-   :title (localization/message "pane.structure")
+   :title (localization/message "pane.symbols")
    :location :right-top
    :content (fn describe-structure [{:keys [app-view evaluation-context]}]
               (when-let [view-node (g/node-value app-view :active-view evaluation-context)]

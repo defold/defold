@@ -22,7 +22,6 @@
             [cljfx.fx.region :as fx.region]
             [cljfx.fx.row-constraints :as fx.row-constraints]
             [cljfx.fx.stack-pane :as fx.stack-pane]
-            [cljfx.fx.stage :as fx.stage]
             [cljfx.fx.tab :as fx.tab]
             [cljfx.fx.v-box :as fx.v-box]
             [cljfx.lifecycle :as fx.lifecycle]
@@ -31,7 +30,6 @@
             [clojure.java.io :as io]
             [clojure.spec.alpha :as s]
             [clojure.string :as string]
-            [dynamo.graph :as g]
             [editor.dialogs :as dialogs]
             [editor.editor-extensions.coerce :as coerce]
             [editor.editor-extensions.runtime :as rt]
@@ -62,7 +60,7 @@
            [javafx.scene.control CheckBox TextField]
            [javafx.scene.image Image]
            [javafx.scene.input KeyCode KeyEvent]
-           [javafx.stage DirectoryChooser FileChooser FileChooser$ExtensionFilter]
+           [javafx.stage DirectoryChooser FileChooser FileChooser$ExtensionFilter Stage]
            [org.luaj.vm2 LuaError LuaValue]))
 
 (set! *warn-on-reflection* true)
@@ -828,8 +826,14 @@
 
 ;; region show_dialog
 
-(def ^:private ext-with-stage-props
-  (fx/make-ext-with-props fx.stage/props))
+(defn- show-dialog! [result-fn instance]
+  (if (instance? Stage instance)
+    (.show ^Stage instance)
+    (result-fn
+      (LuaError.
+        (if (nil? instance)
+          "Expected the component passed to editor.ui.show_dialog() to render a dialog, got nil. Did you forget to return it?"
+          "The component passed to editor.ui.show_dialog() must render an editor.ui.dialog().")))))
 
 (defn- make-lua-show-dialog-fn [workspace localization]
   (rt/suspendable-lua-fn show-dialog [{:keys [rt]} lua-dialog-component]
@@ -841,14 +845,17 @@
           dialog-result
           (fx/run-later
             (fxui/show-stateless-dialog-and-await-result!
-              (fn [result-fn]
+              (fn describe-dialog [result-fn]
                 {:fx/type fx/ext-set-opts
                  :opts {:fx.opt/map-event-handler
                         (fn handle-map-event [event]
                           (when (contains? event :result)
                             (result-fn (:result event))))}
-                 :desc {:fx/type ext-with-stage-props
-                        :props {:showing true}
+                 :desc {:fx/type fx/ext-on-instance-lifecycle
+                        :on-created (fn dialog-created [instance]
+                                      (show-dialog! result-fn instance))
+                        :on-advanced (fn dialog-advanced [_old-instance new-instance]
+                                       (show-dialog! result-fn new-instance))
                         :desc {:fx/type root-view
                                :localization localization
                                :owner-window owner-window

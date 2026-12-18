@@ -582,6 +582,39 @@ end")))
             (finally
               (fx/delete-component @component))))))))
 
+;; A missing dialog on the first render or a later update must fail show_dialog
+;; instead of leaving the calling script suspended.
+(deftest editor-script-nil-dialog-test
+  (test-util/with-loaded-project
+    (let [rt
+          (rt/make
+            :env {"ui" (ui-components/env workspace project (.toPath (workspace/project-directory workspace)) test-util/localization)
+                  "hide_later" (rt/lua-fn [{:keys [rt]} set-visible]
+                                 (fx/run-later
+                                   (rt/invoke-immediate-1 rt set-visible (rt/->lua false)))
+                                 (rt/->lua nil))})
+
+          show
+          (rt/bind rt
+                   (rt/read "local initially_visible = ...
+local dialog = ui.component(function()
+    local visible, set_visible = ui.use_state(initially_visible)
+    if visible then
+        hide_later(set_visible)
+        return ui.dialog {title = 'Temporary dialog'}
+    end
+end)
+local ok, err = pcall(ui.show_dialog, dialog {})
+return not ok and err"))
+
+          watches-before (count (.getWatches ^IRef test-util/localization))]
+      (doseq [initially-visible [false true]]
+        (let [result
+              (rt/invoke-suspending-1 rt show (rt/->lua initially-visible))]
+          (is (= "Expected the component passed to editor.ui.show_dialog() to render a dialog, got nil. Did you forget to return it?"
+                 (rt/->clj rt @result)))
+          (is (= watches-before (count (.getWatches ^IRef test-util/localization)))))))))
+
 ;; A nil component result hides its tab while keeping hooks. A nil pane render
 ;; unmounts the component.
 (deftest editor-script-pane-nil-output-test

@@ -2194,27 +2194,27 @@
          :localization (constantly localization)})
       (fx/wrap-effects
         {:dispatch fx/dispatch-effect
-         :set (fn [[path value] _]
+         :set (fn set-form-value! [[path value] _]
                 (let [ops (:form-ops (g/node-value view-id :form-data))]
                   (g/transact (form/set-value ops path value))))
-         :clear (fn [path _]
+         :clear (fn clear-form-value! [path _]
                   (let [ops (:form-ops (g/node-value view-id :form-data))]
                     (when (form/can-clear? ops)
                       (g/transact (form/clear-value ops path)))))
-         :set-ui-state (fn [ui-state _event]
+         :set-ui-state (fn set-form-ui-state! [ui-state _event]
                          (g/transact
                            {:undoable false}
                            (g/set-property view-id :ui-state ui-state)))
-         :cancel-edit (fn [x _]
+         :cancel-edit (fn cancel-edit! [x _]
                         (cond
                           (instance? Cell x)
                           (fx/run-later (.cancelEdit ^Cell x))
 
                           (instance? ListView x)
                           (.edit ^ListView x -1)))
-         :open-resource (fn [[node value] _]
+         :open-resource (fn open-resource! [[node value] _]
                           (ui/run-command node :file.open value))
-         :show-dialog (fn [dialog-type _]
+         :show-dialog (fn show-form-dialog! [dialog-type _]
                         (case dialog-type
                           :directory-not-in-project
                           (dialogs/make-info-dialog
