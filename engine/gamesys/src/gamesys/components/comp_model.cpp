@@ -704,7 +704,11 @@ namespace dmGameSystem
         return (metadata.m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX] & per_instance) == 0;
     }
 
-    // Only indexed, static meshes can share one vertex buffer for the whole draw.
+    // DrawElementsIndirect requires an index buffer, and each draw binds the same
+    // mesh vertex data for every instance. Moving transforms are fine; skinning,
+    // morph targets, and dynamic vertex attributes are not handled by this path.
+    // The material must use per-instance transforms, not vertex-step
+    // world/normal/morph attributes or per-draw world constants.
     static bool CanRenderGpuIndirect(MeshRenderItem* item, dmRender::HMaterial material)
     {
         return item->m_Buffers->m_IndexBuffer && !item->m_MorphTargetTexture && !IsRenderItemSkinned(item->m_Component, item) &&
