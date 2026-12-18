@@ -743,17 +743,15 @@ namespace dmGameSystem
         return vertices + 6 * sizeof(float);
     }
 
-    static void CreateVertexData(SpriteRenderState* state, dmGraphics::VertexAttributeInfos* material_attribute_info,
-                                 uint8_t** vb_where, uint8_t** ib_where, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
+    static void CreateVertexData(SpriteRenderState* state, dmGraphics::VertexAttributeInfos* material_attribute_info, uint32_t vertex_offset,
+                                 dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
     {
         DM_PROFILE("CreateVertexData");
         SpriteDrawBuffers* renderer = state->m_Buffers;
-
-        uint8_t* vertices        = *vb_where;
-        uint8_t* indices         = *ib_where;
-        uint32_t index_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
-
         uint32_t vertex_stride = material_attribute_info->m_VertexStride;
+        uint8_t* vertices = renderer->m_VertexBufferData + vertex_offset * vertex_stride;
+        uint8_t* indices = renderer->m_IndexBufferWritePtr;
+        uint32_t index_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
 
         // The list of pointers to the scratch uvs and page indices
         float* scratch_uv_ptrs[MAX_TEXTURE_COUNT] = {};
@@ -772,6 +770,11 @@ namespace dmGameSystem
         const bool has_world_position_attribute = attribute_infos_meta.m_HasAttributeWorldPosition;
         const bool has_default_quad_vertex_format = HasDefaultQuadVertexFormat(*scratch_attribute_infos);
         bool has_default_attribute_infos = true;
+
+        const SpriteRenderData* previous_quad = 0;
+        const SpriteRenderTransform* previous_transform = 0;
+        float pivot_x = 0.0f;
+        float pivot_y = 0.0f;
 
         for (uint32_t* i = begin; i != end; ++i)
         {
@@ -803,19 +806,10 @@ namespace dmGameSystem
                 has_default_attribute_infos = true;
             }
 
-            // We need to pad the buffer if the vertex stride doesn't start at an even byte offset from the start
-            const uint32_t vb_buffer_offset = vertices - renderer->m_VertexBufferData;
-            uint32_t vertex_offset = vb_buffer_offset / vertex_stride;
-
-            if (vb_buffer_offset % vertex_stride != 0)
-            {
-                vertices      += vertex_stride - vb_buffer_offset % vertex_stride;
-                vertex_offset += 1;
-            }
-
             // if textures_num == 0, then we don't have a texture set to get any vertex/uv coordinates from
             if (textures_num != 0 && !animations->m_CanUseQuads)
             {
+                previous_quad = 0;
                 const dmGameSystemDDF::TextureSetAnimation* animation_ddf = animations->m_Animations[0];
 
                 int flipx = animation_ddf->m_FlipHorizontal ^ transform.m_FlipHorizontal;
@@ -892,6 +886,7 @@ namespace dmGameSystem
                 }
 
                 indices       += index_type_size * geometry->m_Indices.m_Count;
+                vertex_offset += num_vertices;
             }
             else
             {
@@ -912,6 +907,7 @@ namespace dmGameSystem
                 //      submitting more vertices than needed.
                 if (input->m_UseSlice9)
                 {
+                    previous_quad = 0;
                     CreateVertexDataSlice9(
                         input,
                         vertices,
@@ -932,18 +928,22 @@ namespace dmGameSystem
 
                     indices       += index_type_size * SLICE9_INDEX_COUNT;
                     vertices      += SLICE9_VERTEX_COUNT * vertex_stride;
+                    vertex_offset += SLICE9_VERTEX_COUNT;
                 }
                 else
                 {
-                    // We have two use cases:
-                    // A) We know that no image is using sprite trimming
-                    //    Thus we can use the corresponding quad for each image
-                    // B) The first image is a quad, and any remapping
-                    //    for any subsequent geometry would yield a quad anyways.
-                    ResolveUVDataFromQuads(input, transform, animations, renderer->m_ScratchUVs, scratch_uv_ptrs, scratch_pi_ptrs, scratch_tt_ptrs);
+                    // Adjacent quads share UVs and pivot when the captured draw data
+                    // and flips match. Other geometry overwrites the scratch UVs.
+                    if (input != previous_quad ||
+                        transform.m_FlipHorizontal != previous_transform->m_FlipHorizontal ||
+                        transform.m_FlipVertical != previous_transform->m_FlipVertical)
+                    {
+                        ResolveUVDataFromQuads(input, transform, animations, renderer->m_ScratchUVs, scratch_uv_ptrs, scratch_pi_ptrs, scratch_tt_ptrs);
+                        GetFlippedPivot(transform, animations, &pivot_x, &pivot_y);
+                        previous_quad = input;
+                        previous_transform = &transform;
+                    }
 
-                    float pivot_x, pivot_y;
-                    GetFlippedPivot(transform, animations, &pivot_x, &pivot_y);
                     float x0 = -0.5f - pivot_x;
                     float x1 =  0.5f - pivot_x;
                     float y0 = -0.5f - pivot_y;
@@ -1028,40 +1028,51 @@ namespace dmGameSystem
                     }
 
                     indices       += QUAD_INDEX_COUNT * index_type_size;
+                    vertex_offset += QUAD_VERTEX_COUNT;
                 }
             }
         }
 
-        *vb_where = vertices;
-        *ib_where = indices;
+        renderer->m_VertexBufferWritePtr = vertices;
+        renderer->m_IndexBufferWritePtr = indices;
     }
 
-    static void EnsureVertexBufferCapacity(SpriteRenderState* state, uint32_t vertex_stride, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
+    static uint32_t PrepareVertexBuffer(SpriteRenderState* state, uint32_t vertex_stride, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
     {
         SpriteDrawBuffers* renderer = state->m_Buffers;
         uint32_t write_offset = renderer->m_VertexBufferWritePtr - renderer->m_VertexBufferData;
-        uint32_t required_size = write_offset;
 
+        // Only the first vertex needs padding when the previous batch used a different stride.
+        uint32_t vertex_offset = write_offset / vertex_stride;
+        if (write_offset % vertex_stride)
+        {
+            ++vertex_offset;
+        }
+
+        // The world count includes all batches and culled sprites. If they all
+        // fit at this stride, we can skip counting the vertices in this batch.
+        if ((uint64_t)vertex_offset + renderer->m_VertexCount <= renderer->m_VertexMemorySize / vertex_stride)
+        {
+            return vertex_offset;
+        }
+
+        // Padding or a material override can exceed the original buffer size.
+        // Grow only by what this batch actually needs.
+        uint32_t vertex_count = 0;
         for (uint32_t* i = begin; i != end; ++i)
         {
-            uint32_t item_index = (uint32_t) buf[*i].m_UserData;
-            uint32_t remainder = required_size % vertex_stride;
-            if (remainder != 0)
-            {
-                required_size += vertex_stride - remainder;
-            }
-
-            required_size += state->m_Items[item_index].m_VertexCount * vertex_stride;
+            uint32_t item_index = (uint32_t)buf[*i].m_UserData;
+            vertex_count += state->m_Items[item_index].m_VertexCount;
         }
 
-        if (required_size <= renderer->m_VertexMemorySize)
+        uint32_t required_size = (vertex_offset + vertex_count) * vertex_stride;
+        if (required_size > renderer->m_VertexMemorySize)
         {
-            return;
+            renderer->m_VertexBufferData = (uint8_t*)realloc(renderer->m_VertexBufferData, required_size);
+            renderer->m_VertexMemorySize = required_size;
         }
 
-        renderer->m_VertexBufferData = (uint8_t*) realloc(renderer->m_VertexBufferData, required_size);
-        renderer->m_VertexBufferWritePtr = renderer->m_VertexBufferData + write_offset;
-        renderer->m_VertexMemorySize = required_size;
+        return vertex_offset;
     }
 
     static void RenderBatch(SpriteRenderState* state, dmRender::HRenderContext render_context, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
@@ -1091,20 +1102,9 @@ namespace dmGameSystem
         // Same default coordinate space as the editor
         FillMaterialAttributeInfos(material, vx_decl, &material_attribute_info);
 
-        // The context material can have a larger vertex format than the input material
-        // used during update. Grow the CPU staging buffer before writing this batch.
-        EnsureVertexBufferCapacity(state, material_attribute_info.m_VertexStride, buf, begin, end);
-
-        // Fill in vertex buffer
-        uint8_t* vb_begin = renderer->m_VertexBufferWritePtr;
-        uint8_t* ib_begin = (uint8_t*)renderer->m_IndexBufferWritePtr;
-        uint8_t* vb_iter  = vb_begin;
-        uint8_t* ib_iter  = ib_begin;
-
-        CreateVertexData(state, &material_attribute_info, &vb_iter, &ib_iter, buf, begin, end);
-
-        renderer->m_VertexBufferWritePtr = vb_iter;
-        renderer->m_IndexBufferWritePtr = ib_iter;
+        uint32_t vertex_offset = PrepareVertexBuffer(state, material_attribute_info.m_VertexStride, buf, begin, end);
+        uint8_t* ib_begin = renderer->m_IndexBufferWritePtr;
+        CreateVertexData(state, &material_attribute_info, vertex_offset, buf, begin, end);
 
         if (dmRender::GetBufferIndex(render_context, renderer->m_VertexBuffer) < renderer->m_DispatchCount)
         {

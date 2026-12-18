@@ -876,13 +876,53 @@ TEST_F(SpriteTest, UnsortedSpriteOrderAfterDeletion)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Flips belong to individual sprites, even when both quads share draw data.
+// The game side follows the parent's live transform, but an already captured
+// frame must keep its own matrix. Both scale messages and properties affect capture.
+TEST_F(CapturedSpriteTest, CaptureParentTransformAndSpriteScale)
+{
+    dmGameObject::HInstance parent = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, parent);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance child = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/child"));
+    ASSERT_NE((dmGameObject::HInstance)0, child);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, parent));
+    dmGameObject::SetPosition(parent, Point3(10, 0, 0));
+
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmHashString64("/child");
+    receiver.m_Fragment = dmHashString64("sprite");
+    dmGameSystemDDF::SetScale scale;
+    scale.m_Scale = Vector3(2, 1, 1);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::PostDDF(&scale, &receiver, &receiver, 0, 0, 0));
+    ASSERT_TRUE(Capture());
+
+    dmGameObject::SetPosition(parent, Point3(20, 0, 0));
+    dmGameObject::UpdateTransforms(m_Collection);
+    ASSERT_EQ(20.0f, dmGameObject::GetWorldPosition(child).getX());
+    ASSERT_TRUE(Draw());
+    Matrix4 first = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(10.0f, first.getTranslation().getX());
+    ASSERT_EQ(2.0f, first.getCol0().getX());
+
+    dmGameObject::PropertyOptions options;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(child, receiver.m_Fragment, dmHashString64("scale.x"), options, dmGameObject::PropertyVar(1.0)));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    Matrix4 second = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(20.0f, second.getTranslation().getX());
+    ASSERT_EQ(1.0f, second.getCol0().getX());
+}
+
+// Adjacent quads can reuse UVs only while their flip settings match.
 TEST_F(CapturedSpriteTest, SharedDrawWithOppositeFlips)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first")));
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/third")));
     PostSpriteFlip(m_Collection, dmHashString64("/second"), dmHashString64("sprite"), true, false);
+    PostSpriteFlip(m_Collection, dmHashString64("/third"), dmHashString64("sprite"), true, false);
 
     ASSERT_TRUE(Capture());
     ASSERT_TRUE(Draw());
@@ -892,14 +932,61 @@ TEST_F(CapturedSpriteTest, SharedDrawWithOppositeFlips)
     GetBuffers(&vertices, &indices);
     dmGraphics::HVertexBuffer buffer = dmRender::TestGetBufferedBuffer(vertices, 0);
     const uint32_t stride = 6 * sizeof(float);
-    ASSERT_EQ(8u * stride, dmGraphics::GetVertexBufferSize(buffer));
+    ASSERT_EQ(12u * stride, dmGraphics::GetVertexBufferSize(buffer));
 
-    // The second quad's texture coordinates should mirror the first horizontally.
+    // The second and third quads both mirror the first horizontally.
     const char* uv = dmGraphics::TestGetVertexBufferData(buffer) + 4 * sizeof(float);
     ASSERT_NE(ReadUnalignedFloat(uv), ReadUnalignedFloat(uv + 3 * stride));
     for (uint32_t i = 0; i < 4; ++i)
     {
         ASSERT_EQ(0, memcmp(uv + i * stride, uv + (7 - i) * stride, 2 * sizeof(float)));
+        ASSERT_EQ(0, memcmp(uv + i * stride, uv + (11 - i) * stride, 2 * sizeof(float)));
+    }
+}
+
+// Changing vertex stride between batches must align both the vertex data and its indices.
+TEST_F(CapturedSpriteTest, MixedVertexStrides)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/quad")));
+    dmGameObject::HInstance scalar = Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", dmHashString64("/scalar"));
+    ASSERT_NE((dmGameObject::HInstance)0, scalar);
+
+    // Move the scalar sprite across the quad in Z to test both batch orders.
+    uint32_t previous_first = 0;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmGameObject::SetPosition(scalar, Point3(1, 0, i == 0 ? -1 : 1));
+        ASSERT_TRUE(Capture());
+        ASSERT_TRUE(Draw());
+        ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+
+        // Four 24-byte vertices need 4 bytes of padding before a 20-byte vertex.
+        // In the opposite order, four 20-byte vertices need 16 bytes of padding.
+        uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+        if (i)
+        {
+            ASSERT_NE(previous_first, first);
+        }
+
+        previous_first = first;
+
+        bool quad_first = dmRender::TestGetRenderListEntry(m_RenderContext, first).m_WorldPosition.getX() == 0.0f;
+        uint32_t second_stride = quad_first ? 20 : 24;
+        uint32_t second_vertex = quad_first ? 5 : 4;
+
+        dmRender::HBufferedRenderBuffer vertices, indices;
+        GetBuffers(&vertices, &indices);
+        dmGraphics::HVertexBuffer vb = dmRender::TestGetBufferedBuffer(vertices, 0);
+        dmGraphics::HIndexBuffer ib = dmRender::TestGetBufferedBuffer(indices, 0);
+        ASSERT_EQ((second_vertex + 4) * second_stride, dmGraphics::GetVertexBufferSize(vb));
+        ASSERT_EQ(12u * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(ib));
+
+        uint16_t index;
+        memcpy(&index, dmGraphics::TestGetIndexBufferData(ib) + 6 * sizeof(uint16_t), sizeof(index));
+        ASSERT_EQ(second_vertex, index);
+        const char* position = dmGraphics::TestGetVertexBufferData(vb) + index * second_stride;
+        ASSERT_EQ(1.0f, ReadUnalignedFloat(position + 3 * sizeof(float)));
     }
 }
 

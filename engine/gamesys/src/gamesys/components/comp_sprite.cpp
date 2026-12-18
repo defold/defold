@@ -69,6 +69,7 @@ namespace dmGameSystem
         Vector4                     m_Slice9;
 
         dmGameObject::HInstance     m_Instance;
+        const Matrix4*              m_GameObjectWorld;
         SpriteResource*             m_Resource;
         SpriteResourceOverrides*    m_Overrides;
         HComponentRenderConstants   m_RenderConstants;
@@ -105,7 +106,7 @@ namespace dmGameSystem
         // texture set
         uint16_t                    m_AnimationPlayback : 7; // narrowed enum dmGameSystemDDF::Playback
         uint8_t                     m_NumTextures; // cached value from m_Resource->m_NumTextures
-        uint8_t                     m_LocalPoseIsIdentity : 1; // Fixed component position/rotation; scale is checked separately.
+        uint8_t                     m_LocalTransformIsIdentity : 1;
     };
 
     struct SpriteWorld
@@ -559,6 +560,18 @@ namespace dmGameSystem
         component->m_AnimationReHash = 0;
     }
 
+    // Position and rotation are fixed at creation. Only a scale change can
+    // make us start or stop applying a local transform during capture.
+    static void SetSpriteScale(SpriteComponent* component, const Vector3& scale)
+    {
+        component->m_Scale = scale;
+        component->m_LocalTransformIsIdentity =
+            scale.getX() == 1 && scale.getY() == 1 && scale.getZ() == 1 &&
+            dmVMath::LengthSqr(component->m_Position) == 0 &&
+            component->m_Rotation.getX() == 0 && component->m_Rotation.getY() == 0 &&
+            component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
+    }
+
     dmGameObject::CreateResult CompSpriteCreate(const dmGameObject::ComponentCreateParams& params)
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
@@ -573,12 +586,12 @@ namespace dmGameSystem
         memset(component, 0, sizeof(SpriteComponent));
 
         component->m_Instance = params.m_Instance;
+        // The game object keeps the same matrix slot for its lifetime. Capture
+        // copies the current matrix into the frame, so the pointer stays here.
+        component->m_GameObjectWorld = &dmGameObject::GetWorldMatrix(params.m_Instance);
         component->m_Position = Vector3(params.m_Position);
         component->m_Rotation = params.m_Rotation;
-        component->m_LocalPoseIsIdentity = dmVMath::LengthSqr(component->m_Position) == 0 &&
-            component->m_Rotation.getX() == 0 && component->m_Rotation.getY() == 0 &&
-            component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
-        component->m_Scale = params.m_Scale;
+        SetSpriteScale(component, params.m_Scale);
         SpriteResource* resource = (SpriteResource*)params.m_Resource;
         component->m_Resource = resource;
         // narrow to 8 bits because I don't believe that sprite can have more than 255 textures
@@ -660,11 +673,8 @@ namespace dmGameSystem
 
     static Matrix4 GetSpriteWorldTransform(const SpriteComponent* component, bool sub_pixels)
     {
-        // Compare XYZ only; Vector3's alignment padding is not initialized.
-        static const float unit_scale[3] = { 1.0f, 1.0f, 1.0f };
-        Matrix4 world = dmGameObject::GetWorldMatrix(component->m_Instance);
-        bool local_identity = component->m_LocalPoseIsIdentity && memcmp(&component->m_Scale, unit_scale, sizeof(unit_scale)) == 0;
-        if (!local_identity)
+        Matrix4 world = *component->m_GameObjectWorld;
+        if (!component->m_LocalTransformIsIdentity)
         {
             dmTransform::Transform transform = dmTransform::Transform(component->m_Position, component->m_Rotation, component->m_Scale);
             world = world * dmTransform::ToMatrix4(transform);
@@ -1173,7 +1183,7 @@ namespace dmGameSystem
             else if (message_id == dmGameSystemDDF::SetScale::m_DDFDescriptor->m_NameHash)
             {
                 dmGameSystemDDF::SetScale* ddf = (dmGameSystemDDF::SetScale*)params.m_Message->m_Data;
-                component->m_Scale = ddf->m_Scale;
+                SetSpriteScale(component, ddf->m_Scale);
             }
         }
 
@@ -1279,7 +1289,14 @@ namespace dmGameSystem
 
         if (IsReferencingProperty(SPRITE_PROP_SCALE, set_property))
         {
-            return SetProperty(set_property, params.m_Value, component->m_Scale, SPRITE_PROP_SCALE);
+            Vector3 scale = component->m_Scale;
+            dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, scale, SPRITE_PROP_SCALE);
+            if (result == dmGameObject::PROPERTY_RESULT_OK)
+            {
+                SetSpriteScale(component, scale);
+            }
+
+            return result;
         }
         else if (IsReferencingProperty(SPRITE_PROP_SIZE, set_property))
         {
@@ -1430,8 +1447,7 @@ namespace dmGameSystem
                     break;
                 case 2:
                 {
-                    Matrix4 parent_world = dmGameObject::GetWorldMatrix(component->m_Instance);
-                    Vector3 parent_scale = dmTransform::ToTransform(parent_world).GetScale();
+                    Vector3 parent_scale = dmTransform::ToTransform(*component->m_GameObjectWorld).GetScale();
                     Vector3 world_scale = dmVMath::MulPerElem(parent_scale, component->m_Scale);
                     value = Vector4(world_scale);
                     break;
