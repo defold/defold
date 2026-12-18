@@ -528,6 +528,7 @@ jobs:
         env:
           APT_SETUP: |
             npm ci
+            npm ci --prefix ../../../../engine/src/test_browser/graphics_restore
             npx playwright install --with-deps --no-shell chromium
         run: *retry_apt_setup
       - name: "Save updated APT downloads for browser tests"
@@ -545,6 +546,13 @@ jobs:
           cmake -S . -B engine/build/wasm-web -DBUILD_TESTS=ON
           cmake --build engine/build/wasm-web --target run_test_profiler_js
           xvfb-run --auto-servernum cmake --build engine/build/wasm-web --target run_test_native_web_browser
+      # One WebGL 2 context loss and restore; the full suite runs in the engine nightly.
+      - name: "Run graphics restore browser smoke test"
+        if: matrix.platform == 'wasm-web'
+        timeout-minutes: 10
+        run: |
+          source ci/env.sh
+          cmake --build engine/build/wasm-web --target run_test_graphics_restore_browser_smoke
       - name: "Upload browser test results"
         if: "!cancelled() && matrix.platform == 'wasm-web'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -553,6 +561,8 @@ jobs:
           path: |
             engine/platform/src/test/browser/playwright-report
             engine/platform/src/test/browser/test-results
+            engine/engine/src/test_browser/graphics_restore/playwright-report
+            engine/engine/src/test_browser/graphics_restore/test-results
           retention-days: 7
       - name: "Upload CMake build logs and timings"
         if: always()

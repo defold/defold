@@ -1,0 +1,8 @@
+mesh: "/builtins/assets/gltf/quad.gltf"
+name: "rt_show_res"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/rt_show_res.material"
+}
+create_go_bones: false

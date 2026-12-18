@@ -1,0 +1,218 @@
+-- Drives the per-cell runtime state of the scene collection: constants and attributes set from
+-- script, a frozen skinned pose, edited and runtime-created buffers, runtime textures and dynamic
+-- font glyphs. Re-uploads one runtime texture after each finished reload and leaves its twin alone.
+
+local telemetry = require "modules.telemetry"
+
+local RT_A = "/restore_test/runtime_a.texturec"
+local RT_B = "/restore_test/runtime_b.texturec"
+local HEX = "/restore_test/hex.bufferc"
+local TEX_SIZE = 64
+
+-- Glyphs that no script displays at startup, consumed in order by the "glyphs" command.
+local GLYPH_POOL = "QWJKXZqwjkxz%&@?!<>{}[]^~|0123456789"
+    .. "\192\193\194\196\197\198\199\200\201\209\214\216\220\223\224\228\229\230\231\233\241\246\248\252"
+
+local function rgba_buffer(w, h, fn)
+    local buf = buffer.create(w * h, { { name = hash("rgba"), type = buffer.VALUE_TYPE_UINT8, count = 4 } })
+    local s = buffer.get_stream(buf, hash("rgba"))
+    local i = 1
+    for y = 0, h - 1 do
+        for x = 0, w - 1 do
+            local r, g, b, a = fn(x, y)
+            s[i], s[i + 1], s[i + 2], s[i + 3] = r, g, b, a
+            i = i + 4
+        end
+    end
+    return buf
+end
+
+local function pattern_a(x, y)
+    if (math.floor(x / 8) + math.floor(y / 8)) % 2 == 0 then
+        return 255, 140, 0, 255
+    end
+    return 30, 30, 200, 255
+end
+
+local function pattern_b(x, y)
+    if x < y then
+        return 0, 200, 80, 255
+    end
+    return 240, 240, 240, 255
+end
+
+local function texture_params()
+    return {
+        type = graphics.TEXTURE_TYPE_2D,
+        width = TEX_SIZE,
+        height = TEX_SIZE,
+        format = graphics.TEXTURE_FORMAT_RGBA,
+    }
+end
+
+local function hex_buffer()
+    local tris = 6
+    local buf = buffer.create(tris * 3, {
+        { name = hash("position"), type = buffer.VALUE_TYPE_FLOAT32, count = 3 },
+        { name = hash("color"), type = buffer.VALUE_TYPE_FLOAT32, count = 4 },
+    })
+    local pos = buffer.get_stream(buf, hash("position"))
+    local col = buffer.get_stream(buf, hash("color"))
+    local colors = {
+        { 1.0, 0.2, 0.2 }, { 1.0, 0.8, 0.1 }, { 0.2, 0.9, 0.3 },
+        { 0.1, 0.8, 0.9 }, { 0.3, 0.3, 1.0 }, { 0.9, 0.3, 0.9 },
+    }
+    local p, c = 1, 1
+    for t = 0, tris - 1 do
+        local a0 = math.rad(t * 60)
+        local a1 = math.rad((t + 1) * 60)
+        local verts = { { 0, 0 }, { 0.5 * math.cos(a0), 0.5 * math.sin(a0) }, { 0.5 * math.cos(a1), 0.5 * math.sin(a1) } }
+        for _, v in ipairs(verts) do
+            pos[p], pos[p + 1], pos[p + 2] = v[1], v[2], 0
+            p = p + 3
+            local k = colors[t + 1]
+            col[c], col[c + 1], col[c + 2], col[c + 3] = k[1], k[2], k[3], 1
+            c = c + 4
+        end
+    end
+    return buf
+end
+
+local function edit_local_mesh()
+    local res = go.get("/mesh_local#mesh", "vertices")
+    local buf = resource.get_buffer(res)
+    local col = buffer.get_stream(buf, hash("color"))
+    -- top-left triangle turns magenta, the other one keeps the file colors
+    for v = 3, 5 do
+        local i = v * 4 + 1
+        col[i], col[i + 1], col[i + 2], col[i + 3] = 1.0, 0.0, 1.0, 1.0
+    end
+    resource.set_buffer(res, buf)
+end
+
+local function publish(self)
+    telemetry.publish("scene", {
+        ready = self.ready,
+        frame = telemetry.frame,
+        glyph_text = self.glyph_text,
+        glyph_cursor = self.glyph_cursor,
+        reuploads = self.reuploads,
+        reupload_errors = self.reupload_errors,
+        last_reupload_generation = self.last_reupload_generation,
+        setup_errors = table.concat(self.setup_errors, "; "),
+    })
+end
+
+local function reupload_runtime_texture(self, generation)
+    local ok, err = pcall(resource.set_texture, RT_A, texture_params(), self.tex_a_buffer)
+    if ok then
+        self.reuploads = self.reuploads + 1
+        self.last_reupload_generation = generation
+    else
+        self.reupload_errors = self.reupload_errors + 1
+        telemetry.emit("scene.reupload_error", { error = tostring(err), generation = generation })
+    end
+end
+
+local function next_glyphs(self, count)
+    local out = {}
+    for _ = 1, count do
+        local i = self.glyph_cursor
+        if i > #GLYPH_POOL then
+            i = 1
+        end
+        out[#out + 1] = GLYPH_POOL:sub(i, i)
+        self.glyph_cursor = i + 1
+    end
+    local text = table.concat(out)
+    -- labels expect UTF-8; the pool holds Latin-1 bytes
+    return (text:gsub("[\128-\255]", function(ch)
+        local b = ch:byte()
+        return string.char(0xC0 + math.floor(b / 64), 0x80 + b % 64)
+    end))
+end
+
+local function step(self, name, fn)
+    local ok, err = pcall(fn)
+    if not ok then
+        self.setup_errors[#self.setup_errors + 1] = name .. ": " .. tostring(err)
+        telemetry.emit("scene.setup_error", { step = name, error = tostring(err) })
+    end
+end
+
+local function register_commands(self)
+    telemetry.command("glyphs", function(data)
+        local text = data.text or next_glyphs(self, data.count or 5)
+        self.glyph_text = text
+        go.set("/label_dynamic_new#label", "text", text)
+        msg.post("#gui", "glyphs", { text = text })
+        publish(self)
+        return { text = text, frame = telemetry.frame }
+    end, "scene")
+end
+
+function init(self)
+    self.ready = false
+    self.reuploads = 0
+    self.reupload_errors = 0
+    self.glyph_cursor = 1
+    self.glyph_text = ""
+    self.setup_errors = {}
+
+    step(self, "p1_constants", function()
+        go.set("/p1_set#model", "tint", vmath.vector4(0.35, 1.0, 0.35, 1.0))
+        go.set("/p1_set#model", "pattern_scale", vmath.vector4(6.0, 6.0, 0.0, 0.0))
+    end)
+    step(self, "dynamic_attribute", function()
+        go.set("/model_attr#model", "tint_attr", vmath.vector4(0.2, 0.9, 0.35, 1.0))
+    end)
+    step(self, "skinned_pose", function()
+        model.play_anim("/model_skinned#model", "Bend90", go.PLAYBACK_ONCE_FORWARD, { offset = 0.5, playback_rate = 0 })
+    end)
+    step(self, "particlefx", function()
+        particlefx.play("/particlefx#fx")
+    end)
+    step(self, "mesh_local_edit", edit_local_mesh)
+    step(self, "mesh_runtime_buffer", function()
+        local res = resource.create_buffer(HEX, { buffer = hex_buffer() })
+        go.set("/mesh_runtime#mesh", "vertices", res)
+    end)
+    step(self, "runtime_textures", function()
+        self.tex_a_buffer = rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_a)
+        local a = resource.create_texture(RT_A, texture_params(), self.tex_a_buffer)
+        local b = resource.create_texture(RT_B, texture_params(), rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_b))
+        go.set("/rt_texture_a#model", "texture0", a)
+        go.set("/rt_texture_b#model", "texture0", b)
+    end)
+
+    -- The finish callback of render.reload_resources runs these hooks: re-upload the texture right
+    -- there, as an application would. The control texture B is never re-uploaded.
+    telemetry.reload_hooks = telemetry.reload_hooks or {}
+    telemetry.reload_hooks.scene_texture = function(generation)
+        reupload_runtime_texture(self, generation)
+    end
+
+    register_commands(self)
+    self.init_frame = telemetry.frame or 0
+end
+
+function final(self)
+    if telemetry.reload_hooks then
+        telemetry.reload_hooks.scene_texture = nil
+    end
+end
+
+function update(self, dt)
+    telemetry.poll_commands("scene")
+    if not self.ready and (telemetry.frame or 0) - self.init_frame >= 3 then
+        self.ready = true
+        telemetry.emit("scene.ready", { frame = telemetry.frame, setup_errors = table.concat(self.setup_errors, "; ") })
+        publish(self)
+    end
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("gui_state") then
+        telemetry.publish("gui", message)
+    end
+end

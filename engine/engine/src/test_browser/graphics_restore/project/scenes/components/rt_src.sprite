@@ -1,0 +1,13 @@
+default_animation: "rt_src"
+material: "/materials/rt_src_sprite.material"
+blend_mode: BLEND_MODE_ALPHA
+size {
+  x: 112.0
+  y: 112.0
+  z: 0.0
+}
+size_mode: SIZE_MODE_MANUAL
+textures {
+  sampler: "texture_sampler"
+  texture: "/images/main.atlas"
+}

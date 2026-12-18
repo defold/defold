@@ -1,0 +1,13 @@
+default_animation: "arrow"
+material: "/builtins/materials/sprite.material"
+blend_mode: BLEND_MODE_ALPHA
+size {
+  x: 120
+  y: 120
+  z: 0.0
+}
+size_mode: SIZE_MODE_MANUAL
+textures {
+  sampler: "texture_sampler"
+  texture: "/images/main.atlas"
+}

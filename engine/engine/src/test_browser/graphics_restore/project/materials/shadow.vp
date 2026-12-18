@@ -1,0 +1,18 @@
+#version 140
+
+in highp vec4 position;
+in mediump vec4 shadow_attr;
+
+out mediump vec4 var_shadow;
+
+uniform vs_uniforms
+{
+    highp mat4 mtx_worldview;
+    highp mat4 mtx_proj;
+};
+
+void main()
+{
+    var_shadow = shadow_attr;
+    gl_Position = mtx_proj * mtx_worldview * vec4(position.xyz, 1.0);
+}
