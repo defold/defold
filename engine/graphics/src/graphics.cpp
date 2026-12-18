@@ -3320,7 +3320,9 @@ namespace dmGraphics
     {
         Program* base = (Program*)program;
         base->m_VisibleInstanceProgram = 0;
-        // DX12 uses matrix compaction. Bob only emits MSL, SPIR-V and WGSL companions.
+        // DX12 uses compute culling and ExecuteIndirect with compacted matrices.
+        // Its visible-ID variant needs a separate HLSL root signature, so Bob
+        // emits the companion only for MSL, SPIR-V and WGSL.
         AdapterFamily family = GetInstalledAdapterFamily();
         if (!ddf->m_VisibleInstanceProgram.m_Count ||
             (family != ADAPTER_FAMILY_METAL && family != ADAPTER_FAMILY_VULKAN && family != ADAPTER_FAMILY_WEBGPU))
