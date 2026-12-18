@@ -3039,8 +3039,9 @@ namespace dmGraphics
             info.m_Type        = TEXTURE_TYPE_2D;
             info.m_Format      = TEXTURE_FORMAT_BGRA8U;
             info.m_SampleCount = GetDefaultSampleCount(context->m_BackbufferSampleCount);
-            info.m_Width       = GetWindowWidth(context);
-            info.m_Height      = GetWindowHeight(context);
+            // Windowless contexts supply the size of their backing surface directly.
+            info.m_Width       = context->m_Window ? GetWindowWidth(context) : context->m_Width;
+            info.m_Height      = context->m_Window ? GetWindowHeight(context) : context->m_Height;
             info.m_Depth       = 1;
             info.m_MipMapCount = 1;
             info.m_PageCount   = 1;

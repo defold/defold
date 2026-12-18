@@ -372,6 +372,11 @@ struct DX12Test : public jc_test_base_class
         // Use the target's descriptors for frame zero without a swap chain.
         rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
         m_Context->m_MainRenderTarget = window;
+        const D3D12_RESOURCE_DESC& desc = GetTextureData(rt->m_Base.m_TextureColor[0])->m_ResourceDesc;
+        m_Context->m_BaseContext.m_Width = (uint32_t)desc.Width;
+        m_Context->m_BaseContext.m_Height = desc.Height;
+        m_Context->m_BaseContext.m_BackbufferSampleCount = desc.SampleDesc.Count;
+        SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
         m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
         SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
         return window;
@@ -2402,10 +2407,21 @@ TEST_F(DX12Test, ReadbackAdvancesFrameFence)
 // Verifies the public readback contract on 2D, multisample and cube targets.
 TEST_F(DX12Test, ReadPixelsTargetContract)
 {
-    HRenderTarget target = CreateTestRenderTarget(16, 16, BUFFER_TYPE_COLOR0_BIT, 1);
-    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
-    ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), target, 0, 0));
-    DeleteRenderTarget(GetContext(), target);
+    // Match the production capabilities used to select the shared readback cases.
+    SetupSupportedTextureFormats(m_Context);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_TEXTURE_ARRAY);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_3D_TEXTURES);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_MULTI_TARGET_RENDERING);
+    GetContext()->m_Limits.m_MaxColorAttachments = MAX_BUFFER_COLOR_ATTACHMENTS;
+    HRenderTarget window = BindTestBackbuffer(16, 8);
+    const TextureInfo info = GetRenderTargetInfo(GetContext(), DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT);
+    ASSERT_EQ(16u, info.m_Width);
+    ASSERT_EQ(8u, info.m_Height);
+    ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), DM_RENDER_TARGET_BACKBUFFER, 0, 0));
+    ASSERT_EQ(window, m_Context->m_CurrentRenderTarget);
+    SubmitAndWait();
+    m_Context->m_RtvDescriptorHeap = 0;
+    DeleteRenderTarget(GetContext(), window);
 }
 
 // Verifies packed mat2/mat3/mat4 columns reach the shader intact, guarding against 16-byte mat3 column spacing.

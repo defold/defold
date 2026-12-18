@@ -3024,6 +3024,20 @@ static inline dmGraphics::RenderTargetCreationParams InitializeRenderTargetParam
     return p;
 }
 
+// Backbuffer metadata must also work for a headless adapter without a platform window.
+TEST(Graphics, WindowlessBackbufferInfo)
+{
+    using namespace dmGraphics;
+    GraphicsContext context = {};
+    context.m_Width = 13;
+    context.m_Height = 7;
+    const TextureInfo info = GetRenderTargetInfo(&context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT);
+    ASSERT_EQ(13u, info.m_Width);
+    ASSERT_EQ(7u, info.m_Height);
+    ASSERT_EQ(1u, info.m_SampleCount);
+    ASSERT_EQ(TEXTURE_FORMAT_BGRA8U, info.m_Format);
+}
+
 // Verify sparse attachment selection and distinguish MSAA targets from resolved textures.
 TEST_F(dmGraphicsTest, ReadbackTargetInfo)
 {
