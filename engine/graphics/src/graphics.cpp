@@ -1005,8 +1005,20 @@ namespace dmGraphics
 
     void HashVertexDeclaration(HashState32* state, HVertexDeclaration vertex_declaration)
     {
-        DM_STATIC_ASSERT(sizeof(VertexDeclaration::Stream) == sizeof(dmhash_t) + sizeof(Type) + 4 * sizeof(uint16_t) + sizeof(bool) + 3 * sizeof(uint8_t), Vertex_declaration_stream_has_padding);
-        dmHashUpdateBuffer32(state, vertex_declaration->m_Streams, sizeof(VertexDeclaration::Stream) * vertex_declaration->m_StreamCount);
+        // Hash only the layout, not uninitialized struct padding or shader
+        // locations that change when the declaration is bound to a program.
+        dmHashUpdateBuffer32(state, &vertex_declaration->m_Stride, sizeof(vertex_declaration->m_Stride));
+        dmHashUpdateBuffer32(state, &vertex_declaration->m_StepFunction, sizeof(vertex_declaration->m_StepFunction));
+        dmHashUpdateBuffer32(state, &vertex_declaration->m_StreamCount, sizeof(vertex_declaration->m_StreamCount));
+        for (uint32_t i = 0; i < vertex_declaration->m_StreamCount; ++i)
+        {
+            const VertexDeclaration::Stream& stream = vertex_declaration->m_Streams[i];
+            dmHashUpdateBuffer32(state, &stream.m_NameHash, sizeof(stream.m_NameHash));
+            dmHashUpdateBuffer32(state, &stream.m_Size, sizeof(stream.m_Size));
+            dmHashUpdateBuffer32(state, &stream.m_Offset, sizeof(stream.m_Offset));
+            dmHashUpdateBuffer32(state, &stream.m_Type, sizeof(stream.m_Type));
+            dmHashUpdateBuffer32(state, &stream.m_Normalize, sizeof(stream.m_Normalize));
+        }
     }
 
     // Vulkan, Metal and WebGPU include buffer stride in the render pipeline.
