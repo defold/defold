@@ -24,6 +24,8 @@
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/dlib/intersection.h>
 
+#include <resource/resource.h>
+
 #include <ddf/ddf.h>
 #include <platform/window.hpp>
 
@@ -154,6 +156,8 @@ namespace dmRender
         SetCameraWindowSize(context, dmGraphics::GetWindowWidth(graphics_context), dmGraphics::GetWindowHeight(graphics_context));
         context->m_Execution = execution;
         context->m_GraphicsService = service;
+        context->m_RenderPauseReasons = 0;
+        context->m_ContextLostNotified = 0;
         context->m_RenderObjects.SetCapacity(params.m_MaxInstances);
         context->m_SystemFontMap = params.m_SystemFontMap;
         context->m_VectorFontBands = params.m_VectorFontBands;
@@ -273,6 +277,43 @@ namespace dmRender
         context->m_RendererInitialized = true;
     }
 
+    // Chunked recreation of GPU resources after a graphics context restore (e.g. WebGL on HTML5).
+    // Defined here (rather than near the driver below) so FinalizeRenderer can tear the state down.
+    struct ResourceReloadState
+    {
+        dmScript::LuaCallbackInfo*  m_FinishCallback;
+        dmScript::LuaCallbackInfo*  m_ProgressCallback; // may be 0
+        dmResource::HFactory        m_Factory;
+        dmResource::HReloadJob      m_Job;              // 0 until the first update: the GPU work doesn't begin in the call
+    };
+
+    static void CancelResourceReload(HRenderContext render_context)
+    {
+        ResourceReloadState* state = render_context->m_ResourceReload;
+        if (state == 0x0)
+        {
+            return;
+        }
+
+        if (state->m_FinishCallback)
+        {
+            dmScript::DestroyCallback(state->m_FinishCallback);
+        }
+
+        if (state->m_ProgressCallback)
+        {
+            dmScript::DestroyCallback(state->m_ProgressCallback);
+        }
+
+        if (state->m_Job)
+        {
+            dmResource::DeleteReloadJob(state->m_Job);
+        }
+
+        delete state;
+        render_context->m_ResourceReload = 0x0;
+    }
+
     void SetCameraWindowSize(HRenderContext render_context, uint32_t width, uint32_t height)
     {
         if (width != 0 && height != 0)
@@ -294,6 +335,8 @@ namespace dmRender
         {
             return;
         }
+
+        CancelResourceReload(render_context);
 
         if (render_context->m_Recording.m_CallbackInfo != 0x0)
         {
@@ -2163,9 +2206,164 @@ namespace dmRender
         return RESULT_OK;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Chunked recreation of GPU resources after a graphics context restore (e.g. WebGL on HTML5).
+    // (ResourceReloadState is defined near NewRenderContext above.)
+    // ---------------------------------------------------------------------------------------------
+
+    static void InvokeReloadProgress(dmScript::LuaCallbackInfo* cbk, uint32_t done, uint32_t total)
+    {
+        if (cbk == 0 || !dmScript::IsCallbackValid(cbk))
+        {
+            return;
+        }
+        lua_State* L = dmScript::GetCallbackLuaContext(cbk);
+        DM_LUA_STACK_CHECK(L, 0);
+        if (!dmScript::SetupCallback(cbk))
+        {
+            return;
+        }
+        lua_pushinteger(L, done);
+        lua_pushinteger(L, total);
+        dmScript::PCall(L, 3, 0); // self + done + total
+        dmScript::TeardownCallback(cbk);
+    }
+
+    static void InvokeReloadFinish(dmScript::LuaCallbackInfo* cbk)
+    {
+        if (cbk == 0 || !dmScript::IsCallbackValid(cbk))
+        {
+            return;
+        }
+        lua_State* L = dmScript::GetCallbackLuaContext(cbk);
+        DM_LUA_STACK_CHECK(L, 0);
+        if (!dmScript::SetupCallback(cbk))
+        {
+            return;
+        }
+        dmScript::PCall(L, 1, 0); // self
+        dmScript::TeardownCallback(cbk);
+    }
+
+    bool StartResourceReload(HRenderContext context, dmScript::LuaCallbackInfo* finish_callback, dmScript::LuaCallbackInfo* progress_callback)
+    {
+        // Objects recreated before the restore would belong to the lost context.
+        if (context->m_ResourceReload != 0 || dmAtomicLoadAcquire32(&context->m_IsContextLost))
+        {
+            return false;
+        }
+
+        dmResource::HFactory factory = dmScript::GetResourceFactory(context->m_Recording.m_ScriptContext);
+        if (factory == 0)
+        {
+            return false;
+        }
+
+        ResourceReloadState* state = new ResourceReloadState();
+        state->m_FinishCallback   = finish_callback;
+        state->m_ProgressCallback = progress_callback;
+        state->m_Factory          = factory;
+        state->m_Job              = 0;
+
+        // The reload is only queued here: it can be started from a context event that the engine polls while the
+        // window is hidden, and the engine runs no updates, so no GPU work, until the window is shown again (unless it
+        // runs while iconified).
+        context->m_ResourceReload = state;
+        return true;
+    }
+
+    static void BeginResourceReload(HRenderContext context, ResourceReloadState* state)
+    {
+        state->m_Job = dmResource::ReloadResourcesWithFlag(state->m_Factory, RESOURCE_TYPE_FLAG_GRAPHICS);
+
+        // Restore context-owned graphics state up front, BEFORE any resource is recreated: on the web
+        // this re-fetches the WebGL extension objects invalidated with the lost context (texture
+        // re-uploads need the compressed-texture formats back, and the VAO regeneration below routes
+        // through an extension on WebGL1) and regenerates the global VAO.
+        dmGraphics::RecreateGraphicsHandles(context->m_GraphicsContext);
+        RestoreDebugRenderer(context);
+
+        // A reload without a loss, or another one after the restore, restores nothing that was lost
+        if (!context->m_ContextLostNotified)
+        {
+            return;
+        }
+        context->m_ContextLostNotified = 0;
+
+        // The context is safe to use from here on — tell the engine (which forwards to extensions owning
+        // private GPU state) before the resource worklist starts re-uploading content.
+        ++context->m_GraphicsContextVersion;
+        if (context->m_ContextEventListener)
+        {
+            context->m_ContextEventListener(context->m_ContextEventListenerUserData, CONTEXT_RESTORED);
+        }
+    }
+
+    void UpdateResourceReload(HRenderContext context, float dt)
+    {
+        ResourceReloadState* state = context->m_ResourceReload;
+        if (state == 0)
+        {
+            return;
+        }
+
+        DM_PROFILE("UpdateResourceReload");
+
+        if (!state->m_Job)
+        {
+            BeginResourceReload(context, state);
+        }
+
+        const uint64_t budget_us = 4000; // ~4 ms/frame to keep a single-threaded (HTML5) page responsive
+        uint32_t done;
+        uint32_t total;
+        const bool finished = dmResource::UpdateReloadJob(state->m_Job, budget_us, &done, &total);
+
+        if (state->m_ProgressCallback)
+        {
+            InvokeReloadProgress(state->m_ProgressCallback, done, total);
+        }
+
+        if (finished)
+        {
+            // Context-owned graphics state was already restored in StartResourceReload (it must
+            // precede the resource re-uploads); every GPU object is back now, so resume rendering.
+            context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_CONTEXT_LOST;
+
+            dmScript::LuaCallbackInfo* finish   = state->m_FinishCallback;
+            dmScript::LuaCallbackInfo* progress = state->m_ProgressCallback;
+
+            // Clear state before invoking the finish callback so it may start another reload if desired.
+            context->m_ResourceReload = 0;
+            dmResource::DeleteReloadJob(state->m_Job);
+            delete state;
+
+            InvokeReloadFinish(finish);
+
+            if (finish)
+            {
+                dmScript::DestroyCallback(finish);
+            }
+            if (progress)
+            {
+                dmScript::DestroyCallback(progress);
+            }
+        }
+    }
+
     void SetupContextEventCallback(void* context, ContextEventCallback callback)
     {
         PlatformSetupContextEventCallback(context, callback);
+    }
+
+    static void SetContextLost(RenderContext* render_context, bool lost)
+    {
+        dmAtomicStoreRelease32(&render_context->m_IsContextLost, lost ? 1 : 0);
+        dmGraphics::SetContextLost(render_context->m_GraphicsContext, lost);
+        if (render_context->m_GraphicsService)
+        {
+            SetGraphicsServiceContextLost(render_context->m_GraphicsService, lost);
+        }
     }
 
     void OnContextEvent(void* context, RenderContextEvent event_type)
@@ -2173,23 +2371,33 @@ namespace dmRender
         RenderContext* render_context = (RenderContext*)context;
         if (event_type == dmRender::CONTEXT_LOST)
         {
-            dmAtomicStoreRelease32(&render_context->m_IsContextLost, 1);
-            if (render_context->m_GraphicsService)
-            {
-                SetGraphicsServiceContextLost(render_context->m_GraphicsService, true);
-            }
+            SetContextLost(render_context, true);
 
-            SetRenderPause(render_context, 1u);
+            // A reload in flight recreates into the lost context; the restore starts a new one.
+            CancelResourceReload(render_context);
+            render_context->m_RenderPauseReasons |= RENDER_PAUSE_REASON_CONTEXT_LOST;
             dmGraphics::InvalidateGraphicsHandles(render_context->m_GraphicsContext);
+            // A loss before the reload of the previous restore began repeats nothing to the native listener
+            if (render_context->m_ContextEventListener && !render_context->m_ContextLostNotified)
+            {
+                render_context->m_ContextEventListener(render_context->m_ContextEventListenerUserData, CONTEXT_LOST);
+            }
+            render_context->m_ContextLostNotified = 1;
+            // NOTE: the matching CONTEXT_RESTORED is dispatched when the reload begins, once the
+            // context is actually safe to use again, not at the raw platform restore event.
         }
         else if (event_type == dmRender::CONTEXT_RESTORED)
         {
-            // Allow resource rebuilding before drawing is explicitly resumed.
-            dmAtomicStoreRelease32(&render_context->m_IsContextLost, 0);
-            if (render_context->m_GraphicsService)
+            if (dmAtomicLoadAcquire32(&render_context->m_IsContextLost))
             {
-                SetGraphicsServiceContextLost(render_context->m_GraphicsService, false);
+                // Updates keep running while the context is lost, and objects created or uploaded then
+                // got names of the lost context (WebGL hands out invalidated objects). Drop them too, so
+                // they are created again on the restored context.
+                dmGraphics::InvalidateGraphicsHandles(render_context->m_GraphicsContext);
             }
+
+            // Allow resource rebuilding before drawing is explicitly resumed.
+            SetContextLost(render_context, false);
         }
 
         if (render_context->m_Recording.m_CallbackInfo != 0x0)
@@ -2215,14 +2423,58 @@ namespace dmRender
         }
     }
 
+    void UpdateContextEvents(HRenderContext context)
+    {
+        switch (dmGraphics::PollContextEvent(context->m_GraphicsContext))
+        {
+            case dmGraphics::CONTEXT_EVENT_LOST:
+            {
+                OnContextEvent(context, CONTEXT_LOST);
+                break;
+            }
+            case dmGraphics::CONTEXT_EVENT_RESTORED:
+            {
+                OnContextEvent(context, CONTEXT_RESTORED);
+                break;
+            }
+            default:
+            {
+                break;
+            }
+        }
+    }
+
+    void SetRenderContextEventListener(HRenderContext context, RenderContextEventListener listener, void* user_data)
+    {
+        context->m_ContextEventListener = listener;
+        context->m_ContextEventListenerUserData = user_data;
+    }
+
+    uint32_t GetGraphicsContextVersion(HRenderContext context)
+    {
+        return context->m_GraphicsContextVersion;
+    }
+
     void SetRenderPause(HRenderContext context, uint8_t is_paused)
     {
-        context->m_IsRenderPaused = is_paused;
+        if (is_paused)
+        {
+            context->m_RenderPauseReasons |= RENDER_PAUSE_REASON_MANUAL;
+            return;
+        }
+
+        context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_MANUAL;
+        // Resuming after a restore without render.reload_resources() is still allowed, but not while the context is lost
+        if (!dmAtomicLoadAcquire32(&context->m_IsContextLost))
+        {
+            context->m_RenderPauseReasons &= ~RENDER_PAUSE_REASON_CONTEXT_LOST;
+        }
     }
 
     bool IsRenderPaused(HRenderContext context)
     {
-        return context->m_IsRenderPaused;
+        // A reload in progress pauses too, so that partially reloaded resources are never drawn
+        return context->m_RenderPauseReasons != 0 || context->m_ResourceReload != 0;
     }
 
 }

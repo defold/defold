@@ -38,6 +38,8 @@ uint32_t FontCacheEffect(FontEffectCache* cache, const FontEffectRecord& record,
 
 // Uploads accumulated changes before drawing any vertices that reference them.
 void FontUploadEffects(FontEffectCache* cache);
+// Makes the next FontUploadEffects upload all records again, e.g. after the graphics context was lost.
+void FontInvalidateEffectTexture(FontEffectCache* cache);
 // Returns the texture owned by the cache; the caller must not delete it.
 dmGraphics::HTexture FontGetEffectTexture(FontEffectCache* cache);
 // Includes the CPU cache and its graphics texture.

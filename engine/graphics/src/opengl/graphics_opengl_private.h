@@ -63,6 +63,8 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
+        // Size of each level's last full upload (layers or depth in m_Extent), valid where the mask is set
+        struct LevelSize { uint16_t m_Width; uint16_t m_Height; uint16_t m_Extent; } m_AllocatedLevelSizes[16];
     };
 
     struct OpenGLTextureBinding
@@ -119,12 +121,14 @@ namespace dmGraphics
     struct OpenGLUniformBuffer
     {
         UniformBuffer m_BaseUniformBuffer;
+        uint8_t*      m_Data; // Written content, uploaded again after a lost context
         HOpenglID     m_Id;
     };
 
     struct OpenGLStorageBuffer
     {
         StorageBuffer m_BaseStorageBuffer;
+        uint8_t*      m_Data; // Android only: content uploaded from the CPU, uploaded again after a lost context
         HOpenglID     m_Id;
     };
 
@@ -155,6 +159,9 @@ namespace dmGraphics
         dmArray<OpenGLScratchUniformBuffer> m_UniformBuffers;
         dmArray<uint32_t>                  m_StorageBufferBindings;
         Type                                m_TextureUnitTypes[DM_MAX_TEXTURE_UNITS];
+        // The GL handles generation it was linked in. A program created while the context was lost is described from
+        // the shader reflection, and one invalidated with the context keeps its old reflection, until its reload.
+        uint32_t                            m_LinkedGeneration;
     };
 
     /*
@@ -212,6 +219,7 @@ namespace dmGraphics
         // Counter to keep track of various modifications. Used for cache flush etc
         // Version zero is never used
         uint32_t                m_ModificationVersion;
+        uint32_t                m_GLHandlesGeneration;
         uint32_t                m_IndexBufferFormatSupport;
         uint32_t                m_DepthBufferBits;
         uint32_t                m_FrameBufferInvalidateBits;
@@ -243,6 +251,8 @@ namespace dmGraphics
         uint32_t                m_RGB8ETC2Support                  : 1;
         uint32_t                m_3DTextureSupport                 : 1;
         uint32_t                m_BlendEquationMinMaxSupport       : 1;
+        // A restored context starts from the GL defaults, not from the last applied state
+        uint32_t                m_PipelineStateUnknown             : 1;
     };
 }
 #endif // __GRAPHICS_DEVICE_OPENGL__

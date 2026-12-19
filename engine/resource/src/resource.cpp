@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include <assert.h>
+#include <algorithm>
 
 #ifdef __linux__
 #include <limits.h>
@@ -286,7 +287,13 @@ static Result AddBuiltinMount(HFactory factory, NewFactoryParams* params)
         return RESULT_NOT_LOADED;
     }
 
-    dmResourceMounts::AddMount(factory->m_Mounts, dmHashString64("_builtin"), factory->m_BuiltinMount, -5);
+    // Below the game archive (_base, -10). The builtins archive stays mounted after startup
+    // (dmengine.unload_builtins defaults to 0) so that its resources can be read again after a lost
+    // graphics context. Above the game archive, the copies built together with the engine would shadow
+    // the game's own builds of the same paths: the /builtins/ files, and the shader programs, whose paths
+    // hash the shader sources, so project materials that reuse builtin shaders are affected too.
+    // This way it only serves the files the game archive lacks.
+    dmResourceMounts::AddMount(factory->m_Mounts, dmHashString64("_builtin"), factory->m_BuiltinMount, -20);
     return RESULT_OK;
 }
 
@@ -1105,11 +1112,22 @@ static Result DestroyPreviousResource(HFactory factory, ResourceDescriptor* rd)
     return result;
 }
 
+static void GetLoadedResourcePath(HFactory factory, dmhash_t name_hash, char* buffer, uint32_t buffer_size)
+{
+    if (!GetResourceLoadPath(GetLoadContext(factory), name_hash, buffer, buffer_size))
+    {
+        dmStrlCpy(buffer, dmHashReverseSafe64(name_hash), buffer_size);
+    }
+}
+
 // Keep callbacks under scheduler ownership, with table locks only around lookup
 // and publication. Recreate may synchronously load a new dependency on any caller.
-static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor)
+// With restore_version set, the GPU data is restored in place from the unchanged original bytes. Returns RESULT_OK
+// without restoring anything if the resource with that version was released or replaced.
+static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, const uint16_t* restore_version)
 {
-    RecreateContext* recreate = BeginResourceRecreate(GetLoadContext(factory), path_hash);
+    const bool graphics_restore = restore_version != 0;
+    RecreateContext* recreate = BeginResourceRecreate(GetLoadContext(factory), path_hash, graphics_restore);
     if (!recreate)
     {
         if (out_descriptor)
@@ -1121,6 +1139,10 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
     {
         DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
         rd = factory->m_Resources->Get(path_hash);
+        if (rd && graphics_restore && (rd->m_Version != *restore_version || rd->m_CreatedFromMemory))
+        {
+            rd = 0;
+        }
         if (rd)
         {
             IncRef(factory, rd);
@@ -1136,7 +1158,14 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
             CommitResourceRecreate(recreate, RESULT_RESOURCE_NOT_FOUND, 0);
         }
         EndResourceRecreate(recreate);
-        return RESULT_RESOURCE_NOT_FOUND;
+        return graphics_restore ? RESULT_OK : RESULT_RESOURCE_NOT_FOUND;
+    }
+
+    // Release builds have no reload filename table, so take the path the loader kept
+    char restore_name[RESOURCE_PATH_MAX];
+    if (graphics_restore)
+    {
+        GetLoadedResourcePath(factory, path_hash, restore_name, sizeof(restore_name));
     }
 
     ResourceType* resource_type = descriptor.m_ResourceType;
@@ -1148,6 +1177,11 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
     {
         uint32_t preload_size = ResourceTypeIsStreaming(resource_type) ? ResourceTypeGetPreloadSize(resource_type) : RESOURCE_INVALID_PRELOAD_SIZE;
         result = LoadResourceToBuffer(factory, filename, filename, preload_size, &resource_size, &buffer_size, &buffer);
+        data = buffer.Begin();
+    }
+    else if (result == RESULT_OK && graphics_restore)
+    {
+        result = LoadResourceToBuffer(factory, restore_name, restore_name, RESOURCE_INVALID_PRELOAD_SIZE, &resource_size, &buffer_size, &buffer);
         data = buffer.Begin();
     }
     if (result == RESULT_OK)
@@ -1162,8 +1196,9 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
         params.m_FileSize = resource_size;
         params.m_IsBufferPartial = buffer_size != resource_size;
         params.m_Resource = &descriptor;
-        params.m_Filename = filename;
+        params.m_Filename = graphics_restore ? restore_name : filename;
         params.m_FilenameHash = path_hash;
+        params.m_IsGraphicsRestore = graphics_restore;
         descriptor.m_PrevResource = 0;
         {
             DM_PROFILE("ResourceRecreate");
@@ -1185,7 +1220,7 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
             rd->m_Resource = descriptor.m_Resource;
             rd->m_PrevResource = descriptor.m_PrevResource;
             rd->m_ResourceSize = descriptor.m_ResourceSize;
-            if (filename)
+            if (filename || graphics_restore)
             {
                 rd->m_Version = IncreaseVersion(factory);
                 rd->m_ResourceSizeOnDisc = buffer_size;
@@ -1195,7 +1230,9 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
     }
     if (result == RESULT_OK)
     {
-        if (factory->m_ResourceReloadedCallbacks)
+        // A graphics restore does not notify reload listeners: they are unavailable in release builds and
+        // component correctness relies on the graphics handle indirection, not on reload notifications.
+        if (factory->m_ResourceReloadedCallbacks && !graphics_restore)
         {
             for (uint32_t i = 0; i < factory->m_ResourceReloadedCallbacks->Size(); ++i)
             {
@@ -1238,7 +1275,7 @@ void EndResourceMutation(HFactory factory)
     }
 }
 
-static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor)
+static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const char* filename, const void* data, uint32_t data_size, const void* message, HResourceDescriptor* out_descriptor, const uint16_t* restore_version)
 {
     Result result = BeginResourceMutation(factory);
     if (result != RESULT_OK)
@@ -1253,7 +1290,7 @@ static Result DoRecreateResource(HFactory factory, dmhash_t path_hash, const cha
 
     // Keep nested loads, reload callbacks and old-resource destruction inside the
     // scope. Enter before taking scheduler ownership so external readers can finish.
-    result = RecreateResource(factory, path_hash, filename, data, data_size, message, out_descriptor);
+    result = RecreateResource(factory, path_hash, filename, data, data_size, message, out_descriptor, restore_version);
     EndResourceMutation(factory);
     return result;
 }
@@ -1263,7 +1300,7 @@ Result ReloadResource(HFactory factory, const char* name, HResourceDescriptor* o
     char canonical_path[RESOURCE_PATH_MAX];
     GetCanonicalPath(name, canonical_path, sizeof(canonical_path));
     dmResourceMounts::InvalidateFileCache(factory->m_Mounts, dmHashString64(canonical_path), canonical_path);
-    Result result = DoRecreateResource(factory, dmHashString64(canonical_path), name, 0, 0, 0, out_descriptor);
+    Result result = DoRecreateResource(factory, dmHashString64(canonical_path), name, 0, 0, 0, out_descriptor, 0);
 
     switch (result)
     {
@@ -1291,19 +1328,114 @@ Result ReloadResource(HFactory factory, const char* name, HResourceDescriptor* o
     return result;
 }
 
+struct ReloadItem
+{
+    dmhash_t m_NameHash;
+    uint16_t m_Version;
+    uint8_t  m_Order;
+};
+
+struct ReloadJob
+{
+    HFactory            m_Factory;
+    dmArray<ReloadItem> m_Items; // sorted by m_Order
+    uint32_t            m_Done;
+    uint32_t            m_TypeFlag;
+};
+
+static void CollectReloadItem(ReloadJob* job, const dmhash_t* name_hash, ResourceDescriptor* rd)
+{
+    const ResourceType* type = rd->m_ResourceType;
+    // A resource created from memory has no bytes in any mount to read again
+    if (!(type->m_Flags & job->m_TypeFlag) || rd->m_CreatedFromMemory)
+    {
+        return;
+    }
+    if (job->m_Items.Full())
+    {
+        job->m_Items.OffsetCapacity(64);
+    }
+    ReloadItem item = { *name_hash, rd->m_Version, type->m_GraphicsRestoreOrder };
+    job->m_Items.Push(item);
+}
+
+static bool CompareReloadItems(const ReloadItem& a, const ReloadItem& b)
+{
+    return a.m_Order < b.m_Order;
+}
+
+HReloadJob ReloadResourcesWithFlag(HFactory factory, ResourceTypeFlag type_flag)
+{
+    ReloadJob* job  = new ReloadJob();
+    job->m_Factory  = factory;
+    job->m_Done     = 0;
+    job->m_TypeFlag = type_flag;
+    {
+        DM_MUTEX_SCOPED_LOCK(factory->m_LoadMutex);
+        factory->m_Resources->Iterate<>(&CollectReloadItem, job);
+    }
+    std::sort(job->m_Items.Begin(), job->m_Items.End(), CompareReloadItems);
+    return job;
+}
+
+bool UpdateReloadJob(HReloadJob job, uint64_t budget_us, uint32_t* done, uint32_t* total)
+{
+    const uint64_t start = dmTime::GetMonotonicTime();
+    const uint32_t count = job->m_Items.Size();
+    while (job->m_Done < count)
+    {
+        const ReloadItem& item = job->m_Items[job->m_Done];
+        Result result = DoRecreateResource(job->m_Factory, item.m_NameHash, 0, 0, 0, 0, 0, &item.m_Version);
+        if (result == RESULT_PENDING)
+        {
+            // Another recreate of this resource is in flight, retry it in the next update
+            break;
+        }
+        // A failed resource doesn't stop the rest
+        if (result != RESULT_OK)
+        {
+            char path[RESOURCE_PATH_MAX];
+            GetLoadedResourcePath(job->m_Factory, item.m_NameHash, path, sizeof(path));
+            if (result == RESULT_RESOURCE_NOT_FOUND)
+            {
+                dmLogWarning("Skipped resource %s during context restore: it isn't in any mount. Mount the archive it was loaded from before render.reload_resources().", path);
+            }
+            else
+            {
+                dmLogWarning("Failed to recreate resource %s during context restore (%s)", path, ResultToString(result));
+            }
+        }
+        ++job->m_Done;
+
+        if (dmTime::GetMonotonicTime() - start >= budget_us)
+        {
+            break;
+        }
+    }
+
+    *done  = job->m_Done;
+    *total = count;
+    return job->m_Done == count;
+}
+
+void DeleteReloadJob(HReloadJob job)
+{
+    delete job;
+}
+
 Result SetResource(HFactory factory, uint64_t hashed_name, void* data, uint32_t datasize)
 {
     DM_PROFILE(__FUNCTION__);
     assert(data);
     assert(datasize > 0);
-    return DoRecreateResource(factory, hashed_name, 0, data, datasize, 0, 0);
+    return DoRecreateResource(factory, hashed_name, 0, data, datasize, 0, 0, 0);
 }
 
 Result SetResource(HFactory factory, uint64_t hashed_name, void* message)
 {
     DM_PROFILE(__FUNCTION__);
     assert(message);
-    return DoRecreateResource(factory, hashed_name, 0, 0, 0, message, 0);
+    return DoRecreateResource(factory, hashed_name, 0, 0, 0, message, 0, 0);
 }
 
 Result GetType(HFactory factory, void* resource, HResourceType* type)

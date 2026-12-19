@@ -59,6 +59,9 @@ struct ResourceDescriptor
     uint32_t        m_ResourceSizeOnDisc;
     uint32_t        m_ReferenceCount;
     uint16_t        m_Version;
+    // Created via CreateResource() from an in-memory buffer: there are no source bytes in any
+    // mount, so the resource can't be read again (e.g. by a reload job).
+    uint8_t         m_CreatedFromMemory : 1;
 
     dmResource::LoadTimings m_LoadTimings;
 };
@@ -73,6 +76,8 @@ struct ResourceType
     dmhash_t            m_ExtensionHash;
     const char*         m_Extension; // The suffix, without the '.'
     void*               m_Context;
+    uint8_t             m_Flags;                // ResourceTypeFlag
+    uint8_t             m_GraphicsRestoreOrder; // Only with RESOURCE_TYPE_FLAG_GRAPHICS
     FResourcePreload    m_PreloadFunction;
     FResourceCreate     m_CreateFunction;
     FResourcePostCreate m_PostCreateFunction;
@@ -150,12 +155,16 @@ namespace dmResource
     // Recreate owns callback scheduling until End. Commit replaces dependencies
     // on success and restores the previous graph on failure, under the factory
     // table lock before notifications, allowing pending PostCreate to proceed.
+    // With keep_dependencies, a successful commit also keeps the previous dependencies,
+    // for a recreate that keeps the resource's references (a graphics context restore).
     // End releases pins outside table locks. Begin returns null during PostCreate
     // or an ongoing recreation, including notifications and previous-resource destruction.
-    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path);
+    RecreateContext* BeginResourceRecreate(LoadContext* context, dmhash_t path, bool keep_dependencies);
     void CommitResourceRecreate(RecreateContext* recreate, Result result, const ResourceDescriptor* descriptor);
     void EndResourceRecreate(RecreateContext* recreate);
     Result RecordResourceLoadGet(LoadContext* context, dmhash_t path);
+    // The canonical path of a resource the loader has a node for, also without the reload filename table
+    bool GetResourceLoadPath(LoadContext* context, dmhash_t path, char* buffer, uint32_t buffer_size);
     Result LoadResourceSync(HFactory factory, const char* path, HResourceType type, const void* data, uint32_t size, uint32_t file_size, bool provided, void** resource);
 
     // load with default internal buffer and its management, returns buffer ptr in 'buffer'

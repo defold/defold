@@ -276,8 +276,11 @@ namespace dmRender
     CacheGlyph* AddGlyphToCache(HFontMap font_map, uint32_t frame, uint64_t glyph_key, FontGlyph* glyph, int32_t g_offset_y);
 
     /** Checks if the glyph cache texture needs to be updated
+     * @param font_map [type: HFontMap] Font map handle
+     * @param graphics_context_version [type: uint32_t] See #GetGraphicsContextVersion(). The glyph cache and the text
+     * effect records are uploaded again when it changes.
      */
-    void UpdateCacheTexture(HFontMap font_map);
+    void UpdateCacheTexture(HFontMap font_map, uint32_t graphics_context_version);
 
     /** Get the font collection
      * @name GetFontCollection

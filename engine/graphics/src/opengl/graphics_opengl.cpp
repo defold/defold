@@ -223,6 +223,8 @@ namespace dmGraphics
 {
     using namespace dmVMath;
 
+    static const char* BASE_OUTPUT_NAME = "_DMENGINE_GENERATED_gl_FragColor";
+
     #define TO_STR_CASE(x) case x: return #x;
     static const char* GetGLErrorLiteral(GLint err)
     {
@@ -250,6 +252,12 @@ namespace dmGraphics
 
 // We use defines here so that we get a callstack from the correct function
 
+// The graphics context can be lost while a frame is still in flight (WebGL, GL_KHR_robustness):
+// GL then reports one of these codes and every call is a no-op until the context is restored —
+// not a programming error, so don't assert on it.
+#define DMGRAPHICS_GL_ERROR_CONTEXT_LOST       0x0507
+#define DMGRAPHICS_GL_ERROR_CONTEXT_LOST_WEBGL 0x9242
+
 #if !defined(ANDROID)
 
 #define CHECK_GL_ERROR \
@@ -258,8 +266,12 @@ namespace dmGraphics
             GLint err = glGetError(); \
             if (err != 0) \
             { \
-                LogGLError(err, __FUNCTION__, __LINE__); \
-                assert(0); \
+                if (err == DMGRAPHICS_GL_ERROR_CONTEXT_LOST || err == DMGRAPHICS_GL_ERROR_CONTEXT_LOST_WEBGL) { \
+                    dmLogWarning("OpenGL context lost (%s:%d)", __FUNCTION__, __LINE__); \
+                } else { \
+                    LogGLError(err, __FUNCTION__, __LINE__); \
+                    assert(0); \
+                } \
             } \
         } \
     }
@@ -438,6 +450,21 @@ static void LogFrameBufferError(GLenum status)
     }
 }
 
+// The graphics context can be lost while a frame is still in flight (WebGL dispatches the loss
+// event only after the current tick, so the engine renders up to one full frame on an already
+// lost context). Every GL call is a no-op then and framebuffer status queries fail — that is
+// not a programming error, so the asserting validation macros below must stand down for it.
+// Mirrors the Android surface-destroyed handling in CHECK_GL_ERROR.
+static inline bool IsNativeContextLost()
+{
+#if defined(__EMSCRIPTEN__)
+    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE ctx = emscripten_webgl_get_current_context();
+    return ctx == 0 || emscripten_is_webgl_context_lost(ctx);
+#else
+    return false;
+#endif
+}
+
 #if !defined(ANDROID)
 
 #define CHECK_GL_FRAMEBUFFER_ERROR \
@@ -445,8 +472,15 @@ static void LogFrameBufferError(GLenum status)
         GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER); \
         if (status != GL_FRAMEBUFFER_COMPLETE) \
         { \
-            LogFrameBufferError(status);\
-            assert(false);\
+            if (status == 0 || IsNativeContextLost()) \
+            { \
+                dmLogWarning("glCheckFramebufferStatus failed (graphics context lost)"); \
+            } \
+            else \
+            { \
+                LogFrameBufferError(status);\
+                assert(false);\
+            } \
         } \
     } \
 
@@ -624,6 +658,149 @@ static void LogFrameBufferError(GLenum status)
         }
         context->m_GLHandlesData.m_FreeIndexes.Push(idx);
     }
+
+    static inline void SetGLHandle(OpenGLContext* context, HOpenglID idx, GLuint handle)
+    {
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_GLHandlesData.m_Mutex);
+        context->m_GLHandlesData.m_AllGLHandles[idx] = handle;
+    }
+
+    // Phase A of context-loss recovery: if the GL object name behind an existing handle slot was
+    // invalidated (set to 0 by OpenGLInvalidateGraphicsHandles), generate a fresh GL name into the
+    // SAME slot so the engine-visible HOpenglID/HAssetHandle stays stable. Returns the valid GL name.
+    static inline GLuint EnsureGLTexture(OpenGLContext* context, HOpenglID idx)
+    {
+        GLuint handle = GetGLHandle(context, idx);
+        if (handle == 0)
+        {
+            glGenTextures(1, &handle);
+            SetGLHandle(context, idx, handle);
+        }
+        return handle;
+    }
+
+    static inline GLuint EnsureGLBuffer(OpenGLContext* context, HOpenglID idx)
+    {
+        GLuint handle = GetGLHandle(context, idx);
+        if (handle == 0)
+        {
+            glGenBuffersARB(1, &handle);
+            SetGLHandle(context, idx, handle);
+        }
+        return handle;
+    }
+
+    static inline GLuint EnsureGLRenderbuffer(OpenGLContext* context, HOpenglID idx)
+    {
+        GLuint handle = GetGLHandle(context, idx);
+        if (handle == 0)
+        {
+            glGenRenderbuffers(1, &handle);
+            SetGLHandle(context, idx, handle);
+        }
+        return handle;
+    }
+
+    static inline GLuint EnsureGLFramebuffer(OpenGLContext* context, HOpenglID idx)
+    {
+        GLuint handle = GetGLHandle(context, idx);
+        if (handle == 0)
+        {
+            glGenFramebuffers(1, &handle);
+            SetGLHandle(context, idx, handle);
+        }
+
+        return handle;
+    }
+
+    // Returns 0 without vertex array object support
+    static inline GLuint EnsureGLVertexArray(OpenGLContext* context, HOpenglID idx)
+    {
+        GLuint handle = GetGLHandle(context, idx);
+        if (handle == 0 && glGenVertexArrays)
+        {
+            glGenVertexArrays(1, &handle);
+            SetGLHandle(context, idx, handle);
+        }
+
+        return handle;
+    }
+
+    // Uniform buffers have no resource to reload them from, so a regenerated buffer is filled
+    // with the content last written to it. A name made while the context is lost is dropped by
+    // the restore, and the buffer is filled again on the restored context.
+    static GLuint EnsureGLUniformBuffer(OpenGLContext* context, OpenGLUniformBuffer* ubo)
+    {
+        GLuint handle = GetGLHandle(context, ubo->m_Id);
+        if (handle == 0)
+        {
+            glGenBuffers(1, &handle);
+            if (handle != 0)
+            {
+                SetGLHandle(context, ubo->m_Id, handle);
+                glBindBuffer(GL_UNIFORM_BUFFER, handle);
+                glBufferData(GL_UNIFORM_BUFFER, ubo->m_BaseUniformBuffer.m_Size, ubo->m_Data, GL_STATIC_DRAW);
+                glBindBuffer(GL_UNIFORM_BUFFER, 0);
+            }
+        }
+        return handle;
+    }
+
+    static void ApplySamplerState(OpenGLContext* context, const OpenGLTexture* texture);
+
+#if defined(__EMSCRIPTEN__)
+    // Enables all official WebGL extensions on the current context. Called at initialization,
+    // and again after a lost WebGL context has been restored: extension objects returned by
+    // getExtension() are invalidated together with the lost context, and emscripten caches them
+    // in closures on the GL context at creation time (GL.initExtensions is one-shot), so they
+    // must be re-enabled explicitly — otherwise VAO/instancing (WebGL1) and compressed texture
+    // formats stay dead after the restore. emscripten_webgl_enable_extension re-fetches the
+    // extension object unconditionally.
+    static void OpenGLEnableWebGLExtensions()
+    {
+        EMSCRIPTEN_WEBGL_CONTEXT_HANDLE emscripten_ctx = emscripten_webgl_get_current_context();
+        assert(emscripten_ctx != 0 && "Unable to get GL context from emscripten.");
+
+        // These are all the available official webgl extensions, taken from this list:
+        // https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/Using_Extensions
+        emscripten_webgl_enable_extension(emscripten_ctx, "ANGLE_instanced_arrays");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_blend_minmax");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_color_buffer_float");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_color_buffer_half_float");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_disjoint_timer_query");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_float_blend");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_frag_depth");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_shader_texture_lod");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_sRGB");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_compression_bptc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_compression_rgtc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_filter_anisotropic");
+        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_norm16");
+        emscripten_webgl_enable_extension(emscripten_ctx, "KHR_parallel_shader_compile");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_element_index_uint");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_fbo_render_mipmap");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_standard_derivatives");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_float");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_float_linear");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_half_float");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_half_float_linear");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OES_vertex_array_object");
+        emscripten_webgl_enable_extension(emscripten_ctx, "OVR_multiview2");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_color_buffer_float");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_astc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_etc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_etc1");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_pvrtc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_s3tc");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_s3tc_srgb");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_debug_renderer_info");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_debug_shaders");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_depth_texture");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_draw_buffers");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_lose_context");
+        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_multi_draw");
+    }
+#endif
 
 
     OpenGLContext::OpenGLContext(const ContextParams& params)
@@ -823,7 +1000,8 @@ static void LogFrameBufferError(GLenum status)
             ps_dirty.m_StencilEnabled   = 0;
         }
 
-        #define HAS_CHANGED(name) (ps_applied.name != ps_dirty.name)
+        const bool apply_all = context->m_PipelineStateUnknown;
+        #define HAS_CHANGED(name) (apply_all || ps_applied.name != ps_dirty.name)
 
         // Enable/disable fixed pipeline states that are tracked in PipelineState
         if (HAS_CHANGED(m_DepthTestEnabled))
@@ -989,7 +1167,7 @@ static void LogFrameBufferError(GLenum status)
         }
 
         // Scissor rectangle
-        if (memcmp(context->m_ScissorRect, context->m_ScissorRectDirty, sizeof(context->m_ScissorRect)) != 0)
+        if (apply_all || memcmp(context->m_ScissorRect, context->m_ScissorRectDirty, sizeof(context->m_ScissorRect)) != 0)
         {
             glScissor((GLint) context->m_ScissorRectDirty[0],
                       (GLint) context->m_ScissorRectDirty[1],
@@ -1001,6 +1179,7 @@ static void LogFrameBufferError(GLenum status)
         }
 
         ps_applied = ps_dirty;
+        context->m_PipelineStateUnknown = 0;
 
         #undef HAS_CHANGED
     }
@@ -1554,47 +1733,7 @@ static void LogFrameBufferError(GLenum status)
 #endif
 
 #if defined(__EMSCRIPTEN__)
-        EMSCRIPTEN_WEBGL_CONTEXT_HANDLE emscripten_ctx = emscripten_webgl_get_current_context();
-        assert(emscripten_ctx != 0 && "Unable to get GL context from emscripten.");
-
-        // These are all the available official webgl extensions, taken from this list:
-        // https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/Using_Extensions
-        emscripten_webgl_enable_extension(emscripten_ctx, "ANGLE_instanced_arrays");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_blend_minmax");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_color_buffer_float");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_color_buffer_half_float");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_disjoint_timer_query");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_float_blend");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_frag_depth");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_shader_texture_lod");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_sRGB");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_compression_bptc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_compression_rgtc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_filter_anisotropic");
-        emscripten_webgl_enable_extension(emscripten_ctx, "EXT_texture_norm16");
-        emscripten_webgl_enable_extension(emscripten_ctx, "KHR_parallel_shader_compile");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_element_index_uint");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_fbo_render_mipmap");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_standard_derivatives");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_float");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_float_linear");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_half_float");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_texture_half_float_linear");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OES_vertex_array_object");
-        emscripten_webgl_enable_extension(emscripten_ctx, "OVR_multiview2");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_color_buffer_float");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_astc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_etc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_etc1");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_pvrtc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_s3tc");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_compressed_texture_s3tc_srgb");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_debug_renderer_info");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_debug_shaders");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_depth_texture");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_draw_buffers");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_lose_context");
-        emscripten_webgl_enable_extension(emscripten_ctx, "WEBGL_multi_draw");
+        OpenGLEnableWebGLExtensions();
 #endif
 
     #if !(defined(__EMSCRIPTEN__) || defined(GL_ES_VERSION_2_0))
@@ -2167,12 +2306,8 @@ static void LogFrameBufferError(GLenum status)
             }
         }
 
-        if (glGenVertexArrays)
-        {
-            GLuint handle;
-            glGenVertexArrays(1, &handle);
-            context->m_GlobalVAO = AddNewGLHandle(context, handle);
-        }
+        context->m_GlobalVAO = AddNewGLHandle(context, 0);
+        EnsureGLVertexArray(context, context->m_GlobalVAO);
 
         SetSwapInterval(_context, params.m_SwapInterval);
 
@@ -2380,14 +2515,11 @@ static void LogFrameBufferError(GLenum status)
         ubo->m_BaseUniformBuffer.m_Size         = size;
         ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
+        ubo->m_Data                             = (uint8_t*) calloc(size, 1);
+        ubo->m_Id                               = AddNewGLHandle(context, 0);
 
-        GLuint buffer_handle = 0;
-        glGenBuffers(1, &buffer_handle);
-        ubo->m_Id = AddNewGLHandle(context, buffer_handle);
+        EnsureGLUniformBuffer(context, ubo);
         CHECK_GL_ERROR;
-
-        // Clear out UBO first
-        SetUniformBuffer(_context, (HUniformBuffer) ubo, 0, size, 0);
 
         return (HUniformBuffer) ubo;
     }
@@ -2398,17 +2530,31 @@ static void LogFrameBufferError(GLenum status)
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
         assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
 
-        GLuint handle = GetGLHandle(context, ubo->m_Id);
+        if (data)
+        {
+            memcpy(ubo->m_Data + offset, data, size);
+        }
+        else
+        {
+            memset(ubo->m_Data + offset, 0, size);
+        }
 
-        glBindBuffer(GL_UNIFORM_BUFFER, handle);
+        // A regenerated buffer is filled with the whole content, this write included
+        if (GetGLHandle(context, ubo->m_Id) == 0)
+        {
+            EnsureGLUniformBuffer(context, ubo);
+            return;
+        }
+
+        glBindBuffer(GL_UNIFORM_BUFFER, GetGLHandle(context, ubo->m_Id));
         if (size < ubo->m_BaseUniformBuffer.m_Size)
         {
-            glBufferSubDataARB(GL_UNIFORM_BUFFER, offset, size, data);
+            glBufferSubDataARB(GL_UNIFORM_BUFFER, offset, size, ubo->m_Data + offset);
             CHECK_GL_ERROR;
         }
         else
         {
-            glBufferData(GL_UNIFORM_BUFFER, size, data, GL_STATIC_DRAW);
+            glBufferData(GL_UNIFORM_BUFFER, size, ubo->m_Data, GL_STATIC_DRAW);
         }
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
@@ -2453,8 +2599,60 @@ static void LogFrameBufferError(GLenum status)
         GLuint handle = GetGLHandle(context, ubo->m_Id);
         glDeleteBuffersARB(1, &handle);
         CleanupGLHandle(context, ubo->m_Id);
+        free(ubo->m_Data);
         delete ubo;
     }
+
+#if defined(GL_SHADER_STORAGE_BUFFER)
+    // Storage buffers have no resource to reload them from, so on Android the content uploaded from the
+    // CPU is kept, to fill a buffer regenerated after a lost context. Other platforms don't keep the copy,
+    // and a regenerated buffer is empty there. Content written by shaders is not read back.
+    static void KeepStorageBufferData(OpenGLStorageBuffer* buffer, uint32_t offset, uint32_t size, const void* data, bool replace)
+    {
+    #if defined(ANDROID)
+        if (replace)
+        {
+            buffer->m_Data = (uint8_t*) realloc(buffer->m_Data, size);
+        }
+
+        if (data)
+        {
+            memcpy(buffer->m_Data + offset, data, size);
+        }
+        else
+        {
+            memset(buffer->m_Data + offset, 0, size);
+        }
+
+    #else
+        (void) buffer;
+        (void) offset;
+        (void) size;
+        (void) data;
+        (void) replace;
+    #endif
+    }
+
+    // Returns 0 while the context is still lost
+    static GLuint EnsureGLStorageBuffer(OpenGLContext* context, OpenGLStorageBuffer* buffer)
+    {
+        GLuint handle = GetGLHandle(context, buffer->m_Id);
+        if (handle == 0)
+        {
+            glGenBuffersARB(1, &handle);
+            if (handle != 0)
+            {
+                SetGLHandle(context, buffer->m_Id, handle);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
+                glBufferData(GL_SHADER_STORAGE_BUFFER, buffer->m_BaseStorageBuffer.m_Size, buffer->m_Data, GetOpenGLBufferUsage(buffer->m_BaseStorageBuffer.m_Usage));
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            }
+        }
+
+        return handle;
+    }
+
+#endif
 
     static HStorageBuffer OpenGLNewStorageBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
@@ -2463,6 +2661,8 @@ static void LogFrameBufferError(GLenum status)
         OpenGLStorageBuffer* storage_buffer = new OpenGLStorageBuffer();
         storage_buffer->m_BaseStorageBuffer.m_Size = size;
         storage_buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
+        storage_buffer->m_Data = 0;
+        KeepStorageBufferData(storage_buffer, 0, size, data, true);
 
         GLuint handle = 0;
         glGenBuffersARB(1, &handle);
@@ -2512,6 +2712,7 @@ static void LogFrameBufferError(GLenum status)
         GLuint handle = GetGLHandle(context, buffer->m_Id);
         glDeleteBuffersARB(1, &handle);
         CleanupGLHandle(context, buffer->m_Id);
+        free(buffer->m_Data);
         delete buffer;
     }
 
@@ -2522,6 +2723,7 @@ static void LogFrameBufferError(GLenum status)
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
         buffer->m_BaseStorageBuffer.m_Size = size;
         buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
+        KeepStorageBufferData(buffer, 0, size, data, true);
 
         if (context->m_StorageBufferUpdateBarrierPending)
         {
@@ -2529,7 +2731,7 @@ static void LogFrameBufferError(GLenum status)
             context->m_StorageBufferUpdateBarrierPending = 0;
         }
 
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, GetGLHandle(context, buffer->m_Id));
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, EnsureGLStorageBuffer(context, buffer));
         glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         CHECK_GL_ERROR;
@@ -2548,6 +2750,7 @@ static void LogFrameBufferError(GLenum status)
         OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
         assert(offset + size <= buffer->m_BaseStorageBuffer.m_Size);
+        KeepStorageBufferData(buffer, offset, size, data, false);
 
         if (context->m_StorageBufferUpdateBarrierPending)
         {
@@ -2555,7 +2758,7 @@ static void LogFrameBufferError(GLenum status)
             context->m_StorageBufferUpdateBarrierPending = 0;
         }
 
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, GetGLHandle(context, buffer->m_Id));
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, EnsureGLStorageBuffer(context, buffer));
         glBufferSubDataARB(GL_SHADER_STORAGE_BUFFER, offset, size, data);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         CHECK_GL_ERROR;
@@ -2618,7 +2821,7 @@ static void LogFrameBufferError(GLenum status)
         }
         OpenGLBuffer* vertex_buffer = (OpenGLBuffer*) buffer;
         vertex_buffer->m_Base.m_Size = size;
-        glBindBufferARB(GL_ARRAY_BUFFER_ARB, GetGLHandle(g_Context, vertex_buffer->m_Id));
+        glBindBufferARB(GL_ARRAY_BUFFER_ARB, EnsureGLBuffer(g_Context, vertex_buffer->m_Id));
         CHECK_GL_ERROR
         glBufferDataARB(GL_ARRAY_BUFFER_ARB, size, data, GetOpenGLBufferUsage(buffer_usage));
         CHECK_GL_ERROR
@@ -2660,7 +2863,7 @@ static void LogFrameBufferError(GLenum status)
         OpenGLBuffer* index_buffer = (OpenGLBuffer*) buffer;
         index_buffer->m_Base.m_Size = size;
 
-        glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB, GetGLHandle(g_Context, index_buffer->m_Id));
+        glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB, EnsureGLBuffer(g_Context, index_buffer->m_Id));
         CHECK_GL_ERROR
         glBufferDataARB(GL_ELEMENT_ARRAY_BUFFER_ARB, size, data, GetOpenGLBufferUsage(buffer_usage));
         CHECK_GL_ERROR
@@ -3168,8 +3371,21 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
-    static void DrawSetup(OpenGLContext* context)
+    // Rendering can be resumed after a restore without reloading the resources, and a reload can skip or fail
+    // on a program, which then has nothing to draw with
+    static inline bool IsUnlinkedProgramEnabled(OpenGLContext* context)
     {
+        return context->m_CurrentProgram && context->m_CurrentProgram->m_LinkedGeneration != context->m_GLHandlesGeneration;
+    }
+
+    // Returns false when there is nothing to draw with
+    static bool DrawSetup(OpenGLContext* context)
+    {
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return false;
+        }
+
         ApplyPipelineState(context);
 
         OpenGLProgram* program = context->m_CurrentProgram;
@@ -3202,7 +3418,7 @@ static void LogFrameBufferError(GLenum status)
 
                 if (bound_ubo)
                 {
-                    glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, GetGLHandle(context, bound_ubo->m_Id));
+                    glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, EnsureGLUniformBuffer(context, bound_ubo));
                     CHECK_GL_ERROR;
                 }
                 else
@@ -3232,7 +3448,7 @@ static void LogFrameBufferError(GLenum status)
             {
                 const ShaderResourceBinding& resource = program->m_BaseProgram.m_ShaderMeta.m_StorageBuffers[i];
                 OpenGLStorageBuffer* buffer = context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding];
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, program->m_StorageBufferBindings[i], buffer ? GetGLHandle(context, buffer->m_Id) : 0);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, program->m_StorageBufferBindings[i], buffer ? EnsureGLStorageBuffer(context, buffer) : 0);
                 CHECK_GL_ERROR;
             }
         }
@@ -3336,6 +3552,7 @@ static void LogFrameBufferError(GLenum status)
                 }
             }
         }
+        return true;
     }
 
     static void OpenGLStorageBufferBarrier(OpenGLContext* context)
@@ -3364,7 +3581,10 @@ static void LogFrameBufferError(GLenum status)
         OpenGLBuffer* index_buffer = (OpenGLBuffer*) buffer;
         OpenGLContext* context = (OpenGLContext*) _context;
 
-        DrawSetup(context);
+        if (!DrawSetup(context))
+        {
+            return;
+        }
 
         glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER, GetGLHandle(context, index_buffer->m_Id));
         CHECK_GL_ERROR;
@@ -3389,7 +3609,10 @@ static void LogFrameBufferError(GLenum status)
         DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
         assert(context);
 
-        DrawSetup(context);
+        if (!DrawSetup(context))
+        {
+            return;
+        }
 
         if (context->m_InstancingSupport)
         {
@@ -4137,11 +4360,10 @@ static void LogFrameBufferError(GLenum status)
         // For MRT bindings to work correctly on all platforms,
         // we need to specify output locations manually
 #ifndef GL_ES_VERSION_2_0
-        const char* base_output_name = "_DMENGINE_GENERATED_gl_FragColor";
         char buf[64] = {0};
         for (int i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
-            snprintf(buf, sizeof(buf), "%s_%d", base_output_name, i);
+            snprintf(buf, sizeof(buf), "%s_%d", BASE_OUTPUT_NAME, i);
             glBindFragDataLocation(p, i, buf);
         }
 #endif
@@ -4153,8 +4375,13 @@ static void LogFrameBufferError(GLenum status)
             return false;
         }
 
-        program->m_Id       = AddNewGLHandle(context, p);
-        program->m_Language = vertex_shader->m_Language;
+        program->m_Id             = AddNewGLHandle(context, p);
+        program->m_Language       = vertex_shader->m_Language;
+        // Store the shader wrappers on the program (mirrors SetupComputeProgram). Without this,
+        // OpenGLReloadProgram dereferences null pointers (both resolving to the same handle slot on
+        // wasm, corrupting the reload) and OpenGLDeleteProgram leaks the shader objects.
+        program->m_VertexShader   = vertex_shader;
+        program->m_FragmentShader = fragment_shader;
 
         OpenGLShader* shaders[] = { vertex_shader, fragment_shader };
 
@@ -4249,6 +4476,332 @@ static void LogFrameBufferError(GLenum status)
         return true;
     }
 
+    static GLenum GetOpenGLAttributeType(ShaderDesc::ShaderDataType type)
+    {
+        switch (type)
+        {
+            case ShaderDesc::SHADER_TYPE_INT:   return GL_INT;
+            case ShaderDesc::SHADER_TYPE_UINT:  return GL_UNSIGNED_INT;
+            case ShaderDesc::SHADER_TYPE_VEC2:  return GL_FLOAT_VEC2;
+            case ShaderDesc::SHADER_TYPE_VEC3:  return GL_FLOAT_VEC3;
+            case ShaderDesc::SHADER_TYPE_VEC4:  return GL_FLOAT_VEC4;
+            case ShaderDesc::SHADER_TYPE_MAT2:  return GL_FLOAT_MAT2;
+            case ShaderDesc::SHADER_TYPE_MAT3:  return GL_FLOAT_MAT3;
+            case ShaderDesc::SHADER_TYPE_MAT4:  return GL_FLOAT_MAT4;
+            default:                            return GL_FLOAT;
+        }
+    }
+
+    // Offset of text in the source from the offset start, or -1
+    static int32_t FindText(const ShaderDesc::Shader* ddf, const char* text, uint32_t start)
+    {
+        const char* source = (const char*) ddf->m_Source.m_Data;
+        uint32_t source_size = ddf->m_Source.m_Count;
+        uint32_t text_size = strlen(text);
+        for (uint32_t i = start; i + text_size <= source_size; ++i)
+        {
+            if (memcmp(source + i, text, text_size) == 0)
+            {
+                return (int32_t) i;
+            }
+        }
+        return -1;
+    }
+
+    static bool ContainsText(const ShaderDesc::Shader* ddf, const char* text)
+    {
+        return FindText(ddf, text, 0) >= 0;
+    }
+
+    static bool IsIdentifierChar(char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    }
+
+    // Reads the identifier at offset, skipping spaces before it; returns its length
+    static uint32_t ReadIdentifier(const ShaderDesc::Shader* ddf, uint32_t* offset, const char** identifier)
+    {
+        const char* source = (const char*) ddf->m_Source.m_Data;
+        uint32_t source_size = ddf->m_Source.m_Count;
+        uint32_t i = *offset;
+        while (i < source_size && (source[i] == ' ' || source[i] == '\t'))
+        {
+            ++i;
+        }
+        uint32_t begin = i;
+        while (i < source_size && IsIdentifierChar(source[i]))
+        {
+            ++i;
+        }
+        *offset     = i;
+        *identifier = source + begin;
+        return i - begin;
+    }
+
+    // Without uniform buffers a block is a struct uniform of each stage that declares it, "uniform <Block> <name>;",
+    // and the stages share it only when they name it alike (a block without an instance name gets an id per stage)
+    static uint32_t CountPlainBlockUniforms(ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp, const char* block_name, uint8_t stage_flags)
+    {
+        dmArray<char> declaration;
+        declaration.SetCapacity(strlen(block_name) + 16);
+        declaration.SetSize(declaration.Capacity());
+        dmSnPrintf(declaration.Begin(), declaration.Size(), "uniform %s ", block_name);
+
+        const char* names[2] = {};
+        uint32_t name_sizes[2] = {};
+        uint32_t count = 0;
+        ShaderDesc::Shader* stages[] = { ddf_vp, ddf_fp };
+        const uint8_t stage_bits[] = { SHADER_STAGE_FLAG_VERTEX, SHADER_STAGE_FLAG_FRAGMENT };
+        for (uint32_t s = 0; s < DM_ARRAY_SIZE(stages); ++s)
+        {
+            if (!(stage_flags & stage_bits[s]))
+            {
+                continue;
+            }
+            // The cross compiler may rename the block type (e.g. "a__b", or a reserved word), so a stage that uses
+            // the block without a declaration found under its name counts as a copy of its own
+            int32_t found = FindText(stages[s], declaration.Begin(), 0);
+            const char* name = 0;
+            uint32_t name_size = 0;
+            if (found >= 0)
+            {
+                uint32_t offset = (uint32_t) found + strlen(declaration.Begin());
+                name_size = ReadIdentifier(stages[s], &offset, &name);
+            }
+            if (name_size == 0)
+            {
+                ++count;
+                continue;
+            }
+            bool known = false;
+            for (uint32_t n = 0; n < count; ++n)
+            {
+                known |= name_sizes[n] == name_size && memcmp(names[n], name, name_size) == 0;
+            }
+            if (!known)
+            {
+                names[count]      = name;
+                name_sizes[count] = name_size;
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    // The type declared for the vertex input name after the keyword ("attribute" or "in"), or 0
+    static GLenum FindDeclaredAttributeType(const ShaderDesc::Shader* ddf_vp, const char* keyword, const char* name)
+    {
+        static const struct { const char* m_Name; GLenum m_Type; } types[] = {
+            { "float", GL_FLOAT }, { "vec2", GL_FLOAT_VEC2 }, { "vec3", GL_FLOAT_VEC3 }, { "vec4", GL_FLOAT_VEC4 },
+            { "mat2", GL_FLOAT_MAT2 }, { "mat3", GL_FLOAT_MAT3 }, { "mat4", GL_FLOAT_MAT4 },
+        };
+        const char* source = (const char*) ddf_vp->m_Source.m_Data;
+        uint32_t name_size = strlen(name);
+        int32_t found = -1;
+        while ((found = FindText(ddf_vp, keyword, found + 1)) >= 0)
+        {
+            if (found > 0 && IsIdentifierChar(source[found - 1]))
+            {
+                continue;
+            }
+            uint32_t offset = (uint32_t) found + strlen(keyword);
+            const char* type;
+            uint32_t type_size = ReadIdentifier(ddf_vp, &offset, &type);
+            if ((type_size == 4 && memcmp(type, "lowp", 4) == 0) || (type_size == 7 && memcmp(type, "mediump", 7) == 0) ||
+                (type_size == 5 && memcmp(type, "highp", 5) == 0))
+            {
+                type_size = ReadIdentifier(ddf_vp, &offset, &type);
+            }
+            const char* attribute_name;
+            uint32_t attribute_name_size = ReadIdentifier(ddf_vp, &offset, &attribute_name);
+            if (attribute_name_size != name_size || memcmp(attribute_name, name, name_size) != 0)
+            {
+                continue;
+            }
+            for (uint32_t t = 0; t < DM_ARRAY_SIZE(types); ++t)
+            {
+                if (strlen(types[t].m_Name) == type_size && memcmp(types[t].m_Name, type, type_size) == 0)
+                {
+                    return types[t].m_Type;
+                }
+            }
+            return 0;
+        }
+        return 0;
+    }
+
+    // Without integer attributes the shaders declare "attribute <float type> <name>;", which the reflection doesn't
+    // describe for integer inputs ("in" where GLSL ES 1.00 is emulated with a later GLSL version)
+    static GLenum GetPlainAttributeType(const ShaderDesc::Shader* ddf_vp, const char* name, GLenum reflected_type)
+    {
+        GLenum type = FindDeclaredAttributeType(ddf_vp, "attribute ", name);
+        if (!type)
+        {
+            type = FindDeclaredAttributeType(ddf_vp, "in ", name);
+        }
+        return type ? type : reflected_type;
+    }
+
+    // Without texture array support the shader variant samples a sampler per page instead, in the function it
+    // generates for the array: "if (page_index == <page>) return texture2D(<name>_<page>, dm_texture_array_args.st);"
+    // (see VariantTextureArrayFallback in bob). A user sampler named like a page isn't sampled there.
+    static uint32_t GetTextureArrayFallbackPageCount(ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp, const char* name)
+    {
+        dmArray<char> lookup;
+        lookup.SetCapacity(strlen(name) + 48);
+        lookup.SetSize(lookup.Capacity());
+        uint32_t pages = 0;
+        for (;;)
+        {
+            dmSnPrintf(lookup.Begin(), lookup.Size(), "(%s_%u, dm_texture_array_args.st)", name, pages);
+            if (!(ddf_vp->m_VariantTextureArray && ContainsText(ddf_vp, lookup.Begin())) &&
+                !(ddf_fp->m_VariantTextureArray && ContainsText(ddf_fp, lookup.Begin())))
+            {
+                return pages;
+            }
+            ++pages;
+        }
+    }
+
+    // The reflection describes textures and samplers apart, as some backends use them, while the GLSL program
+    // combines them into the sampler uniform named after the texture
+    static void CombinePlaceholderSamplers(OpenGLProgram* program, ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp)
+    {
+        dmArray<Uniform>& uniforms = program->m_BaseProgram.m_Uniforms;
+        dmArray<Uniform> combined;
+        combined.SetCapacity(uniforms.Size());
+        for (uint32_t i = 0; i < uniforms.Size(); ++i)
+        {
+            Uniform uniform = uniforms[i];
+            switch (uniform.m_Type)
+            {
+                case TYPE_SAMPLER:
+                    free(uniform.m_Name);
+                    continue;
+                case TYPE_TEXTURE_2D:       uniform.m_Type = TYPE_SAMPLER_2D; break;
+                case TYPE_TEXTURE_2D_ARRAY: uniform.m_Type = TYPE_SAMPLER_2D_ARRAY; break;
+                case TYPE_TEXTURE_CUBE:     uniform.m_Type = TYPE_SAMPLER_CUBE; break;
+                case TYPE_TEXTURE_3D:       uniform.m_Type = TYPE_SAMPLER_3D; break;
+                case TYPE_TEXTURE_3D_ARRAY: uniform.m_Type = TYPE_SAMPLER_3D_ARRAY; break;
+                default: break;
+            }
+
+            // A sampler array is one uniform with an element per texture
+            const ProgramResourceBinding& binding = program->m_BaseProgram.m_ResourceBindings[uniform.m_Location & 0xffff][(uniform.m_Location >> 16) & 0xffff];
+            if (binding.m_Res && binding.m_Res->m_BindingFamily == BINDING_FAMILY_TEXTURE)
+            {
+                uniform.m_Count = dmMath::Max((uint32_t) 1, (uint32_t) binding.m_Res->m_ElementCount);
+            }
+
+            uint32_t pages = uniform.m_Type == TYPE_SAMPLER_2D_ARRAY ? GetTextureArrayFallbackPageCount(ddf_vp, ddf_fp, uniform.m_Name) : 0;
+            if (pages == 0)
+            {
+                combined.OffsetCapacity(1);
+                combined.Push(uniform);
+                continue;
+            }
+
+            combined.OffsetCapacity(pages);
+            dmArray<char> page_name;
+            page_name.SetCapacity(strlen(uniform.m_Name) + 16);
+            page_name.SetSize(page_name.Capacity());
+            for (uint32_t page = 0; page < pages; ++page)
+            {
+                dmSnPrintf(page_name.Begin(), page_name.Size(), "%s_%u", uniform.m_Name, page);
+                Uniform page_uniform = uniform;
+                page_uniform.m_Name     = strdup(page_name.Begin());
+                page_uniform.m_NameHash = dmHashString64(page_name.Begin());
+                page_uniform.m_Type     = TYPE_SAMPLER_2D;
+                combined.Push(page_uniform);
+            }
+            free(uniform.m_Name);
+        }
+        uniforms.Swap(combined);
+    }
+
+    static OpenGLShader* NewPlaceholderShader(OpenGLContext* context, ShaderDesc::Shader* ddf, ShaderStageFlag stage)
+    {
+        OpenGLShader* shader = new OpenGLShader();
+        shader->m_Id         = AddNewGLHandle(context, 0);
+        shader->m_Language   = ddf->m_Language;
+        shader->m_Stage      = stage;
+        return shader;
+    }
+
+    // A lost context can't compile or link, and WebGL hands out no objects then. The program is described from
+    // the shader reflection instead, so that materials created from it get all their constants, samplers and
+    // attributes. Its reload after the restore creates the GL objects and the actual uniform locations.
+    static void SetupPlaceholderProgram(OpenGLContext* context, OpenGLProgram* program, ShaderDesc::Shader* ddf_vp, ShaderDesc::Shader* ddf_fp)
+    {
+        IncreaseModificationVersion(context);
+
+        program->m_VertexShader     = NewPlaceholderShader(context, ddf_vp, SHADER_STAGE_FLAG_VERTEX);
+        program->m_FragmentShader   = NewPlaceholderShader(context, ddf_fp, SHADER_STAGE_FLAG_FRAGMENT);
+        program->m_Id               = AddNewGLHandle(context, 0);
+        program->m_Language         = ddf_vp->m_Language;
+        program->m_LinkedGeneration = context->m_GLHandlesGeneration - 1;
+
+        OpenGLShader* shaders[] = { program->m_VertexShader, program->m_FragmentShader };
+        ResourceBindingDesc bindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT] = {};
+        CreateProgramResourceBindings(program, bindings, shaders, DM_ARRAY_SIZE(shaders));
+        // Named like the linked program names them, with the instance name of a named uniform block
+        BuildUniforms(&program->m_BaseProgram, true, true);
+        CombinePlaceholderSamplers(program, ddf_vp, ddf_fp);
+        if (!context->m_IsGles3Version)
+        {
+            // Without uniform buffers the shaders declare the blocks as plain uniforms, one per stage that names it
+            // differently and per array element, and the linked program reports their members by the name after the
+            // last '.'
+            dmArray<Uniform>& uniforms = program->m_BaseProgram.m_Uniforms;
+            uint32_t uniform_count = uniforms.Size();
+            for (uint32_t i = 0; i < uniform_count; ++i)
+            {
+                const ProgramResourceBinding& binding = program->m_BaseProgram.m_ResourceBindings[uniforms[i].m_Location & 0xffff][(uniforms[i].m_Location >> 16) & 0xffff];
+                if (!binding.m_Res || binding.m_Res->m_BindingFamily != BINDING_FAMILY_UNIFORM_BUFFER)
+                {
+                    continue;
+                }
+                uint32_t copies = dmMath::Max(1u, CountPlainBlockUniforms(ddf_vp, ddf_fp, binding.m_Res->m_Name, binding.m_Res->m_StageFlags)) *
+                                  dmMath::Max(1u, (uint32_t) binding.m_Res->m_ElementCount);
+                for (uint32_t c = 1; c < copies; ++c)
+                {
+                    Uniform copy = uniforms[i];
+                    copy.m_Name = strdup(uniforms[i].m_Name);
+                    uniforms.OffsetCapacity(1);
+                    uniforms.Push(copy);
+                }
+            }
+
+            for (uint32_t i = 0; i < uniforms.Size(); ++i)
+            {
+                char* name = strdup(GetBaseUniformName(uniforms[i].m_Name, strlen(uniforms[i].m_Name), true));
+                free(uniforms[i].m_Name);
+                uniforms[i].m_Name     = name;
+                uniforms[i].m_NameHash = dmHashString64(name);
+            }
+        }
+
+        const dmArray<ShaderResourceBinding>& inputs = program->m_BaseProgram.m_ShaderMeta.m_Inputs;
+        program->m_Attributes.SetCapacity(inputs.Size());
+        for (uint32_t i = 0; i < inputs.Size(); ++i)
+        {
+            if (!(inputs[i].m_StageFlags & SHADER_STAGE_FLAG_VERTEX))
+            {
+                continue;
+            }
+            OpenGLVertexAttribute attr = {};
+            attr.m_NameHash = inputs[i].m_NameHash;
+            attr.m_Location = -1;
+            attr.m_Count    = 1;
+            attr.m_Type     = GetOpenGLAttributeType(inputs[i].m_Type.m_ShaderType);
+            if (!context->m_IsGles3Version && (attr.m_Type == GL_INT || attr.m_Type == GL_UNSIGNED_INT))
+            {
+                attr.m_Type = GetPlainAttributeType(ddf_vp, inputs[i].m_Name, attr.m_Type);
+            }
+            program->m_Attributes.Push(attr);
+        }
+    }
+
     static HProgram OpenGLNewProgram(HContext _context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         ShaderDesc::Shader* ddf_vp = 0x0;
@@ -4285,13 +4838,18 @@ static void LogFrameBufferError(GLenum status)
                 DeleteIncompleteProgram(context, program, 0, 0, compute_shader);
                 return 0;
             }
-            program->m_ComputeShader = compute_shader;
+            program->m_ComputeShader    = compute_shader;
+            program->m_LinkedGeneration = context->m_GLHandlesGeneration;
         #else
             if (error_buffer && error_buffer_size)
                 dmSnPrintf(error_buffer, error_buffer_size, "Compute Shaders are not supported for OpenGL on this platform.");
             DeleteIncompleteProgram(context, program, 0, 0, 0);
             return 0;
         #endif
+        }
+        else if (context->m_BaseContext.m_ContextLost || IsNativeContextLost())
+        {
+            SetupPlaceholderProgram(context, program, ddf_vp, ddf_fp);
         }
         else
         {
@@ -4314,8 +4872,9 @@ static void LogFrameBufferError(GLenum status)
                 DeleteIncompleteProgram(context, program, vertex_shader, fragment_shader, 0);
                 return 0;
             }
-            program->m_VertexShader   = vertex_shader;
-            program->m_FragmentShader = fragment_shader;
+            program->m_VertexShader     = vertex_shader;
+            program->m_FragmentShader   = fragment_shader;
+            program->m_LinkedGeneration = context->m_GLHandlesGeneration;
         }
 
         return (HProgram) program;
@@ -4399,12 +4958,52 @@ static void LogFrameBufferError(GLenum status)
         if (success)
         {
             GLuint id = GetGLHandle(context, shader->m_Id);
-            glShaderSource(id, 1, (const GLchar**) &ddf->m_Source.m_Data, (GLint*) &ddf->m_Source.m_Count);
-            CHECK_GL_ERROR;
-            glCompileShader(id);
-            CHECK_GL_ERROR;
+            if (id == 0)
+            {
+                // Context was lost: regenerate the shader object into the same slot before recompiling.
+                id = glCreateShader(type);
+                SetGLHandle(context, shader->m_Id, id);
+            }
+            // Compile into the real object and verify the status: a silent failure here would only
+            // surface later as an unlinkable program (e.g. when the object's stage type does not
+            // match the source).
+            success = TryCompileShader(id, type, ddf, source_path, error_buffer, error_buffer_size);
         }
         return success;
+    }
+
+    // If the program's GL object was invalidated by a context loss, recreate it into the SAME handle
+    // slot and reattach the (already recompiled) shaders, so the engine-visible HProgram stays stable.
+    // Fragment data locations must be bound before linking, so they are set here for graphics programs.
+    static void EnsureGLProgram(OpenGLContext* context, OpenGLProgram* program, OpenGLShader** shaders, uint32_t num_shaders, bool bind_frag_data)
+    {
+        if (GetGLHandle(context, program->m_Id) != 0)
+        {
+            return;
+        }
+
+        GLuint p = glCreateProgram();
+        for (uint32_t i = 0; i < num_shaders; ++i)
+        {
+            glAttachShader(p, GetGLHandle(context, shaders[i]->m_Id));
+            CHECK_GL_ERROR;
+        }
+
+#ifndef GL_ES_VERSION_2_0
+        if (bind_frag_data)
+        {
+            char buf[64] = {0};
+            for (int i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+            {
+                snprintf(buf, sizeof(buf), "%s_%d", BASE_OUTPUT_NAME, i);
+                glBindFragDataLocation(p, i, buf);
+            }
+        }
+#else
+        (void) bind_frag_data;
+#endif
+
+        SetGLHandle(context, program->m_Id, p);
     }
 
     static bool OpenGLReloadProgram(HContext _context, HProgram _program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
@@ -4441,6 +5040,9 @@ static void LogFrameBufferError(GLenum status)
                 return false;
             }
 
+            OpenGLShader* compute_shaders[] = { program->m_ComputeShader };
+            EnsureGLProgram(context, program, compute_shaders, 1, false);
+
             glLinkProgram(GetGLHandle(context, program->m_Id));
             CHECK_GL_ERROR;
         }
@@ -4465,6 +5067,9 @@ static void LogFrameBufferError(GLenum status)
                 return false;
             }
 
+            OpenGLShader* graphics_shaders[] = { program->m_VertexShader, program->m_FragmentShader };
+            EnsureGLProgram(context, program, graphics_shaders, 2, true);
+
             glLinkProgram(GetGLHandle(context, program->m_Id));
             CHECK_GL_ERROR;
 
@@ -4479,6 +5084,9 @@ static void LogFrameBufferError(GLenum status)
         CreateProgramResourceBindings(program, bindings, active_shaders, shader_count);
         OpenGLBuildUniforms(context, program, active_shaders, shader_count);
         memset(program->m_TextureUnitTypes, 0, sizeof(program->m_TextureUnitTypes));
+        program->m_LinkedGeneration = context->m_GLHandlesGeneration;
+        // The program keeps its pointer, so vertex declarations bound to it must look up the new attribute locations
+        IncreaseModificationVersion(context);
         return true;
     }
 
@@ -4603,6 +5211,10 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLSetConstantV4(HContext _context, const Vector4* data, int count, HUniformLocation base_location)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return;
+        }
         uint32_t block_member = UNIFORM_LOCATION_GET_OP2(base_location);
 
         if (block_member)
@@ -4625,6 +5237,10 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLSetConstantM4(HContext _context, const Vector4* data, int count, HUniformLocation base_location)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        if (IsUnlinkedProgramEnabled(context))
+        {
+            return;
+        }
         uint32_t block_member = UNIFORM_LOCATION_GET_OP2(base_location);
 
         if (block_member)
@@ -4652,6 +5268,10 @@ static void LogFrameBufferError(GLenum status)
         if (unit < 0 || unit >= DM_MAX_TEXTURE_UNITS)
         {
             dmLogError("Texture unit %d is out of range [0, %d).", unit, DM_MAX_TEXTURE_UNITS);
+            return;
+        }
+        if (IsUnlinkedProgramEnabled(context))
+        {
             return;
         }
 
@@ -4744,10 +5364,7 @@ static void LogFrameBufferError(GLenum status)
         {
             case ATTACHMENT_TYPE_BUFFER:
             {
-                GLuint handle = 0;
-                glGenRenderbuffers(1, &handle);
-                attachment.m_Buffer = AddNewGLHandle(context, handle);
-                CHECK_GL_ERROR;
+                attachment.m_Buffer = AddNewGLHandle(context, 0);
                 break;
             }
             case ATTACHMENT_TYPE_TEXTURE:
@@ -4808,7 +5425,7 @@ static void LogFrameBufferError(GLenum status)
         {
             if (rt->m_DepthStencilAttachment.m_Type == ATTACHMENT_TYPE_BUFFER)
             {
-                glBindRenderbuffer(GL_RENDERBUFFER, GetGLHandle(context, rt->m_DepthStencilAttachment.m_Buffer));
+                glBindRenderbuffer(GL_RENDERBUFFER, EnsureGLRenderbuffer(context, rt->m_DepthStencilAttachment.m_Buffer));
                 glRenderbufferStorage(GL_RENDERBUFFER, DMGRAPHICS_RENDER_BUFFER_FORMAT_DEPTH_STENCIL, rt->m_Base.m_DepthStencilTextureParams.m_Width, rt->m_Base.m_DepthStencilTextureParams.m_Height);
                 CHECK_GL_ERROR;
     #ifdef GL_DEPTH_STENCIL_ATTACHMENT
@@ -4825,6 +5442,14 @@ static void LogFrameBufferError(GLenum status)
             else if (rt->m_DepthStencilAttachment.m_Type == ATTACHMENT_TYPE_TEXTURE)
             {
                 OpenGLTexture* attachment_tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureDepthStencil);
+
+                // Context restore: this branch bypasses SetTexture (see the workaround note below), so the
+                // regenerate-and-reapply-sampler-state guard from OpenGLSetTexture is mirrored here.
+                if (GetGLHandle(context, attachment_tex->m_TextureIds[0]) == 0)
+                {
+                    EnsureGLTexture(context, attachment_tex->m_TextureIds[0]);
+                    ApplySamplerState(context, attachment_tex);
+                }
 
                 // JG: This is a workaround! We can't use SetTexture here since there is no compound format for depth+stencil, and I don't want to introduce one *right now* just for OpenGL..
 
@@ -4848,6 +5473,9 @@ static void LogFrameBufferError(GLenum status)
                 attachment_tex->m_Base.m_Width = rt->m_Base.m_DepthStencilTextureParams.m_Width;
                 attachment_tex->m_Base.m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
                 attachment_tex->m_AllocatedMipMapMask = 1;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Width  = rt->m_Base.m_DepthStencilTextureParams.m_Width;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_AllocatedLevelSizes[0].m_Extent = 0;
                 glBindTexture(texture_target, 0);
             #ifdef GL_DEPTH_STENCIL_ATTACHMENT
                 GLenum attachments[] = { GL_DEPTH_STENCIL_ATTACHMENT };
@@ -4866,7 +5494,7 @@ static void LogFrameBufferError(GLenum status)
         {
             if (rt->m_DepthAttachment.m_Type == ATTACHMENT_TYPE_BUFFER)
             {
-                glBindRenderbuffer(GL_RENDERBUFFER, GetGLHandle(context, rt->m_DepthAttachment.m_Buffer));
+                glBindRenderbuffer(GL_RENDERBUFFER, EnsureGLRenderbuffer(context, rt->m_DepthAttachment.m_Buffer));
                 glRenderbufferStorage(GL_RENDERBUFFER, GetDepthBufferFormat(context), rt->m_Base.m_DepthBufferParams.m_Width, rt->m_Base.m_DepthBufferParams.m_Height);
                 CHECK_GL_ERROR;
 
@@ -4885,7 +5513,7 @@ static void LogFrameBufferError(GLenum status)
 
             if (rt->m_StencilAttachment.m_Type == ATTACHMENT_TYPE_BUFFER)
             {
-                glBindRenderbuffer(GL_RENDERBUFFER, GetGLHandle(context, rt->m_StencilAttachment.m_Buffer));
+                glBindRenderbuffer(GL_RENDERBUFFER, EnsureGLRenderbuffer(context, rt->m_StencilAttachment.m_Buffer));
                 glRenderbufferStorage(GL_RENDERBUFFER, DMGRAPHICS_RENDER_BUFFER_FORMAT_STENCIL8, rt->m_Base.m_StencilBufferParams.m_Width, rt->m_Base.m_StencilBufferParams.m_Height);
                 CHECK_GL_ERROR;
 
@@ -4964,15 +5592,12 @@ static void LogFrameBufferError(GLenum status)
         PFN_glRenderbufferStorageMultisample(GL_RENDERBUFFER, sample_count, format, width, height);
     }
 
-    static HOpenglID CreateMultisampleRenderbuffer(OpenGLContext* context, uint32_t sample_count, GLenum format, uint32_t width, uint32_t height, GLenum attachment)
+    static void CreateMultisampleRenderbuffer(OpenGLContext* context, HOpenglID buffer, uint32_t sample_count, GLenum format, uint32_t width, uint32_t height, GLenum attachment)
     {
-        GLuint handle = 0;
-        glGenRenderbuffers(1, &handle);
-        HOpenglID buffer = AddNewGLHandle(context, handle);
+        GLuint handle = EnsureGLRenderbuffer(context, buffer);
         SetMultisampleRenderbufferStorage(context, buffer, sample_count, format, width, height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, handle);
         CHECK_GL_ERROR;
-        return buffer;
     }
 
     static GLenum GetOpenGLRenderbufferFormat(OpenGLContext* context, TextureFormat texture_format)
@@ -5004,7 +5629,7 @@ static void LogFrameBufferError(GLenum status)
             if (rt->m_BufferTypeFlags & (BUFFER_TYPE_COLOR0_BIT << i))
             {
                 GLenum renderbuffer_format = GetOpenGLRenderbufferFormat(context, rt->m_Base.m_ColorTextureParams[i].m_Format);
-                rt->m_MultisampleColorBuffers[i] = CreateMultisampleRenderbuffer(context, rt->m_Base.m_SampleCount, renderbuffer_format,
+                CreateMultisampleRenderbuffer(context, rt->m_MultisampleColorBuffers[i], rt->m_Base.m_SampleCount, renderbuffer_format,
                     rt->m_Base.m_ColorTextureParams[i].m_Width, rt->m_Base.m_ColorTextureParams[i].m_Height, GL_COLOR_ATTACHMENT0 + i);
             }
         }
@@ -5013,7 +5638,7 @@ static void LogFrameBufferError(GLenum status)
         const bool has_stencil = (rt->m_BufferTypeFlags & BUFFER_TYPE_STENCIL_BIT) != 0;
         if (has_depth && has_stencil && context->m_PackedDepthStencilSupport)
         {
-            rt->m_MultisampleDepthStencilBuffer = CreateMultisampleRenderbuffer(context, rt->m_Base.m_SampleCount, DMGRAPHICS_RENDER_BUFFER_FORMAT_DEPTH_STENCIL,
+            CreateMultisampleRenderbuffer(context, rt->m_MultisampleDepthStencilBuffer, rt->m_Base.m_SampleCount, DMGRAPHICS_RENDER_BUFFER_FORMAT_DEPTH_STENCIL,
                 rt->m_Base.m_DepthStencilTextureParams.m_Width, rt->m_Base.m_DepthStencilTextureParams.m_Height, GL_DEPTH_ATTACHMENT);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GetGLHandle(context, rt->m_MultisampleDepthStencilBuffer));
             CHECK_GL_ERROR;
@@ -5022,12 +5647,12 @@ static void LogFrameBufferError(GLenum status)
         {
             if (has_depth)
             {
-                rt->m_MultisampleDepthBuffer = CreateMultisampleRenderbuffer(context, rt->m_Base.m_SampleCount, GetDepthBufferFormat(context),
+                CreateMultisampleRenderbuffer(context, rt->m_MultisampleDepthBuffer, rt->m_Base.m_SampleCount, GetDepthBufferFormat(context),
                     rt->m_Base.m_DepthBufferParams.m_Width, rt->m_Base.m_DepthBufferParams.m_Height, GL_DEPTH_ATTACHMENT);
             }
             if (has_stencil)
             {
-                rt->m_MultisampleStencilBuffer = CreateMultisampleRenderbuffer(context, rt->m_Base.m_SampleCount, DMGRAPHICS_RENDER_BUFFER_FORMAT_STENCIL8,
+                CreateMultisampleRenderbuffer(context, rt->m_MultisampleStencilBuffer, rt->m_Base.m_SampleCount, DMGRAPHICS_RENDER_BUFFER_FORMAT_STENCIL8,
                     rt->m_Base.m_StencilBufferParams.m_Width, rt->m_Base.m_StencilBufferParams.m_Height, GL_STENCIL_ATTACHMENT);
             }
         }
@@ -5040,10 +5665,57 @@ static void LogFrameBufferError(GLenum status)
         glBindFramebuffer(GL_FRAMEBUFFER, rt ? GetGLHandle(context, rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId());
     }
 
+    // Creates the framebuffers of a render target and the storage of its attachments, into handle
+    // slots allocated by OpenGLNewRenderTarget. The same code restores the render target after a
+    // lost context, from the params kept on it, so every engine-visible handle stays stable.
+    static void CreateRenderTargetGLObjects(OpenGLContext* context, OpenGLRenderTarget* rt)
+    {
+        const bool multisample = rt->m_Base.m_SampleCount > 1;
+        glBindFramebuffer(GL_FRAMEBUFFER, EnsureGLFramebuffer(context, multisample ? rt->m_ResolveId : rt->m_Id));
+        CHECK_GL_ERROR;
+
+        // Nothing is attached to a new framebuffer
+        for (int i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            rt->m_ColorAttachments[i].m_Attached = false;
+        }
+
+        rt->m_DepthAttachment.m_Attached        = false;
+        rt->m_StencilAttachment.m_Attached      = false;
+        rt->m_DepthStencilAttachment.m_Attached = false;
+
+        ApplyRenderTargetAttachments((HContext) context, rt, false);
+
+        // Disable color buffer
+        if (rt->m_Base.m_ColorAttachmentCount == 0)
+        {
+        #if !defined(GL_ES_VERSION_2_0)
+            // TODO: Not available in OpenGL ES.
+            // According to this thread it should not be required but honestly I don't quite understand
+            // https://devforums.apple.com/message/495216#495216
+            glDrawBuffer(GL_NONE);
+            CHECK_GL_ERROR;
+            glReadBuffer(GL_NONE);
+            CHECK_GL_ERROR;
+        #endif
+        }
+
+        CHECK_GL_FRAMEBUFFER_ERROR;
+
+        if (multisample)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, EnsureGLFramebuffer(context, rt->m_Id));
+            CreateMultisampleRenderTargetAttachments(context, rt);
+            CHECK_GL_FRAMEBUFFER_ERROR;
+        }
+
+        RestoreRenderTargetFramebuffer(context);
+        CHECK_GL_ERROR;
+    }
+
     static HRenderTarget OpenGLNewRenderTarget(HContext _context, uint32_t buffer_type_flags, const RenderTargetCreationParams params)
     {
         OpenGLContext* context        = (OpenGLContext*) _context;
-        bool any_color_attachment_set = false;
         bool use_depth_attachment     = buffer_type_flags & dmGraphics::BUFFER_TYPE_DEPTH_BIT;
         bool use_stencil_attachment   = buffer_type_flags & dmGraphics::BUFFER_TYPE_STENCIL_BIT;
         bool depth_texture            = params.m_DepthTexture;
@@ -5099,19 +5771,20 @@ static void LogFrameBufferError(GLenum status)
         rt->m_Base.m_SampleCount = ConformRenderTargetSampleCount(params.m_SampleCount, supported_sample_counts, "OpenGL");
         rt->m_Base.m_TextureType = params.m_TextureType;
 
-        GLuint handle = 0;
-        glGenFramebuffers(1, &handle);
+        rt->m_Id = AddNewGLHandle(context, 0);
         if (rt->m_Base.m_SampleCount > 1)
         {
-            rt->m_ResolveId = AddNewGLHandle(context, handle);
+            // Every multisample renderbuffer gets a slot, a GL object only the ones in use
+            rt->m_ResolveId = AddNewGLHandle(context, 0);
+            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+            {
+                rt->m_MultisampleColorBuffers[i] = AddNewGLHandle(context, 0);
+            }
+
+            rt->m_MultisampleDepthBuffer        = AddNewGLHandle(context, 0);
+            rt->m_MultisampleStencilBuffer      = AddNewGLHandle(context, 0);
+            rt->m_MultisampleDepthStencilBuffer = AddNewGLHandle(context, 0);
         }
-        else
-        {
-            rt->m_Id = AddNewGLHandle(context, handle);
-        }
-        CHECK_GL_ERROR;
-        glBindFramebuffer(GL_FRAMEBUFFER, handle);
-        CHECK_GL_ERROR;
 
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
@@ -5120,7 +5793,6 @@ static void LogFrameBufferError(GLenum status)
                 uint32_t color_buffer_index = GetBufferTypeIndex(color_buffer_flags[i]);
                 CreateRenderTargetAttachment(context, rt->m_ColorAttachments[i], ATTACHMENT_TYPE_TEXTURE, rt->m_Base.m_ColorTextureParams[color_buffer_index], params.m_ColorBufferCreationParams[color_buffer_index], &rt->m_Base.m_TextureColor[color_buffer_index]);
                 ++rt->m_Base.m_ColorAttachmentCount;
-                any_color_attachment_set = true;
             }
         }
 
@@ -5153,36 +5825,7 @@ static void LogFrameBufferError(GLenum status)
             }
         }
 
-        ApplyRenderTargetAttachments(_context, rt, false);
-
-        // Disable color buffer
-        if (!any_color_attachment_set)
-        {
-        #if !defined(GL_ES_VERSION_2_0)
-            // TODO: Not available in OpenGL ES.
-            // According to this thread it should not be required but honestly I don't quite understand
-            // https://devforums.apple.com/message/495216#495216
-            glDrawBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-            glReadBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-        #endif
-        }
-
-        CHECK_GL_FRAMEBUFFER_ERROR;
-
-        if (rt->m_Base.m_SampleCount > 1)
-        {
-            GLuint multisample_handle = 0;
-            glGenFramebuffers(1, &multisample_handle);
-            rt->m_Id = AddNewGLHandle(context, multisample_handle);
-            glBindFramebuffer(GL_FRAMEBUFFER, multisample_handle);
-            CreateMultisampleRenderTargetAttachments(context, rt);
-            CHECK_GL_FRAMEBUFFER_ERROR;
-        }
-
-        RestoreRenderTargetFramebuffer(context);
-        CHECK_GL_ERROR;
+        CreateRenderTargetGLObjects(context, rt);
 
         // Serialize slot reuse and container growth with the texture worker.
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -5225,35 +5868,17 @@ static void LogFrameBufferError(GLenum status)
             glDeleteFramebuffers(1, &handle);
             CleanupGLHandle(context, rt->m_ResolveId);
 
-            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+            // Every multisample renderbuffer has a slot, the unused ones hold no GL object
+            HOpenglID renderbuffers[MAX_BUFFER_COLOR_ATTACHMENTS + 3];
+            memcpy(renderbuffers, rt->m_MultisampleColorBuffers, sizeof(rt->m_MultisampleColorBuffers));
+            renderbuffers[MAX_BUFFER_COLOR_ATTACHMENTS]     = rt->m_MultisampleDepthBuffer;
+            renderbuffers[MAX_BUFFER_COLOR_ATTACHMENTS + 1] = rt->m_MultisampleStencilBuffer;
+            renderbuffers[MAX_BUFFER_COLOR_ATTACHMENTS + 2] = rt->m_MultisampleDepthStencilBuffer;
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(renderbuffers); ++i)
             {
-                if (rt->m_BufferTypeFlags & (BUFFER_TYPE_COLOR0_BIT << i))
-                {
-                    handle = GetGLHandle(context, rt->m_MultisampleColorBuffers[i]);
-                    glDeleteRenderbuffers(1, &handle);
-                    CleanupGLHandle(context, rt->m_MultisampleColorBuffers[i]);
-                }
-            }
-            if ((rt->m_BufferTypeFlags & (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT)) == (BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT) && context->m_PackedDepthStencilSupport)
-            {
-                handle = GetGLHandle(context, rt->m_MultisampleDepthStencilBuffer);
+                handle = GetGLHandle(context, renderbuffers[i]);
                 glDeleteRenderbuffers(1, &handle);
-                CleanupGLHandle(context, rt->m_MultisampleDepthStencilBuffer);
-            }
-            else
-            {
-                if (rt->m_BufferTypeFlags & BUFFER_TYPE_DEPTH_BIT)
-                {
-                    handle = GetGLHandle(context, rt->m_MultisampleDepthBuffer);
-                    glDeleteRenderbuffers(1, &handle);
-                    CleanupGLHandle(context, rt->m_MultisampleDepthBuffer);
-                }
-                if (rt->m_BufferTypeFlags & BUFFER_TYPE_STENCIL_BIT)
-                {
-                    handle = GetGLHandle(context, rt->m_MultisampleStencilBuffer);
-                    glDeleteRenderbuffers(1, &handle);
-                    CleanupGLHandle(context, rt->m_MultisampleStencilBuffer);
-                }
+                CleanupGLHandle(context, renderbuffers[i]);
             }
         }
 
@@ -5272,6 +5897,25 @@ static void LogFrameBufferError(GLenum status)
         }
 
         delete rt;
+    }
+
+    // Context-loss recovery for render targets. Unlike textures/buffers/programs they are not
+    // resource-backed in general (render scripts create them at runtime) and their contents are
+    // transient (re-rendered every frame), so they are recreated wholesale here instead of through
+    // the resource reload worklist.
+    static void OpenGLRestoreRenderTargets(OpenGLContext* context)
+    {
+        dmArray<HRenderTarget>& render_targets = context->m_BaseContext.m_RenderTargets;
+        for (uint32_t i = 0; i < render_targets.Size(); ++i)
+        {
+            OpenGLRenderTarget* rt = GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_targets[i]);
+            if (rt == 0x0 || GetGLHandle(context, rt->m_Id) != 0)
+            {
+                continue; // reload without a preceding context loss
+            }
+
+            CreateRenderTargetGLObjects(context, rt);
+        }
     }
 
     uint32_t OpenGLGetDefaultFramebufferId(HContext _context)
@@ -5593,6 +6237,7 @@ static void LogFrameBufferError(GLenum status)
 
         tex->m_Base.m_MipMapCount    = 0;
         tex->m_AllocatedMipMapMask   = 0;
+        memset(tex->m_AllocatedLevelSizes, 0, sizeof(tex->m_AllocatedLevelSizes));
         tex->m_Base.m_OriginalDepth  = params.m_OriginalDepth;
         tex->m_Base.m_Format         = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&tex->m_Base.m_DataState, 0);
@@ -5845,12 +6490,58 @@ static void LogFrameBufferError(GLenum status)
         return HANDLE_RESULT_OK;
     }
 
+    // The GL objects of a texture are gone after a context loss, together with their storage
+    static bool HasTextureStorage(OpenGLContext* context, const OpenGLTexture* tex)
+    {
+        for (uint16_t i = 0; i < tex->m_Base.m_NumTextureIds; ++i)
+        {
+            if (GetGLHandle(context, tex->m_TextureIds[i]) == 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The layers (array) or depth (3D) an upload covers, and where it starts
+    static uint32_t GetUploadExtent(const OpenGLTexture* tex, const TextureParams& params, uint32_t* offset)
+    {
+        TextureType type = tex->m_Base.m_Type;
+        if (type == TEXTURE_TYPE_2D_ARRAY || type == TEXTURE_TYPE_TEXTURE_2D_ARRAY)
+        {
+            *offset = params.m_Slice;
+            return params.m_LayerCount;
+        }
+        if (IsTextureType3D(type) || type == TEXTURE_TYPE_TEXTURE_3D)
+        {
+            *offset = params.m_Z;
+            return params.m_Depth;
+        }
+        *offset = 0;
+        return 0;
+    }
+
+    // A sub-update must stay within the storage of its level, which only a full upload of that level defines
+    static bool IsSubUpdateValid(OpenGLContext* context, const OpenGLTexture* tex, const TextureParams& params)
+    {
+        if (!HasTextureStorage(context, tex) || params.m_MipMap >= 16 || !(tex->m_AllocatedMipMapMask & (1u << params.m_MipMap)))
+        {
+            return false;
+        }
+        const OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
+        uint32_t offset;
+        uint32_t extent = GetUploadExtent(tex, params, &offset);
+        return params.m_X <= size.m_Width && params.m_Width <= size.m_Width - params.m_X &&
+               params.m_Y <= size.m_Height && params.m_Height <= size.m_Height - params.m_Y &&
+               offset <= size.m_Extent && extent <= size.m_Extent - offset;
+    }
+
     static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
+        return !params.m_SubUpdate || IsSubUpdateValid(context, tex, params);
     }
 
     static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
@@ -5864,6 +6555,15 @@ static void LogFrameBufferError(GLenum status)
         // Responsibility is on caller to not send in too big textures.
         assert(params.m_Width <= context->m_MaxTextureSize);
         assert(params.m_Height <= context->m_MaxTextureSize);
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+
+        if (params.m_SubUpdate && !IsSubUpdateValid(context, tex, params))
+        {
+            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level first", (uint32_t)params.m_MipMap);
+            return;
+        }
 
         int unpackAlignment = 4;
         /*
@@ -5888,9 +6588,6 @@ static void LogFrameBufferError(GLenum status)
             CHECK_GL_ERROR;
         }
 
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-
         tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
 
         GLenum type              = GetOpenGLTextureType(tex->m_Base.m_Type);
@@ -5907,12 +6604,6 @@ static void LogFrameBufferError(GLenum status)
         {
             if (params.m_MipMap == 0)
             {
-                // Old higher levels may no longer match the new base dimensions.
-                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
-                {
-                    tex->m_AllocatedMipMapMask = 0;
-                }
-
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
@@ -5922,6 +6613,25 @@ static void LogFrameBufferError(GLenum status)
         }
 
         SetSampler(context, &tex->m_SamplerDirty, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
+
+        // Context restore: if the GL objects were lost, regenerate the names into the same slots
+        // and re-apply the previously set sampler state to the fresh objects — they start with
+        // default parameters (a mipmapped min filter), which would otherwise leave e.g. a
+        // non-mipmapped texture incomplete (sampling as black).
+        bool is_gl_handles_regenerated = false;
+        for (uint16_t i = 0; i < tex->m_Base.m_NumTextureIds; ++i)
+        {
+            if (GetGLHandle(context, tex->m_TextureIds[i]) == 0)
+            {
+                EnsureGLTexture(context, tex->m_TextureIds[i]);
+                is_gl_handles_regenerated = true;
+            }
+        }
+        if (is_gl_handles_regenerated)
+        {
+            tex->m_AllocatedMipMapMask = 0;
+            ApplySamplerState(context, tex);
+        }
 
         for (int i = 0; i < tex->m_Base.m_NumTextureIds; ++i)
         {
@@ -6149,6 +6859,11 @@ static void LogFrameBufferError(GLenum status)
 
         if (!params.m_SubUpdate && params.m_MipMap < 16)
         {
+            uint32_t offset;
+            OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
+            size.m_Width  = params.m_Width;
+            size.m_Height = params.m_Height;
+            size.m_Extent = GetUploadExtent(tex, params, &offset);
             tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
     }
@@ -6424,6 +7139,38 @@ static void LogFrameBufferError(GLenum status)
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_GLHandlesData.m_Mutex);
         // Set all handles to 0. It indicates that handles not valid.
         memset(context->m_GLHandlesData.m_AllGLHandles.Begin(), 0, (context->m_GLHandlesData.m_AllGLHandles.End() - context->m_GLHandlesData.m_AllGLHandles.Begin()) * sizeof(uint32_t));
+        context->m_GLHandlesGeneration++;
+    }
+
+    static void OpenGLRecreateGraphicsHandles(HContext _context)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+
+#if defined(__EMSCRIPTEN__)
+        // Extension objects are invalidated together with a lost WebGL context; re-fetch them
+        // BEFORE regenerating any GL objects — on WebGL1 glGenVertexArrays itself routes through
+        // the OES_vertex_array_object extension closure, and texture re-uploads need the
+        // compressed-texture formats re-enabled on the restored context.
+        OpenGLEnableWebGLExtensions();
+#endif
+
+        // Resource-backed objects (textures, programs, buffers) are regenerated in place by their own
+        // recreate paths. Here we only restore objects the resource layer never touches, with the
+        // code that creates them at initialization. A live VAO is kept by a reload without a loss.
+        EnsureGLVertexArray(context, context->m_GlobalVAO);
+        context->m_PipelineStateUnknown = 1;
+
+        // Render targets (and the attachment storage they own) are restored wholesale — runtime-created
+        // ones have no resource recreate path, and their contents are transient. This runs before the
+        // reload worklist re-uploads any resource content, so the compressed/depth texture extensions
+        // re-enabled above are already in effect.
+        OpenGLRestoreRenderTargets(context);
+    }
+
+    // WebGL context events reach the render layer from the canvas event handlers instead.
+    static ContextEvent OpenGLPollContextEvent(HContext context)
+    {
+        return CONTEXT_EVENT_NONE;
     }
 
     static void OpenGLGetViewport(HContext _context, int32_t* x, int32_t* y, uint32_t* width, uint32_t* height)

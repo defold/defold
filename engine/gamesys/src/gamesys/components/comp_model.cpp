@@ -101,6 +101,7 @@ namespace dmGameSystem
         dmGraphics::HVertexDeclaration m_InstanceVertexDeclaration;
         dmRender::HMaterial            m_Material;          // Material this was set up for; re-setup when effective material changes
         uint32_t                       m_VertexLayoutVersion;
+        uint32_t                       m_GraphicsContextVersion; // The version the vertex buffer was uploaded with
         uint16_t                       m_RenderItemIndex;   // Index into ModelComponent::m_RenderItems this data belongs to
         uint8_t                        m_LastUsedFrame;      // Last frame (ModelWorld::m_CurrentFrameTick) this entry was used
         uint8_t                        m_Initialized   : 1;
@@ -1043,6 +1044,8 @@ namespace dmGameSystem
             }
         }
 
+        rd->m_GraphicsContextVersion = dmRender::GetGraphicsContextVersion(render_context);
+
         // Instance-only layouts reuse the mesh's existing vertex buffer.
         if (non_default_attribute->m_NumInfos == 0)
         {
@@ -1128,6 +1131,16 @@ namespace dmGameSystem
         rd->m_RenderItemIndex = (uint16_t) render_item_index;
     }
 
+    static MeshAttributeRenderData* ReuseMeshAttributeRenderData(ModelWorld* world, dmRender::HRenderContext render_context, MeshRenderItem* render_item, MeshAttributeRenderData* rd)
+    {
+        rd->m_LastUsedFrame = world->m_CurrentFrameTick;
+        if (rd->m_GraphicsContextVersion != dmRender::GetGraphicsContextVersion(render_context))
+        {
+            render_item->m_DynamicVertexAttributesDirty = 1;
+        }
+        return rd;
+    }
+
     static MeshAttributeRenderData* GetOrCreateMeshAttributeRenderDataForMaterial(ModelWorld* world,
         ModelComponent* component,
         MeshRenderItem* render_item,
@@ -1147,8 +1160,7 @@ namespace dmGameSystem
             attribute_rd->m_VertexLayoutVersion == layout_version &&
             attribute_rd->m_RenderItemIndex == render_item_index)
         {
-            attribute_rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-            return attribute_rd;
+            return ReuseMeshAttributeRenderData(world, render_context, render_item, attribute_rd);
         }
 
         // Look for an existing entry for this render item + material combination,
@@ -1170,8 +1182,7 @@ namespace dmGameSystem
             {
                 if (rd->m_VertexLayoutVersion == layout_version)
                 {
-                    rd->m_LastUsedFrame = world->m_CurrentFrameTick;
-                    return rd;
+                    return ReuseMeshAttributeRenderData(world, render_context, render_item, rd);
                 }
 
                 // Rebuild this override in its own slot instead of growing the cache on each reload.

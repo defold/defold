@@ -30,6 +30,11 @@ struct ResourceDescriptor;
 
 static const uint32_t RESOURCE_INVALID_PRELOAD_SIZE = 0xFFFFFFFF;
 
+enum ResourceTypeFlag
+{
+    RESOURCE_TYPE_FLAG_GRAPHICS = 1 << 0, // Owns GPU data that is restored with the graphics context
+};
+
 typedef struct ResourcePreloader* HResourcePreloader;
 
 namespace dmResourceArchive
@@ -58,6 +63,8 @@ namespace dmResource
     const uint32_t RESOURCE_PATH_MAX = 1024;
 
     const uint16_t RESOURCE_VERSION_INVALID = 0xFFFF;
+
+    typedef struct ReloadJob* HReloadJob;
 
     /**
      * Configuration key used to tweak the max number of resources allowed.
@@ -295,6 +302,30 @@ namespace dmResource
     // reload must be loaded with dmDDF::OPTION_OFFSET_POINTERS. Ownership
     // transfers on success; otherwise the caller must free the DDF message.
     dmMessage::Result PostReloadMessage(dmMessage::HSocket socket, dmResourceDDF::Reload* reload);
+
+    /**
+     * Start a job that recreates all loaded resources of the types with the flag from their original bytes, keeping
+     * the resource handles. Resources created from memory are left out, as they have no bytes to read again.
+     * ResourceReloadedCallbacks are not invoked, so the job works without RESOURCE_FACTORY_FLAGS_RELOAD_SUPPORT.
+     * The resources are collected in this call and recreated in UpdateReloadJob. One that is released, reloaded
+     * or created again in between is skipped. Changes made with SetResource() don't count, they are overwritten.
+     * @param factory Resource factory
+     * @param type_flag Types to recreate
+     * @return The job. Delete it with DeleteReloadJob, also before it is finished to cancel it.
+     */
+    HReloadJob ReloadResourcesWithFlag(HFactory factory, ResourceTypeFlag type_flag);
+
+    /**
+     * Recreate the next resources of the job, at least one. A resource that can't be recreated is logged and skipped.
+     * @param job The job
+     * @param budget_us Time after which no more resources are started in this call
+     * @param done (out) Number of resources processed so far
+     * @param total (out) Number of resources in the job
+     * @return true when all resources are processed
+     */
+    bool UpdateReloadJob(HReloadJob job, uint64_t budget_us, uint32_t* done, uint32_t* total);
+
+    void DeleteReloadJob(HReloadJob job);
 
     /**
      * Get type for resource
