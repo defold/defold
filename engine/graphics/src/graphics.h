@@ -520,11 +520,13 @@ namespace dmGraphics
     // signed base vertex, base instance. Requires CONTEXT_FEATURE_INDIRECT_DRAW.
     void DrawElementsIndirect(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset);
 
-    // Returns a borrowed GPU vertex-fetch companion when its matrix input matches
-    // the material's world-matrix attribute, or zero for the instancing fallback.
-    // Compiles it on first use. The original program owns it; reload/delete
-    // invalidate the returned handle. Unused companions allocate no GPU program.
-    HProgram GetVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute);
+    // Load the optional vertex-fetch companion for a material whose instanced
+    // world-matrix attribute matches the shader input. Call during material setup.
+    // The original program owns the companion; reload/delete invalidate it.
+    void LoadVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute);
+    // Return the loaded companion without creating a GPU program, or zero when
+    // the material does not match or loading failed.
+    HProgram GetVisibleInstanceProgram(HProgram program, dmhash_t world_attribute);
 
     // Encodes a snapshot copy in the current frame without submitting or waiting.
     // Offset and size must be multiples of four bytes, and size must be nonzero.

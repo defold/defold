@@ -3357,37 +3357,38 @@ namespace dmGraphics
         delete companion;
     }
 
-    HProgram GetVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute)
+    void LoadVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute)
     {
         VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
         // A shared shader's matrix may have a different semantic in this material.
-        if (!companion || companion->m_Attribute != world_attribute)
+        if (!companion || companion->m_Attribute != world_attribute || !companion->m_Bytes)
         {
-            return 0;
+            return;
         }
 
-        if (companion->m_Bytes)
+        ShaderDesc* variant = 0;
+        if (dmDDF::LoadMessage(companion->m_Bytes, companion->m_ByteCount, &variant) == dmDDF::RESULT_OK)
         {
-            ShaderDesc* variant = 0;
-            if (dmDDF::LoadMessage(companion->m_Bytes, companion->m_ByteCount, &variant) == dmDDF::RESULT_OK)
+            char error[512] = {};
+            companion->m_Program = NewProgramWithStorageBufferLimits(context, variant, error, sizeof(error));
+            if (!companion->m_Program)
             {
-                char error[512] = {};
-                companion->m_Program = NewProgramWithStorageBufferLimits(context, variant, error, sizeof(error));
-                if (!companion->m_Program)
-                {
-                    dmLogWarning("Visible-instance shader unavailable; using matrix compaction: %s", error);
-                }
-
-                dmDDF::FreeMessage(variant);
+                dmLogWarning("Visible-instance shader unavailable; using matrix compaction: %s", error);
             }
 
-            // Discard the bytes even on failure so we only try once per load.
-            // A null program selects matrix compaction on subsequent draws.
-            delete[] companion->m_Bytes;
-            companion->m_Bytes = 0;
+            dmDDF::FreeMessage(variant);
         }
 
-        return companion->m_Program;
+        // Discard the bytes even on failure so loading is attempted once per shader load.
+        // A null program selects matrix compaction on subsequent draws.
+        delete[] companion->m_Bytes;
+        companion->m_Bytes = 0;
+    }
+
+    HProgram GetVisibleInstanceProgram(HProgram program, dmhash_t world_attribute)
+    {
+        VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
+        return companion && companion->m_Attribute == world_attribute ? companion->m_Program : 0;
     }
 
     HProgram NewProgram(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
@@ -3433,6 +3434,8 @@ namespace dmGraphics
     bool ReloadProgram(HContext context, HProgram program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         VisibleInstanceProgram* visible_program = ((Program*)program)->m_VisibleInstanceProgram;
+        bool companion_requested = visible_program && !visible_program->m_Bytes;
+        dmhash_t world_attribute = visible_program ? visible_program->m_Attribute : 0;
         // DX12 constructs a replacement first, preserving the active program on a failed reload.
         if (GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX)
         {
@@ -3446,6 +3449,11 @@ namespace dmGraphics
         {
             DeleteVisibleInstanceProgram(context, visible_program);
             CreateVisibleInstanceProgram(program, ddf);
+            // Recreate a previously requested companion during shader reload.
+            if (companion_requested)
+            {
+                LoadVisibleInstanceProgram(context, program, world_attribute);
+            }
         }
         else
         {
