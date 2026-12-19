@@ -1,8 +1,23 @@
 #version 430
 
-// Test each candidate slot's bounds against the frustum using its world transform.
-// Write visible slots or packed instance matrices and the indirect draw's instance
-// count. The renderer supplies the other four indexed draw arguments.
+// Inputs:
+//   Bounds (binding 0): eight 32-bit words per GPU slot: type, then float data.
+//   Spheres store a world-space center and squared radius; AABBs store a
+//   world-space center and half extents; OBBs store local center and half extents.
+//   Worlds (binding 1): one column-major mat4 transform per GPU slot.
+//   Slots (binding 2): candidate GPU slots in the order they must be drawn.
+//   Constants (binding 5): world-space frustum planes, candidate count, output
+//   stride and matrix offsets, view matrix, output mode and compaction pass.
+//
+// Outputs:
+//   Instances (binding 3): visible slot IDs for a visible-ID shader, or world
+//   and optional view-space normal matrices at the requested instance offsets.
+//   Both outputs preserve the candidate order in Slots.
+//   Arguments (binding 4): indexed indirect words [index count, instance count,
+//   first index, base vertex, base instance]. This shader writes word 1 (the
+//   visible instance count); the renderer supplies the other four words.
+//   Batches over 128 candidates use the following words for per-group counts,
+//   visibility masks and scan offsets across test, scan and scatter dispatches.
 
 // Must match dmRender::BoundingVolumeType.
 const uint BOUNDING_VOLUME_NONE = 0u;
