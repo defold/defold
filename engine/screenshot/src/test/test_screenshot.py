@@ -20,12 +20,13 @@ class Host:
         self.port = port
         self.instance = self.request("GET", "/screenshot/capabilities")["instance_id"]
 
-    def request(self, method, path, expected=200, body=None, instance=None, content_type=None):
+    def request(self, method, path, expected=200, body=None, instance=None, content_type=None,
+                *, request_content_type="application/json"):
         headers = {}
         if instance is not None:
             headers["X-Screenshot-Instance"] = instance
-        if body is not None:
-            headers["Content-Type"] = "application/json"
+        if body is not None and request_content_type is not None:
+            headers["Content-Type"] = request_content_type
         connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             connection.request(method, path, body, headers)
@@ -172,6 +173,19 @@ def test_capture(executable, fixture, directory):
         host.frame()
         host.request("GET", "/test/hold-encoder")
     assert (directory / "lua.png").read_bytes() == data
+
+
+# JSON media types are case-insensitive and allow whitespace before parameters, but must match in full.
+def test_capture_content_type(executable, fixture, directory):
+    with running(executable, fixture, directory) as host:
+        for value in ("Application/JSON", "application/json; charset=UTF-8",
+                      "application/json ; charset=utf-8", "APPLICATION/JSON\t; charset=utf-8"):
+            receipt = host.request("POST", "/screenshot/capture", 202, "{}", host.instance, request_content_type=value)
+            host.request("DELETE", f'/screenshot/files/{receipt["capture_id"]}', 204, instance=host.instance)
+
+        for value in (None, "text/plain", "application/jsonx", "application/json other"):
+            error = host.request("POST", "/screenshot/capture", 415, "{}", host.instance, request_content_type=value)
+            assert error["error"]["code"] == "unsupported_media_type"
 
 
 # A failed PNG allocation releases the slot and leaves existing files intact.
@@ -572,6 +586,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         test_capture(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        test_capture_content_type(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         test_png_allocation_failure(args.host.resolve(), Path(__file__).resolve().with_name("screenshot.lua"), Path(directory))
     with tempfile.TemporaryDirectory() as directory:

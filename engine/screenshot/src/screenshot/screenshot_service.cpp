@@ -30,6 +30,7 @@
 #include <dmsdk/extension/extension.hpp>
 #include <gamesys/resources/res_render_target.h>
 #include <resource/resource.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -263,6 +264,26 @@ namespace dmScreenshot
         SendStatus(request, file, 202);
     }
 
+    static bool IsJsonContentType(const char* value)
+    {
+        if (!value)
+        {
+            return false;
+        }
+
+        value += strspn(value, " \t");
+        for (const char* expected = "application/json"; *expected; ++expected, ++value)
+        {
+            if (tolower((unsigned char)*value) != *expected)
+            {
+                return false;
+            }
+        }
+
+        value += strspn(value, " \t");
+        return *value == 0 || *value == ';';
+    }
+
     static void CaptureRequest(dmWebServer::Request* request)
     {
         CaptureParams params = {};
@@ -278,8 +299,7 @@ namespace dmScreenshot
                 return;
             }
 
-            const char* type = dmWebServer::GetHeader(request, "Content-Type");
-            if (!type || strncmp(type, "application/json", 16) || (type[16] && type[16] != ';'))
+            if (!IsJsonContentType(dmWebServer::GetHeader(request, "Content-Type")))
             {
                 dmWebServer::CloseConnection(request);
                 Error(request, 415, "unsupported_media_type", "Use application/json", 0);
