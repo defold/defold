@@ -247,8 +247,14 @@
         cancellable-render-progress! (cancellable-render-progress render-progress! task-cancelled?)
         node-id->resource-path (make-node-id->resource-path project evaluation-context)
         node-build-targets (node-build-targets node-id node-id->resource-path cancellable-render-progress! task-cancelled? evaluation-context)
-        build-targets (resolve-dependencies-with-progress [node-build-targets extra-build-targets] project node-id->resource-path cancellable-render-progress! evaluation-context)]
+        build-targets (resolve-dependencies-with-progress [node-build-targets extra-build-targets] project node-id->resource-path cancellable-render-progress! evaluation-context)
+
+        warnings
+        (if (g/error? build-targets)
+          project-warnings
+          (coll/into-> build-targets (vec project-warnings)
+            (mapcat :warnings)))]
 
     (cond-> (build-build-targets! build-targets workspace old-artifact-map cancellable-render-progress! evaluation-context)
       (coll/not-empty project-errors) (update :error g/flatten-errors project-errors)
-      (coll/not-empty project-warnings) (update :warning g/flatten-errors project-warnings))))
+      (coll/not-empty warnings) (update :warning g/flatten-errors warnings))))

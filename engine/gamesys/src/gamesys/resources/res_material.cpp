@@ -163,6 +163,37 @@ namespace dmGameSystem
         }
     }
 
+    static void WarnUndeclaredSamplers(dmRender::HMaterial material, const dmRenderDDF::MaterialDesc* ddf, const char* path)
+    {
+        // Projects can't change the builtin materials or the ones generated from glTF files,
+        // and a material set from a script has no path to report.
+        if (!path || strncmp(path, "/builtins/", 10) == 0 || strstr(path, ".gltf/materials/") || strstr(path, ".glb/materials/"))
+        {
+            return;
+        }
+
+        dmGraphics::HProgram program = dmRender::GetMaterialProgram(material);
+        uint32_t uniform_count = dmGraphics::GetUniformCount(program);
+        for (uint32_t i = 0; i < uniform_count; ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || !dmGraphics::IsTypeTextureType(uniform.m_Type))
+            {
+                continue;
+            }
+            // A combined sampler the shader compiler didn't rename back has no name the material could declare.
+            if (strncmp(uniform.m_Name, "SPIRV_Cross_Combined", 20) == 0)
+            {
+                continue;
+            }
+            if (dmRender::GetMaterialSamplerUnit(material, uniform.m_NameHash) == dmRender::INVALID_SAMPLER_UNIT && !HasDeclaredSampler(ddf, uniform.m_NameHash))
+            {
+                dmLogWarning("Material %s uses the sampler '%s' in its shaders but doesn't declare it. Add it to the material's samplers.", path, uniform.m_Name);
+            }
+        }
+    }
+
     static void SetMaterial(const char* path, MaterialResource* resource, MaterialResources* resources, dmRenderDDF::MaterialDesc* ddf)
     {
         dmhash_t tags[dmRender::MAX_MATERIAL_TAG_COUNT];
@@ -286,6 +317,8 @@ namespace dmGameSystem
         {
             SetModelSampler(material, dmRender::SAMPLER_MORPH_TARGETS, sampler_unit, path);
         }
+
+        WarnUndeclaredSamplers(material, ddf, path);
 
         // Now we need to sort the textures based on sampler appearance
         for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)

@@ -13,17 +13,22 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns integration.material-test
-  (:require [clojure.string :as string]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as string]
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.form :as form]
+            [editor.localization :as localization]
             [editor.material]
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [util.coll :as coll])
-  (:import [com.dynamo.graphics.proto Graphics$ShaderDesc Graphics$ShaderDesc$Shader Graphics$ShaderDesc$ShaderType]))
+  (:import [com.dynamo.graphics.proto Graphics$ShaderDesc Graphics$ShaderDesc$Shader Graphics$ShaderDesc$ShaderType]
+           [com.dynamo.render.proto Material$MaterialDesc]
+           [java.io File]
+           [java.nio.file Files]))
 
 (defn- prop [node-id label]
   (get-in (g/node-value node-id :_properties) [:properties label :value]))
@@ -198,6 +203,46 @@
         (test-util/with-prop [node-id :fragment-program v]
           (is (g/error? (g/node-value node-id :shader)))
           (is (g/error? (g/node-value node-id :build-targets))))))))
+
+;; A font material that reads the glyph sampler without declaring it gets it when
+;; built, as in Bob, and the build warns about it. The edited samplers are
+;; unchanged. Guards against text that isn't drawn (#14048).
+(deftest font-material-gets-implicit-glyph-sampler
+  (test-util/with-loaded-project
+    (let [node-id
+          (test-util/resource-node project "/builtins/fonts/font-df.material")
+
+          original-samplers (g/node-value node-id :samplers)
+
+          built-sampler-names
+          (fn built-sampler-names [build-results]
+            (let [^File material-file
+                  (coll/some #(when (string/ends-with? (resource/proj-path (:resource %)) ".materialc")
+                                (io/as-file (:resource %)))
+                             (:artifacts build-results))
+
+                  material-bytes (Files/readAllBytes (.toPath material-file))
+
+                  material-desc
+                  (protobuf/bytes->map-without-defaults Material$MaterialDesc material-bytes)]
+              (mapv :name (:samplers material-desc))))]
+      (let [build-results (test-util/build-node! node-id nil)]
+        (is (nil? (:warning build-results)))
+        (is (= ["texture_sampler" "font_effects"] (built-sampler-names build-results))))
+      (doseq [declared-sampler-names [[] ["font_effects"]]]
+        (let [samplers
+              (filterv #(coll/any? #{(:name %)} declared-sampler-names)
+                       original-samplers)]
+          (test-util/with-prop [node-id :samplers samplers]
+            (let [build-results (test-util/build-node! node-id nil)
+
+                  warnings
+                  (filterv :message (tree-seq :causes :causes (:warning build-results)))]
+              (is (= (conj declared-sampler-names "texture_sampler")
+                     (built-sampler-names build-results)))
+              (is (= [[node-id :samplers :warning (localization/message "error.material-sampler-not-declared" {"sampler" "texture_sampler"})]]
+                     (mapv (juxt :_node-id :_label :severity :message) warnings)))
+              (is (= declared-sampler-names (mapv :name (g/node-value node-id :samplers)))))))))))
 
 ;; Vector shader builds require an explicit compatibility choice and track
 ;; changes to that setting.
