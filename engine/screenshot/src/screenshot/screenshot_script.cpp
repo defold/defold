@@ -34,7 +34,7 @@ namespace dmScreenshot
         if (dmScript::IsCallbackValid(callback) && dmScript::SetupCallback(callback))
         {
             lua_State* L = dmScript::GetCallbackLuaContext(callback);
-            lua_pushinteger(L, capture.m_Result == RESULT_OK ? dmRecord::EVENT_SCREENSHOT_READY : dmRecord::EVENT_ERROR);
+            lua_pushinteger(L, capture.m_Result == RESULT_OK ? dmRecorder::EVENT_SCREENSHOT_READY : dmRecorder::EVENT_ERROR);
             lua_newtable(L);
             if (capture.m_Path)
             {
@@ -182,9 +182,9 @@ namespace dmScreenshot
         DM_LUA_STACK_CHECK(L, 0);
         const luaL_Reg methods[] = { { "screenshot", ScriptScreenshot }, { 0, 0 } };
         luaL_register(L, "recorder", methods);
-        lua_pushinteger(L, dmRecord::EVENT_ERROR);
+        lua_pushinteger(L, dmRecorder::EVENT_ERROR);
         lua_setfield(L, -2, "EVENT_ERROR");
-        lua_pushinteger(L, dmRecord::EVENT_SCREENSHOT_READY);
+        lua_pushinteger(L, dmRecorder::EVENT_SCREENSHOT_READY);
         lua_setfield(L, -2, "EVENT_SCREENSHOT_READY");
         lua_pop(L, 1);
         g_Initialized = true;
