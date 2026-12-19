@@ -380,6 +380,7 @@ public class ExtenderUtilTest {
     public void testLegacyWindowsAppManifestLibrariesAreMigratedBeforeUpload() throws Exception {
         String libraries = "[libphysics, libphysics_3d.lib, profile_null.lib, "
                 + "record_script, record_script.lib, librecord_script, librecord_script.lib, "
+                + "screenshot, libscreenshot.lib, screenshot_script.lib, libscreenshot_service, "
                 + "librender_font_default, librender_font_default.lib, render_font_default.lib, render_font_default, "
                 + "libmbedtls, libmbedtls.lib, mbedtls.lib, mbedtls, "
                 + "libmbedtls_noasan, libmbedtls_noasan.lib, mbedtls_noasan.lib, mbedtls_noasan, "
@@ -388,6 +389,7 @@ public class ExtenderUtilTest {
         List<Object> expectedLibraries = Arrays.asList(
                 "physics", "physics_3d", "profile_null",
                 "record_script", "record_script", "record_script", "record_script",
+                "screenshot", "libscreenshot.lib", "screenshot_script", "libscreenshot_service",
                 "font_render", "font_render", "font_render", "font_render",
                 "dmbedtls", "dmbedtls", "dmbedtls", "dmbedtls",
                 "dmbedtls_noasan", "dmbedtls_noasan", "dmbedtls_noasan", "dmbedtls_noasan",
