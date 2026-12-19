@@ -59,6 +59,341 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
+// GLES drivers can accept RGB uploads but require RGBA readback. The extra bytes
+// must never reach the caller, including at the end of odd-width rows.
+static bool CheckRGBReadback(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES)
+    {
+        return true;
+    }
+
+    const uint8_t data[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 };
+    TextureCreationParams creation;
+    creation.m_Width = 3;
+    creation.m_Height = 2;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_Width = creation.m_Width;
+    upload.m_Height = creation.m_Height;
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data);
+    SetTexture(context, texture, upload);
+    uint8_t result[24];
+    memset(result, 0xa5, sizeof(result));
+    Result status = ReadTexture(context, texture, ReadbackParams(), result, sizeof(data));
+    DeleteTexture(context, texture);
+    if (status != RESULT_OK || memcmp(result, data, sizeof(data)) || result[sizeof(data)] != 0xa5)
+    {
+        dmLogError("RGB8 readback failed with result %d.", status);
+        return false;
+    }
+
+    return true;
+}
+
+// Float texture sampling alone does not guarantee a color-renderable framebuffer.
+static bool SupportsFloatReadback(dmGraphics::HContext context, dmGraphics::TextureFormat format)
+{
+    using namespace dmGraphics;
+    if (!IsTextureFormatSupported(context, format))
+    {
+        return false;
+    }
+
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    bool gles = family == ADAPTER_FAMILY_OPENGLES;
+#if defined(__EMSCRIPTEN__) || defined(ANDROID) || defined(DM_PLATFORM_IOS)
+    gles |= family == ADAPTER_FAMILY_OPENGL;
+#endif
+    if (!gles)
+    {
+        return true;
+    }
+
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    return major > 3 || (major == 3 && minor >= 2) ||
+           IsExtensionSupported(context, "GL_EXT_color_buffer_float") ||
+           IsExtensionSupported(context, "EXT_color_buffer_float") ||
+           (format == TEXTURE_FORMAT_RGBA32F && IsExtensionSupported(context, "WEBGL_color_buffer_float"));
+}
+
+// Check native float precision and tight packing of an odd-width texture crop.
+static bool CheckTextureReadback(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    if (!SupportsFloatReadback(context, TEXTURE_FORMAT_R32F))
+    {
+        return true;
+    }
+
+    TextureCreationParams creation;
+    creation.m_Width = 4;
+    creation.m_Height = 2;
+    HTexture texture = NewTexture(context, creation);
+    const float data[] = { 0, -4, 0.125f, 64, 1, 2, 3, 4 };
+    TextureParams upload;
+    upload.m_Format = TEXTURE_FORMAT_R32F;
+    upload.m_Width = 4;
+    upload.m_Height = 2;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data);
+    SetTexture(context, texture, upload);
+    ReadbackParams region;
+    region.m_X = 1;
+    float result[7] = {};
+    const Result status = ReadTexture(context, texture, region, result, sizeof(result));
+    DeleteTexture(context, texture);
+    if (status != RESULT_OK || memcmp(result, data + 1, 3 * sizeof(float)) ||
+        memcmp(result + 3, data + 5, 3 * sizeof(float)) || result[6] != 0)
+    {
+        dmLogError("R32F readback returned %d and values %g %g %g.", status, result[0], result[1], result[2]);
+        return false;
+    }
+    return true;
+}
+
+// Float attachments must preserve the format and require the full destination size.
+static bool CheckFloatTargetReadback(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    if (!SupportsFloatReadback(context, TEXTURE_FORMAT_RGBA32F))
+    {
+        return true;
+    }
+
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 4;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 4;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA32F;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ReadbackParams region;
+    region.m_Width = region.m_Height = 1;
+    float pixel[4] = {};
+    bool valid = GetRenderTargetInfo(context, target, BUFFER_TYPE_COLOR0_BIT).m_Format == TEXTURE_FORMAT_RGBA32F;
+    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, 4) == RESULT_BUFFER_TOO_SMALL;
+    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
+    valid &= pixel[0] == 1.0f && pixel[1] == 0.0f && pixel[2] == 0.0f && pixel[3] == 1.0f;
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("RGBA32F attachment readback failed, got %g %g %g %g.", pixel[0], pixel[1], pixel[2], pixel[3]);
+    }
+    return valid;
+}
+
+// A sparse attachment must keep its logical slot and format after a resize.
+// A lone COLOR2 also requires a valid read and draw buffer when the GL framebuffer is created.
+static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
+{
+    using namespace dmGraphics;
+    GraphicsContextLimits limits;
+    GetGraphicsContextLimits(context, limits);
+    if (limits.m_MaxColorAttachments < 3 || !IsContextFeatureSupported(context, CONTEXT_FEATURE_MULTI_TARGET_RENDERING) ||
+        !SupportsFloatReadback(context, TEXTURE_FORMAT_RGBA32F))
+    {
+        return true;
+    }
+
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[2].m_Width = params.m_ColorBufferParams[2].m_Width = 8;
+    params.m_ColorBufferCreationParams[2].m_Height = params.m_ColorBufferParams[2].m_Height = 8;
+    params.m_ColorBufferParams[2].m_Format = TEXTURE_FORMAT_RGBA32F;
+    params.m_ColorBufferStoreOps[2] = ATTACHMENT_OP_STORE;
+    params.m_ColorBufferCreationParams[0] = params.m_ColorBufferCreationParams[2];
+    params.m_ColorBufferParams[0] = params.m_ColorBufferParams[2];
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    const uint32_t flags = BUFFER_TYPE_COLOR2_BIT | (with_color0 ? BUFFER_TYPE_COLOR0_BIT : 0);
+    HRenderTarget target = NewRenderTarget(context, flags, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTargetSize(context, target, 16, 16);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, flags, 0, 0, 255, 255, 1.0f, 0);
+    Clear(context, BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
+    const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR2_BIT);
+    const TextureInfo attachment = GetRenderTargetInfo(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT);
+    const TextureInfo info = GetTextureInfo(context, texture);
+    bool valid = attachment.m_Format == TEXTURE_FORMAT_RGBA32F && info.m_Format == attachment.m_Format;
+    valid &= attachment.m_Width == 16 && attachment.m_Height == 16 && info.m_Width == 16 && info.m_Height == 16;
+    valid &= GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT) == 0;
+    ReadbackParams region;
+    region.m_X = region.m_Y = 15;
+    float pixel[4] = {};
+    float texel[4] = {};
+    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR2_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
+    valid &= ReadTexture(context, texture, region, texel, sizeof(texel)) == RESULT_OK;
+    valid &= pixel[0] == 1 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 1;
+    valid &= memcmp(pixel, texel, sizeof(pixel)) == 0;
+    if (with_color0)
+    {
+        uint8_t blue[4] = {};
+        valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, blue, sizeof(blue)) == RESULT_OK;
+        valid &= blue[0] == 0 && blue[1] == 0 && blue[2] == 255 && blue[3] == 255;
+    }
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("Sparse COLOR2 readback failed (mask %u, attachment %d, texture %d, pixel %g %g %g %g).",
+                   flags, attachment.m_Format, info.m_Format, pixel[0], pixel[1], pixel[2], pixel[3]);
+    }
+    return valid;
+}
+
+// An active pass can be read with DONT_CARE storage. A stored MSAA resolve remains
+// readable even if the multisampled attachment requested memoryless storage.
+static bool CheckActivePassReadback(dmGraphics::HContext context, bool msaa)
+{
+    using namespace dmGraphics;
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 8;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 8;
+    if (msaa)
+    {
+        params.m_SampleCount = 4;
+        params.m_ColorBufferCreationParams[0].m_UsageHintBits |= TEXTURE_USAGE_FLAG_MEMORYLESS;
+        params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    }
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+    const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    const TextureInfo info = GetTextureInfo(context, texture);
+    const uint32_t samples = GetRenderTargetSampleCount(context, target);
+    if (msaa && samples == 1)
+    {
+        DeleteRenderTarget(context, target);
+        return true;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 21, 34, 56, 255, 1.0f, 0);
+    ReadbackParams region;
+    region.m_Width = region.m_Height = 1;
+    uint8_t pixel[4] = {};
+    uint8_t texel[4] = {};
+    uint8_t legacy[4] = {};
+    bool valid = info.m_SampleCount == 1 && !(info.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS);
+    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
+    valid &= ReadTexture(context, texture, region, texel, sizeof(texel)) == RESULT_OK;
+    ReadPixels(context, 0, 0, 1, 1, legacy, sizeof(legacy));
+    valid &= pixel[0] == 21 && pixel[1] == 34 && pixel[2] == 56 && pixel[3] == 255;
+    valid &= memcmp(pixel, texel, sizeof(pixel)) == 0;
+    valid &= legacy[0] == 56 && legacy[1] == 34 && legacy[2] == 21 && legacy[3] == 255;
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("Active pass readback failed with %u samples and usage flags %u.", samples, info.m_UsageHintFlags);
+    }
+    return valid;
+}
+
+// Upload distinct rows, layers and mip levels so an incorrect subresource cannot match.
+static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::TextureType type)
+{
+    using namespace dmGraphics;
+    const bool array = type == TEXTURE_TYPE_2D_ARRAY;
+    const bool volume = type == TEXTURE_TYPE_3D;
+    if ((array && !IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY)) ||
+        (volume && !IsContextFeatureSupported(context, CONTEXT_FEATURE_3D_TEXTURES)))
+    {
+        return true;
+    }
+
+    TextureCreationParams creation;
+    creation.m_Type = type;
+    creation.m_Width = 4;
+    creation.m_Height = 4;
+    // GLES 2 cannot clamp the mip range, even with OES_fbo_render_mipmap.
+    // On newer contexts intentionally leave out level 2 to exercise partial chains.
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    const bool gles2 = (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && major < 3;
+    creation.m_MipMapCount = array || volume ? 1 : (gles2 ? 3 : 2);
+    creation.m_Depth = volume ? 3 : 1;
+    creation.m_LayerCount = array ? 3 : 1;
+    HTexture texture = NewTexture(context, creation);
+    if (!texture)
+    {
+        return false;
+    }
+
+    uint32_t data[48];
+    TextureParams upload;
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Depth = creation.m_Depth;
+    upload.m_LayerCount = creation.m_LayerCount;
+    upload.m_Data = data;
+    for (uint32_t mip = 0; mip < creation.m_MipMapCount; ++mip)
+    {
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(data); ++i)
+        {
+            data[i] = 0xff020100u + 64 * mip + i;
+        }
+        upload.m_MipMap = mip;
+        upload.m_Width = creation.m_Width >> mip;
+        upload.m_Height = creation.m_Height >> mip;
+        upload.m_DataSize = upload.m_Width * upload.m_Height * upload.m_Depth * 4;
+        SetTexture(context, texture, upload);
+    }
+
+    ReadbackParams region;
+    region.m_Slice = array ? 1 : 0;
+    region.m_LayerCount = array ? 2 : 1;
+    region.m_Z = volume ? 1 : 0;
+    region.m_Depth = volume ? 2 : 1;
+    region.m_MipMap = array || volume ? 0 : 1;
+    region.m_X = 1;
+    region.m_Y = 1;
+    region.m_Width = region.m_Height = 1;
+    uint32_t result[2] = {};
+    Result status = ReadTexture(context, texture, region, result, sizeof(result));
+    bool valid = status == RESULT_OK;
+    if (array || volume)
+    {
+        valid &= result[0] == data[21] && result[1] == data[37];
+    }
+    else
+    {
+        const bool base_only = gles2 && !IsExtensionSupported(context, "GL_OES_fbo_render_mipmap");
+        valid = base_only ? status == RESULT_NOT_SUPPORTED : valid && result[0] == 0xff020143u && !result[1];
+        // The temporary mip range must be restored, even if the read failed.
+        region.m_MipMap = 0;
+        uint32_t base_pixel = 0;
+        valid &= ReadTexture(context, texture, region, &base_pixel, sizeof(base_pixel)) == RESULT_OK;
+        valid &= base_pixel == 0xff020105u;
+    }
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Subresource readback for %s returned %d and pixels %08x %08x.", GetTextureTypeLiteral(type), status, result[0], result[1]);
+        return false;
+    }
+    return true;
+}
+
 // Verifies target selection, MSAA resolve, cube faces, BGRA packing and invalid
 // regions. The capture harness supplies an MRT draw; DX12 uses per-attachment clears.
 // The caller owns an active frame and supplies a target to restore afterwards.
@@ -67,12 +402,30 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
 {
     using namespace dmGraphics;
     const uint32_t size = 16;
-    bool valid = true;
+    bool valid = CheckRGBReadback(context);
+    valid &= CheckTextureReadback(context);
+    valid &= CheckFloatTargetReadback(context);
+    valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D);
+    valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D_ARRAY);
+    valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_3D);
     DisableState(context, STATE_SCISSOR_TEST);
     SetColorMask(context, true, true, true, true);
+    valid &= CheckSparseReadback(context, false);
+    valid &= CheckSparseReadback(context, true);
+    valid &= CheckActivePassReadback(context, false);
+    valid &= CheckActivePassReadback(context, true);
+    if (!valid)
+    {
+        SetRenderTarget(context, restore_target, RenderTargetBindingParams());
+        return false;
+    }
     for (uint32_t kind = 0; kind < 3; ++kind)
     {
         RenderTargetCreationParams params;
+        if (kind == 1 && !IsContextFeatureSupported(context, CONTEXT_FEATURE_MULTI_TARGET_RENDERING))
+        {
+            continue;
+        }
         params.m_SampleCount = kind == 1 ? 4 : 1;
         params.m_TextureType = kind == 2 ? TEXTURE_TYPE_CUBE_MAP : TEXTURE_TYPE_2D;
         params.m_ColorBufferCreationParams[0].m_Width = size;
@@ -94,7 +447,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         // from face zero even when readback interrupts and resumes a render pass.
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
             SetRenderTarget(context, target, binding);
             Clear(context, BUFFER_TYPE_COLOR0_BIT, 31 + face * 23, 73, 149, 255, 1.0f, 0);
@@ -108,8 +461,24 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         for (uint32_t face = 0; face < faces; ++face)
         {
-            RenderTargetBindingParams binding;
+            RenderTargetBindingParams binding = {};
             binding.m_CubeMapFace = (CubeMapFace) face;
+            // Select a face independently of the face bound for rendering.
+            ReadbackParams sample;
+            sample.m_Width = sample.m_Height = 1;
+            sample.m_CubeMapFace = (CubeMapFace)face;
+            uint8_t pixel[4] = {};
+            // Reading the texture first must also resolve pending multisample work.
+            const HTexture color = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+            valid &= ReadTexture(context, color, sample, pixel, sizeof(pixel)) == RESULT_OK;
+            valid &= pixel[0] == 31 + face * 23 && pixel[1] == 73 && pixel[2] == 149 && pixel[3] == 255;
+            valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, sample, pixel, sizeof(pixel)) == RESULT_OK;
+            valid &= pixel[0] == 31 + face * 23 && pixel[1] == 73 && pixel[2] == 149 && pixel[3] == 255;
+            if (kind == 1)
+            {
+                valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR1_BIT, sample, pixel, sizeof(pixel)) == RESULT_OK;
+                valid &= pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pixel[3] == 255;
+            }
             SetRenderTarget(context, target, binding);
             uint8_t pixels[size * size * 4];
             memset(pixels, 0, sizeof(pixels));
@@ -123,6 +492,25 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         }
         uint8_t pixels[size * size * 4];
         memset(pixels, 0xa5, sizeof(pixels));
+        if (kind == 0)
+        {
+            // Reading an unbound target leaves the window selected and vice versa.
+            ReadbackParams sample;
+            sample.m_Width = sample.m_Height = 1;
+            SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+            valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+            valid &= pixels[0] == 197 && pixels[1] == 59 && pixels[2] == 11;
+            Clear(context, BUFFER_TYPE_COLOR0_BIT, 23, 67, 137, 255, 1.0f, 0);
+            SetRenderTarget(context, target, RenderTargetBindingParams());
+            if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+            {
+                valid &= ReadRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+                valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
+            }
+            valid &= ReadRenderTarget(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+            valid &= pixels[0] == 197 && pixels[1] == 59 && pixels[2] == 11;
+            memset(pixels, 0xa5, sizeof(pixels));
+        }
         // Expected validation errors must not fail the image runner. Common
         // argument validation only needs one target; bounds vary by adapter.
         const LogSeverity log_level = dmLogGetLevel();

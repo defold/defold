@@ -36,8 +36,8 @@ namespace dmGraphics
         uint16_t       m_OriginalWidth;
         uint16_t       m_OriginalHeight;
         uint16_t       m_OriginalDepth;
+        uint16_t       m_PageCount;
         uint8_t        m_MipMapCount;
-        uint8_t        m_PageCount;
         uint8_t        m_UsageHintFlags;
         uint16_t       m_NumTextureIds;
         uint32_t       m_ResourceSize;
@@ -123,10 +123,18 @@ namespace dmGraphics
         uint32_t      m_SampleCount;
         TextureType   m_TextureType;
         uint16_t      m_Id;
+        uint8_t       m_BufferTypes;
         uint8_t       m_ColorAttachmentCount;
         uint8_t       m_IsBound;
         CubeMapFace   m_CubeMapFace;
     };
+
+    // A resolve texture must persist after the multisample attachment is discarded.
+    static inline TextureCreationParams GetResolveTextureCreationParams(TextureCreationParams params)
+    {
+        params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_MEMORYLESS;
+        return params;
+    }
 
     static inline uint32_t GetDefaultSampleCount(uint32_t sample_count)
     {
@@ -135,10 +143,6 @@ namespace dmGraphics
 
     uint32_t GetClosestSupportedSampleCount(uint32_t requested_sample_count, uint32_t supported_sample_counts);
     uint32_t ConformRenderTargetSampleCount(uint32_t requested_sample_count, uint32_t supported_sample_counts, const char* adapter_name);
-
-    // Convert tightly packed RGBA8 pixels in place to the BGRA8 layout used by ReadPixels.
-    // The caller owns buffer, which must contain at least pixel_count * 4 bytes.
-    void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count);
 
     const static uint8_t DM_RENDERTARGET_BACKBUFFER_ID = 0;
     const static uint8_t MAX_VERTEX_BUFFERS            = 3;
@@ -291,6 +295,8 @@ namespace dmGraphics
         dmMutex::HMutex                    m_AssetHandleContainerMutex;
         uint64_t                           m_TextureFormatSupport;
         uint64_t                           m_ProgramVersion;
+        HRenderTarget                      m_BoundRenderTarget;
+        uint32_t                           m_BackbufferSampleCount;
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;
@@ -299,7 +305,6 @@ namespace dmGraphics
         uint32_t                           m_VerifyGraphicsCalls       : 1;
         uint32_t                           m_PrintDeviceInfo           : 1;
         uint32_t                           m_DisableDepthStencil       : 1;
-        uint32_t                           m_OffscreenTargetBound      : 1;
         uint32_t                           m_DepthStencilWarningIssued : 1;
     };
 
@@ -444,9 +449,7 @@ namespace dmGraphics
         uint32_t m_ByteSize;
     };
 
-    uint32_t                   GetTextureFormatBitsPerPixel(TextureFormat format); // Gets the bits per pixel from uncompressed formats
     bool                       GetTextureFormatCompressedBlockSize(TextureFormat format, TextureFormatCompressedBlockSize* out);
-    uint32_t                   GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height); // Size of one image slice, compressed or not
     uint32_t                   GetGraphicsTypeDataSize(Type type);
     void                       InstallAdapterVendor();
     PipelineState              GetDefaultPipelineState();

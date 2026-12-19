@@ -692,7 +692,7 @@ static void ReadNativePixels(WebGPUTextureLayoutTest* fixture, WGPUCommandEncode
     wgpuQueueSubmit(fixture->m_Context->m_Queue, 1, &command);
     wgpuCommandBufferRelease(command);
 
-    WebGPUReadback readback = {};
+    WebGPUReadbackState readback = {};
     WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     callback.mode = WGPUCallbackMode_WaitAnyOnly;
     callback.callback = WebGPUReadbackMapped;

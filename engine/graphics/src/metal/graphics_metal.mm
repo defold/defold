@@ -720,6 +720,7 @@ namespace dmGraphics
         rt->m_ColorFormat[0]              = MTL::PixelFormatBGRA8Unorm;
         rt->m_DepthStencilFormat          = context->m_BaseContext.m_DisableDepthStencil ? MTL::PixelFormatInvalid : MTL::PixelFormatDepth32Float_Stencil8;
         rt->m_ColorAttachmentCount        = 1;
+        rt->m_ColorBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
         rt->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_CLEAR;
         rt->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
         rt->m_ColorAttachmentClearValue[0][0] = 0.0f;
@@ -841,14 +842,10 @@ namespace dmGraphics
 
     static void SetMainRenderTargetSize(MetalContext* context, uint32_t width, uint32_t height)
     {
-        context->m_MainScissor = {0, 0, width, height};
-
         MetalRenderTarget* main_rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
         main_rt->m_Width = width;
         main_rt->m_Height = height;
         main_rt->m_Scissor = {0, 0, width, height};
-        main_rt->m_ColorTextureParams[0].m_Width = width;
-        main_rt->m_ColorTextureParams[0].m_Height = height;
         main_rt->m_Base.m_ColorTextureParams[0].m_Width = width;
         main_rt->m_Base.m_ColorTextureParams[0].m_Height = height;
         main_rt->m_DepthStencilTextureParams.m_Width = width;
@@ -1037,30 +1034,21 @@ namespace dmGraphics
     // only exist for the clear operation that needs them. We therefore compile and cache the
     // small set of output permutations here, while GetOrCreateClearPipeline handles the larger
     // set of render-target-dependent pipeline variants such as formats, sample count and masks.
-    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth)
+    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, uint32_t color_mask, bool clear_depth)
     {
         for (int i = 0; i < context->m_ClearData.m_ClearShaderPermutations.Size(); ++i)
         {
             MetalClearData::ClearShader* shader = &context->m_ClearData.m_ClearShaderPermutations[i];
 
-            if (shader->m_ClearColor == clear_color &&
+            if (shader->m_ColorWriteMaskBits == color_mask &&
                 shader->m_ClearDepth == clear_depth)
             {
                 return shader;
             }
         }
 
-        char header[512] = {};
-        uint32_t header_offset = 0;
-
-        if (clear_color)
-        {
-            header_offset += dmStrlCat(header, "#define CLEAR_COLOR\n", sizeof(header) - header_offset);
-        }
-        if (clear_depth)
-        {
-            header_offset += dmStrlCat(header, "#define CLEAR_DEPTH\n", sizeof(header) - header_offset);
-        }
+        char header[128];
+        dmSnPrintf(header, sizeof(header), "#define CLEAR_COLOR_MASK %u\n%s", color_mask, clear_depth ? "#define CLEAR_DEPTH\n" : "");
 
         static const char* body = R"(
             #include <metal_stdlib>
@@ -1090,11 +1078,20 @@ namespace dmGraphics
                 float  clearDepth;
             };
 
-            #if defined(CLEAR_COLOR) || defined(CLEAR_DEPTH)
+            #if CLEAR_COLOR_MASK || defined(CLEAR_DEPTH)
             struct ClearFSOutput
             {
-            #ifdef CLEAR_COLOR
-                float4 color [[color(0)]];
+            #if CLEAR_COLOR_MASK & 1
+                float4 color0 [[color(0)]];
+            #endif
+            #if CLEAR_COLOR_MASK & 2
+                float4 color1 [[color(1)]];
+            #endif
+            #if CLEAR_COLOR_MASK & 4
+                float4 color2 [[color(2)]];
+            #endif
+            #if CLEAR_COLOR_MASK & 8
+                float4 color3 [[color(3)]];
             #endif
 
             #ifdef CLEAR_DEPTH
@@ -1105,8 +1102,17 @@ namespace dmGraphics
             fragment ClearFSOutput ClearFS(constant ClearParams& params [[buffer(0)]])
             {
                 ClearFSOutput out;
-            #ifdef CLEAR_COLOR
-                out.color = params.clearColor;
+            #if CLEAR_COLOR_MASK & 1
+                out.color0 = params.clearColor;
+            #endif
+            #if CLEAR_COLOR_MASK & 2
+                out.color1 = params.clearColor;
+            #endif
+            #if CLEAR_COLOR_MASK & 4
+                out.color2 = params.clearColor;
+            #endif
+            #if CLEAR_COLOR_MASK & 8
+                out.color3 = params.clearColor;
             #endif
 
             #ifdef CLEAR_DEPTH
@@ -1138,7 +1144,7 @@ namespace dmGraphics
             return 0;
         }
         MetalClearData::ClearShader shader = {};
-        shader.m_ClearColor   = clear_color;
+        shader.m_ColorWriteMaskBits = color_mask;
         shader.m_ClearDepth   = clear_depth;
         shader.m_VsFunction   = library->newFunction(NS::String::string("ClearVS", NS::StringEncoding::UTF8StringEncoding));
         shader.m_FsFunction   = library->newFunction(NS::String::string("ClearFS", NS::StringEncoding::UTF8StringEncoding));
@@ -1163,7 +1169,7 @@ namespace dmGraphics
             return cached_pipeline;
         }
 
-        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth);
+        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ColorWriteMaskBits, key.m_ClearDepth);
         if (!clear_shader)
         {
             return 0;
@@ -1428,6 +1434,7 @@ namespace dmGraphics
         context->m_ViewportChanged   = true;
         context->m_CullFaceChanged   = true;
         context->m_MSAASampleCount   = MetalGetClosestSampleCount(context->m_Device, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
+        context->m_BaseContext.m_BackbufferSampleCount = context->m_MSAASampleCount;
 
         SetupMainRenderTarget(context);
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
@@ -1660,7 +1667,6 @@ namespace dmGraphics
     static void EndRenderPass(MetalContext* context, bool suspend = false)
     {
         MetalFrameResource& frame = GetCurrentFrameResource(context);
-
         if (!frame.m_RenderCommandEncoder)
         {
             return;
@@ -1696,11 +1702,11 @@ namespace dmGraphics
         EndRenderPass(context, true);
     }
 
-    static bool ResolveMainMSAAColor(MetalContext* context)
+    static bool ResolveMainMSAAColor(MetalContext* context, bool preserve_samples)
     {
         if (!context->m_MainMSAAColorNeedsResolve)
         {
-            return false;
+            return true;
         }
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
@@ -1710,12 +1716,32 @@ namespace dmGraphics
             return false;
         }
 
-        // GPUs without combined MSAA store-and-resolve support need two passes.
-        // The rendering passes store the multisample texture, and this final
-        // pass loads and resolves it into the drawable.
+        // A resolve-only store may discard its input. Resolve a copy for readback
+        // so later window passes can still load the original samples.
+        MTL::Texture* samples = frame.m_MSAAColorTexture;
+        MTL::Texture* copy = 0;
+        if (preserve_samples)
+        {
+            copy = CreateMSAATexture(context, samples->width(), samples->height(), samples->pixelFormat(), samples->sampleCount());
+            if (!copy)
+            {
+                return false;
+            }
+
+            MTL::BlitCommandEncoder* blit = frame.m_CommandBuffer->blitCommandEncoder();
+            if (!blit)
+            {
+                copy->release();
+                return false;
+            }
+
+            blit->copyFromTexture(samples, copy);
+            blit->endEncoding();
+        }
+
         MTL::RenderPassDescriptor* rp_desc = MTL::RenderPassDescriptor::alloc()->init();
         MTL::RenderPassColorAttachmentDescriptor* color_attachment = rp_desc->colorAttachments()->object(0);
-        color_attachment->setTexture(frame.m_MSAAColorTexture);
+        color_attachment->setTexture(copy ? copy : samples);
         color_attachment->setResolveTexture(frame.m_Drawable->texture());
         color_attachment->setLoadAction(MTL::LoadActionLoad);
         color_attachment->setStoreAction(MTL::StoreActionMultisampleResolve);
@@ -1728,6 +1754,10 @@ namespace dmGraphics
         }
         pool->release();
         rp_desc->release();
+        if (copy)
+        {
+            copy->release();
+        }
 
         if (!encoder)
         {
@@ -1737,9 +1767,6 @@ namespace dmGraphics
         encoder->endEncoding();
         encoder->release();
         context->m_MainMSAAColorNeedsResolve = 0;
-        // MultisampleResolve may discard the multisample texture. A later pass
-        // must not try to load its previous contents.
-        context->m_MainRTBegunThisFrame = 0;
         return true;
     }
 
@@ -1831,7 +1858,8 @@ namespace dmGraphics
             }
             else if (rt->m_Base.m_SampleCount > 1)
             {
-                MetalTexture* resolve_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColorResolve[i]);
+                const uint32_t slot = GetBufferTypeIndex(rt->m_ColorBufferTypes[i]);
+                MetalTexture* resolve_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColorResolve[slot]);
                 assert(resolve_tex && resolve_tex->m_Texture);
                 colorAttachment->setTexture(tex->m_Texture);
                 colorAttachment->setResolveTexture(resolve_tex->m_Texture);
@@ -1927,21 +1955,22 @@ namespace dmGraphics
         }
         pool->release();
 
-        // Configure viewport/scissor
-        const uint32_t width  = rt->m_Width;
-        const uint32_t height = rt->m_Height;
-
-        MTL::Viewport viewport = {0.0, 0.0, (double)width, (double)height, 0.0, 1.0};
-        encoder->setViewport(viewport);
-
+        // A clear can draw before DrawSetup runs again. Resume with the last
+        // encoded viewport and clipped scissor, including a disabled scissor.
         if (!rt->m_ResumePass)
-            rt->m_Scissor = {0, 0, width, height};
-        encoder->setScissorRect(rt->m_Scissor);
+        {
+            rt->m_Scissor = { 0, 0, rt->m_Width, rt->m_Height };
+            context->m_EncoderScissor = rt->m_Scissor;
+            context->m_EncoderViewport = { 0.0, 0.0, (double)rt->m_Width, (double)rt->m_Height, 0.0, 1.0 };
+        }
+
+        encoder->setViewport(context->m_EncoderViewport);
+        encoder->setScissorRect(context->m_EncoderScissor);
 
         // Track the active encoder
         frame.m_RenderCommandEncoder = encoder;
         context->m_CurrentRenderTarget = render_target;
-        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
+        context->m_BaseContext.m_BoundRenderTarget = render_target == context->m_MainRenderTarget ? DM_RENDER_TARGET_BACKBUFFER : render_target;
         context->m_RenderTargetBound = 1;
         ++context->m_RenderPassSerial;
         ResetRenderEncoderStateCache(context);
@@ -1966,11 +1995,12 @@ namespace dmGraphics
         rpDesc->release();
     }
 
-    static bool BeginPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
+    static void BeginPendingRenderTargetClear(MetalContext* context)
     {
-        if (render_target == 0x0 || context->m_RenderTargetBound)
+        const HRenderTarget render_target = context->m_CurrentRenderTarget;
+        if (!render_target || context->m_RenderTargetBound)
         {
-            return false;
+            return;
         }
 
         bool has_pending_clear = false;
@@ -1983,16 +2013,6 @@ namespace dmGraphics
         if (has_pending_clear)
         {
             BeginRenderPass(context, render_target);
-        }
-
-        return has_pending_clear;
-    }
-
-    static void FlushPendingRenderTargetClear(MetalContext* context, HRenderTarget render_target)
-    {
-        if (BeginPendingRenderTargetClear(context, render_target))
-        {
-            EndRenderPass(context);
         }
     }
 
@@ -2096,11 +2116,11 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         assert(context->m_FrameBegun);
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
 
         // End the current render pass
         EndRenderPass(context);
-        ResolveMainMSAAColor(context);
+        ResolveMainMSAAColor(context, false);
 
         const uint32_t frame_index = context->m_CurrentFrameInFlight;
         MetalFrameResource& frame = context->m_FrameResources[frame_index];
@@ -2127,23 +2147,11 @@ namespace dmGraphics
         context->m_FrameBegun = 0;
     }
 
-    static const BufferType* MetalColorBufferBits()
-    {
-        static const BufferType color_buffers[] = {
-            BUFFER_TYPE_COLOR0_BIT,
-            BUFFER_TYPE_COLOR1_BIT,
-            BUFFER_TYPE_COLOR2_BIT,
-            BUFFER_TYPE_COLOR3_BIT,
-        };
-        return color_buffers;
-    }
-
     static bool MetalClearRequestsAllColorAttachments(const MetalRenderTarget* rt, uint32_t flags)
     {
-        const BufferType* color_buffers = MetalColorBufferBits();
         for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
         {
-            if (!(flags & color_buffers[i]))
+            if (!(flags & rt->m_ColorBufferTypes[i]))
             {
                 return false;
             }
@@ -2223,7 +2231,6 @@ namespace dmGraphics
 
         // Build cache key
         MetalClearData::CacheKey key = {};
-        key.m_ClearColor             = want_color;
         key.m_DepthStencilFormat     = current_rt->m_DepthStencilFormat;
         key.m_ColorAttachmentCount   = current_rt->m_ColorAttachmentCount;
         key.m_ClearDepth             = clear_depth;
@@ -2231,12 +2238,11 @@ namespace dmGraphics
         key.m_ColorWriteMaskBits     = 0;
         key.m_SampleCount            = current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID ? context->m_MSAASampleCount : current_rt->m_Base.m_SampleCount;
 
-        const BufferType* color_buffers = MetalColorBufferBits();
         for (uint32_t i = 0; i < key.m_ColorAttachmentCount; ++i)
         {
             key.m_ColorFormats[i] = current_rt->m_ColorFormat[i];
 
-            if (flags & color_buffers[i])
+            if (flags & current_rt->m_ColorBufferTypes[i])
             {
                 key.m_ColorWriteMaskBits |= (1 << i);
             }
@@ -3560,26 +3566,24 @@ namespace dmGraphics
             }
             context->m_CurrentPipeline = pipeline;
         }
-        MTL::Viewport metal_vp;
-        metal_vp.originX = context->m_MainViewport.m_X;
-        metal_vp.width   = context->m_MainViewport.m_W;
-        metal_vp.znear   = 0.0;
-        metal_vp.zfar    = 1.0;
-
-        if (current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
-        {
-            metal_vp.originY = current_rt->m_Height - context->m_MainViewport.m_Y;
-            metal_vp.height  = -(double) context->m_MainViewport.m_H;
-        }
-        else
-        {
-            metal_vp.originY = context->m_MainViewport.m_Y;
-            metal_vp.height  = context->m_MainViewport.m_H;
-        }
 
         if (context->m_ViewportChanged)
         {
-            encoder->setViewport(metal_vp);
+            MTL::Viewport& viewport = context->m_EncoderViewport;
+            viewport.originX = context->m_MainViewport.m_X;
+            viewport.width = context->m_MainViewport.m_W;
+            if (current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID)
+            {
+                viewport.originY = current_rt->m_Height - context->m_MainViewport.m_Y;
+                viewport.height = -(double) context->m_MainViewport.m_H;
+            }
+            else
+            {
+                viewport.originY = context->m_MainViewport.m_Y;
+                viewport.height = context->m_MainViewport.m_H;
+            }
+
+            encoder->setViewport(viewport);
             context->m_ViewportChanged = 0;
         }
 
@@ -3598,6 +3602,8 @@ namespace dmGraphics
                 scissor.width = scissor.x < rt_width ? dmMath::Min((uint32_t)scissor.width, rt_width - (uint32_t)scissor.x) : 0;
                 scissor.height = scissor.y < rt_height ? dmMath::Min((uint32_t)scissor.height, rt_height - (uint32_t)scissor.y) : 0;
             }
+
+            context->m_EncoderScissor = scissor;
             context->m_ScissorChanged = 0;
             encoder->setScissorRect(scissor);
         }
@@ -3733,7 +3739,7 @@ namespace dmGraphics
         assert(program);
 
         // A dispatch can sample the current target before the next draw or target switch.
-        BeginPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
         SuspendRenderPass(context);
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
@@ -4433,6 +4439,10 @@ namespace dmGraphics
 
         texture->m_Texture = native_texture;
         texture->m_Destroyed = 0;
+        if (native_texture->storageMode() != MTL::StorageModeMemoryless)
+        {
+            texture->m_Base.m_UsageHintFlags &= ~TEXTURE_USAGE_FLAG_MEMORYLESS;
+        }
 
         texture->m_Base.m_Width       = params.m_Width;
         texture->m_Base.m_Height      = params.m_Height;
@@ -4564,7 +4574,6 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*)_context;
         MetalRenderTarget* rt = new MetalRenderTarget(GetNextRenderTargetId());
 
-        memcpy(rt->m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         memcpy(rt->m_Base.m_ColorTextureParams, params.m_ColorBufferParams, sizeof(TextureParams) * MAX_BUFFER_COLOR_ATTACHMENTS);
         rt->m_Base.m_DepthBufferParams   = params.m_DepthBufferParams;
         rt->m_Base.m_StencilBufferParams = params.m_StencilBufferParams;
@@ -4579,8 +4588,8 @@ namespace dmGraphics
         {
             if (buffer_type_flags & GetBufferTypeFromIndex(i))
             {
-                rt->m_Width  = rt->m_ColorTextureParams[i].m_Width;
-                rt->m_Height = rt->m_ColorTextureParams[i].m_Height;
+                rt->m_Width  = rt->m_Base.m_ColorTextureParams[i].m_Width;
+                rt->m_Height = rt->m_Base.m_ColorTextureParams[i].m_Height;
             }
         }
         if (rt->m_Width == 0 && rt->m_Height == 0)
@@ -4593,7 +4602,6 @@ namespace dmGraphics
         // Don't retain pointers to raw texture data in the render target.
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
-            ClearTextureParamsData(rt->m_ColorTextureParams[i]);
             ClearTextureParamsData(rt->m_Base.m_ColorTextureParams[i]);
         }
         ClearTextureParamsData(rt->m_DepthStencilTextureParams);
@@ -4618,14 +4626,13 @@ namespace dmGraphics
             if ((buffer_type_flags & buffer_type) == 0)
                 continue;
 
-            TextureParams& color_buffer_params = rt->m_ColorTextureParams[i];
+            TextureParams& color_buffer_params = rt->m_Base.m_ColorTextureParams[i];
 
             // Metal doesn't reliably support three-channel render targets.
             if (color_buffer_params.m_Format == TEXTURE_FORMAT_RGB)
             {
                 color_buffer_params.m_Format = TEXTURE_FORMAT_RGBA;
             }
-            rt->m_Base.m_ColorTextureParams[i] = color_buffer_params;
 
             TextureCreationParams color_creation_params = params.m_ColorBufferCreationParams[i];
             // Color render targets have historically always been sampleable on
@@ -4652,8 +4659,9 @@ namespace dmGraphics
             MetalTexture* new_texture_color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, new_texture_color_handle);
             assert(new_texture_color);
 
-            rt->m_TextureColor[color_index]        = new_texture_color_handle;
-            rt->m_Base.m_TextureColor[color_index] = new_texture_color_handle;
+            rt->m_Base.m_TextureColor[i]       = new_texture_color_handle;
+            rt->m_TextureColor[color_index]     = new_texture_color_handle;
+            rt->m_ColorBufferTypes[color_index] = GetBufferTypeFromIndex(i);
 
             // Render-pass metadata uses the same packed indices as the textures.
             rt->m_ColorBufferLoadOps[color_index]  = params.m_ColorBufferLoadOps[i];
@@ -4676,12 +4684,11 @@ namespace dmGraphics
 
             if (has_msaa)
             {
-                TextureCreationParams resolve_creation_params = color_creation_params;
-                resolve_creation_params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_MEMORYLESS;
+                TextureCreationParams resolve_creation_params = GetResolveTextureCreationParams(color_creation_params);
                 HTexture resolve_handle = NewTexture(_context, resolve_creation_params);
                 MetalTexture* resolve_texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, resolve_handle);
                 assert(resolve_texture);
-                rt->m_Base.m_TextureColorResolve[color_index] = resolve_handle;
+                rt->m_Base.m_TextureColorResolve[i] = resolve_handle;
 
                 MTL::Texture* native_resolve_texture = NewMetalRenderTargetTexture(context, color_buffer_params, GetMetalPixelFormat(color_buffer_params.m_Format), resolve_creation_params.m_UsageHintBits, 1, rt->m_Base.m_TextureType);
                 if (!native_resolve_texture)
@@ -4754,17 +4761,23 @@ namespace dmGraphics
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
 
-    static void MetalDeleteRenderTarget(HContext _context, HRenderTarget render_target)
+    static void SwitchRenderTarget(MetalContext* context, HRenderTarget render_target, MetalRenderTarget* target, CubeMapFace face)
     {
-        MetalContext* context = (MetalContext*) _context;
-        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
+        if (context->m_RenderTargetBound)
         {
-            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+            EndRenderPass(context);
         }
 
-        DeleteMetalRenderTargetTextures(_context, rt);
-        delete rt;
+        if (target)
+        {
+            target->m_Base.m_CubeMapFace = face;
+            target->m_ResumePass = 0;
+        }
+
+        context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_BoundRenderTarget = render_target == context->m_MainRenderTarget ? DM_RENDER_TARGET_BACKBUFFER : render_target;
+        context->m_ViewportChanged = 1;
+        context->m_ScissorChanged = 1;
     }
 
     static void MetalSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
@@ -4783,19 +4796,30 @@ namespace dmGraphics
             return;
         }
 
-        FlushPendingRenderTargetClear(context, context->m_CurrentRenderTarget);
+        BeginPendingRenderTargetClear(context);
+        SwitchRenderTarget(context, new_rt, target, params.m_CubeMapFace);
+    }
 
-        if (context->m_RenderTargetBound)
+    static void MetalDeleteRenderTarget(HContext _context, HRenderTarget render_target)
+    {
+        MetalContext* context = (MetalContext*) _context;
+        if (context->m_CurrentRenderTarget == render_target)
         {
-            EndRenderPass(context);
+            // Finish any active pass while its store actions are still available.
+            // A queued clear has no consumer and may predate the first command buffer.
+            HRenderTarget main_rt = context->m_MainRenderTarget;
+            MetalRenderTarget* target = main_rt ? GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, main_rt) : 0;
+            SwitchRenderTarget(context, main_rt, target, CUBEMAP_FACE_POSITIVE_X);
         }
 
-        target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
-        target->m_ResumePass = 0;
-        context->m_CurrentRenderTarget = new_rt;
-        context->m_BaseContext.m_OffscreenTargetBound = new_rt != context->m_MainRenderTarget;
-        context->m_ViewportChanged = 1;
-        context->m_ScissorChanged = 1;
+        MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
+        }
+
+        DeleteMetalRenderTargetTextures(_context, rt);
+        delete rt;
     }
 
     static void MetalSetRenderTargetSize(HContext _context, HRenderTarget render_target, uint32_t width, uint32_t height)
@@ -4825,27 +4849,27 @@ namespace dmGraphics
 
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS && !allocation_failed; ++i)
         {
-            TextureParams resized_params = rt->m_ColorTextureParams[i];
+            TextureParams resized_params = rt->m_Base.m_ColorTextureParams[i];
             resized_params.m_Width  = width;
             resized_params.m_Height = height;
 
-            if (rt->m_TextureColor[i])
+            if (rt->m_Base.m_TextureColor[i])
             {
-                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
+                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColor[i]);
                 assert(texture);
                 uint8_t usage_hints = texture->m_Base.m_UsageHintFlags;
                 if (rt->m_Base.m_SampleCount > 1)
                 {
                     usage_hints &= ~(TEXTURE_USAGE_FLAG_SAMPLE | TEXTURE_USAGE_FLAG_INPUT | TEXTURE_USAGE_FLAG_STORAGE);
                 }
-                color_textures[i] = NewMetalRenderTargetTexture(context, resized_params, rt->m_ColorFormat[i], usage_hints, rt->m_Base.m_SampleCount, rt->m_Base.m_TextureType);
+                color_textures[i] = NewMetalRenderTargetTexture(context, resized_params, GetMetalPixelFormat(resized_params.m_Format), usage_hints, rt->m_Base.m_SampleCount, rt->m_Base.m_TextureType);
                 allocation_failed = color_textures[i] == 0;
             }
             if (!allocation_failed && rt->m_Base.m_TextureColorResolve[i])
             {
                 MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColorResolve[i]);
                 assert(texture);
-                color_resolve_textures[i] = NewMetalRenderTargetTexture(context, resized_params, rt->m_ColorFormat[i], texture->m_Base.m_UsageHintFlags, 1, rt->m_Base.m_TextureType);
+                color_resolve_textures[i] = NewMetalRenderTargetTexture(context, resized_params, GetMetalPixelFormat(resized_params.m_Format), texture->m_Base.m_UsageHintFlags, 1, rt->m_Base.m_TextureType);
                 allocation_failed = color_resolve_textures[i] == 0;
             }
         }
@@ -4884,22 +4908,20 @@ namespace dmGraphics
 
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
-            rt->m_ColorTextureParams[i].m_Width  = width;
-            rt->m_ColorTextureParams[i].m_Height = height;
             rt->m_Base.m_ColorTextureParams[i].m_Width  = width;
             rt->m_Base.m_ColorTextureParams[i].m_Height = height;
 
             if (color_textures[i])
             {
-                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_TextureColor[i]);
+                MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColor[i]);
                 assert(texture);
-                ReplaceMetalRenderTargetTexture(context, texture, color_textures[i], rt->m_ColorTextureParams[i]);
+                ReplaceMetalRenderTargetTexture(context, texture, color_textures[i], rt->m_Base.m_ColorTextureParams[i]);
             }
             if (color_resolve_textures[i])
             {
                 MetalTexture* texture = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColorResolve[i]);
                 assert(texture);
-                ReplaceMetalRenderTargetTexture(context, texture, color_resolve_textures[i], rt->m_ColorTextureParams[i]);
+                ReplaceMetalRenderTargetTexture(context, texture, color_resolve_textures[i], rt->m_Base.m_ColorTextureParams[i]);
             }
         }
 
@@ -4921,6 +4943,7 @@ namespace dmGraphics
         context->m_ViewportChanged = 1;
         rt->m_Width = width;
         rt->m_Height = height;
+        rt->m_ResumePass = 0;
         rt->m_Scissor = {0, 0, width, height};
         context->m_ScissorChanged = 1;
     }
@@ -5715,69 +5738,84 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static void MetalReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static Result MetalReadback(HContext _context, const Readback& read, void* buffer)
     {
         MetalContext* context = (MetalContext*) _context;
         assert(context);
 
-        const uint32_t bytes_per_pixel = 4;
-        const uint32_t dst_row_size = width * bytes_per_pixel;
-        const HRenderTarget render_target = context->m_CurrentRenderTarget;
+        const ReadbackParams& params = read.m_Params;
+        const HRenderTarget current = context->m_CurrentRenderTarget;
         MTL::Texture* source_texture = 0;
-        uint32_t source_height = 0;
-        uint32_t source_slice = 0;
-        bool source_is_backbuffer = false;
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-            MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
-            if (!rt || !rt->m_TextureColor[0])
+            HTexture handle = read.m_Texture;
+            if (!handle)
             {
-                return;
+                MetalRenderTarget* rt = GetAssetFromContainer<MetalRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget);
+                if (!rt || !rt->m_TextureColor[0])
+                {
+                    return RESULT_ERROR;
+                }
+                handle = rt->m_TextureColor[0];
             }
-
-            HTexture color_handle = rt->m_Base.m_TextureColorResolve[0] ? rt->m_Base.m_TextureColorResolve[0] : rt->m_TextureColor[0];
-            MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
+            MetalTexture* color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, handle);
             if (!color || !color->m_Texture)
             {
-                return;
+                return RESULT_ERROR;
             }
-
-            const MTL::PixelFormat format = color->m_Texture->pixelFormat();
-            if (format != MTL::PixelFormatRGBA8Unorm && format != MTL::PixelFormatRGBA8Unorm_sRGB &&
-                format != MTL::PixelFormatBGRA8Unorm && format != MTL::PixelFormatBGRA8Unorm_sRGB)
-            {
-                dmLogError("MetalReadPixels: expected an RGBA8/BGRA8 color attachment");
-                return;
-            }
-            if (uint64_t(x) + width > color->m_Texture->width() || uint64_t(y) + height > color->m_Texture->height())
-            {
-                dmLogError("MetalReadPixels: region is outside the color attachment");
-                return;
-            }
-            source_slice = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
             source_texture = color->m_Texture;
+            if (source_texture->sampleCount() != 1 || source_texture->storageMode() == MTL::StorageModeMemoryless || source_texture->framebufferOnly())
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+            if (params.m_MipMap >= source_texture->mipmapLevelCount() ||
+                params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)source_texture->width() >> params.m_MipMap) ||
+                params.m_Y + params.m_Height > dmMath::Max(1u, (uint32_t)source_texture->height() >> params.m_MipMap))
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
             source_texture->retain();
-            source_height = rt->m_Height;
-            source_is_backbuffer = rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID;
         }
 
-        FlushPendingRenderTargetClear(context, render_target);
+        TextureFormat storage_format = read.m_Format;
+        switch (source_texture->pixelFormat())
+        {
+            case MTL::PixelFormatRGBA8Unorm:
+            case MTL::PixelFormatRGBA8Unorm_sRGB:
+            {
+                storage_format = TEXTURE_FORMAT_RGBA;
+                break;
+            }
+            case MTL::PixelFormatRGBA16Float:
+            {
+                storage_format = TEXTURE_FORMAT_RGBA16F;
+                break;
+            }
+            case MTL::PixelFormatRGBA32Float:
+            {
+                storage_format = TEXTURE_FORMAT_RGBA32F;
+                break;
+            }
+            default:
+            {
+                break;
+            }
+        }
+        const ReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
+        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(layout.m_BufferSize, MTL::ResourceStorageModeShared);
+        if (!readback_buffer)
+        {
+            source_texture->release();
+            return RESULT_ERROR;
+        }
+
+        // A queued clear is part of the current pass. Suspend it so the next draw loads its pixels.
+        BeginPendingRenderTargetClear(context);
         const bool was_rendering = context->m_RenderTargetBound != 0;
         if (was_rendering)
         {
             SuspendRenderPass(context);
         }
-        const bool consumed_main_msaa = source_is_backbuffer && ResolveMainMSAAColor(context);
-
-        const uint32_t src_row_size = AlignTo(dst_row_size, 256);
-        const uint32_t readback_size = src_row_size * height;
-        MTL::Buffer* readback_buffer = context->m_Device->newBuffer(readback_size, MTL::ResourceStorageModeShared);
-        if (!readback_buffer)
-        {
-            source_texture->release();
-            return;
-        }
-
         MetalFrameResource& frame = GetCurrentFrameResource(context);
         MTL::CommandBuffer* command_buffer = frame.m_CommandBuffer;
         const bool used_frame_command_buffer = command_buffer != 0;
@@ -5793,44 +5831,42 @@ namespace dmGraphics
             pool->release();
         }
 
+        bool copied = false;
         if (command_buffer)
         {
-            const uint32_t source_x = (uint32_t) x;
-            const uint32_t source_y = source_height - y - height;
-            MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
+            const bool resolved = read.m_Texture || ResolveMainMSAAColor(context, true);
+            MTL::BlitCommandEncoder* blit = resolved ? command_buffer->blitCommandEncoder() : 0;
             if (!blit)
             {
+                if (!used_frame_command_buffer)
+                {
+                    command_buffer->release();
+                }
+
+                if (was_rendering && frame.m_CommandBuffer)
+                {
+                    BeginRenderPass(context, current);
+                }
                 readback_buffer->release();
                 source_texture->release();
-                return;
+                return RESULT_ERROR;
             }
-            blit->copyFromTexture(
-                source_texture,
-                source_slice,
-                0,
-                MTL::Origin::Make((NSUInteger)source_x, (NSUInteger)source_y, 0),
-                MTL::Size::Make(width, height, 1),
-                readback_buffer,
-                0,
-                src_row_size,
-                readback_size);
+            for (uint32_t layer = 0; layer < params.m_LayerCount; ++layer)
+            {
+                blit->copyFromTexture(source_texture, params.m_Slice + layer, params.m_MipMap,
+                                      MTL::Origin::Make(params.m_X, params.m_Y, params.m_Z),
+                                      MTL::Size::Make(params.m_Width, params.m_Height, params.m_Depth),
+                                      readback_buffer, layer * layout.m_SlicePitch, layout.m_RowPitch, layout.m_SlicePitch);
+            }
             blit->endEncoding();
 
             command_buffer->commit();
             command_buffer->waitUntilCompleted();
 
-            uint8_t* dst = (uint8_t*) buffer;
-            const uint8_t* src = (const uint8_t*) readback_buffer->contents();
-            for (uint32_t row = 0; row < height; ++row)
+            copied = command_buffer->status() == MTL::CommandBufferStatusCompleted;
+            if (copied)
             {
-                memcpy(dst + row * dst_row_size, src + row * src_row_size, dst_row_size);
-            }
-
-            // ReadPixels exposes BGRA even when an offscreen attachment is RGBA.
-            if (source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm ||
-                source_texture->pixelFormat() == MTL::PixelFormatRGBA8Unorm_sRGB)
-            {
-                SwizzleRGBAToBGRA(buffer, width * height);
+                CopyReadback(read, layout, readback_buffer->contents(), buffer);
             }
 
             if (used_frame_command_buffer)
@@ -5854,10 +5890,12 @@ namespace dmGraphics
         readback_buffer->release();
         source_texture->release();
 
-        if (was_rendering && frame.m_CommandBuffer && !consumed_main_msaa)
+        if (was_rendering && frame.m_CommandBuffer)
         {
-            BeginRenderPass(context, render_target);
+            BeginRenderPass(context, current);
         }
+
+        return copied ? RESULT_OK : RESULT_ERROR;
     }
 
     static void MetalRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

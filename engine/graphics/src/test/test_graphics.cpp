@@ -24,6 +24,7 @@
 #include <dmsdk/dlib/dstrings.h> // dmStrCaseCmp
 
 #include "graphics.h"
+#include "graphics_adapter.h"
 #include "graphics_util.h"
 #include "graphics_private.h"
 #include "graphics_resource_retirement.h"
@@ -3023,6 +3024,130 @@ static inline dmGraphics::RenderTargetCreationParams InitializeRenderTargetParam
     return p;
 }
 
+// Backbuffer metadata must also work for a headless adapter without a platform window.
+TEST(Graphics, WindowlessBackbufferInfo)
+{
+    using namespace dmGraphics;
+    GraphicsContext context = {};
+    context.m_Width = 13;
+    context.m_Height = 7;
+    const TextureInfo info = GetRenderTargetInfo(&context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT);
+    ASSERT_EQ(13u, info.m_Width);
+    ASSERT_EQ(7u, info.m_Height);
+    ASSERT_EQ(1u, info.m_SampleCount);
+    ASSERT_EQ(TEXTURE_FORMAT_BGRA8U, info.m_Format);
+}
+
+// Verify sparse attachment selection and distinguish MSAA targets from resolved textures.
+TEST_F(dmGraphicsTest, ReadbackTargetInfo)
+{
+    using namespace dmGraphics;
+    RenderTargetCreationParams params = InitializeRenderTargetParams(8, 4);
+    params.m_ColorBufferParams[2].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferStoreOps[2] = ATTACHMENT_OP_STORE;
+    params.m_SampleCount = 4;
+    HRenderTarget target = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR2_BIT, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    SetRenderTarget(m_Context, target, RenderTargetBindingParams());
+    const dmGraphics::TextureInfo info = GetRenderTargetInfo(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT);
+    ASSERT_EQ(8u, info.m_Width);
+    ASSERT_EQ(4u, info.m_Height);
+    ASSERT_EQ(4u, info.m_SampleCount);
+    ASSERT_EQ(TEXTURE_FORMAT_RGBA, info.m_Format);
+    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, BUFFER_TYPE_COLOR0_BIT).m_Width);
+    HTexture texture = GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_COLOR2_BIT);
+    ASSERT_EQ(1u, GetTextureInfo(m_Context, texture).m_SampleCount);
+    ASSERT_EQ(0u, GetTextureInfo(m_Context, target).m_Width);
+    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, texture, BUFFER_TYPE_COLOR2_BIT).m_Width);
+    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, (BufferType)(BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR2_BIT)).m_Width);
+    DeleteRenderTarget(m_Context, target);
+    ASSERT_EQ(TEXTURE_FORMAT_BGRA8U, GetRenderTargetInfo(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT).m_Format);
+    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, BUFFER_TYPE_COLOR2_BIT).m_Width);
+    uint8_t bytes[128] = {};
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadRenderTarget(m_Context, target, BUFFER_TYPE_COLOR2_BIT, ReadbackParams(), bytes, sizeof(bytes)));
+}
+
+// Exercise layer bounds above 255 on hosts without a DX12 device.
+TEST_F(dmGraphicsTest, ReadbackLargeArray)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture texture = NewTexture(m_Context, creation);
+    uint8_t pixels[2048 * 4] = {};
+    pixels[2046 * 4] = 77;
+    pixels[2047 * 4] = 123;
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = pixels;
+    upload.m_DataSize = sizeof(pixels);
+    SetTexture(m_Context, texture, upload);
+
+    // Simulate the layer count reported by the backend after allocating the array.
+    GetAssetFromContainer<Texture>(m_Context->m_AssetHandleContainer, texture)->m_PageCount = 2048;
+    ASSERT_EQ(2048u, GetTextureInfo(m_Context, texture).m_PageCount);
+    ASSERT_EQ(2048u, GetTexturePageCount(texture));
+    ReadbackParams region;
+    region.m_Slice = 2046;
+    region.m_LayerCount = 2;
+    uint8_t result[8] = {};
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    ASSERT_EQ(77, result[0]);
+    ASSERT_EQ(123, result[4]);
+    region.m_Slice = 2047;
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    DeleteTexture(m_Context, texture);
+}
+
+// Validate offsets, default extents and destination capacity before touching any bytes.
+TEST_F(dmGraphicsTest, ReadbackTextureRegion)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = 3;
+    creation.m_Height = 2;
+    HTexture texture = NewTexture(m_Context, creation);
+    const float data[] = { -5, 0.125f, -2, 1, 25, 1024 };
+    TextureParams upload;
+    upload.m_Width = 3;
+    upload.m_Height = 2;
+    upload.m_Format = TEXTURE_FORMAT_R32F;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data);
+    SetTexture(m_Context, texture, upload);
+    ASSERT_EQ(TEXTURE_FORMAT_R32F, GetTextureInfo(m_Context, texture).m_Format);
+
+    float result[4] = {};
+    ReadbackParams region;
+    region.m_X = 1;
+    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, result, sizeof(result) - 1));
+    ASSERT_EQ(0.0f, result[0]);
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    ASSERT_EQ(data[1], result[0]);
+    ASSERT_EQ(data[2], result[1]);
+    ASSERT_EQ(data[4], result[2]);
+    ASSERT_EQ(data[5], result[3]);
+
+    ReadbackParams invalid[8];
+    invalid[0].m_X = 0xffffffffu;
+    invalid[1].m_Y = 2;
+    invalid[2].m_MipMap = 1;
+    invalid[3].m_Width = 0xffffffffu;
+    invalid[4].m_Depth = 2;
+    invalid[5].m_LayerCount = 0;
+    invalid[6].m_Slice = 1;
+    invalid[7].m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(invalid); ++i)
+    {
+        ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, invalid[i], result, sizeof(result)));
+    }
+    ASSERT_EQ(data[1], result[0]);
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, region, 0, sizeof(result)));
+    DeleteTexture(m_Context, texture);
+}
+
 class ColorOnlyBackbufferTest : public dmGraphicsTestT<false, 1, true>
 {
 };
@@ -3459,9 +3584,94 @@ TEST_F(dmGraphicsTest, TestTextureSupport)
     ASSERT_FALSE(dmGraphics::IsTextureFormatSupported(m_Context, dmGraphics::TEXTURE_FORMAT_RGBA_BC7));
 }
 
-// Verifies RGBA-to-BGRA readback conversion at a byte offset preserves green,
-// alpha and surrounding bytes, and does nothing when the pixel count is zero.
-TEST(Graphics, SwizzleRGBAToBGRA)
+// Removing row and layer padding must also preserve the channel order and flip each slice independently.
+TEST(Graphics, ReadbackPaddedSlices)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 1;
+    read.m_Params.m_Height = 2;
+    read.m_SliceCount = 2;
+    read.m_RowSize = 4;
+    read.m_Format = TEXTURE_FORMAT_BGRA8U;
+    read.m_FlipRows = true;
+    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 8, 32);
+    ASSERT_EQ(8u, layout.m_RowPitch);
+    ASSERT_EQ(32u, layout.m_SlicePitch);
+    ASSERT_EQ(64u, layout.m_BufferSize);
+
+    uint8_t input[64];
+    memset(input, 0xee, sizeof(input));
+    const uint8_t rows[][4] = { { 1, 2, 3, 4 }, { 5, 6, 7, 8 }, { 9, 10, 11, 12 }, { 13, 14, 15, 16 } };
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        memcpy(input + (i / 2) * 32 + (i % 2) * 8, rows[i], 4);
+    }
+    const uint8_t expected[] = { 7, 6, 5, 8, 3, 2, 1, 4, 15, 14, 13, 16, 11, 10, 9, 12 };
+    uint8_t result[sizeof(expected)] = {};
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0, memcmp(expected, result, sizeof(expected)));
+}
+
+// RGB stored as RGBA must drop the extra component from every pixel and skip row padding.
+TEST(Graphics, ReadbackExpandedRGB)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 2;
+    read.m_Params.m_Height = 2;
+    read.m_SliceCount = 1;
+    read.m_RowSize = 6;
+    read.m_Format = TEXTURE_FORMAT_RGB;
+    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 16);
+    const uint8_t input[32] = { 1, 2, 3, 99, 4, 5, 6, 99, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8, 9, 99, 10, 11, 12, 99 };
+    const uint8_t expected[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    uint8_t result[sizeof(expected)] = {};
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0, memcmp(expected, result, sizeof(expected)));
+}
+
+// GLES can return packed color attachments as normalized RGBA8. Preserve each bit field.
+TEST(Graphics, ReadbackPackedColor)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 2;
+    read.m_Params.m_Height = read.m_SliceCount = 1;
+    read.m_RowSize = 4;
+    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const uint8_t input[] = { 255, 0, 0, 255, 0, 255, 255, 0 };
+    uint16_t result[2] = {};
+    read.m_Format = TEXTURE_FORMAT_RGB_16BPP;
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0xf800, result[0]);
+    ASSERT_EQ(0x07ff, result[1]);
+    read.m_Format = TEXTURE_FORMAT_RGBA_16BPP;
+    CopyReadback(read, layout, input, result);
+    ASSERT_EQ(0xf00f, result[0]);
+    ASSERT_EQ(0x0ff0, result[1]);
+}
+
+// An RGBA32F fallback must narrow each channel to half before dropping the extra channels.
+TEST(Graphics, ReadbackExpandedHalfFloat)
+{
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 2;
+    read.m_Params.m_Height = read.m_SliceCount = 1;
+    read.m_RowSize = 8;
+    read.m_Format = TEXTURE_FORMAT_RG16F;
+    const float input[] = { -2, 0.5f, 0, 1, 4, 1, 0, 1 };
+    const uint16_t expected[] = { 0xc000, 0x3800, 0x4400, 0x3c00 };
+    uint8_t result[10] = {};
+    CopyReadback(read, GetReadbackLayout(read, TEXTURE_FORMAT_RGBA32F), input, result + 1);
+    ASSERT_EQ(0, memcmp(expected, result + 1, sizeof(expected)));
+    ASSERT_EQ(0, result[0]);
+    ASSERT_EQ(0, result[9]);
+}
+
+// In-place GL conversion must swizzle the odd middle row exactly once and leave the guard bytes untouched.
+TEST(Graphics, ReadbackInPlace)
 {
     uint8_t pixels[] = {
         0xa5,
@@ -3478,11 +3688,27 @@ TEST(Graphics, SwizzleRGBAToBGRA)
         0x5a,
     };
 
-    dmGraphics::SwizzleRGBAToBGRA(pixels + 1, 3);
+    using namespace dmGraphics;
+    Readback read = {};
+    read.m_Params.m_Width = 1;
+    read.m_Params.m_Height = 3;
+    read.m_SliceCount = 1;
+    read.m_RowSize = 4;
+    read.m_Format = TEXTURE_FORMAT_BGRA8U;
+    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    uint8_t flipped[sizeof(pixels)];
+    memcpy(flipped, pixels, sizeof(pixels));
+    CopyReadback(read, layout, pixels + 1, pixels + 1);
     ASSERT_EQ(0, memcmp(expected, pixels, sizeof(expected)));
 
-    dmGraphics::SwizzleRGBAToBGRA(pixels + 1, 0);
-    ASSERT_EQ(0, memcmp(expected, pixels, sizeof(expected)));
+    read.m_FlipRows = true;
+    CopyReadback(read, layout, flipped + 1, flipped + 1);
+    ASSERT_EQ(0xa5, flipped[0]);
+    ASSERT_EQ(0x5a, flipped[sizeof(flipped) - 1]);
+    for (uint32_t row = 0; row < 3; ++row)
+    {
+        ASSERT_EQ(0, memcmp(expected + 1 + 4 * (2 - row), flipped + 1 + 4 * row, 4));
+    }
 }
 
 TEST_F(dmGraphicsTest, TestTextureFormatBPP)
