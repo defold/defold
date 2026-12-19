@@ -79,10 +79,10 @@ struct Callbacks
     uint32_t         m_Contacts;
     uint32_t         m_Transforms;
     float            m_AppliedImpulse;
+    float            m_RelativeVelocityX;
     bool             m_OnCallingThread;
     uint64_t         m_Hash;
     bool             m_StopCallbacks;
-    bool             m_MutateCallbacks;
 };
 
 struct Body
@@ -137,12 +137,6 @@ static bool Collision(void* a, uint16_t group_a, void* b, uint16_t group_b, void
     Callbacks* callbacks = (Callbacks*)user_data;
     CheckCallingThread(callbacks);
     ++callbacks->m_Collisions;
-    // Probe legacy immediate callbacks, which may change data consumed by later contacts.
-    if (callbacks->m_MutateCallbacks)
-    {
-        const b2Vec2 velocity = { 10.0f, 0.0f };
-        b2Body_SetLinearVelocity(((Body*)b)->m_PhysicsBody, velocity);
-    }
     const uint32_t values[] = { ((Body*)a)->m_Id, group_a, ((Body*)b)->m_Id, group_b };
     HashBytes(callbacks, values, sizeof(values));
     return !callbacks->m_StopCallbacks || callbacks->m_Collisions < 3;
@@ -154,6 +148,7 @@ static bool Contact(const dmPhysics::ContactPoint& point, void* user_data)
     CheckCallingThread(callbacks);
     ++callbacks->m_Contacts;
     callbacks->m_AppliedImpulse += point.m_AppliedImpulse;
+    callbacks->m_RelativeVelocityX = point.m_RelativeVelocity.getX();
     const uint32_t ids[] = { ((Body*)point.m_UserDataA)->m_Id, point.m_GroupA, ((Body*)point.m_UserDataB)->m_Id, point.m_GroupB };
     HashBytes(callbacks, ids, sizeof(ids));
     const float values[] = { point.m_PositionA.getX(), point.m_PositionA.getY(), point.m_PositionA.getZ(), point.m_PositionB.getX(), point.m_PositionB.getY(), point.m_PositionB.getZ(), point.m_Normal.getX(), point.m_Normal.getY(), point.m_Normal.getZ(), point.m_RelativeVelocity.getX(), point.m_RelativeVelocity.getY(), point.m_RelativeVelocity.getZ(), point.m_Distance, point.m_AppliedImpulse, point.m_MassA, point.m_MassB };
@@ -161,7 +156,7 @@ static bool Contact(const dmPhysics::ContactPoint& point, void* user_data)
     return !callbacks->m_StopCallbacks || callbacks->m_Contacts < 3;
 }
 
-static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool mutate_callbacks)
+static void CompareThreadedCallbacks(bool stop_callbacks)
 {
     const uint32_t body_count = 257;
     dmThread::TlsKey key = dmThread::AllocTls();
@@ -173,17 +168,12 @@ static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool m
         dmPhysics::HCollisionShape2D shapes[2][3];
         dmPhysics::HCollisionObject2D objects[2][body_count];
         Body bodies[2][body_count];
-        Callbacks callbacks[2];
+        Callbacks callbacks[2] = {};
         for (uint32_t mode = 0; mode < 2; ++mode)
         {
             callbacks[mode].m_Hash = 14695981039346656037ULL;
             callbacks[mode].m_StopCallbacks = stop_callbacks;
-            callbacks[mode].m_MutateCallbacks = mutate_callbacks;
             callbacks[mode].m_Key = key;
-            callbacks[mode].m_Collisions = 0;
-            callbacks[mode].m_Contacts = 0;
-            callbacks[mode].m_Transforms = 0;
-            callbacks[mode].m_AppliedImpulse = 0.0f;
             callbacks[mode].m_OnCallingThread = true;
             dmThread::SetTlsValue(key, &callbacks[mode]);
             CreateContext(mode ? 3 : 0, &contexts[mode]);
@@ -208,7 +198,6 @@ static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool m
                 data.m_Mass = i ? 1.0f : 0.0f;
                 data.m_UserData = body;
                 objects[mode][i] = dmPhysics::NewCollisionObject2D(worlds[mode], data, &shapes[mode][i ? 1 + i % 2 : 0], 1);
-                body->m_PhysicsBody = ((dmPhysics::Body*)objects[mode][i])->m_BodyId;
             }
         }
 
@@ -218,7 +207,6 @@ static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool m
             {
                 dmThread::SetTlsValue(key, &callbacks[mode]);
                 dmPhysics::StepWorldContext step;
-                step.m_ContactCallbacksReadOnly = read_only;
                 step.m_DT = 1.0f / rates[rate];
                 step.m_Box2DSubStepCount = rates[rate] == 30 ? 8 : 4;
                 step.m_CollisionCallback = Collision;
@@ -245,7 +233,7 @@ static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool m
         for (uint32_t mode = 0; mode < 2; ++mode)
         {
             // Serial callbacks must stream contacts without materializing a prepared collection.
-            ASSERT_EQ(read_only && worlds[mode]->m_TaskContext != 0, worlds[mode]->m_ContactCollection != 0);
+            ASSERT_EQ(worlds[mode]->m_TaskContext != 0, worlds[mode]->m_ContactCollection != 0);
         }
 
         dmArray<dmPhysics::RayCastResponse> results[2];
@@ -281,19 +269,13 @@ static void CompareThreadedCallbacks(bool read_only, bool stop_callbacks, bool m
 // Worker steps preserve transforms, ordered contact data and synchronous queries at both fixed rates.
 TEST(Box2DThreading, SerialAndThreadedStateAndCallbacks)
 {
-    CompareThreadedCallbacks(false, false, false);
-}
-
-// Deferred contact collection must deliver identical ordered payloads on the calling thread.
-TEST(Box2DThreading, DeferredContactCallbacks)
-{
-    CompareThreadedCallbacks(true, false, false);
+    CompareThreadedCallbacks(false);
 }
 
 // Stopping either callback must discard later collected entries without changing the delivered order.
 TEST(Box2DThreading, DeferredCallbacksStopEarly)
 {
-    CompareThreadedCallbacks(true, true, false);
+    CompareThreadedCallbacks(true);
 }
 
 // Stopping solid-contact collisions must also stop sensor collisions later in the same step.
@@ -302,84 +284,155 @@ TEST(Box2DThreading, CollisionCancellationIncludesSensors)
     dmThread::TlsKey key = dmThread::AllocTls();
     for (uint32_t workers = 0; workers <= 3; workers += 3)
     {
-        for (uint32_t read_only = 0; read_only < 2; ++read_only)
+        Callbacks callbacks = {};
+        callbacks.m_Key = key;
+        callbacks.m_OnCallingThread = true;
+        dmThread::SetTlsValue(key, &callbacks);
+        dmPhysics::HContext2D context = 0;
+        CreateContext(workers, &context);
+        context->m_TriggerOverlapCapacity = 16;
+        dmPhysics::NewWorldParams params;
+        params.m_GetWorldTransformCallback = GetTransform;
+        dmPhysics::HWorld2D world = dmPhysics::NewWorld2D(context, params);
+        dmPhysics::HCollisionShape2D shapes[] = {
+            dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(8.0f, 0.5f, 0.0f)),
+            dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(0.5f, 0.5f, 0.0f)),
+            dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(8.0f, 2.0f, 0.0f)),
+        };
+        Body bodies[5];
+        dmPhysics::HCollisionObject2D objects[5];
+        for (uint32_t i = 0; i < 5; ++i)
         {
-            Callbacks callbacks = {};
-            callbacks.m_Key = key;
-            callbacks.m_OnCallingThread = true;
-            dmThread::SetTlsValue(key, &callbacks);
-            dmPhysics::HContext2D context = 0;
-            CreateContext(workers, &context);
-            context->m_TriggerOverlapCapacity = 16;
-            dmPhysics::NewWorldParams params;
-            params.m_GetWorldTransformCallback = GetTransform;
-            dmPhysics::HWorld2D world = dmPhysics::NewWorld2D(context, params);
-            dmPhysics::HCollisionShape2D shapes[] = {
-                dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(8.0f, 0.5f, 0.0f)),
-                dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(0.5f, 0.5f, 0.0f)),
-                dmPhysics::NewBoxShape2D(context, dmVMath::Vector3(8.0f, 2.0f, 0.0f)),
-            };
-            Body bodies[5];
-            dmPhysics::HCollisionObject2D objects[5];
-            for (uint32_t i = 0; i < 5; ++i)
+            Body* body = &bodies[i];
+            body->m_Id = i;
+            body->m_Position = i == 0 ? dmVMath::Point3(0.0f, -0.5f, 0.0f) : dmVMath::Point3(2.0f * i - 4.0f, 0.4f, 0.0f);
+            body->m_Rotation = dmVMath::Quat::identity();
+            body->m_Callbacks = &callbacks;
+            dmPhysics::CollisionObjectData data;
+            data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_DYNAMIC;
+            uint32_t shape_index = 1;
+            if (i == 0)
             {
-                Body* body = &bodies[i];
-                body->m_Id = i;
-                body->m_Position = i == 0 ? dmVMath::Point3(0.0f, -0.5f, 0.0f) : dmVMath::Point3(2.0f * i - 4.0f, 0.4f, 0.0f);
-                body->m_Rotation = dmVMath::Quat::identity();
-                body->m_Callbacks = &callbacks;
-                dmPhysics::CollisionObjectData data;
-                data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_DYNAMIC;
-                uint32_t shape_index = 1;
-                if (i == 0)
-                {
-                    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_STATIC;
-                    shape_index = 0;
-                }
-                else if (i == 4)
-                {
-                    data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_TRIGGER;
-                    shape_index = 2;
-                }
-                data.m_Mass = shape_index == 1 ? 1.0f : 0.0f;
-                data.m_UserData = body;
-                objects[i] = dmPhysics::NewCollisionObject2D(world, data, &shapes[shape_index], 1);
+                data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_STATIC;
+                shape_index = 0;
             }
-            dmPhysics::StepWorldContext step;
-            step.m_DT = 1.0f / 60.0f;
-            step.m_Box2DSubStepCount = 4;
-            step.m_ContactCallbacksReadOnly = read_only != 0;
-            step.m_CollisionCallback = Collision;
-            step.m_CollisionUserData = &callbacks;
-            dmPhysics::StepWorld2D(world, step);
-            ASSERT_GT(callbacks.m_Collisions, 3U);
+            else if (i == 4)
+            {
+                data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_TRIGGER;
+                shape_index = 2;
+            }
 
-            callbacks.m_Collisions = 0;
-            callbacks.m_StopCallbacks = true;
-            dmPhysics::StepWorld2D(world, step);
-            ASSERT_EQ(3U, callbacks.m_Collisions);
-            ASSERT_TRUE(callbacks.m_OnCallingThread);
-
-            for (uint32_t i = 0; i < 5; ++i)
-            {
-                dmPhysics::DeleteCollisionObject2D(world, objects[i]);
-            }
-            for (uint32_t i = 0; i < 3; ++i)
-            {
-                dmPhysics::DeleteCollisionShape2D(shapes[i]);
-            }
-            dmPhysics::DeleteWorld2D(context, world);
-            dmPhysics::DeleteContext2D(context);
+            data.m_Mass = shape_index == 1 ? 1.0f : 0.0f;
+            data.m_UserData = body;
+            objects[i] = dmPhysics::NewCollisionObject2D(world, data, &shapes[shape_index], 1);
         }
+
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 1.0f / 60.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_CollisionCallback = Collision;
+        step.m_CollisionUserData = &callbacks;
+        dmPhysics::StepWorld2D(world, step);
+        ASSERT_GT(callbacks.m_Collisions, 3U);
+
+        callbacks.m_Collisions = 0;
+        callbacks.m_StopCallbacks = true;
+        dmPhysics::StepWorld2D(world, step);
+        ASSERT_EQ(3U, callbacks.m_Collisions);
+        ASSERT_TRUE(callbacks.m_OnCallingThread);
+
+        for (uint32_t i = 0; i < 5; ++i)
+        {
+            dmPhysics::DeleteCollisionObject2D(world, objects[i]);
+        }
+
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            dmPhysics::DeleteCollisionShape2D(shapes[i]);
+        }
+
+        dmPhysics::DeleteWorld2D(context, world);
+        dmPhysics::DeleteContext2D(context);
     }
     dmThread::FreeTls(key);
 }
 
-// Immediate callbacks must observe velocity changes made by earlier callbacks, even with workers enabled.
-TEST(Box2DThreading, ImmediateCallbacksCanChangeVelocity)
+static void CountTriggerEnter(const dmPhysics::TriggerEnter& trigger, void* user_data)
 {
-    ASSERT_FALSE(dmPhysics::StepWorldContext().m_ContactCallbacksReadOnly);
-    CompareThreadedCallbacks(false, false, true);
+    ++*(uint32_t*)user_data;
+}
+
+static void CountTriggerExit(const dmPhysics::TriggerExit& trigger, void* user_data)
+{
+    ++*(uint32_t*)user_data;
+}
+
+// A native shape without user data must not end a Defold shape's overlap on the same body.
+TEST(Box2DThreading, NativeShapeLeavesTriggerFirst)
+{
+    for (int workers = 0; workers <= 3; workers += 3)
+    {
+        dmPhysics::HContext2D context = 0;
+        CreateContext(workers, &context);
+        context->m_TriggerOverlapCapacity = 1;
+        dmPhysics::NewWorldParams params;
+        params.m_MaxCollisionObjectsCount = 2;
+        dmPhysics::HWorld2D world = dmPhysics::NewWorld2D(context, params);
+        dmPhysics::SetGravity2D(world, dmVMath::Vector3(0.0f));
+
+        dmPhysics::HCollisionShape2D trigger_shape = dmPhysics::NewCircleShape2D(context, 2.0f);
+        dmPhysics::HCollisionShape2D visitor_shape = dmPhysics::NewCircleShape2D(context, 0.4f);
+        dmPhysics::CollisionObjectData data;
+        data.m_UserData = &visitor_shape;
+        dmPhysics::HCollisionObject2D visitor = dmPhysics::NewCollisionObject2D(world, data, &visitor_shape, 1);
+        data.m_Type = dmPhysics::COLLISION_OBJECT_TYPE_TRIGGER;
+        data.m_Mass = 0.0f;
+        data.m_UserData = &trigger_shape;
+        dmPhysics::HCollisionObject2D trigger = dmPhysics::NewCollisionObject2D(world, data, &trigger_shape, 1);
+        b2ShapeId sensor = ((dmPhysics::Body*)trigger)->m_Shapes[0]->m_ShapeId;
+        b2BodyId body = ((dmPhysics::Body*)visitor)->m_BodyId;
+
+        uint32_t enters = 0;
+        uint32_t exits = 0;
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 1.0f / 60.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_TriggerEnteredCallback = CountTriggerEnter;
+        step.m_TriggerEnteredUserData = &enters;
+        step.m_TriggerExitedCallback = CountTriggerExit;
+        step.m_TriggerExitedUserData = &exits;
+        dmPhysics::StepWorld2D(world, step);
+        EXPECT_EQ(1U, enters);
+
+        b2ShapeDef def = b2DefaultShapeDef();
+        def.density = 0.0f;
+        def.enableSensorEvents = true;
+        b2Circle circle = { { 1.7f, 0.0f }, 0.2f };
+        b2CreateCircleShape(body, &def, &circle);
+        dmPhysics::StepWorld2D(world, step);
+        b2ShapeId overlaps[2];
+        EXPECT_EQ(2, b2Shape_GetSensorData(sensor, overlaps, 2));
+
+        b2Pos position = { 1.0f, 0.0f };
+        b2Body_SetTransform(body, position, b2Rot_identity);
+        dmPhysics::StepWorld2D(world, step);
+        ASSERT_EQ(1, b2Shape_GetSensorData(sensor, overlaps, 2));
+        EXPECT_EQ((void*)&visitor_shape, b2Shape_GetUserData(overlaps[0]));
+        EXPECT_EQ(0U, exits);
+
+        position.x = 5.0f;
+        b2Body_SetTransform(body, position, b2Rot_identity);
+        dmPhysics::StepWorld2D(world, step);
+        EXPECT_EQ(1U, enters);
+        EXPECT_EQ(1U, exits);
+
+        dmPhysics::DeleteCollisionObject2D(world, visitor);
+        dmPhysics::DeleteCollisionObject2D(world, trigger);
+        dmPhysics::DeleteCollisionShape2D(visitor_shape);
+        dmPhysics::DeleteCollisionShape2D(trigger_shape);
+        dmPhysics::DeleteWorld2D(context, world);
+        dmPhysics::DeleteContext2D(context);
+    }
 }
 
 struct BufferedEventScene
@@ -478,7 +531,7 @@ static void CheckBufferedContacts(BufferedEventScene* scene, dmPhysics::StepWorl
     ASSERT_NEAR(step.m_ContactPointCallback ? applied_impulse : 0.0f, scene->m_Callbacks.m_AppliedImpulse, 0.00001f);
 }
 
-// Fresh contact IDs must spread across hash buckets so enabling a listener avoids quadratic insertion.
+// Fresh contact IDs must spread across hash buckets so recording begin events avoids quadratic insertion.
 TEST(Box2DThreading, BufferedContactKeysDistributeAcrossBuckets)
 {
     const uint32_t contact_count = 128;
@@ -513,7 +566,6 @@ TEST(Box2DThreading, BufferedContactKeysDistributeAcrossBuckets)
         step.m_DT = 0.0f;
         step.m_Box2DSubStepCount = 4;
         dmPhysics::StepWorld2D(world, step);
-        step.m_ContactCallbacksReadOnly = true;
         step.m_CollisionCallback = Collision;
         step.m_CollisionUserData = &callbacks;
         dmPhysics::StepWorld2D(world, step);
@@ -553,7 +605,6 @@ TEST(Box2DThreading, BufferedContactsSurviveWorldChanges)
         step.m_CollisionUserData = &scene.m_Callbacks;
         step.m_ContactPointUserData = &scene.m_Callbacks;
         CheckBufferedContacts(&scene, step);
-        step.m_ContactCallbacksReadOnly = true;
         for (int tick = 0; tick < 32; ++tick)
         {
             if (tick % 8 == 1 || tick % 8 == 2)
@@ -599,7 +650,6 @@ TEST(Box2DThreading, BufferedContactManifoldsStayCurrent)
         dmPhysics::StepWorldContext step;
         step.m_DT = 1.0f / 60.0f;
         step.m_Box2DSubStepCount = 4;
-        step.m_ContactCallbacksReadOnly = true;
         step.m_CollisionCallback = Collision;
         step.m_CollisionUserData = &scene.m_Callbacks;
         step.m_ContactPointCallback = Contact;
@@ -617,7 +667,7 @@ TEST(Box2DThreading, BufferedContactManifoldsStayCurrent)
     }
 }
 
-// Move events must skip sleeping bodies and kinematics while applying the final transform before sleep.
+// Move events must apply the final transform before sleep and skip idle bodies even after native handle lookups.
 TEST(Box2DThreading, BufferedTransformsIncludeSleepTransition)
 {
     for (int workers = 0; workers <= 3; workers += 3)
@@ -649,6 +699,9 @@ TEST(Box2DThreading, BufferedTransformsIncludeSleepTransition)
         }
         ASSERT_TRUE(dmPhysics::IsSleeping2D(scene.m_Objects[1]));
         ASSERT_EQ(dmPhysics::GetWorldPosition2D(scene.m_Context, scene.m_Objects[1]).getX(), scene.m_Bodies[1].m_Position.getX());
+        // Post-step notifications and script lookups must not switch the next tick to a full transform scan.
+        dmPhysics::GetWorldContext2D(scene.m_World);
+        dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
         scene.m_Callbacks.m_Transforms = 0;
         dmPhysics::StepWorld2D(scene.m_World, step);
         ASSERT_EQ(0U, scene.m_Callbacks.m_Transforms);
@@ -670,7 +723,6 @@ TEST(Box2DThreading, SleepingTransformsRemainSynchronized)
                 dmPhysics::StepWorldContext step;
                 step.m_DT = 1.0f / 60.0f;
                 step.m_Box2DSubStepCount = 4;
-                step.m_ContactCallbacksReadOnly = listener != 0;
                 step.m_CollisionCallback = listener ? Collision : 0;
                 step.m_CollisionUserData = &scene.m_Callbacks;
                 step.m_ContactPointCallback = listener ? Contact : 0;
@@ -719,7 +771,6 @@ TEST(Box2DThreading, DisabledBodiesKeepMoveEvents)
             dmPhysics::StepWorldContext step;
             step.m_DT = 1.0f / 60.0f;
             step.m_Box2DSubStepCount = 4;
-            step.m_ContactCallbacksReadOnly = listener != 0;
             step.m_CollisionCallback = listener ? Collision : 0;
             step.m_CollisionUserData = &scene.m_Callbacks;
             step.m_ContactPointCallback = listener ? Contact : 0;
@@ -801,44 +852,65 @@ TEST(Box2DThreading, SleepingTransformRoundoffUsesMoveEvents)
     }
 }
 
-// Exposing either raw handle must preserve contacts with events disabled and sleeping-body teleports.
-TEST(Box2DThreading, RawBox2DAccessPreservesScanBehavior)
+// An ongoing contact must report velocity changes made between steps, even without a collision callback.
+TEST(Box2DThreading, BufferedContactVelocityBetweenSteps)
 {
     for (int workers = 0; workers <= 3; workers += 3)
     {
-        for (int world_access = 0; world_access < 2; ++world_access)
-        {
-            BufferedEventScene scene;
-            CreateBufferedEventScene(&scene, workers, false);
-            dmPhysics::StepWorldContext step;
-            step.m_DT = 0.0f;
-            step.m_Box2DSubStepCount = 4;
-            step.m_ContactCallbacksReadOnly = true;
-            step.m_CollisionCallback = Collision;
-            step.m_CollisionUserData = &scene.m_Callbacks;
-            CheckBufferedContacts(&scene, step);
-            if (world_access)
-            {
-                dmPhysics::GetWorldContext2D(scene.m_World);
-            }
-            else
-            {
-                dmPhysics::GetCollisionObjectContext2D(scene.m_Objects[1]);
-            }
-            b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
-            b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
-            dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
-            b2Body_SetAwake(scene.m_Bodies[1].m_PhysicsBody, false);
-            b2Vec2 position = { 4.0f, 0.0f };
-            b2Body_SetTransform(scene.m_Bodies[1].m_PhysicsBody, position, b2Rot_identity);
-            step.m_DT = 1.0f / 60.0f;
-            CheckBufferedContacts(&scene, step);
-            ASSERT_EQ(4.0f, scene.m_Bodies[1].m_Position.getX());
-            DeleteBufferedEventScene(&scene);
-        }
+        BufferedEventScene scene;
+        CreateBufferedEventScene(&scene, workers, false);
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 0.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_ContactPointCallback = Contact;
+        step.m_ContactPointUserData = &scene.m_Callbacks;
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Contacts);
+        ASSERT_EQ(0.0f, scene.m_Callbacks.m_RelativeVelocityX);
+
+        dmPhysics::SetLinearVelocity2D(scene.m_Context, scene.m_Objects[1], dmVMath::Vector3(10.0f, 0.0f, 0.0f));
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Contacts);
+        ASSERT_NEAR(10.0f, fabsf(scene.m_Callbacks.m_RelativeVelocityX), 0.00001f);
+        DeleteBufferedEventScene(&scene);
+    }
+}
+
+// A native contact created with events disabled must stay out of both callbacks until it is recreated.
+TEST(Box2DThreading, BufferedContactsHonorNativeEventFlags)
+{
+    for (int workers = 0; workers <= 3; workers += 3)
+    {
+        BufferedEventScene scene;
+        CreateBufferedEventScene(&scene, workers, false);
+        b2Body_EnableContactEvents(scene.m_Bodies[0].m_PhysicsBody, false);
+        b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, false);
+
+        dmPhysics::StepWorldContext step;
+        step.m_DT = 0.0f;
+        step.m_Box2DSubStepCount = 4;
+        step.m_CollisionCallback = Collision;
+        step.m_CollisionUserData = &scene.m_Callbacks;
+        step.m_ContactPointCallback = Contact;
+        step.m_ContactPointUserData = &scene.m_Callbacks;
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        b2ContactData contact;
+        ASSERT_EQ(1, b2Body_GetContactData(scene.m_Bodies[1].m_PhysicsBody, &contact, 1));
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Collisions);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Contacts);
+
+        // Box2D applies the new event setting when it creates a contact.
+        b2Body_EnableContactEvents(scene.m_Bodies[1].m_PhysicsBody, true);
+        dmPhysics::StepWorld2D(scene.m_World, step);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Collisions);
+        ASSERT_EQ(0U, scene.m_Callbacks.m_Contacts);
+
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], false);
+        dmPhysics::SetEnabled2D(scene.m_World, scene.m_Objects[1], true);
+        CheckBufferedContacts(&scene, step);
+        ASSERT_EQ(1U, scene.m_Callbacks.m_Collisions);
+        ASSERT_GT(scene.m_Callbacks.m_Contacts, 0U);
+        DeleteBufferedEventScene(&scene);
     }
 }
 
