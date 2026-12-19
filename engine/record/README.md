@@ -43,13 +43,14 @@ generated files.
 
 ## Lua interface
 
-The module exposes only `recorder.start(options, callback)` and `recorder.stop()`.
+The video recording library exposes `recorder.start(options, callback)` and `recorder.stop()`.
 Lua and HTTP share one recording: a second start fails while capture or
 finalization is pending. No recording ID or capability check is required.
 Desktop debug engines return an error when the operating system or capture
-environment is unsupported. The `recorder` module is absent from release,
-headless, mobile and web builds, and when Exclude Record is enabled in the
-app manifest.
+environment is unsupported. Video recording is absent from release, headless, mobile
+and web builds and when Exclude Record is enabled. The independent screenshot module
+can also create the `recorder` table. Check `recorder and recorder.start` for video
+support. See the [screenshot module](../screenshot/README.md).
 
 ```lua
 local ok, err = recorder.start({
