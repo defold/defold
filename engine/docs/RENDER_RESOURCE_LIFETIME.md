@@ -17,11 +17,13 @@ run on the same thread. See [The renderer frame](RENDERER_FRAME.md).
 
 ## Keeping resources alive
 
-When capturing a component, call
-`RetainComponentRenderResource(factory, frame, resource)` with the loaded
-resource that owns the data the frame will read. A handle or pointer into an
-array cannot keep its owner alive. Each call uses one reference slot in the
-frame, even for the same resource.
+During component capture, call `RetainComponentRenderResource(params, resource)`
+with the loaded resource that owns the data the frame will read. A handle or
+pointer into an array cannot keep its owner alive. Components and child
+collections that share a resource use one reference for the entire capture.
+The next frame takes its own reference, even if the previous frame is still
+being drawn. The lower-level overload taking a factory and frame retains a
+separate reference on each call.
 
 For example, if a draw samples a render-target attachment, retain the target
 too. A material can hold a texture resource (the *wrapper*) that refers to the
@@ -40,11 +42,16 @@ resource factory must stay alive until all those references have been released.
 
 ## Waiting for frames before changing a resource
 
-The barrier applies when the renderer prepares draw lists from captured data,
-when rendering runs on a separate thread, or when even one component has a
-capture callback. In legacy inline mode with no captured components, ordinary
-Lua setters still take effect immediately in render scripts, extension render
-hooks and `PostUpdate` callbacks.
+The barrier applies when the consumer prepares the render list, even when it
+runs inline. In the default build, gamesys starts the list and Lua setters
+still take effect immediately in render scripts, extension render hooks and
+`PostUpdate` callbacks.
+
+Sprites use captured inputs in both builds. A frame retains the sprite
+resource and any overridden materials and texture sets. During consumption
+the renderer looks up the current default bindings on the retained resource.
+This keeps inline reloads from leaving the frame with a pointer to a replaced
+texture array or material handle.
 
 - **Reserved but empty.** A frame slot reserved before simulation can stay
   reserved during the reload.
@@ -68,9 +75,9 @@ finalization while the barrier is active.
 
 In legacy inline mode, a worker thread can reload a resource if its callbacks
 support running on that thread. The engine rejects attempts to register a
-component that captures render data while any resource mutation is in progress. Once
-rendering uses captured data, the game owner must start resource changes and
-release the frame references.
+component that captures render data while any resource mutation is in progress.
+With consumer preparation the game owner must start resource changes and release
+the frame references.
 
 ## Replacing resources and refreshing bindings
 
@@ -246,8 +253,8 @@ included a helper for queuing resource changes.
 | Focused gamesys integration tests | 21 passed | 21 passed |
 | Engine startup, mutation and shutdown tests | 12 passed | 2 startup/gate tests passed |
 
-Even with thread support enabled, the engine rejects production threaded startup
-until component migration is complete. Tests exercise native threads separately.
+At that revision the development build rejected engine startup. It now runs
+captured frames inline. Tests exercise native threads separately.
 The frame-queue, component-render and component-resource suites each passed 50
 times with thread support enabled.
 

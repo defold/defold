@@ -16,11 +16,14 @@
 #define DM_GAMESYS_COMPONENT_RENDER_H
 
 #include <gameobject/gameobject.h>
+#include <render/render.h>
 #include <render/render_frame_storage.h>
 #include <resource/resource.h>
 
 namespace dmGameSystem
 {
+    struct ComponentRenderContext;
+
     /**
      * Identifies the input tables for one component-world capture. Copy this structure
      * if draw callbacks need it later; do not store a pointer to the callback argument.
@@ -32,6 +35,8 @@ namespace dmGameSystem
         const dmRender::RenderFrameView* m_Frame;
         uint32_t                         m_FirstTable;
         uint32_t                         m_TableCount;
+        // Inline traversal can reserve a place among components that submit immediately.
+        dmRender::HRenderListDispatch    m_ReservedDispatch;
     };
 
     /**
@@ -127,6 +132,7 @@ namespace dmGameSystem
     struct ComponentRenderCaptureParams
     {
         dmRender::HRenderFrameStorage m_Frame;
+        ComponentRenderContext*       m_CaptureContext;
         void*                         m_World;
         void*                         m_Context;
         dmGameObject::HCollection     m_Collection;
@@ -135,12 +141,28 @@ namespace dmGameSystem
     /**
      * Capture a snapshot of a component world's render inputs on the game owner.
      * Copy values and retain dependencies into the frame for later consumption by the
-     * render owner. UINT32_MAX is reserved by gamesys for dispatch tables; use other
-     * values for component input table types.
+     * render owner. Use one table per array of inputs. The five highest uint32_t
+     * table types are reserved for frame metadata and dispatch.
      * @param params Borrowed game state and building frame
      * @return RENDER_FRAME_OK on success; any error rejects the complete frame capture
      */
     typedef dmRender::RenderFrameResult (*FComponentRenderCapture)(const ComponentRenderCaptureParams& params);
+
+    /**
+     * Keep this component's place in the inline render list. Call once during
+     * capture if the world will submit a dispatch. When the consumer builds
+     * the entire list, it already visits the components in order.
+     */
+    void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params);
+
+    /**
+     * Keep a resource alive until the frame is cancelled or retired. Components
+     * sharing a resource in the same capture only take one reference between them.
+     * @param params Current capture, including the collection that owns the resource
+     * @param resource Loaded resource owning the data used by the renderer
+     * @return Frame result, or an error that cancels the capture
+     */
+    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource);
 
     /**
      * Keep a loaded resource alive for captured component inputs. Call on the game owner;

@@ -37,9 +37,8 @@ namespace dmRender
     };
 
     /**
-     * Hard per-slot capacities for the fixed arena, tables and references, allocated once.
-     * Dynamic tables use separately allocated, reusable blocks while sharing the table limit.
-     * All payload alignment is at most 16 bytes.
+     * Initial storage per slot. These are hard limits unless growth is enabled.
+     * Explicit dynamic tables always use separate, reusable payload blocks.
      */
     struct RenderFrameLimits
     {
@@ -62,7 +61,7 @@ namespace dmRender
      * TableCount includes tables trimmed to zero elements; each reservation appends one table.
      * PayloadBytes and DynamicPayloadBytes include alignment padding within their storage.
      * DynamicPayloadCapacity counts retained block payload bytes and survives reset;
-     * DynamicAllocationCount counts new blocks allocated during this capture, not table reservations.
+     * DynamicAllocationCount counts new blocks and metadata expansions during this capture.
      * CopiedBytes tracks bytes copied into tables, excluding alignment padding.
      */
     struct RenderFrameUsage
@@ -105,6 +104,15 @@ namespace dmRender
     HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits);
 
     /**
+     * With growth enabled, overflow goes into reusable blocks and the arrays of
+     * table descriptions and references can grow. Existing payloads never move.
+     * @param limits Initial capacities
+     * @param allow_growth Allow additional allocations while building a frame
+     * @return New storage, or null on allocation failure
+     */
+    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits, bool allow_growth);
+
+    /**
      * Release remaining references and delete storage on the game owner, after all CPU readers finish.
      * @param frame Frame storage, or null
      */
@@ -141,8 +149,9 @@ namespace dmRender
     RenderFrameResult FailRenderFrame(HRenderFrameStorage frame, RenderFrameResult error);
 
     /**
-     * Reserve an owned table in the fixed arena. Initialize every element before sealing; do not
-     * retain mutable access after publication. Errors are sticky until ResetRenderFrame.
+     * Reserve an owned table in the fixed arena, using a dynamic block if the
+     * arena fills up and growth is enabled. Initialize every element before sealing.
+     * Errors are sticky until ResetRenderFrame.
      * @param frame Building storage
      * @param type Caller-defined table type
      * @param count Nonzero element count; an empty frame contains no tables

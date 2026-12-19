@@ -31,8 +31,8 @@ namespace dmGameSystem
         HContext context = (HContext)user_context;
         if (!dmRender::IsRenderExecutionOwner(dmRender::GetRenderExecution(context->m_Params.m_RenderContext), dmRender::EXECUTION_OWNER_GAME))
         {
-            // Legacy inline rendering has no captured component readers. Resource
-            // types that support recreation on a worker retain that calling convention.
+            // Inline preparation has no concurrent render owner. Resource types
+            // that support recreation on a worker retain that calling convention.
             DM_MUTEX_SCOPED_LOCK(context->m_MutationMutex);
             if (!context->m_ComponentRenderContext ||
                 RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
@@ -59,20 +59,17 @@ namespace dmGameSystem
         EndResourceMutation(context);
     }
 
-    HContext NewContext(const ContextParams& params)
+    HContext NewContext(const ContextParams& params, dmRender::RenderFramePreparation preparation)
     {
-        // Component migration will size this reserve for captured workloads. Fixed pass
-        // storage is added from command capacity; constant snapshots grow separately.
+        // Initial component reserve per slot. Captured frames can grow beyond it.
         const dmRender::RenderFrameLimits component_limits = { 256 * 1024, 1024, 1024 };
         dmRender::RenderFrameLimits limits;
         if (dmRender::CalculateRenderFrameLimits(params.m_RenderContext, component_limits, &limits) != dmRender::RENDER_FRAME_OK)
         {
             return 0;
         }
-        // Legacy inline path (current production): built-in components still submit
-        // from live game data before frame consumption. Snapshot-only callers select
-        // consumer preparation through internal setup instead.
-        return NewContext(params, dmRender::GetRenderExecution(params.m_RenderContext), limits, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+
+        return NewContext(params, dmRender::GetRenderExecution(params.m_RenderContext), limits, preparation);
     }
 
     HContext NewContext(const ContextParams& params, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::RenderFramePreparation preparation)
@@ -118,14 +115,20 @@ namespace dmGameSystem
 
     bool BeginFrame(HContext context)
     {
-        return CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin");
+        if (!CheckRenderResult(BeginComponentRenderFrame(context->m_ComponentRenderContext), "begin"))
+        {
+            return false;
+        }
+
+        context->m_BeginInlineList = context->m_Params.m_RenderContext &&
+                                     GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY;
+        return true;
     }
 
     static dmResource::Result BeginGameMutation(HContext context)
     {
         // Preserve synchronous setters in legacy inline callbacks, including render
-        // scripts and PostUpdate. Captured components must opt into the barrier even
-        // before their render-list preparation moves to the consumer.
+        // scripts and PostUpdate. Consumer preparation always uses the barrier.
         if (!context->m_ComponentRenderContext || !RequiresComponentRenderResourceBarrier(context->m_ComponentRenderContext))
         {
             return dmResource::RESULT_OK;
@@ -194,11 +197,12 @@ namespace dmGameSystem
 
     bool Render(HContext context, dmGameObject::HCollection collection)
     {
-        if (context->m_Params.m_RenderContext && GetComponentRenderFramePreparation(context->m_ComponentRenderContext) == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
+        if (context->m_BeginInlineList)
         {
-            // Keep the legacy list reset after PreRender, immediately before component
-            // traversal. Snapshot lists are instead prepared on the consumer.
+            // Start once after PreRender. Later collections in this frame must
+            // keep the submissions and reserved dispatches from earlier ones.
             dmRender::RenderListBegin(context->m_Params.m_RenderContext);
+            context->m_BeginInlineList = false;
         }
 
         if (RenderComponents(context->m_ComponentRenderContext, collection))

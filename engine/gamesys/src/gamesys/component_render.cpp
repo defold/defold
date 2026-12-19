@@ -36,6 +36,9 @@ namespace dmGameSystem
     struct ComponentRenderContext
     {
         dmHashTable32<ComponentRenderCollection*> m_Collections;
+        // Game-side scratch shared by all worlds visited during one capture.
+        // The frame owns the actual references, so the next capture can reuse this set.
+        dmHashTable64<uint8_t>                    m_RetainedResources;
         // Indexed by actual gameobject component index; null capture means legacy type.
         dmArray<ComponentRenderType>              m_Types;
         dmRender::RenderFrameTicket               m_Capture;
@@ -114,6 +117,8 @@ namespace dmGameSystem
         dmRender::RenderFrameQueueParams params = {};
         params.m_Execution = context->m_Execution;
         params.m_Limits = context->m_Limits;
+        // Inline frames also carry captured inputs, which can exceed the initial reserve.
+        params.m_AllowStorageGrowth = true;
         // Graphics-free contexts consume component inputs only.
         params.m_Consume = context->m_RenderContext ? ConsumeFrame : ConsumeComponentRenderFrame;
         params.m_ConsumeContext = context->m_RenderContext ? (void*)context : context->m_StateContext;
@@ -132,6 +137,21 @@ namespace dmGameSystem
     {
         return component_index < context->m_Types.Size() && context->m_Types[component_index].m_Capture
             ? &context->m_Types[component_index] : 0;
+    }
+
+    // Every collection creates worlds for all registered types, even unused ones.
+    // Check compatibility only when the game actually instantiates a component.
+    static bool CanCreateComponent(void* context, uint32_t component_index)
+    {
+        ComponentRenderContext* owner = (ComponentRenderContext*)context;
+        const dmGameObject::ComponentType* type = dmGameObject::GetComponentType(owner->m_Register, component_index);
+        if (type->m_RenderFunction && !type->m_RenderTraversal && !GetRenderType(owner, component_index))
+        {
+            dmLogError("Cannot create '%s' because it still uses legacy rendering. Build without --with-threaded-rendering to use this component.", type->m_Name);
+            return false;
+        }
+
+        return true;
     }
 
     static bool OnWorldCreated(void* context, const dmGameObject::ComponentWorldCreateParams& params)
@@ -214,16 +234,15 @@ namespace dmGameSystem
         ComponentRenderType* type = GetRenderType(owner, component_index);
         if (!type)
         {
-            // Legacy callbacks can access live game worlds and persistent render
-            // items. A consumer-owned list would discard their submissions, even
-            // inline; only the serialized legacy adapter can run them safely.
-            if (render && (dmRender::GetRenderExecutionMode(owner->m_Execution) == dmRender::EXECUTION_MODE_THREADED ||
-                           (owner->m_RenderContext && owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER)))
+            // Proxies visit child collections in both modes. In capture mode all
+            // other legacy renderers have empty worlds and must never submit items.
+            if (render && (owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
+                           dmGameObject::GetComponentType(owner->m_Register, component_index)->m_RenderTraversal))
             {
-                dmLogError("Component %u has not migrated to owned render inputs.", component_index);
-                return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
+                return render(params);
             }
-            return render ? render(params) : dmGameObject::UPDATE_RESULT_OK;
+
+            return dmGameObject::UPDATE_RESULT_OK;
         }
         if (!owner->m_ActiveFrame)
         {
@@ -234,6 +253,7 @@ namespace dmGameSystem
         ComponentRenderCollection* collection = *owner->m_Collections.Get(params.m_Collection);
         ComponentRenderCaptureContext capture;
         capture.m_Capture = type->m_Capture;
+        capture.m_Params.m_CaptureContext = owner;
         capture.m_Params.m_Collection = params.m_Collection;
         capture.m_Params.m_World = params.m_World;
         capture.m_Params.m_Context = params.m_Context;
@@ -243,7 +263,7 @@ namespace dmGameSystem
 
     HComponentRenderContext NewComponentRenderContext(dmGameObject::HRegister regist, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::HRenderContext render_context, dmRender::RenderFramePreparation preparation)
     {
-        if (render_context && preparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY &&
+        if (preparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY &&
             dmRender::GetRenderExecutionMode(execution) == dmRender::EXECUTION_MODE_THREADED)
         {
             dmLogError("Cannot use legacy frame preparation because it requires inline execution.");
@@ -273,6 +293,7 @@ namespace dmGameSystem
         callbacks.m_OnWorldCreated = OnWorldCreated;
         callbacks.m_OnWorldDeleted = OnWorldDeleted;
         callbacks.m_Render = RenderWorld;
+        callbacks.m_CanCreate = preparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER ? CanCreateComponent : 0;
         if (dmGameObject::SetComponentWorldCallbacks(regist, callbacks) != dmGameObject::RESULT_OK)
         {
             if (context->m_Queue)
@@ -391,6 +412,7 @@ namespace dmGameSystem
         }
         // Collection proxies recurse through gameobject's Render dispatcher and inherit
         // this scope. Only the root call owns submission; gameobject never sees a frame.
+        context->m_RetainedResources.Clear();
         context->m_ActiveFrame = frame;
         bool result = dmGameObject::Render(collection);
         context->m_ActiveFrame = 0;
@@ -532,22 +554,7 @@ namespace dmGameSystem
 
     bool RequiresComponentRenderResourceBarrier(HComponentRenderContext context)
     {
-        if (context->m_FramePreparation != dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
-            dmRender::GetRenderExecutionMode(context->m_Execution) != dmRender::EXECUTION_MODE_INLINE)
-        {
-            return true;
-        }
-
-        // Mixed migration can capture component inputs even with legacy list preparation.
-        for (uint32_t i = 0; i < context->m_Types.Size(); ++i)
-        {
-            if (context->m_Types[i].m_Capture)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER;
     }
 
     dmRender::RenderFrameResult BeginComponentRenderResourceMutation(HComponentRenderContext context)
@@ -607,6 +614,39 @@ namespace dmGameSystem
         {
             dmRender::EndRenderFrameMutation(context->m_Queue);
         }
+    }
+
+    void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params)
+    {
+        ComponentRenderContext* context = params.m_CaptureContext;
+        if (context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY && context->m_RenderContext)
+        {
+            ReserveInlineDispatch(context->m_StateContext, context->m_RenderContext, context->m_Capture.m_FrameId);
+        }
+    }
+
+    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)
+    {
+        dmHashTable64<uint8_t>& retained = params.m_CaptureContext->m_RetainedResources;
+        const uintptr_t key = (uintptr_t)resource;
+        if (retained.Get(key))
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        dmRender::RenderFrameResult result = RetainComponentRenderResource(dmGameObject::GetFactory(params.m_Collection), params.m_Frame, resource);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        if (retained.Full())
+        {
+            retained.SetCapacity(retained.Capacity() ? retained.Capacity() * 2 : 16);
+        }
+
+        retained.Put(key, 1);
+        return dmRender::RENDER_FRAME_OK;
     }
 
     static void ReleaseComponentRenderResourceCallback(void* context, void* resource)

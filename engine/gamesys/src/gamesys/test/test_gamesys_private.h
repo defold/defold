@@ -151,8 +151,9 @@ namespace dmGameSystem
 namespace dmGameSystem
 {
     void DumpResourceRefs(dmGameObject::HCollection collection);
-    extern void GetSpriteWorldRenderBuffers(void* world, dmRender::HBufferedRenderBuffer* vx_buffer, dmRender::HBufferedRenderBuffer* ix_buffer);
-    extern uint32_t GetSpriteWorldVertexBufferCapacity(void* sprite_world);
+    extern dmRender::RenderListDispatchFn GetSpriteRenderDispatch();
+    extern void GetSpriteRenderBuffers(void* dispatch_data, dmRender::HBufferedRenderBuffer* vertices, dmRender::HBufferedRenderBuffer* indices);
+    extern uint32_t GetSpriteVertexBufferCapacity(void* dispatch_data);
     extern void GetSpriteWorldDynamicAttributePool(void* sprite_world, DynamicAttributePool** pool_out);
     extern void GetSpriteComponentScale(void* sprite_component, dmVMath::Vector3* scale_out);
     extern uint16_t GetSpriteComponentAnimationIndex(void* sprite_component);
@@ -217,5 +218,12 @@ dmGameObject::PropertyResult SetResourceProperty(dmGameObject::HInstance instanc
 dmhash_t GetHashProperty(dmGameObject::HInstance instance, dmhash_t comp_name, dmhash_t prop_name, const dmGameObject::PropertyOptions* options = 0);
 dmGameObject::PropertyResult SetHashProperty(dmGameObject::HInstance instance, dmhash_t comp_name, dmhash_t prop_name, dmhash_t in_val, const dmGameObject::PropertyOptions* options = 0);
 void RenderCollection(dmRender::HRenderContext render_context, dmGameObject::HCollection collection);
+
+typedef InlineRenderTest<MaterialComponentTest> InlineMaterialTest;
+typedef InlineRenderTest<MiscComponentTest> InlineDispatchTest;
+
+void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                          dmRender::SortOrder sort_order = dmRender::SORT_BACK_TO_FRONT);
+void* GetSpriteRenderState(dmRender::HRenderContext context);
 
 #endif // DM_TEST_GAMESYS_PRIVATE_H
