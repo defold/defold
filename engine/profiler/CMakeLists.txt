@@ -33,6 +33,7 @@ set(PROFILER_JS_DEPENDENCIES dlib script)
 
 set(PROFILER_SOURCES
   "${PROFILER_SRC_DIR}/profiler.cpp"
+  "${PROFILER_SRC_DIR}/profiler_report.cpp"
   "${PROFILER_SRC_DIR}/profiler_render.cpp"
   "${PROFILER_SRC_DIR}/basic/profiler_basic.cpp")
 
