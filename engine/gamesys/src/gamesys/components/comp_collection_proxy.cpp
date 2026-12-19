@@ -55,8 +55,6 @@ namespace dmGameSystem
     static const dmhash_t COLLECTION_PROXY_UNLOAD_HASH = dmHashString64("unload");
     static const dmhash_t COLLECTION_PROXY_INIT_HASH = dmHashString64("init");
     static const dmhash_t COLLECTION_PROXY_FINAL_HASH = dmHashString64("final");
-    static const dmhash_t COLLECTION_PROXY_LOADED_HASH = dmHashString64("proxy_loaded");
-    static const dmhash_t COLLECTION_PROXY_UNLOADED_HASH = dmHashString64("proxy_unloaded");
 
     struct CollectionProxyComponent
     {
@@ -189,6 +187,8 @@ namespace dmGameSystem
             // We only post a "proxy_loaded" if the loading went ok
             else if (dmMessage::IsSocketValid(proxy->m_LoadSender.m_Socket))
             {
+                // Hashed here so the reverse hash is registered; reverse hashing is enabled after static initialization
+                static const dmhash_t COLLECTION_PROXY_LOADED_HASH = dmHashString64("proxy_loaded");
                 dmMessage::Result msg_result = dmMessage::Post(&proxy->m_LoadReceiver, &proxy->m_LoadSender, COLLECTION_PROXY_LOADED_HASH, 0, 0, 0, 0, 0);
                 if (msg_result != dmMessage::RESULT_OK)
                 {
@@ -211,6 +211,8 @@ namespace dmGameSystem
         }
         else if (dmMessage::IsSocketValid(proxy->m_Unloader.m_Socket))
         {
+            // Hashed here so the reverse hash is registered; reverse hashing is enabled after static initialization
+            static const dmhash_t COLLECTION_PROXY_UNLOADED_HASH = dmHashString64("proxy_unloaded");
             dmMessage::URL sender;
             sender.m_Socket = dmGameObject::GetMessageSocket(dmGameObject::GetCollection(proxy->m_Instance));
             sender.m_Path = dmGameObject::GetIdentifier(proxy->m_Instance);
