@@ -14,10 +14,11 @@
 
 package com.dynamo.bob.pipeline.shader;
 
-import java.nio.charset.StandardCharsets;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +46,7 @@ public class ShaderCompilePipeline {
         // Editor previews bind individual uniforms instead of uniform buffers.
         public boolean glslEmitUboAsPlainUniforms;
         public boolean splitTextureSamplers;
+        public int maxPageCount;
         public boolean remapVertexFragmentIOForHLSL;
         // Select HLSL source when a downstream compiler handles the binary stage.
         // This option does not affect GLSL, MSL, WGSL or SPIR-V output.
@@ -60,12 +62,20 @@ public class ShaderCompilePipeline {
     public static class ShaderModuleDesc {
         public String source;
         public String resourcePath;
+        // Standalone inputs can have absolute paths that must never be serialized into ShaderDesc.
+        public String diagnosticPath;
         public ShaderDesc.ShaderType type;
+
+        public String getDiagnosticPath() {
+            return diagnosticPath != null ? diagnosticPath : resourcePath;
+        }
     }
 
     protected static class ShaderModule {
         ShaderModuleDesc desc;
         public File spirvFile;
+        // An ES 2.0 retry starts from the original SPIR-V, before optimization.
+        File unoptimizedSpirv;
         protected SPIRVReflector spirvReflector = null;
         protected long spirvContext = 0;
         protected ShaderUtil.Common.GLSLShaderInfo shaderInfo;
@@ -80,6 +90,12 @@ public class ShaderCompilePipeline {
     protected ArrayList<File> tempFiles = new ArrayList<>();
     protected Options options = null;
 
+    // Keep raw crossCompile() output available to plugins. Validation, packaging
+    // and editor previews share the source with individual page samplers.
+    record GlslSource(byte[] original, String glsl, String[] arraySamplers) {}
+
+    private Map<ShaderDesc.ShaderType, GlslSource> gles100Sources;
+
     private static String tintExe = null;
     private static String glslangExe = null;
     private static String spirvOptExe = null;
@@ -93,6 +109,7 @@ public class ShaderCompilePipeline {
     }
 
     protected void reset() {
+        gles100Sources = null;
         for (File tempFile : tempFiles) {
             FileUtils.deleteQuietly(tempFile);
         }
@@ -106,7 +123,7 @@ public class ShaderCompilePipeline {
         return file;
     }
 
-    private static String ShaderTypeToSpirvStage(ShaderDesc.ShaderType shaderType) {
+    static String ShaderTypeToSpirvStage(ShaderDesc.ShaderType shaderType) {
         return switch (shaderType) {
             case SHADER_TYPE_VERTEX -> "vert";
             case SHADER_TYPE_FRAGMENT -> "frag";
@@ -240,13 +257,23 @@ public class ShaderCompilePipeline {
         checkResult(resourcePath, result);
     }
 
-    private void generateSPIRvOptimized(String resourcePath, String pathFileInSpv, String pathFileOutSpvOpt) throws IOException, CompileExceptionError {
-        // Run optimization pass on the result
-        Result result = Exec.execResult(spirvOptExe,
-                "-O",
-                pathFileInSpv,
-                "-o", pathFileOutSpvOpt);
-        checkResult(resourcePath, result);
+    File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
+        File output = createTempFile(pipelineName, ".optimized.spv");
+        ArrayList<String> args = new ArrayList<>();
+        args.add(spirvOptExe);
+        args.addAll(passes);
+        args.add(input.getAbsolutePath());
+        args.add("-o");
+        args.add(output.getAbsolutePath());
+        checkResult(resourcePath, Exec.execResult(args.toArray(new String[0])));
+        return output;
+    }
+
+    static void loadSpirv(ShaderModule module, File file) throws IOException {
+        byte[] spirv = FileUtils.readFileToByteArray(file);
+        module.spirvFile = file;
+        module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), spirv);
+        module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
     }
 
     private ShaderModule getShaderModule(ShaderDesc.ShaderType shaderStage) {
@@ -386,13 +413,9 @@ public class ShaderCompilePipeline {
             File fileOutSpv = createTempFile(baseName, ".spv");
             generateSPIRv(module.desc.resourcePath, module.desc.type, fileInGLSL.getAbsolutePath(), fileOutSpv.getAbsolutePath());
 
-            // Generate an optimized version of the final .spv file
-            File fileOutSpvOpt = createTempFile(this.pipelineName, ".optimized.spv");
-            generateSPIRvOptimized(module.desc.resourcePath, fileOutSpv.getAbsolutePath(), fileOutSpvOpt.getAbsolutePath());
-
-            module.spirvFile = fileOutSpvOpt;
-            module.spirvContext = ShadercJni.NewShaderContext(ToShadercShaderStageValue(module.desc.type), FileUtils.readFileToByteArray(fileOutSpvOpt));
-            module.spirvReflector = new SPIRVReflector(module.spirvContext, module.desc.type);
+            module.unoptimizedSpirv = fileOutSpv;
+            File optimized = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
+            loadSpirv(module, optimized);
             module.shaderInfo = ShaderUtil.Common.getShaderInfo(module.desc.source);
         }
 
@@ -753,11 +776,65 @@ public class ShaderCompilePipeline {
         return crossCompile(shaderType, shaderLanguage, null, false);
     }
 
+    GlslSource crossCompileGlslStage(ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        byte[] original = crossCompileStage(type, language, null, false).data;
+        String glsl = new String(original, StandardCharsets.UTF_8);
+        if (glsl.contains("sampler2DArray")) {
+            var variant = ShaderUtil.VariantTextureArrayFallback.transform(glsl, options.maxPageCount, language);
+            if (variant != null) return new GlslSource(original, variant.source, variant.arraySamplers);
+        }
+        return new GlslSource(original, glsl, new String[0]);
+    }
+
+    // Validate and link the final pair before caching either stage.
+    private GlslSource crossCompileGles100(ShaderDesc.ShaderType shaderType) throws IOException, CompileExceptionError {
+        if (gles100Sources == null) {
+            Map<ShaderDesc.ShaderType, GlslSource> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
+            for (ShaderModule module : shaderModules) {
+                Gles100CrossCompiler.requireGraphicsStage(module);
+                sources.put(module.desc.type,
+                        crossCompileGlslStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100));
+            }
+            Gles100Validator validator = new Gles100Validator(glslangExe, createTempFile(pipelineName, ".conf"),
+                    createTempFile(pipelineName, ".vert"), createTempFile(pipelineName, ".frag"),
+                    options.targetPlatform != null && options.targetPlatform.matchesOS(OS.OS_ID_WEB));
+            gles100Sources = new Gles100CrossCompiler(options, validator).compile(shaderModules, sources);
+        }
+        GlslSource source = gles100Sources.get(shaderType);
+        if (source == null) {
+            throw new CompileExceptionError("No module found for " + shaderType);
+        }
+        return source;
+    }
+
+    public ShaderUtil.Common.GLSLCompileResult crossCompileTextureArrayVariant(
+            ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        GlslSource source = language == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                ? crossCompileGles100(type) : crossCompileGlslStage(type, language);
+        var result = new ShaderUtil.Common.GLSLCompileResult(source.glsl(), getReflectionData(type));
+        result.arraySamplers = source.arraySamplers().clone();
+        return result;
+    }
+
     public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws IOException, CompileExceptionError {
         assert (rootSignatureOverride == null || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
         assert (!hLSLMoveSVPositionToFront || shaderLanguage == ShaderDesc.Language.LANGUAGE_HLSL_60);
-        int version = ShaderLanguageToVersion(shaderLanguage);
+        if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+            Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
+            result.data = crossCompileGles100(shaderType).original().clone();
+            result.lastError = "";
+            return result;
+        }
+        return crossCompileStage(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
+    }
 
+    Shaderc.ShaderCompileResult crossCompileStage(
+            ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage,
+            String rootSignatureOverride, boolean hLSLMoveSVPositionToFront)
+            throws IOException, CompileExceptionError {
+        int version = ShaderLanguageToVersion(shaderLanguage);
         ShaderModule module = getShaderModule(shaderType);
         assert module != null;
 
@@ -784,20 +861,22 @@ public class ShaderCompilePipeline {
             compileOptions.rootSignatureOverride = rootSignatureOverride;
             compileOptions.hLSLMoveSVPositionToFront = hLSLMoveSVPositionToFront;
             Shaderc.ShaderCompileResult result = generateCrossCompiledShader(compileOptions);
-            if (result == null) {
-                throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType + ", to language: " + shaderLanguage + " failed, reason: shader compiler returned null result");
-            }
-
-            if (!result.lastError.isEmpty()) {
-                String excludeKey = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100 ? "exclude_gles_sm100" : null;
-                String exclusionMessage = excludeKey != null ? "\nThis shader requires features unavailable in OpenGL ES 2.0 / WebGL 1.0. To disable support for these graphics APIs, enable 'shader." + excludeKey + "' in game.project (Shader > Exclude GLES 2.0)." : "";
-                throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType + ", to language: " + shaderLanguage + " failed, reason: " + result.lastError + exclusionMessage);
+            if (result == null || !result.lastError.isEmpty()) {
+                String reason = result == null ? "shader compiler returned null result" : result.lastError;
+                if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                    throw Gles100CrossCompiler.compileError(module, reason);
+                }
+                throw new CompileExceptionError("Cross-compilation of shader type: " + shaderType
+                        + ", to language: " + shaderLanguage + " failed, reason: " + reason);
             }
 
             // JG: spirv-cross renames samplers for GLSL based shaders, so we have to run a second pass to force renaming them back.
             //     There doesn't seem to be a simpler way to do this in spirv-cross from what I can understand.
             if (ShaderLanguageIsGLSL(shaderLanguage)) {
-                result.data = RemapTextureSamplers(module.spirvReflector.getTextures(), new String(result.data));
+                SPIRVReflector reflection = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && options.splitTextureSamplers
+                        ? Gles100CrossCompiler.getStageReflection(module) : module.spirvReflector;
+                result.data = RemapTextureSamplers(reflection.getTextures(), new String(result.data));
             }
 
             // If we are cross-compiling a compute shader to HLSL, we need to inject an extra resource into the reflection,

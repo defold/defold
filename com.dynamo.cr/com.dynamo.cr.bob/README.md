@@ -109,6 +109,52 @@ Bob compiles GLSL with glslang's optimizer disabled (`-Od`) and runs
 preset removes unused members from buffer types, which changes the reflection
 data used to compare types and bind material constants.
 
+For OpenGL ES 2.0 and WebGL 1 output, [Gles100CrossCompiler](src/com/dynamo/bob/pipeline/shader/Gles100CrossCompiler.java)
+uses glslang to validate every generated vertex and fragment shader, including
+legacy shaders and shaders without loops or dynamic indexing. A top-level vertex
+uniform array allows dynamic indices. When SPIRV-Cross emits a uniform block as
+a struct, ANGLE requires constant index expressions for its array members.
+Bob converts texture arrays into page samplers once per generated stage.
+[Gles100Validator](src/com/dynamo/bob/pipeline/shader/Gles100Validator.java)
+checks the same converted source that Bob packages and the editor previews.
+For web targets, Bob also rejects identifiers starting with `webgl_` or
+`_webgl_` after preprocessing. Native GLES 2.0 allows these prefixes.
+When both stages are present, Bob links the final pair, including after a
+retry. This catches conflicting generated uniform names and mismatched
+precision. Each fragment varying read, even in an uncalled function, needs
+a declared vertex output with the same `invariant` qualifier. Unused fragment
+declarations need no matching output.
+When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
+`GL_EXT_shader_texture_lod` or `GL_EXT_frag_depth`, Bob checks both stages with
+each combination of those extensions present or absent. An active
+`#extension ... : require` excludes configurations that lack the required
+extension, even if a guard also reports `#error` for that configuration.
+`#extension all : warn` enables only the available extensions.
+When draw buffers are available, `require`, `enable` and `warn` all allow
+multiple outputs. The validation copy redirects `gl_FragData` to a single
+array even when the directive appears several times. This lets glslang
+accept constant-bound loop indices and reject runtime indices. Without an
+active directive, only `gl_FragData[0]` is available. The packaged shader
+keeps the original directives and `gl_FragData`.
+
+For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
+updates in `for` loops to the postfix form required by glslang. The loop
+discards the update's value, so this preserves its behavior. For updates
+inside macros, Bob applies the rewrite to the expanded validation copy.
+The packaged macro keeps its original meaning in other expressions.
+Bob reports validation errors in legacy GLSL immediately.
+
+For a failing stage generated from SPIR-V, Bob reruns `spirv-opt` on that
+stage's original SPIR-V. It first inlines functions and splits local aggregates
+so the optimizer can follow flags through helpers and struct fields. Bob runs
+`--ssa-rewrite` and `--ccp` on a copy and applies the proven conditions to
+the prepared stage. This removes disabled operations that would otherwise
+require extensions. The final passes omit `--ssa-rewrite` and `--merge-blocks`
+to keep assignments out of the loop increment.
+Bob rejects a retry that still fails validation or introduces a vertex attribute,
+fragment input, sampler or uniform block missing from the stage's original
+reflection. Other shader targets and shared reflection continue to use `-O`.
+
 ## Android resource shrinking
 
 Selecting `android.r8_keep_rules` enables R8 code optimization and, with SDKs that

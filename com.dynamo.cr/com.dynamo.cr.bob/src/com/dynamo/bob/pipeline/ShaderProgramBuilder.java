@@ -179,7 +179,9 @@ public class ShaderProgramBuilder extends Builder {
         if (getOutputGLSLFlag()) {
             ArrayList<ShaderDesc.Language> glslLanguages = ShaderCompilers.GetSupportedOpenGLVersionsForPlatform(this.project.getPlatform());
             for (ShaderDesc.Language glslLanguage : glslLanguages) {
-                if (compileOptions.excludeGlesSm100 && glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                if (glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && (compileOptions.excludeGlesSm100
+                                || modulesDescs.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)) {
                     continue;
                 }
                 addUniqueShaderLanguage(glslLanguage);
@@ -566,13 +568,13 @@ public class ShaderProgramBuilder extends Builder {
 
             System.out.print("  Old shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc old : oldShaders) {
-                System.out.print(" " + old.resourcePath);
+                System.out.print(" " + old.getDiagnosticPath());
             }
             System.out.println();
 
             System.out.print("  New shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc shader : newShaders) {
-                System.out.print(" " + shader.resourcePath);
+                System.out.print(" " + shader.getDiagnosticPath());
             }
             System.out.println();
 
@@ -583,6 +585,7 @@ public class ShaderProgramBuilder extends Builder {
                 transformedDesc.type = old.type;
                 transformedDesc.source = transformResult.output;
                 transformedDesc.resourcePath = old.resourcePath;
+                transformedDesc.diagnosticPath = old.diagnosticPath;
                 newDescs.add(transformedDesc);
             }
             shaderDescs = newDescs;
@@ -593,6 +596,19 @@ public class ShaderProgramBuilder extends Builder {
         } else {
             return ShaderCompilePipeline.createShaderPipeline(new ShaderCompilePipelineLegacy(resourcePath), shaderDescs, options);
         }
+    }
+
+    static ShaderBuildResult buildTextureArrayVariant(
+            ShaderCompilePipeline pipeline, ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        Common.GLSLCompileResult glsl = pipeline.crossCompileTextureArrayVariant(type, language);
+        ShaderDesc.Shader.Builder builder = ShaderDesc.Shader.newBuilder()
+                .setLanguage(language)
+                .setShaderType(type)
+                .setSource(ByteString.copyFromUtf8(glsl.source));
+        // Leave the optional field unset for shaders without paged textures.
+        if (glsl.arraySamplers.length > 0) builder.setVariantTextureArray(true);
+        return new ShaderBuildResult(builder);
     }
 
     static public ShaderDesc.Shader.Builder makeShaderBuilder(Shaderc.ShaderCompileResult result, ShaderDesc.Language language, ShaderDesc.ShaderType type) {
@@ -658,6 +674,7 @@ public class ShaderProgramBuilder extends Builder {
         ShaderDesc.ShaderType shaderType = parseShaderTypeFromPath(path);
         ShaderCompilePipeline.ShaderModuleDesc desc = new ShaderCompilePipeline.ShaderModuleDesc();
         desc.type = shaderType;
+        desc.diagnosticPath = path;
 
         try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(path))) {
             byte[] inBytes = new byte[is.available()];
@@ -709,7 +726,9 @@ public class ShaderProgramBuilder extends Builder {
         } else {
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            if (modules.get(0).type != ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+            }
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
             if (Platform.getHostPlatform().isWindows()) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
