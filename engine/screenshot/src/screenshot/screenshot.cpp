@@ -52,7 +52,7 @@ namespace dmScreenshot
         void*            m_Context;
         dmThread::Thread m_Worker;
         int32_atomic_t   m_Done;
-        bool             m_SwapRB;
+        bool             m_SwapRedBlue;
     };
 
     static const uint32_t MAX_RESIZE_DIMENSION = 16384;
@@ -69,26 +69,31 @@ namespace dmScreenshot
         return context && dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
     }
 
-    static Result ValidateCaptureSource(dmGraphics::HRenderTarget target, dmGraphics::TextureInfo& info)
+    static Result GetCaptureSourceInfo(dmGraphics::HContext context, dmGraphics::HRenderTarget target, dmGraphics::TextureInfo& info)
     {
-        dmGraphics::HContext context = GetGraphicsContext();
         if (!context)
         {
             return RESULT_UNSUPPORTED;
         }
 
-        if (target && (target > dmGraphics::MAX_ASSET_HANDLE_VALUE || dmGraphics::GetAssetType(target) != dmGraphics::ASSET_TYPE_RENDER_TARGET || !dmGraphics::IsAssetHandleValid(context, target)))
+        if (target && (target > dmGraphics::MAX_ASSET_HANDLE_VALUE || dmGraphics::GetAssetType(target) != dmGraphics::ASSET_TYPE_RENDER_TARGET))
         {
             return RESULT_INVALID_TARGET;
         }
 
-        if (!target && !IsBackbufferReadbackSupported())
+        if (target == dmGraphics::DM_RENDER_TARGET_BACKBUFFER && !dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK))
         {
             return RESULT_UNSUPPORTED;
         }
 
         info = dmGraphics::GetRenderTargetInfo(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT);
-        if (!info.m_Width || !info.m_Height || info.m_Type != dmGraphics::TEXTURE_TYPE_2D ||
+        if (!info.m_Width || !info.m_Height)
+        {
+            // Missing COLOR0 and a deleted target both produce empty attachment metadata.
+            return target && !dmGraphics::IsAssetHandleValid(context, target) ? RESULT_INVALID_TARGET : RESULT_UNSUPPORTED;
+        }
+
+        if (info.m_Type != dmGraphics::TEXTURE_TYPE_2D ||
             (info.m_UsageHintFlags & dmGraphics::TEXTURE_USAGE_FLAG_MEMORYLESS) ||
             (info.m_Format != dmGraphics::TEXTURE_FORMAT_RGBA && info.m_Format != dmGraphics::TEXTURE_FORMAT_BGRA8U))
         {
@@ -142,7 +147,7 @@ namespace dmScreenshot
         }
 
         dmGraphics::TextureInfo info;
-        Result result = ValidateCaptureSource(params.m_RenderTarget, info);
+        Result result = GetCaptureSourceInfo(GetGraphicsContext(), params.m_RenderTarget, info);
         if (result != RESULT_OK)
         {
             return result;
@@ -215,7 +220,7 @@ namespace dmScreenshot
             }
         }
 
-        if (job->m_SwapRB)
+        if (job->m_SwapRedBlue)
         {
             uint8_t* pixel = capture.m_Bytes;
             for (uint32_t i = 0; i < capture.m_Width * capture.m_Height; ++i, pixel += 4)
@@ -270,23 +275,24 @@ namespace dmScreenshot
 
     static Result StartReadback(CaptureJob* job)
     {
+        // A delayed request must use the dimensions and channel order of the capture frame.
+        dmGraphics::HContext context = GetGraphicsContext();
         dmGraphics::HRenderTarget target = job->m_Params.m_RenderTarget;
         dmGraphics::TextureInfo info;
-        Result result = ValidateCaptureSource(target, info);
+        Result result = GetCaptureSourceInfo(context, target, info);
         if (result != RESULT_OK)
         {
             return result;
         }
 
-        dmGraphics::HContext context = GetGraphicsContext();
         CaptureResult& capture = job->m_Capture;
         job->m_SourceWidth = info.m_Width;
         job->m_SourceHeight = info.m_Height;
-        job->m_SwapRB = info.m_Format == dmGraphics::TEXTURE_FORMAT_BGRA8U;
+        job->m_SwapRedBlue = info.m_Format == dmGraphics::TEXTURE_FORMAT_BGRA8U;
 
         // Bound the readback, encoder scratch space and fpng's 32-bit size arithmetic.
         uint64_t source_pixels = (uint64_t)job->m_SourceWidth * job->m_SourceHeight;
-        if (!source_pixels || source_pixels > 8192u * 8192u || job->m_SourceWidth > (1u << 24) || job->m_SourceHeight > (1u << 24))
+        if (source_pixels > 8192u * 8192u)
         {
             return RESULT_READBACK_FAILED;
         }

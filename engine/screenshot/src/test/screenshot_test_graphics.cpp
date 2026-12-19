@@ -126,10 +126,10 @@ namespace dmScreenshotTest
         g_Graphics.m_Window = g_Window;
         g_Target.m_TextureType = dmGraphics::TEXTURE_TYPE_2D;
         g_Texture.m_Type = dmGraphics::TEXTURE_TYPE_2D;
-        g_TextureHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Texture, dmGraphics::ASSET_TYPE_TEXTURE);
         g_Texture.m_Width = 3;
         g_Texture.m_Height = 2;
-        SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA);
+        g_TextureHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Texture, dmGraphics::ASSET_TYPE_TEXTURE);
+        SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA, dmGraphics::TEXTURE_USAGE_FLAG_SAMPLE);
         g_TargetHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Target, dmGraphics::ASSET_TYPE_RENDER_TARGET);
         return true;
     }
@@ -146,11 +146,12 @@ namespace dmScreenshotTest
         g_Texture.m_Height = height;
     }
 
-    void SetTargetColor(bool attached, dmGraphics::TextureFormat format)
+    void SetTargetColor(bool attached, dmGraphics::TextureFormat format, uint8_t usage)
     {
         g_Target.m_BufferTypes = attached ? dmGraphics::BUFFER_TYPE_COLOR0_BIT : 0;
         g_Target.m_TextureColor[0] = attached ? g_TextureHandle : 0;
         g_Texture.m_Format = format;
+        g_Texture.m_UsageHintFlags = usage;
     }
 
     void DeleteTarget()
@@ -172,7 +173,11 @@ namespace dmScreenshotTest
 
     void CloseGraphics()
     {
-        DeleteTarget();
+        if (g_TargetHandle)
+        {
+            DeleteTarget();
+        }
+
         g_Graphics.m_AssetHandleContainer.Release(dmGraphics::GetOpaqueHandle(g_TextureHandle));
         WindowClose(g_Window);
         WindowDelete(g_Window);

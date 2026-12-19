@@ -471,7 +471,7 @@ def test_resize_limit(executable, fixture, directory):
 def test_render_target(executable, fixture, directory):
     with running(executable, fixture, directory) as host:
         target = "/scene.render_targetc"
-        for invalid in ("/test/no-color", "/test/float-color"):
+        for invalid in ("/test/no-color", "/test/float-color", "/test/memoryless-color"):
             host.request("GET", invalid)
             host.capture(600, expected=501, render_target=target)
             assert b"does not support" in host.request("GET", "/test/lua-target")
@@ -509,6 +509,16 @@ def test_render_target(executable, fixture, directory):
         host.frame()
         assert host.wait("/test/lua-state", b"pending") == b"complete"
         assert host.request("GET", "/test/lua-bytes") == expected
+
+        # A queued RGBA target may report BGRA on the capture frame. Output must still be top-down RGBA.
+        changed = host.capture(1, render_target=target, format="rgba8")
+        host.frame()
+        host.request("GET", "/test/bgra-color")
+        host.frame()
+        changed = host.wait(changed["status_url"], "pending")
+        assert changed["state"] == "complete"
+        assert host.request("GET", changed["file"]["url"]) == expected
+        host.request("DELETE", changed["file"]["url"], 204, instance=host.instance)
 
         resized = host.capture(1, render_target=target, format="rgba8")
         host.frame()

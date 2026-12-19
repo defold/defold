@@ -23,7 +23,7 @@ namespace dmScreenshotTest
     void                      CloseGraphics();
     dmGraphics::HRenderTarget GetTarget();
     void                      ResizeTarget(uint32_t width, uint32_t height, bool noise);
-    void                      SetTargetColor(bool attached, dmGraphics::TextureFormat format);
+    void                      SetTargetColor(bool attached, dmGraphics::TextureFormat format, uint8_t usage);
     void                      DeleteTarget();
     void                      SetReadback(bool supported, bool fail);
 }

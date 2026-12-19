@@ -160,15 +160,23 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         g_Valid = true;
         dmScreenshotTest::SetReadback(true, false);
-        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA);
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA, dmGraphics::TEXTURE_USAGE_FLAG_SAMPLE);
     }
     else if (!strcmp(path, "/test/no-color"))
     {
-        dmScreenshotTest::SetTargetColor(false, dmGraphics::TEXTURE_FORMAT_RGBA);
+        dmScreenshotTest::SetTargetColor(false, dmGraphics::TEXTURE_FORMAT_RGBA, 0);
     }
     else if (!strcmp(path, "/test/float-color"))
     {
-        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA16F);
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA16F, dmGraphics::TEXTURE_USAGE_FLAG_SAMPLE);
+    }
+    else if (!strcmp(path, "/test/memoryless-color"))
+    {
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA, dmGraphics::TEXTURE_USAGE_FLAG_MEMORYLESS);
+    }
+    else if (!strcmp(path, "/test/bgra-color"))
+    {
+        dmScreenshotTest::SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_BGRA8U, dmGraphics::TEXTURE_USAGE_FLAG_SAMPLE);
     }
     else if (!strcmp(path, "/test/lua-start"))
     {
