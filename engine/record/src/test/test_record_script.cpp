@@ -22,10 +22,14 @@
 #include <dmsdk/engine/engine_event.hpp>
 #include <script/script.h>
 #include <record/record_private.h>
+#include <stdio.h>
 #include <string.h>
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(DM_TEST_SCREENSHOT)
+#include <stdlib.h>
+#include <unistd.h>
 #endif
 #include <record/record_window.h>
 #if defined(DM_PLATFORM_LINUX)
@@ -37,6 +41,7 @@ extern "C" void ScriptRecord();
 #if defined(DM_TEST_SCREENSHOT)
 extern "C" void Screenshot();
 extern "C" void ScriptScreenshot();
+#include <screenshot/screenshot.h>
 #include "screenshot_test_graphics.h"
 #endif
 
@@ -731,12 +736,41 @@ TEST_F(RecordScriptTest, ScreenshotDuringShutdown)
     ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
 }
 
+struct ScopedScreenshotFile
+{
+    const char* m_Path;
+
+    ~ScopedScreenshotFile()
+    {
+        // Fatal assertions skip fixture teardown. Join any writer before removing its output.
+        dmScreenshot::Finalize();
+        EXPECT_EQ(0, remove(m_Path));
+    }
+
+};
+
 // A completed screenshot leaves an active recording and its Lua callback intact.
 TEST_F(RecordScriptTest, ScreenshotDuringRecording)
 {
-    char path[96];
-    dmSnPrintf(path, sizeof(path), "test-record-screenshot-%llu.png", (unsigned long long)dmTime::GetMonotonicTime());
-    lua_pushstring(m_L, path);
+    // Reserve a unique destination outside the potentially read-only source tree.
+    char path[dmScreenshot::MAX_PATH_SIZE];
+#if defined(_WIN32)
+    char directory[MAX_PATH];
+    DWORD length = GetTempPathA(sizeof(directory), directory);
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, (DWORD)sizeof(directory));
+    ASSERT_NE(0u, GetTempFileNameA(directory, "dms", 0, path));
+#else
+    const char* directory = getenv("TMPDIR");
+    int length = dmSnPrintf(path, sizeof(path), "%s/defold-screenshot-XXXXXX", directory && directory[0] ? directory : "/tmp");
+    ASSERT_GT(length, 0);
+    ASSERT_LT(length, (int)sizeof(path));
+    int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    EXPECT_EQ(0, close(fd));
+#endif
+    ScopedScreenshotFile file = { path };
+    lua_pushstring(m_L, file.m_Path);
     lua_setglobal(m_L, "screenshot_path");
     ASSERT_TRUE(Run("assert(recorder.start({path='capture.mp4'}, callback))"));
     Complete();
@@ -758,8 +792,8 @@ TEST_F(RecordScriptTest, ScreenshotDuringRecording)
     } while (dmTime::GetMonotonicTime() < deadline);
 
     ASSERT_TRUE(Run("assert(events[2] == recorder.EVENT_SCREENSHOT_READY and results[2].path == screenshot_path); "
-                    "local f = assert(io.open(screenshot_path, 'rb')); assert(f:read(8) == '\\137PNG\\r\\n\\26\\n'); "
-                    "f:close(); assert(os.remove(screenshot_path)); assert(recorder.stop())"));
+                    "local f = assert(io.open(screenshot_path, 'rb')); local signature = f:read(8); f:close(); "
+                    "assert(signature == '\\137PNG\\r\\n\\26\\n'); assert(recorder.stop())"));
     Complete();
     UpdateExtension();
     ASSERT_TRUE(Run("assert(events[3] == recorder.EVENT_STOPPED and results[3].path == 'capture.mp4')"));
