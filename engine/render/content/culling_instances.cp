@@ -1,9 +1,13 @@
 #version 430
 
 // Inputs:
-//   Bounds (binding 0): eight 32-bit words per GPU slot: type, then float data.
-//   Spheres store a world-space center and squared radius; AABBs store a
-//   world-space center and half extents; OBBs store local center and half extents.
+//   Bounds (binding 0): eight 32-bit words per GPU slot. Word 0 is a uint type;
+//   words 1-7 are floats. Unused words are zero.
+//     NONE   (0): words 1-7 unused; the candidate is not drawn.
+//     SPHERE (1): words 1-3 = world center.xyz; 4 = radius squared; 5-7 unused.
+//     AABB   (2): words 1-3 = world center.xyz; 4-6 = half extents.xyz; 7 unused.
+//     OBB    (3): words 1-3 = local center.xyz; 4-6 = half extents.xyz; 7 unused.
+//   OBB tests transform the center and half-edge vectors using Worlds[slot].
 //   Worlds (binding 1): one column-major mat4 transform per GPU slot.
 //   Slots (binding 2): candidate GPU slots in the order they must be drawn.
 //   Constants (binding 5): world-space frustum planes, candidate count, output
