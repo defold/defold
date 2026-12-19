@@ -319,12 +319,15 @@ namespace dmRender
         uint32_t m_TagListKey; // Key in the cached ranges, before the first edit
     };
 
-    // Renderer-owned persistent registration for items sharing callbacks and user data,
-    // normally one component type in a collection/world. Lives from registration until
-    // unregistration. Enabled membership and material-tag groups survive across frames,
-    // avoiding a rebuild of every item's render-list entry on each submission.
-    // m_EnabledItems, m_SortIndices and m_Changes store persistent item slot indices,
-    // not generation-checked handles. The sorted cache is reconciled before drawing.
+    // A component type normally registers one dispatch per world. It keeps the
+    // callbacks and borrowed user data until unregistration.
+    //
+    // Enabled item slots and tag-sorted ranges persist across frames. Changes
+    // to membership or tags update that cache before drawing, so unchanged
+    // items do not need to be rebuilt on every submission.
+    //
+    // m_EnabledItems, m_SortIndices and m_Changes contain slot indices, not
+    // generation-checked render item handles.
     struct RenderItemDispatch
     {
         // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
