@@ -54,19 +54,6 @@ namespace dmHID
         SetMarkedText((HContext) ctx, text);
     }
 
-#if !defined(__APPLE__)
-    static void PlatformDeviceChangedCallback(void* ctx, int status)
-    {
-        HContext context = (HContext) ctx;
-        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
-
-        for (int i = 0; i < user_data->m_GamepadDrivers.Size(); ++i)
-        {
-            user_data->m_GamepadDrivers[i]->m_DetectDevices(context, user_data->m_GamepadDrivers[i]);
-        }
-    }
-#endif
-
     static uint8_t DriverToHandle(NativeContextUserData* user_data, GamepadDriver* driver)
     {
         for (int i = 0; i < user_data->m_GamepadDrivers.Size(); ++i)
@@ -100,6 +87,7 @@ namespace dmHID
         if (!driver->m_Initialize(context, driver))
         {
             dmLogError("Unable to initialize gamepad driver '%s'", driver_name);
+            driver->m_Destroy(context, driver);
             return;
         }
 
@@ -200,9 +188,6 @@ namespace dmHID
             assert(context->m_Window && "No window has been set.");
             dmPlatform::SetKeyboardCharCallback(context->m_Window, PlatformAddKeyboardChar, (void*) context);
             dmPlatform::SetKeyboardMarkedTextCallback(context->m_Window, PlatformSetMarkedText, (void*) context);
-#if !defined(__APPLE__)
-            dmPlatform::SetKeyboardDeviceChangedCallback(context->m_Window, PlatformDeviceChangedCallback, (void*) context);
-#endif
 
             assert(context->m_NativeContextUserData == 0);
             context->m_Finalizing = 0;
@@ -223,6 +208,10 @@ namespace dmHID
             NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
             if (user_data)
             {
+                // Other windows can keep pumping events after this HID context goes away.
+                dmPlatform::SetKeyboardCharCallback(context->m_Window, 0, 0);
+                dmPlatform::SetKeyboardMarkedTextCallback(context->m_Window, 0, 0);
+
                 for (int i = 0; i < user_data->m_GamepadDrivers.Size(); ++i)
                 {
                     user_data->m_GamepadDrivers[i]->m_Destroy(context, user_data->m_GamepadDrivers[i]);

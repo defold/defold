@@ -12,27 +12,13 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_input.h"
-#import <AppKit/AppKit.h>
+#include "../platform_window_win32.h"
 
-void FontViewerSetClipboard(HWindow, const char* text, uint32_t length)
+namespace dmPlatform
 {
-    NSString* string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
-    if (string)
+    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t)
     {
-        NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
-        [pasteboard clearContents];
-        [pasteboard setString:string forType:NSPasteboardTypeString];
-        [string release];
+        return 0;
     }
-}
 
-void FontViewerSetLinkCursor(HWindow, bool link)
-{
-    [(link ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor]) set];
-}
-
-void FontViewerDestroyLinkCursor(HWindow)
-{
-    [[NSCursor arrowCursor] set];
 }

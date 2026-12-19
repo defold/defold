@@ -537,6 +537,9 @@ namespace dmGraphics
             VulkanTexture*               resolveTexture,
             PFN_vkWaitForPresentKHR      wait_for_present);
 
+        VkResult Present(LogicalDevice* device);
+        void     RetireLastPresent(VkDevice device);
+
         dmArray<VkImage>      m_Images;
         dmArray<VkImageView>  m_ImageViews;
         dmArray<VkSemaphore>  m_RenderFinishedSemaphores;
@@ -636,7 +639,6 @@ namespace dmGraphics
         VulkanTexture*                  m_DefaultStorageImage2D;
         VulkanTexture                   m_ResolveTexture;
         int32_atomic_t                  m_DeleteContextRequested;
-        PFN_vkWaitForPresentKHR         m_WaitForPresent;
 
         // A native backend can request a fixed backing size and manage the visible window size independently.
         // A zero extent follows the window size.
@@ -654,6 +656,7 @@ namespace dmGraphics
         uint32_t                        m_SwapChainNeedsRecheck : 1;
         uint32_t                        m_SwapChainNeedsRebuild : 1;
         uint32_t                        m_WindowSurfaceNeedsReplacement : 1;
+        uint32_t                        m_WindowCloseCallbackInstalled : 1;
         uint32_t                        m_FrameBegun           : 1;
         uint32_t                        m_ImageAvailableConsumed : 1;
         uint32_t                        m_CurrentFrameInFlight : 2;

@@ -3078,6 +3078,10 @@ static void* EngineCreate(int argc, char** argv)
         if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards"))
             window_params.m_GraphicsApiVersionHint = 43;
     }
+    else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_DIRECTX)
+    {
+        window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    }
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGLES)
     {
         window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
@@ -3364,7 +3368,9 @@ static void EngineGetResult(void* _engine, int* run_action, int* exit_code, int*
 
 static dmGraphics::AdapterFamily GetDefaultAdapterFamily()
 {
-#if defined(DM_TEST_APP_GRAPHICS_DEFAULT_VULKAN)
+#if defined(DM_TEST_APP_GRAPHICS_DEFAULT_DX12)
+    return dmGraphics::ADAPTER_FAMILY_DIRECTX;
+#elif defined(DM_TEST_APP_GRAPHICS_DEFAULT_VULKAN)
     return dmGraphics::ADAPTER_FAMILY_VULKAN;
 #elif defined(DM_TEST_APP_GRAPHICS_DEFAULT_METAL)
     return dmGraphics::ADAPTER_FAMILY_METAL;
@@ -3379,6 +3385,7 @@ static const char* GetAdapterName(dmGraphics::AdapterFamily family)
 {
     switch (family)
     {
+        case dmGraphics::ADAPTER_FAMILY_DIRECTX:  return "dx12";
         case dmGraphics::ADAPTER_FAMILY_OPENGL:   return "opengl";
         case dmGraphics::ADAPTER_FAMILY_OPENGLES: return "opengles";
         case dmGraphics::ADAPTER_FAMILY_VULKAN:   return "vulkan";
@@ -3402,6 +3409,10 @@ static bool InstallAdapter(int argc, char **argv)
         else if (strcmp(argv[i], "opengles") == 0)
         {
             family = dmGraphics::ADAPTER_FAMILY_OPENGLES;
+        }
+        else if (strcmp(argv[i], "dx12") == 0)
+        {
+            family = dmGraphics::ADAPTER_FAMILY_DIRECTX;
         }
         else if (strcmp(argv[i], "vulkan") == 0)
         {

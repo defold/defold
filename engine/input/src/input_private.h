@@ -66,7 +66,6 @@ namespace dmInput
         uint32_t m_DeviceId;
         uint8_t m_Index;
         uint8_t m_Connected : 1;
-        uint8_t m_Unknown : 1;
         uint8_t m_NoMapWarning : 1;
     };
 
@@ -112,7 +111,7 @@ namespace dmInput
         AccelerationBinding*        m_AccelerationBinding;
         TextBinding*                m_TextBinding;
         dmHashTable64<Action>       m_Actions;
-        dmArray<uint32_t>           m_DisconnectedGamepadIndices;
+        dmArray<InputAction>        m_PendingGamepadActions;
         dmInputDDF::GamepadTrigger* m_DDFGamepadTriggersData;
         uint32_t                    m_DDFGamepadTriggersCount;
     };
