@@ -28,6 +28,7 @@
 #include <d3d12.h>
 #include <d3d12shader.h>
 #include <d3dcompiler.h>
+#include <io.h>
 #endif
 
 #ifndef DM_SHADERC_TEST_DATA_DIR
@@ -86,6 +87,22 @@ static void* ReadFile(const char* path, uint32_t* file_size)
 }
 
 #if defined(_WIN32)
+// Parallel compiler launches must not inherit handles to another shader's temporary files.
+TEST(Shaderc, HLSLTempFilesAreNotInheritable)
+{
+    const bool write_modes[] = { true, false };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(write_modes); ++i)
+    {
+        FILE* file = dmShaderc::OpenHLSLTempFile("NUL", write_modes[i]);
+        ASSERT_NE((FILE*)0, file);
+        DWORD flags = 0;
+        BOOL ok = GetHandleInformation((HANDLE)_get_osfhandle(_fileno(file)), &flags);
+        fclose(file);
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(0u, flags & HANDLE_FLAG_INHERIT);
+    }
+}
+
 static ID3DBlob* CreateTestRootSignatureBlobWin32(UINT register_space)
 {
     D3D12_DESCRIPTOR_RANGE1 range = {};
