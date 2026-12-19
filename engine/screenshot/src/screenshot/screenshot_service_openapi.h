@@ -68,7 +68,7 @@ namespace dmScreenshot
               "additionalProperties": false,
               "not": {"required": ["frame", "after_frames"]},
               "properties": {
-                "render_target": {"type": "string", "pattern": "^/.+", "description": "Path of a loaded 2D render-target resource. Omit for the window."},
+                "render_target": {"type": "string", "pattern": "^/.+", "description": "Path of a loaded 2D render target with RGBA8 or BGRA8 COLOR0. Omit for the window. Preserve COLOR0 until capture. Uninitialized or discarded pixels have undefined values even if the capture succeeds."},
                 "format": {"type": "string", "enum": ["png", "rgba8"], "default": "png"},
                 "resolution_multiplier": {
                   "type": "number",

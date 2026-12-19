@@ -41,7 +41,9 @@ recorder.screenshot({ render_target = target }, function(self, event, result)
 end)
 ```
 
-`render_target` accepts a handle from `render.render_target()` or `resource.get_render_target_info()`. Omitting it captures the window at its physical size. A render-target capture reads the final stored first color attachment (`COLOR0`) from a 2D RGBA8 or BGRA8 target. Multisampled targets use the resolved color. A transient or discarded attachment cannot supply a screenshot.
+`render_target` accepts a handle from `render.render_target()` or `resource.get_render_target_info()`. Omit it to capture the window at its physical size, even if a different render target is bound. Screenshots read the first color attachment (`COLOR0`) of a 2D RGBA8 or BGRA8 target. Multisampled targets use the resolved color.
+
+For both Lua and HTTP, clear or draw the pixels you need and preserve them until the end of the frame. Leave `graphics.BUFFER_TYPE_COLOR0_BIT` out of the `transient` list in `render.set_render_target()`. Depth and stencil can still be transient. Native extensions should use `ATTACHMENT_OP_STORE` for `COLOR0`. A capture can succeed even when the pixels are uninitialized or have been discarded. Their values are undefined.
 
 Choose one timing option, or omit both to capture at the next post-render callback.
 
@@ -92,6 +94,8 @@ Delete receipts as they are consumed. The service retains up to 128 receipts and
 | `screenshot_script` | The `ScriptScreenshot` extension, which adds functions and events to the shared `recorder` Lua table. |
 | `screenshot_service` | The `ScreenshotService` extension, HTTP routes, OpenAPI metadata, receipts and file ownership. |
 
-The capture extension runs after post-render drawing and before presentation. The worker resizes the pixels when requested, then swaps red and blue using the graphics readback helper. The screenshot library compiles its own private copy of the [stb resizer](../dlib/src/stb/stb_image_resize.h), so scaling works with **Exclude Image** enabled. For PNG output, the worker allocates space for the largest possible encoded file and one filtered row. If allocation fails, the capture reports an error and leaves any existing file intact. The capture limit is 67,108,864 pixels. Shutdown cancels a pending frame and joins an active encoder before releasing capture state. See the [encoder provenance](../../external/fpng/README.md).
+In `PostRender`, before presentation, the capture extension queries the current dimensions and format with `dmGraphics::GetRenderTargetInfo()`. It calls `dmGraphics::ReadRenderTarget()` with the window backbuffer or the requested target and `BUFFER_TYPE_COLOR0_BIT`. This waits for the GPU and returns packed rows from top to bottom. The worker resizes the pixels when requested and swaps red and blue only for BGRA8 input.
+
+The screenshot library compiles its own private copy of the [stb resizer](../dlib/src/stb/stb_image_resize.h), so scaling works with **Exclude Image** enabled. For PNG output, the worker allocates space for the largest possible encoded file and one filtered row. If allocation fails, the capture reports an error and leaves any existing file intact. The capture limit is 67,108,864 pixels. Shutdown cancels a pending frame and joins an active encoder before releasing capture state. See the [encoder provenance](../../external/fpng/README.md).
 
 The `run_test_screenshot` CMake target exercises Lua and HTTP against a controlled window and a separately sized render target. It compares Lua and HTTP bytes with an independently decoded PNG and checks target resizing, deletion, callback timing and ownership.

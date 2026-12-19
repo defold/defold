@@ -76,7 +76,7 @@ namespace dmRecord
      * @struct
      * @name recorder.screenshot_options
      * @member path? [type:string] Writable PNG path in an existing directory. Omit to receive a Lua-owned RGBA8 buffer.
-     * @member render_target? [type:render_target] 2D render target with a stored RGBA8 or BGRA8 COLOR0 attachment. Omit to capture the window.
+     * @member render_target? [type:render_target] 2D render target with an RGBA8 or BGRA8 COLOR0 attachment. Omit to capture the window.
      * @member frame? [type:integer] Exact engine frame to capture, from 1 to 4294967295. The frame must not have finished. Cannot be combined with `after_frames`.
      * @member after_frames? [type:integer] Number of rendered frames to skip before capture, from 0 to 600. Defaults to 0 when `frame` is omitted.
      * @member resolution_multiplier? [type:number] Scale both dimensions by a factor from 0.01 to 1.0 at capture time. Defaults to 1.0. Each dimension rounds to the nearest pixel with a minimum of one. Downscaling uses a Mitchell filter and requires source dimensions of at most 16384 pixels each.
@@ -97,6 +97,9 @@ namespace dmRecord
     /*# capture the game window or a render target
      * Queues a capture after drawing and before presenting the frame. One screenshot
      * may be pending across Lua and HTTP. Video recording can run concurrently.
+     * Preserve the first color attachment until capture. Leave `graphics.BUFFER_TYPE_COLOR0_BIT`
+     * out of the `transient` list in [ref:render.set_render_target]. Uninitialized or
+     * discarded pixels have undefined values even if the capture succeeds.
      * Completion runs in engine update when the PNG or pixel buffer is ready, or capture fails.
      * An already completed `frame` returns nil and an error. If rendering skips a requested
      * frame, the callback receives [ref:recorder.EVENT_ERROR] and no screenshot.
