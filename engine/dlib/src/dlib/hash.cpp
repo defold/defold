@@ -22,6 +22,8 @@
 #include "index_pool.h"
 #include "align.h"
 #include <dlib/dstrings.h>
+#include <dlib/endian.hpp>
+#include <dlib/inline.h>
 #include <dlib/mutex.h>
 #include <dlib/hashtable.h>
 
@@ -279,44 +281,91 @@ bool dmHashIsReverseHashEnabled()
 
 #define mmix(h,k) { k *= m; k ^= k >> r; k *= m; h *= m; h ^= k; }
 
+template <typename T>
+static inline T LoadHashWord(const uint8_t* data)
+{
+    T word;
+    memcpy(&word, data, sizeof(word));
+#if DM_ENDIAN == DM_ENDIAN_BIG
+    word = dmEndian::ByteSwap(word);
+#endif
+    return word;
+}
+
 // Based on MurmurHash2A but endian neutral
-uint32_t dmHashBufferNoReverse32(const void* key, uint32_t len)
+// Emscripten otherwise stops inlining the 32-bit loop when we peel the first word.
+template <typename T>
+#if defined(__EMSCRIPTEN__)
+static DM_FORCE_INLINE
+#else
+static inline
+#endif
+T HashBufferData(const void* key, uint32_t len, T m, int r)
+{
+    const uint8_t* data = (const uint8_t*)key;
+    T h = 0;
+    T tail = 0;
+    if (len < sizeof(T))
+    {
+        for (uint32_t i = 0; i < len; ++i)
+        {
+            tail |= (T)data[i] << (8 * i);
+        }
+    }
+    else
+    {
+#if defined(__EMSCRIPTEN__)
+        // Mixing the first word up front lets Emscripten process the remaining
+        // words in pairs, which helps 17-32 byte buffers on Wasm.
+        if (sizeof(T) == sizeof(uint32_t))
+        {
+            T first = LoadHashWord<T>(data);
+            mmix(h, first);
+            data += sizeof(T);
+            len -= sizeof(T);
+        }
+
+#endif
+        // The four word mixes are independent, but the hash must be folded in order.
+        while (len >= 4 * sizeof(T))
+        {
+            T k0 = LoadHashWord<T>(data);
+            T k1 = LoadHashWord<T>(data + sizeof(T));
+            T k2 = LoadHashWord<T>(data + 2 * sizeof(T));
+            T k3 = LoadHashWord<T>(data + 3 * sizeof(T));
+            mmix(h, k0);
+            mmix(h, k1);
+            mmix(h, k2);
+            mmix(h, k3);
+            data += 4 * sizeof(T);
+            len -= 4 * sizeof(T);
+        }
+
+        while (len >= sizeof(T))
+        {
+            T k = LoadHashWord<T>(data);
+            mmix(h, k);
+            data += sizeof(T);
+            len -= sizeof(T);
+        }
+
+        // Read a word ending at the last byte. Split the shift so an empty
+        // tail produces zero without shifting by the full word width.
+        T last = LoadHashWord<T>(data + len - sizeof(T));
+        tail = (last >> 8) >> (8 * (sizeof(T) - 1 - len));
+    }
+
+    mmix(h, tail);
+    return h;
+}
+
+static DM_FORCE_INLINE uint32_t HashBuffer32(const void* key, uint32_t len)
 {
     const uint32_t m = 0x5bd1e995;
     const int r = 24;
-    uint32_t l = len;
-
-    const unsigned char * data = (const unsigned char *)key;
-
-    uint32_t h = /*seed*/ 0;
-
-    while(len >= 4)
-    {
-        uint32_t k;
-
-        k  = data[0];
-        k |= data[1] << 8;
-        k |= data[2] << 16;
-        k |= data[3] << 24;
-
-        mmix(h,k);
-
-        data += 4;
-        len -= 4;
-    }
-
-    uint32_t t = 0;
-
-    switch(len)
-    {
-    case 3: t ^= data[2] << 16;
-    case 2: t ^= data[1] << 8;
-    case 1: t ^= data[0];
-    };
-
-    mmix(h,t);
-    mmix(h,l);
-
+    uint32_t size = len;
+    uint32_t h = HashBufferData(key, len, m, r);
+    mmix(h, size);
     h ^= h >> 13;
     h *= m;
     h ^= h >> 15;
@@ -324,9 +373,14 @@ uint32_t dmHashBufferNoReverse32(const void* key, uint32_t len)
     return h;
 }
 
+uint32_t dmHashBufferNoReverse32(const void* key, uint32_t len)
+{
+    return HashBuffer32(key, len);
+}
+
 uint32_t dmHashBuffer32(const void * key, uint32_t len)
 {
-    uint32_t h = dmHashBufferNoReverse32(key, len);
+    uint32_t h = HashBuffer32(key, len);
 
     if (dmHashContainer().m_Enabled && len <= DMHASH_MAX_REVERSE_LENGTH)
     {
@@ -349,52 +403,13 @@ uint32_t dmHashBuffer32(const void * key, uint32_t len)
     return h;
 }
 
-// Based on MurmurHash2A but endian neutral
-uint64_t dmHashBufferNoReverse64(const void * key, uint32_t len)
+static DM_FORCE_INLINE uint64_t HashBuffer64(const void* key, uint32_t len)
 {
     const uint64_t m = 0xc6a4a7935bd1e995ULL;
     const int r = 47;
-    uint64_t l = len;
-
-    const unsigned char * data = (const unsigned char *)key;
-
-    uint64_t h = /*seed*/ 0;
-
-    while(len >= 8)
-    {
-        uint64_t k;
-
-        k  = uint64_t(data[0]);
-        k |= uint64_t(data[1]) << 8;
-        k |= uint64_t(data[2]) << 16;
-        k |= uint64_t(data[3]) << 24;
-        k |= uint64_t(data[4]) << 32;
-        k |= uint64_t(data[5]) << 40;
-        k |= uint64_t(data[6]) << 48;
-        k |= uint64_t(data[7]) << 56;
-
-        mmix(h,k);
-
-        data += 8;
-        len -= 8;
-    }
-
-    uint64_t t = 0;
-
-    switch(len)
-    {
-    case 7: t ^= uint64_t(data[6]) << 48;
-    case 6: t ^= uint64_t(data[5]) << 40;
-    case 5: t ^= uint64_t(data[4]) << 32;
-    case 4: t ^= uint64_t(data[3]) << 24;
-    case 3: t ^= uint64_t(data[2]) << 16;
-    case 2: t ^= uint64_t(data[1]) << 8;
-    case 1: t ^= uint64_t(data[0]);
-    };
-
-    mmix(h,t);
-    mmix(h,l);
-
+    uint64_t size = len;
+    uint64_t h = HashBufferData(key, len, m, r);
+    mmix(h, size);
     h ^= h >> r;
     h *= m;
     h ^= h >> r;
@@ -402,9 +417,14 @@ uint64_t dmHashBufferNoReverse64(const void * key, uint32_t len)
     return h;
 }
 
+uint64_t dmHashBufferNoReverse64(const void* key, uint32_t len)
+{
+    return HashBuffer64(key, len);
+}
+
 uint64_t dmHashBuffer64(const void * key, uint32_t len)
 {
-    uint64_t h = dmHashBufferNoReverse64(key, len);
+    uint64_t h = HashBuffer64(key, len);
 
     if (dmHashContainer().m_Enabled && len <= DMHASH_MAX_REVERSE_LENGTH)
     {
