@@ -23,6 +23,18 @@ namespace dmPlatform
     // Deliver a close request. The application can defer teardown until after the frame.
     void RequestClose(HWindow window);
 
+    enum DesktopCursorShape
+    {
+        CURSOR_SHAPE_ARROW,
+        CURSOR_SHAPE_HAND,
+    };
+
+    // Select the cursor for this window's client area, including after releasing cursor capture.
+    void SetCursorShape(HWindow window, DesktopCursorShape shape);
+
+    // Copy a UTF-8 byte range from an open window. No trailing zero is required.
+    void SetClipboardText(HWindow window, const char* text, uint32_t length);
+
     // Additional desktop window keys without a corresponding HID key.
     enum DesktopKey
     {

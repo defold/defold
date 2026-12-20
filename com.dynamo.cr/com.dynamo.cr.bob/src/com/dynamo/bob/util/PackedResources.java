@@ -46,9 +46,9 @@ public class PackedResources {
     private static final Object unpackLock = new Object();
     private static final AtomicReference<Throwable> unpackError = new AtomicReference<>();
     private static final Class<?>[] NATIVE_LIB_CLASSES = new Class<?>[] {
-            TexcLibraryJni.class,
-            ShadercJni.class,
-            ModelImporterJni.class
+        TexcLibraryJni.class,
+        ShadercJni.class,
+        ModelImporterJni.class
     };
 
     private static void loadNativeLib(Class<?> libClass) {
@@ -152,7 +152,7 @@ public class PackedResources {
                     jarFile.stream().forEach(entry -> {
                         String name = entry.getName();
                         if (!entry.isDirectory()) {
-                            if(name.startsWith(basePath) && !name.contains("dmengine")) {
+                            if (name.startsWith(basePath) && !name.contains("dmengine")) {
                                 String relativeName = name.substring(basePath.length());
                                 try {
                                     File targetFile = resolvePackedResourceTarget(targetDir, relativeName);
@@ -163,8 +163,7 @@ public class PackedResources {
                                 } catch (IOException e) {
                                     throw new RuntimeException(String.format("Failed to copy packed tool '%s'", name), e);
                                 }
-                            }
-                            else if (name.equals(LUAJIT_SHARE_ZIP)) {
+                            } else if (name.equals(LUAJIT_SHARE_ZIP)) {
                                 try {
                                     atomicExtractLuaJITShare(Bob.class.getResource("/" + LUAJIT_SHARE_ZIP), rootFolder);
                                 } catch (IOException e) {
@@ -219,8 +218,8 @@ public class PackedResources {
             lockFile.getParentFile().mkdirs();
 
             try (RandomAccessFile lockAccess = new RandomAccessFile(lockFile, "rw");
-                 FileChannel lockChannel = lockAccess.getChannel();
-                 FileLock ignored = lockChannel.lock()) {
+            FileChannel lockChannel = lockAccess.getChannel();
+            FileLock ignored = lockChannel.lock()) {
                 if (completionMarker.exists()) {
                     return;
                 }

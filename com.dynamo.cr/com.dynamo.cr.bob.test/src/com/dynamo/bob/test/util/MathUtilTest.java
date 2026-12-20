@@ -92,8 +92,8 @@ public class MathUtilTest {
     public void testDecomposeDouble() throws Exception {
 
         Vector3d translation = new Vector3d(0.0, 0.0, 0.0);
-        Quat4d   rotation    = new Quat4d(0.0, 0.0, 0.0, 1.0);
-        Vector3d scale       = new Vector3d(1.0, 1.0, 1.0);
+        Quat4d rotation = new Quat4d(0.0, 0.0, 0.0, 1.0);
+        Vector3d scale = new Vector3d(1.0, 1.0, 1.0);
 
         // Test identity values
         assertDecomposeDouble(translation, rotation, scale);
@@ -132,6 +132,5 @@ public class MathUtilTest {
 //        scale.set(10.0, -1.0, 1.0);
 //        assertDecomposeDouble(translation, rotation, scale);
     }
-
 }
 

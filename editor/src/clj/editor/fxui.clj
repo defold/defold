@@ -54,6 +54,7 @@
             [editor.localization :as localization]
             [editor.os :as os]
             [editor.prefs :as prefs]
+            [editor.system :as system]
             [editor.ui :as ui]
             [editor.util :as util]
             [util.coll :as coll]
@@ -437,6 +438,10 @@
 (defn dialog-showing? [props]
   (not (contains? props ::result)))
 
+(defn- throw-if-headless! []
+  (when (system/defold-headless?)
+    (throw (UnsupportedOperationException. "Dialogs are unavailable in headless mode."))))
+
 (defn show-dialog-and-await-result!
   "Creates a dialog, shows it and block current thread until dialog has a result
   (which is checked by the presence of a ::result key in the state map)
@@ -463,6 +468,7 @@
                       error dialog and reports the exception to sentry"
   [& {:keys [state-atom initial-state event-handler description error-handler]
       :or {error-handler error-reporting/report-exception!}}]
+  (throw-if-headless!)
   (let [state-atom (or state-atom
                        (atom (or initial-state {})))
         renderer (fx/create-renderer
@@ -482,6 +488,7 @@
   The dialog completes by calling `result-fn` with the result value, which
   closes the stage and makes this fn return that value."
   [desc-fn]
+  (throw-if-headless!)
   (let [event-loop-key (Object.)
         result-promise (promise)
         result-fn (fn deliver-result! [x] (deliver result-promise x))

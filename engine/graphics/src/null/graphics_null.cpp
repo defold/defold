@@ -106,6 +106,7 @@ namespace dmGraphics
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA32F;
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA16F;
         m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_R32UI;
+        m_BaseContext.m_TextureFormatSupport |= 1ULL << TEXTURE_FORMAT_RGBA32UI;
 
         // Synthetic limits for the null adapter — these are not queried from any
         // hardware, just generous defaults that roughly mirror Vulkan / D3D12
@@ -548,6 +549,10 @@ namespace dmGraphics
 
     static HVertexBuffer NullNewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailVertexBufferCreation)
+        {
+            return 0;
+        }
         VertexBuffer* vb = new VertexBuffer();
         vb->m_Buffer = new char[size];
         vb->m_Copy = 0x0;
@@ -600,6 +605,10 @@ namespace dmGraphics
 
     static HIndexBuffer NullNewIndexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
+        if (((NullContext*)context)->m_FailIndexBufferCreation)
+        {
+            return 0;
+        }
         IndexBuffer* ib = new IndexBuffer();
         ib->m_Buffer = new char[size];
         ib->m_Copy = 0x0;

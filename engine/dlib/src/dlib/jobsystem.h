@@ -27,6 +27,10 @@ typedef bool (*FJobFilter)(const Job* job, void* context);
 // must have pending jobs; other users' jobs may wake it without satisfying the filter.
 void JobSystemProcessOne(HJobContext context, bool wait, FJobFilter filter, void* filter_context);
 
+// On the context owner, dispatch already completed jobs matching the filter.
+// Leave other callbacks queued in order and do not process pending work.
+void JobSystemDispatchCompleted(HJobContext context, FJobFilter filter, void* filter_context);
+
 void JobSystemDebugPrintJobs(HJobContext context);
 
 #endif // DM_DLIB_JOBSYSTEM_H

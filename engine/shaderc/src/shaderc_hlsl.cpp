@@ -53,9 +53,19 @@ namespace dmShaderc
         return str == 0 || str[0] == '\0';
     }
 
+    FILE* OpenHLSLTempFile(const char* path, bool write)
+    {
+#if defined(_WIN32)
+        // A compiler launched by another thread can inherit the handle and keep the file locked.
+        return fopen(path, write ? "wbN" : "rbN");
+#else
+        return fopen(path, write ? "wb" : "rb");
+#endif
+    }
+
     static bool WriteBytesToFile(const char* path, const void* data, uint32_t data_size)
     {
-        FILE* file = fopen(path, "wb");
+        FILE* file = OpenHLSLTempFile(path, true);
         if (!file)
         {
             return false;
@@ -76,7 +86,7 @@ namespace dmShaderc
             return false;
         }
 
-        FILE* file = fopen(path, "rb");
+        FILE* file = OpenHLSLTempFile(path, false);
         if (!file)
         {
             return false;

@@ -1407,7 +1407,7 @@ namespace dmRender
                 return luaL_error(L, "Render resource is not a render target");
             }
 
-            return render_resource->m_Resource;
+            return render_resource->GetHandle();
         }
         return luaL_error(L, "Invalid render target.");
     }
@@ -1695,7 +1695,7 @@ namespace dmRender
                 return DM_LUA_ERROR("Render resource is not a render target");
             }
 
-            asset_handle = (dmGraphics::HRenderTarget) render_resource->m_Resource;
+            asset_handle = render_resource->GetHandle();
             asset_type   = dmGraphics::ASSET_TYPE_RENDER_TARGET;
         }
         else
@@ -1872,8 +1872,8 @@ namespace dmRender
     }
 
     /*# clears the active render target
-     * Clear buffers in the currently enabled render target with specified value. If the render target has been created with multiple
-     * color attachments, all buffers will be cleared with the same value.
+     * Clear the specified buffers in the current render target. The color supplied for
+     * `graphics.BUFFER_TYPE_COLOR0_BIT` applies to all color attachments.
      *
      * @name render.clear
      * @param buffers [type:table<graphics.BUFFER_TYPE, number|vector4>] table with keys specifying which buffers to clear and values set to clear values. Available keys are:
@@ -1912,6 +1912,8 @@ namespace dmRender
 
             if (buffer_type == dmGraphics::BUFFER_TYPE_COLOR0_BIT)
             {
+                // Lua supplies one clear color for all attachments. Native clears use one bit per attachment.
+                flags |= dmGraphics::BUFFER_TYPE_COLOR1_BIT | dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
                 color = *dmScript::CheckVector4(L, -1);
             }
             else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
@@ -3613,7 +3615,7 @@ bail:
         render_script_instance->m_RenderScript = render_script;
     }
 
-    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance render_script_instance, const char* name, uint64_t resource, RenderResourceType type)
+    static void AddRenderScriptBinding(HRenderScriptInstance render_script_instance, const char* name, const RenderResource& binding)
     {
         if (render_script_instance->m_RenderResources.Full())
         {
@@ -3621,15 +3623,74 @@ bail:
             render_script_instance->m_RenderResources.SetCapacity(2 * new_capacity, new_capacity);
         }
 
-        RenderResource res = {};
-        res.m_Resource     = resource;
-        res.m_Type         = type;
-        render_script_instance->m_RenderResources.Put(dmHashString64(name), res);
+        render_script_instance->m_RenderResources.Put(dmHashString64(name), binding);
+    }
+
+    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance instance, const char* name, uint64_t resource, RenderResourceType type)
+    {
+        RenderResource binding = {};
+        binding.m_Resource = resource;
+        binding.m_Type = type;
+        AddRenderScriptBinding(instance, name, binding);
+    }
+
+    void AddRenderScriptInstanceRenderTarget(HRenderScriptInstance instance, const char* name, const dmGraphics::HRenderTarget* target)
+    {
+        RenderResource binding = {};
+        binding.m_RenderTarget = target;
+        binding.m_Type = RENDER_RESOURCE_TYPE_RENDER_TARGET;
+        AddRenderScriptBinding(instance, name, binding);
     }
 
     void ClearRenderScriptInstanceRenderResources(HRenderScriptInstance render_script_instance)
     {
         render_script_instance->m_RenderResources.Clear();
+    }
+
+    static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource,
+                                              const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        // Reload currently updates renderer bindings directly on the game thread.
+        // This is only safe inline, where that thread owns both game and rendering.
+        // Threaded reloads must route these updates to the render owner first.
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_GAME));
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_RENDER));
+        if (type == RENDER_RESOURCE_TYPE_MATERIAL && (uint64_t)context->m_Material == previous_resource)
+        {
+            context->m_Material = 0;
+        }
+        else if (type == RENDER_RESOURCE_TYPE_COMPUTE && (uint64_t)context->m_ComputeProgram == previous_resource)
+        {
+            context->m_ComputeProgram = 0;
+        }
+
+        for (uint32_t i = 0; i < context->m_TextureBindTable.Size(); ++i)
+        {
+            TextureBinding& texture_binding = context->m_TextureBindTable[i];
+            for (uint32_t j = 0; j < texture_count; ++j)
+            {
+                if (previous_textures[j] && texture_binding.m_Texture == previous_textures[j])
+                {
+                    texture_binding.m_Texture = textures ? textures[j] : 0;
+                    if (!texture_binding.m_Texture)
+                    {
+                        texture_binding.m_Samplerhash = 0;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count)
+    {
+        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, previous, textures, count);
+    }
+
+    void ClearRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t resource,
+                                     const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        RefreshRenderResourceBindings(context, type, resource, textures, 0, texture_count);
     }
 
     RenderScriptResult RunScript(HRenderScriptInstance script_instance, RenderScriptFunction script_function, void* args)
@@ -3795,7 +3856,32 @@ bail:
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
         dmMessage::Dispatch(instance->m_RenderContext->m_Socket, DispatchCallback, (void*)&context);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            // No update follows while the surface is unavailable, so release message command storage here.
+            ClearRenderScriptCommands(instance);
+            if (instance->m_ScratchFrame)
+            {
+                ResetRenderFrame(instance->m_ScratchFrame);
+            }
+        }
+
         return context.m_Result;
+    }
+
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt)
+    {
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
+        dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
+        instance->m_SelectedRenderCamera = previous_camera;
+        instance->m_SelectedCameraUseFrustum = previous_use_frustum;
+        ClearRenderScriptCommands(instance);
+        if (instance->m_ScratchFrame)
+        {
+            ResetRenderFrame(instance->m_ScratchFrame);
+        }
     }
 
     RenderScriptResult UpdateRenderScriptInstance(HRenderScriptInstance instance, float dt)
@@ -3816,6 +3902,13 @@ bail:
             return RENDER_SCRIPT_RESULT_FAILED;
         }
 
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            ResetRenderFrame(frame);
+            return RENDER_SCRIPT_RESULT_OK;
+        }
+
         const RenderFrameView& view = *GetRenderFrameView(frame);
         ConsumeRenderCommands(instance->m_RenderContext, view);
         // Keep a borrowed diagnostic view until the next recording/discard boundary.
@@ -3832,6 +3925,13 @@ bail:
         return RENDER_SCRIPT_RESULT_OK;
     }
 
+    void SetRenderScriptInstanceResourceCapture(HRenderScriptInstance instance, FRenderScriptResourceCapture capture, void* context, void* resource)
+    {
+        instance->m_CaptureResources = capture;
+        instance->m_ResourceCaptureContext = context;
+        instance->m_ResourceOwner = resource;
+    }
+
     RenderFrameResult RecordRenderScriptInstance(HRenderScriptInstance instance, float dt, HRenderFrameStorage frame)
     {
         DM_PROFILE("RecordRSI");
@@ -3844,8 +3944,29 @@ bail:
         }
         instance->m_RecordingFrame = frame;
 
+        // Retain the complete declared resource set, including bindings inherited
+        // from earlier updates and render-target attachment aliases. Scratch is
+        // consumed synchronously by its owner; retaining that owner in its own
+        // scratch storage would create a self-reference cycle.
+        if (instance->m_CaptureResources && frame != instance->m_ScratchFrame)
+        {
+            RenderFrameResult result = instance->m_CaptureResources(instance->m_ResourceCaptureContext, instance->m_ResourceOwner, frame);
+            if (result != RENDER_FRAME_OK)
+            {
+                ClearRenderScriptCommands(instance);
+                return FailRenderFrame(frame, result);
+            }
+        }
+
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
-        RenderScriptResult script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        RenderScriptResult script_result = RENDER_SCRIPT_RESULT_OK;
+        // A render timer can invalidate the surface before the update callback runs.
+        if (dmGraphics::GetWindowWidth(graphics_context) != 0 && dmGraphics::GetWindowHeight(graphics_context) != 0)
+        {
+            script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        }
+
         RenderFrameResult result = instance->m_RecordingResult;
         if (script_result == RENDER_SCRIPT_RESULT_FAILED)
         {
@@ -3855,7 +3976,8 @@ bail:
         {
             result = TrimRenderFrameTable(frame, instance->m_CommandTable, instance->m_CommandBuffer.Size());
         }
-        if (result != RENDER_FRAME_OK)
+
+        if (result != RENDER_FRAME_OK || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // A rejected snapshot cannot change selection inherited by the next frame.
             instance->m_SelectedRenderCamera = previous_camera;

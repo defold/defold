@@ -479,7 +479,7 @@ namespace dmGameObject
             // We should move towards the dmGameObjectDDF::ScriptMessage as it's type safe
             if (params.m_Message->m_UserData2) // Deprecated. Use dmGameObject::PostDDF() instead
             {
-                function_ref = params.m_Message->m_UserData2 + LUA_NOREF;
+                function_ref = dmScript::TakeMessageCallback(params.m_Message, script_instance->m_UniqueScriptId);
                 is_callback = true;
             } else {
                 function_ref = script_instance->m_Script->m_FunctionReferences[SCRIPT_FUNCTION_ONMESSAGE];

@@ -16,10 +16,89 @@
 #include <jc_test/jc_test.h>
 #include "test_window_focus.h"
 
+#include "../window_desktop.h"
+#include "../platform_app.h"
 #include "../platform_window_win32.h"
 #include "../platform_window_constants.h"
 #include "../win32/window_win32.h"
 #include <shlobj.h>
+#include <locale.h>
+
+static int CheckUTF8Arguments(int argc, char** argv)
+{
+    EXPECT_EQ(3, argc);
+    EXPECT_STREQ("viewer.exe", argv[0]);
+    EXPECT_STREQ("My \xc3\xa5 \xf0\x9f\x8e\xa8.ttf", argv[1]);
+    EXPECT_STREQ("", argv[2]);
+    EXPECT_EQ((char*)0, argv[argc]);
+    return 17;
+}
+
+// A wide entry point must preserve argument boundaries, Unicode paths and the application's exit code.
+TEST(dmPlatform, WindowsMainUsesUTF8Arguments)
+{
+    const wchar_t* args[] = { L"viewer.exe", L"My \u00e5 \U0001f3a8.ttf", L"" };
+    char* original = _strdup(setlocale(LC_CTYPE, 0));
+    char* numeric = _strdup(setlocale(LC_NUMERIC, 0));
+    EXPECT_EQ(17, dmPlatform::RunWindowsMain(DM_ARRAY_SIZE(args), args, CheckUTF8Arguments));
+    EXPECT_STREQ(numeric, setlocale(LC_NUMERIC, 0));
+    setlocale(LC_CTYPE, original);
+    free(numeric);
+    free(original);
+}
+
+// A link in one client area must not change the cursor of another window or a native child.
+TEST(dmPlatform, CursorShapeBelongsToWindow)
+{
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    HWindow first = dmPlatform::NewWindow();
+    HWindow second = dmPlatform::NewWindow();
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, params));
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, params));
+    HWND a = dmPlatform::GetWindowsHWND(first);
+    HWND b = dmPlatform::GetWindowsHWND(second);
+    HCURSOR original = GetCursor();
+    HCURSOR arrow = (HCURSOR)GetClassLongPtrW(a, GCLP_HCURSOR);
+    HCURSOR hand = LoadCursorW(0, MAKEINTRESOURCEW(32649));
+    const LPARAM client = MAKELPARAM(HTCLIENT, WM_MOUSEMOVE);
+
+    dmPlatform::SetCursorShape(first, dmPlatform::CURSOR_SHAPE_HAND);
+    SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
+    EXPECT_EQ(hand, GetCursor());
+    SendMessageW(b, WM_SETCURSOR, (WPARAM)b, client);
+    EXPECT_EQ(arrow, GetCursor());
+    SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
+    EXPECT_EQ(hand, GetCursor());
+
+    // Let DefWindowProc forward the request to the parent before applying the child's class cursor.
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.hCursor = LoadCursorW(0, MAKEINTRESOURCEW(32513)); // IDC_IBEAM
+    wc.lpszClassName = L"DefoldCursorTestChild";
+    ASSERT_TRUE(RegisterClassW(&wc));
+    HWND child = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD, 0, 0, 40, 20, a, 0, wc.hInstance, 0);
+    EXPECT_TRUE(child != 0);
+    if (child)
+    {
+        SendMessageW(child, WM_SETCURSOR, (WPARAM)child, client);
+        EXPECT_EQ(wc.hCursor, GetCursor());
+        SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
+        EXPECT_EQ(hand, GetCursor());
+        DestroyWindow(child);
+    }
+
+    EXPECT_TRUE(UnregisterClassW(wc.lpszClassName, wc.hInstance));
+    dmPlatform::SetCursorShape(first, dmPlatform::CURSOR_SHAPE_ARROW);
+    SendMessageW(a, WM_SETCURSOR, (WPARAM)a, client);
+    EXPECT_EQ(arrow, GetCursor());
+    dmPlatform::DeleteWindow(second);
+    dmPlatform::DeleteWindow(first);
+    SetCursor(original);
+}
 
 // Explorer drops can reach elevated windows, update the locked cursor and release the shell allocation.
 TEST(dmPlatform, WindowsAcceptsFileDrops)
@@ -351,6 +430,7 @@ TEST(dmPlatform, WindowsPollSecondaryWindow)
         EXPECT_EQ(screen.x, actual.x);
         EXPECT_EQ(screen.y, actual.y);
     }
+
     dmPlatform::DeleteWindow(second);
     dmPlatform::DeleteWindow(main);
 }
@@ -430,6 +510,93 @@ TEST(dmPlatform, WindowsCaptureLossBeforeFocusCallback)
         dmPlatform::CloseWindow(window);
     }
 
+    dmPlatform::DeleteWindow(window);
+}
+
+static LRESULT CALLBACK CloseOnCaptureChange(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_CAPTURECHANGED && lp)
+    {
+        SendMessageW((HWND)lp, WM_CLOSE, 0, 0);
+    }
+
+    return DefWindowProcW(hwnd, message, wp, lp);
+}
+
+static int ReopenOnClose(void* data)
+{
+    HWindow window = (HWindow)data;
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    dmPlatform::CloseWindow(window);
+    EXPECT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    return 0;
+}
+
+// The previous capture owner can reopen the game during SetCapture. Its replacement must start with no click.
+TEST(dmPlatform, WindowsCaptureChangeCanReopenWindow)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    params.m_CloseCallback = ReopenOnClose;
+    params.m_CloseCallbackUserData = window;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND original = dmPlatform::GetWindowsHWND(window);
+    HWND helper = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, 0, 0, GetModuleHandleW(0), 0);
+    ASSERT_NE((HWND)0, helper);
+    LONG_PTR previous = SetWindowLongPtrW(helper, GWLP_WNDPROC, (LONG_PTR)CloseOnCaptureChange);
+    ASSERT_NE((LONG_PTR)0, previous);
+    SetCapture(helper);
+    ASSERT_EQ(helper, GetCapture());
+    SendMessageW(original, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    EXPECT_FALSE(IsWindow(original));
+    EXPECT_TRUE(IsWindow(dmPlatform::GetWindowsHWND(window)));
+    EXPECT_EQ(0, dmPlatform::GetMouseButton(window, dmPlatform::PLATFORM_MOUSE_BUTTON_LEFT));
+    SetWindowLongPtrW(helper, GWLP_WNDPROC, previous);
+    DestroyWindow(helper);
+    dmPlatform::DeleteWindow(window);
+}
+
+static LRESULT CALLBACK ReopenOnCaptureRelease(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    WNDPROC original = (WNDPROC)GetClassLongPtrW(hwnd, GCLP_WNDPROC);
+    if (message == WM_CAPTURECHANGED && !lp)
+    {
+        HWindow window = (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)original);
+        dmPlatform::RequestClose(window);
+        // Model a separate capture loss on the new HWND before the first focus handler returns.
+        SendMessageW(dmPlatform::GetWindowsHWND(window), WM_CAPTURECHANGED, 0, 0);
+        return 0;
+    }
+
+    return CallWindowProcW(original, hwnd, message, wp, lp);
+}
+
+// Releasing a drag during focus loss must leave the reopened window's pending button reset intact.
+TEST(dmPlatform, WindowsFocusLossCanReopenOnCaptureRelease)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    params.m_CloseCallback = ReopenOnClose;
+    params.m_CloseCallbackUserData = window;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+    HWND original = dmPlatform::GetWindowsHWND(window);
+    SendMessageW(original, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ASSERT_EQ(original, GetCapture());
+    ASSERT_NE((LONG_PTR)0, SetWindowLongPtrW(original, GWLP_WNDPROC, (LONG_PTR)ReopenOnCaptureRelease));
+    SendMessageW(original, WM_KILLFOCUS, 0, 0);
+    EXPECT_FALSE(IsWindow(original));
+    EXPECT_TRUE(IsWindow(dmPlatform::GetWindowsHWND(window)));
+    EXPECT_TRUE(window->m_PendingButtonReset);
     dmPlatform::DeleteWindow(window);
 }
 
@@ -775,6 +942,7 @@ TEST(dmPlatform, WindowsStartupVisibilityAndFocus)
             ASSERT_FALSE(IsWindowVisible(hwnd));
             dmPlatform::ShowWindow(window);
         }
+
         ASSERT_TRUE(IsWindowVisible(hwnd));
         ASSERT_EQ(0u, events[1]);
         dmPlatform::PollEvents(window);

@@ -1,0 +1,56 @@
+name: Cache Defold dependencies
+description: Reuse downloads and optional Leiningen and editor test dependencies on trusted builds.
+inputs:
+  platform:
+    description: Target platform, omitted for jobs using the default download cache
+    default: ''
+  lein:
+    description: Leiningen cache group (docs or editor), empty to skip
+    default: ''
+  editor-libraries:
+    description: Cache public extension archives used by editor tests
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Read dependency cache key
+      id: dcache-key
+      shell: bash
+      run: python ci/cache_key.py >> "$GITHUB_OUTPUT"
+    - name: Cache Defold dependency downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Cache only reusable dependencies. Download helpers replace URL slashes
+        # with hyphens in filenames; engine and other build downloads are omitted.
+        path: |-
+          ~/.dcache/*-WindowsKits-*.tar.gz-*
+          ~/.dcache/*-Microsoft-Visual-Studio-*.tar.gz-*
+          ~/.dcache/defold-adoptium-temurin*-binaries-releases-download-*-OpenJDK*U-jdk_*
+          ~/.dcache/defold-adoptium-temurin*-binaries-releases-download-*-OpenJDK*U-jmods_*
+          ~/.dcache/github_com-sass-dart-sass-releases-download-*
+          ~/.dcache/github_com-LuaLS-lua-language-server-releases-download-*
+          ~/.dcache/repo1_maven_org-maven2-com-ibm-icu-icu4j-*.jar-*
+          ~/.dcache/github_com-defold-template-empty-archive-*.zip-*
+          !~/.dcache/*_tmp
+        key: "${{ runner.os }}-${{ inputs.platform || 'default' }}-${{ steps.dcache-key.outputs.key }}"
+    - name: Cache Leiningen and Maven dependencies
+      if: inputs.lein != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |-
+          editor/build/lein
+          editor/.m2/repository
+        # Linux editor jobs have no matrix. Keep their existing x86_64-linux Leiningen keys.
+        key: "${{ runner.os }}-${{ inputs.platform || 'x86_64-linux' }}-lein-maven-${{ inputs.lein }}-${{ hashFiles('editor/scripts/lein', 'editor/project.clj', 'editor/profiles.clj') }}"
+        restore-keys: |-
+          ${{ runner.os }}-${{ inputs.platform || 'x86_64-linux' }}-lein-maven-${{ inputs.lein }}-
+          ${{ runner.os }}-lein-maven-${{ inputs.lein }}-
+          ${{ runner.os }}-${{ inputs.platform || 'x86_64-linux' }}-lein-${{ inputs.lein }}-
+          ${{ runner.os }}-lein-${{ inputs.lein }}-
+    - name: Cache editor test extension downloads
+      # Library.fetch still validates each archive and checks its ETag with the source.
+      if: inputs.editor-libraries == 'true' && steps.dcache-key.outputs.editor-libraries-key != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: "${{ runner.os }}-editor-libraries-${{ steps.dcache-key.outputs.editor-libraries-key }}"
+        path: ${{ steps.dcache-key.outputs.editor-libraries-paths }}

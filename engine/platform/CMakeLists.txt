@@ -79,6 +79,7 @@ elseif(TARGET_PLATFORM_OS STREQUAL "macos")
         "${PLAT_SRC_DIR}/window.cpp"
         "${PLAT_SRC_DIR}/window_state.cpp"
         "${PLAT_SRC_DIR}/window_placement.cpp"
+        "${PLAT_SRC_DIR}/window_focus.cpp"
         "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
         "${PLAT_SRC_DIR}/macos/window_macos.mm"
         "${PLAT_SRC_DIR}/macos/window_placement.mm"
@@ -92,7 +93,9 @@ elseif(TARGET_PLATFORM_OS STREQUAL "win32")
         "${PLAT_SRC_DIR}/window.cpp"
         "${PLAT_SRC_DIR}/window_state.cpp"
         "${PLAT_SRC_DIR}/window_placement.cpp"
+        "${PLAT_SRC_DIR}/window_focus.cpp"
         "${PLAT_SRC_DIR}/window_desktop_constants.cpp"
+        "${PLAT_SRC_DIR}/win32/platform_app_win32.cpp"
         "${PLAT_SRC_DIR}/win32/window_win32.cpp"
         "${PLAT_SRC_DIR}/win32/window_display.cpp"
         "${PLAT_SRC_DIR}/win32/window_placement.cpp"
@@ -100,6 +103,7 @@ elseif(TARGET_PLATFORM_OS STREQUAL "win32")
         "${PLAT_SRC_DIR}/win32/window_joystick.cpp"
         "${PLAT_SRC_DIR}/win32/joystick_driver.cpp"
         "${PLAT_SRC_DIR}/win32/joystick_packet.cpp"
+        "${PLAT_SRC_DIR}/win32/window_directx12.cpp"
         "${PLAT_SRC_DIR}/win32/window_opengl.cpp"
         "${PLAT_SRC_DIR}/window_egl.cpp")
 elseif(TARGET_PLATFORM_OS STREQUAL "linux")
@@ -214,6 +218,9 @@ endif()
 defold_add_library(platform_null STATIC
     "${PLAT_SRC_DIR}/window.cpp"
     "${PLAT_SRC_DIR}/platform_window_null.cpp")
+if(PLATFORM_USE_WIN32)
+    target_sources(platform_null PRIVATE "${PLAT_SRC_DIR}/win32/window_joystick_null.cpp")
+endif()
 target_include_directories(platform_null PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
 target_compile_definitions(platform_null PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")
 defold_target_link_libraries(platform_null "${TARGET_PLATFORM}" SCOPE PUBLIC ${PLATFORM_DEPENDENCIES})

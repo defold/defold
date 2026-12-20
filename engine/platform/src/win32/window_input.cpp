@@ -16,10 +16,48 @@
 #include "../window_desktop.h"
 #include <imm.h>
 #include <windowsx.h>
+#include <limits.h>
 #include <math.h>
 
 namespace dmPlatform
 {
+    void SetClipboardText(HWindow window, const char* text, uint32_t length)
+    {
+        if (!window || !window->m_Window || !text || length > INT_MAX)
+        {
+            return;
+        }
+
+        int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, 0, 0);
+        if (length && !count)
+        {
+            return;
+        }
+
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, ((SIZE_T)count + 1) * sizeof(WCHAR));
+        WCHAR* wide = memory ? (WCHAR*)GlobalLock(memory) : 0;
+        if (wide)
+        {
+            bool converted = !count || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, wide, count) == count;
+            wide[count] = 0;
+            GlobalUnlock(memory);
+            if (converted && OpenClipboard(window->m_Window))
+            {
+                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory))
+                {
+                    memory = 0; // The clipboard owns the allocation.
+                }
+
+                CloseClipboard();
+            }
+        }
+
+        if (memory)
+        {
+            GlobalFree(memory);
+        }
+    }
+
     // Map physical PC scan codes to the desktop window key codes accepted by GetKey.
     static int KeyCode(WPARAM key, LPARAM flags)
     {
@@ -243,6 +281,12 @@ namespace dmPlatform
         return 0;
     }
 
+    // A synchronous message can delete the handle or reopen it with a different HWND.
+    static bool OwnsInput(HWND hwnd, HWindow window)
+    {
+        return (HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window;
+    }
+
     bool Win32DispatchImeText(HWindow window, char* composition, char* committed)
     {
         HWND hwnd = window->m_Window;
@@ -252,7 +296,7 @@ namespace dmPlatform
             if (strings[i] && window->m_Callbacks.m_Marked)
             {
                 window->m_Callbacks.m_Marked(window->m_Callbacks.m_MarkedData, strings[i]);
-                if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+                if (!OwnsInput(hwnd, window))
                 {
                     return false;
                 }
@@ -309,6 +353,30 @@ namespace dmPlatform
         }
     }
 
+    static HCURSOR ClientCursor(HWindow window)
+    {
+        return window->m_ClientCursor ? window->m_ClientCursor : (HCURSOR)GetClassLongPtrW(window->m_Window, GCLP_HCURSOR);
+    }
+
+    void SetCursorShape(HWindow window, DesktopCursorShape shape)
+    {
+        if (!window || !window->m_Window)
+        {
+            return;
+        }
+
+        // Shared system cursors are owned by Windows. The window class is shared by every HWND.
+        window->m_ClientCursor = shape == CURSOR_SHAPE_HAND ? LoadCursorW(0, MAKEINTRESOURCEW(32649)) : 0;
+        HWND hwnd = window->m_Window;
+        POINT point;
+        RECT client;
+        if (GetCursorPos(&point) && WindowFromPoint(point) == hwnd && OwnsInput(hwnd, window) && !window->m_CursorCaptured &&
+            ScreenToClient(hwnd, &point) && GetClientRect(hwnd, &client) && PtInRect(&client, point))
+        {
+            SetCursor(ClientCursor(window));
+        }
+    }
+
     static void SetHiddenCursor(HWindow window)
     {
         // Remote Desktop can keep drawing the client's pointer when SetCursor receives a null handle.
@@ -345,16 +413,22 @@ namespace dmPlatform
             POINT pos = window->m_SavedCursor;
             ClientToScreen(window->m_Window, &pos);
             SetCursorPos(pos.x, pos.y);
-            SetCursor((HCURSOR)GetClassLongPtrW(window->m_Window, GCLP_HCURSOR));
+            SetCursor(ClientCursor(window));
         }
     }
 
     static void Button(HWindow window, int button, bool pressed, WPARAM button_state)
     {
-        if (pressed && GetCapture() != window->m_Window)
+        HWND hwnd = window->m_Window;
+        if (pressed && GetCapture() != hwnd)
         {
-            SetCapture(window->m_Window);
-            window->m_CapturedForButtons = GetCapture() == window->m_Window;
+            SetCapture(hwnd);
+            if (!OwnsInput(hwnd, window))
+            {
+                return;
+            }
+
+            window->m_CapturedForButtons = GetCapture() == hwnd;
         }
 
         if (window->m_PendingButtonReset && GetCapture() == window->m_Window)
@@ -383,8 +457,8 @@ namespace dmPlatform
                 }
             }
 
-            ReleaseCapture();
             window->m_CapturedForButtons = false;
+            ReleaseCapture();
         }
     }
 
@@ -403,8 +477,15 @@ namespace dmPlatform
                     break;
                 }
 
+                HWND hwnd = window->m_Window;
                 int code = KeyCode(wp, lp);
-                if (code >= 0 && !AltGrControl(message, wp, lp))
+                bool altgr = AltGrControl(message, wp, lp);
+                if (wp == VK_CONTROL && !OwnsInput(hwnd, window))
+                {
+                    return true;
+                }
+
+                if (code >= 0 && !altgr)
                 {
                     const bool pressed = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
                     window->m_Input.m_Keys[code] = pressed;
@@ -534,9 +615,18 @@ namespace dmPlatform
             }
             case WM_SETCURSOR:
             {
-                if (window->m_CursorCaptured && LOWORD(lp) == HTCLIENT)
+                // DefWindowProc forwards a child's cursor request to its parent first.
+                if (LOWORD(lp) == HTCLIENT && (window->m_CursorCaptured || (HWND)wp == window->m_Window))
                 {
-                    SetHiddenCursor(window);
+                    if (window->m_CursorCaptured)
+                    {
+                        SetHiddenCursor(window);
+                    }
+                    else
+                    {
+                        SetCursor(ClientCursor(window));
+                    }
+
                     *result = TRUE;
                     return true;
                 }
@@ -604,6 +694,12 @@ namespace dmPlatform
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* data)
     {
+        if (window->m_Callbacks.m_Gamepad != cb || window->m_Callbacks.m_GamepadData != data)
+        {
+            window->m_Callbacks.m_PendingGamepadDisconnects = 0;
+            window->m_Callbacks.m_PendingGamepadConnects = 0;
+        }
+
         window->m_Callbacks.m_Gamepad = cb;
         window->m_Callbacks.m_GamepadData = data;
     }

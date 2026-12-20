@@ -65,7 +65,7 @@ public class ResourceWalker {
         for (FieldDescriptor field : descriptor.getFields()) {
             if (isResourceField(field, resource)
                     || (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                        && hasReferenceFields(field.getMessageType(), resource, new HashSet<>()))) {
+                    && hasReferenceFields(field.getMessageType(), resource, new HashSet<>()))) {
                 fields.add(field);
             }
         }
@@ -74,7 +74,7 @@ public class ResourceWalker {
 
     private static boolean isResourceField(FieldDescriptor field, FieldDescriptor resource) {
         return field.getJavaType() == FieldDescriptor.JavaType.STRING
-                && Boolean.TRUE.equals(field.getOptions().getField(resource));
+            && Boolean.TRUE.equals(field.getOptions().getField(resource));
     }
 
     private static boolean hasReferenceFields(Descriptor descriptor, FieldDescriptor resource, Set<Descriptor> visited) {
@@ -84,7 +84,7 @@ public class ResourceWalker {
         for (FieldDescriptor field : descriptor.getFields()) {
             if (isResourceField(field, resource)
                     || (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                        && hasReferenceFields(field.getMessageType(), resource, visited))) {
+                    && hasReferenceFields(field.getMessageType(), resource, visited))) {
                 return true;
             }
         }
@@ -93,7 +93,7 @@ public class ResourceWalker {
 
     private static void visitReferences(Message node, ReferenceVisitor visitor) throws CompileExceptionError {
         List<FieldDescriptor> fields = REFERENCE_FIELDS.get(node.getClass())
-                .computeIfAbsent(node.getDescriptorForType(), ResourceWalker::findReferenceFields);
+                    .computeIfAbsent(node.getDescriptorForType(), ResourceWalker::findReferenceFields);
         for (FieldDescriptor fieldDescriptor : fields) {
             Object value = node.getField(fieldDescriptor);
             if (value instanceof Message message) {
@@ -140,9 +140,9 @@ public class ResourceWalker {
             Message message = builder.build();
             visitor.visitMessage(message, resource, parentResource);
             visitReferences(message, child -> visitResource(resource, resolve.apply(child), visitor, resolve));
-        } catch(CompileExceptionError e) {
+        } catch (CompileExceptionError e) {
             throw e;
-        } catch(Exception e) {
+        } catch (Exception e) {
             throw new RuntimeException("Resource '" + resource.getPath() + "': " + e.getMessage(), e);
         }
         visitor.leave(resource, parentResource);
@@ -153,5 +153,4 @@ public class ResourceWalker {
         Function<String, IResource> getResource = project::getResource;
         visitResource(null, rootResource, visitor, path -> resolved.computeIfAbsent(path, getResource));
     }
-
 }

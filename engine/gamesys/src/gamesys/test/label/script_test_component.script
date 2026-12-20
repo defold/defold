@@ -33,9 +33,18 @@ function init(self)
         -240, go.EASING_LINEAR, 0.05, 0,
         function()
             assert(go.get("#label", "arc_radius") == -240)
-            test_callback(test_url)
+            -- The label receives each broadcast before this script. It must leave the array and string offsets intact.
+            msg.post(".", "convex_shape", {shape_type = 0, data = {7}})
         end)
 end
 
-function update(self, dt)
+function on_message(self, message_id, message)
+    if message_id == hash("convex_shape") then
+        assert(#message.data == 1 and message.data[1] == 7)
+        msg.post(".", "set_text", {text = "broadcast"})
+    elseif message_id == hash("set_text") then
+        assert(message.text == "broadcast")
+        assert(go.get("#label", "text") == message.text)
+        test_callback(test_url)
+    end
 end

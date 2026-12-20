@@ -644,7 +644,9 @@ TEST(LinuxWindow, X11AppliedResizeBeforePoll)
     for (uint32_t i = 0; i < 2; ++i)
     {
         const uint32_t width = 481 + i, height = 311 + i;
+        const uint32_t generation = dmPlatform::GetWindowResizeGeneration(w);
         dmPlatform::SetWindowSize(w, width, height);
+        EXPECT_NE(generation, dmPlatform::GetWindowResizeGeneration(w));
         EXPECT_EQ(width, dmPlatform::GetWindowWidth(w));
         EXPECT_EQ(height, dmPlatform::GetWindowHeight(w));
         uint32_t client_width, client_height;
@@ -1845,7 +1847,7 @@ TEST(LinuxWindow, X11ClipboardSurvivesCloseAndReopen)
     Atom clipboard = XInternAtom(client, "CLIPBOARD", False);
     Atom utf8 = XInternAtom(client, "UTF8_STRING", False);
     const char text[] = "Defold clipboard";
-    dmPlatform::SetLinuxClipboard(w, text, sizeof(text) - 1);
+    dmPlatform::SetClipboardText(w, text, sizeof(text) - 1);
     WindowClose(w);
 
     for (int reopen = 0; reopen <= 1; ++reopen)
@@ -1901,7 +1903,7 @@ TEST(LinuxWindow, X11ClipboardManagerKeepsText)
         text[i] = 'a' + i % 26;
     }
 
-    dmPlatform::SetLinuxClipboard(w, text.Begin(), text.Size());
+    dmPlatform::SetClipboardText(w, text.Begin(), text.Size());
     Display* d = XOpenDisplay(0);
     ASSERT_TRUE(d);
     TestClipboardManager manager = { d, XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 1, 1, 0, 0, 0) };
@@ -2361,7 +2363,7 @@ TEST(LinuxWindow, X11ThemedLinkCursor)
     int (*define)(Display*, Window, Cursor) = dmPlatform::g_Xlib.XDefineCursor;
     dmPlatform::g_Xlib.XDefineCursor = RecordDefinedCursor;
     g_LastDefinedCursor = None;
-    dmPlatform::SetLinuxLinkCursor(w, true);
+    dmPlatform::SetCursorShape(w, dmPlatform::CURSOR_SHAPE_HAND);
     dmPlatform::g_Xlib.XDefineCursor = define;
     EXPECT_NE((Cursor)None, g_ThemedHand);
     EXPECT_EQ(g_ThemedHand, g_LastDefinedCursor);
@@ -2385,9 +2387,9 @@ TEST(LinuxWindow, X11NormalCursorInheritsFromParent)
     g_LastDefinedCursor = None;
     int (*define_cursor)(Display*, Window, Cursor) = dmPlatform::g_Xlib.XDefineCursor;
     dmPlatform::g_Xlib.XDefineCursor = RecordDefinedCursor;
-    dmPlatform::SetLinuxLinkCursor(w, true);
+    dmPlatform::SetCursorShape(w, dmPlatform::CURSOR_SHAPE_HAND);
     Cursor link = g_LastDefinedCursor;
-    dmPlatform::SetLinuxLinkCursor(w, false);
+    dmPlatform::SetCursorShape(w, dmPlatform::CURSOR_SHAPE_ARROW);
     Cursor normal = g_LastDefinedCursor;
     dmPlatform::g_Xlib.XDefineCursor = define_cursor;
 
@@ -4677,7 +4679,7 @@ static void CopyOnWaylandFocus(void* data, uint32_t focused)
     if (focused && !w->m_Wayland->m_DataSource)
     {
         const char text[] = "Defold focus clipboard";
-        dmPlatform::SetLinuxClipboard(w, text, sizeof(text) - 1);
+        dmPlatform::SetClipboardText(w, text, sizeof(text) - 1);
     }
 }
 
@@ -4687,7 +4689,7 @@ static bool CopyInputTestClipboard(HWindow w)
     const char text[] = "Defold clipboard";
     if (!w->m_Wayland)
     {
-        dmPlatform::SetLinuxClipboard(w, text, sizeof(text) - 1);
+        dmPlatform::SetClipboardText(w, text, sizeof(text) - 1);
         return true;
     }
 
@@ -4698,7 +4700,7 @@ static bool CopyInputTestClipboard(HWindow w)
     bool ready = sibling && dmPlatform::OpenWindow(sibling, params) == WINDOW_RESULT_OK && w->m_Focused && !sibling->m_Focused;
     if (ready)
     {
-        dmPlatform::SetLinuxClipboard(sibling, text, sizeof(text) - 1);
+        dmPlatform::SetClipboardText(sibling, text, sizeof(text) - 1);
     }
 
     dmPlatform::DeleteWindow(sibling);
@@ -4822,7 +4824,7 @@ static int InputTest()
                 break;
             }
 
-            dmPlatform::SetLinuxLinkCursor(w, true);
+            dmPlatform::SetCursorShape(w, dmPlatform::CURSOR_SHAPE_HAND);
             // The paste client opens a separate connection as soon as it sees COPIED.
             bool owned = w->m_WlDisplay ? g_WaylandClient.wl_display_roundtrip_(w->m_WlDisplay) >= 0 :
                          XGetSelectionOwner(w->m_Display, XInternAtom(w->m_Display, "CLIPBOARD", False)) != None;
