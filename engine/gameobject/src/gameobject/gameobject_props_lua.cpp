@@ -19,6 +19,7 @@
 
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
+#include <script/script.h>
 
 namespace dmGameObject
 {
@@ -28,45 +29,58 @@ namespace dmGameObject
         switch (type)
         {
             case LUA_TNUMBER:
+            {
                 return PROPERTY_TYPE_NUMBER;
+            }
             case LUA_TBOOLEAN:
+            {
                 return PROPERTY_TYPE_BOOLEAN;
+            }
             case LUA_TSTRING:
+            {
                 return PROPERTY_TYPE_TEXT;
+            }
             case LUA_TUSERDATA:
-                if (dmScript::IsHash(L, index))
+            {
+                *userdata = lua_touserdata(L, index);
+                switch (dmScript::GetBuiltinUserType(L, index))
                 {
-                    return PROPERTY_TYPE_HASH;
+                    case dmScript::SCRIPT_TYPE_HASH:
+                    {
+                        return PROPERTY_TYPE_HASH;
+                    }
+                    case dmScript::SCRIPT_TYPE_URL:
+                    {
+                        return PROPERTY_TYPE_URL;
+                    }
+                    case dmScript::SCRIPT_TYPE_VECTOR3:
+                    {
+                        return PROPERTY_TYPE_VECTOR3;
+                    }
+                    case dmScript::SCRIPT_TYPE_VECTOR4:
+                    {
+                        return PROPERTY_TYPE_VECTOR4;
+                    }
+                    case dmScript::SCRIPT_TYPE_QUAT:
+                    {
+                        return PROPERTY_TYPE_QUAT;
+                    }
+                    case dmScript::SCRIPT_TYPE_MATRIX4:
+                    {
+                        return PROPERTY_TYPE_MATRIX4;
+                    }
+                    default:
+                    {
+                        dmLogError("Properties type can not be determined.");
+                        return PROPERTY_TYPE_COUNT;
+                    }
                 }
-                else if (dmScript::IsURL(L, index))
-                {
-                    return PROPERTY_TYPE_URL;
-                }
-                else if ((*userdata = (void*)dmScript::ToVector3(L, index)))
-                {
-                    return PROPERTY_TYPE_VECTOR3;
-                }
-                else if ((*userdata = (void*)dmScript::ToVector4(L, index)))
-                {
-                    return PROPERTY_TYPE_VECTOR4;
-                }
-                else if ((*userdata = (void*)dmScript::ToQuat(L, index)))
-                {
-                    return PROPERTY_TYPE_QUAT;
-                }
-                else if ((*userdata = (void*)dmScript::ToMatrix4(L, index)))
-                {
-                    return PROPERTY_TYPE_MATRIX4;
-                }
-                else
-                {
-                    dmLogError("Properties type can not be determined.");
-                    return PROPERTY_TYPE_COUNT;
-                }
-                break;
+            }
             default:
+            {
                 dmLogError("Properties can not be of type '%s'.", lua_typename(L, type));
                 return PROPERTY_TYPE_COUNT;
+            }
         }
     }
 
@@ -74,70 +88,79 @@ namespace dmGameObject
     {
         void* userdata = 0;
         out_var.m_Type = GetPropertyType(L, index, &userdata);
-        switch(out_var.m_Type)
+        switch (out_var.m_Type)
         {
             case PROPERTY_TYPE_NUMBER:
+            {
                 out_var.m_Number = lua_tonumber(L, index);
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_HASH:
-                out_var.m_Hash = dmScript::CheckHash(L, index);
+            {
+                out_var.m_Hash = *(const dmhash_t*)userdata;
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_URL:
-                {
-                    dmMessage::URL* url = (dmMessage::URL*) out_var.m_URL;
-                    *url = *dmScript::CheckURL(L, index);
-                }
+            {
+                dmMessage::URL* url = (dmMessage::URL*)out_var.m_URL;
+                *url = *(const dmMessage::URL*)userdata;
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_VECTOR3:
-                {
-                    Vector3* v = (Vector3*)userdata;
-                    out_var.m_V4[0] = v->getX();
-                    out_var.m_V4[1] = v->getY();
-                    out_var.m_V4[2] = v->getZ();
-                }
+            {
+                Vector3* v = (Vector3*)userdata;
+                out_var.m_V4[0] = v->getX();
+                out_var.m_V4[1] = v->getY();
+                out_var.m_V4[2] = v->getZ();
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_VECTOR4:
-                {
-                    Vector4* v = (Vector4*)userdata;
-                    out_var.m_V4[0] = v->getX();
-                    out_var.m_V4[1] = v->getY();
-                    out_var.m_V4[2] = v->getZ();
-                    out_var.m_V4[3] = v->getW();
-                }
+            {
+                Vector4* v = (Vector4*)userdata;
+                out_var.m_V4[0] = v->getX();
+                out_var.m_V4[1] = v->getY();
+                out_var.m_V4[2] = v->getZ();
+                out_var.m_V4[3] = v->getW();
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_QUAT:
-                {
-                    Quat* q = (Quat*)userdata;
-                    out_var.m_V4[0] = q->getX();
-                    out_var.m_V4[1] = q->getY();
-                    out_var.m_V4[2] = q->getZ();
-                    out_var.m_V4[3] = q->getW();
-                }
+            {
+                Quat* q = (Quat*)userdata;
+                out_var.m_V4[0] = q->getX();
+                out_var.m_V4[1] = q->getY();
+                out_var.m_V4[2] = q->getZ();
+                out_var.m_V4[3] = q->getW();
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_BOOLEAN:
+            {
                 out_var.m_Bool = (bool) lua_toboolean(L, index);
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_TEXT:
+            {
+                size_t value_len = 0;
+                const char* value = lua_tolstring(L, index, &value_len);
+                if (memchr(value, '\0', value_len) != 0)
                 {
-                    size_t value_len = 0;
-                    const char* value = lua_tolstring(L, index, &value_len);
-                    if (memchr(value, '\0', value_len) != 0)
-                    {
-                        return PROPERTY_RESULT_UNSUPPORTED_VALUE;
-                    }
-                    out_var.m_Text = value;
+                    return PROPERTY_RESULT_UNSUPPORTED_VALUE;
                 }
+
+                out_var.m_Text = value;
                 return PROPERTY_RESULT_OK;
+            }
             case PROPERTY_TYPE_MATRIX4:
-                {
-                    Matrix4* m  = (Matrix4*) userdata;
-                    Vector4& c0 = (*m)[0];
-                    float& v0   = c0[0];
-                    memcpy(out_var.m_M4, &v0, sizeof(out_var.m_M4));
-                }
+            {
+                Matrix4* m  = (Matrix4*) userdata;
+                Vector4& c0 = (*m)[0];
+                float& v0   = c0[0];
+                memcpy(out_var.m_M4, &v0, sizeof(out_var.m_M4));
                 return PROPERTY_RESULT_OK;
+            }
             default:
+            {
                 return PROPERTY_RESULT_UNSUPPORTED_TYPE;
+            }
         }
     }
 
@@ -199,29 +222,43 @@ namespace dmGameObject
             if (lua_isstring(L, -2))
             {
                 void* userdata = 0;
-                switch(GetPropertyType(L, -1, &userdata))
+                switch (GetPropertyType(L, -1, &userdata))
                 {
                     case PROPERTY_TYPE_NUMBER:
+                    {
                         ++params.m_NumberCount;
                         break;
+                    }
                     case PROPERTY_TYPE_HASH:
+                    {
                         ++params.m_HashCount;
                         break;
+                    }
                     case PROPERTY_TYPE_URL:
+                    {
                         ++params.m_URLCount;
                         break;
+                    }
                     case PROPERTY_TYPE_VECTOR3:
+                    {
                         ++params.m_Vector3Count;
                         break;
+                    }
                     case PROPERTY_TYPE_VECTOR4:
+                    {
                         ++params.m_Vector4Count;
                         break;
+                    }
                     case PROPERTY_TYPE_QUAT:
+                    {
                         ++params.m_QuatCount;
                         break;
+                    }
                     case PROPERTY_TYPE_BOOLEAN:
+                    {
                         ++params.m_BoolCount;
                         break;
+                    }
                     case PROPERTY_TYPE_TEXT:
                     {
                         size_t value_len = 0;
@@ -234,17 +271,20 @@ namespace dmGameObject
                             lua_pop(L, 3);
                             return 0x0;
                         }
+
                         ++params.m_TextCount;
                         params.m_TextSize += (uint32_t)value_len + 1;
                         break;
                     }
-                    case PROPERTY_TYPE_MATRIX4:
-                        // Not supported
+                    case PROPERTY_TYPE_MATRIX4: // Not supported
                     case PROPERTY_TYPE_COUNT:
+                    {
                         lua_pop(L, 3);
                         return 0x0;
+                    }
                 }
             }
+
             lua_pop(L, 1);
         }
 
@@ -256,29 +296,43 @@ namespace dmGameObject
             {
                 void* userdata = 0;
                 dmhash_t id = dmHashString64(lua_tostring(L, -2));
-                switch(GetPropertyType(L, -1, &userdata))
+                switch (GetPropertyType(L, -1, &userdata))
                 {
                     case PROPERTY_TYPE_NUMBER:
+                    {
                         PropertyContainerPushFloat(builder, id, lua_tonumber(L, -1));
                         break;
+                    }
                     case PROPERTY_TYPE_HASH:
-                        PropertyContainerPushHash(builder, id, dmScript::CheckHash(L, -1));
+                    {
+                        PropertyContainerPushHash(builder, id, *(const dmhash_t*)userdata);
                         break;
+                    }
                     case PROPERTY_TYPE_URL:
-                        PropertyContainerPushURL(builder, id, (const char*)dmScript::CheckURL(L, -1));
+                    {
+                        PropertyContainerPushURL(builder, id, (const char*)userdata);
                         break;
+                    }
                     case PROPERTY_TYPE_VECTOR3:
+                    {
                         PropertyContainerPushVector3(builder, id, (const float*)dmScript::CheckVector3(L, -1));
                         break;
+                    }
                     case PROPERTY_TYPE_VECTOR4:
+                    {
                         PropertyContainerPushVector4(builder, id, (const float*)dmScript::CheckVector4(L, -1));
                         break;
+                    }
                     case PROPERTY_TYPE_QUAT:
+                    {
                         PropertyContainerPushQuat(builder, id, (const float*)dmScript::CheckQuat(L, -1));
                         break;
+                    }
                     case PROPERTY_TYPE_BOOLEAN:
+                    {
                         PropertyContainerPushBool(builder, id, lua_toboolean(L, -1) != 0);
                         break;
+                    }
                     case PROPERTY_TYPE_TEXT:
                     {
                         size_t value_len = 0;
@@ -286,13 +340,15 @@ namespace dmGameObject
                         PropertyContainerPushText(builder, id, value, (uint32_t)value_len);
                         break;
                     }
-                    case PROPERTY_TYPE_MATRIX4:
-                        // Not supported
+                    case PROPERTY_TYPE_MATRIX4: // Not supported
                     case PROPERTY_TYPE_COUNT:
+                    {
                         assert(false);
                         break;
+                    }
                 }
             }
+
             lua_pop(L, 1);
         }
 

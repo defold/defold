@@ -168,10 +168,10 @@ public final class AppManifestMigration {
         Set<String> additions = normalizeGraphicsItems(enabled);
         Set<String> removals = normalizeGraphicsItems(excluded);
         return (additions.contains("graphics_vulkan") || additions.contains("GraphicsAdapterVulkan"))
-                && (removals.contains("graphics") || removals.contains("GraphicsAdapterOpenGL"))
-                && !additions.contains("graphics_dx12") && !additions.contains("GraphicsAdapterDX12")
-                && !removals.contains("graphics_dx12") && !removals.contains("GraphicsAdapterDX12")
-                && !removals.contains("graphics_vulkan") && !removals.contains("GraphicsAdapterVulkan");
+            && (removals.contains("graphics") || removals.contains("GraphicsAdapterOpenGL"))
+            && !additions.contains("graphics_dx12") && !additions.contains("GraphicsAdapterDX12")
+            && !removals.contains("graphics_dx12") && !removals.contains("GraphicsAdapterDX12")
+            && !removals.contains("graphics_vulkan") && !removals.contains("GraphicsAdapterVulkan");
     }
 
     private static List<?> replaceVorbisSymbols(List<?> items, boolean addVorbis) {
@@ -301,7 +301,7 @@ public final class AppManifestMigration {
 
     private static boolean hasLegacyVorbis(Set<String> excluded, Set<String> included, boolean hasTremolo) {
         return !excluded.contains(STB) || included.contains(STB)
-                || (hasTremolo && (!excluded.contains(TREMOLO) || included.contains(TREMOLO)));
+            || (hasTremolo && (!excluded.contains(TREMOLO) || included.contains(TREMOLO)));
     }
 
     private static String vorbisFamily(String platform) {
@@ -333,7 +333,7 @@ public final class AppManifestMigration {
             }
         }
         return explicitNewFilter ? !excluded.contains(VORBIS) || included.contains(VORBIS)
-                : hasLegacyVorbis(excluded, included, hasTremolo);
+            : hasLegacyVorbis(excluded, included, hasTremolo);
     }
 
     // Extender merges common, family and architecture lists, then applies includeSymbols over excludeSymbols.
@@ -489,7 +489,7 @@ public final class AppManifestMigration {
             // The SDK links the scalar decoder by default. SIMD is an explicit selection.
             boolean keepVorbis = isExcluded(scopes, "Symbols", "ResourceTypeOgg")
                     || (isExcluded(scopes, "Libs", SCALAR_ARCHIVE)
-                            && (!selectsLibrary(scopes, SIMD_ARCHIVE) || isExcluded(scopes, "Libs", SIMD_ARCHIVE)));
+                    && (!selectsLibrary(scopes, SIMD_ARCHIVE) || isExcluded(scopes, "Libs", SIMD_ARCHIVE)));
             Map<String, List<?>> changes = new LinkedHashMap<>();
             var keys = isPlainListEffective(context, "excludeSymbols")
                     ? List.of("excludeSymbols_replace", "excludeSymbols") : List.of("excludeSymbols_replace");

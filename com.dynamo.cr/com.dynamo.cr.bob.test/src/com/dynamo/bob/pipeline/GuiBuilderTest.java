@@ -62,8 +62,7 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
         getProject().getGuiCustomTypeRegistry().register(TestTypedGuiNode.class);
     }
 
-    private boolean nodeExists(Gui.SceneDesc scene, String nodeId)
-    {
+    private boolean nodeExists(Gui.SceneDesc scene, String nodeId) {
         for (int n = 0; n < scene.getNodesCount(); n++) {
             Gui.NodeDesc node = scene.getNodes(n);
             if (node.getId().equals(nodeId)) {
@@ -97,7 +96,6 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
                             }
                         }
                     }
-
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -150,7 +148,7 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
         src.append("  name: \"").append(name).append("\"\n");
         src.append("  path: \"/assets/").append(name).append(".gui\"\n");
         src.append("}\n");
-        addFile("/assets/"+name+".gui", createGui().toString());
+        addFile("/assets/" + name + ".gui", createGui().toString());
     }
 
     private static void startCustomNode(StringBuilder src, String id, String typeName) {
@@ -173,7 +171,7 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
         src.append("  type: TYPE_TEMPLATE\n");
         src.append("  id: \"").append(id).append("\"\n");
         src.append("  parent: \"").append(parent).append("\"\n");
-        for (String prop: extraProperties) { 
+        for (String prop : extraProperties) {
             src.append(prop);
         }
         src.append("  template: \"").append(template).append("\"\n");
@@ -191,7 +189,7 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
         src.append("  id: \"").append(id).append("\"\n");
         src.append("  parent: \"").append(parent).append("\"\n");
         src.append("  template_node_child: ").append(templateNodeChild).append("\n");
-        for(int num : overriddenFields) {
+        for (int num : overriddenFields) {
             src.append("  overridden_fields: ").append(num).append("\n");
         }
     }
@@ -248,15 +246,14 @@ public class GuiBuilderTest extends AbstractProtoBuilderTest {
         List<NodeDesc> nodesList = List.of();
         if (layoutName.isEmpty()) {
             nodesList = gui.getNodesList();
-        }
-        else {
-            for(LayoutDesc layout : gui.getLayoutsList()) {
+        } else {
+            for (LayoutDesc layout : gui.getLayoutsList()) {
                 if (layout.getName().equals(layoutName)) {
                     nodesList = layout.getNodesList();
                 }
             }
         }
-        for(NodeDesc node : nodesList) {
+        for (NodeDesc node : nodesList) {
             if (node.getId().equals(nodeName)) {
                 return node;
             }

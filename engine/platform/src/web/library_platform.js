@@ -22,6 +22,11 @@ var LibraryDefoldPlatform = {
     initialized: false,
     watchingDisplay: false,
     fullscreenTarget: null,
+    mouseScaleX: 1,
+    mouseScaleY: 1,
+    canvasResizeObserver: null,
+    canvasLayoutObserver: null,
+    canvasResized: false,
     contextCanvas: null,
     contextUsesWebGL: false,
     contextDisableDepthStencil: false,
@@ -196,8 +201,29 @@ var LibraryDefoldPlatform = {
       }
     },
 
+    disconnectCanvasObservers: function() {
+        if (DefoldPlatform.canvasResizeObserver) {
+            DefoldPlatform.canvasResizeObserver.disconnect();
+            DefoldPlatform.canvasResizeObserver = null;
+        }
+        if (DefoldPlatform.canvasLayoutObserver) {
+            DefoldPlatform.canvasLayoutObserver.disconnect();
+            DefoldPlatform.canvasLayoutObserver = null;
+        }
+        DefoldPlatform.canvasResized = false;
+    },
+
+    consumeCanvasResize: function() {
+        var resized = DefoldPlatform.canvasResized;
+        if (DefoldPlatform.canvasResizeObserver && DefoldPlatform.canvasResizeObserver.takeRecords().length) {
+            resized = true;
+        }
+        DefoldPlatform.canvasResized = false;
+        return resized;
+    },
+
     onMousemove: function(event) {
-      Browser.calculateMouseEvent(event);
+      DefoldPlatform.calculateMouseEvent(event);
       DefoldPlatform.mousePositionFromTouch = false;
     },
 
@@ -238,19 +264,40 @@ var LibraryDefoldPlatform = {
       DefoldPlatform.touchWasFinished(event, DefoldPlatform.NATIVE_PHASE_CANCELLED);
     },
 
-    convertCoordinatesFromMonitorToWebGLPixels: function(x,y) {
+    getCanvasRect: function() {
         var rect = Module['canvas'].getBoundingClientRect();
-        var canvasWidth = rect.right - rect.left;
-        var canvasHeight = rect.bottom - rect.top;
+        var width = rect.right - rect.left;
+        var height = rect.bottom - rect.top;
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+            Module['canvas'].width <= 0 || Module['canvas'].height <= 0) {
+          return null;
+        }
+        DefoldPlatform.mouseScaleX = Module['canvas'].width / width;
+        DefoldPlatform.mouseScaleY = Module['canvas'].height / height;
+        return rect;
+    },
 
+    calculateMouseEvent: function(event) {
+        if (Browser.pointerLock || DefoldPlatform.getCanvasRect()) {
+          Browser.calculateMouseEvent(event);
+        } else {
+          var coord = DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(event.clientX, event.clientY);
+          Browser.mouseX = coord[0];
+          Browser.mouseY = coord[1];
+        }
+    },
+
+    convertCoordinatesFromMonitorToWebGLPixels: function(x,y) {
+        var rect = DefoldPlatform.getCanvasRect() || Module['canvas'].getBoundingClientRect();
+        var width = rect.right - rect.left;
+        var height = rect.bottom - rect.top;
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+          return [0, 0];
+        }
         var canvasX = x - rect.left;
         var canvasY = y - rect.top;
-
-        var canvasXNormalized = canvasX / canvasWidth;
-        var canvasYNormalized = canvasY / canvasHeight;
-
-        var finalX = Module['canvas'].width * canvasXNormalized;
-        var finalY = Module['canvas'].height * canvasYNormalized;
+        var finalX = canvasX * DefoldPlatform.mouseScaleX;
+        var finalY = canvasY * DefoldPlatform.mouseScaleY;
         return [finalX, finalY];
     },
 
@@ -631,6 +678,7 @@ var LibraryDefoldPlatform = {
 
   dmNativeTerminate: function() {
     var platform = DefoldPlatform;
+    platform.disconnectCanvasObservers();
     platform.listeners.forEach(function(entry) { entry[0].removeEventListener(entry[1], entry[2], entry[3]); });
     platform.listeners.length = 0;
     platform.watchingDisplay = false;
@@ -644,7 +692,10 @@ var LibraryDefoldPlatform = {
 
   dmNativeOpenWindowJS: function(alphaBits, samples, fullscreen, highDPI, useWebGL, version, disableDepthStencil) {
     var platform = DefoldPlatform;
+    platform.disconnectCanvasObservers();
     platform.prepareCanvas(!!useWebGL, !!disableDepthStencil);
+    platform.mouseScaleX = platform.mouseScaleY = 1;
+    platform.getCanvasRect();
     if (fullscreen) platform.requestFullScreen();
     if (useWebGL) {
       // WebGL 2 contexts on iOS before 15.2 could be created but failed to render.
@@ -665,11 +716,26 @@ var LibraryDefoldPlatform = {
     platform.params[21] = highDPI;
     platform.params[1] = 1;
     platform.resetInput();
+    // Even a same-size attribute write discards WebGPU's acquired canvas texture.
+    // Drain records during polling so synchronous Lua/JavaScript resizes are seen
+    // before submission, without calling native resize callbacks from a microtask.
+    DefoldPlatform.canvasResizeObserver = new MutationObserver(function() {
+        DefoldPlatform.canvasResized = true;
+    });
+    DefoldPlatform.canvasResizeObserver.observe(Module['canvas'], {
+        attributes: true, attributeFilter: ['width', 'height']
+    });
+    // CSS layout changes affect pointer scaling without invalidating the drawing buffer.
+    if (typeof ResizeObserver !== 'undefined') {
+        DefoldPlatform.canvasLayoutObserver = new ResizeObserver(DefoldPlatform.getCanvasRect);
+        DefoldPlatform.canvasLayoutObserver.observe(Module['canvas']);
+    }
     return 1;
   },
 
   dmNativeCloseWindow: function() {
     // Graphics startup can close the window between adapter attempts.
+    DefoldPlatform.disconnectCanvasObservers();
     ++DefoldPlatform.gamepadRevision;
     DefoldPlatform.params[1] = 0;
     delete Module.ctx;
@@ -684,30 +750,65 @@ var LibraryDefoldPlatform = {
   },
 
   dmNativeSetWindowSize: function(width, height) {
-    Browser.setCanvasSize(width, height);
-    DefoldPlatform.prevWidth = width;
-    DefoldPlatform.prevHeight = height;
-    if (DefoldPlatform.callbacks.resize) {
-      {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.resize') }}}(width, height);
-    }
+      if (width === 0 || height === 0) {
+        // Browser.setCanvasSize treats zero as reuse of its cached native dimensions.
+        var canvas = Module['canvas'];
+        canvas.widthNative = width;
+        canvas.heightNative = height;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+      } else {
+        Browser.setCanvasSize(width, height);
+      }
+      var resized = DefoldPlatform.consumeCanvasResize() ||
+                    DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height;
+      DefoldPlatform.prevWidth = width;
+      DefoldPlatform.prevHeight = height;
+      DefoldPlatform.getCanvasRect();
+      if (resized && DefoldPlatform.callbacks.resize) {
+        {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.resize') }}}(width, height);
+      }
   },
 
   dmNativeSwapBuffers__deps: ['dmNativeSetWindowSize'],
   dmNativeSwapBuffers: function() {
 
+    var resized = DefoldPlatform.consumeCanvasResize();
     var width = Module['canvas'].width;
     var height = Module['canvas'].height;
 
     if (DefoldPlatform.isFullscreen) {
       var dpi = Module['getPixelRatio'](DefoldPlatform.params[21]); // WINDOW_STATE_HIGH_DPI
-      width = Math.max(1, Math.floor(window.innerWidth * dpi));
-      height = Math.max(1, Math.floor(window.innerHeight * dpi));
+      width = Math.floor(window.innerWidth * dpi);
+      height = Math.floor(window.innerHeight * dpi);
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
+        return;
+      }
     }
 
-    if (DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height ||
+    if (resized || DefoldPlatform.prevWidth != width || DefoldPlatform.prevHeight != height ||
         Module['canvas'].width != width || Module['canvas'].height != height) {
-      _dmNativeSetWindowSize(width, height);
+      var canvas = Module['canvas'];
+      if (canvas.width != width || canvas.height != height) {
+        _dmNativeSetWindowSize(width, height);
+      } else {
+        // The page already changed the drawing buffer. Preserve its dimensions and CSS.
+        DefoldPlatform.prevWidth = width;
+        DefoldPlatform.prevHeight = height;
+        canvas.widthNative = width;
+        canvas.heightNative = height;
+        DefoldPlatform.getCanvasRect();
+        if (DefoldPlatform.callbacks.resize) {
+          {{{ makeDynCall('vii', 'DefoldPlatform.callbacks.resize') }}}(width, height);
+        }
+      }
     }
+  },
+
+  dmNativePollEvents__deps: ['dmNativeSwapBuffers'],
+  dmNativePollEvents: function() {
+    // Resize detection must also run when a zero-size surface prevents rendering.
+    _dmNativeSwapBuffers();
   },
 
   dmNativeGetWindowParam: function(param) { return DefoldPlatform.params[param] || 0; },

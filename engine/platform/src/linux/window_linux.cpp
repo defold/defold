@@ -98,6 +98,16 @@ namespace dmPlatform
         }
     }
 
+    void LinuxSetDrawableSize(HWindow w, int width, int height)
+    {
+        if (w->m_PixelWidth != width || w->m_PixelHeight != height)
+        {
+            w->m_PixelWidth = width;
+            w->m_PixelHeight = height;
+            ++w->m_ResizeGeneration;
+        }
+    }
+
     void LinuxUpdateSize(HWindow w, int width, int height, float scale)
     {
         if (width <= 0 || height <= 0)
@@ -106,8 +116,7 @@ namespace dmPlatform
         }
 
         // X11 can read ahead of ConfigureNotify. Each callback gets the drawable size of its own event.
-        w->m_PixelWidth = w->m_X11 ? width : (int)lround(width * scale);
-        w->m_PixelHeight = w->m_X11 ? height : (int)lround(height * scale);
+        LinuxSetDrawableSize(w, w->m_X11 ? width : (int)lround(width * scale), w->m_X11 ? height : (int)lround(height * scale));
         if (w->m_Width == width && w->m_Height == height && w->m_Scale == scale)
         {
             return;
@@ -191,8 +200,7 @@ namespace dmPlatform
         w->m_Params = params;
         w->m_Width = params.m_Width;
         w->m_Height = params.m_Height;
-        w->m_PixelWidth = w->m_Width;
-        w->m_PixelHeight = w->m_Height;
+        LinuxSetDrawableSize(w, w->m_Width, w->m_Height);
         w->m_Scale = 1.0f;
         w->m_Density = 96.0f;
         InitWindowPlacement(w, params);
@@ -385,6 +393,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow w)
     {
         return w->m_PixelHeight;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow w)
+    {
+        return w->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow w, uint32_t* width, uint32_t* height)
@@ -610,16 +623,17 @@ namespace dmPlatform
         LinuxEndWindowDispatch(w);
     }
 
-    void SetLinuxClipboard(HWindow w, const char* text, unsigned length)
+    void SetClipboardText(HWindow w, const char* text, uint32_t length)
     {
-        if (w && w->m_Open)
+        if (w && w->m_Open && text && length != UINT32_MAX)
         {
             w->m_Ops->m_SetClipboard(w, text, length);
         }
     }
 
-    void SetLinuxLinkCursor(HWindow w, bool link)
+    void SetCursorShape(HWindow w, DesktopCursorShape shape)
     {
+        bool link = shape == CURSOR_SHAPE_HAND;
         if (w && w->m_Open && w->m_LinkCursor != link)
         {
             w->m_LinkCursor = link;

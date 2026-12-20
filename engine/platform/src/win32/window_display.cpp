@@ -174,25 +174,43 @@ namespace dmPlatform
         return 0;
     }
 
-    static BOOL CALLBACK CollectDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+    static bool ReadMonitor(HMONITOR monitor, dmWindowState::Monitor* out, bool* primary)
     {
         MONITORINFOEXW info = {};
         info.cbSize = sizeof(info);
-        if (GetMonitorInfoW(monitor, &info))
+        if (!GetMonitorInfoW(monitor, &info))
         {
-            Win32Display display = {};
-            display.m_Bounds = ToRect(info.rcMonitor);
-            display.m_Monitor.m_WorkArea = ToRect(info.rcWork);
-            display.m_Monitor.m_NameHash = MonitorNameHash(info.szDevice);
-            display.m_Monitor.m_ScaleX = display.m_Monitor.m_ScaleY = Win32MonitorScale(monitor);
-            dmArray<Win32Display>& displays = *(dmArray<Win32Display>*)data;
+            return false;
+        }
+
+        out->m_WorkArea = ToRect(info.rcWork);
+        out->m_NameHash = MonitorNameHash(info.szDevice);
+        out->m_ScaleX = out->m_ScaleY = Win32MonitorScale(monitor);
+        *primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        return true;
+    }
+
+    bool Win32GetMonitor(const dmWindowState::Rect& client, dmWindowState::Monitor* out)
+    {
+        RECT rect = { client.m_X, client.m_Y, client.m_X + client.m_Width, client.m_Y + client.m_Height };
+        bool primary;
+        return ReadMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY), out, &primary);
+    }
+
+    static BOOL CALLBACK CollectDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+    {
+        dmWindowState::Monitor display = {};
+        bool primary;
+        if (ReadMonitor(monitor, &display, &primary))
+        {
+            dmArray<dmWindowState::Monitor>& displays = *(dmArray<dmWindowState::Monitor>*)data;
             if (displays.Full())
             {
                 displays.OffsetCapacity(4);
             }
 
             displays.Push(display);
-            if (info.dwFlags & MONITORINFOF_PRIMARY)
+            if (primary)
             {
                 displays.Back() = displays[0];
                 displays[0] = display;
@@ -202,7 +220,7 @@ namespace dmPlatform
         return TRUE;
     }
 
-    void Win32GetDisplays(dmArray<Win32Display>& displays)
+    void Win32GetDisplays(dmArray<dmWindowState::Monitor>& displays)
     {
         EnumDisplayMonitors(0, 0, CollectDisplay, (LPARAM)&displays);
     }

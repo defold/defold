@@ -46,6 +46,7 @@ struct dmWindow
     void*                          m_CharData;
     int                            m_Width, m_Height, m_PixelWidth, m_PixelHeight, m_RefreshRate;
     uint32_t                       m_ResizeCallbackCount, m_DispatchDepth, m_OpenGeneration;
+    uint32_t                       m_ResizeGeneration;
     float                          m_Scale, m_Density;
     double                         m_MouseX, m_MouseY, m_Wheel;
     unsigned char                  m_Keys[349], m_Buttons[8];
@@ -75,6 +76,7 @@ namespace dmPlatform
     float   WaylandGetDisplayDensity(const LinuxWayland* wl);
     HWindow LinuxActiveWindow();
     void    LinuxEndWindowDispatch(HWindow window);
+    void    LinuxSetDrawableSize(HWindow window, int width, int height);
     void    LinuxUpdateSize(HWindow window, int width, int height, float scale);
     void    LinuxFocus(HWindow window, bool focused);
     void    LinuxIconify(HWindow window, bool iconified);

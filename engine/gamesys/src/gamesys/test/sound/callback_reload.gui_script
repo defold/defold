@@ -1,0 +1,28 @@
+function init(self)
+    if not self.pending then
+        local data = {}
+        local function stopped(self)
+            self.unexpected = data
+        end
+        self.pending = setmetatable({ callback = stopped, data = data }, { __mode = "v" })
+        sound.play("#sound", { delay = 60 }, stopped)
+        return
+    end
+
+    -- Both plays use the same component, but only the new callback may run.
+    self.id = sound.play("#sound", { delay = 60 }, function(self, id, message)
+        assert(id == hash("sound_stopped") and message.play_id == self.id)
+        self.stopped = true
+    end)
+    sound.stop("#sound")
+end
+
+function update(self, dt)
+    if self.stopped then
+        assert(not self.unexpected, "callback from before GUI reload fired")
+        collectgarbage("collect")
+        assert(self.pending.callback == nil, "GUI reload retained the old callback")
+        assert(self.pending.data == nil, "GUI reload retained the captured data")
+        tests_done = true
+    end
+end

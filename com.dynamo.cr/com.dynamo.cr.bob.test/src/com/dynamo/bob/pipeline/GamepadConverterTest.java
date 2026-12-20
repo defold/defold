@@ -24,6 +24,9 @@ import com.dynamo.input.proto.Input.GamepadModifier;
 import com.dynamo.input.proto.Input.GamepadType;
 import org.junit.Test;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
@@ -137,6 +140,38 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(5, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex());
         assertHasModifier(find(driver, Gamepad.GAMEPAD_LTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_SCALE);
         assertHasModifier(find(driver, Gamepad.GAMEPAD_RTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+    }
+
+    // Exercise both Stratus Duo XInput GUIDs from the shipped database and the separate DirectInput model.
+    @Test
+    public void testWindowsStratusDuoPacketLayouts() throws Exception {
+        String database;
+        try (InputStream stream = GamepadConverterTest.class.getResourceAsStream("/builtins/input/gamecontrollerdb.txt")) {
+            database = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        GamepadMapsRuntime maps = parse(GamepadConverter.convertToRuntimeFormat(database, "x86_64-win32"));
+        for (String guid : new String[] { "03000000381000003014000000000000", "03000000381000003114000000000000" }) {
+            GamepadMapRuntime driver = findByGuid(maps, guid);
+            assertHasModifier(find(driver, Gamepad.GAMEPAD_LTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+            assertHasModifier(find(driver, Gamepad.GAMEPAD_RSTICK_UP), GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+            assertEquals(5, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex());
+
+            // DecodeWin32XInput emits LX, LY, RX, RY, LT, RT. Move one control at a time.
+            assertStratusAxes(driver, new float[] { 0, 0, 0,  0, -1, -1 }, 0, 0, 0);
+            assertStratusAxes(driver, new float[] { 0, 0, 0,  0,  1, -1 }, 1, 0, 0);
+            assertStratusAxes(driver, new float[] { 0, 0, 1,  0, -1, -1 }, 0, 1, 0);
+            assertStratusAxes(driver, new float[] { 0, 0, 0, -1, -1, -1 }, 0, 0, 1);
+            assertMissingInput(driver, Gamepad.GAMEPAD_GUIDE);
+        }
+
+        GamepadMapRuntime direct = findByGuid(maps, "03000000110100003114000000000000");
+        assertEquals(GamepadType.GAMEPAD_TYPE_BUTTON, find(direct, Gamepad.GAMEPAD_LTRIGGER).getType());
+        assertEquals(8, find(direct, Gamepad.GAMEPAD_LTRIGGER).getIndex());
+        assertEquals(GamepadType.GAMEPAD_TYPE_BUTTON, find(direct, Gamepad.GAMEPAD_RTRIGGER).getType());
+        assertEquals(9, find(direct, Gamepad.GAMEPAD_RTRIGGER).getIndex());
+        assertEquals(3, find(direct, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+        assertEquals(4, find(direct, Gamepad.GAMEPAD_RSTICK_UP).getIndex());
     }
 
     @Test
@@ -455,6 +490,22 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         GamepadMapsRuntime.Builder builder = GamepadMapsRuntime.newBuilder();
         com.google.protobuf.TextFormat.merge(textFormat, builder);
         return builder.build();
+    }
+
+    private static void assertStratusAxes(GamepadMapRuntime driver, float[] axes, float trigger, float right, float up) {
+        String mapping = driver.getRawMapping();
+        assertEquals(mapping, trigger, (axes[find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex()] + 1) / 2, 0.0f);
+        assertEquals(mapping, right, axes[find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex()], 0.0f);
+        assertEquals(mapping, up, -axes[find(driver, Gamepad.GAMEPAD_RSTICK_UP).getIndex()], 0.0f);
+    }
+
+    private static GamepadMapRuntime findByGuid(GamepadMapsRuntime maps, String guid) {
+        for (GamepadMapRuntime driver : maps.getMappingsList()) {
+            if (driver.getRawMapping().startsWith(guid + ",")) {
+                return driver;
+            }
+        }
+        throw new AssertionError("Missing gamepad GUID: " + guid);
     }
 
     private static GamepadMapEntry find(GamepadMapRuntime map, Gamepad input) {

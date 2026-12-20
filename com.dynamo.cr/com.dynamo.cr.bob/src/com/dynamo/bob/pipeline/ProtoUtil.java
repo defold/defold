@@ -30,8 +30,7 @@ public class ProtoUtil {
         if (inputContent == null) {
             if (!input.exists()) {
                 throw new CompileExceptionError(input, 0, "Resource does not exist");
-            }
-            else {
+            } else {
                 throw new CompileExceptionError(input, 0, "Resource is empty");
             }
         }

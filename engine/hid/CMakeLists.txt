@@ -46,11 +46,14 @@ elseif(DEFOLD_IS_PRIVATE_VENDOR)
         "${HID_PRIVATE_SRC_DIR}/${TARGET_PLATFORM_OS}/*.mm")
     list(APPEND hid_SOURCES ${_hid_vendor_sources})
 else()
-    file(GLOB _hid_native_sources
-        "${HID_SRC_DIR}/native/*.c"
-        "${HID_SRC_DIR}/native/*.cpp"
-        "${HID_SRC_DIR}/native/*.mm")
-    list(APPEND hid_SOURCES ${_hid_native_sources})
+    list(APPEND hid_SOURCES
+        "${HID_SRC_DIR}/native/hid_native.cpp"
+        "${HID_SRC_DIR}/native/hid_gamepad_driver_platform.cpp")
+    if(TARGET_PLATFORM_OS STREQUAL "win32")
+        list(APPEND hid_SOURCES "${HID_SRC_DIR}/win32/hid_gamepad_driver_win32.cpp")
+    else()
+        list(APPEND hid_SOURCES "${HID_SRC_DIR}/native/hid_gamepad_driver_default.cpp")
+    endif()
     if(TARGET_PLATFORM_OS STREQUAL "android")
         list(APPEND hid_SOURCES "${HID_SRC_DIR}/android/gamepad_android.cpp")
     endif()

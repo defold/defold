@@ -89,11 +89,21 @@ if(TOOLS_IS_DESKTOP)
     target_link_options(launcher PRIVATE /subsystem:windows /entry:mainCRTStartup)
   endif()
 
+  if(TARGET_PLATFORM MATCHES "win32$")
+    defold_add_executable(launcher_console ${TOOLS_LAUNCHER_SOURCES})
+    target_include_directories(launcher_console PRIVATE "${TOOLS_SRC_DIR}/launcher")
+    target_compile_definitions(launcher_console PRIVATE DM_LAUNCHER_CONSOLE)
+    defold_target_link_libraries(launcher_console "${TARGET_PLATFORM}" dlib zip mbedtls profile_null)
+  endif()
+
   defold_add_library(launcherutil STATIC "${TOOLS_SRC_DIR}/launcher/launcher_util.cpp")
   target_include_directories(launcherutil PUBLIC "${TOOLS_SRC_DIR}/launcher")
   defold_target_link_libraries(launcherutil "${TARGET_PLATFORM}" SCOPE PUBLIC dlib zip mbedtls)
 
   set(TOOLS_INSTALL_TARGETS launcher launcherutil)
+  if(TARGET launcher_console)
+    list(APPEND TOOLS_INSTALL_TARGETS launcher_console)
+  endif()
   if(TARGET texc)
     defold_add_executable(texconvert "${TOOLS_SRC_DIR}/texconvert/main.cpp")
     defold_target_link_libraries(texconvert "${TARGET_PLATFORM}"

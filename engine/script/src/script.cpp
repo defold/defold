@@ -104,6 +104,8 @@ namespace dmScript
 
     const char SCRIPT_METATABLE_TYPE_HASH_KEY_NAME[] = "__dmengine_type";
     static const uint32_t SCRIPT_METATABLE_TYPE_HASH_KEY = dmHashBufferNoReverse32(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME, sizeof(SCRIPT_METATABLE_TYPE_HASH_KEY_NAME) - 1);
+    uint32_t TYPE_HASHES[SCRIPT_TYPE_UNKNOWN];
+
     const char SCRIPT_INSTANCE_NAME_GAMEOBJECT[] = "GOScriptInstance";
     const char SCRIPT_INSTANCE_NAME_GUI[] = "GuiScriptInstance";
     const char SCRIPT_INSTANCE_NAME_RENDER[] = "RenderScriptInstance";
@@ -149,6 +151,7 @@ namespace dmScript
     void DeleteContext(HContext context)
     {
         ClearModules(context);
+        FinalizeSys(context->m_LuaState);
         lua_close(context->m_LuaState);
         delete context;
     }
@@ -902,6 +905,23 @@ namespace dmScript
             }
         }
         return result;
+    }
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index)
+    {
+        const uint32_t type_hash = GetUserType(L, index);
+        if (type_hash != 0)
+        {
+            for (uint32_t i = 0; i < SCRIPT_TYPE_UNKNOWN; ++i)
+            {
+                if (type_hash == TYPE_HASHES[i])
+                {
+                    return (ScriptUserType)i;
+                }
+            }
+        }
+
+        return SCRIPT_TYPE_UNKNOWN;
     }
 
     static bool GetMetaFunction(lua_State* L, int index, const char* meta_table_key, size_t meta_table_key_length) {
@@ -1828,13 +1848,9 @@ namespace dmScript
 
     struct LuaCallbackInfo
     {
-        LuaCallbackInfo() : m_L(0), m_ContextTableRef(LUA_NOREF), m_Callback(LUA_NOREF), m_Self(LUA_NOREF) {}
-        lua_State* m_L;
-        int        m_ContextTableRef;
-        int        m_CallbackInfoRef;
-        int        m_Callback;
-        int        m_Self;
-        uint32_t   m_UniqueScriptId;
+        CallbackRef m_Ref;
+        int         m_Self;
+        int         m_CallbackInfoRef;
     };
 
     void PrintStack(lua_State* L)
@@ -1858,7 +1874,18 @@ namespace dmScript
         lua_pop(L, 1);
     }
 
-    LuaCallbackInfo* CreateCallback(lua_State* L, int callback_stack_index)
+    static char CALLBACK_CONTEXT_ID_KEY;
+
+    static uint32_t GetCallbackContextId(lua_State* L)
+    {
+        lua_pushlightuserdata(L, &CALLBACK_CONTEXT_ID_KEY);
+        lua_rawget(L, -2);
+        uint32_t id = lua_isnil(L, -1) ? INVALID_SCRIPT_ID : (uint32_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        return id;
+    }
+
+    static bool CreateCallbackRef(lua_State* L, int callback_stack_index, CallbackRef* cbk, int* self_ref)
     {
         luaL_checktype(L, callback_stack_index, LUA_TFUNCTION);
 
@@ -1871,7 +1898,7 @@ namespace dmScript
         {
             dmLogError("CreateCallback failed: missing %s meta function for instance context table", "INSTANCE_CONTEXT");
             lua_pop(L, 1);
-            return 0x0;
+            return false;
         }
         // [-2] instance
         // [-1] META_GET_INSTANCE_CONTEXT_TABLE_REF()
@@ -1896,7 +1923,7 @@ namespace dmScript
         {
             dmLogError("CreateCallback failed: missing %s meta function for instance context table", "UNIQUE_SCRIPT");
             lua_pop(L, 1);
-            return 0x0;
+            return false;
         }
         // [-2] instance
         // [-1] META_GET_UNIQUE_SCRIPT_ID()
@@ -1923,27 +1950,16 @@ namespace dmScript
         {
             dmLogError("CreateCallback failed: expected context table (LUA_TTABLE), got %s", lua_typename(L, lua_type(L, -1)));
             lua_pop(L, 2);
-            return 0x0;
+            return false;
         }
 
         lua_insert(L, -2);
         // [-2] context table
         // [-1] callback
 
-        LuaCallbackInfo* cbk = (LuaCallbackInfo*)lua_newuserdata(L, sizeof(LuaCallbackInfo));
-        // [-3] context table
-        // [-2] callback
-        // [-1] LuaCallbackInfo
-
         cbk->m_UniqueScriptId = unique_script_id;
         cbk->m_L = GetMainThread(L);
         cbk->m_ContextTableRef = context_table_ref;
-
-        // For the callback ref (that can actually outlive the script instance)
-        // we want to add to the lua debug count
-        cbk->m_CallbackInfoRef = dmScript::Ref(L, LUA_REGISTRYINDEX);
-        // [-2] context table
-        // [-1] callback
 
         // We do not use dmScript::Unref for refs in the context local table as we don't
         // want to count those refs the ref debug count shown in the profiler
@@ -1951,20 +1967,53 @@ namespace dmScript
         cbk->m_Callback = luaL_ref(L, -2);
         // [-1] context table
 
-        GetInstance(L);
-        // [-1] context table
-        // [-2] instance
+        // A GUI reload changes the script id but keeps its context table. Tag the table
+        // once with the first script id so cleanup also detects registry slot reuse.
+        cbk->m_ContextTableId = GetCallbackContextId(L);
+        if (cbk->m_ContextTableId == INVALID_SCRIPT_ID)
+        {
+            cbk->m_ContextTableId = unique_script_id;
+            lua_pushlightuserdata(L, &CALLBACK_CONTEXT_ID_KEY);
+            lua_pushinteger(L, (lua_Integer)unique_script_id);
+            lua_rawset(L, -3);
+        }
 
-        cbk->m_Self = luaL_ref(L, -2);
-        // [-1] context table
-
+        // Message handlers already have the receiving instance.
+        if (self_ref)
+        {
+            GetInstance(L);
+            *self_ref = luaL_ref(L, -2);
+        }
         lua_pop(L, 1);
 
-        return cbk;
-     }
+        return true;
+    }
 
-    static bool IsCallbackInstanceValid(LuaCallbackInfo* cbk)
+    bool CreateCallbackRef(lua_State* L, int callback_stack_index, CallbackRef* cbk)
     {
+        return CreateCallbackRef(L, callback_stack_index, cbk, 0);
+    }
+
+    LuaCallbackInfo* CreateCallback(lua_State* L, int callback_stack_index)
+    {
+        CallbackRef ref;
+        int self_ref;
+        if (!CreateCallbackRef(L, callback_stack_index, &ref, &self_ref))
+        {
+            return 0;
+        }
+
+        // Standalone handles can outlive the script instance. Keep the userdata in the registry.
+        LuaCallbackInfo* cbk = (LuaCallbackInfo*)lua_newuserdata(L, sizeof(LuaCallbackInfo));
+        cbk->m_Ref = ref;
+        cbk->m_Self = self_ref;
+        cbk->m_CallbackInfoRef = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        return cbk;
+    }
+
+    static bool IsCallbackInstanceValid(LuaCallbackInfo* callback)
+    {
+        CallbackRef* cbk = &callback->m_Ref;
         if (cbk->m_UniqueScriptId == INVALID_SCRIPT_ID)
         {
             return false;
@@ -1985,7 +2034,7 @@ namespace dmScript
         }
 
         const int context_table_stack_index = lua_gettop(L);
-        lua_rawgeti(L, context_table_stack_index, cbk->m_Self);
+        lua_rawgeti(L, context_table_stack_index, callback->m_Self);
         // [-3] old instance
         // [-2] context table
         // [-1] instance
@@ -2045,77 +2094,126 @@ namespace dmScript
     bool IsCallbackValid(LuaCallbackInfo* cbk)
     {
         if (cbk == NULL ||
-            cbk->m_L == NULL ||
-            cbk->m_ContextTableRef == LUA_NOREF ||
             cbk->m_CallbackInfoRef == LUA_NOREF ||
-            cbk->m_Callback == LUA_NOREF ||
+            cbk->m_Ref.m_L == NULL ||
+            cbk->m_Ref.m_ContextTableRef == LUA_NOREF ||
+            cbk->m_Ref.m_Callback == LUA_NOREF ||
             cbk->m_Self == LUA_NOREF ||
-            cbk->m_UniqueScriptId == INVALID_SCRIPT_ID)
+            cbk->m_Ref.m_UniqueScriptId == INVALID_SCRIPT_ID)
         {
             return false;
         }
+
         if (IsCallbackInstanceValid(cbk))
         {
             return true;
         }
-        cbk->m_UniqueScriptId = INVALID_SCRIPT_ID;
+
+        cbk->m_Ref.m_UniqueScriptId = INVALID_SCRIPT_ID;
         return false;
     }
 
     lua_State* GetCallbackLuaContext(LuaCallbackInfo* cbk)
     {
-        return cbk ? cbk->m_L : 0;
+        return cbk ? cbk->m_Ref.m_L : 0;
     }
 
-    void DestroyCallback(LuaCallbackInfo* cbk)
+    static void DestroyCallbackRef(CallbackRef* cbk, int self_ref)
     {
         lua_State* L = cbk->m_L;
         DM_LUA_STACK_CHECK(L, 0);
 
-        if(cbk->m_ContextTableRef != LUA_NOREF)
+        lua_rawgeti(L, LUA_REGISTRYINDEX, cbk->m_ContextTableRef);
+        if (lua_istable(L, -1) && GetCallbackContextId(L) == cbk->m_ContextTableId)
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, cbk->m_ContextTableRef);
-            if (lua_type(L, -1) == LUA_TTABLE)
-            {
-                if (IsCallbackInstanceValid(cbk))
-                {
-                    // We do not use dmScript::Unref for refs in the context local table as we don't
-                    // want to count those refs the ref debug count shown in the profiler
-                    luaL_unref(L, -1, cbk->m_Self);
-                    luaL_unref(L, -1, cbk->m_Callback);
-                }
-                else
-                {
-                    cbk->m_UniqueScriptId = INVALID_SCRIPT_ID;
-                }
-            }
-            
-            // For the callback (that can actually outlive the script instance)
-            // we want to add to the lua debug count
-            if (cbk->m_CallbackInfoRef != LUA_NOREF)
-            {
-                dmScript::Unref(L, LUA_REGISTRYINDEX, cbk->m_CallbackInfoRef);
-            }
-            lua_pop(L, 1);
-
-            cbk->m_Self = LUA_NOREF;
-            cbk->m_Callback = LUA_NOREF;
-            cbk->m_CallbackInfoRef = LUA_NOREF;
-            cbk->m_ContextTableRef = LUA_NOREF;
-            cbk->m_UniqueScriptId = INVALID_SCRIPT_ID;
-            return;
+            luaL_unref(L, -1, self_ref);
+            luaL_unref(L, -1, cbk->m_Callback);
         }
-        else
+
+        lua_pop(L, 1);
+
+        cbk->m_Callback = LUA_NOREF;
+        cbk->m_ContextTableRef = LUA_NOREF;
+        cbk->m_ContextTableId = INVALID_SCRIPT_ID;
+        cbk->m_UniqueScriptId = INVALID_SCRIPT_ID;
+    }
+
+    void DestroyCallbackRef(CallbackRef* cbk)
+    {
+        // A delivered message has already transferred its only reference to the handler.
+        if (cbk->m_Callback != LUA_NOREF)
         {
-            dmLogWarning("Failed to unregister callback (it was not registered)");
+            DestroyCallbackRef(cbk, LUA_NOREF);
         }
     }
 
-    bool SetupCallback(LuaCallbackInfo* cbk)
+    void DestroyCallback(LuaCallbackInfo* cbk)
     {
+        if (cbk->m_CallbackInfoRef == LUA_NOREF)
+        {
+            dmLogWarning("Failed to unregister callback (it was not registered)");
+            return;
+        }
+
+        DestroyCallbackRef(&cbk->m_Ref, cbk->m_Self);
+        cbk->m_Self = LUA_NOREF;
+        int ref = cbk->m_CallbackInfoRef;
+        cbk->m_CallbackInfoRef = LUA_NOREF;
+        dmScript::Unref(cbk->m_Ref.m_L, LUA_REGISTRYINDEX, ref);
+    }
+
+    // Ordinary message callbacks use a numeric instance reference in m_UserData2.
+    // This tag identifies a callback that also tracks the originating script instance.
+    static char g_MessageCallbackTag;
+
+    static CallbackRef* GetMessageCallback(dmMessage::Message* message)
+    {
+        return (CallbackRef*)(message->m_Data + message->m_UserData1);
+    }
+
+    static void DestroyMessageCallback(dmMessage::Message* message)
+    {
+        DestroyCallbackRef(GetMessageCallback(message));
+    }
+
+    dmMessage::Result PostCallbackMessage(const dmMessage::URL* sender, const dmMessage::URL* receiver, dmhash_t id, const CallbackRef* callback, const dmDDF::Descriptor* descriptor, const void* data, uint32_t size)
+    {
+        // Post copies the payload, so retain the offset of the callback in the copy.
+        uintptr_t offset = (const uint8_t*)callback - (const uint8_t*)data;
+        assert(offset <= size && sizeof(*callback) <= size - offset);
+        return dmMessage::Post(sender, receiver, id, offset, (uintptr_t)&g_MessageCallbackTag, (uintptr_t)descriptor, data, size, DestroyMessageCallback);
+    }
+
+    int TakeMessageCallback(dmMessage::Message* message, uint32_t script_id)
+    {
+        if (message->m_UserData2 == MESSAGE_SKIP_SCRIPT)
+        {
+            return LUA_NOREF;
+        }
+
+        if (message->m_UserData2 != (uintptr_t)&g_MessageCallbackTag)
+        {
+            return (int)message->m_UserData2 + LUA_NOREF;
+        }
+
+        CallbackRef* callback = GetMessageCallback(message);
+        if (callback->m_UniqueScriptId != script_id)
+        {
+            return LUA_NOREF;
+        }
+
+        // The script handler releases this reference before invoking the function.
+        int ref = callback->m_Callback;
+        callback->m_Callback = LUA_NOREF;
+        return ref;
+    }
+
+    bool SetupCallback(LuaCallbackInfo* callback)
+    {
+        CallbackRef* cbk = &callback->m_Ref;
         lua_State* L = cbk->m_L;
         int top = lua_gettop(L);
-        if(cbk->m_CallbackInfoRef == LUA_NOREF)
+        if (callback->m_CallbackInfoRef == LUA_NOREF)
         {
             dmLogWarning("Failed to invoke callback (it was not registered)");
             assert(top == lua_gettop(L));
@@ -2150,7 +2248,7 @@ namespace dmScript
             return false;
         }
 
-        lua_rawgeti(L, context_table_stack_index, cbk->m_Self); // Setup self (the script instance)
+        lua_rawgeti(L, context_table_stack_index, callback->m_Self); // Setup self (the script instance)
         // [-4] old instance
         // [-3] context table
         // [-2] callback
@@ -2214,7 +2312,7 @@ namespace dmScript
 
     void TeardownCallback(LuaCallbackInfo* cbk)
     {
-        lua_State* L = cbk->m_L;
+        lua_State* L = cbk->m_Ref.m_L;
         // [-2] old instance
         // [-1] context table
         lua_pop(L, 1);
@@ -2224,7 +2322,7 @@ namespace dmScript
 
     bool InvokeCallback(LuaCallbackInfo* cbk, LuaCallbackUserFn fn, void* user_context)
     {
-        lua_State* L = cbk->m_L;
+        lua_State* L = cbk->m_Ref.m_L;
         DM_LUA_STACK_CHECK(L, 0);
 
         if (!SetupCallback(cbk)) {

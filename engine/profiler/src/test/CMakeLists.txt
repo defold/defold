@@ -18,8 +18,9 @@ endif()
 defold_target_link_libraries(test_profilerext_null "${TARGET_PLATFORM}"
   testmain
   dlib
+  profile_null
   profilerext_null)
-defold_register_test_target(test_profilerext_null OFF "${PROFILER_ROOT}")
+defold_register_test_target(test_profilerext_null ON "${PROFILER_ROOT}")
 
 set(PROFILER_RENDER_EXPORTS GraphicsAdapterNull)
 set(PROFILER_RENDER_EXPORT_FILE "${CMAKE_CURRENT_BINARY_DIR}/profiler_render_exported_symbols.cpp")

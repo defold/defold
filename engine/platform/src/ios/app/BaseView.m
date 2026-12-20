@@ -228,10 +228,48 @@ NSString *const FAKE_STRING = @"Abcd";
 {
 }
 
+// A portrait overlay can leave the root view with portrait insets after
+// its window returns to landscape. Check once after the last dismissal.
+- (void)checkSafeAreaAfterDismissal
+{
+    UIWindow* window = self.window;
+    UIViewController* controller = window.rootViewController;
+    if (!window || controller.presentedViewController || controller.transitionCoordinator)
+    {
+        return;
+    }
+
+    _safeAreaCheckPending = NO;
+    UIView* root = controller.viewIfLoaded;
+    if (window != g_ApplicationWindow || controller != (UIViewController*)g_ApplicationDelegate.viewController ||
+        self.superview != root || !CGAffineTransformIsIdentity(root.transform) || !CGAffineTransformIsIdentity(self.transform) ||
+        !UIInterfaceOrientationIsLandscape(window.windowScene.interfaceOrientation) ||
+        !CGRectEqualToRect(root.frame, window.bounds) || !CGRectEqualToRect(self.frame, root.bounds) ||
+        !UIEdgeInsetsEqualToEdgeInsets(controller.additionalSafeAreaInsets, UIEdgeInsetsZero))
+    {
+        return;
+    }
+
+    UIEdgeInsets insets = root.safeAreaInsets;
+    UIEdgeInsets expected = window.safeAreaInsets;
+    if (insets.top > expected.top && insets.left == 0 && insets.right == 0 && (expected.left > 0 || expected.right > 0))
+    {
+        // A layout pass alone leaves the insets stale. Changing the margin
+        // makes UIKit recalculate them. Restore it before the renderer lays out.
+        controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
+        controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    }
+}
+
 - (void)newFrame
 {
     if (!dmNativeOSIsSceneActive() || dmNativeWin.iconified)
         return;
+
+    if (_safeAreaCheckPending)
+    {
+        [self checkSafeAreaAfterDismissal];
+    }
 
     countDown--;
 
@@ -617,6 +655,10 @@ NSString *const FAKE_STRING = @"Abcd";
 {
     [super safeAreaInsetsDidChange];
     self.safeAreaChanged = YES;
+    if (g_ApplicationWindow.rootViewController.presentedViewController)
+    {
+        _safeAreaCheckPending = YES;
+    }
 }
 
 - (void)dealloc

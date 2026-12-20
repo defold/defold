@@ -83,6 +83,11 @@ def cases(full, rich):
     # the exact prebaked curve payload exported by Fontc, including magnification.
     for source in VECTOR_SOURCES:
         add(source, True, 'face_only', outline_alpha=0, outline=0)
+        # Bottom-center pixel (x, y, area covered) sampled from the font outlines
+        # independently of Defold. See data/reference/README.md for the geometry.
+        bottom_edge = (33, 44, .3373) if source.startswith('ttf') else (30, 46, .3465)
+        add(source, True, 'round_edge', text='O', size=24, outline_alpha=0, outline=0, bottom_edge=bottom_edge,
+            description='Verifies that a scaled O retains antialiasing below its rounded outline (#14000).')
         add(source, True, 'effects', shadow_alpha=1, shadow_blur=2, shadow_x=6, shadow_y=-6)
         add(source, True, 'scaled', text='Example', size=80, outline_alpha=0, outline=0)
         add(source, True, 'depth_overlap', text='Depth', size=80, outline_alpha=0, outline=0)
@@ -337,6 +342,17 @@ def compare_case(actual_path: Path | str, expected_path: Path | str, case: dict,
             else:
                 _copy_file(source, destination / name)
                 result["paths"][key] = name
+        if 'bottom_edge' in case and actual_path.is_file():
+            # A clipped reference must not hide lost coverage on the last row.
+            x, y, expected_coverage = case['bottom_edge']
+            with Image.open(actual_path) as actual:
+                if x >= actual.width or y >= actual.height:
+                    raise ValueError('Vector edge sample lies outside the capture')
+                coverage = _rgb(actual, _background(case)).convert('L').getpixel((x, y)) / 255.0
+            result['bottom_edge_coverage'] = coverage
+            result['display_zoom'] = 4
+            if abs(coverage - expected_coverage) > .05:
+                edge_failures.append(f'Vector bottom edge at ({x}, {y}) covers {coverage:.1%}, expected {expected_coverage:.1%} ± 5 percentage points')
         if case.get('edge_scale') and actual_path.is_file():
             # A matching baseline with the same broken edge must never pass.
             with Image.open(actual_path) as actual:
@@ -859,6 +875,7 @@ def build_reports(images, output, binaries, generation_results):
     expected=[]
     results=[]
     executables={}
+    backend=None
     for full,rich in ((False,False),(False,True),(True,False),(True,True)):
         configuration=('full' if full else 'legacy')+('-rich' if rich else '-plain')
         binary=binaries.get(configuration,'test_font_bitmap_gen'+('_skribidi' if full else '')+('' if rich else '_plain'))
@@ -889,7 +906,16 @@ def build_reports(images, output, binaries, generation_results):
                 FONT_ROOT/'src/test/data/reference'/('alignment' if 'pivot' in case else configuration)/(name+'.png'),case,output/'comparisons'/case['id'])
             result['executed']=(images/configuration/(name+'.png')).is_file()
             data=images/configuration/(name+'.json')
-            if data.exists(): result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
+            if data.exists():
+                result['extra_artifacts']={'glyph_vertex_data':str(data.resolve())}
+                try:
+                    metadata = json.loads(data.read_text(encoding="utf-8"))
+                    if not isinstance(metadata, dict):
+                        raise ValueError("expected a JSON object")
+                    backend = backend or metadata.get('backend')
+                except (OSError, ValueError) as error:
+                    result['status'] = 'error'
+                    result['reason'] = f"Invalid capture metadata {data.name}: {error}"
             if generation_results:
                 status=images/(configuration+'.exit-code'); log=images/(configuration+'.log')
                 result['logs']=log.read_text(errors='replace', encoding="utf-8") if log.exists() else 'No generation log'
@@ -897,7 +923,7 @@ def build_reports(images, output, binaries, generation_results):
                     result['status']='error';result['reason']='Native assertions/generation failed; '+result['reason']
             if result['status'] in ('fail', 'error'):print(f"{case['id']}: {result['reason']}\nReproduce: {command}")
             results.append(result)
-    return build_report(results,output,dict(title='Font library rendering tests',source='current',backend='opengl',
+    return build_report(results,output,dict(title='Font library rendering tests',source='current',backend=backend,
         expected_cases=expected,executables=executables,stable_case_paths=True,
         scope='Font generation, glyph-bank providers, layout, production Vector vertex/cache backend and shaders. No engine or project.',
         reference_policy='Rendered references require review; old raw-distance-field images are not equivalent.'))

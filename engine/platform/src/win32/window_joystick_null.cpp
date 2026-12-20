@@ -12,20 +12,13 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "fontviewer_input.h"
-#include <platform/platform_window_linux.h>
+#include "../platform_window_win32.h"
 
-void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length)
+namespace dmPlatform
 {
-    dmPlatform::SetLinuxClipboard(window, text, text_length);
-}
+    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t)
+    {
+        return 0;
+    }
 
-void FontViewerSetLinkCursor(HWindow window, bool link_cursor)
-{
-    dmPlatform::SetLinuxLinkCursor(window, link_cursor);
-}
-
-void FontViewerDestroyLinkCursor(HWindow window)
-{
-    dmPlatform::SetLinuxLinkCursor(window, false);
 }

@@ -161,7 +161,8 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-ma
   endif()
   # Match the graphics image suite: hosted GPU execution is Linux/Vulkan only.
   set(_gltf_run_tests ON)
-  if(DEFINED ENV{GITHUB_ACTIONS} AND NOT TARGET_PLATFORM MATCHES "linux$")
+  # System X11 and GPU drivers do not maintain MSAN shadow memory.
+  if(WITH_MSAN OR (DEFINED ENV{GITHUB_ACTIONS} AND NOT TARGET_PLATFORM MATCHES "linux$"))
     set(_gltf_run_tests OFF)
   endif()
   set(_gltf_test_environment)

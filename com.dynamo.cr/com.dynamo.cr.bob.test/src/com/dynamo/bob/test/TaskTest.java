@@ -42,8 +42,8 @@ public class TaskTest {
     @Test
     public void testUnflaggedAndUnknownOutputs() {
         Task task = Task.newBuilder(null)
-                .addOutput(fileSystem.get("build/plain"))
-                .build();
+                    .addOutput(fileSystem.get("build/plain"))
+                    .build();
 
         assertEquals(Set.of(), task.getOutputFlags(0));
         assertEquals(Set.of(), task.getOutputFlags(fileSystem.get("build/plain")));
@@ -87,8 +87,8 @@ public class TaskTest {
         assertNotSame(first, second);
         Task.TaskBuilder<Void> builder = new Task.TaskBuilder<>(null);
         builder.addOutput(first, OutputFlags.ENCRYPTED)
-                .addOutput(fileSystem.get("build/other"), OutputFlags.ENCRYPTED)
-                .addOutput(second, OutputFlags.UNCOMPRESSED);
+            .addOutput(fileSystem.get("build/other"), OutputFlags.ENCRYPTED)
+            .addOutput(second, OutputFlags.UNCOMPRESSED);
         Task task = builder.build();
 
         assertEquals(Set.of(OutputFlags.UNCOMPRESSED), task.getOutputFlags(first));
@@ -116,9 +116,9 @@ public class TaskTest {
     @Test
     public void testOutputFlagsAreImmutable() {
         Task task = Task.newBuilder(null)
-                .addOutput(fileSystem.get("build/plain"))
-                .addOutput(fileSystem.get("build/encrypted"), OutputFlags.ENCRYPTED)
-                .build();
+                    .addOutput(fileSystem.get("build/plain"))
+                    .addOutput(fileSystem.get("build/encrypted"), OutputFlags.ENCRYPTED)
+                    .build();
 
         for (int i = 0; i < 2; ++i) {
             try {

@@ -22,7 +22,7 @@ public class GltfMeshResource extends GltfResource {
     private final int vertexCount;
 
     GltfMeshResource(IFileSystem fileSystem, IResource sourceResource,
-                     GltfContainer.MeshMetadata mesh) {
+            GltfContainer.MeshMetadata mesh) {
         super(fileSystem, sourceResource, mesh.resourcePath().substring(1), Kind.MESH,
                 mesh.index(), mesh.name(), mesh.content().toByteArray());
         this.nameGenerated = mesh.nameGenerated();

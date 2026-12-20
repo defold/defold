@@ -19,6 +19,7 @@
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include "../window.hpp"
+#include "../window_desktop.h"
 #include "../platform_app.h"
 
 #if defined(ANDROID)
@@ -178,6 +179,20 @@ TEST_F(dmPlatformTest, NativeWindowUnavailable)
     ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Type);
     ASSERT_EQ(0U, identity.m_Id);
 }
+
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+// A headless window accepts desktop operations without accessing the system clipboard or changing its state.
+TEST_F(dmPlatformTest, DesktopOperationsOnNullWindow)
+{
+    const char text[] = { 't', 'e', 'x', 't' };
+    dmPlatform::SetClipboardText(m_Window, text, sizeof(text));
+    dmPlatform::SetCursorShape(m_Window, dmPlatform::CURSOR_SHAPE_HAND);
+    EXPECT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    WindowClose(m_Window);
+    dmPlatform::SetClipboardText(m_Window, text, sizeof(text));
+    EXPECT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+}
+#endif
 
 // Reporting dimensions does not imply resize support; closed windows never support resizing.
 TEST_F(dmPlatformTest, WindowResizeSupport)
