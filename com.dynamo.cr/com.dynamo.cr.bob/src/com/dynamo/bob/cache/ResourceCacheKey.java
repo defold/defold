@@ -24,21 +24,21 @@ import java.security.NoSuchAlgorithmException;
 
 public class ResourceCacheKey {
 
-	/**
-	 * Calculate the key to use when caching a resource.
-	 * The key is created from the task used which created the resource and the
-	 * bytes of the resource path.
-	 * @param taskSignature The task which created the resource
-	 * @param resource The resource to calculate cache key for
-	 * @return The cache key as a hex string
-	 */
-	public static String calculate(byte[] taskSignature, IResource resource) throws RuntimeException, IOException, NoSuchAlgorithmException {
-		MessageDigest digest = MessageDigest.getInstance("SHA1");
+    /**
+     * Calculate the key to use when caching a resource.
+     * The key is created from the task used which created the resource and the
+     * bytes of the resource path.
+     * @param taskSignature The task which created the resource
+     * @param resource The resource to calculate cache key for
+     * @return The cache key as a hex string
+     */
+    public static String calculate(byte[] taskSignature, IResource resource) throws RuntimeException, IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA1");
         digest.update(taskSignature);
-		digest.update(EngineVersion.sha1.getBytes());
-		digest.update(resource.getPath().getBytes());
-		byte[] key = digest.digest();
-		// byte digest to hex string
-		return new BigInteger(1, key).toString(16);
-	}
+        digest.update(EngineVersion.sha1.getBytes());
+        digest.update(resource.getPath().getBytes());
+        byte[] key = digest.digest();
+        // byte digest to hex string
+        return new BigInteger(1, key).toString(16);
+    }
 }

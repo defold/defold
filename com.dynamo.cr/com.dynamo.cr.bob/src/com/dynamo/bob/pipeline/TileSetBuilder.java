@@ -53,9 +53,9 @@ public class TileSetBuilder extends ProtoBuilder<TileSet.Builder> {
         IResource collision = this.project.getResource(collisionPath);
         if (image.exists() || collision.exists()) {
             TaskBuilder taskBuilder = Task.newBuilder(this)
-                    .setName(params.name())
-                    .addInput(input)
-                    .addOutput(input.changeExt(params.outExt()));
+                        .setName(params.name())
+                        .addInput(input)
+                        .addOutput(input.changeExt(params.outExt()));
             String texturePath = String.format("%s__%s_tilesource.%s", FilenameUtils.getPath(input.getPath()),
                     FilenameUtils.getBaseName(input.getPath()), "texturec");
             taskBuilder.addOutput(this.project.getResource(texturePath).output());
@@ -84,10 +84,10 @@ public class TileSetBuilder extends ProtoBuilder<TileSet.Builder> {
 
     @Override
     public void build(Task task) throws CompileExceptionError,
-            IOException {
+    IOException {
 
         TextureProfile texProfile = TextureUtil.getTextureProfileByPath(task.lastInput(), task.firstInput().getPath());
-        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile!=null?texProfile.getName():"<none>");
+        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile != null ? texProfile.getName() : "<none>");
 
         TileSet.Builder builder = getSrcBuilder(task.firstInput());
         TileSet tileSet = builder.build();

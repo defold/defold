@@ -39,7 +39,7 @@ import com.dynamo.gamesys.proto.BufferProto.StreamDesc;
 import com.dynamo.gamesys.proto.BufferProto.ValueType;
 
 
-@BuilderParams(name="Buffer", inExts=".buffer", outExt=".bufferc")
+@BuilderParams(name = "Buffer", inExts = ".buffer", outExt = ".bufferc")
 public class BufferBuilder extends Builder {
 
     public static final int FORMAT_VERSION = 1;
@@ -80,7 +80,7 @@ public class BufferBuilder extends Builder {
         int dataCount = dataNode.size();
         Integer[] out = new Integer[dataCount];
         for (int i = 0; i < dataCount; ++i) {
-            out[i] = (int)dataNode.get(i).asDouble();
+            out[i] = (int) dataNode.get(i).asDouble();
         }
         return out;
     }
@@ -89,7 +89,7 @@ public class BufferBuilder extends Builder {
         int dataCount = dataNode.size();
         Long[] out = new Long[dataCount];
         for (int i = 0; i < dataCount; ++i) {
-            out[i] = (long)dataNode.get(i).asDouble();
+            out[i] = (long) dataNode.get(i).asDouble();
         }
         return out;
     }
@@ -98,7 +98,7 @@ public class BufferBuilder extends Builder {
         int dataCount = dataNode.size();
         Float[] out = new Float[dataCount];
         for (int i = 0; i < dataCount; ++i) {
-            out[i] = (float)dataNode.get(i).asDouble();
+            out[i] = (float) dataNode.get(i).asDouble();
         }
         return out;
     }
@@ -123,8 +123,7 @@ public class BufferBuilder extends Builder {
         builder.addAllF(Arrays.asList(fillFloatArray(builder, dataNode)));
     }
 
-    static void fillData(StreamDesc.Builder builder, JsonNode dataNode, ValueType type)
-    {
+    static void fillData(StreamDesc.Builder builder, JsonNode dataNode, ValueType type) {
         switch (type) {
             case VALUE_TYPE_INT8:
             case VALUE_TYPE_INT16:
@@ -175,15 +174,24 @@ public class BufferBuilder extends Builder {
 
     private static void putValue(ByteBuffer out, int offset, StreamDesc stream, int index) {
         switch (stream.getValueType()) {
-            case VALUE_TYPE_UINT8: out.put(offset, (byte) stream.getUi(index)); break;
-            case VALUE_TYPE_INT8: out.put(offset, (byte) stream.getI(index)); break;
-            case VALUE_TYPE_UINT16: out.putShort(offset, (short) stream.getUi(index)); break;
-            case VALUE_TYPE_INT16: out.putShort(offset, (short) stream.getI(index)); break;
-            case VALUE_TYPE_UINT32: out.putInt(offset, stream.getUi(index)); break;
-            case VALUE_TYPE_INT32: out.putInt(offset, stream.getI(index)); break;
-            case VALUE_TYPE_UINT64: out.putLong(offset, stream.getUi64(index)); break;
-            case VALUE_TYPE_INT64: out.putLong(offset, stream.getI64(index)); break;
-            case VALUE_TYPE_FLOAT32: out.putFloat(offset, stream.getF(index)); break;
+            case VALUE_TYPE_UINT8: out.put(offset, (byte) stream.getUi(index));
+                break;
+            case VALUE_TYPE_INT8: out.put(offset, (byte) stream.getI(index));
+                break;
+            case VALUE_TYPE_UINT16: out.putShort(offset, (short) stream.getUi(index));
+                break;
+            case VALUE_TYPE_INT16: out.putShort(offset, (short) stream.getI(index));
+                break;
+            case VALUE_TYPE_UINT32: out.putInt(offset, stream.getUi(index));
+                break;
+            case VALUE_TYPE_INT32: out.putInt(offset, stream.getI(index));
+                break;
+            case VALUE_TYPE_UINT64: out.putLong(offset, stream.getUi64(index));
+                break;
+            case VALUE_TYPE_INT64: out.putLong(offset, stream.getI64(index));
+                break;
+            case VALUE_TYPE_FLOAT32: out.putFloat(offset, stream.getF(index));
+                break;
         }
     }
 

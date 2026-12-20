@@ -14,7 +14,8 @@
 
 (ns editor.shaders
   (:require [editor.gl.shader :as shader]
-            [editor.graphics.types :as graphics.types]))
+            [editor.graphics.types :as graphics.types]
+            [util.coll :as coll]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -23,14 +24,28 @@
   {:post [(graphics.types/vertex-description? %)]}
   (::vertex-description editor-shader))
 
-(defn- with-vertex-description [shader]
-  (let [attribute-reflection-infos (shader/attribute-reflection-infos shader)
-        vertex-description (graphics.types/make-vertex-description attribute-reflection-infos)]
-    (assoc shader ::vertex-description vertex-description)))
+(defn- editor-shader
+  "Creates a classpath shader with a vertex description.
 
-(defn- editor-shader [opts & shader-paths]
-  (with-vertex-description
-    (apply shader/classpath-shader opts shader-paths)))
+  The optional :attributes map is keyed by GLSL attribute name. Each entry
+  can override :data-type and :normalize for the vertex data while preserving
+  the shader's reflected input type, location and component count."
+  [{:keys [attributes] :as opts} & shader-paths]
+  (let [shader-opts (dissoc opts :attributes)
+        shader (apply shader/classpath-shader shader-opts shader-paths)
+        attribute-reflection-infos (shader/attribute-reflection-infos shader)]
+    (doseq [[attribute-name settings] attributes]
+      (assert (coll/any? #(= attribute-name (:name %)) attribute-reflection-infos))
+      (assert (coll/every? #{:data-type :normalize} (coll/keys settings))))
+    (let [attribute-infos
+          (if-not attributes
+            attribute-reflection-infos
+            (mapv #(coll/merge % (get attributes (:name %)))
+                  attribute-reflection-infos))
+
+          vertex-description
+          (graphics.types/make-vertex-description attribute-infos)]
+      (assoc shader ::vertex-description vertex-description))))
 
 (def basic-color-local-space
   (editor-shader
@@ -185,9 +200,14 @@
     "shaders/scene-shape.vp"
     "shaders/uniform-color.fp"))
 
+(def ^:private selection-attributes
+  {"id_color" {:data-type :type-unsigned-byte
+               :normalize true}})
+
 (def selection-attribute-local-space
   (editor-shader
     {:coordinate-space :coordinate-space-local
+     :attributes selection-attributes
      :uniforms {"mtx_world_view_proj" :world-view-proj}}
     "shaders/selection-attribute.vp"
     "shaders/selection-attribute.fp"))
@@ -195,6 +215,7 @@
 (def selection-attribute-world-space
   (editor-shader
     {:coordinate-space :coordinate-space-world
+     :attributes selection-attributes
      :uniforms {"mtx_world_view_proj" :view-proj}}
     "shaders/selection-attribute.vp"
     "shaders/selection-attribute.fp"))
@@ -202,6 +223,7 @@
 (def selection-attribute-paged-local-space
   (editor-shader
     {:coordinate-space :coordinate-space-local
+     :attributes selection-attributes
      :max-page-count shader/max-array-samplers
      :uniforms {"mtx_world_view_proj" :world-view-proj}}
     "shaders/selection-attribute-paged.vp"
@@ -210,6 +232,7 @@
 (def selection-attribute-paged-world-space
   (editor-shader
     {:coordinate-space :coordinate-space-world
+     :attributes selection-attributes
      :max-page-count shader/max-array-samplers
      :uniforms {"mtx_world_view_proj" :view-proj}}
     "shaders/selection-attribute-paged.vp"
@@ -226,6 +249,7 @@
 (def selection-instance-local-space
   (editor-shader
     {:coordinate-space :coordinate-space-local
+     :attributes selection-attributes
      :uniforms {"mtx_view_proj" :view-proj}}
     "shaders/selection-instance.vp"
     "shaders/selection-instance.fp"))
@@ -233,6 +257,7 @@
 (def selection-instance-paged-local-space
   (editor-shader
     {:coordinate-space :coordinate-space-local
+     :attributes selection-attributes
      :max-page-count shader/max-array-samplers
      :uniforms {"mtx_view_proj" :view-proj}}
     "shaders/selection-instance-paged.vp"

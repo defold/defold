@@ -195,6 +195,8 @@ namespace dmRender
         uint32_t                        m_ShaderProgramDescSize;
         uint32_t                        m_MaxCharacters;
         uint32_t                        m_MaxBatches;
+        /// Curve bands per axis for vector font glyphs, 1-32. Defaults to 8.
+        uint32_t                        m_VectorFontBands;
         uint32_t                        m_CommandBufferSize;
         /// Max debug vertex count
         /// NOTE: This is per debug-type and not the total sum
@@ -458,6 +460,9 @@ namespace dmRender
     void                    OnReloadRenderScriptInstance(HRenderScriptInstance render_script_instance);
 
     // Material
+    uint32_t                        GetMaterialVertexLayoutVersion(HMaterial material);
+    // Replace program-dependent state while preserving handles already recorded in render commands.
+    bool                            ReloadMaterial(HMaterial material, dmGraphics::HProgram program);
     dmGraphics::HProgram            GetMaterialProgram(HMaterial material);
     void                            SetMaterialProgramConstantType(HMaterial material, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type);
     bool                            GetMaterialProgramConstant(HMaterial, dmhash_t name_hash, HConstant& out_value);

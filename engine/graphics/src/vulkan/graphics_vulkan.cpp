@@ -65,7 +65,6 @@ namespace dmGraphics
     VulkanContext* g_VulkanContext = 0;
 
     static VulkanTexture* VulkanNewTextureInternal(const TextureCreationParams& params);
-    static void           VulkanDeleteTextureInternal(VulkanTexture* texture);
     static void           VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params);
     static void           VulkanSetTextureParamsInternal(VulkanContext* context, VulkanTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy);
     static void           CopyToTexture(VulkanContext* context, const TextureParams& params, bool useStageBuffer, uint32_t texDataSize, void* texDataPtr, VulkanTexture* textureOut);
@@ -6173,9 +6172,18 @@ namespace dmGraphics
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, texture, ASSET_TYPE_TEXTURE);
     }
 
-    static void VulkanDeleteTextureInternal(VulkanTexture* texture)
+    // Called with the asset mutex held. Keep both the handle and the CPU object
+    // valid until the last worker and its completion callback have finished.
+    static void VulkanDeleteTextureInternal(VulkanContext* context, HTexture handle, VulkanTexture* texture)
     {
-        DestroyResourceDeferred(g_VulkanContext, texture);
+        if (texture && texture->m_AsyncUploadCount)
+        {
+            texture->m_DeleteRequested = 1;
+            return;
+        }
+
+        DestroyResourceDeferred(context, texture);
+        context->m_BaseContext.m_AssetHandleContainer.Release(handle);
         delete texture;
     }
 
@@ -6183,8 +6191,7 @@ namespace dmGraphics
     {
         VulkanContext* context = (VulkanContext*)_context;
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        VulkanDeleteTextureInternal(GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture));
-        context->m_BaseContext.m_AssetHandleContainer.Release(texture);
+        VulkanDeleteTextureInternal(context, texture, GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture));
     }
 
     static bool UseTextureStagingBuffer(VkFormat format)
@@ -6813,27 +6820,28 @@ namespace dmGraphics
         VulkanSetTextureInternal(context, tex, params);
     }
 
+    // Serialized with submission so clearing one mip preserves any newly queued mips.
+    static void ClearPendingMip(VulkanTexture* texture, uint32_t mip)
+    {
+        int32_t state = dmAtomicGet32(&texture->m_Base.m_DataState);
+        dmAtomicStore32(&texture->m_Base.m_DataState, state & ~(1u << mip));
+    }
+
     static int AsyncProcessCallback(HJobContext, HJob job, void* _context, void* data)
     {
         VulkanContext* context     = (VulkanContext*) _context;
         uint16_t param_array_index = (uint16_t) (size_t) data;
         SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
 
-        if (dmAtomicGet32(&context->m_DeleteContextRequested))
-        {
-            return 0;
-        }
-
         VulkanTexture* tex;
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, ap.m_Texture);
-        }
-
-        // Texture might have been deleted before the job thread has started processing this job.
-        if (tex == NULL)
-        {
-            return 0;
+            if (dmAtomicGet32(&context->m_DeleteContextRequested) || tex->m_DeleteRequested)
+            {
+                ClearPendingMip(tex, ap.m_Params.m_MipMap);
+                return 0;
+            }
         }
 
         // Async texture uploading
@@ -6898,9 +6906,8 @@ namespace dmGraphics
             delete[] temp_data;
         }
 
-        int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
-        data_state &= ~(1<<ap.m_Params.m_MipMap);
-        dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
+        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        ClearPendingMip(tex, ap.m_Params.m_MipMap);
 
         return 0;
     }
@@ -6913,12 +6920,35 @@ namespace dmGraphics
         return 0;
     }
 
+    // Called on thread where we update (which should be the main thread)
+    static void AsyncCompleteCallback(HJobContext, HJob job, JobSystemStatus status, void* _context, void* data, int result)
+    {
+        VulkanContext* context     = (VulkanContext*) _context;
+        uint16_t param_array_index = (uint16_t) (size_t) data;
+        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
+
+        if (ap.m_Callback)
+        {
+            ap.m_Callback(ap.m_Texture, ap.m_UserData);
+        }
+
+        ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, param_array_index);
+        DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, ap.m_Texture);
+        assert(tex->m_AsyncUploadCount);
+        if (--tex->m_AsyncUploadCount == 0 && tex->m_DeleteRequested)
+        {
+            VulkanDeleteTextureInternal(context, ap.m_Texture, tex);
+        }
+    }
+
+    static bool IsTextureUpload(const Job* job, void* context)
+    {
+        return job->m_Callback == AsyncCompleteCallback && job->m_Context == context;
+    }
+
     void VulkanStopAsyncProcessing(VulkanContext* context)
     {
-        // TODO: Unlike Metal, this still relies on a single-worker FIFO barrier
-        // and does not drain completion callbacks before context teardown. Move
-        // Vulkan to explicit pending-job tracking after the Metal flow has been
-        // validated.
         if (!context->m_AsyncProcessingSupport)
         {
             dmAtomicStore32(&context->m_DeleteContextRequested, 1);
@@ -6957,21 +6987,10 @@ namespace dmGraphics
         {
             dmTime::Sleep(100);
         }
-    }
 
-    // Called on thread where we update (which should be the main thread)
-    static void AsyncCompleteCallback(HJobContext, HJob job, JobSystemStatus status, void* _context, void* data, int result)
-    {
-        VulkanContext* context     = (VulkanContext*) _context;
-        uint16_t param_array_index = (uint16_t) (size_t) data;
-        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
-
-        if (ap.m_Callback)
-        {
-            ap.m_Callback(ap.m_Texture, ap.m_UserData);
-        }
-
-        ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, param_array_index);
+        // The worker has queued every upload completion. Finish their callbacks
+        // while the context is live, leaving unrelated engine jobs for their owner.
+        JobSystemDispatchCompleted(context->m_JobContext, IsTextureUpload, context);
     }
 
     static void PrepareTextureForUploading(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
@@ -7074,35 +7093,41 @@ namespace dmGraphics
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
-            if (dmAtomicGet32(&context->m_DeleteContextRequested))
+            if (!dmAtomicGet32(&context->m_DeleteContextRequested))
             {
-                return;
+                VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+                PrepareTextureForUploading(context, tex, params);
+
+                int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
+                dmAtomicStore32(&tex->m_Base.m_DataState, data_state | (1u << params.m_MipMap));
+                ++tex->m_AsyncUploadCount;
+                uint16_t param_array_index = PushSetTextureAsyncState(context->m_SetTextureAsyncState, texture, params, callback, user_data);
+
+                Job job = {};
+                job.m_Process = AsyncProcessCallback;
+                job.m_Callback = AsyncCompleteCallback;
+                job.m_Context = context;
+                job.m_Data = (void*)(uintptr_t)param_array_index;
+                HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
+                if (JobSystemPushJob(context->m_JobContext, hjob) == JOBSYSTEM_RESULT_OK)
+                {
+                    return;
+                }
+
+                ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, param_array_index);
+                --tex->m_AsyncUploadCount;
+                dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
             }
-
-            VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-
-            PrepareTextureForUploading(context, tex, params);
-
-            tex->m_Base.m_DataState          |= 1<<params.m_MipMap;
-            uint16_t param_array_index = PushSetTextureAsyncState(context->m_SetTextureAsyncState, texture, params, callback, user_data);
-
-            Job job = {0};
-            job.m_Process = AsyncProcessCallback;
-            job.m_Callback = AsyncCompleteCallback;
-            job.m_Context = (void*) context;
-            job.m_Data = (void*) (uintptr_t) param_array_index;
-
-            HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
-            JobSystemPushJob(context->m_JobContext, hjob);
-        } 
-        else
+        }
+        else if (!dmAtomicGet32(&context->m_DeleteContextRequested))
         {
             VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
             VulkanSetTextureInternal(context, tex, params);
-            if (callback)
-            {
-                callback(texture, user_data);
-            }
+        }
+
+        if (callback)
+        {
+            callback(texture, user_data);
         }
     }
 

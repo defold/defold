@@ -45,7 +45,7 @@ public abstract class Publisher {
     public String getPlatform() {
         return this.platform;
     }
-    
+
     public void setPlatform(String platform) {
         this.platform = platform;
     }
@@ -85,8 +85,7 @@ public abstract class Publisher {
     public void publish(ArchiveEntry archiveEntry, File data) throws CompileExceptionError {
         try {
             publish(archiveEntry, new FileInputStream(data));
-        }
-        catch (IOException e) {
+        } catch (IOException e) {
             throw new CompileExceptionError(e);
         }
     }

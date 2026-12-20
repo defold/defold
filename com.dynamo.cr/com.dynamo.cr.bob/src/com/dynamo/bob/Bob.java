@@ -108,7 +108,7 @@ public class Bob {
 
         // Add shutdown hook; creates a runnable that will recursively delete files in the temp directory.
         Runtime.getRuntime().addShutdownHook(new Thread(
-          new Runnable() {
+                new Runnable() {
             @Override
             public void run() {
                 try {
@@ -126,8 +126,7 @@ public class Bob {
                     //
                     // For now we just issue a warning that we don't fully clean up.
                     System.out.println("Warning: Failed to clean up temp directory '" + tmpDirFile.getAbsolutePath() + "'");
-                }
-                finally {
+                } finally {
                     try {
                         PackedResources.reset();
                     } catch (IOException e) {
@@ -136,7 +135,7 @@ public class Bob {
                 }
             }
         }));
-      }
+    }
 
     public static void init() {
         if (rootFolder != null) {
@@ -189,10 +188,9 @@ public class Bob {
         TimeProfiler.addData("url", url.toString());
         ZipInputStream zipStream = new ZipInputStream(new BufferedInputStream(url.openStream()));
 
-        try{
+        try {
             ZipEntry entry = zipStream.getNextEntry();
-            while (entry != null)
-            {
+            while (entry != null) {
                 if (!entry.isDirectory()) {
 
                     File dstFile = resolveArchiveEntry(toFolder, entry.getName());
@@ -208,7 +206,7 @@ public class Bob {
                         buf = new byte[1024];
                         i = 0;
 
-                        while((i = zipStream.read(buf)) != -1) {
+                        while ((i = zipStream.read(buf)) != -1) {
                             fileStream.write(buf, 0, i);
                         }
                     } finally {
@@ -285,11 +283,9 @@ public class Bob {
     private static void move(final File source, final File target) throws FileAlreadyExistsException, IOException {
         try {
             Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
-
         } catch (AccessDeniedException e) {
             // directory move collision on Windows
             throw new FileAlreadyExistsException(source.toString(), target.toString(), e.getMessage());
-
         } catch (FileSystemException e) {
             if (ENOTEMPTY.equals(e.getReason())) {
                 // directory move collision on Unix
@@ -440,6 +436,7 @@ public class Bob {
         // Set the concatenated jna.library path
         System.setProperty(variable, newPath);
     }
+
     // Used by JNI tools, see ModelImporterJni.java, ShadercJni.java and TexcLibraryJni.java in engine folder
     static public void addToPaths(String dir) {
         addToPath("jni.library.path", dir);
@@ -495,7 +492,7 @@ public class Bob {
                 opt("u", "auth", ONE, "User auth token"),
 
                 opt("p", "platform", ONE, "Platform (when building and bundling)"),
-                opt("bo", "bundle-output", ONE, ABS_OR_CWD_REL_PATH,"Bundle output directory"),
+                opt("bo", "bundle-output", ONE, ABS_OR_CWD_REL_PATH, "Bundle output directory"),
                 opt("bf", "bundle-format", ONE, "Which formats to create the application bundle in. Comma separated list. (Android: 'apk' and 'aab')"),
                 opt(null, "bundle-report-html", ONE, ABS_OR_CWD_REL_PATH, "Filepath where to save a standalone archive package report after bundling"),
 
@@ -606,7 +603,7 @@ public class Bob {
         }
         if (cmd.hasOption("ce") || cmd.hasOption("pk")) {
             System.out.println("Android signing using certificate and private key is no longer supported. You must use keystore signing.");
-            HelpFormatter helpFormatter = new HelpFormatter( );
+            HelpFormatter helpFormatter = new HelpFormatter();
             helpFormatter.printHelp("bob [options] [commands]", options);
             throw new OptionValidationException(1);
         }
@@ -657,8 +654,7 @@ public class Bob {
         return project;
     }
 
-    public static String logExceptionToString(int severity, IResource res, int line, String message)
-    {
+    public static String logExceptionToString(int severity, IResource res, int line, String message) {
         String resourceString = "unspecified";
         if (res != null) {
             resourceString = res.toString();
@@ -708,8 +704,7 @@ public class Bob {
         }
     }
 
-    public static boolean isPowerOfTwo(int x)
-    {
+    public static boolean isPowerOfTwo(int x) {
         // First x in the below expression is
         // for the case when x is 0
         return x != 0 && ((x & (x - 1)) == 0);
@@ -718,8 +713,7 @@ public class Bob {
     private static StringBuilder parseMultipleException(MultipleCompileException e, boolean verbose) {
         StringBuilder errors = new StringBuilder();
         errors.append("\n");
-        for (MultipleCompileException.Info info : e.issues)
-        {
+        for (MultipleCompileException.Info info : e.issues) {
             errors.append(logExceptionToString(info.getSeverity(), info.getResource(), info.getLineNumber(), info.getMessage())).append("\n");
         }
 
@@ -733,7 +727,7 @@ public class Bob {
     }
 
     public static boolean isCause(Class<? extends Throwable> expected, Throwable exc) {
-       return expected.isInstance(exc) || (exc != null && isCause(expected, exc.getCause()));
+        return expected.isInstance(exc) || (exc != null && isCause(expected, exc.getCause()));
     }
 
     private static void reserveReportPath(Map<Path, String> destinations, Path path, String description)
@@ -748,7 +742,7 @@ public class Bob {
     }
 
     private static void addReport(Map<Path, String> destinations, Map<Path, ReportFormat> timingReports,
-                                  String option, String filename, ReportFormat format)
+            String option, String filename, ReportFormat format)
             throws IOException, OptionValidationException {
         if (filename == null) {
             return;
@@ -845,7 +839,7 @@ public class Bob {
 
                 String[] commands = cmd.getArgs();
                 if (commands.length == 0) {
-                    commands = new String[]{"build"};
+                    commands = new String[] {"build"};
                 }
 
                 boolean shouldResolveLibs = false;
@@ -1047,13 +1041,13 @@ public class Bob {
                         if (verbose) {
                             if (taskResult.getException() != null) {
                                 errors.append("  ")
-                                        .append(taskResult.getException().toString())
-                                        .append("\n");
+                                    .append(taskResult.getException().toString())
+                                    .append("\n");
                                 StackTraceElement[] elements = taskResult
-                                        .getException().getStackTrace();
+                                            .getException().getStackTrace();
                                 for (StackTraceElement element : elements) {
                                     errors.append("  ").append(element.toString())
-                                            .append("\n");
+                                        .append("\n");
                                 }
                             }
                         }

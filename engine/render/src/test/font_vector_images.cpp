@@ -19,6 +19,7 @@
 #include <graphics/graphics_util.h>
 #include "font_test_graphics.h"
 #include "font_vector.spc.h"
+#include "font_vector_picking.spc.h"
 #include "font_vector_root.spc.h"
 #include <font/font.h>
 #include <font_render.h>
@@ -135,11 +136,61 @@ struct VectorImageResources
     VectorImageBank                m_Bank;
 };
 
-static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources)
+enum VectorImageMode
+{
+    VECTOR_IMAGE_RUNTIME,
+    VECTOR_IMAGE_PREVIEW,
+    VECTOR_IMAGE_PICKING
+};
+
+// Match the editor's 68-byte VectorFontVertex layout. The preview binds only
+// these five attributes and uses the unpadded corners of the glyph.
+static void CreatePreviewQuad(dmGraphics::HContext context, VectorImageResources& resources, const dmRender::FontDefaultVertex* glyph)
+{
+    struct PreviewVertex
+    {
+        float   m_Position[4];
+        float   m_Texcoord[4];
+        float   m_EffectParams[4];
+        uint8_t m_Color[4];
+        float   m_Effect[4];
+    };
+    PreviewVertex vertices[6];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(vertices); ++i)
+    {
+        PreviewVertex& v = vertices[i];
+        memcpy(v.m_Position, glyph[i].m_Position, sizeof(v.m_Position));
+        memcpy(v.m_Texcoord, glyph[i].m_VectorTexcoord, sizeof(v.m_Texcoord));
+        memcpy(v.m_EffectParams, glyph[i].m_VectorEffectParams, sizeof(v.m_EffectParams));
+        memcpy(v.m_Color, glyph[i].m_VectorColor, sizeof(v.m_Color));
+        memcpy(v.m_Effect, glyph[i].m_Effect, sizeof(v.m_Effect));
+        for (uint32_t axis = 0; axis < 2; ++axis)
+        {
+            const float lo = glyph[0].m_VectorTexcoord[axis];
+            const float hi = glyph[5].m_VectorTexcoord[axis];
+            v.m_Texcoord[axis] = v.m_Texcoord[axis] < 0.5f ? 0.0f : 1.0f;
+            const float t = (v.m_Texcoord[axis] - lo) / (hi - lo);
+            v.m_Position[axis] = glyph[0].m_Position[axis] + t * (glyph[5].m_Position[axis] - glyph[0].m_Position[axis]);
+        }
+    }
+
+    dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+    dmGraphics::AddVertexStream(streams, "position", 4, dmGraphics::TYPE_FLOAT, false);
+    dmGraphics::AddVertexStream(streams, "texcoord", 4, dmGraphics::TYPE_FLOAT, false);
+    dmGraphics::AddVertexStream(streams, "effect_params", 4, dmGraphics::TYPE_FLOAT, false);
+    dmGraphics::AddVertexStream(streams, "color", 4, dmGraphics::TYPE_UNSIGNED_BYTE, true);
+    dmGraphics::AddVertexStream(streams, "effect", 4, dmGraphics::TYPE_FLOAT, false);
+    resources.m_Declaration = dmGraphics::NewVertexDeclaration(context, streams, sizeof(PreviewVertex));
+    dmGraphics::DeleteVertexStreamDeclaration(streams);
+    resources.m_Buffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+}
+
+static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageResources& resources, VectorImageMode mode, dmArray<uint8_t>* readback)
 {
     const bool  baked = strstr(c.m_Source, "_bank") != 0;
     const bool  color = strstr(c.m_Name, "_color") != 0;
     const bool  depth_overlap = strstr(c.m_Name, "_depth_overlap") != 0;
+    const bool  round_edge = strstr(c.m_Name, "_round_edge") != 0;
     const bool  decorations = strstr(c.m_Name, "_decorations") != 0;
     const bool  atlas_growth = strstr(c.m_Name, "_atlas_growth") != 0;
     const bool  rtl_wrapped = strstr(c.m_Name, "_rtl_wrapped") != 0;
@@ -173,7 +224,9 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     }
 
     const char* samplers[] = { "curve_texture", "band_texture", "effect_bitmap", "paint_texture", "font_effects" };
-    dmGraphics::HProgram program = resources.m_Program = NewFontTestProgram(context, FONT_VECTOR_SPC, FONT_VECTOR_SPC_SIZE);
+    dmGraphics::HProgram program = resources.m_Program = mode == VECTOR_IMAGE_PICKING
+        ? NewFontTestProgram(context, FONT_VECTOR_PICKING_SPC, FONT_VECTOR_PICKING_SPC_SIZE)
+        : NewFontTestProgram(context, FONT_VECTOR_SPC, FONT_VECTOR_SPC_SIZE);
     ASSERT_NE((dmGraphics::HProgram)0, program);
 
     dmRender::HRenderContext render = resources.m_Render;
@@ -251,7 +304,12 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         FontDestroy(mono);
     }
 
-    const FontImageCaptureGeometry geometry = c.m_Mapping ? (c.m_Mapping < 3 ? g_Capture_arc : g_Capture_path) : g_Capture_vector;
+    FontImageCaptureGeometry geometry = round_edge ? g_Capture_vector_round_edge : g_Capture_vector;
+    if (c.m_Mapping)
+    {
+        geometry = c.m_Mapping < 3 ? g_Capture_arc : g_Capture_path;
+    }
+
     resources.m_Curve = CreateFontImageCurve(c.m_Mapping);
     TextLayoutSettings settings = {};
     settings.m_Size = c.m_Size;
@@ -295,8 +353,18 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmRender::UpdateCacheTexture(map);
     const uint32_t      width = geometry.m_Width;
     const uint32_t height = geometry.m_Height;
+    dmRender::SetProjectionMatrix(render, GetFontTestProjection(width, height));
+    dmGraphics::SetViewport(context, 0, 0, width, height);
     dmRender::TextEntry entry = {};
     entry.m_Transform = dmVMath::Matrix4::translation(dmVMath::Vector3(geometry.m_OriginX, height - geometry.m_OriginTop, depth_overlap ? -0.5f : color ? 0.25f : 0.0f));
+    if (round_edge)
+    {
+        // Match the half-scale parent on a 3x display in #14000. The half-pixel
+        // offset puts the bottom of both test fonts' O just above a pixel center.
+        entry.m_Transform *= dmVMath::Matrix4::translation(dmVMath::Vector3(0.0f, -0.5f, 0.0f)) *
+                             dmVMath::Matrix4::scale(dmVMath::Vector3(1.5f, 1.5f, 1.0f));
+    }
+
     entry.m_TextLayout = layout;
     entry.m_Material = material;
     entry.m_FontSize = c.m_Size;
@@ -393,9 +461,20 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
         rt.m_DepthBufferParams.m_Format = dmGraphics::TEXTURE_FORMAT_DEPTH;
         buffer_flags |= dmGraphics::BUFFER_TYPE_DEPTH_BIT;
     }
-    dmGraphics::HRenderTarget      target = resources.m_Target = dmGraphics::NewRenderTarget(context, buffer_flags, rt);
-    dmGraphics::HVertexBuffer      buffer = resources.m_Buffer = dmGraphics::NewVertexBuffer(context, count * sizeof(vertices[0]), vertices.Begin(), dmGraphics::BUFFER_USAGE_STATIC_DRAW);
-    dmGraphics::HVertexDeclaration declaration = resources.m_Declaration = dmRender::CreateFontVertexDeclaration(context);
+    dmGraphics::HRenderTarget target = resources.m_Target = dmGraphics::NewRenderTarget(context, buffer_flags, rt);
+    if (mode == VECTOR_IMAGE_RUNTIME)
+    {
+        resources.m_Buffer = dmGraphics::NewVertexBuffer(context, count * sizeof(vertices[0]), vertices.Begin(), dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        resources.m_Declaration = dmRender::CreateFontVertexDeclaration(context);
+    }
+    else
+    {
+        ASSERT_EQ(6u, count);
+        CreatePreviewQuad(context, resources, vertices.Begin());
+    }
+
+    dmGraphics::HVertexBuffer      buffer = resources.m_Buffer;
+    dmGraphics::HVertexDeclaration declaration = resources.m_Declaration;
     FontUploadEffects(map->m_EffectCache);
     dmGraphics::HTexture textures[] = { map->m_Texture, map->m_VectorBandTexture, map->m_VectorSdfTexture ? map->m_VectorSdfTexture : map->m_Texture, map->m_VectorPaintTexture, FontGetEffectTexture(map->m_EffectCache) };
     dmGraphics::BeginFrame(context);
@@ -420,6 +499,12 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(context, program);
     SetFontTestProjection(context, program, width, height);
+    if (mode == VECTOR_IMAGE_PICKING)
+    {
+        const dmVMath::Vector4 id(1, 0, 0, 1);
+        dmGraphics::SetConstantV4(context, &id, 1, dmGraphics::FindUniformLocation(program, "id"));
+    }
+
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(samplers); ++i)
     {
         dmGraphics::SetSampler(context, dmGraphics::FindUniformLocation(program, samplers[i]), i);
@@ -495,6 +580,11 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
     dmGraphics::DisableProgram(context);
     dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
     dmGraphics::Flip(context);
+    if (readback)
+    {
+        readback->Swap(pixels);
+        return;
+    }
     char metadata[512];
     dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"%s\",\"renderer\":\"vector-slug\",\"generation\":\"%s\",\"glyphs\":%u,\"vertices\":%u,\"curve_count\":%u,\"outline_data\":%s,\"shadow_data\":%s,\"baked_size\":40,\"font_size\":%.9g}", GetFontTestBackend(), baked ? "fontc-glyph-bank" : "runtime", TextLayoutGetGlyphCount(layout), count, map->m_SlugData->m_CurveCount, outline ? "true" : "false", shadow ? "true" : "false", c.m_Size);
     // Inspect the actual BGRA readback, independently of optional baselines.
@@ -629,7 +719,10 @@ static void RenderFontVectorImage(const FontImageCase& c, dmGraphics::HContext c
                 ASSERT_EQ(FONT_RESULT_OK, dmRender::GetOrCreateGlyphByIndex(map, glyphs[j].m_Font, glyphs[j].m_GlyphIndex, &glyph));
                 const float x = g_Capture_vector.m_OriginX + settings.m_Width - line.m_Width + glyphs[j].m_X - origin + glyph->m_Outline.m_LeftBearing * c.m_Size / params.m_Size;
                 ASSERT_LT(vertex, count);
-                ASSERT_NEAR(x, vertices[vertex].m_Position[0], 0.001f);
+                // Recover the outline origin at u = 0 inside the padded quad.
+                const float u = vertices[vertex].m_VectorTexcoord[0];
+                const float glyph_width = glyph->m_Outline.m_Width * c.m_Size / params.m_Size;
+                ASSERT_NEAR(x, vertices[vertex].m_Position[0] - u * glyph_width, 0.001f);
                 vertex += 6;
             }
         }
@@ -731,10 +824,8 @@ static void TestVectorRootEligibility(dmGraphics::HContext context)
     }
 }
 
-void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
+static void CaptureVectorImage(const FontImageCase& c, dmGraphics::HContext context, VectorImageMode mode, dmArray<uint8_t>* readback)
 {
-    if (strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
-        TestVectorRootEligibility(context);
     VectorImageResources    resources = {};
     dmScript::ContextParams script_params = {};
     script_params.m_GraphicsContext = context;
@@ -744,7 +835,7 @@ void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
     render_params.m_MaxCharacters = 512;
     render_params.m_MaxBatches = 8;
     resources.m_Render = dmRender::NewRenderContext(context, render_params);
-    RenderFontVectorImage(c, context, resources);
+    RenderFontVectorImage(c, context, resources, mode, readback);
     if (resources.m_Declaration)
         dmGraphics::DeleteVertexDeclaration(resources.m_Declaration);
     if (resources.m_Buffer)
@@ -772,4 +863,88 @@ void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
         FontcDestroy(resources.m_Bank.m_Compiler);
     if (resources.m_Source)
         FontDestroy(resources.m_Source);
+}
+
+// An unbound vertex attribute must not make transparent preview text visible or pickable.
+static void TestVectorPreviewOpacity(const FontImageCase& c, dmGraphics::HContext context)
+{
+    FontImageCase glyph = c;
+    glyph.m_Text = "I";
+    const float alpha[] = { 0.0f, 0.5f, 1.0f };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(alpha); ++i)
+    {
+        glyph.m_FaceAlpha = alpha[i];
+        dmArray<uint8_t> preview, picking;
+        CaptureVectorImage(glyph, context, VECTOR_IMAGE_PREVIEW, &preview);
+        CaptureVectorImage(glyph, context, VECTOR_IMAGE_PICKING, &picking);
+        ASSERT_GT(preview.Size(), 0u);
+        ASSERT_EQ(preview.Size(), picking.Size());
+        int peak = 0;
+        uint32_t picked = 0;
+        for (uint32_t p = 2; p < preview.Size(); p += 4)
+        {
+            // Readback is BGRA. Count the red ID across the entire target.
+            peak = dmMath::Max(peak, (int)preview[p]);
+            picked += picking[p] == 255 && picking[p - 1] == 0 && picking[p - 2] == 0;
+        }
+
+        if (alpha[i] == 0.0f)
+        {
+            EXPECT_EQ(0, peak);
+            EXPECT_EQ(0u, picked);
+        }
+        else
+        {
+            EXPECT_NEAR(255.0f * alpha[i], (float)peak, 1.0f);
+            EXPECT_GT(picked, 0u);
+        }
+    }
+}
+
+// Padding must not stretch the legacy red-to-blue gradient across a narrow I.
+static void TestVectorCornerGradient(const FontImageCase& c, dmGraphics::HContext context)
+{
+    FontImageCase glyph = c;
+    glyph.m_Size = 40;
+    dmArray<uint8_t> legacy, spatial;
+    glyph.m_Text = "<gradient tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>I</gradient>";
+    CaptureVectorImage(glyph, context, VECTOR_IMAGE_RUNTIME, &legacy);
+    glyph.m_Text = "<gradient type=four-corner tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>I</gradient>";
+    CaptureVectorImage(glyph, context, VECTOR_IMAGE_RUNTIME, &spatial);
+    ASSERT_GT(legacy.Size(), 0u);
+    ASSERT_EQ(legacy.Size(), spatial.Size());
+    int max_error = 0;
+    int peak = 0;
+    for (uint32_t i = 0; i < legacy.Size(); ++i)
+    {
+        if (i % 4 == 3)
+        {
+            continue;
+        }
+
+        peak = dmMath::Max(peak, (int)spatial[i]);
+        max_error = dmMath::Max(max_error, abs((int)legacy[i] - (int)spatial[i]));
+    }
+
+    ASSERT_GT(peak, 0);
+    ASSERT_LE(max_error, 1);
+}
+
+void TestFontVectorImage(const FontImageCase& c, dmGraphics::HContext context)
+{
+    if (strcmp(c.m_Name, "ttf_vector_multi_face_only") == 0)
+    {
+        TestVectorRootEligibility(context);
+        if (GetFontTestGraphicsApi() == WINDOW_GRAPHICS_API_OPENGL)
+        {
+            TestVectorPreviewOpacity(c, context);
+        }
+    }
+
+    if (strcmp(c.m_Name, "ttf_vector_multi_gradient_linear") == 0)
+    {
+        TestVectorCornerGradient(c, context);
+    }
+
+    CaptureVectorImage(c, context, VECTOR_IMAGE_RUNTIME, 0);
 }

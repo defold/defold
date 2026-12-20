@@ -156,6 +156,30 @@ class ReportTest(unittest.TestCase):
         self.assertGreater(result["effect_pixels"]["actual"]["outline"], 0)
         self.assertEqual(reference_bytes, self.expected.read_bytes())
 
+    # A missing or identically clipped reference must not hide a lost bottom row (#14000).
+    def test_vector_round_edge_coverage_is_independent_of_reference(self):
+        cases = {c['source']: c for c in report.cases(False, False) if c['scenario'] == 'round_edge'}
+        for source in report.VECTOR_SOURCES:
+            with self.subTest(source=source):
+                case = dict(cases[source], background=(0, 0, 0))
+                x, y, coverage = case['bottom_edge']
+                glyph = Image.new('RGB', (64, 64), 'black')
+                glyph.putpixel((x, y - 1), (255, 255, 255))
+                glyph.putpixel((x, y), (round(255 * coverage),) * 3)
+                glyph.save(self.actual)
+                for expected, status in ((self.actual, 'pass'), (self.expected, 'skipped')):
+                    result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
+                    self.assertEqual(status, result['status'], result['reason'])
+
+                glyph.paste('black', (0, y, glyph.width, y + 1))
+                glyph.save(self.actual)
+                for expected in (self.actual, self.expected):
+                    result = report.compare_case(self.actual, expected, case, self.root / 'comparison')
+                    self.assertEqual('fail', result['status'], result['reason'])
+                    self.assertIn('Vector bottom edge', result['reason'])
+                    if expected == self.actual:
+                        self.assertEqual(100.0, result['likeness_percent'])
+
     def test_sdf_edge_width_is_independent_of_reference(self):
         # Draw a straight edge from its screen-space coverage, independently
         # of font distance encoding. The renderer samples this at 8x resolution.
@@ -775,9 +799,9 @@ class FontImageReportTest(unittest.TestCase):
                 vector = [c for c in cases if c['source'] in report.VECTOR_SOURCES]
                 self.assertEqual(set(report.VECTOR_SOURCES), {c['source'] for c in vector})
                 self.assertTrue(all(c['multi'] for c in vector))
-                self.assertEqual(4 * (11 if rich else 4) + (6 if rich else 4) + ((3 if rich else 2) if full else 0), len(vector))
+                self.assertEqual(4 * (12 if rich else 5) + (6 if rich else 4) + ((3 if rich else 2) if full else 0), len(vector))
                 count += len(cases)
-        self.assertEqual(625, count)
+        self.assertEqual(641, count)
 
     # Curved cases participate in every backend/configuration and keep both
     # rich-text decoration and shaped RTL coverage in the image comparison.
@@ -880,7 +904,7 @@ class FontImageReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             root=Path(temporary)
             summary=report.build_reports(root/'missing',root/'report',{},False)
-            self.assertEqual(625,summary['failed'])
+            self.assertEqual(641,summary['failed'])
             self.assertEqual(0,summary['completed'])
             self.assertEqual('fail',summary['status'])
             self.assertTrue((root/'report/index.html').exists())

@@ -189,8 +189,8 @@ public class JBobTest {
         @Override
         public Task create(IResource input) throws IOException, CompileExceptionError {
             TaskBuilder builder = Task.newBuilder(this)
-                    .setName(params.name())
-                    .addInput(input);
+                        .setName(params.name())
+                        .addInput(input);
 
             String content = new String(input.getContent());
             String[] lst = content.split("\n");
@@ -441,7 +441,7 @@ public class JBobTest {
         buildStateful(TaskResult.Result.SUCCESS, 2);
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testTaskOutputMultipleInput() throws Exception {
         fileSystem.addFile("test.in", "test data".getBytes());
         fileSystem.addFile("test.in2", "test data 2".getBytes());
@@ -593,7 +593,7 @@ public class JBobTest {
         result = build();
         int skipped = 0;
         int success = 0;
-        for(TaskResult r : result) {
+        for (TaskResult r : result) {
             if (r.getResult() == TaskResult.Result.SKIPPED) skipped++;
             if (r.getResult() == TaskResult.Result.SUCCESS) success++;
         }
@@ -619,7 +619,7 @@ public class JBobTest {
         assertFalse(result.get(0).isOk());
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testCreateError() throws Exception {
         fileSystem.addFile("test.in_ce", "test".getBytes());
         project.setInputs(List.of("test.in_ce"));

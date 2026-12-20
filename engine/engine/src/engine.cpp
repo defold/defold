@@ -1529,6 +1529,7 @@ namespace dmEngine
         render_params.m_MaxRenderTargets  = 32;
         render_params.m_MaxCharacters     = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_characters", 2048 * 4);
         render_params.m_MaxBatches        = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_font_batches", 128);
+        render_params.m_VectorFontBands   = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "render.vector_font_bands", 8);
         render_params.m_CommandBufferSize = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_render_commands", 1024);
 
 #if !defined(DM_RELEASE)
@@ -2231,7 +2232,7 @@ bail:
                     if (engine->m_EngineService)
                         dmEngineService::BeginFrame(engine->m_EngineService);
 
-                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt);
+                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
                     // Call pre render functions for extensions, if available.
                     // We do it here before we render rest of the frame
@@ -2321,10 +2322,10 @@ bail:
                 }
             }
 
-            if (frame_begun)
+            if (frame_rendered)
             {
-                // Finish an opened graphics frame even if a callback invalidated its surface.
-                dmGraphics::Flip(engine->m_GraphicsContext);
+                // A resize can invalidate the surface before or after BeginFrame.
+                dmGameSystem::PresentFrame(engine->m_GameSystem, frame_begun);
             }
 
             if (engine->m_EngineService && frame_rendered)

@@ -3648,7 +3648,7 @@ namespace dmGui
         Scene* scene = LuaCheckScene(L);
         int top = lua_gettop(L);
         bool recursive = top >= 2 && lua_toboolean(L, 2);
-        lua_pushboolean(L, dmGui::IsNodeEnabled(scene, hnode, recursive));
+        lua_pushboolean(L, dmGui::GetNodeEnabled(scene, hnode, recursive));
 
         return 1;
     }

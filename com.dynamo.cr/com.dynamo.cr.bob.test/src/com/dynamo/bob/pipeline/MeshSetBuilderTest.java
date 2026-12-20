@@ -52,8 +52,8 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
     }
 
     String[] validGLTFFiles = {
-            "/gltf/valid.gltf",
-            "/gltf/valid.glb",
+        "/gltf/valid.gltf",
+        "/gltf/valid.glb",
     };
 
     @Before
@@ -72,13 +72,13 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
     }
 
     private static String makeExternalBufferGltf() {
-        return "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"buffers\":[" +
-                "{\"uri\":\"mesh.bin\",\"byteLength\":1}," +
-                "{\"uri\":\"mesh.bin\",\"byteLength\":1}," +
-                "{\"uri\":\"data:application/octet-stream;base64,AA==\",\"byteLength\":1}" +
-                "]}";
+        return "{"
+            + "\"asset\":{\"version\":\"2.0\"},"
+            + "\"buffers\":["
+            + "{\"uri\":\"mesh.bin\",\"byteLength\":1},"
+            + "{\"uri\":\"mesh.bin\",\"byteLength\":1},"
+            + "{\"uri\":\"data:application/octet-stream;base64,AA==\",\"byteLength\":1}"
+            + "]}";
     }
 
     private static byte[] makeGlb(String json) {
@@ -101,10 +101,10 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
     // Return the exception as string if the validation fails
     private String doTest(String glTF) {
         String template =
-                "name: \"invalid_gltf_model\"\n" +
-                "mesh: \"%s\"\n" +
-                "animations: \"%s\"\n" +
-                "default_animation: \"invalid\"\n";
+                "name: \"invalid_gltf_model\"\n"
+                + "mesh: \"%s\"\n"
+                + "animations: \"%s\"\n"
+                + "default_animation: \"invalid\"\n";
         try {
             build("/test_model.model", String.format(template, glTF, glTF));
             return null;
@@ -204,9 +204,9 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
 
         String gltf = source.formatted("");
         for (String unsupported : new String[] {
-                gltf.replace("\"NORMAL\": 1,", ""),
-                gltf.replace("\"TEXCOORD_0\"", "\"TEXCOORD_2\""),
-                gltf.replace("\"material\": 0", "\"mode\": 1, \"material\": 0")
+            gltf.replace("\"NORMAL\": 1,", ""),
+            gltf.replace("\"TEXCOORD_0\"", "\"TEXCOORD_2\""),
+            gltf.replace("\"material\": 0", "\"mode\": 1, \"material\": 0")
         }) {
             GLTFValidator.ValidateResult result = GLTFValidator.validateGltf(
                     unsupported.getBytes(StandardCharsets.UTF_8), "gltf", false);
@@ -253,9 +253,9 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testExternalBuffersResolveRelativeToSceneResource() throws Exception {
         addFile("/buffers/mesh.bin", new byte[] { 1, 2, 3 });
-        addFile("/models/mesh.gltf", "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"buffers\":[{\"uri\":\"../buffers/mesh.bin\",\"byteLength\":3}]}");
+        addFile("/models/mesh.gltf", "{"
+                + "\"asset\":{\"version\":\"2.0\"},"
+                + "\"buffers\":[{\"uri\":\"../buffers/mesh.bin\",\"byteLength\":3}]}");
 
         IResource sceneResource = getProject().getResource("/models/mesh.gltf");
         Task meshsetTask = getProject().createTask(sceneResource, MeshsetBuilder.class);
@@ -266,15 +266,15 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
     // Morph output discovery must skip texture packing and defer atlas limits to build().
     @Test
     public void testMorphOutputsAreDiscoveredWithImporterFallback() throws Exception {
-        String gltf = "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"accessors\":[" +
-                "{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"," +
-                "\"min\":[0,0,0],\"max\":[0,0,0]}," +
-                "{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]," +
-                "\"meshes\":[{\"name\":\"MorphMesh\",\"primitives\":[{" +
-                "\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":1}]}]}]," +
-                "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+        String gltf = "{"
+                + "\"asset\":{\"version\":\"2.0\"},"
+                + "\"accessors\":["
+                + "{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+                + "\"min\":[0,0,0],\"max\":[0,0,0]},"
+                + "{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+                + "\"meshes\":[{\"name\":\"MorphMesh\",\"primitives\":[{"
+                + "\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":1}]}]}],"
+                + "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
         addFile("/morph.gltf", gltf);
         getProject().getProjectProperties().putStringValue("model", "max_morph_target_texture_width", "1");
         getProject().getProjectProperties().putStringValue("model", "max_morph_target_texture_height", "1");
@@ -287,10 +287,10 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testGlbMetadataScanFindsExternalBuffersAndMorphTargets() throws Exception {
-        String json = "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":1}]," +
-                "\"meshes\":[{\"name\":\"Named\",\"primitives\":[{\"targets\":[{}]}]}]}";
+        String json = "{"
+                + "\"asset\":{\"version\":\"2.0\"},"
+                + "\"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":1}],"
+                + "\"meshes\":[{\"name\":\"Named\",\"primitives\":[{\"targets\":[{}]}]}]}";
 
         ModelUtil.ModelMetadata metadata = ModelUtil.getModelMetadata(makeGlb(json), "/mesh.glb");
 
@@ -304,25 +304,25 @@ public class MeshSetBuilderTest extends AbstractProtoBuilderTest {
         addFile("/mesh.bin", new byte[] { 0 });
         addFile("/mesh.gltf", makeExternalBufferGltf());
         addFile("/mesh.model",
-                "mesh: \"/mesh.gltf\"\n" +
-                "mesh_name: \"Ground\"\n" +
-                "mesh_index: 0\n");
+                "mesh: \"/mesh.gltf\"\n"
+                + "mesh_name: \"Ground\"\n"
+                + "mesh_index: 0\n");
         addFile("/mesh.collisionobject",
-                "type: COLLISION_OBJECT_TYPE_STATIC\n" +
-                "mass: 0\n" +
-                "embedded_collision_shape {\n" +
-                "  shapes {\n" +
-                "    shape_type: TYPE_MESH\n" +
-                "    id: \"mesh\"\n" +
-                "    position { x: 0 y: 0 z: 0 }\n" +
-                "    rotation { x: 0 y: 0 z: 0 w: 1 }\n" +
-                "    index: 0\n" +
-                "    count: 0\n" +
-                "    mesh_scene: \"/mesh.gltf\"\n" +
-                "    mesh_name: \"Ground\"\n" +
-                "    mesh_index: 0\n" +
-                "  }\n" +
-                "}\n");
+                "type: COLLISION_OBJECT_TYPE_STATIC\n"
+                + "mass: 0\n"
+                + "embedded_collision_shape {\n"
+                + "  shapes {\n"
+                + "    shape_type: TYPE_MESH\n"
+                + "    id: \"mesh\"\n"
+                + "    position { x: 0 y: 0 z: 0 }\n"
+                + "    rotation { x: 0 y: 0 z: 0 w: 1 }\n"
+                + "    index: 0\n"
+                + "    count: 0\n"
+                + "    mesh_scene: \"/mesh.gltf\"\n"
+                + "    mesh_name: \"Ground\"\n"
+                + "    mesh_index: 0\n"
+                + "  }\n"
+                + "}\n");
 
         Task modelTask = getProject().createTask(getProject().getResource("/mesh.model"), ModelBuilder.class);
         Task collisionObjectTask = getProject().createTask(getProject().getResource("/mesh.collisionobject"), CollisionObjectBuilder.class);

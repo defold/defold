@@ -81,8 +81,7 @@ public class ZipPublisherTest {
                                         fileStream = new BufferedInputStream(Files.newInputStream(path));
                                         ArchiveEntry entry = new ArchiveEntry(file.getParentFile().getAbsolutePath(), file.getAbsolutePath());
                                         Manifest.ResourceEntry _re = resources.get(path.getFileName().toString());
-                                        if (_re != null)
-                                        {
+                                        if (_re != null) {
                                             entry.setCompressedSize(_re.getCompressedSize());
                                             entry.setSize(_re.getSize());
                                             entry.setFlag(_re.getFlags());
@@ -92,8 +91,7 @@ public class ZipPublisherTest {
                                         throw new RuntimeException(e);
                                     }
                                 }));
-                    }
-                    catch (IOException e) {
+                    } catch (IOException e) {
                         throw new RuntimeException(e);
                     }
                 });
@@ -122,7 +120,6 @@ public class ZipPublisherTest {
             long endPublishTime = System.currentTimeMillis();
             long publishDuration = endPublishTime - startPublishTime;
             System.out.println("Publishing time: " + publishDuration + " ms, Entries written: " + archiveMap.size());
-
         } catch (Exception e) {
             e.printStackTrace();
             fail("An error occurred during archiving: " + e.getMessage());

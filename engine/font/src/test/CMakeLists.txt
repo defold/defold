@@ -458,9 +458,15 @@ if(TARGET test_font_bitmap_gen OR TARGET fontviewer)
   set(_builtin "${FONT_ROOT}/content/builtins/fonts")
   set(_fixture "${FONT_TEST_ROOT}/data/font_render")
   set(_viewer "${FONT_TEST_ROOT}/fontviewer")
+  # Match editor.font/make-selection-shader using the production fragment shader.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_builtin}/font-vector.fp")
+  file(READ "${_builtin}/font-vector.fp" _vector_picking)
+  string(REGEX REPLACE "^(#version [^\r\n]+)" "\\1\n#define FONT_VECTOR_PICKING" _vector_picking "${_vector_picking}")
+  file(GENERATE OUTPUT "${_shaders}/font-vector-picking.fp" CONTENT "${_vector_picking}")
   set(_font_programs
     "font_df|${_builtin}/font-df"
     "font_vector|${_builtin}/font-vector"
+    "font_vector_picking|${_builtin}/font-vector|${_shaders}/font-vector-picking"
     "font_bitmap|${_fixture}/font"
     "font_fnt|${_fixture}/font|${_fixture}/font-fnt"
     "font_effect|${_fixture}/font-effect"

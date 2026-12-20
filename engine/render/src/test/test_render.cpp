@@ -298,6 +298,26 @@ TEST(RenderContext, ThreadedExecutionRequiresExecutor)
     ASSERT_EQ((dmRender::HRenderContext)0, dmRender::NewRenderContext(0, params));
 }
 
+// Out-of-range project settings fall back to eight bands before creating font maps.
+TEST_F(dmRenderTest, VectorFontBandCountValidation)
+{
+    dmRender::RenderContextParams params;
+    ASSERT_EQ(8u, params.m_VectorFontBands);
+    params.m_ScriptContext = m_ScriptContext;
+    params.m_MaxCharacters = 6;
+    params.m_MaxBatches = 1;
+    const uint32_t values[] = { 1, 8, 16, 32, 0, 33 };
+    const uint32_t expected[] = { 1, 8, 16, 32, 8, 8 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        dmRender::DeleteRenderContext(m_Context, 0);
+        params.m_VectorFontBands = values[i];
+        m_Context = dmRender::NewRenderContext(m_GraphicsContext, params);
+        ASSERT_NE((dmRender::HRenderContext)0, m_Context);
+        EXPECT_EQ(expected[i], m_Context->m_VectorFontBands);
+    }
+}
+
 // Effects stay immutable within a frame, grow when pinned, and reuse unpinned rows later.
 TEST_F(dmRenderTest, FontEffectCachePinsRecordsUntilNextFrame)
 {
@@ -5189,8 +5209,10 @@ TEST_F(dmRenderTest, SlugFontCachesNumericBandsAndRestoresLegacyMaterial)
         ASSERT_NEAR(1.0f / 128.0f, quad[2].m_VectorTexcoord[0] - quad[0].m_VectorTexcoord[0], EPSILON);
         ASSERT_NEAR(3.0f / 128.0f, quad[0].m_VectorTexcoord[1] - quad[1].m_VectorTexcoord[1], EPSILON);
     }
-    ASSERT_EQ(effect_vertices[12].m_Position[0], effect_vertices[6].m_Position[0]);
-    ASSERT_EQ(effect_vertices[12].m_Position[1], effect_vertices[6].m_Position[1]);
+
+    // The 1x3 face still meets the bitmap outline at UV (0, 0), inside the padded quad.
+    ASSERT_NEAR(effect_vertices[6].m_Position[0], effect_vertices[12].m_Position[0] - effect_vertices[12].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(effect_vertices[6].m_Position[1], effect_vertices[12].m_Position[1] - effect_vertices[12].m_VectorTexcoord[1] * 3.0f, EPSILON);
     ASSERT_LT(effect_vertices[12].m_VectorTexcoord[1], effect_vertices[13].m_VectorTexcoord[1]);
     ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, old));
     ASSERT_FALSE(m_SystemFontMap->m_IsVector);
@@ -5361,6 +5383,46 @@ protected:
         FontDestroy(font);
     }
 };
+
+// The configured band count must reach both the lookup tables and every glyph vertex.
+TEST_F(VectorFontTest, BandCountMatchesCacheAndVertices)
+{
+    const uint32_t values[] = { 1, 8, 16, 32 };
+    dmRender::HFontMap original_map = m_SystemFontMap;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        m_Context->m_VectorFontBands = values[i];
+        HFontCollection collection = FontCollectionCreate();
+        FontCollectionAddFont(collection, m_Font);
+        dmRender::FontMapParams params;
+        params.m_FontCollection = collection;
+        params.m_Size = 1;
+        params.m_CacheWidth = params.m_CacheHeight = 128;
+        params.m_CacheCellWidth = params.m_CacheCellHeight = 8;
+        m_SystemFontMap = dmRender::NewFontMap(m_Context, m_GraphicsContext, params);
+        ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, m_Material));
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        EXPECT_EQ(values[i] * 2, m_SystemFontMap->m_SlugData->m_BandReferences);
+        EXPECT_EQ(values[i] * 4, m_SystemFontMap->m_SlugData->m_BandTexels);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+            EXPECT_EQ((float)values[i], vertices[v].m_VectorEffectParams[0]);
+        }
+
+        // Extending a legacy gradient onto the padded corners must preserve the band count.
+        ASSERT_EQ(6u, Render("<gradient tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>A</gradient>", true, vertices, DM_ARRAY_SIZE(vertices)));
+        ASSERT_NE(vertices[0].m_VectorColor[0], vertices[2].m_VectorColor[0]);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+        }
+
+        dmRender::DeleteFontMap(m_SystemFontMap);
+        m_SystemFontMap = original_map;
+    }
+}
 
 // Atlas overflow recovery must preserve queued texture handles and every glyph.
 TEST_F(VectorFontTest, OverflowKeepsQueuedTexturesAndFirstGlyph)
@@ -5776,14 +5838,58 @@ TEST_F(VectorFontTest, TruncationPreservesBufferBounds)
     }
 }
 
+// A rotated, nonuniformly scaled glyph must cover the pixel footprint without stretching its outline (#14000).
+TEST_F(VectorFontTest, FacePaddingFollowsProjectedAxes)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    const Matrix4 projection = Matrix4::orthographic(0, width, 0, height, -1, 1);
+    dmRender::SetProjectionMatrix(m_Context, projection * Matrix4::rotationZ(dmMath::DegToRad(45.0f)) * Matrix4::scale(Vector3(2, 4, 1)));
+
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    // At 45 degrees, the pixel diagonal projects onto each axis of the 1x3 glyph.
+    const float pad_x = sqrtf(2.0f) / 2.0f;
+    const float pad_y = sqrtf(2.0f) / 4.0f;
+    ASSERT_NEAR(1.0f + 2.0f * pad_x, vertices[5].m_Position[0] - vertices[0].m_Position[0], EPSILON);
+    ASSERT_NEAR(3.0f + 2.0f * pad_y, vertices[5].m_Position[1] - vertices[0].m_Position[1], EPSILON);
+    ASSERT_NEAR(-pad_x, vertices[0].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(-pad_y / 3.0f, vertices[0].m_VectorTexcoord[1], EPSILON);
+    ASSERT_NEAR(1.0f + pad_x, vertices[5].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(1.0f + pad_y / 3.0f, vertices[5].m_VectorTexcoord[1], EPSILON);
+}
+
+// The far edge under steep perspective needs more padding than the glyph center (#14000).
+TEST_F(VectorFontTest, FacePaddingCoversForeshortenedEdge)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const float left = vertices[0].m_Position[0] - vertices[0].m_VectorTexcoord[0];
+    const Matrix4 projection = Matrix4::perspective(dmMath::DegToRad(110.0f), 1.0f, 0.1f, 10.0f) *
+                               Matrix4::translation(Vector3(0, 0, -0.65f)) * Matrix4::rotationY(dmMath::DegToRad(74.0f)) *
+                               Matrix4::translation(Vector3(-left - 0.5f, 0, 0));
+    dmRender::SetProjectionMatrix(m_Context, projection);
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const Vector4 edge = projection * Vector4(left + 1.0f, 0, 0, 1);
+    const Vector4 padded = projection * Vector4(vertices[2].m_Position[0], 0, 0, 1);
+    const float pixels = 0.5f * width * (padded.getX() / padded.getW() - edge.getX() / edge.getW());
+    EXPECT_NEAR(1.0f, pixels, EPSILON);
+}
+
 // Vector rich-text spans apply their own font size and color to generated vertices.
 TEST_F(VectorFontTest, RichTextUsesSpanSizeAndColor)
 {
     m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
     dmRender::FontDefaultVertex vertices[12] = {};
     ASSERT_EQ(12u, Render("<color=#ff0000><size=200%>A</size></color>A", true, vertices, 12));
-    const float large_width = vertices[2].m_Position[0] - vertices[0].m_Position[0];
-    const float base_width = vertices[8].m_Position[0] - vertices[6].m_Position[0];
+    const float large_width = (vertices[2].m_Position[0] - vertices[0].m_Position[0]) / (vertices[2].m_VectorTexcoord[0] - vertices[0].m_VectorTexcoord[0]);
+    const float base_width = (vertices[8].m_Position[0] - vertices[6].m_Position[0]) / (vertices[8].m_VectorTexcoord[0] - vertices[6].m_VectorTexcoord[0]);
     ASSERT_NEAR(base_width * 2.0f, large_width, EPSILON);
     ASSERT_EQ(255u, vertices[0].m_VectorColor[0]);
     ASSERT_EQ(0u, vertices[0].m_VectorColor[1]);

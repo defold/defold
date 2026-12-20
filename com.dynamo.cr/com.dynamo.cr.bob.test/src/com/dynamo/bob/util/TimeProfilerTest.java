@@ -47,11 +47,11 @@ public class TimeProfilerTest {
         var directory = Files.createTempDirectory("command-reports");
         var bundleReport = directory.resolve("bundle-report.html");
         var buildReport = TimeProfiler.outputPath(bundleReport);
-        var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
-                "--build-report-html", buildReport.toString(),
-                "--bundle-report-html", bundleReport.toString(),
-                "resolve"
+        var result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+            "--build-report-html", buildReport.toString(),
+            "--bundle-report-html", bundleReport.toString(),
+            "resolve"
         });
         assertTrue(result.success);
         try (var files = Files.list(directory)) {
@@ -74,16 +74,16 @@ public class TimeProfilerTest {
         assertEquals(0, Files.size(jsonReport));
         assertEquals(0, Files.size(htmlReport));
 
-        var result = Bob.invoke(null, Progress.console(), null, new String[]{
-                "--root", cwd + "/test/time_profiler_project",
-                "--build-report-json", jsonReport.toString(),
-                "--build-report-html", htmlReport.toString(),
-                "--texture-compression",
-                "--strip-executable",
-                "--verbose",
-                "--variant", "release",
-                "--archive",
-                "distclean", "resolve", "build", "bundle"
+        var result = Bob.invoke(null, Progress.console(), null, new String[] {
+            "--root", cwd + "/test/time_profiler_project",
+            "--build-report-json", jsonReport.toString(),
+            "--build-report-html", htmlReport.toString(),
+            "--texture-compression",
+            "--strip-executable",
+            "--verbose",
+            "--variant", "release",
+            "--archive",
+            "distclean", "resolve", "build", "bundle"
         });
 
         assertTrue(result.success);
@@ -109,14 +109,14 @@ public class TimeProfilerTest {
         var directory = Files.createTempDirectory("bundle-time-profiler");
         var report = directory.resolve("report.html");
         var timing = directory.resolve("report_time.html");
-        var args = new String[]{
-                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
-                "--output", "build/bundle-time-profiler",
-                "--platform", "wasm-web",
-                "--architectures", "wasm-web",
-                "--bundle-output", directory.resolve("bundle").toString(),
-                "--bundle-report-html", report.toString(),
-                "build"
+        var args = new String[] {
+            "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+            "--output", "build/bundle-time-profiler",
+            "--platform", "wasm-web",
+            "--architectures", "wasm-web",
+            "--bundle-output", directory.resolve("bundle").toString(),
+            "--bundle-report-html", report.toString(),
+            "build"
         };
         assertTrue(Bob.invoke(null, Progress.discarding(), null, args).success);
         assertFalse(Files.exists(report));
@@ -134,16 +134,16 @@ public class TimeProfilerTest {
     @Test
     public void testTimingReportFormatFollowsReportOption() throws Exception {
         Path directory = Files.createTempDirectory("time-profiler-formats");
-        var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
-                "--output", "build/time-profiler-formats",
-                "--platform", "wasm-web",
-                "--architectures", "wasm-web",
-                "--bundle-output", directory.resolve("bundle").toString(),
-                "--bundle-report-html", directory.resolve("size.htm").toString(),
-                "--build-report-html", directory.resolve("build").toString(),
-                "--build-report-json", directory.resolve("metrics.html").toString(),
-                "build", "bundle"
+        var result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+            "--output", "build/time-profiler-formats",
+            "--platform", "wasm-web",
+            "--architectures", "wasm-web",
+            "--bundle-output", directory.resolve("bundle").toString(),
+            "--bundle-report-html", directory.resolve("size.htm").toString(),
+            "--build-report-html", directory.resolve("build").toString(),
+            "--build-report-json", directory.resolve("metrics.html").toString(),
+            "build", "bundle"
         });
         assertTrue(result.success);
         JsonNode timeline = readHtmlTiming(directory.resolve("size_time.htm"));
@@ -161,15 +161,15 @@ public class TimeProfilerTest {
         Path bundleOutput = directory.resolve("bundle");
 
         try {
-            Bob.invoke(null, Progress.discarding(), null, new String[]{
-                    "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
-                    "--output", "build/conflicting-report-paths",
-                    "--platform", "wasm-web",
-                    "--architectures", "wasm-web",
-                    "--bundle-output", bundleOutput.toString(),
-                    "--bundle-report-html", bundleReport.toString(),
-                    "--build-report-json", directory.resolve(".").resolve(buildReport.getFileName()).toString(),
-                    "build", "bundle"
+            Bob.invoke(null, Progress.discarding(), null, new String[] {
+                "--root", System.getProperty("user.dir") + "/test/time_profiler_project",
+                "--output", "build/conflicting-report-paths",
+                "--platform", "wasm-web",
+                "--architectures", "wasm-web",
+                "--bundle-output", bundleOutput.toString(),
+                "--bundle-report-html", bundleReport.toString(),
+                "--build-report-json", directory.resolve(".").resolve(buildReport.getFileName()).toString(),
+                "build", "bundle"
             });
             fail("Bob must reject conflicting report output paths");
         } catch (Bob.OptionValidationException expected) {
@@ -212,16 +212,16 @@ public class TimeProfilerTest {
         var jsonReport2 = Files.createTempFile("time-profiler-test", "report.json");
         assertEquals(0, Files.size(jsonReport1));
         assertEquals(0, Files.size(jsonReport2));
-        var result1 = Bob.invoke(null, Progress.console(), null, new String[]{
-                "--root", cwd + "/test/time_profiler_project",
-                "--build-report-json", jsonReport1.toString(),
-                "distclean", "resolve", "build"
+        var result1 = Bob.invoke(null, Progress.console(), null, new String[] {
+            "--root", cwd + "/test/time_profiler_project",
+            "--build-report-json", jsonReport1.toString(),
+            "distclean", "resolve", "build"
         });
         assertTrue(result1.success);
-        var result2 = Bob.invoke(null, Progress.console(), null, new String[]{
-                "--root", cwd + "/test/time_profiler_project",
-                "--build-report-json", jsonReport2.toString(),
-                "distclean", "resolve", "build"
+        var result2 = Bob.invoke(null, Progress.console(), null, new String[] {
+            "--root", cwd + "/test/time_profiler_project",
+            "--build-report-json", jsonReport2.toString(),
+            "distclean", "resolve", "build"
         });
         assertTrue(result2.success);
         assertTrue(Files.size(jsonReport1) > 0);

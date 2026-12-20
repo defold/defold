@@ -74,7 +74,7 @@ public class CopyCustomResourcesBuilder extends Builder {
     @Override
     public Task create(IResource input) throws CompileExceptionError {
         TaskBuilder b = Task.newBuilder(this)
-                .setName("Copy Custom Resources");
+                    .setName("Copy Custom Resources");
 
         for (String path : getCustomResourcePaths(this.project)) {
             IResource r = this.project.getResource(path);

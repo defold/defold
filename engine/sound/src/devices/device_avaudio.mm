@@ -217,10 +217,6 @@ namespace dmDeviceAVAudio
 
         AVAudioDevice* device = new AVAudioDevice();
 
-        device->m_Engine = [[AVAudioEngine alloc] init];
-        device->m_Player = [[AVAudioPlayerNode alloc] init];
-
-        device->m_Mutex = dmMutex::New();
         device->m_MixRate = GetSystemSampleRate();
 
         // Respect engine-provided frame count if set; otherwise use engine default
@@ -251,6 +247,9 @@ namespace dmDeviceAVAudio
             return dmSound::RESULT_INIT_ERROR;
         }
 
+        device->m_Engine = [[AVAudioEngine alloc] init];
+        device->m_Player = [[AVAudioPlayerNode alloc] init];
+        device->m_Mutex = dmMutex::New();
         [device->m_Engine attachNode:device->m_Player];
         [device->m_Engine connect:device->m_Player to:[device->m_Engine mainMixerNode] format:device->m_Format];
 

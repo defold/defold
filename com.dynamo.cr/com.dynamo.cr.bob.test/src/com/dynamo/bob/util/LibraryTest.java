@@ -46,6 +46,7 @@ public class LibraryTest {
         var probe = CompletableFuture.failedFuture(new IOException("HEAD failed"));
 
         record Response(int statusCode, HttpHeaders headers, HttpClient.Version version) implements HttpResponse.ResponseInfo {}
+
         var response = new Response(404, HttpHeaders.of(Map.of(), (name, value) -> true), HttpClient.Version.HTTP_1_1);
         var body = HttpResponse.BodySubscribers.discarding();
         var handler = downloads.trackResponse(_ -> body);
@@ -85,7 +86,7 @@ public class LibraryTest {
     public void testReadArchiveReportsMissingGameProject() throws Exception {
         var archive = Files.createTempFile("library-test", ".zip");
         try (var output = Files.newOutputStream(archive);
-             var zip = new ZipOutputStream(output)) {
+        var zip = new ZipOutputStream(output)) {
             zip.putNextEntry(new ZipEntry("README.md"));
             zip.write("not a library".getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
@@ -103,7 +104,7 @@ public class LibraryTest {
     private static void assertIncludeDirs(String includeDirs, Set<String> expected) throws Exception {
         var archive = Files.createTempFile("library-test", ".zip");
         try (var output = Files.newOutputStream(archive);
-             var zip = new ZipOutputStream(output)) {
+        var zip = new ZipOutputStream(output)) {
             zip.putNextEntry(new ZipEntry("game.project"));
             zip.write(("[library]\ninclude_dirs=" + includeDirs + "\n").getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
@@ -114,5 +115,4 @@ public class LibraryTest {
             Files.deleteIfExists(archive);
         }
     }
-
 }

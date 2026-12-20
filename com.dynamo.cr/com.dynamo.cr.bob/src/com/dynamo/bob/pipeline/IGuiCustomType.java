@@ -17,7 +17,7 @@ package com.dynamo.bob.pipeline;
 import com.dynamo.gamesys.proto.Gui.Property.PropertyType;
 
 public interface IGuiCustomType {
-    int EDIT_TYPE_DEFAULT  = 0;
+    int EDIT_TYPE_DEFAULT = 0;
     int EDIT_TYPE_RESOURCE = 1;
 
     void addProperty(String name, Object defaultValue, PropertyType propertyType, int editTypeFlags);

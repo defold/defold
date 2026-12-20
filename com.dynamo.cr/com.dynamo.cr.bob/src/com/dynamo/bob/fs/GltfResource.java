@@ -131,14 +131,14 @@ public abstract class GltfResource extends AbstractResource<IFileSystem> {
         output.printf("  sha1: %s%n", toHex(resource.sha1()));
 
         if (resource instanceof GltfMaterialResource) {
-            GltfMaterialResource material = (GltfMaterialResource)resource;
+            GltfMaterialResource material = (GltfMaterialResource) resource;
             output.println("  content:");
             String content = new String(resource.getContent(), StandardCharsets.UTF_8);
             for (String line : content.split("\\R")) {
                 output.printf("    %s%n", line);
             }
         } else if (resource instanceof GltfImageResource) {
-            GltfImageResource image = (GltfImageResource)resource;
+            GltfImageResource image = (GltfImageResource) resource;
             output.printf("  uri: %s%n", debugUri(image.getUri()));
             output.printf("  source: %s%n", image.getSourceKind());
             output.printf("  mime_type: %s%n", image.getMimeType());
@@ -151,7 +151,7 @@ public abstract class GltfResource extends AbstractResource<IFileSystem> {
                         texture.magFilter(), texture.wrapS(), texture.wrapT(), texture.basisu());
             }
         } else if (resource instanceof GltfMeshResource) {
-            GltfMeshResource mesh = (GltfMeshResource)resource;
+            GltfMeshResource mesh = (GltfMeshResource) resource;
             output.printf("  name_generated: %s%n", mesh.isNameGenerated());
             output.printf("  primitive_count: %d%n", mesh.getPrimitiveCount());
             output.printf("  vertex_count: %d%n", mesh.getVertexCount());

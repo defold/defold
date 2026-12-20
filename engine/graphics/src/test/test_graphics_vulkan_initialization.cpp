@@ -458,6 +458,95 @@ class VulkanInitializationTest : public jc_test_base_class
     uint32_t                  m_ResizeCallbacks;
 };
 
+struct UploadProbe
+{
+    dmGraphics::VulkanContext* m_Context;
+    dmMutex::HMutex            m_Gate;
+    uint32_t                   m_Uploads;
+    uint32_t                   m_Unrelated;
+};
+
+static int WaitForTextureDeletion(HJobContext, HJob, void*, void* data)
+{
+    UploadProbe* probe = (UploadProbe*)data;
+    DM_MUTEX_SCOPED_LOCK(probe->m_Gate);
+    return 0;
+}
+
+static void UnrelatedCompletion(HJobContext, HJob, JobSystemStatus, void*, void* data, int)
+{
+    ++((UploadProbe*)data)->m_Unrelated;
+}
+
+static void CancelledUploadComplete(dmGraphics::HTexture handle, void* data)
+{
+    using namespace dmGraphics;
+    UploadProbe* probe = (UploadProbe*)data;
+    VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(probe->m_Context->m_BaseContext.m_AssetHandleContainer, handle);
+    ASSERT_NE((VulkanTexture*)0, texture);
+    ASSERT_EQ(0, dmAtomicGet32(&texture->m_Base.m_DataState));
+    ++probe->m_Uploads;
+}
+
+// Deletion must retain the texture across every accepted upload, even for the same mip.
+// Shutdown delivers only this context's upload callbacks before freeing their state.
+TEST_F(VulkanInitializationTest, CancelledUploadsDrainBeforeTeardown)
+{
+    using namespace dmGraphics;
+    JobSystemCreateParams jobs = {};
+    jobs.m_ThreadCount = 1;
+    m_Params.m_JobContext = JobSystemCreate(&jobs);
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    context.m_LogicalDevice.m_Device = NewHandle<VkDevice>();
+    context.m_AsyncProcessingSupport = 1;
+    context.m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
+    InitializeSetTextureAsyncState(context.m_SetTextureAsyncState);
+    ResourcesToDestroyList destroyed;
+    context.m_MainResourcesToDestroy[0] = &destroyed;
+
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture handle = VulkanNewTexture((HContext) & context, creation);
+    VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context.m_BaseContext.m_AssetHandleContainer, handle);
+    texture->m_Handle.m_Image = NewHandle<VkImage>();
+    texture->m_Format = VK_FORMAT_R8G8B8A8_UNORM;
+    TextureParams params;
+    params.m_Width = params.m_Height = 1;
+    params.m_Format = TEXTURE_FORMAT_RGBA;
+    UploadProbe probe = { &context, dmMutex::New(), 0, 0 };
+    {
+        DM_MUTEX_SCOPED_LOCK(probe.m_Gate);
+        Job job = {};
+        job.m_Process = WaitForTextureDeletion;
+        job.m_Callback = UnrelatedCompletion;
+        job.m_Context = &context;
+        job.m_Data = &probe;
+        JobSystemPushJob(context.m_JobContext, JobSystemCreateJob(context.m_JobContext, &job));
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            VulkanSetTextureAsync((HContext) & context, handle, params, CancelledUploadComplete, &probe);
+        }
+
+        VulkanDeleteTexture((HContext) & context, handle);
+        EXPECT_EQ(texture, GetAssetFromContainer<VulkanTexture>(context.m_BaseContext.m_AssetHandleContainer, handle));
+        EXPECT_TRUE(destroyed.Empty());
+    }
+
+    VulkanStopAsyncProcessing(&context);
+    ASSERT_EQ(2u, probe.m_Uploads);
+    ASSERT_EQ(0u, probe.m_Unrelated);
+    ASSERT_EQ((VulkanTexture*)0, GetAssetFromContainer<VulkanTexture>(context.m_BaseContext.m_AssetHandleContainer, handle));
+    FlushResourcesToDestroy(&context, &destroyed);
+    ReleaseHandle(context.m_LogicalDevice.m_Device);
+    ResetSetTextureAsyncState(context.m_SetTextureAsyncState);
+    dmMutex::Delete(context.m_BaseContext.m_AssetHandleContainerMutex);
+    JobSystemUpdate(context.m_JobContext, 0);
+    ASSERT_EQ(2u, probe.m_Uploads);
+    ASSERT_EQ(1u, probe.m_Unrelated);
+    JobSystemDestroy(context.m_JobContext);
+    dmMutex::Delete(probe.m_Gate);
+}
+
 static uint32_t g_RenderPassCreations;
 static bool g_FailLoadPass;
 

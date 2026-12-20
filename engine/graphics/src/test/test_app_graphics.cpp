@@ -1983,7 +1983,7 @@ struct AsyncTextureUploadShutdownTest : ITest
     int32_atomic_t             m_UploadCallbackCalled;
     dmGraphics::HTexture       m_Texture;
     dmGraphics::TextureParams  m_TextureParams;
-    bool                       m_TestMetalCompletionLifetime;
+    uint32_t                   m_UnrelatedCallbacks;
 
     AsyncTextureUploadShutdownTest()
     : m_Texture(0)
@@ -1993,7 +1993,7 @@ struct AsyncTextureUploadShutdownTest : ITest
         dmAtomicStore32(&m_WorkerReleased, 0);
         dmAtomicStore32(&m_WorkerDrained, 0);
         dmAtomicStore32(&m_UploadCallbackCalled, 0);
-        m_TestMetalCompletionLifetime = false;
+        m_UnrelatedCallbacks = 0;
     }
 
     static int BlockWorker(HJobContext, HJob, void*, void* data)
@@ -2006,10 +2006,6 @@ struct AsyncTextureUploadShutdownTest : ITest
         }
         dmAtomicStore32(&test->m_WorkerReleased, 1);
 
-        // Give the main thread enough time to destroy the Vulkan device. A
-        // correct CloseWindow implementation will wait for this job and the
-        // queued upload instead.
-        dmTime::Sleep(1000 * 1000);
         return 0;
     }
 
@@ -2020,18 +2016,42 @@ struct AsyncTextureUploadShutdownTest : ITest
         return 0;
     }
 
-    static void PushJob(HJobContext job_context, FJobProcess process, void* data)
+    static void UnrelatedComplete(HJobContext, HJob, JobSystemStatus, void*, void* data, int)
+    {
+        ++((AsyncTextureUploadShutdownTest*)data)->m_UnrelatedCallbacks;
+    }
+
+    static void PushJob(HJobContext job_context, FJobProcess process, void* data, FJobCallback callback = 0)
     {
         Job job = {};
         job.m_Process = process;
+        job.m_Callback = callback;
         job.m_Data = data;
         HJob hjob = JobSystemCreateJob(job_context, &job);
         JobSystemPushJob(job_context, hjob);
     }
 
-    static void UploadComplete(dmGraphics::HTexture, void* user_data)
+    static void UploadComplete(dmGraphics::HTexture texture, void* user_data)
     {
         AsyncTextureUploadShutdownTest* test = (AsyncTextureUploadShutdownTest*) user_data;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
+            (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture) ||
+             (dmGraphics::GetTextureStatusFlags(g_EngineCtx.m_GraphicsContext, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)))
+        {
+            dmLogError("Upload completion requires a live texture with a finished upload.");
+            g_EngineCtx.m_Failed = true;
+        }
+
+        if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_VULKAN)
+        {
+            // Deleting from the callback must leave the handle alive until the callback returns.
+            dmGraphics::DeleteTexture(g_EngineCtx.m_GraphicsContext, texture);
+            if (!dmGraphics::IsAssetHandleValid(g_EngineCtx.m_GraphicsContext, texture))
+            {
+                dmLogError("Vulkan released the texture before its callback returned.");
+                g_EngineCtx.m_Failed = true;
+            }
+        }
         dmAtomicIncrement32(&test->m_UploadCallbackCalled);
     }
 
@@ -2047,7 +2067,7 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void Initialize(EngineCtx* engine) override
     {
-        m_TestMetalCompletionLifetime = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_METAL;
+        dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
         PushJob(engine->m_JobContext, BlockWorker, this);
         if (!WaitForAtomic(&m_WorkerStarted, 1, 5 * 1000 * 1000))
         {
@@ -2073,14 +2093,23 @@ struct AsyncTextureUploadShutdownTest : ITest
         m_TextureParams.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
 
         m_Texture = dmGraphics::NewTexture(engine->m_GraphicsContext, creation_params);
-        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams,
-            m_TestMetalCompletionLifetime ? UploadComplete : 0,
-            m_TestMetalCompletionLifetime ? this : 0);
+        dmGraphics::SetTextureAsync(engine->m_GraphicsContext, m_Texture, m_TextureParams, UploadComplete, this);
 
-        if (!m_TestMetalCompletionLifetime)
+        if (family == dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
-            // This sentinel can only run after the async texture job has returned.
-            PushJob(engine->m_JobContext, MarkWorkerDrained, this);
+            // Script cancellation deletes this handle while its upload is queued.
+            if (!(dmGraphics::GetTextureStatusFlags(engine->m_GraphicsContext, m_Texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING))
+            {
+                dmLogError("OpenGL shutdown test requires a queued asynchronous upload.");
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+        }
+
+        if (family != dmGraphics::ADAPTER_FAMILY_METAL)
+        {
+            // The upload must finish without dispatching callbacks from unrelated jobs.
+            PushJob(engine->m_JobContext, MarkWorkerDrained, this, UnrelatedComplete);
         }
     }
 
@@ -2099,9 +2128,13 @@ struct AsyncTextureUploadShutdownTest : ITest
     void OnGraphicsClosed(EngineCtx* engine) override
     {
         dmLogInfo("Issue #12878 reproducer: graphics device destroyed; verifying async texture work drained");
-        bool drained = m_TestMetalCompletionLifetime
-            ? dmAtomicGet32(&m_UploadCallbackCalled) == 1
-            : dmAtomicGet32(&m_WorkerDrained) != 0;
+        bool drained = dmAtomicGet32(&m_UploadCallbackCalled) == 1;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL &&
+            dmGraphics::IsAssetHandleValid(engine->m_GraphicsContext, m_Texture))
+        {
+            dmLogError("A texture scheduled for deletion is still live after window closure.");
+            engine->m_Failed = true;
+        }
         if (drained)
         {
             delete[] (const uint8_t*) m_TextureParams.m_Data;
@@ -2116,16 +2149,25 @@ struct AsyncTextureUploadShutdownTest : ITest
 
     void OnGraphicsDeleted(EngineCtx* engine) override
     {
-        if (m_TestMetalCompletionLifetime)
+        bool selective = dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_METAL;
+        if (selective && (!dmAtomicGet32(&m_WorkerDrained) || m_UnrelatedCallbacks))
         {
-            // No Metal completion callback may remain queued with a pointer to
-            // the deleted graphics context.
-            JobSystemUpdate(engine->m_JobContext, 0);
-            if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
-            {
-                dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
-                engine->m_Failed = true;
-            }
+            dmLogError("Graphics shutdown must leave unrelated job completions queued.");
+            engine->m_Failed = true;
+        }
+
+        // No upload completion may retain a pointer to the deleted graphics context.
+        JobSystemUpdate(engine->m_JobContext, 0);
+        if (selective && m_UnrelatedCallbacks != 1)
+        {
+            dmLogError("Expected one unrelated callback after the normal job update.");
+            engine->m_Failed = true;
+        }
+
+        if (dmAtomicGet32(&m_UploadCallbackCalled) != 1)
+        {
+            dmLogError("Issue #12878 reproducer: upload callback ran after graphics deletion");
+            engine->m_Failed = true;
         }
     }
 };
@@ -3159,9 +3201,9 @@ static void* EngineCreate(int argc, char** argv)
     else if (HasArgument("issue-12878"))
     {
         dmGraphics::AdapterFamily family = dmGraphics::GetInstalledAdapterFamily();
-        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL)
+        if (family != dmGraphics::ADAPTER_FAMILY_VULKAN && family != dmGraphics::ADAPTER_FAMILY_METAL && family != dmGraphics::ADAPTER_FAMILY_OPENGL)
         {
-            dmLogError("Issue #12878 reproducer requires the Vulkan or Metal adapter");
+            dmLogError("Issue #12878 reproducer requires the Vulkan, Metal or OpenGL adapter");
             engine->m_Failed = true;
             engine->m_Test = new ClearBackbufferTest();
         }

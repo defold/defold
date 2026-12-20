@@ -18,7 +18,7 @@ import com.dynamo.bob.fs.IFileSystem.IWalker;
 
 import java.util.Collection;
 
-public class FileSystemWalker implements IWalker{
+public class FileSystemWalker implements IWalker {
 
     @Override
     public boolean handleDirectory(String path, Collection<String> results) {

@@ -73,8 +73,8 @@ public final class PackageProviders {
             }
 
             try (ZipOutputStream zip = this == ZIP
-                    ? new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(output)))
-                    : null) {
+            ? new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(output)))
+            : null) {
                 if (zip != null) {
                     zip.setLevel(PackageResolver.containerPreset(context.manifest(), pkg.description().getContainerPreset()).getZipLevel());
                 }
@@ -140,9 +140,9 @@ public final class PackageProviders {
             architectures = List.of(project.getPlatform().getArchitectures().getDefaultArchitectures());
         } else {
             architectures = Arrays.stream(architectureOption.split(","))
-                    .map(String::trim)
-                    .filter(value -> !value.isEmpty())
-                    .toList();
+                        .map(String::trim)
+                        .filter(value -> !value.isEmpty())
+                        .toList();
         }
 
         Map<String, Map<String, Object>> providerSettings = settings(manifest, schemas(providers));
