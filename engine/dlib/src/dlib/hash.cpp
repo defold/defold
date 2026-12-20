@@ -314,15 +314,13 @@ T HashBufferData(const void* key, uint32_t len, T m, int r)
     }
     else
     {
-        // With h still zero, the compiler can drop the accumulator multiply
-        // and XOR from the first mix when it is outside the loop.
-        if (sizeof(T) == sizeof(uint32_t))
-        {
-            T first = LoadHashWord<T>(data);
-            mmix(h, first);
-            data += sizeof(T);
-            len -= sizeof(T);
-        }
+        // Outside the loop the compiler knows h is zero, so (h * m) ^ mixed_word
+        // reduces to mixed_word, saving a multiply and an XOR. Five-word inputs
+        // then need just one unrolled iteration and no remainder loop.
+        T first = LoadHashWord<T>(data);
+        mmix(h, first);
+        data += sizeof(T);
+        len -= sizeof(T);
 
         // The four word mixes are independent, but the hash must be folded in order.
         while (len >= 4 * sizeof(T))
