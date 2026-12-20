@@ -299,6 +299,26 @@ TEST(RenderContext, ThreadedExecutionRequiresExecutor)
     ASSERT_EQ((dmRender::HRenderContext)0, dmRender::NewRenderContext(0, params));
 }
 
+// Out-of-range project settings fall back to eight bands before creating font maps.
+TEST_F(dmRenderTest, VectorFontBandCountValidation)
+{
+    dmRender::RenderContextParams params;
+    ASSERT_EQ(8u, params.m_VectorFontBands);
+    params.m_ScriptContext = m_ScriptContext;
+    params.m_MaxCharacters = 6;
+    params.m_MaxBatches = 1;
+    const uint32_t values[] = { 1, 8, 16, 32, 0, 33 };
+    const uint32_t expected[] = { 1, 8, 16, 32, 8, 8 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        dmRender::DeleteRenderContext(m_Context, 0);
+        params.m_VectorFontBands = values[i];
+        m_Context = dmRender::NewRenderContext(m_GraphicsContext, params);
+        ASSERT_NE((dmRender::HRenderContext)0, m_Context);
+        EXPECT_EQ(expected[i], m_Context->m_VectorFontBands);
+    }
+}
+
 // Effects stay immutable within a frame, grow when pinned, and reuse unpinned rows later.
 TEST_F(dmRenderTest, FontEffectCachePinsRecordsUntilNextFrame)
 {
@@ -471,6 +491,232 @@ TEST_F(dmRenderTest, TestRenderCameraEffectiveAspectRatio)
 
     effective_aspect_ratio = dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera);
     ASSERT_NEAR(5.0f, effective_aspect_ratio, EPSILON); // Should use stored value now
+
+    dmRender::DeleteRenderCamera(m_Context, camera);
+}
+
+// Cameras created before the first valid window size use project geometry and defer later projection changes.
+TEST_F(dmRenderTest, ZeroSizeInitialRenderCamera)
+{
+    dmGraphics::TestSetContextSize(m_GraphicsContext, 640, 480);
+    dmRender::DeleteRenderContext(m_Context, 0);
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmRender::RenderContextParams params;
+    params.m_ScriptContext = m_ScriptContext;
+    m_Context = dmRender::NewRenderContext(m_GraphicsContext, params);
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 0, 0);
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        ASSERT_NEAR(640.0f / 480.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+        Matrix4 actual;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        Matrix4 expected = mode == 0 ? Matrix4::perspective(data.m_Fov, 640.0f / 480.0f, data.m_NearZ, data.m_FarZ) :
+                           Matrix4::orthographic(-320.0f, 320.0f, -240.0f, 240.0f, data.m_NearZ, data.m_FarZ);
+        for (uint32_t row = 0; row < 4; ++row)
+        {
+            for (uint32_t col = 0; col < 4; ++col)
+            {
+                ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+            }
+        }
+
+        Vector3 world, screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, Vector3(1, 2, -10), &screen));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, screen.getX(), screen.getY(), screen.getZ(), &world));
+        ASSERT_NEAR(1.0f, world.getX(), 0.0001f);
+        ASSERT_NEAR(2.0f, world.getY(), 0.0001f);
+        ASSERT_NEAR(-10.0f, world.getZ(), 0.0001f);
+        data.m_Fov = M_PI / 3.0f;
+        data.m_OrthographicZoom = 2.0f;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        ASSERT_EQ(expected.getElem(1, 1), actual.getElem(1, 1));
+        dmPlatform::SetWindowSize(m_Window, 640, 480);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        ASSERT_NE(expected.getElem(1, 1), actual.getElem(1, 1));
+        dmRender::DeleteRenderCamera(m_Context, camera);
+    }
+}
+
+// Window history survives camera deletion and resizes without cameras, so cameras created while minimized can convert coordinates.
+TEST_F(dmRenderTest, ZeroSizeNewRenderCamera)
+{
+    const uint32_t sizes[][2] = { { 0, 0 }, { 1024, 0 }, { 0, 576 } };
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 1024, 576);
+        dmRender::SetCameraWindowSize(m_Context, 1024, 576);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 expected;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &expected);
+        Vector3 world(1.0f, 2.0f, -10.0f);
+        Vector3 screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &screen));
+        dmRender::DeleteRenderCamera(m_Context, camera);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            dmPlatform::SetWindowSize(m_Window, sizes[i][0], sizes[i][1]);
+            dmRender::SetCameraWindowSize(m_Context, sizes[i][0], sizes[i][1]);
+            camera = dmRender::NewRenderCamera(m_Context);
+            dmRender::SetRenderCameraData(m_Context, camera, &data);
+            dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+            ASSERT_NEAR(1024.0f / 576.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+            Matrix4 actual;
+            dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+            for (uint32_t row = 0; row < 4; ++row)
+            {
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    ASSERT_EQ(expected.getElem(row, col), actual.getElem(row, col));
+                }
+            }
+
+            Vector3 actual_screen, actual_world;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &actual_screen));
+            ASSERT_NEAR(screen.getX(), actual_screen.getX(), EPSILON);
+            ASSERT_NEAR(screen.getY(), actual_screen.getY(), EPSILON);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, actual_screen.getX(), actual_screen.getY(), actual_screen.getZ(), &actual_world));
+            ASSERT_NEAR(world.getX(), actual_world.getX(), 0.0001f);
+            ASSERT_NEAR(world.getY(), actual_world.getY(), 0.0001f);
+            ASSERT_NEAR(world.getZ(), actual_world.getZ(), 0.0001f);
+            dmRender::DeleteRenderCamera(m_Context, camera);
+        }
+    }
+}
+
+// Zero-size viewports retain projections and coordinate geometry while transforms and valid-size recovery continue.
+TEST_F(dmRenderTest, ZeroSizeRenderCamera)
+{
+    dmGraphics::TestSetContextSize(m_GraphicsContext, 20, 10);
+    const uint32_t sizes[][2] = { { 0, 0 }, { 40, 0 }, { 0, 30 } };
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 20, 10);
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AspectRatio = 1.0f;
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 expected;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &expected);
+        float auto_zoom = dmRender::GetRenderCameraOrthographicAutoZoom(m_Context, camera);
+        Vector3 world(1.0f, 2.0f, -10.0f);
+        Vector3 screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &screen));
+        data.m_Fov = M_PI / 3.0f;
+        data.m_OrthographicZoom = 2.0f;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            dmPlatform::SetWindowSize(m_Window, sizes[i][0], sizes[i][1]);
+            ASSERT_NEAR(2.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+            dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+            ASSERT_NEAR(auto_zoom, dmRender::GetRenderCameraOrthographicAutoZoom(m_Context, camera), EPSILON);
+            Matrix4 actual;
+            dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+            for (uint32_t row = 0; row < 4; ++row)
+            {
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+                }
+            }
+
+            Vector3 actual_screen, actual_world;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &actual_screen));
+            ASSERT_NEAR(screen.getX(), actual_screen.getX(), EPSILON);
+            ASSERT_NEAR(screen.getY(), actual_screen.getY(), EPSILON);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, actual_screen.getX(), actual_screen.getY(), actual_screen.getZ(), &actual_world));
+            ASSERT_NEAR(world.getX(), actual_world.getX(), 0.0001f);
+            ASSERT_NEAR(world.getY(), actual_world.getY(), 0.0001f);
+            ASSERT_NEAR(world.getZ(), actual_world.getZ(), 0.0001f);
+        }
+
+        position = Point3(3.0f, 4.0f, 5.0f);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 view;
+        dmRender::GetRenderCameraView(m_Context, camera, &view);
+        ASSERT_NEAR(-3.0f, view.getElem(3, 0), EPSILON);
+        ASSERT_NEAR(-4.0f, view.getElem(3, 1), EPSILON);
+        ASSERT_NEAR(-5.0f, view.getElem(3, 2), EPSILON);
+        // Even restoration to identical dimensions must apply projection changes made while invalid.
+        dmPlatform::SetWindowSize(m_Window, 20, 10);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 restored;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &restored);
+        ASSERT_NE(expected.getElem(1, 1), restored.getElem(1, 1));
+        dmPlatform::SetWindowSize(m_Window, 30, 10);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        ASSERT_NEAR(3.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+        dmRender::DeleteRenderCamera(m_Context, camera);
+    }
+}
+
+// A perspective camera with an explicit aspect ratio can update without depending on the window size.
+TEST_F(dmRenderTest, ZeroSizeManualRenderCamera)
+{
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+    dmRender::RenderCameraData data = {};
+    data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+    data.m_AspectRatio = 2.0f;
+    data.m_Fov = M_PI / 3.0f;
+    data.m_NearZ = 0.1f;
+    data.m_FarZ = 100.0f;
+    dmRender::SetRenderCameraData(m_Context, camera, &data);
+    Point3 position(0.0f, 0.0f, 0.0f);
+    Quat rotation = Quat::identity();
+    dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+    Matrix4 actual;
+    dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+    Matrix4 expected = Matrix4::perspective(data.m_Fov, data.m_AspectRatio, data.m_NearZ, data.m_FarZ);
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t col = 0; col < 4; ++col)
+        {
+            ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+        }
+    }
 
     dmRender::DeleteRenderCamera(m_Context, camera);
 }
@@ -3277,6 +3523,19 @@ static void InitializeTestDebugRenderer(dmRender::HRenderContext context)
     dmRender::InitializeDebugRenderer(context, 256, shader_data.Begin(), shader_data.Size());
 }
 
+// Failed vertex buffer creation must leave debug drawing and teardown safe with no renderer resources.
+TEST_F(dmRenderTest, DebugRendererDisabledOnBufferFailure)
+{
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, true, false);
+    InitializeTestDebugRenderer(m_Context);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, false);
+
+    ASSERT_EQ((dmRender::HRenderContext) 0, m_Context->m_DebugRenderer.m_RenderContext);
+    dmRender::Line2D(m_Context, 0, 0, 10, 10, Vector4(1), Vector4(1));
+    ASSERT_EQ(dmRender::RESULT_INVALID_CONTEXT, dmRender::DrawDebug3d(m_Context, 0));
+    ASSERT_EQ(0u, m_Context->m_RenderObjects.Size());
+}
+
 // Faces must precede outlines even when a line-only frame allocated its persistent item first.
 TEST_F(dmRenderTest, DebugFacesBeforeLinesAfterLazyAllocation)
 {
@@ -5039,8 +5298,10 @@ TEST_F(dmRenderTest, SlugFontCachesNumericBandsAndRestoresLegacyMaterial)
         ASSERT_NEAR(1.0f / 128.0f, quad[2].m_VectorTexcoord[0] - quad[0].m_VectorTexcoord[0], EPSILON);
         ASSERT_NEAR(3.0f / 128.0f, quad[0].m_VectorTexcoord[1] - quad[1].m_VectorTexcoord[1], EPSILON);
     }
-    ASSERT_EQ(effect_vertices[12].m_Position[0], effect_vertices[6].m_Position[0]);
-    ASSERT_EQ(effect_vertices[12].m_Position[1], effect_vertices[6].m_Position[1]);
+
+    // The 1x3 face still meets the bitmap outline at UV (0, 0), inside the padded quad.
+    ASSERT_NEAR(effect_vertices[6].m_Position[0], effect_vertices[12].m_Position[0] - effect_vertices[12].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(effect_vertices[6].m_Position[1], effect_vertices[12].m_Position[1] - effect_vertices[12].m_VectorTexcoord[1] * 3.0f, EPSILON);
     ASSERT_LT(effect_vertices[12].m_VectorTexcoord[1], effect_vertices[13].m_VectorTexcoord[1]);
     ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, old));
     ASSERT_FALSE(m_SystemFontMap->m_IsVector);
@@ -5230,6 +5491,46 @@ TEST_F(VectorFontTest, DrawTextRendersVisibleVectorWhitespace)
     space.m_OutlineAscent = 2.0f;
     space.m_OutlineDescent = 1.0f;
     ASSERT_EQ(18u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+}
+
+// The configured band count must reach both the lookup tables and every glyph vertex.
+TEST_F(VectorFontTest, BandCountMatchesCacheAndVertices)
+{
+    const uint32_t values[] = { 1, 8, 16, 32 };
+    dmRender::HFontMap original_map = m_SystemFontMap;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        m_Context->m_VectorFontBands = values[i];
+        HFontCollection collection = FontCollectionCreate();
+        FontCollectionAddFont(collection, m_Font);
+        dmRender::FontMapParams params;
+        params.m_FontCollection = collection;
+        params.m_Size = 1;
+        params.m_CacheWidth = params.m_CacheHeight = 128;
+        params.m_CacheCellWidth = params.m_CacheCellHeight = 8;
+        m_SystemFontMap = dmRender::NewFontMap(m_Context, m_GraphicsContext, params);
+        ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, m_Material));
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        EXPECT_EQ(values[i] * 2, m_SystemFontMap->m_SlugData->m_BandReferences);
+        EXPECT_EQ(values[i] * 4, m_SystemFontMap->m_SlugData->m_BandTexels);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+            EXPECT_EQ((float)values[i], vertices[v].m_VectorEffectParams[0]);
+        }
+
+        // Extending a legacy gradient onto the padded corners must preserve the band count.
+        ASSERT_EQ(6u, Render("<gradient tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>A</gradient>", true, vertices, DM_ARRAY_SIZE(vertices)));
+        ASSERT_NE(vertices[0].m_VectorColor[0], vertices[2].m_VectorColor[0]);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+        }
+
+        dmRender::DeleteFontMap(m_SystemFontMap);
+        m_SystemFontMap = original_map;
+    }
 }
 
 // Atlas overflow recovery must preserve queued texture handles and every glyph.
@@ -5646,14 +5947,58 @@ TEST_F(VectorFontTest, TruncationPreservesBufferBounds)
     }
 }
 
+// A rotated, nonuniformly scaled glyph must cover the pixel footprint without stretching its outline (#14000).
+TEST_F(VectorFontTest, FacePaddingFollowsProjectedAxes)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    const Matrix4 projection = Matrix4::orthographic(0, width, 0, height, -1, 1);
+    dmRender::SetProjectionMatrix(m_Context, projection * Matrix4::rotationZ(dmMath::DegToRad(45.0f)) * Matrix4::scale(Vector3(2, 4, 1)));
+
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    // At 45 degrees, the pixel diagonal projects onto each axis of the 1x3 glyph.
+    const float pad_x = sqrtf(2.0f) / 2.0f;
+    const float pad_y = sqrtf(2.0f) / 4.0f;
+    ASSERT_NEAR(1.0f + 2.0f * pad_x, vertices[5].m_Position[0] - vertices[0].m_Position[0], EPSILON);
+    ASSERT_NEAR(3.0f + 2.0f * pad_y, vertices[5].m_Position[1] - vertices[0].m_Position[1], EPSILON);
+    ASSERT_NEAR(-pad_x, vertices[0].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(-pad_y / 3.0f, vertices[0].m_VectorTexcoord[1], EPSILON);
+    ASSERT_NEAR(1.0f + pad_x, vertices[5].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(1.0f + pad_y / 3.0f, vertices[5].m_VectorTexcoord[1], EPSILON);
+}
+
+// The far edge under steep perspective needs more padding than the glyph center (#14000).
+TEST_F(VectorFontTest, FacePaddingCoversForeshortenedEdge)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const float left = vertices[0].m_Position[0] - vertices[0].m_VectorTexcoord[0];
+    const Matrix4 projection = Matrix4::perspective(dmMath::DegToRad(110.0f), 1.0f, 0.1f, 10.0f) *
+                               Matrix4::translation(Vector3(0, 0, -0.65f)) * Matrix4::rotationY(dmMath::DegToRad(74.0f)) *
+                               Matrix4::translation(Vector3(-left - 0.5f, 0, 0));
+    dmRender::SetProjectionMatrix(m_Context, projection);
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const Vector4 edge = projection * Vector4(left + 1.0f, 0, 0, 1);
+    const Vector4 padded = projection * Vector4(vertices[2].m_Position[0], 0, 0, 1);
+    const float pixels = 0.5f * width * (padded.getX() / padded.getW() - edge.getX() / edge.getW());
+    EXPECT_NEAR(1.0f, pixels, EPSILON);
+}
+
 // Vector rich-text spans apply their own font size and color to generated vertices.
 TEST_F(VectorFontTest, RichTextUsesSpanSizeAndColor)
 {
     m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
     dmRender::FontDefaultVertex vertices[12] = {};
     ASSERT_EQ(12u, Render("<color=#ff0000><size=200%>A</size></color>A", true, vertices, 12));
-    const float large_width = vertices[2].m_Position[0] - vertices[0].m_Position[0];
-    const float base_width = vertices[8].m_Position[0] - vertices[6].m_Position[0];
+    const float large_width = (vertices[2].m_Position[0] - vertices[0].m_Position[0]) / (vertices[2].m_VectorTexcoord[0] - vertices[0].m_VectorTexcoord[0]);
+    const float base_width = (vertices[8].m_Position[0] - vertices[6].m_Position[0]) / (vertices[8].m_VectorTexcoord[0] - vertices[6].m_VectorTexcoord[0]);
     ASSERT_NEAR(base_width * 2.0f, large_width, EPSILON);
     ASSERT_EQ(255u, vertices[0].m_VectorColor[0]);
     ASSERT_EQ(0u, vertices[0].m_VectorColor[1]);

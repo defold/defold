@@ -18,9 +18,11 @@
 #include <stdarg.h> // va_start et al
 
 #include <dlib/atomic.h>
+#include <dlib/array.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
 #include <dlib/mutex.h>
+#include <dlib/thread.h>
 
 struct ProfileProperty
 {
@@ -44,6 +46,27 @@ static ProfileListener* g_ProfileListeners = 0;
 // until process termination.
 static dmMutex::HMutex  g_ProfileLock = 0;
 
+struct ListenerRegistration
+{
+    ProfileListener*      m_Listener;
+    ListenerRegistration* m_Next;
+    uint64_t              m_Epoch;
+    bool                  m_ReplayingProperties;
+    bool                  m_Unregistered;
+};
+
+struct ScopeStack
+{
+    dmArray<uint64_t> m_BeginEpochs;
+};
+
+// Registration epochs identify the listener set available to each open scope.
+// Each thread owns its stack. Thread exit or ProfileFinalize on that thread releases it.
+static ListenerRegistration* g_ListenerRegistrations = 0;
+static uint64_t              g_ListenerEpoch = 0;
+static dmThread::TlsKey      g_ScopeStackTlsKey = 0;
+static int32_atomic_t        g_ScopeStackTlsAllocated = 0;
+
 // Properties are initialized at global scope, so we put them in a preallocated static array
 // to avoid dynamic allocations or other setup issues
 static int32_atomic_t   g_PropertyInitialized = 0;
@@ -60,6 +83,52 @@ static bool IsProfileInitialized()
 
 static void CreateRegisteredProperties();
 static void PropertyInitialize();
+
+static ScopeStack* GetScopeStack()
+{
+    if (!dmAtomicLoadAcquire32(&g_ScopeStackTlsAllocated))
+    {
+        return 0;
+    }
+
+    return (ScopeStack*)dmThread::GetTlsValue(g_ScopeStackTlsKey);
+}
+
+static ScopeStack* GetOrCreateScopeStack()
+{
+    ScopeStack* stack = GetScopeStack();
+    if (!stack)
+    {
+        stack = new ScopeStack;
+        dmThread::SetTlsValue(g_ScopeStackTlsKey, stack);
+    }
+
+    return stack;
+}
+
+static void DeleteScopeStack()
+{
+    ScopeStack* stack = GetScopeStack();
+    if (stack)
+    {
+        dmThread::SetTlsValue(g_ScopeStackTlsKey, 0);
+        delete stack;
+    }
+}
+
+static uint64_t GetListenerEpoch(ProfileListener* listener)
+{
+    for (ListenerRegistration* registration = g_ListenerRegistrations; registration; registration = registration->m_Next)
+    {
+        if (registration->m_Listener == listener)
+        {
+            return registration->m_Epoch;
+        }
+    }
+
+    assert(0);
+    return ~(uint64_t)0;
+}
 
 // *************************************************************************************************
 // C api
@@ -96,10 +165,15 @@ static void CreateProperty(ProfileListener* profiler, ProfileProperty* prop)
     #undef CREATE_TYPE
 }
 
-static void CreateListenerProperties(ProfileListener* profiler)
+static void CreateListenerProperties(ProfileListener* profiler, ListenerRegistration* registration)
 {
     for (uint32_t i = 0; i < g_ProfilePropertyCount; ++i)
     {
+        if (registration && registration->m_Unregistered)
+        {
+            return;
+        }
+
         ProfileProperty* prop = &g_ProfileProperties[i];
         CreateProperty(profiler, prop);
     }
@@ -129,6 +203,11 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
 
     bool initialized = IsProfileInitialized();
     profiler->m_Ctx = 0;
+    ListenerRegistration* registration = new ListenerRegistration;
+    registration->m_Listener = profiler;
+    registration->m_Epoch = 0;
+    registration->m_ReplayingProperties = false;
+    registration->m_Unregistered = false;
 
     // Backend callback: do not hold g_ProfileLock here
     if (initialized)
@@ -150,10 +229,25 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
         }
 
         g_ProfileListeners = profiler;
+        registration->m_Next = g_ListenerRegistrations;
+        g_ListenerRegistrations = registration;
 
         if (initialized && profiler->m_Ctx != 0)
         {
-            CreateListenerProperties(profiler);
+            registration->m_ReplayingProperties = true;
+            CreateListenerProperties(profiler, registration);
+            registration->m_ReplayingProperties = false;
+            if (registration->m_Unregistered)
+            {
+                delete registration;
+                return;
+            }
+        }
+
+        // Property replay can begin scopes while this listener is disabled.
+        registration->m_Epoch = ++g_ListenerEpoch;
+        if (initialized && profiler->m_Ctx != 0)
+        {
             profiler->m_Disabled = false;
         }
     }
@@ -170,9 +264,33 @@ void ProfileUnregisterProfiler(const char* name)
         if (strncmp(name, p->m_Name, sizeof(p->m_Name) - 1) == 0)
         {
             if (prev)
+            {
                 prev->m_Next = p->m_Next;
+            }
             else
+            {
                 g_ProfileListeners = p->m_Next; // it was the first one in the list
+            }
+
+            ListenerRegistration** registration = &g_ListenerRegistrations;
+            while (*registration && (*registration)->m_Listener != p)
+            {
+                registration = &(*registration)->m_Next;
+            }
+
+            assert(*registration);
+            ListenerRegistration* removed = *registration;
+            *registration = removed->m_Next;
+            if (removed->m_ReplayingProperties)
+            {
+                // Registration is still using this record after the callback returns.
+                removed->m_Unregistered = true;
+            }
+            else
+            {
+                delete removed;
+            }
+
             return;
         }
         prev = p;
@@ -257,7 +375,16 @@ void ProfileInitialize()
         CreateListener(p);
     }
 
-    dmAtomicIncrement32(&g_ProfileInitialized);
+    {
+        DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+        ++g_ListenerEpoch;
+        for (ListenerRegistration* registration = g_ListenerRegistrations; registration; registration = registration->m_Next)
+        {
+            registration->m_Epoch = g_ListenerEpoch;
+        }
+
+        dmAtomicIncrement32(&g_ProfileInitialized);
+    }
 
     CreateRegisteredProperties();
 }
@@ -271,6 +398,7 @@ void ProfileFinalize()
         DO_LOOP_NOARGS(Destroy);
     }
 
+    DeleteScopeStack();
     dmAtomicDecrement32(&g_PropertyInitialized);
 }
 
@@ -306,20 +434,80 @@ ProfileResult ProfileScopeBegin(const char* name, uint64_t* name_hash)
 {
     CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
     DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+    CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
     if (name_hash && !*name_hash)
     {
         *name_hash = dmHashString64(name);
     }
+
+    ScopeStack* stack = GetOrCreateScopeStack();
+    if (stack->m_BeginEpochs.Full())
+    {
+        uint32_t capacity = stack->m_BeginEpochs.Capacity();
+        stack->m_BeginEpochs.SetCapacity(capacity ? capacity * 2 : 16);
+    }
+
+    stack->m_BeginEpochs.Push(g_ListenerEpoch);
 
     DO_LOOP_RETVAL(ScopeBegin, name, name_hash ? *name_hash : 0);
 }
 
 ProfileResult ProfileScopeEnd(const char* name, uint64_t name_hash)
 {
-    CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
-    DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+    ScopeStack* stack = GetScopeStack();
+    if (!IsProfileInitialized())
+    {
+        if (stack && !stack->m_BeginEpochs.Empty())
+        {
+            stack->m_BeginEpochs.Pop();
+        }
 
-    DO_LOOP_RETVAL(ScopeEnd, name, name_hash);
+        return PROFILE_RESULT_NOT_INITIALIZED;
+    }
+
+    DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+    if (!IsProfileInitialized())
+    {
+        if (stack && !stack->m_BeginEpochs.Empty())
+        {
+            stack->m_BeginEpochs.Pop();
+        }
+
+        return PROFILE_RESULT_NOT_INITIALIZED;
+    }
+
+    // A scope opened before initialization has no recorded begin to dispatch.
+    if (!stack || stack->m_BeginEpochs.Empty())
+    {
+        return PROFILE_RESULT_NOT_INITIALIZED;
+    }
+
+    uint64_t begin_epoch = stack->m_BeginEpochs.Back();
+    stack->m_BeginEpochs.Pop();
+
+    ProfileResult result = PROFILE_RESULT_OK;
+    for (ProfileListener* p = g_ProfileListeners; p; p = p->m_Next)
+    {
+        if (p->m_Disabled || !p->m_ScopeEnd)
+        {
+            continue;
+        }
+
+        // End-only listeners retain their existing dispatch behavior.
+        // A newly registered or recreated listener with a begin callback did not see this begin.
+        if (p->m_ScopeBegin && begin_epoch != g_ListenerEpoch && GetListenerEpoch(p) > begin_epoch)
+        {
+            continue;
+        }
+
+        ProfileResult listener_result = p->m_ScopeEnd(p->m_Ctx, name, name_hash);
+        if (listener_result != PROFILE_RESULT_OK)
+        {
+            result = listener_result;
+        }
+    }
+
+    return result;
 }
 
 ProfileResult ProfileSetThreadName(const char* name)
@@ -338,11 +526,35 @@ ProfileResult ProfileThreadEntered(const char* name)
 
 ProfileResult ProfileThreadExited()
 {
-    CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
-    DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
-    CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
+    if (!IsProfileInitialized())
+    {
+        DeleteScopeStack();
+        return PROFILE_RESULT_NOT_INITIALIZED;
+    }
 
-    DO_LOOP_NOARGS_RETVAL(ThreadExited);
+    DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+
+    ProfileResult result = PROFILE_RESULT_NOT_INITIALIZED;
+    if (IsProfileInitialized())
+    {
+        result = PROFILE_RESULT_OK;
+        for (ProfileListener* p = g_ProfileListeners; p; p = p->m_Next)
+        {
+            if (p->m_Disabled || !p->m_ThreadExited)
+            {
+                continue;
+            }
+
+            ProfileResult listener_result = p->m_ThreadExited(p->m_Ctx);
+            if (listener_result != PROFILE_RESULT_OK)
+            {
+                result = listener_result;
+            }
+        }
+    }
+
+    DeleteScopeStack();
+    return result;
 }
 
 ProfileResult ProfileLogText(const char* format, ...)
@@ -381,7 +593,7 @@ static void CreateRegisteredProperties()
 
     for (ProfileListener* p = g_ProfileListeners; p!=0; p = p->m_Next)
     {
-        CreateListenerProperties(p);
+        CreateListenerProperties(p, 0);
     }
 }
 
@@ -396,6 +608,12 @@ static void PropertyInitialize()
     if (!g_ProfileLock)
     {
         g_ProfileLock = dmMutex::New();
+    }
+
+    if (!dmAtomicLoadAcquire32(&g_ScopeStackTlsAllocated))
+    {
+        g_ScopeStackTlsKey = dmThread::AllocTls();
+        dmAtomicStoreRelease32(&g_ScopeStackTlsAllocated, 1);
     }
 
     g_ProfileProperties[0].m_Name = "Root";

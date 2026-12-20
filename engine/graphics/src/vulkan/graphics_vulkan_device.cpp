@@ -15,6 +15,7 @@
 #include <dlib/math.h>
 #include <dlib/log.h>
 #include <dmsdk/dlib/atomic.h>
+#include <stdlib.h>
 
 #include "graphics_vulkan_defines.h"
 #include "graphics_vulkan_private.h"
@@ -353,21 +354,47 @@ namespace dmGraphics
         delete[] vk_device_list;
     }
 
-    bool GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t typeFilter, VkMemoryPropertyFlags vk_property_flags, uint32_t* memoryIndexOut)
+    bool GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter,
+                            VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
+                            VkMemoryPropertyFlags avoided_flags)
     {
-        VkPhysicalDeviceMemoryProperties vk_memory_props;
-        vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &vk_memory_props);
-
-        for (uint32_t i = 0; i < vk_memory_props.memoryTypeCount; i++)
+        uint32_t fallback = VK_MAX_MEMORY_TYPES;
+        for (uint32_t i = 0; i < properties.memoryTypeCount; ++i)
         {
-            if ((typeFilter & (1 << i)) && (vk_memory_props.memoryTypes[i].propertyFlags & vk_property_flags) == vk_property_flags)
+            VkMemoryPropertyFlags flags = properties.memoryTypes[i].propertyFlags;
+            if (!(type_filter & (1u << i)) || (flags & required_flags) != required_flags)
             {
-                *memoryIndexOut = i;
+                continue;
+            }
+
+            if (!(flags & avoided_flags))
+            {
+                *memory_index_out = i;
                 return true;
+            }
+
+            if (fallback == VK_MAX_MEMORY_TYPES)
+            {
+                fallback = i;
             }
         }
 
-        return false;
+        if (fallback == VK_MAX_MEMORY_TYPES)
+        {
+            return false;
+        }
+
+        *memory_index_out = fallback;
+        return true;
+    }
+
+    bool GetMemoryTypeIndex(VkPhysicalDevice vk_physical_device, uint32_t type_filter,
+                            VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out,
+                            VkMemoryPropertyFlags avoided_flags)
+    {
+        VkPhysicalDeviceMemoryProperties properties;
+        vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &properties);
+        return GetMemoryTypeIndex(properties, type_filter, required_flags, memory_index_out, avoided_flags);
     }
 
     // Tiling is related to how an image is laid out in memory, either in 'optimal' or 'linear' fashion.
@@ -546,17 +573,15 @@ namespace dmGraphics
         VkCommandPool vk_command_pool = command_pool != VK_NULL_HANDLE ? command_pool : logical_device->m_CommandPool;
         VkCommandBuffer vk_command_buffer = BeginSingleTimeCommands(vk_device, vk_command_pool);
 
+        const VkImageLayout previous_layout = texture->m_ImageLayout[base_mip_level];
         TransitionImageLayoutWithCmdBuffer(logical_device, vk_command_buffer, texture, vk_image_aspect, vk_to_layout, base_mip_level, layer_count);
+        VkResult result = EndSingleTimeCommands(logical_device, vk_command_pool, vk_command_buffer);
+        if (result != VK_SUCCESS)
+        {
+            texture->m_ImageLayout[base_mip_level] = previous_layout;
+        }
 
-        VkFence fence;
-        SubmitCommandBuffer(logical_device, vk_command_buffer, &fence);
-
-        // Wait for the copy command to finish
-        vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
-        vkDestroyFence(vk_device, fence, NULL);
-        vkFreeCommandBuffers(vk_device, vk_command_pool, 1, &vk_command_buffer);
-
-        return VK_SUCCESS;
+        return result;
     }
 
     VkResult WriteToDeviceBuffer(VkDevice vk_device, VkDeviceSize size, VkDeviceSize offset, const void* data, DeviceBufferAllocation* buffer)
@@ -681,6 +706,7 @@ namespace dmGraphics
 
     VkResult SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out)
     {
+        *fence_out = VK_NULL_HANDLE;
         VkDevice vk_device = logical_device->m_Device;
         VkResult res = vkEndCommandBuffer(cmd);
         if (res != VK_SUCCESS)
@@ -691,6 +717,10 @@ namespace dmGraphics
         VkFenceCreateInfo fence_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
         VkFence fence = VK_NULL_HANDLE;
         res = vkCreateFence(vk_device, &fence_info, NULL, &fence);
+        if (res != VK_SUCCESS)
+        {
+            return res;
+        }
 
         VkSubmitInfo submit_info = {};
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -700,12 +730,62 @@ namespace dmGraphics
         res = QueueSubmit(logical_device, 1, &submit_info, fence);
         if (res != VK_SUCCESS)
         {
+            vkDestroyFence(vk_device, fence, 0);
             return res;
         }
 
         *fence_out = fence;
 
         return res;
+    }
+
+    static VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // A failed wait can still leave a signaled fence.
+        result = vkGetFenceStatus(device, fence);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        DM_MUTEX_SCOPED_LOCK(logical_device->m_QueueMutex);
+        result = vkQueueWaitIdle(logical_device->m_GraphicsQueue);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        result = vkDeviceWaitIdle(device);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+        {
+            return result;
+        }
+
+        // Callers can release staging and destination resources as soon as we return.
+        dmLogFatal("Failed to establish completion of submitted Vulkan commands: %s", VkResultToStr(result));
+        abort();
+    }
+
+    VkResult EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd)
+    {
+        VkDevice device = logical_device->m_Device;
+        VkFence fence;
+        VkResult result = SubmitCommandBuffer(logical_device, cmd, &fence);
+        if (result == VK_SUCCESS)
+        {
+            result = WaitForSubmittedCommands(logical_device, fence);
+            vkDestroyFence(device, fence, 0);
+        }
+
+        vkFreeCommandBuffers(device, pool, 1, &cmd);
+        return result;
     }
 
     VkResult CreateShaderModule(VkDevice vk_device, const void* source, uint32_t sourceSize, VkShaderStageFlagBits stage_flag, ShaderModule* shaderModuleOut)
@@ -745,7 +825,7 @@ namespace dmGraphics
                                 VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, DeviceBuffer* bufferOut)
     {
         VkResult result = CreateDeviceBufferAllocation(vk_physical_device, vk_device, vk_size,
-                                                       vk_memory_flags, bufferOut->m_Usage, &bufferOut->m_Allocation);
+                                                       vk_memory_flags, bufferOut->m_Usage, &bufferOut->m_Allocation, 0);
         if (result == VK_SUCCESS)
         {
             bufferOut->m_Base.m_Size = (uint32_t) vk_size;
@@ -755,7 +835,8 @@ namespace dmGraphics
     }
 
     VkResult CreateDeviceBufferAllocation(VkPhysicalDevice vk_physical_device, VkDevice vk_device,
-                                          VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut)
+                                          VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut,
+                                          VkMemoryPropertyFlags avoided_flags)
     {
         assert(vk_size < 0x80000000); // Preserve the existing buffer size limit.
 
@@ -767,11 +848,16 @@ namespace dmGraphics
         vk_buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         vk_buffer_create_info.usage       = usage;
 
-        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &bufferOut->m_Handle.m_Buffer);
+        // Vulkan may overwrite output handles on failure. Only publish handles that we own.
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        VkResult res = vkCreateBuffer(vk_device, &vk_buffer_create_info, 0, &buffer);
         if (res != VK_SUCCESS)
         {
             return res;
         }
+
+        bufferOut->m_Handle.m_Buffer = buffer;
 
         // Allocate GPU memory to hold buffer
         VkMemoryRequirements vk_buffer_memory_req;
@@ -785,7 +871,7 @@ namespace dmGraphics
         vk_memory_alloc_info.memoryTypeIndex = 0;
 
         uint32_t memory_type_index = 0;
-        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index))
+        if (!GetMemoryTypeIndex(vk_physical_device, vk_buffer_memory_req.memoryTypeBits, vk_memory_flags, &memory_type_index, avoided_flags))
         {
             res = VK_ERROR_INITIALIZATION_FAILED;
             goto bail;
@@ -793,11 +879,13 @@ namespace dmGraphics
 
         vk_memory_alloc_info.memoryTypeIndex = memory_type_index;
 
-        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &bufferOut->m_Handle.m_Memory);
+        res = vkAllocateMemory(vk_device, &vk_memory_alloc_info, 0, &memory);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
+
+        bufferOut->m_Handle.m_Memory = memory;
 
         res = vkBindBufferMemory(vk_device, bufferOut->m_Handle.m_Buffer, bufferOut->m_Handle.m_Memory, 0);
         if (res != VK_SUCCESS)
@@ -808,7 +896,6 @@ namespace dmGraphics
         bufferOut->m_Capacity = (uint32_t) vk_size;
         bufferOut->m_AllocationSize = vk_buffer_memory_req.size;
         bufferOut->m_MemoryTypeIndex = memory_type_index;
-        bufferOut->m_Handle.m_LastUsedSerial = 0;
 
         return VK_SUCCESS;
 bail:

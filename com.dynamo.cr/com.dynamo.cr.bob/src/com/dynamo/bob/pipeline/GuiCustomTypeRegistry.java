@@ -160,7 +160,7 @@ public class GuiCustomTypeRegistry {
         typesByHash.put(type.getNameHash(), type);
         typesByName.put(type.getName(), type);
         sceneMigrations = typesByName.values().stream().filter(registeredType -> registeredType.sceneMigration)
-                .sorted(Comparator.comparing(Type::getName)).toList();
+                    .sorted(Comparator.comparing(Type::getName)).toList();
     }
 
     public Type getByHash(int nameHash) {

@@ -33,11 +33,11 @@ public class DataBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testDataBuilderSimple() throws Exception {
         String source =
-                "tags: \"tag-one\"\n" +
-                "tags: \"tag-two\"\n" +
-                "data {\n" +
-                "  string: \"hello\"\n" +
-                "}\n";
+                "tags: \"tag-one\"\n"
+                + "tags: \"tag-two\"\n"
+                + "data {\n"
+                + "  string: \"hello\"\n"
+                + "}\n";
 
         List<Message> messages = build("/data/test.data", source);
         assertEquals(1, messages.size());
@@ -56,33 +56,33 @@ public class DataBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testDataBuilderNestedStructAndList() throws Exception {
         String source =
-                "tags: \"checked_tag\"\n" +
-                "data {\n" +
-                "  struct {\n" +
-                "    fields {\n" +
-                "      key: \"name\"\n" +
-                "      value { string: \"Checked Player\" }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"health\"\n" +
-                "      value { number: 100 }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"active\"\n" +
-                "      value { bool: true }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"tags\"\n" +
-                "      value {\n" +
-                "        list {\n" +
-                "          values { string: \"tag_a\" }\n" +
-                "          values { string: \"tag_b\" }\n" +
-                "          values { string: \"tag_c\" }\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+                "tags: \"checked_tag\"\n"
+                + "data {\n"
+                + "  struct {\n"
+                + "    fields {\n"
+                + "      key: \"name\"\n"
+                + "      value { string: \"Checked Player\" }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"health\"\n"
+                + "      value { number: 100 }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"active\"\n"
+                + "      value { bool: true }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"tags\"\n"
+                + "      value {\n"
+                + "        list {\n"
+                + "          values { string: \"tag_a\" }\n"
+                + "          values { string: \"tag_b\" }\n"
+                + "          values { string: \"tag_c\" }\n"
+                + "        }\n"
+                + "      }\n"
+                + "    }\n"
+                + "  }\n"
+                + "}\n";
 
         List<Message> messages = build("/data/nested.data", source);
         assertEquals(1, messages.size());

@@ -62,10 +62,10 @@ public class RenderTargetBuilderTest extends AbstractProtoBuilderTest {
     @Test(expected = CompileExceptionError.class)
     public void testUnsupportedTextureType() throws Exception {
         build("/unsupported.render_target",
-              "type: TYPE_3D\n" +
-              "color_attachments {\n" +
-              "  width: 16\n" +
-              "  height: 16\n" +
-              "}\n");
+                "type: TYPE_3D\n"
+                + "color_attachments {\n"
+                + "  width: 16\n"
+                + "  height: 16\n"
+                + "}\n");
     }
 }

@@ -1,0 +1,36 @@
+name: Download engine artifacts
+description: Populate DYNAMO_HOME from the engine jobs for builds without archive credentials.
+inputs:
+  platform:
+    description: One host platform for tests, empty to merge all targets for packaging
+    default: ''
+  include-share:
+    description: Download the docs and builtins generated on ARM64 Linux for the editor
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Download all engine builds
+      if: inputs.platform == ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: dynamo-home-*
+        merge-multiple: true
+        path: tmp/dynamo_home
+    - name: Download host engine build
+      if: inputs.platform != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: dynamo-home-${{ inputs.platform }}
+        path: tmp/dynamo_home
+    - name: Restore executable permissions
+      # Uploading an artifact strips the executable bits needed by Bob and the editor.
+      if: runner.os != 'Windows'
+      shell: bash
+      run: chmod -R +x tmp/dynamo_home/bin tmp/dynamo_home/ext/bin
+    - name: Download docs and builtins
+      if: inputs.include-share == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: engine-share
+        path: tmp/dynamo_home/share

@@ -1,5 +1,4 @@
 attribute vec3 position;
-attribute vec2 texcoord0;
 attribute float page_index;
 
 attribute vec2 custom_one;

@@ -188,6 +188,8 @@ namespace dmGameSystem
             GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_RG16F);
             GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_R32F);
             GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_RG32F);
+            GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_R32UI);
+            GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_RGBA32UI);
 
             GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_RGBA_ASTC_4X4);
             GRAPHICS_TO_TEXTURE_IMAGE_ENUM_CASE(TEXTURE_FORMAT_RGBA_ASTC_5X4);
@@ -288,6 +290,7 @@ namespace dmGameSystem
         image.m_MipMapSizeCompressed.m_Count = NUM_MIP_MAPS;
 
         ResTextureReCreateParams recreate_params;
+        recreate_params.m_Mode = RES_TEXTURE_RECREATE_UPLOAD;
         recreate_params.m_TextureImage = &texture_image;
 
         ResTextureUploadParams& upload_params = recreate_params.m_UploadParams;

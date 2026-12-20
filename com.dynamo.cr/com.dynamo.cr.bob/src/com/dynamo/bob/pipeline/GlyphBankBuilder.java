@@ -55,10 +55,10 @@ public class GlyphBankBuilder extends ProtoBuilder<FontDesc.Builder> {
         IResource glyphBank = project.createGeneratedResource(fileNameWithoutExtension, fontDescHash, "glyph_bank");
 
         Task.TaskBuilder task = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addInput(inputFontFile)
-                .addOutput(glyphBank.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addInput(inputFontFile)
+                    .addOutput(glyphBank.changeExt(params.outExt()));
         if (bitmapFont != null) {
             if (bitmapFont.page.isEmpty()) {
                 throw new CompileExceptionError(inputFontFile, 0, "BMFont is missing an atlas page entry");
@@ -83,11 +83,10 @@ public class GlyphBankBuilder extends ProtoBuilder<FontDesc.Builder> {
         Fontc fontc = new Fontc();
 
         try (InputStream fontStream = new ByteArrayInputStream(inputFontFile.getContent());
-             InputStream bitmapStream = bitmapResource == null ? null : new ByteArrayInputStream(bitmapResource.getContent())) {
+        InputStream bitmapStream = bitmapResource == null ? null : new ByteArrayInputStream(bitmapResource.getContent())) {
             fontc.compile(fontStream, fontDesc, false, bitmapPath, bitmapStream);
 
             task.output(0).setContent(fontc.getGlyphBank().toByteArray());
-
         } catch (IOException e) {
             task.output(0).remove();
             throw new CompileExceptionError(task.input(0), 0, e.getMessage());

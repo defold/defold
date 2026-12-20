@@ -1026,7 +1026,7 @@
   (try
     (report-build-launch-progress!
       (localization/message "progress.rebooting-engine" {"engine" (targets/target-message target)}))
-    (let [target (assoc target :debugger-port (when debug (engine/debugger-port target)))]
+    (let [target (assoc target :debugger-port nil)]
       (when (targets/launched-target? target)
         (targets/update-launched-target! target (select-keys target [:debugger-port])))
       (engine/reboot! target (local-url target web-server) debug focus)
@@ -2714,7 +2714,8 @@
 
       :else
       (if-let [custom-editor
-               (when (:use-custom-editor opts true)
+               (when (and (:use-custom-editor opts true)
+                          (not (system/defold-headless?)))
                  (let [is-code-editor-view-type (contains? #{:code :text} view-type-id)
                        default-to-custom-editor (get-in resource-type [:view-opts view-type-id :use-custom-editor] true)]
                    (when (and is-code-editor-view-type

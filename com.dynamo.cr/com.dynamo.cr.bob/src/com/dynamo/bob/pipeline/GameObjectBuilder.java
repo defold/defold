@@ -59,6 +59,7 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
     private boolean isComponentOfType(EmbeddedComponentDesc d, String type) {
         return d.getType().equals(type);
     }
+
     private boolean isComponentOfType(ComponentDesc d, String type) {
         return FilenameUtils.getExtension(d.getComponent()).equals(type);
     }
@@ -76,10 +77,10 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
             if (comp.endsWith(".wav") || comp.endsWith(".ogg") || comp.endsWith(".opus")) {
                 SoundDesc.Builder sd = SoundDesc.newBuilder().setSound(comp);
                 EmbeddedComponentDesc ec = EmbeddedComponentDesc.newBuilder()
-                    .setId(componentDesc.getId())
-                    .setType("sound")
-                    .setData(TextFormat.printer().printToString(sd.build()))
-                    .build();
+                            .setId(componentDesc.getId())
+                            .setType("sound")
+                            .setData(TextFormat.printer().printToString(sd.build()))
+                            .build();
                 b.addEmbeddedComponents(ec);
             } else {
                 newList.add(componentDesc);
@@ -95,10 +96,10 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()))
-                .addOutput(input.changeExt(ComponentsCounter.EXT_GO), Task.OutputFlags.BUILD_ONLY);
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()))
+                    .addOutput(input.changeExt(ComponentsCounter.EXT_GO), Task.OutputFlags.BUILD_ONLY);
 
         PrototypeDesc.Builder builder = loadPrototype(input);
 
@@ -180,10 +181,10 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
             String relativePath = BuilderUtil.getRelativePath(project, genResource);
 
             ComponentDesc.Builder b = ComponentDesc.newBuilder()
-                    .setId(ec.getId())
-                    .setPosition(ec.getPosition())
-                    .setRotation(ec.getRotation())
-                    .setComponent(relativePath);
+                        .setId(ec.getId())
+                        .setPosition(ec.getPosition())
+                        .setRotation(ec.getRotation())
+                        .setComponent(relativePath);
 
             // #3981
             // copy the scale from the embedded component only if it has a scale to
@@ -227,10 +228,9 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
             compStorage.add(ext);
             String inExt = "." + ext;
             String outExt = ResourceUtil.getOutputExt(inExt);
-            if (ext.equals("gui_script") || ext.equals("render_script"))
-            {
+            if (ext.equals("gui_script") || ext.equals("render_script")) {
                 throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.BuilderUtil_WRONG_RESOURCE_TYPE,
-                        new String[] { c, ext, "script" } ));
+                        new String[] { c, ext, "script" }));
             }
             c = ResourceUtil.minifyPathAndReplaceExt(c, inExt, outExt);
 
@@ -262,8 +262,7 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
                         Vector3One labelScaleV3 = Vector3One.newBuilder().setX(labelScaleV4.getX()).setY(labelScaleV4.getY()).setZ(labelScaleV4.getZ()).build();
                         compBuilder.setScale(labelScaleV3);
                     }
-                }
-                catch(IOException e) {
+                } catch (IOException e) {
                     throw new CompileExceptionError(e);
                 }
             }
@@ -278,5 +277,4 @@ public class GameObjectBuilder extends ProtoBuilder<PrototypeDesc.Builder> {
 
         return protoBuilder;
     }
-
 }

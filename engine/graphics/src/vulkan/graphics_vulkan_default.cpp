@@ -25,20 +25,6 @@
 
 namespace dmGraphics
 {
-    static const char*   g_extension_names[] = {
-        VK_KHR_SURFACE_EXTENSION_NAME,
-    #if defined(VK_USE_PLATFORM_WIN32_KHR)
-        VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
-        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
-    #elif defined(VK_USE_PLATFORM_ANDROID_KHR)
-        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
-    #elif defined(VK_USE_PLATFORM_XCB_KHR)
-        VK_KHR_XCB_SURFACE_EXTENSION_NAME,
-    #elif defined(VK_USE_PLATFORM_IOS_MVK)
-        VK_MVK_IOS_SURFACE_EXTENSION_NAME,
-    #endif
-    };
-
     static const char* DM_VULKAN_LAYER_VALIDATION   = "VK_LAYER_KHRONOS_validation";
     static const char* g_validation_layers[1];
     static const char* g_validation_layer_ext[]     = { VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
@@ -47,17 +33,10 @@ namespace dmGraphics
 
     const char** GetExtensionNames(uint16_t* num_extensions)
     {
-        uint32_t required_platform_extensions_count = 0;
-        const char** required_platform_extensions   = dmPlatform::VulkanGetRequiredInstanceExtensions(&required_platform_extensions_count);
-
-        if (required_platform_extensions_count > 0)
-        {
-            *num_extensions = required_platform_extensions_count;
-            return required_platform_extensions;
-        }
-
-        *num_extensions = DM_ARRAY_SIZE(g_extension_names);
-        return g_extension_names;
+        uint32_t count;
+        const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
+        *num_extensions = (uint16_t)count;
+        return extensions;
     }
 
     const char** GetValidationLayers(uint16_t* num_layers, bool use_validation)
@@ -125,7 +104,8 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*) _context;
         VulkanStopAsyncProcessing(context);
 
-        if (dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED))
+        // The native window can close before the graphics context releases its Vulkan resources.
+        if (context->m_Instance != VK_NULL_HANDLE)
         {
             if (context->m_LogicalDevice.m_Device != VK_NULL_HANDLE)
             {
@@ -138,10 +118,8 @@ namespace dmGraphics
 
             DestroyInstance(&context->m_Instance);
 
-            if (context->m_DynamicOffsetBuffer)
-            {
-                free(context->m_DynamicOffsetBuffer);
-            }
+            free(context->m_DynamicOffsetBuffer);
+            context->m_DynamicOffsetBuffer = 0;
 
             delete context->m_SwapChain;
             context->m_SwapChain = 0;

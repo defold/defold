@@ -29,25 +29,19 @@ namespace dmDDF
     public:
         LoadContext(char* buffer, int buffer_size, bool dry_run, uint32_t options);
         Message     AllocMessage(const Descriptor* desc);
+        char*       AllocDynamicMessage(const Descriptor* desc);
         void*       AllocRepeated(const FieldDescriptor* field_desc, int count);
         char*       AllocString(int length);
         char*       AllocBytes(int length);
         uint32_t    GetOffset(void* memory);
-        void*       GetPointer(uint32_t offset);
 
-        void        SetMemoryBuffer(char* buffer, int buffer_size, bool dry_run);
+        void        SetMemoryBuffer(char* buffer, int buffer_size, bool dry_run, uint32_t dynamic_offset);
         int         GetMemoryUsage();
+        uint32_t    GetDynamicTypeMemorySize();
 
         uint32_t    IncreaseArrayCount(uint32_t buffer_pos, uint32_t field_number);
         uint32_t    AddArrayCount(uint32_t buffer_pos, uint32_t field_number, uint32_t count);
         uint32_t    GetArrayCount(uint32_t buffer_pos, uint32_t field_number);
-
-        uint32_t    AddDynamicMessageSize(uint32_t message_size);
-        uint32_t    NextDynamicTypeOffset();
-        void        ResetDynamicOffsetCursor();
-        uint32_t    GetDynamicTypeMemorySize();
-        void*       GetDynamicTypePointer(uint32_t offset);
-        void        SetDynamicTypeBase(uint32_t offset);
 
         inline uint32_t GetOptions()
         {
@@ -57,19 +51,13 @@ namespace dmDDF
     private:
         dmHashTable32<uint32_t> m_ArrayCount;
 
-        dmArray<uint32_t> m_DynamicOffsets;
-
         uintptr_t   m_Start;
         uintptr_t   m_End;
         uintptr_t   m_Current;
-        bool        m_DryRun;
+        uintptr_t   m_DynamicStart;
+        uint32_t    m_DynamicSize;
         uint32_t    m_Options;
-        // Counter for the next entry in the m_DynamicOffsets table,
-        // which is returned by calling NextDynamicTypeOffset
-        uint32_t    m_DynamicOffsetCursor;
-        uint32_t    m_DynamicTypeMemoryTotal;
-        // Offset in the buffer of where the memory for the dynamic types are stored
-        uint32_t    m_DynamicTypeOffset;
+        bool        m_DryRun;
     };
 }
 

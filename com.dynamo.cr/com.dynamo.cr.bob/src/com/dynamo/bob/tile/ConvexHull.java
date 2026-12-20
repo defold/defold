@@ -54,11 +54,11 @@ public class ConvexHull {
     @Override
     public boolean equals(Object o) {
         if (o instanceof ConvexHull) {
-            ConvexHull tile = (ConvexHull)o;
+            ConvexHull tile = (ConvexHull) o;
             return ((this.collisionGroup == tile.collisionGroup)
-                    || (this.collisionGroup != null && this.collisionGroup.equals(tile.collisionGroup)))
-                    && this.index == tile.index
-                    && this.count == tile.count;
+                || (this.collisionGroup != null && this.collisionGroup.equals(tile.collisionGroup)))
+                && this.index == tile.index
+                && this.count == tile.count;
         } else {
             return super.equals(o);
         }

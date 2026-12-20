@@ -33,7 +33,7 @@ import com.dynamo.gamesys.proto.MeshProto.MeshDesc;
 import com.google.protobuf.TextFormat;
 
 @ProtoParams(srcClass = MeshDesc.class, messageClass = MeshDesc.class)
-@BuilderParams(name="Mesh", inExts=".mesh", outExt=".meshc")
+@BuilderParams(name = "Mesh", inExts = ".mesh", outExt = ".meshc")
 public class MeshBuilder extends ProtoBuilder<MeshDesc.Builder> {
 
     @Override

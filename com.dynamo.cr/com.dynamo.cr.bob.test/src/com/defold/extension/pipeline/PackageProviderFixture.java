@@ -52,7 +52,7 @@ public final class PackageProviderFixture implements PackageProvider {
 
     @Override
     public void write(Context context, PackageResolver.Package pkg, List<PreparedResource> resources,
-                      byte[] manifest, Path stagingDirectory) throws IOException {
+            byte[] manifest, Path stagingDirectory) throws IOException {
         if (beforeWrite != null) beforeWrite.run();
         lastContext = context;
         lastManifest = Manifest.ManifestData.parseFrom(Manifest.ManifestFile.parseFrom(manifest).getData());

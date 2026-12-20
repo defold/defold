@@ -1,0 +1,34 @@
+name: Set up macOS engine tools
+description: Select Xcode for Apple targets and enable Intel tests on Apple silicon.
+inputs:
+  platform:
+    description: Engine target platform
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode
+      uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+      with:
+        # The runner reports build 27A9269 as 27.1.0/GM, despite the beta app path.
+        xcode-version: "27.1.0"
+    - name: "Install Rosetta for Intel macOS tests"
+      if: inputs.platform == 'x86_64-macos'
+      shell: bash
+      run: |
+        # Only contact Apple if this runner cannot already execute Intel binaries.
+        if arch -x86_64 /usr/bin/true 2>/dev/null; then
+          exit 0
+        fi
+        for attempt in 1 2; do
+          if [[ "$attempt" == 2 ]]; then
+            echo "::warning::Intel execution unavailable. Retrying Rosetta install in 10 seconds."
+            sleep 10
+          fi
+          sudo softwareupdate --install-rosetta --agree-to-license || echo "::warning::Rosetta installer failed."
+          if arch -x86_64 /usr/bin/true; then
+            exit 0
+          fi
+        done
+        echo "::error::Cannot run x86_64 binaries after two Rosetta installation attempts."
+        exit 1

@@ -44,7 +44,20 @@ if(WITH_VULKAN AND TARGET graphics_vulkan AND NOT CMAKE_CROSSCOMPILING AND TARGE
   defold_target_link_glfw(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_graphics(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_socket(test_vulkan_buffer_reuse "${TARGET_PLATFORM}" PRIVATE)
+  if(TARGET_PLATFORM MATCHES "macos$")
+    target_link_libraries(test_vulkan_buffer_reuse PRIVATE "-framework IOKit")
+  endif()
   defold_register_test_target(test_vulkan_buffer_reuse OFF)
+  # Memory selection uses synthetic properties and needs no GPU or window.
+  set(_memory_type_test "$<TARGET_FILE:test_vulkan_buffer_reuse>" --memory-types-only)
+  add_custom_target(run_test_vulkan_memory_type
+    COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  defold_register_sequential_test_command(vulkan_memory_type
+    COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    defold_add_to_run_tests(run_test_vulkan_memory_type
+      COMMAND ${_memory_type_test} DEPENDS test_vulkan_buffer_reuse)
+  endif()
 endif()
 
 if(WITH_ASAN AND TARGET_PLATFORM MATCHES "linux$" AND NOT CMAKE_CROSSCOMPILING)
@@ -89,6 +102,9 @@ if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-(linux|macos)$")
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_swap_chain.cpp"
     "${GRAPHICS_SRC_DIR}/vulkan/graphics_vulkan_dynamic.cpp")
   target_compile_definitions(test_graphics_vulkan_initialization PRIVATE VK_NO_PROTOTYPES)
+  if(WITH_VULKAN_VALIDATION)
+    target_compile_definitions(test_graphics_vulkan_initialization PRIVATE DM_VULKAN_VALIDATION=1)
+  endif()
   target_include_directories(test_graphics_vulkan_initialization PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
   defold_target_link_libraries(test_graphics_vulkan_initialization "${TARGET_PLATFORM}"
     testmain graphics_null graphics_transcoder_null platform_null ddf dlib profile_null)
@@ -148,6 +164,22 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
 endif()
 defold_register_test_target(test_transcoder ON "${GRAPHICS_TEST_SRC_DIR}")
 
+# Installed dlib archives need their TLS backend when linking the native window tests.
+set(_window_test_libraries testmain ddf dlib profile_null "$<$<NOT:$<TARGET_EXISTS:dlib>>:dmbedtls>")
+
+if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
+  defold_add_executable(test_graphics_opengl_close "${GRAPHICS_TEST_SRC_DIR}/test_graphics_opengl_close.cpp")
+  target_include_directories(test_graphics_opengl_close PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+  defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
+    ${_window_test_libraries} graphics graphics_transcoder_null)
+  defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_glfw(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_opengl(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  defold_target_link_socket(test_graphics_opengl_close "${TARGET_PLATFORM}" PRIVATE)
+  option(DEFOLD_RUN_OPENGL_CLOSE_TEST "Run the window-backed OpenGL teardown test in run_tests" OFF)
+  defold_register_test_target(test_graphics_opengl_close ${DEFOLD_RUN_OPENGL_CLOSE_TEST})
+endif()
+
 # Headless WARP tests; require the Windows Graphics Tools debug layer.
 if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   include(shaderc_dxc)
@@ -165,8 +197,15 @@ if(TARGET graphics_dx12 AND TARGET_PLATFORM STREQUAL "x86_64-win32")
   target_link_libraries(test_graphics_dx12 PRIVATE d3d12 dxgi d3dcompiler shaderc_dxcompiler)
   shaderc_stage_dxc(test_graphics_dx12)
   defold_target_link_socket(test_graphics_dx12 "${TARGET_PLATFORM}" PRIVATE)
-  option(DEFOLD_RUN_DX12_TESTS "Run the WARP/debug-layer DX12 suite in run_tests" OFF)
+  option(DEFOLD_RUN_DX12_TESTS "Run the DX12 graphics and font tests on WARP" "$ENV{GITHUB_ACTIONS}")
   defold_register_test_target(test_graphics_dx12 ${DEFOLD_RUN_DX12_TESTS})
+
+  if(DEFOLD_RUN_DX12_TESTS)
+    # Share the software adapter across rendering tests. Games still select hardware.
+    defold_add_library(graphics_dx12_warp OBJECT EXCLUDE_FROM_ALL "${GRAPHICS_SRC_DIR}/dx12/graphics_dx12_win32.cpp")
+    target_link_libraries(graphics_dx12_warp PRIVATE graphics_dx12)
+    target_compile_definitions(graphics_dx12_warp PRIVATE DM_TEST_DX12_WARP)
+  endif()
 endif()
 
 # Window-backed resize tests, with independent targets for each adapter.
@@ -218,10 +257,24 @@ if(WITH_METAL AND TARGET graphics_metal)
   defold_target_link_libraries(test_graphics_metal "${TARGET_PLATFORM}"
     testmain ddf dlib profile_null platform_null graphics_metal graphics_transcoder_null)
   defold_target_link_graphics(test_graphics_metal "${TARGET_PLATFORM}" SCOPE PRIVATE)
+  add_dependencies(test_graphics_metal graphics_test_sdk_headers)
   if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
     target_link_libraries(test_graphics_metal PRIVATE "-framework IOKit")
   endif()
   defold_register_test_target(test_graphics_metal OFF)
+
+  if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos)$")
+    # Context teardown needs a native window, unlike the platform-null Metal tests.
+    defold_add_executable(test_graphics_metal_lifetime "${GRAPHICS_TEST_SRC_DIR}/test_graphics_metal_lifetime.mm")
+    target_include_directories(test_graphics_metal_lifetime PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
+    defold_target_link_libraries(test_graphics_metal_lifetime "${TARGET_PLATFORM}"
+      testmain ddf dlib profile_null graphics_metal graphics_transcoder_null)
+    defold_target_link_graphics(test_graphics_metal_lifetime "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    defold_target_link_platform(test_graphics_metal_lifetime "${TARGET_PLATFORM}" SCOPE PRIVATE)
+    defold_target_link_socket(test_graphics_metal_lifetime "${TARGET_PLATFORM}" PRIVATE)
+    target_link_libraries(test_graphics_metal_lifetime PRIVATE "-framework IOKit")
+    defold_register_test_target(test_graphics_metal_lifetime OFF)
+  endif()
 endif()
 
 # Headless adapter checks; WITH_ASAN makes expired stack descriptors fail reliably.

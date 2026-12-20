@@ -60,10 +60,10 @@ public class GamepadBuilderTest {
 
         try {
             GamepadBuilder.main(new String[] {
-                    defaultGamepads.getAbsolutePath(),
-                    gamecontrollerdb.getAbsolutePath(),
-                    output.getAbsolutePath(),
-                    "x86_64-macos"
+                defaultGamepads.getAbsolutePath(),
+                gamecontrollerdb.getAbsolutePath(),
+                output.getAbsolutePath(),
+                "x86_64-macos"
             });
 
             GamepadMapsRuntime maps = GamepadMapsRuntime.parseFrom(Files.readAllBytes(output.toPath()));
@@ -87,10 +87,10 @@ public class GamepadBuilderTest {
 
         try {
             GamepadBuilder.main(new String[] {
-                    defaultGamepads.getAbsolutePath(),
-                    gamecontrollerdb.getAbsolutePath(),
-                    output.getAbsolutePath(),
-                    "x86_64-xbone"
+                defaultGamepads.getAbsolutePath(),
+                gamecontrollerdb.getAbsolutePath(),
+                output.getAbsolutePath(),
+                "x86_64-xbone"
             });
 
             GamepadMapsRuntime maps = GamepadMapsRuntime.parseFrom(Files.readAllBytes(output.toPath()));
@@ -155,5 +155,4 @@ public class GamepadBuilderTest {
             gamecontrollerdb.delete();
         }
     }
-
 }

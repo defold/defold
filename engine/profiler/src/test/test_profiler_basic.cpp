@@ -12,10 +12,16 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <stdint.h>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
 #include <dlib/condition_variable.h>
+#include <dlib/configfile.h>
+#include <dlib/dlib.h>
+#include <dlib/log.h>
+#include <dlib/socket.h>
+#include <extension/extension.hpp>
 
 #if defined(_WIN32)
 #include <dmsdk/dlib/safe_windows.h>
@@ -41,6 +47,124 @@ static void CaptureSample(void* ctx, const char* thread_name, dmProfiler::HSampl
 
 static void IgnoreSample(void*, const char*, dmProfiler::HSample)
 {
+}
+
+static uintptr_t GetCurrentThreadIdentity()
+{
+#if defined(_WIN32)
+    // GetCurrentThread returns the same pseudo handle value on every thread.
+    return (uintptr_t)::GetCurrentThreadId();
+#else
+    return (uintptr_t)dmThread::GetCurrentThread();
+#endif
+}
+
+struct LogStartupContext
+{
+    dmMutex::HMutex                         m_Mutex;
+    dmConditionVariable::HConditionVariable m_Changed;
+    uintptr_t                               m_LogThreadId;
+    bool                                    m_FirstMessageDispatched;
+    bool                                    m_ContinueDispatch;
+    bool                                    m_SecondMessageDispatched;
+};
+
+static LogStartupContext* g_LogStartupContext = 0;
+
+static void LogStartupListener(LogSeverity, const char*, const char* text)
+{
+    LogStartupContext* context = g_LogStartupContext;
+    if (strstr(text, "profiler startup first"))
+    {
+        DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
+        context->m_LogThreadId = GetCurrentThreadIdentity();
+        context->m_FirstMessageDispatched = true;
+        dmConditionVariable::Signal(context->m_Changed);
+        while (!context->m_ContinueDispatch)
+        {
+            dmConditionVariable::Wait(context->m_Changed, context->m_Mutex);
+        }
+    }
+    else if (strstr(text, "profiler startup second"))
+    {
+        DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
+        context->m_SecondMessageDispatched = true;
+        dmConditionVariable::Signal(context->m_Changed);
+    }
+}
+
+// Verifies that a log dispatch opened before ProfilerBasic registration can
+// finish after app initialization, guarding against an unmatched scope end.
+TEST(ProfilerBasic, LogDispatchSpansAppInitialization)
+{
+    if (!dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_THREADS))
+    {
+        SKIP();
+    }
+
+    ProfilerBasic();
+    ProfileInitialize();
+    dmSocket::Initialize();
+
+    dmLog::LogParams log_params = {};
+    dmLog::LogInitialize(&log_params);
+
+    const char config_data[] = "[profiler]\n";
+    dmConfigFile::HConfig config = 0;
+    dmConfigFile::Result config_result = dmConfigFile::LoadFromBuffer(config_data, sizeof(config_data) - 1, 0, 0, &config);
+    ASSERT_EQ(dmConfigFile::RESULT_OK, config_result);
+
+    LogStartupContext context = {};
+    context.m_Mutex = dmMutex::New();
+    context.m_Changed = dmConditionVariable::New();
+    g_LogStartupContext = &context;
+    dmLogRegisterListener(LogStartupListener);
+
+    dmExtension::AppParams app_params;
+    ExtensionAppParamsInitialize(&app_params);
+    app_params.m_ConfigFile = config;
+
+    uintptr_t main_thread_id = GetCurrentThreadIdentity();
+    dmLogInfo("profiler startup first");
+    {
+        DM_MUTEX_SCOPED_LOCK(context.m_Mutex);
+        while (!context.m_FirstMessageDispatched)
+        {
+            dmConditionVariable::Wait(context.m_Changed, context.m_Mutex);
+        }
+    }
+
+    dmExtension::Result app_result = dmExtension::AppInitialize(&app_params);
+    bool backend_registered = g_ProfileContext != 0;
+    // InternalDispatch has already detached the first batch. This message
+    // proves that its scope ended before we tear down the logger.
+    dmLogInfo("profiler startup second");
+    {
+        DM_MUTEX_SCOPED_LOCK(context.m_Mutex);
+        context.m_ContinueDispatch = true;
+        dmConditionVariable::Signal(context.m_Changed);
+        while (!context.m_SecondMessageDispatched)
+        {
+            dmConditionVariable::Wait(context.m_Changed, context.m_Mutex);
+        }
+    }
+
+    dmLogUnregisterListener(LogStartupListener);
+    g_LogStartupContext = 0;
+    dmLog::LogFinalize();
+    ProfileFinalize();
+    app_params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
+    dmExtension::Result finalize_result = dmExtension::AppFinalize(&app_params);
+    ExtensionAppParamsFinalize(&app_params);
+    dmConfigFile::Delete(config);
+    dmConditionVariable::Delete(context.m_Changed);
+    dmMutex::Delete(context.m_Mutex);
+    dmSocket::Finalize();
+
+    ASSERT_NE(main_thread_id, context.m_LogThreadId);
+    ASSERT_EQ(dmExtension::RESULT_OK, app_result);
+    ASSERT_TRUE(backend_registered);
+    ASSERT_EQ(dmExtension::RESULT_OK, finalize_result);
 }
 
 static void ProfileScopes(void* arg)

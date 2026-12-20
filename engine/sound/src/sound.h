@@ -94,7 +94,9 @@ namespace dmSound
         }
     };
 
-    // Initializes system. Starts thread (if used)
+    // Initializes the system and starts the mixing thread if requested. If the software
+    // mixer cannot open the device, resources and groups remain available. Call Initialize
+    // again to retry playback or Finalize to release the system.
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params);
     // Shuts down system. Stops thread (if used)
     Result Finalize();

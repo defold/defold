@@ -55,7 +55,7 @@ public class BezierUtilTest {
 
         int iterations = 16;
         for (int i = 0; i <= iterations; ++i) {
-            double v = i / (double)iterations;
+            double v = i / (double) iterations;
             double t = c.findT(v);
             assertEquals(v, c.eval(t), 0.001);
         }

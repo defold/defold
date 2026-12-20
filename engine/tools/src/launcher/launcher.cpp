@@ -23,7 +23,6 @@
 #include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
-#include <sys/wait.h>
 #endif
 
 #include <dlib/dlib.h>
@@ -45,6 +44,9 @@
 #endif
 
 #ifdef __linux__
+#include <langinfo.h>
+#include <locale.h>
+#include <signal.h>
 #include <sys/auxv.h>
 #include <sys/sysinfo.h>
 #endif
@@ -53,6 +55,87 @@
 #define RESOURCES_PATH_KEY ("bootstrap.resourcespath")
 #define LAUNCHER_PATH_KEY ("bootstrap.launcherpath")
 #define MAX_ARGS_SIZE (10 * DMPATH_MAX_PATH)
+
+#ifdef __linux__
+// Checks whether libc can load all requested categories into a temporary locale.
+// An empty name uses the environment's locale settings. When the mask includes
+// LC_CTYPE, its encoding must support characters beyond ASCII because OpenJDK
+// uses that encoding to convert between Java strings and Linux filenames.
+static bool IsUsableLocale(int categories, const char* name)
+{
+    locale_t locale = newlocale(categories, name, 0);
+    if (!locale)
+    {
+        return false;
+    }
+
+    const char* codeset = nl_langinfo_l(CODESET, locale);
+    // These names all identify 7-bit ASCII. ANSI_X3.4-1968 is the historical
+    // standard name reported by glibc's C locale. US-ASCII is the preferred
+    // MIME charset name, and ASCII is the common short name.
+    bool ascii = strcmp(codeset, "ANSI_X3.4-1968") == 0 ||
+                 strcmp(codeset, "US-ASCII") == 0 ||
+                 strcmp(codeset, "ASCII") == 0;
+    freelocale(locale);
+    return !(categories & LC_CTYPE_MASK) || !ascii;
+}
+
+// Returns the name of the environment variable to override for the JVM.
+// Prefer LC_CTYPE to preserve the user's other locale settings. LC_ALL is
+// needed when it already overrides LC_CTYPE or another category, such as
+// LC_MESSAGES, would prevent OpenJDK from loading the locale.
+static const char* GetFallbackLocaleVariable()
+{
+    const char* lc_all = getenv("LC_ALL");
+    if (lc_all != NULL && lc_all[0] != '\0')
+    {
+        return "LC_ALL";
+    }
+
+    const int categories_except_ctype = LC_ALL_MASK & ~LC_CTYPE_MASK;
+    if (IsUsableLocale(categories_except_ctype, ""))
+    {
+        return "LC_CTYPE";
+    }
+
+    return "LC_ALL";
+}
+
+static bool TrySetLocaleVariable(const char* variable, const char* locale_name)
+{
+    // setenv accepts any string. Only the categories this variable overrides need to be installed.
+    const int category_mask = strcmp(variable, "LC_CTYPE") == 0 ? LC_CTYPE_MASK : LC_ALL_MASK;
+    return IsUsableLocale(category_mask, locale_name) && setenv(variable, locale_name, 1) == 0;
+}
+
+// Prepares the Linux editor JVM's environment for non-ASCII filenames.
+// If the inherited locale is invalid or ASCII-only, try C.UTF-8 followed by
+// en_US.UTF-8. Set LC_CTYPE when possible to preserve other locale settings,
+// or LC_ALL when necessary. If both attempts fail, warn and continue startup.
+static void ConfigureJavaFilenameLocale()
+{
+    // OpenJDK loads all locale categories before reading the filename encoding.
+    if (IsUsableLocale(LC_ALL_MASK, ""))
+    {
+        return;
+    }
+
+    const char* variable = GetFallbackLocaleVariable();
+    if (TrySetLocaleVariable(variable, "C.UTF-8"))
+    {
+        return;
+    }
+
+    // Some systems have the US English UTF-8 locale installed even when C.UTF-8 is unavailable.
+    if (TrySetLocaleVariable(variable, "en_US.UTF-8"))
+    {
+        return;
+    }
+
+    dmLogWarning("Failed to configure a UTF-8 locale for editor filenames. Select an installed UTF-8 locale or install 'C.UTF-8'.");
+}
+
+#endif
 
 // setenv does not exist in Windows. Make a wrapper for putenv for consistent API.
 #ifdef _WIN32
@@ -163,6 +246,14 @@ static bool ConfigGetString(ReplaceContext* context, const char* key, char* buf,
     dmStrlCpy(buf, "", buf_len);
     return false;
 }
+
+#if defined(DM_LAUNCHER_CONSOLE)
+static BOOL WINAPI ConsoleControlHandler(DWORD ctrl_type)
+{
+    bool keep_waiting_for_editor = ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT;
+    return keep_waiting_for_editor;
+}
+#endif
 
 int Launch(int argc, char **argv) {
     char default_resources_path[DMPATH_MAX_PATH];
@@ -294,7 +385,14 @@ int Launch(int argc, char **argv) {
 
     args[i++] = (char*) main;
 #if defined(__MACH__)
-    char** fileList = ReceiveFileOpenEvent();
+    bool headless = false;
+    for (int j = 1; j < argc && strcmp(argv[j], "--") != 0; ++j) {
+        if (strcmp(argv[j], "--headless") == 0) {
+            headless = true;
+            break;
+        }
+    }
+    char** fileList = headless ? NULL : ReceiveFileOpenEvent();
     if(fileList) {
       char** p = fileList;
       while(*p && i < max_args - 1) {
@@ -339,7 +437,15 @@ int Launch(int argc, char **argv) {
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     si.dwFlags |= STARTF_USESTDHANDLES;
 
-    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, CREATE_NO_WINDOW, 0, 0, (LPSTARTUPINFOA)&si, &pi);
+#if defined(DM_LAUNCHER_CONSOLE)
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD creation_flags = 0;
+    SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
+#else
+    DWORD creation_flags = CREATE_NO_WINDOW;
+#endif
+
+    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, (LPSTARTUPINFOA)&si, &pi);
     if (!ret) {
         char* msg;
         DWORD err = GetLastError();
@@ -362,9 +468,11 @@ int Launch(int argc, char **argv) {
     dmConfigFile::Delete(config);
 
     return exit_code;
-#elif defined(__MACH__)
-    // Replace the launcher so it does not remain registered with AppKit while
-    // blocking on the JVM. The editor starts a new launcher when restarting.
+#else
+    // Replace the launcher with the JVM so signals sent to the launcher PID
+    // reach the editor, and on macOS so the launcher does not remain
+    // registered with AppKit while blocking on the JVM. The editor starts a
+    // new launcher when restarting.
     fflush(stdout);
     fflush(stderr);
     execv(args[0], (char *const *) args);
@@ -372,48 +480,26 @@ int Launch(int argc, char **argv) {
     char buf[2048];
     strerror_r(errno, buf, sizeof(buf));
     dmLogFatal("Failed to launch application: %s", buf);
+#if defined(__MACH__)
     FreeFileList(fileList);
+#endif
     delete[] args;
     dmConfigFile::Delete(config);
     return 127;
-#else
-
-    pid_t pid = fork();
-    if (pid == 0) {
-        int er = execv(args[0], (char *const *) args);
-        if (er < 0) {
-            char buf[2048];
-            strerror_r(errno, buf, sizeof(buf));
-            dmLogFatal("Failed to launch application: %s", buf);
-            exit(127);
-        }
-    }
-    int stat;
-    wait(&stat);
-
-    delete[] args;
-    dmConfigFile::Delete(config);
-
-    if (WIFEXITED(stat)) {
-        return WEXITSTATUS(stat);
-    } else {
-        return 127;
-    }
 #endif
 }
 
 int main(int argc, char **argv) {
-#if defined(__MACH__)
+#if defined(__MACH__) || defined(__linux__)
     // The updater may close our output pipes while exiting. Failed startup
     // log writes must not terminate the launcher before it starts the JVM.
     signal(SIGPIPE, SIG_IGN);
 #endif
+#if defined(__linux__)
+    ConfigureJavaFilenameLocale();
+#endif
     dmLogInfo("Launcher version %s", DEFOLD_SHA1);
-    int ret = Launch(argc, argv);
-    while (ret == 17) {
-        ret = Launch(argc, argv);
-    }
-    return ret;
+    return Launch(argc, argv);
 }
 
 #undef RESOURCES_PATH_KEY

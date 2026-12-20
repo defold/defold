@@ -56,5 +56,4 @@ public class ToolsHelper {
             Files.copy(fileToExtract, outputFile.toPath());
         }
     }
-
 }

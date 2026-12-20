@@ -29,57 +29,56 @@ import java.util.zip.Checksum;
 
 public class FileUtil {
 
-	private interface StreamReaderCallback {
-		public void onBytes(byte[] bytes, int length) throws IOException;
-	}
+    private interface StreamReaderCallback {
+        public void onBytes(byte[] bytes, int length) throws IOException;
+    }
 
-	private static void readFile(File file, StreamReaderCallback cb) throws IOException {
-		final int bufferSize = 16 * 1024;
-		byte[] bytes = new byte[bufferSize];
-		int length;
-		InputStream is = new BufferedInputStream(new FileInputStream(file), bufferSize);
-		while((length = is.read(bytes)) != -1) {
-			if (length > 0) {
-				cb.onBytes(bytes, length);
-			}
-		}
-		IOUtils.closeQuietly(is);
-	}
+    private static void readFile(File file, StreamReaderCallback cb) throws IOException {
+        final int bufferSize = 16 * 1024;
+        byte[] bytes = new byte[bufferSize];
+        int length;
+        InputStream is = new BufferedInputStream(new FileInputStream(file), bufferSize);
+        while ((length = is.read(bytes)) != -1) {
+            if (length > 0) {
+                cb.onBytes(bytes, length);
+            }
+        }
+        IOUtils.closeQuietly(is);
+    }
 
-	public static void writeToStream(File file, OutputStream out) throws IOException {
-		readFile(file, new StreamReaderCallback() {
-			public void onBytes(byte[] bytes, int length) throws IOException {
-				out.write(bytes, 0, length);
-			}
-		});
-	}
+    public static void writeToStream(File file, OutputStream out) throws IOException {
+        readFile(file, new StreamReaderCallback() {
+            public void onBytes(byte[] bytes, int length) throws IOException {
+                out.write(bytes, 0, length);
+            }
+        });
+    }
 
-	public static void updateChecksum(File file, Checksum checksum) throws IOException {
-		readFile(file, new StreamReaderCallback() {
-			public void onBytes(byte[] bytes, int length) throws IOException {
-				checksum.update(bytes, 0, length);
-			}
-		});
-	}
+    public static void updateChecksum(File file, Checksum checksum) throws IOException {
+        readFile(file, new StreamReaderCallback() {
+            public void onBytes(byte[] bytes, int length) throws IOException {
+                checksum.update(bytes, 0, length);
+            }
+        });
+    }
 
-	public static void updateDigest(File file, MessageDigest digest) throws IOException {
-		readFile(file, new StreamReaderCallback() {
-			public void onBytes(byte[] bytes, int length) throws IOException {
-				digest.update(bytes, 0, length);
-			}
-		});
-	}
+    public static void updateDigest(File file, MessageDigest digest) throws IOException {
+        readFile(file, new StreamReaderCallback() {
+            public void onBytes(byte[] bytes, int length) throws IOException {
+                digest.update(bytes, 0, length);
+            }
+        });
+    }
 
-	public static CRC32 calculateCrc32(File file) throws IOException {
-		CRC32 crc = new CRC32();
-		updateChecksum(file, crc);
-		return crc;
-	}
+    public static CRC32 calculateCrc32(File file) throws IOException {
+        CRC32 crc = new CRC32();
+        updateChecksum(file, crc);
+        return crc;
+    }
 
-	public static byte[] calculateSha1(File file) throws Exception, NoSuchAlgorithmException {
-		MessageDigest digest = MessageDigest.getInstance("SHA1");
-		updateDigest(file, digest);
-		return digest.digest();
-	}
-
+    public static byte[] calculateSha1(File file) throws Exception, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA1");
+        updateDigest(file, digest);
+        return digest.digest();
+    }
 }

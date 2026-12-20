@@ -8,6 +8,7 @@ in highp vec4 effect_params;
 in lowp vec4 color;
 in highp vec2 texcoord0;
 in highp vec4 face_color;
+in highp vec4 outline_color;
 in highp vec4 effect;
 
 out highp vec2 var_font_position;
@@ -28,13 +29,19 @@ uniform vs_uniforms
 void main()
 {
     int header = int(position.z + 0.5);
-    int band_max = 7; // Matches the runtime cache’s eight bands per axis.
+    // Vector glyphs reuse face_color.x for their band count. Native previews
+    // omit this stream and retain their eight-band cache.
+    int band_max = face_color.x > 0.0 ? int(face_color.x + 0.5) - 1 : 7;
     var_font_position = texcoord0;
     var_paint = face_color.z;
     var_texcoord = texcoord.xy;
     var_mode = texcoord.w;
     var_effect = effect;
     var_color = font_effect_vertex_color(var_effect, color);
+    // Only padded faces carry a signed gradient correction. The editor uses
+    // unpadded UVs and leaves outline_color unbound, with a default alpha of 1.
+    if (var_mode < 0.5 && any(notEqual(texcoord.xy, clamp(texcoord.xy, 0.0, 1.0))))
+        var_color += outline_color;
     var_banding = effect_params;
     var_glyph = ivec4(header & 4095, header >> 12, band_max, band_max);
     var_curve_count = texcoord.z;
