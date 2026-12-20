@@ -141,7 +141,7 @@ static uint8_t GetGlyphLayerMask(const FontLayoutVertexConfig& config, const Tex
 
 static bool IsRenderableGlyph(const FontLayoutVertexConfig& config, const TextGlyph& glyph)
 {
-    if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || TextLayoutIsEmptyWhitespace(glyph))
+    if (!TextLayoutIsDrawable(glyph))
     {
         return false;
     }
@@ -578,10 +578,11 @@ void FontPrepareSpatialGradientBounds(const FontLayoutVertexConfig& config)
         for (uint32_t i = line.m_Index; i < line.m_Index + line.m_Length; ++i)
         {
             const TextGlyph& glyph = layout->m_Glyphs[i];
-            if ((glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT) || TextLayoutIsEmptyWhitespace(glyph))
+            if (!TextLayoutIsDrawable(glyph))
             {
                 continue;
             }
+
             const SpatialGradientBounds unpadded = GetGlyphUnpaddedBounds(config, glyph, line_x + glyph.m_X - first_x, layout_y + line.m_Baseline + glyph.m_Y - first_y);
             ExpandGradientBounds(&block, unpadded);
             ExpandGradientBounds(&layout->m_GradientBounds[effect_count + l], unpadded);
@@ -1129,7 +1130,7 @@ uint32_t FontCreateLayoutVertices(const FontLayoutVertexConfig&  config,
                 continue;
             }
 
-            if (TextLayoutIsEmptyWhitespace(text_glyph))
+            if (!TextLayoutIsDrawable(text_glyph))
             {
                 continue;
             }

@@ -472,13 +472,18 @@ static TextResult TextLayoutLegacyCreateInternal(HFontCollection collection,
             }
 
             g.m_GlyphIndex = font_glyph.m_GlyphIndex;
-            g.m_Flags |= use_fallback ? TEXT_GLYPH_FLAG_FALLBACK : 0;
             g.m_Width = font_glyph.m_Width * scale;
             g.m_Height = font_glyph.m_Height * scale;
             g.m_Advance = font_glyph.m_Advance * scale;
             g.m_LeftBearing = font_glyph.m_LeftBearing * scale;
 
             x += g.m_Advance + tracking;
+        }
+
+        if (whitespace &&
+            (FONT_RESULT_OK != r || use_fallback || g.m_GlyphIndex == 0 || g.m_Width <= 0.0f || g.m_Height <= 0.0f))
+        {
+            g.m_Flags |= TEXT_GLYPH_FLAG_NOT_DRAWABLE;
         }
 
         layout->m_Glyphs[i] = g;
@@ -540,7 +545,9 @@ static TextResult TextLayoutLegacyCreateInternal(HFontCollection collection,
     {
         width = 1000000.0f;
     }
+
     Layout(layout, width, &max_line_width, lm, !settings->m_LineBreak);
+    TextLayoutMarkUncoveredWhitespaceNotDrawable(layout);
     CreateParagraphs(layout, codepoints, num_codepoints);
     TextLayoutFinalizeLineBaselines(layout, settings);
     CreateDecorations(layout, settings);
