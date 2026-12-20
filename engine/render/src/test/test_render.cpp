@@ -129,11 +129,11 @@ static TestGlyphBank* CreateGlyphBank(uint32_t max_ascent, uint32_t max_descent,
     for (uint32_t i = 0; i < glyph_count; ++i)
     {
         bank->m_Glyphs[i].m_Codepoint = i;
-        bank->m_Glyphs[i].m_Width = 1;
+        bank->m_Glyphs[i].m_Width = i == ' ' ? 0 : 1;
         bank->m_Glyphs[i].m_LeftBearing = 1;
         bank->m_Glyphs[i].m_Advance = 2;
-        bank->m_Glyphs[i].m_Ascent = 2;
-        bank->m_Glyphs[i].m_Descent = 1;
+        bank->m_Glyphs[i].m_Ascent = i == ' ' ? 0 : 2;
+        bank->m_Glyphs[i].m_Descent = i == ' ' ? 0 : 1;
     }
 
     bank->m_Provider.m_Context = bank;
@@ -4937,6 +4937,32 @@ TEST_F(dmRenderTest, DrawTextRendersVisibleWhitespace)
     ASSERT_GT(max_u, 0.0f);
     ASSERT_GT(max_v, 0.0f);
 
+    TextLayoutSettings wrapped_settings = {};
+    wrapped_settings.m_Size = 1.0f;
+    wrapped_settings.m_Width = 2.0f;
+    wrapped_settings.m_Leading = 1.0f;
+    wrapped_settings.m_LineBreak = true;
+    HTextLayout wrapped_layout = CreateTextLayout(m_SystemFontMap, params.m_Text, wrapped_settings);
+    dmRender::DrawTextParams wrapped_params = params;
+    wrapped_params.m_Width = wrapped_settings.m_Width;
+    wrapped_params.m_LineBreak = true;
+    wrapped_params.m_TextLayout = wrapped_layout;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> wrapped_vertices;
+    const uint32_t wrapped_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, wrapped_params, wrapped_vertices, 0, 0);
+    ASSERT_EQ(12u, wrapped_count);
+    ASSERT_EQ(2u, TextLayoutGetLineCount(wrapped_layout));
+    const TextLine* wrapped_lines = TextLayoutGetLines(wrapped_layout);
+    const TextGlyph* wrapped_glyphs = TextLayoutGetGlyphs(wrapped_layout);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(1u, wrapped_lines[i].m_Length);
+        EXPECT_EQ((uint32_t)'A', wrapped_glyphs[wrapped_lines[i].m_Index].m_Codepoint);
+    }
+
+    EXPECT_NE(0, wrapped_glyphs[1].m_Flags & TEXT_GLYPH_FLAG_NOT_DRAWABLE);
+    TextLayoutRelease(wrapped_layout);
+
     // A missing whitespace glyph must not render the legacy fallback character.
     m_GlyphBank->m_Glyphs[' '].m_Codepoint = '!';
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
@@ -5491,6 +5517,55 @@ TEST_F(VectorFontTest, DrawTextRendersVisibleVectorWhitespace)
     space.m_OutlineAscent = 2.0f;
     space.m_OutlineDescent = 1.0f;
     ASSERT_EQ(18u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+
+    float min_x = vertices[6].m_Position[0];
+    float max_x = vertices[6].m_Position[0];
+    float min_y = vertices[6].m_Position[1];
+    float max_y = vertices[6].m_Position[1];
+    float center_x[3] = {};
+    for (uint32_t quad = 0; quad < 3; ++quad)
+    {
+        for (uint32_t vertex = 0; vertex < 6; ++vertex)
+        {
+            const dmRender::FontDefaultVertex& v = vertices[quad * 6 + vertex];
+            center_x[quad] += v.m_Position[0] / 6.0f;
+            if (quad != 1)
+            {
+                continue;
+            }
+
+            EXPECT_EQ(1.0f, v.m_VectorTexcoord[2]);
+            min_x = dmMath::Min(min_x, v.m_Position[0]);
+            max_x = dmMath::Max(max_x, v.m_Position[0]);
+            min_y = dmMath::Min(min_y, v.m_Position[1]);
+            max_y = dmMath::Max(max_y, v.m_Position[1]);
+        }
+    }
+
+    EXPECT_GT(max_x, min_x);
+    EXPECT_GT(max_y, min_y);
+    EXPECT_LT(center_x[0], center_x[1]);
+    EXPECT_LT(center_x[1], center_x[2]);
+}
+
+// Verifies positive-metric whitespace with no vector curves neither budgets nor emits an empty quad, guarding against #13794.
+TEST_F(VectorFontTest, DrawTextSkipsEmptyVectorWhitespace)
+{
+    dmRender::FontDefaultVertex vertices[18];
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Width = 1.0f;
+    space.m_Ascent = 2.0f;
+    space.m_Descent = 1.0f;
+
+    ASSERT_EQ(12u, Render("A A", false, vertices, 12));
+    EXPECT_EQ(1.0f, vertices[0].m_VectorTexcoord[2]);
+    EXPECT_EQ(1.0f, vertices[6].m_VectorTexcoord[2]);
+    EXPECT_GT(vertices[6].m_Position[0], vertices[0].m_Position[0]);
+
+    ASSERT_EQ(12u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    EXPECT_EQ(1.0f, vertices[0].m_VectorTexcoord[2]);
+    EXPECT_EQ(1.0f, vertices[6].m_VectorTexcoord[2]);
+    EXPECT_GT(vertices[6].m_Position[0], vertices[0].m_Position[0]);
 }
 
 // The configured band count must reach both the lookup tables and every glyph vertex.
