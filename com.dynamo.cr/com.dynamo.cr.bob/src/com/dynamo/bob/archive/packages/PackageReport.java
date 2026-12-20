@@ -90,7 +90,6 @@ public final class PackageReport {
                 addOutput(base.withArray("outputs"), root, path,
                         BundleHelper.SSL_CERTIFICATES_NAME, false);
             }
-
         }
 
         Map<String, List<Output>> packageOutputs = outputs.outputs().stream().collect(Collectors.groupingBy(Output::packageName));

@@ -66,7 +66,7 @@ final class WgslShader {
         // Tint can keep gl_PerVertex as a struct. Use the returned position's
         // full member access when adding the offscreen Y flip.
         Matcher position = Pattern.compile("\\b(?:[A-Za-z_]\\w*\\.)*gl_Position\\b")
-                                  .matcher(flippedEntryPoint.substring(entryPointReturn, returnEnd));
+                    .matcher(flippedEntryPoint.substring(entryPointReturn, returnEnd));
         if (!position.find()) {
             throw new IllegalArgumentException("Unable to add the WebGPU vertex Y-flip entry point");
         }
@@ -77,17 +77,17 @@ final class WgslShader {
             flippedEntryPointName += "_";
         }
 
-        flippedEntryPoint = flippedEntryPoint.substring(0, flippedFunction) +
-                            "fn " + flippedEntryPointName + "(" +
-                            flippedEntryPoint.substring(flippedFunction + "fn main(".length());
+        flippedEntryPoint = flippedEntryPoint.substring(0, flippedFunction)
+                + "fn " + flippedEntryPointName + "("
+                + flippedEntryPoint.substring(flippedFunction + "fn main(".length());
         entryPointReturn = flippedEntryPoint.indexOf("  return ");
-        flippedEntryPoint = flippedEntryPoint.substring(0, entryPointReturn) +
-                            "  " + positionExpression + ".y = -" + positionExpression + ".y;\n" +
-                            flippedEntryPoint.substring(entryPointReturn);
+        flippedEntryPoint = flippedEntryPoint.substring(0, entryPointReturn)
+                + "  " + positionExpression + ".y = -" + positionExpression + ".y;\n"
+                + flippedEntryPoint.substring(entryPointReturn);
 
-        return source.substring(0, entryPointEnd) + "\n\n" +
-               WGSL_FLIPPED_VERTEX_ENTRY_POINT_MARKER + flippedEntryPointName + "\n" +
-               flippedEntryPoint + source.substring(entryPointEnd);
+        return source.substring(0, entryPointEnd) + "\n\n"
+            + WGSL_FLIPPED_VERTEX_ENTRY_POINT_MARKER + flippedEntryPointName + "\n"
+            + flippedEntryPoint + source.substring(entryPointEnd);
     }
 
     public static void main(String[] args) throws IOException {

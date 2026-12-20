@@ -19,10 +19,10 @@ package com.dynamo.bob.archive;
  */
 public abstract class ResourceEncryptionPlugin {
 
-	/**
-	 * Encrypt a resource
-	 * @param resource Bytes of resource data to encrypt
-	 * @return Bytes of encrypted resource data
-	 */
-	public abstract byte[] encrypt(byte[] resource) throws Exception;
+    /**
+     * Encrypt a resource
+     * @param resource Bytes of resource data to encrypt
+     * @return Bytes of encrypted resource data
+     */
+    public abstract byte[] encrypt(byte[] resource) throws Exception;
 }

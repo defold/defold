@@ -80,5 +80,4 @@ public class TextureCompression {
             logger.warning(String.format("No such preset: '%s'", name));
         return preset;
     }
-
 }

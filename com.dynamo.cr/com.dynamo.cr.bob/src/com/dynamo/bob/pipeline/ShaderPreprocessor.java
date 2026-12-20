@@ -49,25 +49,25 @@ import com.dynamo.bob.pipeline.ShaderUtil.Common;
  */
 public class ShaderPreprocessor {
     // Compiler state
-    private Project     project;
-    private String      sourcePath;
+    private Project project;
+    private String sourcePath;
     private IncludeNode root;
     private String contentRoot;
 
     private static class IncludeNode {
-        public String                             path;
-        public String                             source;
-        public IncludeNode                        parent;
+        public String path;
+        public String source;
+        public IncludeNode parent;
         public LinkedHashMap<String, IncludeNode> children = new LinkedHashMap<String, IncludeNode>();
     }
 
     private static class IncludeDirectiveTreeIterator implements Iterator<IncludeNode> {
-        private final IncludeNode            root;
+        private final IncludeNode root;
         private final ArrayList<IncludeNode> nodeList = new ArrayList<IncludeNode>();
-        private int                    nodeIndex;
+        private int nodeIndex;
 
         public boolean hasNext() {
-            return ((nodeIndex + 1 ) < nodeList.size());
+            return ((nodeIndex + 1) < nodeList.size());
         }
 
         public IncludeNode next() {
@@ -98,10 +98,10 @@ public class ShaderPreprocessor {
     }
 
     public ShaderPreprocessor(Project project, String fromPath, String fromSource, String contentRoot) throws IOException, CompileExceptionError {
-        this.project     = project;
-        this.sourcePath  = fromPath;
+        this.project = project;
+        this.sourcePath = fromPath;
         this.contentRoot = contentRoot;
-        this.root        = buildShaderIncludeTree(null, fromPath, Common.stripComments(fromSource));
+        this.root = buildShaderIncludeTree(null, fromPath, Common.stripComments(fromSource));
     }
 
     public String[] getIncludes() {
@@ -109,7 +109,7 @@ public class ShaderPreprocessor {
         for (Map.Entry<String, IncludeNode> child : this.root.children.entrySet()) {
             IncludeNode val = child.getValue();
             IncludeDirectiveTreeIterator childIterator = new IncludeDirectiveTreeIterator(child.getValue());
-            while(childIterator.hasNext()) {
+            while (childIterator.hasNext()) {
                 res.add(childIterator.next().path);
             }
         }
@@ -124,17 +124,17 @@ public class ShaderPreprocessor {
             ArrayList<String> stringBuffer = new ArrayList<String>();
 
             IncludeDirectiveTreeIterator iterator = new IncludeDirectiveTreeIterator(child.getValue());
-            while(iterator.hasNext()) {
+            while (iterator.hasNext()) {
                 IncludeNode n = iterator.next();
                 stringBuffer.add(n.source);
             }
 
-            String compiledNode                       = "\n" + String.join("\n", stringBuffer);
+            String compiledNode = "\n" + String.join("\n", stringBuffer);
             String includeReplaceIncludeDirectivesStr = String.format(Common.includeDirectiveReplaceBaseStr, ".*", ".*");
-            String nodePatternReplaceDataStr          = String.format(Common.includeDirectiveReplaceBaseStr, child.getKey(), child.getKey());
+            String nodePatternReplaceDataStr = String.format(Common.includeDirectiveReplaceBaseStr, child.getKey(), child.getKey());
 
             compiledNode = compiledNode.replaceAll(includeReplaceIncludeDirectivesStr, "");
-            source       = source.replaceAll(nodePatternReplaceDataStr, compiledNode);
+            source = source.replaceAll(nodePatternReplaceDataStr, compiledNode);
         }
 
         return source;
@@ -142,24 +142,23 @@ public class ShaderPreprocessor {
 
     private String toProjectRelativePath(String fromFilePath, String includePath) throws CompileExceptionError, IOException {
         // This covers the #include "/absolute-path.glsl" case
-        if (includePath.startsWith("/"))
-        {
+        if (includePath.startsWith("/")) {
             return includePath.substring(1);
         }
 
         String rootDir = this.project.getRootDirectory();
 
-        File rootDirFile    = new File(rootDir);
+        File rootDirFile = new File(rootDir);
         File fromFileParent = new File(fromFilePath).getParentFile();
-        File includeFile    = new File(includePath);
+        File includeFile = new File(includePath);
 
         // Tests have "." as project dir, which gives a null ptr if we don't check it
         if (fromFileParent != null) {
             includeFile = new File(fromFileParent.getCanonicalPath(), includePath);
         }
 
-        Path includeFilePath   = Paths.get(includeFile.getCanonicalPath());
-        Path rootDirPath       = Paths.get(rootDirFile.getCanonicalPath());
+        Path includeFilePath = Paths.get(includeFile.getCanonicalPath());
+        Path rootDirPath = Paths.get(rootDirFile.getCanonicalPath());
         String relativePathRes = rootDirPath.relativize(includeFilePath).toString();
 
         if (relativePathRes.startsWith("..")) {
@@ -186,32 +185,31 @@ public class ShaderPreprocessor {
             }
         }
         if (resData == null) {
-            throw new CompileExceptionError(this.sourcePath + " includes '" + fromPath + "', but the file is invalid. " +
-                    "Make sure that the path is relative to the project root and that the file is valid!");
+            throw new CompileExceptionError(this.sourcePath + " includes '" + fromPath + "', but the file is invalid. "
+                    + "Make sure that the path is relative to the project root and that the file is valid!");
         }
         return Common.stripComments(resData);
     }
 
-    private String getPathFromMatcher(Matcher includeMatcher)
-    {
-        String fromBrackets  = includeMatcher.group("pathbrackets");
-        String fromQuotes    = includeMatcher.group("pathquotes");
+    private String getPathFromMatcher(Matcher includeMatcher) {
+        String fromBrackets = includeMatcher.group("pathbrackets");
+        String fromQuotes = includeMatcher.group("pathquotes");
         return fromBrackets == null ? fromQuotes : fromBrackets;
     }
 
     private IncludeNode buildShaderIncludeTree(IncludeNode parent, String fromPath, String fromSource) throws IOException, CompileExceptionError {
 
         IncludeNode newIncludeNode = new IncludeNode();
-        newIncludeNode.path        = fromPath;
-        newIncludeNode.source      = fromSource;
-        newIncludeNode.parent      = parent;
+        newIncludeNode.path = fromPath;
+        newIncludeNode.source = fromSource;
+        newIncludeNode.parent = parent;
 
         Scanner scanner = new Scanner(fromSource);
         while (scanner.hasNextLine()) {
             String line = scanner.nextLine();
             Matcher includeMatcher = Common.includeDirectivePattern.matcher(line);
-            if(includeMatcher.find()) {
-                String path                = getPathFromMatcher(includeMatcher);
+            if (includeMatcher.find()) {
+                String path = getPathFromMatcher(includeMatcher);
                 String projectRelativePath = toProjectRelativePath(fromPath, path);
 
                 if (projectRelativePath.equals(fromPath)) {
@@ -228,7 +226,7 @@ public class ShaderPreprocessor {
                 }
 
                 newIncludeNode.children.put(path,
-                    buildShaderIncludeTree(newIncludeNode, projectRelativePath, getIncludeData(projectRelativePath)));
+                        buildShaderIncludeTree(newIncludeNode, projectRelativePath, getIncludeData(projectRelativePath)));
             }
         }
 

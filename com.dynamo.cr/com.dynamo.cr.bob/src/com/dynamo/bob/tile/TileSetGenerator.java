@@ -116,14 +116,14 @@ public class TileSetGenerator {
         List<String> names = new ArrayList<String>();
         int tileIndex = 0;
         for (BufferedImage tmp : images) {
-            String name =  String.format("tile%d", tileIndex++);
+            String name = String.format("tile%d", tileIndex++);
 
             atlasImages.add(AtlasImage.newBuilder()
-                            .setPivotX(0.5f)
-                            .setPivotY(0.5f)
-                            .setImage(name)
-                            .setSpriteTrimMode(mode)
-                            .build());
+                        .setPivotX(0.5f)
+                        .setPivotY(0.5f)
+                        .setImage(name)
+                        .setSpriteTrimMode(mode)
+                        .build());
             names.add(name);
         }
 
@@ -216,7 +216,7 @@ public class TileSetGenerator {
                     collisionGroup = tileSet.getConvexHulls(i).getCollisionGroup();
                 }
                 hullBuilder.setCollisionGroup(collisionGroup).setCount(convexHull.getCount())
-                        .setIndex(convexHull.getIndex());
+                    .setIndex(convexHull.getIndex());
 
                 textureSet.addConvexHulls(hullBuilder);
             }

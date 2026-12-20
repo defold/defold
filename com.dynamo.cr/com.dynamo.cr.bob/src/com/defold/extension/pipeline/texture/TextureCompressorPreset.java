@@ -23,9 +23,9 @@ import java.util.HashMap;
  */
 public class TextureCompressorPreset {
 
-    private String                  name;           // The strict name used for lookups (i.e. the "api")
-    private String                  displayName;    // For nicer sorting and displaying in editor etc
-    private String                  compressorName;
+    private String name;                            // The strict name used for lookups (i.e. the "api")
+    private String displayName;                     // For nicer sorting and displaying in editor etc
+    private String compressorName;
     private HashMap<String, Object> options = new HashMap<>();
 
     public TextureCompressorPreset(String name, String displayName, String compressorName) {
@@ -53,21 +53,21 @@ public class TextureCompressorPreset {
     public String getOptionString(String name) {
         Object o = options.getOrDefault(name, null);
         if (o instanceof String)
-            return (String)o;
+            return (String) o;
         return null;
     }
 
     public Integer getOptionInt(String name) {
         Object o = options.getOrDefault(name, null);
         if (o instanceof Integer)
-            return (Integer)o;
+            return (Integer) o;
         return null;
     }
 
     public Float getOptionFloat(String name) {
         Object o = options.getOrDefault(name, null);
         if (o instanceof Float)
-            return (Float)o;
+            return (Float) o;
         return null;
     }
 

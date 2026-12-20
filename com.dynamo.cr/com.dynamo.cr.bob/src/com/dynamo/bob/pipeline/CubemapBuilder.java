@@ -42,7 +42,7 @@ import com.dynamo.graphics.proto.Graphics.TextureProfile;
 public class CubemapBuilder extends ProtoBuilder<Cubemap.Builder> {
 
     private static Logger logger = Logger.getLogger(CubemapBuilder.class.getName());
-    
+
     // Store mapping information to handle duplicate images
     private int[] sideToUniqueImageIndex;
     private int uniqueImageCount;
@@ -81,8 +81,8 @@ public class CubemapBuilder extends ProtoBuilder<Cubemap.Builder> {
         uniqueImageCount = uniqueImagePaths.size();
 
         TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input);
+                    .setName(params.name())
+                    .addInput(input);
 
         // Add only unique images as inputs
         for (String uniqueImagePath : uniqueImagePaths) {
@@ -92,7 +92,7 @@ public class CubemapBuilder extends ProtoBuilder<Cubemap.Builder> {
         taskBuilder.addOutput(input.changeExt(".texturec"));
 
         TextureUtil.addTextureProfileInput(taskBuilder, project);
-        
+
         return taskBuilder.build();
     }
 
@@ -100,7 +100,7 @@ public class CubemapBuilder extends ProtoBuilder<Cubemap.Builder> {
     public void build(Task task) throws CompileExceptionError, IOException {
 
         TextureProfile texProfile = TextureUtil.getTextureProfileByPath(task.lastInput(), task.input(0).getPath());
-        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile!=null?texProfile.getName():"<none>");
+        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile != null ? texProfile.getName() : "<none>");
 
         // Generate textures only for unique images
         TextureGenerator.GenerateResult[] uniqueGenerateResults = new TextureGenerator.GenerateResult[uniqueImageCount];

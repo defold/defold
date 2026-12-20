@@ -28,5 +28,4 @@ public class LoaderException extends Exception {
     public LoaderException(Throwable e) {
         super(e);
     }
-
 }

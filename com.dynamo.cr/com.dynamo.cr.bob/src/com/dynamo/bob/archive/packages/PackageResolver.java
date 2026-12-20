@@ -70,28 +70,46 @@ public final class PackageResolver {
     /** Structured validation details shared by Bob and the editor. */
     public sealed interface Problem {
         record InvalidPackageName(String name) implements Problem {}
+
         record DuplicatePackage(String name) implements Problem {}
+
         record MissingPackageTarget(String packageName, String ruleName) implements Problem {}
+
         record UnknownPackageTarget(String packageName, String ruleName, String target) implements Problem {}
+
         record PackageReferenceCycle(String packageName, String ruleName, List<String> cycle) implements Problem {
             public PackageReferenceCycle {
                 cycle = List.copyOf(cycle);
             }
         }
+
         record InvalidPreset(String name, Problem cause) implements Problem {}
+
         record RequiredPresetName(boolean container) implements Problem {}
+
         record DuplicatePresetName(String name, boolean container) implements Problem {}
+
         record RequiredContainerProvider() implements Problem {}
+
         record CompressionLevelRange(String type, int min, int max) implements Problem {}
+
         record UnknownFilePreset(String name) implements Problem {}
+
         record UnknownContainerPreset(String name) implements Problem {}
+
         record InvalidRuleTarget() implements Problem {}
+
         record BuildConfigurationMatch(String packageName, String ruleName, String path) implements Problem {}
+
         record NoSourceMatch(String packageName, String ruleName, String pattern) implements Problem {}
+
         /** Column is one-based or zero when Java does not report a position. */
         record InvalidRegex(String packageName, String ruleName, String pattern, String reason, int column) implements Problem {}
+
         record UnassignedResource(String path) implements Problem {}
+
         record MissingCompiledResource(String path) implements Problem {}
+
         record MissingDependency(String path, String requiredBy) implements Problem {}
     }
 
@@ -283,8 +301,8 @@ public final class PackageResolver {
             }
 
             List<String> availableTargets = referrers.keySet().stream()
-                    .filter(name -> !name.isEmpty() && !ancestors.containsKey(name))
-                    .toList();
+                        .filter(name -> !name.isEmpty() && !ancestors.containsKey(name))
+                        .toList();
             targets.put(owner, availableTargets);
 
             for (int i = 0; i < pkg.getRulesCount(); ++i) {
@@ -514,10 +532,10 @@ public final class PackageResolver {
         this.sourceOutputs = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> entry : sourceOutputs.entrySet()) {
             List<String> outputs = entry.getValue().stream()
-                    .map(PackageResolver::normalize)
-                    .distinct()
-                    .sorted()
-                    .toList();
+                        .map(PackageResolver::normalize)
+                        .distinct()
+                        .sorted()
+                        .toList();
             this.sourceOutputs.put(normalize(entry.getKey()), outputs);
         }
         this.resources = immutableMap(resources);

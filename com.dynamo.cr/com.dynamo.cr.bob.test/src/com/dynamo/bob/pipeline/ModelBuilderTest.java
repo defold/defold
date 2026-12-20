@@ -88,22 +88,22 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSelectedModelHasOneGeometryResource() throws Exception {
         var mapper = new ObjectMapper();
-        ObjectNode scene = (ObjectNode)mapper.readTree(GLTF);
-        var meshes = (ArrayNode)scene.get("meshes");
-        ((ObjectNode)meshes.get(0)).put("name", "Selected");
-        ObjectNode unused = (ObjectNode)mapper.readTree(meshes.get(0).toString());
+        ObjectNode scene = (ObjectNode) mapper.readTree(GLTF);
+        var meshes = (ArrayNode) scene.get("meshes");
+        ((ObjectNode) meshes.get(0)).put("name", "Selected");
+        ObjectNode unused = (ObjectNode) mapper.readTree(meshes.get(0).toString());
         unused.put("name", "Unused");
-        ((ObjectNode)unused.get("primitives").get(0)).put("indices", 2);
+        ((ObjectNode) unused.get("primitives").get(0)).put("indices", 2);
         meshes.add(unused);
-        ((ArrayNode)scene.get("nodes")).add(mapper.readTree("{\"mesh\":1,\"name\":\"UnusedNode\"}"));
-        ((ArrayNode)scene.get("scenes").get(0).get("nodes")).add(1);
-        ((ArrayNode)scene.get("bufferViews")).add(mapper.readTree("{\"buffer\":0,\"byteOffset\":42,\"byteLength\":6}"));
-        ((ArrayNode)scene.get("accessors")).add(mapper.readTree("{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"));
-        ObjectNode buffer = (ObjectNode)scene.get("buffers").get(0);
+        ((ArrayNode) scene.get("nodes")).add(mapper.readTree("{\"mesh\":1,\"name\":\"UnusedNode\"}"));
+        ((ArrayNode) scene.get("scenes").get(0).get("nodes")).add(1);
+        ((ArrayNode) scene.get("bufferViews")).add(mapper.readTree("{\"buffer\":0,\"byteOffset\":42,\"byteLength\":6}"));
+        ((ArrayNode) scene.get("accessors")).add(mapper.readTree("{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"));
+        ObjectNode buffer = (ObjectNode) scene.get("buffers").get(0);
         String uri = buffer.get("uri").getTextValue();
         byte[] data = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN)
-                .put(Base64.getDecoder().decode(uri.substring(uri.indexOf(',') + 1)))
-                .putShort((short)2).putShort((short)1).putShort((short)0).array();
+                    .put(Base64.getDecoder().decode(uri.substring(uri.indexOf(',') + 1)))
+                    .putShort((short) 2).putShort((short) 1).putShort((short) 0).array();
         buffer.put("uri", "data:application/octet-stream;base64," + Base64.getEncoder().encodeToString(data));
         buffer.put("byteLength", data.length);
         addFile("/selection.gltf", scene.toString());
@@ -172,20 +172,20 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         assertNotEquals(bufferPath, changedModel.getBuffers());
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testModelDaeMeshUnsupported() throws Exception {
         addFile("/test_meshset.dae", "unsupported");
         build("/test.model", "mesh: \"/test_meshset.dae\"");
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testModelDaeSkeletonUnsupported() throws Exception {
         addFile("/test_meshset.gltf", GLTF);
         addFile("/test_skeleton.dae", "unsupported");
         build("/test.model", "mesh: \"/test_meshset.gltf\" skeleton: \"/test_skeleton.dae\"");
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testModelDaeAnimationUnsupported() throws Exception {
         addFile("/test_meshset.gltf", GLTF);
         addFile("/test_animation.dae", "unsupported");
@@ -317,15 +317,15 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         getProject().mount(new ClassLoaderResourceScanner());
 
         String modelSource =
-                "mesh: \"/virtual.gltf\"\n" +
-                "materials {\n" +
-                "  name: \"VirtualMaterial\"\n" +
-                "  material: \"/virtual.gltf/materials/VirtualMaterial_0.material\"\n" +
-                "  textures {\n" +
-                "    sampler: \"PbrMetallicRoughness_baseColorTexture\"\n" +
-                "    texture: \"/virtual.gltf/images/VirtualImage_0.png\"\n" +
-                "  }\n" +
-                "}\n";
+                "mesh: \"/virtual.gltf\"\n"
+                + "materials {\n"
+                + "  name: \"VirtualMaterial\"\n"
+                + "  material: \"/virtual.gltf/materials/VirtualMaterial_0.material\"\n"
+                + "  textures {\n"
+                + "    sampler: \"PbrMetallicRoughness_baseColorTexture\"\n"
+                + "    texture: \"/virtual.gltf/images/VirtualImage_0.png\"\n"
+                + "  }\n"
+                + "}\n";
 
         Model model = getMessage(build("/virtual.model", modelSource), Model.class);
         assertEquals(ResourceUtil.minifyPath("/virtual.gltf/materials/VirtualMaterial_0.materialc"),
@@ -343,7 +343,7 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         String source = GLTF.replace(primitive, primitive + "," + primitive + ","
                 + primitive.replace("{\"primitives", "{\"name\":\"Shared\",\"primitives") + ","
                 + primitive.replace("{\"primitives", "{\"name\":\"Shared\",\"primitives"))
-                .replace("\"indices\":1", "\"indices\":1,\"material\":0");
+                    .replace("\"indices\":1", "\"indices\":1,\"material\":0");
         addFile("/meshes.gltf", source);
         getProject().mount(new ClassLoaderResourceScanner());
 
@@ -385,14 +385,14 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testModelGltfMeshSelection() throws Exception {
         String namedGltf = GLTF
-                .replace("\"nodes\":[{\"mesh\":0,\"name\":\"Node0\"}]", "\"nodes\":[{\"name\":\"Node0\"}]")
-                .replace("\"meshes\":[{", "\"meshes\":[{\"name\":\"SelectedMesh\",");
+                    .replace("\"nodes\":[{\"mesh\":0,\"name\":\"Node0\"}]", "\"nodes\":[{\"name\":\"Node0\"}]")
+                    .replace("\"meshes\":[{", "\"meshes\":[{\"name\":\"SelectedMesh\",");
         addFile("/selected_mesh.gltf", namedGltf);
 
         List<Message> outputs = build("/selected.model",
-                "mesh: \"/selected_mesh.gltf\"\n" +
-                "mesh_name: \"SelectedMesh\"\n" +
-                "mesh_index: 0\n");
+                "mesh: \"/selected_mesh.gltf\"\n"
+                + "mesh_name: \"SelectedMesh\"\n"
+                + "mesh_index: 0\n");
 
         Model model = getMessage(outputs, Model.class);
         assertEquals(0, model.getMeshIndex());
@@ -412,9 +412,9 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         addFile("/selected_mesh.gltf", namedGltf);
 
         List<Message> outputs = build("/selected.model",
-                "mesh: \"/selected_mesh.gltf\"\n" +
-                "mesh_name: \"SelectedMesh\"\n" +
-                "mesh_index: 0\n");
+                "mesh: \"/selected_mesh.gltf\"\n"
+                + "mesh_name: \"SelectedMesh\"\n"
+                + "mesh_index: 0\n");
 
         Model model = getMessage(outputs, Model.class);
         assertEquals(0, model.getMeshIndex());
@@ -432,9 +432,9 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         String namedGltf = GLTF.replace("\"meshes\":[{", "\"meshes\":[{\"name\":\"SelectedMesh\",");
         addFile("/selected_mesh.gltf", namedGltf);
         addFile("/selected.model",
-                "mesh: \"/selected_mesh.gltf\"\n" +
-                "mesh_name: \"SelectedMesh\"\n" +
-                "mesh_index: 0\n");
+                "mesh: \"/selected_mesh.gltf\"\n"
+                + "mesh_name: \"SelectedMesh\"\n"
+                + "mesh_index: 0\n");
 
         Task modelTask = getProject().createTask(getProject().getResource("/selected.model"), ModelBuilder.class);
         Task meshsetTask = getProject().createTask(getProject().getResource("/selected_mesh.gltf"), MeshsetBuilder.class);
@@ -445,13 +445,13 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(1, countInputs(meshsetTask, "selected_mesh.gltf"));
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testModelGltfMissingMeshSelection() throws Exception {
         addFile("/missing_mesh.gltf", GLTF);
         build("/missing.model",
-                "mesh: \"/missing_mesh.gltf\"\n" +
-                "mesh_name: \"MissingMesh\"\n" +
-                "mesh_index: 0\n");
+                "mesh: \"/missing_mesh.gltf\"\n"
+                + "mesh_name: \"MissingMesh\"\n"
+                + "mesh_index: 0\n");
     }
 
     // Verifies modern and legacy model bindings reference compiled HDR textures instead of unsupported .hdr resources.
@@ -462,13 +462,13 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         addFile("/testModelHdr.vp", "void main() {}\n");
         addFile("/testModelHdr.fp", "void main() {}\n");
         addFile("/test.material",
-                "name: \"test_material\"\n" +
-                "vertex_program: \"/testModelHdr.vp\"\n" +
-                "fragment_program: \"/testModelHdr.fp\"\n");
+                "name: \"test_material\"\n"
+                + "vertex_program: \"/testModelHdr.vp\"\n"
+                + "fragment_program: \"/testModelHdr.fp\"\n");
 
         for (String binding : List.of(
-                "materials { name: \"default\" material: \"/test.material\" " +
-                        "textures { sampler: \"environment\" texture: \"/textures/environment.hdr\" } }",
+                "materials { name: \"default\" material: \"/test.material\" "
+                + "textures { sampler: \"environment\" texture: \"/textures/environment.hdr\" } }",
                 "material: \"/test.material\" textures: \"/textures/environment.hdr\"")) {
             Model model = getMessage(build("/test.model", "mesh: \"/test_meshset.gltf\" " + binding), Model.class);
             assertEquals("/textures/environment.texturec", model.getMaterials(0).getTextures(0).getTexture());
@@ -486,20 +486,20 @@ public class ModelBuilderTest extends AbstractProtoBuilderTest {
         addFile("/testModelTexture.vp", shaderSource);
         addFile("/testModelTexture.fp", shaderSource);
         addFile("/test.material",
-                "name: \"test_material\"\n" +
-                "vertex_program: \"/testModelTexture.vp\"\n" +
-                "fragment_program: \"/testModelTexture.fp\"\n");
+                "name: \"test_material\"\n"
+                + "vertex_program: \"/testModelTexture.vp\"\n"
+                + "fragment_program: \"/testModelTexture.fp\"\n");
 
         String modelSource =
-                "mesh: \"/test_meshset.gltf\"\n" +
-                "materials {\n" +
-                "  name: \"default\"\n" +
-                "  material: \"/test.material\"\n" +
-                "  textures {\n" +
-                "    sampler: \"texture_sampler\"\n" +
-                "    texture: \"/Textures/Test.PnG\"\n" +
-                "  }\n" +
-                "}\n";
+                "mesh: \"/test_meshset.gltf\"\n"
+                + "materials {\n"
+                + "  name: \"default\"\n"
+                + "  material: \"/test.material\"\n"
+                + "  textures {\n"
+                + "    sampler: \"texture_sampler\"\n"
+                + "    texture: \"/Textures/Test.PnG\"\n"
+                + "  }\n"
+                + "}\n";
 
         Model model = getMessage(build("/test.model", modelSource), Model.class);
         assertEquals("/Textures/Test.texturec",
