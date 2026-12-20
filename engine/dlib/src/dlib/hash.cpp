@@ -314,9 +314,8 @@ T HashBufferData(const void* key, uint32_t len, T m, int r)
     }
     else
     {
-#if defined(__EMSCRIPTEN__)
-        // Mixing the first word up front lets Emscripten process the remaining
-        // words in pairs, which helps 17-32 byte buffers on Wasm.
+        // With h still zero, the compiler can drop the accumulator multiply
+        // and XOR from the first mix when it is outside the loop.
         if (sizeof(T) == sizeof(uint32_t))
         {
             T first = LoadHashWord<T>(data);
@@ -325,7 +324,6 @@ T HashBufferData(const void* key, uint32_t len, T m, int r)
             len -= sizeof(T);
         }
 
-#endif
         // The four word mixes are independent, but the hash must be folded in order.
         while (len >= 4 * sizeof(T))
         {
