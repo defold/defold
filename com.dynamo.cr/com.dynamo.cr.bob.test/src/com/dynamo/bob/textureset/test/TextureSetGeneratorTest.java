@@ -46,11 +46,11 @@ public class TextureSetGeneratorTest {
 
     AtlasImage newAtlasImage(float pivot_x, float pivot_y, SpriteTrimmingMode mode) {
         return AtlasImage.newBuilder()
-            .setImage("")
-            .setPivotX(pivot_x)
-            .setPivotY(pivot_y)
-            .setSpriteTrimMode(mode)
-            .build();
+                .setImage("")
+                .setPivotX(pivot_x)
+                .setPivotY(pivot_y)
+                .setSpriteTrimMode(mode)
+                .build();
     }
 
     MappedAnimDesc newAnim(String id, List<String> paths) {
@@ -124,8 +124,8 @@ public class TextureSetGeneratorTest {
     @Test
     public void testPagedAtlasGenerator() throws Exception {
         List<BufferedImage> images = Arrays.asList(
-            newImage(16, 16),
-            newImage(16, 16));
+                newImage(16, 16),
+                newImage(16, 16));
 
         List<String> ids = Arrays.asList("1", "2");
         List<AtlasImage> atlasImages = new ArrayList<>();
@@ -179,17 +179,16 @@ public class TextureSetGeneratorTest {
         assertThat(image.getWidth(), is(32));
         assertThat(image.getHeight(), is(64));
 
-        for (UVTransform uv : result.uvTransforms)
-        {
+        for (UVTransform uv : result.uvTransforms) {
             // Same as original
-            assertThat((int)(uv.scale.x * image.getWidth()), is(11));
-            assertThat((int)(-uv.scale.y * image.getHeight()), is(11));
+            assertThat((int) (uv.scale.x * image.getWidth()), is(11));
+            assertThat((int) (-uv.scale.y * image.getHeight()), is(11));
         }
     }
 
     @Test
     public void testRotatedAnimations() throws CompileExceptionError {
-        List<BufferedImage> images = Arrays.asList(newImage(64,32), newImage(64,32), newImage(32,64), newImage(32,64));
+        List<BufferedImage> images = Arrays.asList(newImage(64, 32), newImage(64, 32), newImage(32, 64), newImage(32, 64));
 
         List<String> ids = Arrays.asList("1", "2", "3", "4");
         List<AtlasImage> atlasImages = new ArrayList<>();
@@ -199,8 +198,8 @@ public class TextureSetGeneratorTest {
         atlasImages.add(newAtlasImage(0.5f, 0.5f, SpriteTrimmingMode.SPRITE_TRIM_MODE_OFF));
 
         List<MappedAnimDesc> animations = new ArrayList<MappedAnimDesc>();
-        animations.add(newAnim("anim1", Arrays.asList("1","2")));
-        animations.add(newAnim("anim2", Arrays.asList("3","4")));
+        animations.add(newAnim("anim1", Arrays.asList("1", "2")));
+        animations.add(newAnim("anim2", Arrays.asList("3", "4")));
 
         MappedAnimIterator iterator = new MappedAnimIterator(animations, ids);
 
@@ -242,9 +241,11 @@ public class TextureSetGeneratorTest {
     private static int getPageIndex(TextureSet textureSet, String id, int frame) {
         return textureSet.getPageIndices(getAnim(textureSet, id).getStart() + frame);
     }
+
     private static int getFrameIndex(TextureSet textureSet, String id, int frame) {
         return textureSet.getFrameIndices(getAnim(textureSet, id).getStart() + frame);
     }
+
     private static int getIndexCount(TextureSet textureSet, String id, int frame) {
         return textureSet.getGeometries(getFrameIndex(textureSet, id, frame)).getIndicesCount();
     }
@@ -260,7 +261,6 @@ public class TextureSetGeneratorTest {
             }
         }
         return null;
-
     }
 
     private static void assertUVTransform(float expX, float expY, float expScaleX, float expScaleY, UVTransform actualTransform) {

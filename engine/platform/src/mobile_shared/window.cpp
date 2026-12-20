@@ -35,6 +35,7 @@ struct dmWindow
     dmArray<WindowReservedArea> m_PendingReservedAreas;
     uint32_t                    m_Width;
     uint32_t                    m_Height;
+    uint32_t                    m_ResizeGeneration;
     bool                        m_ObserveReservedAreas;
 };
 
@@ -93,6 +94,11 @@ namespace dmPlatform
     static void OnWindowResize(int width, int height)
     {
         assert(g_Window);
+        if (g_Window->m_Width != (uint32_t)width || g_Window->m_Height != (uint32_t)height)
+        {
+            ++g_Window->m_ResizeGeneration;
+        }
+
         g_Window->m_Width  = (uint32_t) width;
         g_Window->m_Height = (uint32_t) height;
 
@@ -231,6 +237,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_Height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)

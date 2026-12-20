@@ -79,8 +79,13 @@ namespace dmPlatform
     {
         RECT rect = {};
         GetClientRect(window->m_Window, &rect);
-        bool changed = window->m_Width != (uint32_t)rect.right || window->m_Height != (uint32_t)rect.bottom ||
-                       window->m_LastResizeScale != window->m_Scale;
+        const bool drawable_changed = window->m_Width != (uint32_t)rect.right || window->m_Height != (uint32_t)rect.bottom;
+        const bool changed = drawable_changed || window->m_LastResizeScale != window->m_Scale;
+        if (drawable_changed)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_Width = rect.right;
         window->m_Height = rect.bottom;
         window->m_LastResizeScale = window->m_Scale;
@@ -183,6 +188,8 @@ namespace dmPlatform
 
                 if (accepted)
                 {
+                    // Acceptance destroys the HWND before message dispatch returns. The player
+                    // vetoes this request to finish the frame and shut down graphics first.
                     CloseWindow(window);
                 }
                 else
@@ -316,6 +323,11 @@ namespace dmPlatform
                     if (window->m_CapturedForButtons && capture == hwnd)
                     {
                         ReleaseCapture();
+                        // WM_CAPTURECHANGED can close the window or reopen its handle.
+                        if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != window)
+                        {
+                            return 0;
+                        }
                     }
 
                     window->m_PendingButtonReset = false;
@@ -434,6 +446,20 @@ namespace dmPlatform
         }
     }
 
+    static void DispatchPendingGamepads(HWindow window, uint16_t& slots, WindowGamepadEvent event)
+    {
+        // Clear each bit before calling out. A callback can close or reopen the window again.
+        for (unsigned index = 0; index < sizeof(slots) * 8 && slots && window->m_Ready; ++index)
+        {
+            const uint16_t bit = 1u << index;
+            if (slots & bit)
+            {
+                slots &= ~bit;
+                window->m_Callbacks.m_Gamepad(window->m_Callbacks.m_GamepadData, index, event);
+            }
+        }
+    }
+
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
         if (window->m_Window)
@@ -546,7 +572,14 @@ namespace dmPlatform
 
         if (window->m_Callbacks.m_Gamepad)
         {
-            Win32PollJoysticks(true);
+            Win32PollJoysticks(true, GetTickCount());
+            if ((HWindow)GetWindowLongPtrW(hwnd, GWLP_USERDATA) == window)
+            {
+                // Another window may have polled while this one was closed. Release old mappings before reusing a slot.
+                Win32JoystickDispatch dispatch;
+                DispatchPendingGamepads(window, window->m_Callbacks.m_PendingGamepadDisconnects, WINDOW_GAMEPAD_EVENT_DISCONNECTED);
+                DispatchPendingGamepads(window, window->m_Callbacks.m_PendingGamepadConnects, WINDOW_GAMEPAD_EVENT_CONNECTED);
+            }
         }
 
         SelectConsoleWindow();
@@ -780,7 +813,7 @@ namespace dmPlatform
             Win32CenterCursor(cursor_owner);
         }
 
-        Win32PollJoysticks(poll_gamepads);
+        Win32PollJoysticks(poll_gamepads, GetTickCount());
     }
 
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
@@ -815,6 +848,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_Height;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
@@ -1035,9 +1073,31 @@ namespace dmPlatform
         Win32JoystickDispatch dispatch;
         for (HWindow window = g_Windows; window; window = window->m_Next)
         {
-            if (window->m_Ready && window->m_Callbacks.m_Gamepad)
+            Win32InputCallbacks& callbacks = window->m_Callbacks;
+            if (!callbacks.m_Gamepad)
             {
-                window->m_Callbacks.m_Gamepad(window->m_Callbacks.m_GamepadData, index, event);
+                continue;
+            }
+
+            if (window->m_Ready && !callbacks.m_PendingGamepadDisconnects && !callbacks.m_PendingGamepadConnects)
+            {
+                callbacks.m_Gamepad(callbacks.m_GamepadData, index, event);
+                continue;
+            }
+
+            // Fold changes while closed and during the first poll on reopen. A short-lived arrival cancels out.
+            const uint16_t bit = 1u << index;
+            if (event == WINDOW_GAMEPAD_EVENT_CONNECTED)
+            {
+                callbacks.m_PendingGamepadConnects |= bit;
+            }
+            else if (callbacks.m_PendingGamepadConnects & bit)
+            {
+                callbacks.m_PendingGamepadConnects &= ~bit;
+            }
+            else
+            {
+                callbacks.m_PendingGamepadDisconnects |= bit;
             }
         }
     }

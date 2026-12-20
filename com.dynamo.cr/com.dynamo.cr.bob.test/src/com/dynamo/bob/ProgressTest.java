@@ -149,7 +149,7 @@ public class ProgressTest {
         try (var root = new Progress(reporter)) {
             var rootSplit = root.split(2);
             try (var first = rootSplit.subtask();
-                 var second = rootSplit.subtask()) {
+            var second = rootSplit.subtask()) {
                 var firstSplit = first.split(2);
                 try (var grandchild = firstSplit.subtask()) {
                     grandchild.close();
@@ -225,7 +225,7 @@ public class ProgressTest {
     public void concurrentSubtasksNeverReportDecreasingFractions() throws Exception {
         RecordingReporter reporter = new RecordingReporter();
         try (Progress progress = new Progress(reporter);
-             var executor = Executors.newFixedThreadPool(4)) {
+        var executor = Executors.newFixedThreadPool(4)) {
             IProgress.ISplit split = progress.split(4);
             CountDownLatch ready = new CountDownLatch(4);
             CountDownLatch start = new CountDownLatch(1);
@@ -298,7 +298,7 @@ public class ProgressTest {
         RecordingReporter reporter = new RecordingReporter();
         IProgress.Message.BuildingEngineStage stage = new IProgress.Message.BuildingEngineStage("arm64-ios", "LINKING", "Linking engine", -1, -1);
         try (Progress progress = new Progress(reporter);
-             var executor = Executors.newSingleThreadExecutor()) {
+        var executor = Executors.newSingleThreadExecutor()) {
             IProgress.ISplit split = progress.split(1000);
             Future<?> worker = executor.submit(() -> {
                 for (int i = 0; i < 999; ++i) {
@@ -410,5 +410,4 @@ public class ProgressTest {
         assertEquals(1.0, reporter.reports.get(0).fraction(), 0.0);
         assertEquals(1, reporter.closeCalls);
     }
-
 }

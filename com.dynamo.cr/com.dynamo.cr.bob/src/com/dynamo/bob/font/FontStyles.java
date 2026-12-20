@@ -82,7 +82,7 @@ public final class FontStyles {
                     }
                     if (font.getShadowAlpha() > 0) {
                         style.flags |= FontRenderer.Style.FLAG_SHADOW_X | FontRenderer.Style.FLAG_SHADOW_Y
-                                     | FontRenderer.Style.FLAG_SHADOW_BLUR | FontRenderer.Style.FLAG_SHADOW_ALPHA;
+                                | FontRenderer.Style.FLAG_SHADOW_BLUR | FontRenderer.Style.FLAG_SHADOW_ALPHA;
                         style.shadowX = font.getShadowX();
                         style.shadowY = font.getShadowY();
                         style.shadowBlur = font.getShadowBlur();

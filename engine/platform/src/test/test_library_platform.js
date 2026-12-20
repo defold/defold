@@ -33,6 +33,13 @@ function loadEnvironment(standardWheel = false) {
         console,
         Module: {},
         MainLoop: { currentFrameNumber: 1 },
+        MutationObserver: class {
+            constructor(callback) { this.callback = callback; this.records = []; }
+            observe(target, options) { this.target = target; this.options = options; }
+            takeRecords() { return this.records.splice(0); }
+            disconnect() { this.target = null; this.records.length = 0; }
+            deliver() { this.callback(this.takeRecords()); }
+        },
         navigator: { getGamepads: () => [] },
         window: {
             addEventListener(type, callback) {
@@ -85,6 +92,7 @@ function createCanvas(context) {
     const listeners = new Map();
     return {
         id: "canvas", width: 640, height: 480, tabIndex: 0,
+        getBoundingClientRect() { return { left: 0, top: 0, right: this.width, bottom: this.height }; },
         addEventListener(type, listener) {
             if (!listeners.has(type)) listeners.set(type, new Set());
             listeners.get(type).add(listener);
@@ -461,7 +469,15 @@ function loadResizeEnvironment(settings = {}, scaleMode = "stretch") {
     Object.assign(context.window, { innerWidth: 900, innerHeight: 700, devicePixelRatio: 3 });
     context.document.getElementById = id => id === "canvas" ? canvas : container;
     context.Module.canvas = canvas;
-    context.Browser = { setCanvasSize: (width, height) => Object.assign(canvas, { width, height }) };
+    context.canvasSizeRequests = [];
+    context.Browser = { setCanvasSize(width, height) {
+        context.canvasSizeRequests.push([width, height]);
+        if (width && height) {
+            canvas.widthNative = width;
+            canvas.heightNative = height;
+        }
+        Object.assign(canvas, { width: canvas.widthNative, height: canvas.heightNative });
+    } };
     context._dmNativeSetWindowSize = (width, height) => context.LibraryDefoldPlatform.dmNativeSetWindowSize(width, height);
     context.LibraryDefoldPlatform.dmNativeOpenWindowJS(8, 0, 0,
         settings["display.high_dpi"] ?? true, false, 2);
@@ -816,6 +832,161 @@ function testLoaderResizeCanvas() {
             resize();
             assert.strictEqual(writes.length, 4);
         }
+    }
+}
+
+// Transient invalid browser geometry must retain the last valid canvas and allow subsequent resizes (#9196).
+function testLoaderInvalidResize() {
+    for (const scaleMode of ["stretch", "fit", "downscale_fit", "no_scale"]) {
+        const context = loadResizeEnvironment({}, scaleMode);
+        context.resize();
+        const previous = [context.Module.canvas.width, context.Module.canvas.height];
+        const resizeCount = context.resizes.length;
+        for (const [width, height] of [[0, 0], [900, 0], [0, 700], [-1, 700], [NaN, 700], [900, Infinity]]) {
+            Object.assign(context.window, { innerWidth: width, innerHeight: height });
+            context.resize();
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], previous);
+            assert.strictEqual(context.resizes.length, resizeCount);
+        }
+        Object.assign(context.window, { innerWidth: 300, innerHeight: 200 });
+        const getPixelRatio = context.Module.getPixelRatio;
+        for (const dpi of [0, -1, NaN, Infinity]) {
+            context.Module.getPixelRatio = () => dpi;
+            context.resize();
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], previous);
+            assert.strictEqual(context.resizes.length, resizeCount);
+        }
+        context.Module.getPixelRatio = getPixelRatio;
+        context.resize();
+        if (scaleMode !== "no_scale") assert.strictEqual(context.resizes.length, resizeCount + 1);
+        assert.ok(context.Module.canvas.width > 0 && context.Module.canvas.height > 0);
+    }
+}
+
+// A fitted buffer rounded down to zero must preserve the complete layout when an iframe is restored (#9196).
+function testLoaderTinyFitResize() {
+    for (const mode of ["fit", "downscale_fit"]) {
+        for (const buttonHeight of [0, 42]) {
+            const context = loadResizeEnvironment({ "display.high_dpi": false,
+                "html5.show_fullscreen_button": buttonHeight !== 0 }, mode);
+            Object.assign(context.window, { innerWidth: 800, innerHeight: 480 + buttonHeight });
+            context.EngineLoader.setupResizeCallback();
+            context.resize();
+            const style = { ...context.container.style };
+            const pixels = [context.Module.canvas.width, context.Module.canvas.height];
+            const resizeCount = context.resizes.length;
+            assert.strictEqual(style.marginLeft, "80px");
+            assert.strictEqual(style.marginTop, "0px");
+
+            Object.assign(context.window, { innerWidth: 1, innerHeight: 1 + buttonHeight });
+            context.resize();
+            assert.deepStrictEqual(context.container.style, style);
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], pixels);
+
+            Object.assign(context.window, { innerWidth: 800, innerHeight: 480 + buttonHeight });
+            context.resize();
+            context.window.dispatchEvent({ type: "focus" });
+            context.resize();
+            assert.deepStrictEqual(context.container.style, style);
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], pixels);
+            assert.strictEqual(context.resizes.length, resizeCount);
+        }
+    }
+}
+
+// Custom canvases must report zero through resize events, then recover during event polling without buffer swaps.
+function testZeroSizeCanvasPolling() {
+    for (const fullscreen of [false, true]) {
+        const context = loadResizeEnvironment();
+        const library = context.LibraryDefoldPlatform;
+        context._dmNativeSwapBuffers = () => library.dmNativeSwapBuffers();
+        context.resize();
+        context.DefoldPlatform.isFullscreen = fullscreen;
+        for (const [width, height] of [[0, 0], [400, 0], [0, 300], [400, 300]]) {
+            if (fullscreen) Object.assign(context.window, { innerWidth: width / 3, innerHeight: height / 3 });
+            else Object.assign(context.Module.canvas, { width, height });
+            const requests = context.canvasSizeRequests.length;
+            library.dmNativePollEvents();
+            assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], [width, height]);
+            assert.deepStrictEqual(context.resizes.at(-1), [width, height]);
+            if (!fullscreen) assert.strictEqual(context.canvasSizeRequests.length, requests);
+            const count = context.resizes.length;
+            library.dmNativePollEvents();
+            assert.strictEqual(context.resizes.length, count);
+        }
+    }
+}
+
+// Explicit zero-size requests must bypass Emscripten's fallback; unchanged requests must not invalidate the frame.
+function testZeroSizeCanvasRequests() {
+    const context = loadResizeEnvironment();
+    context.resize();
+    for (const [width, height] of [[0, 0], [400, 0], [0, 300], [400, 300]]) {
+        context.LibraryDefoldPlatform.dmNativeSetWindowSize(width, height);
+        assert.deepStrictEqual([context.Module.canvas.width, context.Module.canvas.height], [width, height]);
+        assert.deepStrictEqual(context.resizes.at(-1), [width, height]);
+        const count = context.resizes.length;
+        context.LibraryDefoldPlatform.dmNativeSetWindowSize(width, height);
+        context.LibraryDefoldPlatform.dmNativeSwapBuffers();
+        assert.strictEqual(context.resizes.length, count, "an unchanged request must not invalidate the frame");
+    }
+}
+
+// Attribute writes must invalidate an acquired frame even if polling sees the original dimensions again.
+function testCanvasResizeMutations() {
+    for (const delivered of [false, true]) {
+        const context = loadResizeEnvironment();
+        const library = context.LibraryDefoldPlatform;
+        context.resize();
+        const canvas = context.Module.canvas;
+        const observer = context.DefoldPlatform.canvasResizeObserver;
+        assert.strictEqual(observer.target, canvas);
+        assert.deepStrictEqual(Array.from(observer.options.attributeFilter), ["width", "height"]);
+        const initial = context.resizes.length;
+        observer.records.push({ attributeName: "width" }, { attributeName: "height" });
+        if (delivered) observer.deliver();
+        library.dmNativeSwapBuffers();
+        assert.strictEqual(context.resizes.length, initial + 1);
+        assert.deepStrictEqual(context.resizes.at(-1), [canvas.width, canvas.height]);
+        library.dmNativeSwapBuffers();
+        assert.strictEqual(context.resizes.length, initial + 1);
+
+        // Explicit requests already notify native code and must consume their own mutation records.
+        observer.records.push({ attributeName: "width" });
+        library.dmNativeSetWindowSize(canvas.width, canvas.height);
+        library.dmNativeSwapBuffers();
+        assert.strictEqual(context.resizes.length, initial + 2);
+    }
+}
+
+// Closing or terminating must detach both observers before a reboot or graphics fallback replaces the canvas.
+function testCanvasResizeObserverLifecycle() {
+    for (const teardown of ["dmNativeCloseWindow", "dmNativeTerminate"]) {
+        const context = loadEnvironment();
+        context.ResizeObserver = class {
+            observe(target) { this.target = target; }
+            disconnect() { this.target = null; }
+        };
+        const library = context.LibraryDefoldPlatform;
+        context.Module.canvas = createCanvas(context);
+        assert.strictEqual(library.dmNativeOpenWindowJS(8, 0, 0, 1, 0, 2), 1);
+        const previous = context.DefoldPlatform.canvasResizeObserver;
+        const layout = context.DefoldPlatform.canvasLayoutObserver;
+        assert.strictEqual(layout.target, context.Module.canvas);
+        previous.records.push({ attributeName: "width" });
+        previous.deliver();
+        library[teardown]();
+        assert.strictEqual(previous.target, null);
+        assert.strictEqual(layout.target, null);
+        assert.strictEqual(context.DefoldPlatform.canvasResizeObserver, null);
+        assert.strictEqual(context.DefoldPlatform.canvasLayoutObserver, null);
+        assert.strictEqual(context.DefoldPlatform.canvasResized, false);
+        library.dmNativeInitJS(joystickCount);
+        context.Module.canvas = createCanvas(context);
+        assert.strictEqual(library.dmNativeOpenWindowJS(8, 0, 0, 1, 0, 2), 1);
+        assert.notStrictEqual(context.DefoldPlatform.canvasResizeObserver, previous);
+        assert.strictEqual(context.DefoldPlatform.canvasResizeObserver.target, context.Module.canvas);
+        assert.strictEqual(context.DefoldPlatform.canvasLayoutObserver.target, context.Module.canvas);
     }
 }
 
@@ -2763,6 +2934,82 @@ function testLoaderPersistentSyncRetryBudget() {
     assert.strictEqual(context.Module._syncInProgress, false);
 }
 
+// Closing an atomic save temporary must not start a sync whose asynchronous reads race the rename; exactly one queued sync after the rename must persist the target without consuming retries (#13909).
+function testLoaderPersistentSyncAfterRename() {
+    for (const inFlight of [false, true]) {
+        const context = loadLoaderEnvironment();
+        context.console = { info() {}, warn() {} };
+        context.Module.persistentStorage = true;
+        context.DMSYS = { GetUserPersistentDataRoot: () => "/data" };
+        context.IDBFS = {};
+        const target = "/data/save";
+        const temporary = target + ".defoldtmp_1a2b_0";
+        const normal = "/data/normal";
+        const files = new Map([[target, { content: "old" }], [normal, { content: "normal" }]]);
+        const syncs = [];
+        context.FS = {
+            mkdir() {}, mount() {},
+            close() {},
+            rename(oldPath, newPath) {
+                files.set(newPath, files.get(oldPath));
+                files.delete(oldPath);
+            },
+            syncfs(populate, callback) {
+                if (populate) {
+                    callback(null);
+                    return;
+                }
+                const sync = {
+                    captured: new Map(files),
+                    finish() {
+                        const missing = [];
+                        const contents = new Map();
+                        for (const path of this.captured.keys()) {
+                            if (files.has(path)) {
+                                contents.set(path, files.get(path).content);
+                            } else {
+                                missing.push(path);
+                            }
+                        }
+                        this.missing = missing;
+                        this.contents = contents;
+                        callback(missing.length ? new Error("missing local entry") : null);
+                    }
+                };
+                syncs.push(sync);
+            }
+        };
+        context.Module.preInit[0]();
+        assert.strictEqual(context.Module._syncInitial, true);
+
+        if (inFlight) {
+            context.FS.close({ path: normal });
+            assert.strictEqual(syncs.length, 1, "closing a normal file must still start a sync");
+            assert.strictEqual(syncs[0].captured.has(temporary), false);
+        }
+
+        files.set(temporary, { content: "new" });
+        context.FS.close({ path: temporary });
+        assert.strictEqual(syncs.length, inFlight ? 1 : 0, "closing the save temporary must not start a sync");
+        context.FS.rename(temporary, target);
+        assert.strictEqual(syncs.length, 1, "the rename must start or queue exactly one sync");
+
+        if (inFlight) {
+            assert.strictEqual(context.Module._syncNeeded, true);
+            syncs[0].finish();
+            assert.deepStrictEqual(syncs[0].missing, []);
+            assert.strictEqual(syncs.length, 2, "the in-flight sync must be followed by the post-rename sync");
+        }
+
+        const saveSync = syncs[syncs.length - 1];
+        assert.strictEqual(saveSync.captured.get(target).content, "new");
+        assert.strictEqual(saveSync.captured.has(temporary), false);
+        saveSync.finish();
+        assert.deepStrictEqual(saveSync.missing, []);
+        assert.strictEqual(context.Module._syncTries, 0, "the save must not consume the retry budget");
+    }
+}
+
 // Every engine failure must reject startup once, cancel archive peers, and prevent later readiness events from starting main.
 async function testLoaderStartupFailure() {
     for (const failure of ["script-hash", "wasm-hash", "script-execution", "instantiation", "transport"]) {
@@ -3047,6 +3294,97 @@ function mouseEvent(context, button = 0) {
     return { target: context.Module.canvas, button, clientX: 70, clientY: 80, preventDefault() {} };
 }
 
+// Zero canvas dimensions retain the last valid input scale without clamping positions or losing releases (#9196).
+function testZeroSizePointerCoordinates() {
+    for (const [width, height, backingWidth, backingHeight] of [
+        [0, 0, 200, 300], [100, 0, 200, 300], [0, 100, 200, 300],
+        [100, 100, 0, 0], [100, 100, 0, 300], [100, 100, 200, 0], [200, 100, 800, 0]
+    ]) {
+        const context = loadPointerEnvironment();
+        const platform = context.DefoldPlatform;
+        Object.assign(context.Module.canvas, { width: 200, height: 300 });
+        assert.deepStrictEqual(Array.from(platform.convertCoordinatesFromMonitorToWebGLPixels(70, 80)), [140, 240]);
+        context.Browser.calculateMouseEvent = () => assert.fail("invalid canvas must use the cached mouse scale");
+        Object.assign(context.Module.canvas, { width: backingWidth, height: backingHeight });
+        context.Module.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height });
+        assert.deepStrictEqual(Array.from(platform.convertCoordinatesFromMonitorToWebGLPixels(70, 80)), [140, 240]);
+        platform.onMouseButtonDown(mouseEvent(context));
+        assert.strictEqual(context.LibraryDefoldPlatform.dmNativeGetMouseButton(0), true);
+        platform.onMousemove(mouseEvent(context));
+        platform.onMouseButtonUp(mouseEvent(context));
+        assert.strictEqual(context.Browser.mouseX, 140);
+        assert.strictEqual(context.Browser.mouseY, 240);
+        assert.strictEqual(context.LibraryDefoldPlatform.dmNativeGetMouseButton(0), false);
+        const touches = [];
+        platform.callbacks.touch = (id, x, y, phase) => touches.push([x, y, phase]);
+        const touch = { identifier: 1, clientX: 70, clientY: 80 };
+        platform.onTouchMove(touchEvent(context, [touch]));
+        platform.onTouchEnd(touchEvent(context, [touch], []));
+        assert.deepStrictEqual(touches, [
+            [140, 240, platform.NATIVE_PHASE_MOVED],
+            [140, 240, platform.NATIVE_PHASE_ENDED]
+        ]);
+        Object.assign(context.Module.canvas, { width: 100, height: 100 });
+        context.Module.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100 });
+        assert.deepStrictEqual(Array.from(platform.convertCoordinatesFromMonitorToWebGLPixels(70, 80)), [70, 80]);
+    }
+    const context = loadPointerEnvironment();
+    Object.assign(context.Module.canvas, { width: 0, height: 0 });
+    context.Module.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
+    assert.deepStrictEqual(Array.from(context.DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(70, 80)), [70, 80]);
+    for (const [width, height] of [[NaN, 100], [100, Infinity]]) {
+        context.Module.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: height });
+        assert.deepStrictEqual(Array.from(context.DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(70, 80)), [0, 0]);
+    }
+    Object.assign(context.Module.canvas, { width: 100, height: 100 });
+    context.Module.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0.5, bottom: 100 });
+    assert.deepStrictEqual(Array.from(context.DefoldPlatform.convertCoordinatesFromMonitorToWebGLPixels(1, 80)), [200, 80]);
+    context.Module.canvas.width = 0;
+    context.Browser.pointerLock = true;
+    const platform = context.DefoldPlatform;
+    context.Browser.calculateMouseEvent = () => {
+        context.Browser.mouseX += 3;
+        context.Browser.mouseY -= 4;
+    };
+    platform.onMousemove(mouseEvent(context));
+    assert.strictEqual(context.Browser.mouseX, 3);
+    assert.strictEqual(context.Browser.mouseY, -4);
+}
+
+// Resize polling and explicit requests must cache the latest complete geometry even without intervening pointer events (#9196).
+function testPointerScaleAfterUnobservedResize() {
+    for (const explicit of [false, true]) {
+        for (const [width, height] of [[0, 0], [800, 0], [0, 900]]) {
+            const context = loadPointerEnvironment();
+            const platform = context.DefoldPlatform;
+            const library = context.LibraryDefoldPlatform;
+            const canvas = context.Module.canvas;
+            const resizes = [];
+            context._dmNativeSwapBuffers = () => library.dmNativeSwapBuffers();
+            platform.callbacks.resize = (width, height) => resizes.push([width, height]);
+            context.Browser.setCanvasSize = (width, height) => Object.assign(canvas, { width, height });
+            platform.getCanvasRect();
+            for (const [nextWidth, nextHeight] of [[200, 300], [width, height]]) {
+                if (explicit) library.dmNativeSetWindowSize(nextWidth, nextHeight);
+                else Object.assign(canvas, { width: nextWidth, height: nextHeight });
+                library.dmNativePollEvents();
+            }
+            assert.deepStrictEqual(resizes, [[200, 300], [width, height]]);
+            const event = { ...mouseEvent(context), clientX: 50, clientY: 50 };
+            platform.onMouseButtonDown(event);
+            assert.strictEqual(library.dmNativeGetMouseButton(0), true);
+            platform.onMousemove(event);
+            platform.onMouseButtonUp(event);
+            assert.deepStrictEqual([context.Browser.mouseX, context.Browser.mouseY], [100, 150]);
+            assert.strictEqual(library.dmNativeGetMouseButton(0), false);
+            const touches = [];
+            platform.callbacks.touch = (id, x, y, phase) => touches.push([x, y, phase]);
+            platform.onTouchEnd(touchEvent(context, [{ identifier: 1, clientX: 50, clientY: 50 }], []));
+            assert.deepStrictEqual(touches, [[100, 150, platform.NATIVE_PHASE_ENDED]]);
+        }
+    }
+}
+
 // Verifies primary-touch emulation tracks its origin, ignores secondary touches, and clears the held marker on end and cancellation.
 function testTouchMouseSources() {
     for (const finish of ["onTouchEnd", "onTouchCancel"]) {
@@ -3316,7 +3654,7 @@ function testWebGLFallbackAndRetry() {
     const api = context.LibraryDefoldPlatform;
     const attempts = [];
     let supported = 0;
-    context.Module.canvas = {};
+    context.Module.canvas = createCanvas(context);
     context.Browser = { createContext(canvas, useGL, setInModule, attributes) {
         attempts.push(attributes.majorVersion);
         return attributes.majorVersion === supported ? {} : null;
@@ -3336,7 +3674,8 @@ async function runTests() {
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testRemappedModifierKeys,
                        testKeyboardMappingFallbacks, testPunctuationPhysicalKeyCodes, testGamepadCapabilitiesAndInput, testGamepadSlots, testGamepadCallbackTeardown,
                        testLoaderFullscreenToggle, testUnrelatedDisplayOwner,
-                       testLoaderResizeCanvas, testLoaderProgressView,
+                       testLoaderResizeCanvas, testLoaderInvalidResize, testLoaderTinyFitResize, testZeroSizeCanvasPolling, testZeroSizeCanvasRequests,
+                       testCanvasResizeMutations, testCanvasResizeObserverLifecycle, testLoaderProgressView,
                        testLoaderWebGLDetection, testLoaderErrorHandlerReadiness, testLoaderContextMenu,
                        testLoaderWebGLSkipsWebGPUProbe, testLoaderWebGPUProbeGatesStartup, testLoaderWebGPUCancelledStartup,
                        testLoaderArchiveConcurrency, testLoaderArchiveRetryReleasesSlot, testLoaderArchiveQueuedCancellation,
@@ -3369,9 +3708,11 @@ async function runTests() {
                        testLoaderAbortCallbackFailure, testLoaderMainSuccessStatus,
                        testLoaderEngineSelection, testLoaderStartupDMFS, testLoaderStartupStorageFallback,
                        testLoaderInitialSyncRetryBudget, testLoaderPersistentSyncRetryBudget,
+                       testLoaderPersistentSyncAfterRename,
                        testLoaderPixelRatioBounds, testLoaderPixelRatioScaleModes,
                        testLoaderPixelRatioChanges, testLoaderFullscreenPixelRatio,
-                       testTouchMouseSources, testMixedTouchAndMouseSources]) {
+                       testTouchMouseSources, testMixedTouchAndMouseSources, testZeroSizePointerCoordinates,
+                       testPointerScaleAfterUnobservedResize]) {
         // Pending promises alone do not keep Node alive. Treat a missing completion
         // signal as a failure rather than silently exiting before the suite finishes.
         const unfinished = () => {

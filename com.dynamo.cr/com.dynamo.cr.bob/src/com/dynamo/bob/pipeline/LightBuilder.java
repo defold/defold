@@ -32,7 +32,7 @@ import com.dynamo.proto.DdfStruct.Struct;
 import com.dynamo.proto.DdfStruct.Value;
 
 @ProtoParams(srcClass = Data.class, messageClass = Data.class)
-@BuilderParams(name="Light", inExts={".point_light", ".directional_light", ".spot_light", ".ambient_light"}, outExt=".lightc")
+@BuilderParams(name = "Light", inExts = {".point_light", ".directional_light", ".spot_light", ".ambient_light"}, outExt = ".lightc")
 public class LightBuilder extends ProtoBuilder<Data.Builder> {
 
     private static final double MAX_LIGHT_CONE_ANGLE_DEGREES = 180.0;
@@ -161,9 +161,9 @@ public class LightBuilder extends ProtoBuilder<Data.Builder> {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(lightBuildExtFromResource(input)));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(lightBuildExtFromResource(input)));
         createSubTasks(getSrcBuilder(input), taskBuilder);
         return taskBuilder.build();
     }

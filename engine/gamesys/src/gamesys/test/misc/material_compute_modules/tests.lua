@@ -111,26 +111,28 @@ function test_module_get_constants(module, resource, expected_constants)
     end
 end
 
-function test_module_get_vertex_attributes(module, resource, expected_attributes)
-    local attributes = module.get_vertex_attributes(resource)
-    for k,v in pairs(attributes) do
-        assert_vertex_attribute(v, expected_attributes[k])
-    end
-end
-
 function test_module_get_textures(module, resource)
     local textures = module.get_textures(resource)
     assert(is_table(textures))
 end
 
 local function get_by_name(table, name)
+    local name_hash = hash(name)
     for k,v in pairs(table) do
-        if v.name == hash(name) then
+        if v.name == name_hash then
             return v
         end
     end
 
-    assert(false, name .. " not found")
+    assert(false, tostring(name) .. " not found")
+end
+
+function test_module_get_vertex_attributes(module, resource, expected_attributes)
+    local attributes = module.get_vertex_attributes(resource)
+    assert(#attributes == #expected_attributes, "Unexpected vertex attribute count")
+    for _, expected in ipairs(expected_attributes) do
+        assert_vertex_attribute(get_by_name(attributes, expected.name), expected)
+    end
 end
 
 function test_module_set_samplers(module, resource, sampler_name)

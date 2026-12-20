@@ -523,13 +523,13 @@ namespace dmHID
      */
     struct GamepadPacket
     {
-        float m_Axis[MAX_GAMEPAD_AXIS_COUNT];
+        float    m_Axis[MAX_GAMEPAD_AXIS_COUNT];
         uint32_t m_Buttons[MAX_GAMEPAD_BUTTON_COUNT / 32 + 1];
-        uint8_t m_Hat[MAX_GAMEPAD_HAT_COUNT];
-        uint8_t m_GamepadDisconnected:1;
-        uint8_t m_GamepadConnected:1;
-        uint8_t m_InputLost:1;
-        uint8_t :5;
+        uint8_t  m_Hat[MAX_GAMEPAD_HAT_COUNT];
+        uint8_t  m_GamepadDisconnected : 1;
+        uint8_t  m_GamepadConnected : 1;
+        uint8_t  m_InputLost : 1;
+        uint8_t : 5;
     };
 
     /*#

@@ -1650,6 +1650,33 @@ TEST_F(ScriptTestLua, LuaBooleanFunctions)
     lua_pop(L, 1);
 }
 
+// Invalidating a standalone callback on reload must still let destruction release self and the function.
+TEST_F(ScriptTestLua, DestroyCallbackAfterScriptIdChange)
+{
+    int instance_ref = CreateAndPushInstance(L);
+    dmScript::GetInstance(L);
+    TestDummy* instance = (TestDummy*)lua_touserdata(L, -1);
+    int context_ref = instance->m_ContextTableReference;
+    lua_setglobal(L, "instance");
+    ASSERT_TRUE(RunString(L, "function callback() end\n"
+                          "refs = setmetatable({instance, callback}, {__mode = 'v'})"));
+    lua_getglobal(L, "callback");
+    dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, -1);
+    lua_pop(L, 1);
+    ASSERT_TRUE(dmScript::IsCallbackValid(callback));
+
+    instance->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
+    ASSERT_FALSE(dmScript::IsCallbackValid(callback));
+    dmScript::DestroyCallback(callback);
+    lua_pushnil(L);
+    dmScript::SetInstance(L);
+    dmScript::Unref(L, LUA_REGISTRYINDEX, instance_ref);
+    ASSERT_TRUE(RunString(L, "instance, callback = nil, nil\n"
+                          "collectgarbage('collect')\n"
+                          "assert(refs[1] == nil and refs[2] == nil)"));
+    dmScript::Unref(L, LUA_REGISTRYINDEX, context_ref);
+}
+
 // Test that callback registry reference collision (reuse) does not allow invoking the old callback after the instance is destroyed or reused.
 TEST_F(ScriptTestLua, TestCallbackCollisionByInstanceReuse)
 {

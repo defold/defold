@@ -30,7 +30,7 @@ import com.dynamo.bob.Task;
 import com.dynamo.bob.fs.IResource;
 
 @BuilderParams(name = "Opus", inExts = ".opus", outExt = ".opusc")
-public class OpusBuilder extends CopyBuilder{
+public class OpusBuilder extends CopyBuilder {
     private static Logger logger = Logger.getLogger(OpusBuilder.class.getName());
     private static String oggzValidateExePath;
     private static boolean missingOggzValidateWarningShown;
@@ -59,14 +59,14 @@ public class OpusBuilder extends CopyBuilder{
                 os.close();
             }
         } catch (IOException exc) {
-            throw new CompileExceptionError(input, 0, 
-                String.format("Cannot copy opus(ogg) file to further process", exc.getMessage()));
+            throw new CompileExceptionError(input, 0,
+                    String.format("Cannot copy opus(ogg) file to further process", exc.getMessage()));
         }
         Result result = Exec.execResult(oggzValidateExePath, tmpOggFile.getAbsolutePath());
 
         if (result.ret != 0) {
-            throw new CompileExceptionError(input, 0, 
-                String.format("\nSound file validation failed. Make sure your `opus` files are correct using `oggz-validate` https://www.xiph.org/oggz/\n%s", new String(result.stdOutErr)));
+            throw new CompileExceptionError(input, 0,
+                    String.format("\nSound file validation failed. Make sure your `opus` files are correct using `oggz-validate` https://www.xiph.org/oggz/\n%s", new String(result.stdOutErr)));
         }
 
         return task;

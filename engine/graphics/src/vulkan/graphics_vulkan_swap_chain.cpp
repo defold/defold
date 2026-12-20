@@ -84,17 +84,21 @@ namespace dmGraphics
     {
     }
 
-    void SwapChain::WaitForLastPresent(VkDevice device)
+    void SwapChain::RetireLastPresent(VkDevice device)
     {
         if (m_WaitForPresent == 0 || m_SwapChain == VK_NULL_HANDLE || m_LastPresentId == 0)
         {
             return;
         }
 
-        VkResult res = m_WaitForPresent(device, m_SwapChain, m_LastPresentId, UINT64_MAX);
+        // A wait can no longer make progress after the native window is destroyed.
+        // Consume this ID even on failure so the second teardown path never waits again.
+        uint64_t id = m_LastPresentId;
+        m_LastPresentId = 0;
+        VkResult res = m_WaitForPresent(device, m_SwapChain, id, UINT64_MAX);
         if (res != VK_SUCCESS)
         {
-            dmLogWarning("vkWaitForPresentKHR failed while waiting for swapchain present completion: %d", res);
+            dmLogWarning("Failed to wait for the last swapchain present (%d).", res);
         }
     }
 
@@ -484,7 +488,7 @@ namespace dmGraphics
     void DestroySwapChain(VkDevice vk_device, SwapChain* swapChain)
     {
         assert(swapChain);
-        swapChain->WaitForLastPresent(vk_device);
+        swapChain->RetireLastPresent(vk_device);
         DestroyPresentResources(vk_device, swapChain, swapChain->m_SwapChain);
         swapChain->m_ImageViews.SetSize(0);
         swapChain->m_Images.SetSize(0);

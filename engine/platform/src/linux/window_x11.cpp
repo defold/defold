@@ -562,8 +562,7 @@ namespace dmPlatform
         if (g_Xlib.XGetWindowAttributes(w->m_Display, w->m_Xid, &attrs))
         {
             // Keep the last dispatched size until ConfigureNotify acknowledges each request.
-            w->m_PixelWidth = attrs.width;
-            w->m_PixelHeight = attrs.height;
+            LinuxSetDrawableSize(w, attrs.width, attrs.height);
             return true;
         }
 
@@ -676,8 +675,7 @@ namespace dmPlatform
         {
             applied.Pop();
             // A subsequent request may already have updated the drawable size exposed to queries.
-            w->m_PixelWidth = w->m_Width;
-            w->m_PixelHeight = w->m_Height;
+            LinuxSetDrawableSize(w, w->m_Width, w->m_Height);
             NotifyWindowResize(w, w->m_Params, w->m_ResizeCallbackCount);
         }
     }

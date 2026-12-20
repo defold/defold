@@ -34,115 +34,106 @@ import java.util.Map;
 
 public class HttpUtil {
 
-	private Map<String, String> headers = new HashMap<>();
+    private Map<String, String> headers = new HashMap<>();
 
-	public HttpUtil() {}
+    public HttpUtil() {}
 
-	private void logWarning(String fmt, Object... args) {
-		System.err.printf((fmt) + "%n", args);
-	}
-	private void logInfo(String fmt, Object... args) {
-		System.out.printf((fmt) + "%n", args);
-	}
+    private void logWarning(String fmt, Object... args) {
+        System.err.printf((fmt) + "%n", args);
+    }
 
-	public void setHeader(String key, String value) {
-		headers.put(key, value);
-	}
+    private void logInfo(String fmt, Object... args) {
+        System.out.printf((fmt) + "%n", args);
+    }
 
-	public void setAuthentication(String user, String pass) {
-		String userAndPass = user + ":" + pass;
-		String authorization = "Basic " + Base64.getEncoder().encodeToString(userAndPass.getBytes());
-		setHeader("Authorization", authorization);
-	}
+    public void setHeader(String key, String value) {
+        headers.put(key, value);
+    }
 
-	private HttpURLConnection openConnection(URL url, String method) throws IOException {
-		HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-		connection.setRequestMethod(method);
-		for (String key : headers.keySet()) {
-			String value = headers.get(key);
-			connection.setRequestProperty(key, value);
-		}
-		return connection;
-	}
+    public void setAuthentication(String user, String pass) {
+        String userAndPass = user + ":" + pass;
+        String authorization = "Basic " + Base64.getEncoder().encodeToString(userAndPass.getBytes());
+        setHeader("Authorization", authorization);
+    }
 
-	public void downloadToFile(URL url, File file) {
-		try {
-			HttpURLConnection connection = openConnection(url, "GET");
-			connection.connect();
-			int code = connection.getResponseCode();
+    private HttpURLConnection openConnection(URL url, String method) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setRequestMethod(method);
+        for (String key : headers.keySet()) {
+            String value = headers.get(key);
+            connection.setRequestProperty(key, value);
+        }
+        return connection;
+    }
 
-			if (code == 304) {
-				logInfo("Status %d: Already cached", code);
-			}
-			else if (code >= 400) {
-				logWarning("Status %d: Failed to download %s", code, url);
-				throw new RuntimeException(String.format("Status %d: Failed to download %s", code, url), new Exception());
-			}
-			else {
-				InputStream input = new BufferedInputStream(connection.getInputStream());
-				FileUtils.copyInputStreamToFile(input, file);
-				IOUtils.closeQuietly(input);
-			}
-			connection.disconnect();
-		}
-		catch (ConnectException e) {
-			throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
-		}
-		catch (FileNotFoundException e) {
-			throw new RuntimeException(String.format("The URL %s points to a resource which doesn't exist", url), e);
-		}
-		catch (IOException e) {
-			throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
-		}
-	}
+    public void downloadToFile(URL url, File file) {
+        try {
+            HttpURLConnection connection = openConnection(url, "GET");
+            connection.connect();
+            int code = connection.getResponseCode();
 
-	public void uploadFile(URL url, File file) {
-		try {
-			HttpURLConnection connection = openConnection(url, "PUT");
-			connection.setRequestProperty("Content-type", "application/octet-stream");
-			connection.setDoOutput(true);
-			connection.connect();
+            if (code == 304) {
+                logInfo("Status %d: Already cached", code);
+            } else if (code >= 400) {
+                logWarning("Status %d: Failed to download %s", code, url);
+                throw new RuntimeException(String.format("Status %d: Failed to download %s", code, url), new Exception());
+            } else {
+                InputStream input = new BufferedInputStream(connection.getInputStream());
+                FileUtils.copyInputStreamToFile(input, file);
+                IOUtils.closeQuietly(input);
+            }
+            connection.disconnect();
+        } catch (ConnectException e) {
+            throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
+        } catch (FileNotFoundException e) {
+            throw new RuntimeException(String.format("The URL %s points to a resource which doesn't exist", url), e);
+        } catch (IOException e) {
+            throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
+        }
+    }
 
-			BufferedOutputStream bos = new BufferedOutputStream(connection.getOutputStream());
-			BufferedInputStream bis = new BufferedInputStream(new FileInputStream(file));
-			byte[] buffer = new byte[4096];
-			int i;
-			while ((i = bis.read(buffer)) > 0) {
-				bos.write(buffer, 0, i);
-			}
-			IOUtils.closeQuietly(bis);
-			IOUtils.closeQuietly(bos);
+    public void uploadFile(URL url, File file) {
+        try {
+            HttpURLConnection connection = openConnection(url, "PUT");
+            connection.setRequestProperty("Content-type", "application/octet-stream");
+            connection.setDoOutput(true);
+            connection.connect();
 
-			int code = connection.getResponseCode();
-			if ((code < 200) || (code > 202)) {
-				throw new RuntimeException(String.format("Status %d: Failed to upload %s", code, url), new Exception());
-			}
-			connection.disconnect();
-		}
-		catch (ConnectException e) {
-			throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
-		}
-		catch (IOException e) {
-			throw new RuntimeException(String.format("Error while uploading file %s to %s", file.toString(), url), e);
-		}
-	}
+            BufferedOutputStream bos = new BufferedOutputStream(connection.getOutputStream());
+            BufferedInputStream bis = new BufferedInputStream(new FileInputStream(file));
+            byte[] buffer = new byte[4096];
+            int i;
+            while ((i = bis.read(buffer)) > 0) {
+                bos.write(buffer, 0, i);
+            }
+            IOUtils.closeQuietly(bis);
+            IOUtils.closeQuietly(bos);
 
-	public boolean exists(URL url) {
-		try {
-			HttpURLConnection connection = openConnection(url, "HEAD");
-			connection.connect();
-			int code = connection.getResponseCode();
-			connection.disconnect();
-			return (code >= 200 && code < 400);
-		}
-		catch (ConnectException e) {
-			throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
-		}
-		catch (FileNotFoundException e) {
-			throw new RuntimeException(String.format("The URL %s points to a resource which doesn't exist", url), e);
-		}
-		catch (IOException e) {
-			throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
-		}
-	}
+            int code = connection.getResponseCode();
+            if ((code < 200) || (code > 202)) {
+                throw new RuntimeException(String.format("Status %d: Failed to upload %s", code, url), new Exception());
+            }
+            connection.disconnect();
+        } catch (ConnectException e) {
+            throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
+        } catch (IOException e) {
+            throw new RuntimeException(String.format("Error while uploading file %s to %s", file.toString(), url), e);
+        }
+    }
+
+    public boolean exists(URL url) {
+        try {
+            HttpURLConnection connection = openConnection(url, "HEAD");
+            connection.connect();
+            int code = connection.getResponseCode();
+            connection.disconnect();
+            return (code >= 200 && code < 400);
+        } catch (ConnectException e) {
+            throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
+        } catch (FileNotFoundException e) {
+            throw new RuntimeException(String.format("The URL %s points to a resource which doesn't exist", url), e);
+        } catch (IOException e) {
+            throw new RuntimeException(String.format("Connection refused by the server at %s", url), e);
+        }
+    }
 }

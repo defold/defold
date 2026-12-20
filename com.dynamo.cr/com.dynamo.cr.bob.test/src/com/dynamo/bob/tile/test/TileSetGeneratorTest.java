@@ -112,7 +112,7 @@ public class TileSetGeneratorTest {
         for (int i = 0; i < tileCount; ++i) {
             int x = i % 3;
             int y = i / 3;
-            assertGeometry(textureSet.getGeometries(i), tileWidth, tileHeight, us[x], us[x + 1], vs[y+1], vs[y]);
+            assertGeometry(textureSet.getGeometries(i), tileWidth, tileHeight, us[x], us[x + 1], vs[y + 1], vs[y]);
         }
 
         ByteBuffer uv = ByteBuffer.wrap(textureSet.getTexCoords().toByteArray());
@@ -187,7 +187,7 @@ public class TileSetGeneratorTest {
     @Test
     public void testExplicitFrameIterator() {
         IndexedAnimDesc animation = new IndexedAnimDesc(newAnim("test", 100, 200)
-                .addAllFrames(Arrays.asList(4, 1, 3, 1)).build());
+                    .addAllFrames(Arrays.asList(4, 1, 3, 1)).build());
         IndexedAnimIterator iterator = new IndexedAnimIterator(Arrays.asList(animation));
         for (int pass = 0; pass < 2; ++pass) {
             assertEquals("test", iterator.nextAnim().getId());
@@ -206,11 +206,11 @@ public class TileSetGeneratorTest {
         for (Tile.Playback playback : Tile.Playback.values()) {
             TileSet.Builder tileSet = newTileSet(16, 16);
             tileSet.addAnimations(Tile.Animation.newBuilder().setId("frames")
-                    .setStartTile(4).setEndTile(2)
-                    .addAllFrames(Arrays.asList(1, 3, 4, 2, 3))
-                    .setPlayback(playback).setFps(12).setFlipHorizontal(1).setFlipVertical(1));
+                        .setStartTile(4).setEndTile(2)
+                        .addAllFrames(Arrays.asList(1, 3, 4, 2, 3))
+                        .setPlayback(playback).setFps(12).setFlipHorizontal(1).setFlipVertical(1));
             TextureSet textureSet = TileSetGenerator.generate(tileSet.build(), newImage(64, 16), null)
-                    .builder.setTexture("").build();
+                        .builder.setTexture("").build();
             TextureSetAnimation animation = textureSet.getAnimations(0);
             assertEquals(Arrays.asList(0, 2, 3, 1, 2),
                     textureSet.getFrameIndicesList().subList(animation.getStart(), animation.getEnd()));
@@ -243,7 +243,7 @@ public class TileSetGeneratorTest {
         tileSet.addAnimations(newAnim("inclusive", 1, 3));
         tileSet.addAnimations(newAnim("single", 2, 2));
         TextureSet textureSet = TileSetGenerator.generate(tileSet.build(), newImage(64, 16), null)
-                .builder.setTexture("").build();
+                    .builder.setTexture("").build();
         TextureSetAnimation inclusive = textureSet.getAnimations(0);
         TextureSetAnimation single = textureSet.getAnimations(1);
         assertEquals(Arrays.asList(1, 2, 3), textureSet.getFrameIndicesList().subList(inclusive.getStart(), inclusive.getEnd()));
@@ -274,8 +274,8 @@ public class TileSetGeneratorTest {
 
     // Assumes a full quad
     private static void assertGeometry(SpriteGeometry geometry,
-                                        int width, int height,
-                                        float minU, float maxU, float minV, float maxV) {
+            int width, int height,
+            float minU, float maxU, float minV, float maxV) {
         List<Float> vertices = geometry.getVerticesList();
         List<Integer> indices = geometry.getIndicesList();
         List<Float> uvs = geometry.getUvsList();

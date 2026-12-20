@@ -66,6 +66,9 @@ static int g_view_type = NATIVE_NO_API;
 
     if (oldBaseView != newBaseView)
     {
+        // Dismissal can replace the renderer before its next display-link callback.
+        newBaseView.safeAreaCheckPending = oldBaseView.safeAreaCheckPending;
+
         // A scheduled CADisplayLink retains its target, so removing the old view is not enough.
         [oldBaseView invalidateDisplayLink];
         [oldBaseView removeFromSuperview];

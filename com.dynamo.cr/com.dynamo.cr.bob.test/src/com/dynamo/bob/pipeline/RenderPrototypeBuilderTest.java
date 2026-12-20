@@ -43,18 +43,18 @@ public class RenderPrototypeBuilderTest extends AbstractProtoBuilderTest {
         addFile("/testDataMigration.vp", srcShader.toString());
         addFile("/testDataMigration.fp", srcShader.toString());
 
-        String materialSrc = "name: \"test_material\"\n" +
-                "vertex_program: \"/testDataMigration.vp\"\n" +
-                "fragment_program: \"/testDataMigration.fp\"\n";
+        String materialSrc = "name: \"test_material\"\n"
+                + "vertex_program: \"/testDataMigration.vp\"\n"
+                + "fragment_program: \"/testDataMigration.fp\"\n";
         addFile("/test.material", materialSrc);
 
         {
             final String srcOneMaterial =
-                "script: \"/test.render_script\"\n" +
-                "materials {\n" +
-                "   name: \"test\"\n" +
-                "   material: \"/test.material\"\n" +
-                "}\n";
+                    "script: \"/test.render_script\"\n"
+                    + "materials {\n"
+                    + "   name: \"test\"\n"
+                    + "   material: \"/test.material\"\n"
+                    + "}\n";
 
             List<Message> outputs = build("/test.render", srcOneMaterial);
             RenderPrototypeDesc output = getMessage(outputs, RenderPrototypeDesc.class);
@@ -69,15 +69,15 @@ public class RenderPrototypeBuilderTest extends AbstractProtoBuilderTest {
 
         {
             final String srcOneMaterialOneRenderResource =
-                "script: \"/test.render_script\"\n" +
-                "materials {\n" +
-                "   name: \"test\"\n" +
-                "   material: \"/test.material\"\n" +
-                "}\n" +
-                "render_resources {\n" +
-                "   name: \"test_2\"\n" +
-                "   path: \"/test.material\"\n" +
-                "}\n";
+                    "script: \"/test.render_script\"\n"
+                    + "materials {\n"
+                    + "   name: \"test\"\n"
+                    + "   material: \"/test.material\"\n"
+                    + "}\n"
+                    + "render_resources {\n"
+                    + "   name: \"test_2\"\n"
+                    + "   path: \"/test.material\"\n"
+                    + "}\n";
 
             RenderPrototypeDesc output = getMessage(build("/test2.render", srcOneMaterialOneRenderResource), RenderPrototypeDesc.class);
 
@@ -95,15 +95,15 @@ public class RenderPrototypeBuilderTest extends AbstractProtoBuilderTest {
 
         {
             final String srcDuplicateResourceNames =
-                "script: \"/test.render_script\"\n" +
-                "materials {\n" +
-                "   name: \"test\"\n" +
-                "   material: \"/test.material\"\n" +
-                "}\n" +
-                "render_resources {\n" +
-                "   name: \"test\"\n" +
-                "   path: \"/test.material\"\n" +
-                "}\n";
+                    "script: \"/test.render_script\"\n"
+                    + "materials {\n"
+                    + "   name: \"test\"\n"
+                    + "   material: \"/test.material\"\n"
+                    + "}\n"
+                    + "render_resources {\n"
+                    + "   name: \"test\"\n"
+                    + "   path: \"/test.material\"\n"
+                    + "}\n";
 
             boolean didFail = false;
             try {

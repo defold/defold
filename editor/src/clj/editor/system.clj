@@ -94,6 +94,9 @@
   (or (some? (System/getProperty "defold.dev"))
       (not (defold-version))))
 
+(defn defold-headless? []
+  (Boolean/getBoolean "defold.headless"))
+
 (defn defold-log-dir
   ^String []
   (System/getProperty "defold.log.dir"))

@@ -38,7 +38,7 @@
 #include <platform/window_desktop.h>
 
 #include <test/graphics_test_sanitizers.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -56,10 +56,11 @@
 #include "NotoSansArabic-Regular.ttf.embed.h"
 #include "NotoColorEmoji-Regular.ttf.embed.h"
 #include "NotoEmoji-Regular.ttf.embed.h"
-#include "font.vp.embed.h"
-#include "font.fp.embed.h"
-#include "font-df.vp.embed.h"
-#include "font-df.fp.embed.h"
+#include "font_df.spc.h"
+#include "viewer_font.spc.h"
+#include "viewer_color.spc.h"
+#include "viewer_sprite.spc.h"
+#include "viewer_nuklear.spc.h"
 
 #include "fontviewer_nuklear.h"
 #include "fontviewer_input.h"
@@ -190,9 +191,6 @@ struct Viewer
     , m_VectorFont(0)
     , m_LoadedFontDataSize(0)
     , m_VertexCount(0)
-    , m_ColorBackgroundVertexCount(0)
-    , m_ColorDecorationVertexCount(0)
-    , m_ColorDebugVertexCount(0)
     , m_CellWidth(1)
     , m_CellHeight(1)
     , m_CellMaxAscent(0)
@@ -316,9 +314,6 @@ struct Viewer
     FontViewerNuklearLayout          m_NuklearLayout;
     FontViewerProperties             m_Properties;
     uint32_t                         m_VertexCount;
-    uint32_t                         m_ColorBackgroundVertexCount;
-    uint32_t                         m_ColorDecorationVertexCount;
-    uint32_t                         m_ColorDebugVertexCount;
     uint16_t                         m_CellWidth;
     uint16_t                         m_CellHeight;
     int32_t                          m_CellMaxAscent;
@@ -2085,9 +2080,6 @@ static void ClearGeneratedFontData(Viewer* viewer)
     viewer->m_CellHeight = 1;
     viewer->m_CellMaxAscent = 0;
     viewer->m_VertexCount = 0;
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDecorationVertexCount = 0;
-    viewer->m_ColorDebugVertexCount = 0;
     viewer->m_HoveredLinkObject = 0xffffffff;
     viewer->m_PressedLinkObject = 0xffffffff;
 }
@@ -2695,7 +2687,6 @@ static void BuildDebugGeometry(Viewer* viewer, uint32_t main_face_start, uint32_
         }
     }
     BuildEditorSelectionGeometry(viewer);
-    viewer->m_ColorDebugVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount - viewer->m_ColorDecorationVertexCount;
 }
 
 static void BuildNuklearData(Viewer* viewer, const FontViewerNuklearInput* input)
@@ -2803,13 +2794,10 @@ static bool PackExportLayout(Viewer* viewer)
     viewer->m_VertexCount = FontCreateLayoutVertices(config, metrics, viewer->m_Vertices.Begin(), viewer->m_Vertices.Size());
 
     viewer->m_ColorVertices.SetSize(0);
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDebugVertexCount = 0;
     viewer->m_SpriteVertices.SetSize(0);
     viewer->m_SpriteDraws.SetSize(0);
     PackLayoutDecorations(viewer, layout, viewer->m_LayoutXs[0], viewer->m_LayoutTops[0], viewer->m_LayoutWidths[0], viewer->m_LayoutClips[0]);
     PackLayoutObjects(viewer, layout, viewer->m_LayoutXs[0], viewer->m_LayoutTops[0], viewer->m_LayoutWidths[0], true);
-    viewer->m_ColorDecorationVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount;
     return viewer->m_VertexCount == metrics.m_VertexCount;
 }
 
@@ -2832,8 +2820,6 @@ static bool PackAllLayouts(Viewer* viewer)
     const uint32_t main_layer_stride = CountVisibleGlyphs(viewer->m_Layouts[0]) * 6;
     uint32_t       vertex_start = 0;
     viewer->m_ColorVertices.SetSize(0);
-    viewer->m_ColorBackgroundVertexCount = 0;
-    viewer->m_ColorDecorationVertexCount = 0;
     viewer->m_SpriteVertices.SetSize(0);
     viewer->m_SpriteDraws.SetSize(0);
     for (uint32_t i = 0; i < viewer->m_Layouts.Size(); ++i)
@@ -2850,7 +2836,6 @@ static bool PackAllLayouts(Viewer* viewer)
         PackLayoutObjects(viewer, viewer->m_Layouts[i], viewer->m_LayoutXs[i], viewer->m_LayoutTops[i], viewer->m_LayoutWidths[i], i == 0);
         vertex_start += layer_stride * viewer->m_LayoutLayerCounts[i];
     }
-    viewer->m_ColorDecorationVertexCount = viewer->m_ColorVertices.Size() - viewer->m_ColorBackgroundVertexCount;
     BuildDebugGeometry(viewer, main_layer_stride * 2, main_layer_stride);
     return vertex_start == viewer->m_VertexCount;
 }
@@ -2903,29 +2888,11 @@ static bool BuildFontData(Viewer* viewer)
 
 static bool CreateGraphicsResources(Viewer* viewer)
 {
-    dmGraphics::ShaderDescBuilder shaders;
-    const bool                    bitmap = viewer->m_Properties.m_RenderMode == FONT_VIEWER_RENDER_BITMAP;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
-                      (const char*)(bitmap ? FONTVIEWER_FONT_BITMAP_VP : FONTVIEWER_FONT_DF_VP), bitmap ? FONTVIEWER_FONT_BITMAP_VP_SIZE : FONTVIEWER_FONT_DF_VP_SIZE);
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
-                      (const char*)(bitmap ? FONTVIEWER_FONT_BITMAP_FP : FONTVIEWER_FONT_DF_FP), bitmap ? FONTVIEWER_FONT_BITMAP_FP_SIZE : FONTVIEWER_FONT_DF_FP_SIZE);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "face_color", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "outline_color", 3, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "shadow_color", 4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "sdf_params", 5, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "layer_mask", 6, dmGraphics::ShaderDesc::SHADER_TYPE_VEC3);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 7, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
-    shaders.AddUniform("vs_uniforms", 0, 0);
-    shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char error[1024] = {};
-    viewer->m_Program = dmGraphics::NewProgram(viewer->m_Context, shaders.Get(), error, sizeof(error));
+    const bool bitmap = viewer->m_Properties.m_RenderMode == FONT_VIEWER_RENDER_BITMAP;
+    viewer->m_Program = bitmap ? NewFontTestProgram(viewer->m_Context, VIEWER_FONT_SPC, VIEWER_FONT_SPC_SIZE)
+                               : NewFontTestProgram(viewer->m_Context, FONT_DF_SPC, FONT_DF_SPC_SIZE);
     if (!viewer->m_Program)
     {
-        dmLogError("Unable to create fontviewer shader: %s", error);
         return false;
     }
     viewer->m_ViewProjLocation = dmGraphics::FindUniformLocation(viewer->m_Program, "view_proj");
@@ -2935,75 +2902,10 @@ static bool CreateGraphicsResources(Viewer* viewer)
         return false;
     }
 
-    static const char* color_vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec4 color;\n"
-        "in vec2 decoration;\n"
-        "out vec4 var_color;\n"
-        "out vec2 var_decoration;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = position;\n"
-        "    var_color = color;\n"
-        "    var_decoration = decoration;\n"
-        "}\n";
-    static const char* color_fragment_shader =
-        "#version 140\n"
-        "in vec4 var_color;\n"
-        "in vec2 var_decoration;\n"
-        "out vec4 out_fragColor;\n"
-        "void main()\n"
-        "{\n"
-        "    float mask = var_decoration.y > 0.0 ? 1.0 - step(var_decoration.y, fract(var_decoration.x)) : 1.0;\n"
-        "    out_fragColor = var_color * mask;\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder color_shaders;
-    color_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, color_vertex_shader, (uint32_t)strlen(color_vertex_shader));
-    color_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, color_fragment_shader, (uint32_t)strlen(color_fragment_shader));
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "color", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    color_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "decoration", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    memset(error, 0, sizeof(error));
-    viewer->m_ColorProgram = dmGraphics::NewProgram(viewer->m_Context, color_shaders.Get(), error, sizeof(error));
-    if (!viewer->m_ColorProgram)
+    viewer->m_ColorProgram = NewFontTestProgram(viewer->m_Context, VIEWER_COLOR_SPC, VIEWER_COLOR_SPC_SIZE);
+    viewer->m_SpriteProgram = NewFontTestProgram(viewer->m_Context, VIEWER_SPRITE_SPC, VIEWER_SPRITE_SPC_SIZE);
+    if (!viewer->m_ColorProgram || !viewer->m_SpriteProgram)
     {
-        dmLogError("Unable to create fontviewer color shader: %s", error);
-        return false;
-    }
-
-    static const char* sprite_vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec2 texcoord0;\n"
-        "out vec2 var_texcoord0;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = position;\n"
-        "    var_texcoord0 = texcoord0;\n"
-        "}\n";
-    static const char* sprite_fragment_shader =
-        "#version 140\n"
-        "in vec2 var_texcoord0;\n"
-        "out vec4 out_fragColor;\n"
-        "uniform sampler2D texture_sampler;\n"
-        "void main()\n"
-        "{\n"
-        "    out_fragColor = texture(texture_sampler, var_texcoord0);\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder sprite_shaders;
-    sprite_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, sprite_vertex_shader, (uint32_t)strlen(sprite_vertex_shader));
-    sprite_shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, sprite_fragment_shader, (uint32_t)strlen(sprite_fragment_shader));
-    sprite_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    sprite_shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    sprite_shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    memset(error, 0, sizeof(error));
-    viewer->m_SpriteProgram = dmGraphics::NewProgram(viewer->m_Context, sprite_shaders.Get(), error, sizeof(error));
-
-    if (!viewer->m_SpriteProgram)
-    {
-        dmLogError("Unable to create fontviewer sprite shader: %s", error);
-
         return false;
     }
 
@@ -3062,41 +2964,9 @@ static bool CreateGraphicsResources(Viewer* viewer)
 
 static bool CreateNuklearGraphicsResources(Viewer* viewer)
 {
-    static const char* vertex_shader =
-        "#version 140\n"
-        "in vec4 position;\n"
-        "in vec2 texcoord0;\n"
-        "in vec4 color;\n"
-        "out vec2 var_texcoord0;\n"
-        "out vec4 var_color;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(position.x / 640.0 - 1.0, 1.0 - position.y / 450.0, 0.0, 1.0);\n"
-        "    var_texcoord0 = texcoord0;\n"
-        "    var_color = color;\n"
-        "}\n";
-    static const char* fragment_shader =
-        "#version 140\n"
-        "in vec2 var_texcoord0;\n"
-        "in vec4 var_color;\n"
-        "out vec4 out_fragColor;\n"
-        "uniform sampler2D texture_sampler;\n"
-        "void main()\n"
-        "{\n"
-        "    out_fragColor = var_color * texture(texture_sampler, var_texcoord0);\n"
-        "}\n";
-    dmGraphics::ShaderDescBuilder shaders;
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vertex_shader, (uint32_t)strlen(vertex_shader));
-    shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fragment_shader, (uint32_t)strlen(fragment_shader));
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "texcoord0", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
-    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "color", 2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-    shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-    char error[1024] = {};
-    viewer->m_NuklearProgram = dmGraphics::NewProgram(viewer->m_Context, shaders.Get(), error, sizeof(error));
+    viewer->m_NuklearProgram = NewFontTestProgram(viewer->m_Context, VIEWER_NUKLEAR_SPC, VIEWER_NUKLEAR_SPC_SIZE);
     if (!viewer->m_NuklearProgram)
     {
-        dmLogError("Unable to create Nuklear shader: %s", error);
         return false;
     }
     viewer->m_NuklearVertexBuffer = dmGraphics::NewVertexBuffer(viewer->m_Context,
@@ -3316,7 +3186,7 @@ static void HandleInput(Viewer* viewer)
 
     if (link_cursor != viewer->m_LinkCursor)
     {
-        FontViewerSetLinkCursor(viewer->m_Window, link_cursor);
+        dmPlatform::SetCursorShape(viewer->m_Window, link_cursor ? dmPlatform::CURSOR_SHAPE_HAND : dmPlatform::CURSOR_SHAPE_ARROW);
         viewer->m_LinkCursor = link_cursor;
     }
     const int32_t          wheel_delta = window_active ? input.m_MouseWheel - viewer->m_PreviousMouseWheel : 0;
@@ -3549,13 +3419,13 @@ static bool Initialize(Viewer* viewer)
     viewer->m_Window = dmPlatform::NewWindow();
     WindowCreateParams window_params;
     WindowCreateParamsInitialize(&window_params);
-    window_params.m_Width = WINDOW_WIDTH;
-    window_params.m_Height = WINDOW_HEIGHT;
+    window_params.m_Width = viewer->m_ExportMode ? 16 : WINDOW_WIDTH;
+    window_params.m_Height = viewer->m_ExportMode ? 16 : WINDOW_HEIGHT;
     window_params.m_Title = "Defold Font Viewer";
-    window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    window_params.m_GraphicsApi = GetFontTestGraphicsApi();
     window_params.m_CloseCallback = OnWindowClose;
     window_params.m_CloseCallbackUserData = viewer;
-    window_params.m_StorePlacement = true;
+    window_params.m_StorePlacement = !viewer->m_ExportMode;
     window_params.m_Hidden = viewer->m_ExportMode ? 1 : 0;
     if (dmPlatform::OpenWindow(viewer->m_Window, window_params) != WINDOW_RESULT_OK)
     {
@@ -3569,8 +3439,8 @@ static bool Initialize(Viewer* viewer)
 
     dmGraphics::ContextParams context_params;
     context_params.m_Window = viewer->m_Window;
-    context_params.m_Width = WINDOW_WIDTH;
-    context_params.m_Height = WINDOW_HEIGHT;
+    context_params.m_Width = window_params.m_Width;
+    context_params.m_Height = window_params.m_Height;
     context_params.m_DefaultTextureMinFilter = dmGraphics::TEXTURE_FILTER_LINEAR;
     context_params.m_DefaultTextureMagFilter = dmGraphics::TEXTURE_FILTER_LINEAR;
     viewer->m_Context = dmGraphics::NewContext(context_params);
@@ -3646,11 +3516,6 @@ static void Finalize(Viewer* viewer)
     }
     if (viewer->m_Window)
     {
-        if (!viewer->m_ExportMode)
-        {
-            FontViewerDestroyLinkCursor(viewer->m_Window);
-        }
-
         dmPlatform::CloseWindow(viewer->m_Window);
         dmPlatform::DeleteWindow(viewer->m_Window);
     }
@@ -3665,6 +3530,7 @@ static void DrawNuklear(Viewer* viewer)
     dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_NuklearVertexBuffer, 0);
     dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_NuklearVertexDeclaration, 0, 0, viewer->m_NuklearProgram);
     dmGraphics::EnableState(viewer->m_Context, dmGraphics::STATE_SCISSOR_TEST);
+    const WindowsGraphicsApi api = GetFontTestGraphicsApi();
     const float framebuffer_scale_x = (float)dmGraphics::GetWindowWidth(viewer->m_Context) / WINDOW_WIDTH;
     const float framebuffer_scale_y = (float)dmGraphics::GetWindowHeight(viewer->m_Context) / WINDOW_HEIGHT;
     uint32_t    vertex_offset = 0;
@@ -3672,16 +3538,17 @@ static void DrawNuklear(Viewer* viewer)
     {
         const FontViewerNuklearDrawCommand& command = viewer->m_NuklearLayout.m_DrawCommands[i];
         const int32_t                       x = dmMath::Max(0, (int32_t)floorf(command.m_Clip.m_X));
-        const int32_t                       y = dmMath::Max(0, (int32_t)floorf(WINDOW_HEIGHT - command.m_Clip.m_Y - command.m_Clip.m_Height));
+        const int32_t                       top = dmMath::Max(0, (int32_t)floorf(command.m_Clip.m_Y));
         const int32_t                       right = dmMath::Min((int32_t)WINDOW_WIDTH, (int32_t)ceilf(command.m_Clip.m_X + command.m_Clip.m_Width));
-        const int32_t                       top = dmMath::Min((int32_t)WINDOW_HEIGHT, (int32_t)ceilf(WINDOW_HEIGHT - command.m_Clip.m_Y));
-        if (right > x && top > y)
+        const int32_t                       bottom = dmMath::Min((int32_t)WINDOW_HEIGHT, (int32_t)ceilf(command.m_Clip.m_Y + command.m_Clip.m_Height));
+        if (right > x && bottom > top)
         {
+            const int32_t y = GetFontTestScissorY(api, WINDOW_HEIGHT, top, bottom);
             dmGraphics::SetScissor(viewer->m_Context,
                                    (int32_t)floorf(x * framebuffer_scale_x),
                                    (int32_t)floorf(y * framebuffer_scale_y),
                                    (int32_t)ceilf((right - x) * framebuffer_scale_x),
-                                   (int32_t)ceilf((top - y) * framebuffer_scale_y));
+                                   (int32_t)ceilf((bottom - top) * framebuffer_scale_y));
             dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, vertex_offset, command.m_ElementCount, 1);
         }
         vertex_offset += command.m_ElementCount;
@@ -3731,20 +3598,29 @@ static void DrawSprites(Viewer* viewer)
     dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_SpriteVertexBuffer);
 }
 
-static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_size)
+struct ExportTarget
+{
+    dmArray<uint8_t>          m_Pixels;
+    dmGraphics::HRenderTarget m_Target;
+    uint32_t                  m_Width;
+    uint32_t                  m_Height;
+};
+
+static void Draw(Viewer* viewer, ExportTarget* output)
 {
     dmGraphics::BeginFrame(viewer->m_Context);
-    dmGraphics::SetViewport(viewer->m_Context, 0, 0, dmGraphics::GetWindowWidth(viewer->m_Context), dmGraphics::GetWindowHeight(viewer->m_Context));
+    if (output)
+    {
+        dmGraphics::SetRenderTarget(viewer->m_Context, output->m_Target, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::SetViewport(viewer->m_Context, 0, 0, output->m_Width, output->m_Height);
+    }
+    else
+    {
+        dmGraphics::SetViewport(viewer->m_Context, 0, 0, dmGraphics::GetWindowWidth(viewer->m_Context), dmGraphics::GetWindowHeight(viewer->m_Context));
+    }
     dmGraphics::Clear(viewer->m_Context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, (uint8_t)(viewer->m_Properties.m_BackgroundColor[0] * 255.0f), (uint8_t)(viewer->m_Properties.m_BackgroundColor[1] * 255.0f), (uint8_t)(viewer->m_Properties.m_BackgroundColor[2] * 255.0f), 255, 1.0f, 0);
     dmGraphics::EnableState(viewer->m_Context, dmGraphics::STATE_BLEND);
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-
-    dmGraphics::EnableProgram(viewer->m_Context, viewer->m_ColorProgram);
-    dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer, 0);
-    dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration, 0, 0, viewer->m_ColorProgram);
-    dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_ColorBackgroundVertexCount, 1);
-    dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration);
-    dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer);
 
     if (!viewer->m_ExportMode)
     {
@@ -3754,44 +3630,40 @@ static void Draw(Viewer* viewer, void* capture_buffer, uint32_t capture_buffer_s
     DrawSprites(viewer);
 
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
-    dmGraphics::EnableProgram(viewer->m_Context, viewer->m_Program);
-    const Matrix4 identity = Matrix4::identity();
-    dmGraphics::SetConstantM4(viewer->m_Context, (const Vector4*)&identity, 1, viewer->m_ViewProjLocation);
-    dmGraphics::EnableTexture(viewer->m_Context, 0, 0, viewer->m_Texture);
-    if (viewer->m_EffectCache)
+    FontUploadEffects(viewer->m_EffectCache);
+    if (viewer->m_VertexCount)
     {
-        FontUploadEffects(viewer->m_EffectCache);
+        dmGraphics::EnableProgram(viewer->m_Context, viewer->m_Program);
+        const Matrix4 identity = Matrix4::identity();
+        dmGraphics::SetConstantM4(viewer->m_Context, (const Vector4*)&identity, 1, viewer->m_ViewProjLocation);
+        dmGraphics::SetSampler(viewer->m_Context, dmGraphics::FindUniformLocation(viewer->m_Program, "texture_sampler"), 0);
+        dmGraphics::EnableTexture(viewer->m_Context, 0, 0, viewer->m_Texture);
         dmGraphics::SetSampler(viewer->m_Context, dmGraphics::FindUniformLocation(viewer->m_Program, "font_effects"), 1);
         dmGraphics::EnableTexture(viewer->m_Context, 1, 0, FontGetEffectTexture(viewer->m_EffectCache));
+        dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration, 0, 0, viewer->m_Program);
+        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_VertexCount, 1);
+        dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer);
     }
-    dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer, 0);
-    dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration, 0, 0, viewer->m_Program);
-    dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_VertexCount, 1);
-    dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_VertexDeclaration);
-    dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_VertexBuffer);
 
     FontViewerVectorFontDraw(viewer->m_VectorFont, FontGetEffectTexture(viewer->m_EffectCache));
     dmGraphics::SetBlendFunc(viewer->m_Context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
 
-    if (viewer->m_ColorDecorationVertexCount || viewer->m_ColorDebugVertexCount)
+    if (!viewer->m_ColorVertices.Empty())
     {
         dmGraphics::EnableProgram(viewer->m_Context, viewer->m_ColorProgram);
         dmGraphics::EnableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer, 0);
         dmGraphics::EnableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration, 0, 0, viewer->m_ColorProgram);
-        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, viewer->m_ColorBackgroundVertexCount,
-                         viewer->m_ColorDecorationVertexCount + viewer->m_ColorDebugVertexCount, 1);
+        dmGraphics::Draw(viewer->m_Context, dmGraphics::PRIMITIVE_TRIANGLES, 0, viewer->m_ColorVertices.Size(), 1);
         dmGraphics::DisableVertexDeclaration(viewer->m_Context, viewer->m_ColorVertexDeclaration);
         dmGraphics::DisableVertexBuffer(viewer->m_Context, viewer->m_ColorVertexBuffer);
     }
-    if (capture_buffer)
+
+    if (output)
     {
-        dmGraphics::ReadPixels(viewer->m_Context,
-                               0,
-                               0,
-                               dmGraphics::GetWindowWidth(viewer->m_Context),
-                               dmGraphics::GetWindowHeight(viewer->m_Context),
-                               capture_buffer,
-                               capture_buffer_size);
+        ReadFontTestPixels(viewer->m_Context, output->m_Width, output->m_Height, output->m_Pixels);
+        dmGraphics::SetRenderTarget(viewer->m_Context, 0, dmGraphics::RenderTargetBindingParams());
     }
     dmGraphics::Flip(viewer->m_Context);
 }
@@ -4087,8 +3959,7 @@ static bool EncodeExportFrames(const Viewer* viewer, const char* directory, cons
     return true;
 }
 
-static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t* pixels, uint32_t pixel_buffer_size,
-                             uint32_t width, uint32_t height, ExportBounds* output_bounds,
+static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, ExportTarget& output, ExportBounds* output_bounds,
                              const char* output_directory, const ExportCrop* crop)
 {
     ((TextLayout*)viewer->m_Layouts[0])->m_ElapsedTime = 0.0;
@@ -4118,16 +3989,16 @@ static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t
                 }
             }
 
-            Draw(viewer, pixels, pixel_buffer_size);
-            ConvertBgraToRgbaAndUpdateBounds(viewer, pixels, width, height, bounds);
+            Draw(viewer, &output);
+            ConvertBgraToRgbaAndUpdateBounds(viewer, output.m_Pixels.Begin(), output.m_Width, output.m_Height, bounds);
 
-            if (crop && !WriteExportFrame(viewer, output_directory, i, pixels, width, *crop))
+            if (crop && !WriteExportFrame(viewer, output_directory, i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
 
             if (crop && i > 0 && i < half_frame_count &&
-                !WriteExportFrame(viewer, output_directory, timing.m_FrameCount - i, pixels, width, *crop))
+                !WriteExportFrame(viewer, output_directory, timing.m_FrameCount - i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
@@ -4149,10 +4020,10 @@ static bool RenderExportPass(Viewer* viewer, const ExportTiming& timing, uint8_t
                 }
             }
 
-            Draw(viewer, pixels, pixel_buffer_size);
-            ConvertBgraToRgbaAndUpdateBounds(viewer, pixels, width, height, bounds);
+            Draw(viewer, &output);
+            ConvertBgraToRgbaAndUpdateBounds(viewer, output.m_Pixels.Begin(), output.m_Width, output.m_Height, bounds);
 
-            if (crop && !WriteExportFrame(viewer, output_directory, i, pixels, width, *crop))
+            if (crop && !WriteExportFrame(viewer, output_directory, i, output.m_Pixels.Begin(), output.m_Width, *crop))
             {
                 return false;
             }
@@ -4200,14 +4071,21 @@ static bool ExportDocumentationImage(Viewer* viewer)
         return false;
     }
 
-    const uint32_t width = dmGraphics::GetWindowWidth(viewer->m_Context);
-    const uint32_t height = dmGraphics::GetWindowHeight(viewer->m_Context);
-    const uint32_t pixel_buffer_size = width * height * 4;
-    dmArray<uint8_t> pixels;
-    pixels.SetCapacity(pixel_buffer_size);
-    pixels.SetSize(pixel_buffer_size);
+    // The desktop can clamp a hidden window. Keep the full layout size and display scale for exports.
+    const float scale = dmMath::Max(1.0f, dmGraphics::GetDisplayScaleFactor(viewer->m_Context));
+    ExportTarget output;
+    output.m_Width = (uint32_t)(WINDOW_WIDTH * scale);
+    output.m_Height = (uint32_t)(WINDOW_HEIGHT * scale);
+    output.m_Target = NewFontTestRenderTarget(viewer->m_Context, output.m_Width, output.m_Height);
+    if (!output.m_Target)
+    {
+        dmLogError("Unable to create font export render target");
+        dmSys::RmTree(temporary_directory);
+        return false;
+    }
+
     ExportBounds bounds;
-    bool         success = RenderExportPass(viewer, timing, pixels.Begin(), pixel_buffer_size, width, height, &bounds, 0, 0);
+    bool         success = RenderExportPass(viewer, timing, output, &bounds, 0, 0);
 
     if (success && bounds.m_MinX == 0xffffffff)
     {
@@ -4219,18 +4097,19 @@ static bool ExportDocumentationImage(Viewer* viewer)
     {
         ExportCrop crop;
 
-        if (!GetExportCrop(bounds, width, height, viewer->m_ExportCanvasWidth, viewer->m_ExportCanvasHeight, &crop))
+        if (!GetExportCrop(bounds, output.m_Width, output.m_Height, viewer->m_ExportCanvasWidth, viewer->m_ExportCanvasHeight, &crop))
         {
             dmLogError("The requested export canvas does not fit the rendered content or framebuffer");
             success = false;
         }
         else
         {
-            success = RenderExportPass(viewer, timing, pixels.Begin(), pixel_buffer_size, width, height, 0, temporary_directory, &crop) &&
+            success = RenderExportPass(viewer, timing, output, 0, temporary_directory, &crop) &&
                       EncodeExportFrames(viewer, temporary_directory, timing);
         }
     }
 
+    dmGraphics::DeleteRenderTarget(viewer->m_Context, output.m_Target);
     dmSys::RmTree(temporary_directory);
 
     if (success)
@@ -4254,9 +4133,9 @@ int main(int argc, char** argv)
     dmExportedSymbols();
     dmLog::LogParams log_params;
     dmLog::LogInitialize(&log_params);
-    if (dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL) != dmGraphics::RESULT_OK)
+    if (dmGraphics::InstallAdapter() != dmGraphics::RESULT_OK)
     {
-        dmLogError("Unable to install the OpenGL graphics adapter");
+        dmLogError("Unable to install the graphics adapter");
         dmLog::LogFinalize();
         return 1;
     }
@@ -4340,7 +4219,7 @@ int main(int argc, char** argv)
             }
         }
 
-        Draw(&viewer, 0, 0);
+        Draw(&viewer, 0);
         if (auto_exit && ++frame_count == 2)
         {
             dmPlatform::RequestClose(viewer.m_Window);

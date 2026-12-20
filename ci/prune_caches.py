@@ -89,8 +89,13 @@ def branch_cache_key(api, sha):
         # Only interpret branches using this key algorithm; never execute their code.
         if read_text("ci/cache_key.py") != Path(__file__).with_name("cache_key.py").read_text(encoding="utf-8"):
             return None
-        if "${{ steps.dcache-key.outputs.key }}" not in read_text(".github/workflows/main-ci.yml"):
-            return None
+        # Older branches define the key inline. Only read the action if the workflow uses it.
+        workflow = read_text(".github/workflows/main-ci.yml")
+        key_reference = "${{ steps.dcache-key.outputs.key }}"
+        if key_reference not in workflow:
+            action = ".github/actions/cache-dependencies"
+            if f"uses: ./{action}" not in workflow or key_reference not in read_text(f"{action}/action.yml"):
+                return None
         return cache_key(read_text)
     except HTTPError as error:
         if error.code != 404:

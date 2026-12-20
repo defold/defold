@@ -20,18 +20,13 @@
 
 namespace dmPlatform
 {
-    struct Win32Display
-    {
-        WindowPlacement::Rect    m_Bounds;
-        WindowPlacement::Monitor m_Monitor;
-    };
-
     struct Win32Frame
     {
         int m_Left, m_Top, m_Right, m_Bottom;
     };
 
-    void                  Win32GetDisplays(dmArray<Win32Display>& displays);
+    bool                  Win32GetMonitor(const WindowPlacement::Rect& client, WindowPlacement::Monitor* out);
+    void                  Win32GetDisplays(dmArray<WindowPlacement::Monitor>& displays);
     WindowPlacement::Rect Win32ClientRect(HWindow window);
     Win32Frame            Win32FrameInsets(HWindow window);
     float                 Win32WindowScale(HWindow window);

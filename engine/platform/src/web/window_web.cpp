@@ -32,6 +32,7 @@ extern "C"
     void  dmNativeSetWindowSize(int width, int height);
     int   dmNativeGetWindowParam(WindowState state);
     void  dmNativeSwapBuffers();
+    void  dmNativePollEvents();
     float dmNativeGetDisplayScaleFactor();
     float dmNativeGetDisplayDensity();
     void  dmNativeSetWindowSizeCallback(void (*callback)(int, int));
@@ -64,6 +65,7 @@ struct dmWindow
     void*                          m_GamepadUserData;
     NativeTouch                    m_Touches[NATIVE_MAX_TOUCH];
     int                            m_Width, m_Height;
+    uint32_t                       m_ResizeGeneration;
     bool                           m_Opened;
 };
 
@@ -173,6 +175,13 @@ namespace dmPlatform
 
     static void OnResize(int width, int height)
     {
+        ++g_Window->m_ResizeGeneration;
+        // Same-size canvas writes invalidate WebGPU's backbuffer without resizing the window.
+        if (g_Window->m_Width == width && g_Window->m_Height == height)
+        {
+            return;
+        }
+
         g_Window->m_Width = width;
         g_Window->m_Height = height;
         const WindowCreateParams& params = g_Window->m_Params;
@@ -290,6 +299,11 @@ namespace dmPlatform
         return window->m_Height;
     }
 
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
+    }
+
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
     {
         if (!GetWindowStateParam(window, WINDOW_STATE_OPENED))
@@ -383,9 +397,12 @@ namespace dmPlatform
         return (uintptr_t)eglGetProcAddress(name);
     }
 
-    void PollEvents(HWindow)
+    void PollEvents(HWindow window)
     {
-        // DOM event handlers update input as events arrive.
+        if (window->m_Opened)
+        {
+            dmNativePollEvents();
+        }
     }
 
     void SwapBuffers(HWindow window)

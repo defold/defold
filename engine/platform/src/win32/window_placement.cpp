@@ -31,31 +31,6 @@ namespace dmPlatform
                monitor.m_ScaleX > 0 && monitor.m_ScaleY > 0;
     }
 
-    static const Monitor* Containing(const dmArray<Win32Display>& displays, const Rect& rect)
-    {
-        if (displays.Empty())
-        {
-            return 0;
-        }
-
-        uint32_t best = 0;
-        int64_t largest = 0;
-        for (uint32_t i = 0; i < displays.Size(); ++i)
-        {
-            const Rect& bounds = displays[i].m_Bounds;
-            int width = dmMath::Min(rect.m_X + rect.m_Width, bounds.m_X + bounds.m_Width) - dmMath::Max(rect.m_X, bounds.m_X);
-            int height = dmMath::Min(rect.m_Y + rect.m_Height, bounds.m_Y + bounds.m_Height) - dmMath::Max(rect.m_Y, bounds.m_Y);
-            int64_t overlap = (int64_t)dmMath::Max(width, 0) * dmMath::Max(height, 0);
-            if (overlap > largest)
-            {
-                best = i;
-                largest = overlap;
-            }
-        }
-
-        return &displays[best].m_Monitor;
-    }
-
     bool ReadPlacementGeometry(HWindow window, WindowPlacement::State* state, bool)
     {
         state->m_Rect = Win32ClientRect(window);
@@ -64,16 +39,12 @@ namespace dmPlatform
             return false;
         }
 
-        dmArray<Win32Display> displays;
-        Win32GetDisplays(displays);
-        const Monitor* monitor = Containing(displays, state->m_Rect);
         float scale = Win32WindowScale(window);
-        if (!monitor || !Usable(*monitor) || scale <= 0)
+        if (scale <= 0 || !Win32GetMonitor(state->m_Rect, &state->m_Monitor) || !Usable(state->m_Monitor))
         {
             return false;
         }
 
-        state->m_Monitor = *monitor;
         state->m_Monitor.m_ScaleX = state->m_Monitor.m_ScaleY = scale;
         state->m_HasPosition = true;
         return true;
@@ -104,17 +75,18 @@ namespace dmPlatform
             return true;
         }
 
-        dmArray<Win32Display> displays;
-        Win32GetDisplays(displays);
         dmArray<Monitor> candidates;
-        candidates.SetCapacity(displays.Size());
-        for (uint32_t i = 0; i < displays.Size(); ++i)
+        Win32GetDisplays(candidates);
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < candidates.Size(); ++i)
         {
-            if (Usable(displays[i].m_Monitor))
+            if (Usable(candidates[i]))
             {
-                candidates.Push(displays[i].m_Monitor);
+                candidates[count++] = candidates[i];
             }
         }
+
+        candidates.SetSize(count);
 
         if (candidates.Empty())
         {
@@ -160,13 +132,11 @@ namespace dmPlatform
             return;
         }
 
-        dmArray<Win32Display> displays;
-        Win32GetDisplays(displays);
         Rect rect = Win32ClientRect(window);
-        const Monitor* monitor = Containing(displays, rect);
-        if (monitor && Usable(*monitor) && Clamp(window, rect, monitor->m_WorkArea))
+        Monitor monitor = {};
+        if (Win32GetMonitor(rect, &monitor) && Usable(monitor) && Clamp(window, rect, monitor.m_WorkArea))
         {
-            Clamp(window, Win32ClientRect(window), monitor->m_WorkArea);
+            Clamp(window, Win32ClientRect(window), monitor.m_WorkArea);
         }
     }
 

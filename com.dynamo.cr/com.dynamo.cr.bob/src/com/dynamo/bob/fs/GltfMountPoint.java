@@ -211,7 +211,7 @@ public class GltfMountPoint implements IMountPoint {
     }
 
     private static void walkGroup(GltfContainer container, GltfResource.Kind kind, String groupName, String walkPath,
-                                  IWalker walker, Collection<String> results) {
+            IWalker walker, Collection<String> results) {
         String groupPath = container.getSourceResource().getPath() + "/" + groupName;
         if (!intersects(groupPath, walkPath)) {
             return;

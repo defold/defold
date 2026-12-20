@@ -40,14 +40,14 @@ import com.dynamo.rig.proto.Rig.MeshSet;
 // for editing we use ModelDesc but in runtime Model
 // make sure '.model' and '.modelc' corresponds to right classes
 @ProtoParams(srcClass = ModelDesc.class, messageClass = Model.class)
-@BuilderParams(name="Model", inExts=".model", outExt=".modelc")
+@BuilderParams(name = "Model", inExts = ".model", outExt = ".modelc")
 public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
     private MeshSet bufferMetadata;
     private String bufferPath;
 
 
     private Task createSubTaskOutput(String inputPath, String field, Task.TaskBuilder taskBuilder,
-                                     int outputIndex) throws CompileExceptionError {
+            int outputIndex) throws CompileExceptionError {
         IResource inputResource = BuilderUtil.checkResource(project, taskBuilder.firstInput(), field, inputPath);
         Task subTask = project.createTask(inputResource);
         if (subTask == null || subTask.output(outputIndex) == null) {
@@ -119,8 +119,8 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
             ShaderDesc shader = ShaderDesc.parseFrom(project.getResource(compiledMaterial.getProgram()).output().getContent());
             List<String> skinAttributes = new ArrayList<>();
             for (ShaderDesc.ResourceBinding input : shader.getReflection().getInputsList()) {
-                if ((input.getStageFlags() & Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()) != 0 &&
-                    (input.getName().equals("bone_weights") || input.getName().equals("bone_indices"))) {
+                if ((input.getStageFlags() & Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()) != 0
+                        && (input.getName().equals("bone_weights") || input.getName().equals("bone_indices"))) {
                     skinAttributes.add(input.getName());
                 }
             }
@@ -152,12 +152,12 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
         ModelDesc.Builder modelDescBuilder = getSrcBuilder(input);
 
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-            .setName(params.name())
-            .addInput(input)
-            .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
         Task meshTask = createSubTaskOutput(modelDescBuilder.getMesh(), "mesh", taskBuilder, 0);
-        MeshsetBuilder meshsetBuilder = (MeshsetBuilder)meshTask.getBuilder();
+        MeshsetBuilder meshsetBuilder = (MeshsetBuilder) meshTask.getBuilder();
         MeshSet sourceMetadata = meshsetBuilder.getMeshSet();
         if (sourceMetadata != null) {
             int meshIndex = resolveMeshIndex(modelDescBuilder, input, sourceMetadata);
@@ -168,12 +168,12 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
             bufferPath = BuilderUtil.getRelativePath(project, bufferTask.output(0));
         }
 
-        if(!modelDescBuilder.getSkeleton().isEmpty()) {
+        if (!modelDescBuilder.getSkeleton().isEmpty()) {
             String suffix = BuilderUtil.getSuffix(modelDescBuilder.getSkeleton()).toLowerCase();
             createSubTaskOutput(modelDescBuilder.getSkeleton(), "skeleton", taskBuilder,
                     suffix.equals("gltf") || suffix.equals("glb") ? 1 : 0);
         }
-        if((!modelDescBuilder.getAnimations().isEmpty())) {
+        if ((!modelDescBuilder.getAnimations().isEmpty())) {
             String suffix = BuilderUtil.getSuffix(modelDescBuilder.getAnimations()).toLowerCase();
             createSubTaskOutput(modelDescBuilder.getAnimations(), "animations", taskBuilder,
                     suffix.equals("gltf") || suffix.equals("glb") ? 2 : 0);
@@ -219,18 +219,16 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
         Model.Builder model = Model.newBuilder();
         model.setBuffers(bufferPath);
         model.setMeshSet(ModelBuffers.metadata(ModelBuffers.selectMeshes(sourceGeometry, selectedMeshIndex), bufferMetadata));
-        if(!modelDescBuilder.getSkeleton().isEmpty()) {
+        if (!modelDescBuilder.getSkeleton().isEmpty()) {
             model.setSkeleton(ResourceUtil.minifyPathAndChangeExt(modelDescBuilder.getSkeleton(), ".skeletonc"));
         }
 
         if (modelDescBuilder.getAnimations().isEmpty()) {
             // No animations
-        }
-        else if(modelDescBuilder.getAnimations().endsWith(".animationset")) {
+        } else if (modelDescBuilder.getAnimations().endsWith(".animationset")) {
             // if an animsetdesc file is animation input, use animations and skeleton from that file(s) and other related data (weights, boneindices..) from the mesh scene file
             model.setAnimationSet(ResourceUtil.minifyPathAndChangeExt(modelDescBuilder.getAnimations(), ".animationsetc"));
-        }
-        else if(!modelDescBuilder.getAnimations().isEmpty()) {
+        } else if (!modelDescBuilder.getAnimations().isEmpty()) {
             // if a model scene file is animation input, use animations from that file and other related data (weights, boneindices..) from the mesh scene file
             // we define this a generated file as the animation set does not come from an .animationset resource, but is exported directly from this model scene file
             // and because we also avoid possible resource name collision (ref: atlas <-> texture).
@@ -243,8 +241,7 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
             model.setMeshIndex(selectedMeshIndex);
         }
 
-        if (modelDescBuilder.getMaterialsCount() > 0)
-        {
+        if (modelDescBuilder.getMaterialsCount() > 0) {
             for (Material material : modelDescBuilder.getMaterialsList()) {
                 Material.Builder materialBuilder = Material.newBuilder();
 
@@ -263,15 +260,15 @@ public class ModelBuilder extends ProtoBuilder<ModelDesc.Builder> {
 
                 materialBuilder.addAllTextures(texturesList);
 
-                IResource materialBuildResource            = materialSourceResource.changeExt(".materialc");
+                IResource materialBuildResource = materialSourceResource.changeExt(".materialc");
                 MaterialDesc.Builder materialSourceBuilder = MaterialDesc.newBuilder();
                 materialSourceBuilder.mergeFrom(materialBuildResource.getContent());
 
-                List<VertexAttribute> materialAttributes      = materialSourceBuilder.getAttributesList();
+                List<VertexAttribute> materialAttributes = materialSourceBuilder.getAttributesList();
                 List<VertexAttribute> modelAttributeOverrides = new ArrayList<VertexAttribute>();
 
-                for (int i=0; i < material.getAttributesCount(); i++) {
-                    VertexAttribute modelAttribute    = material.getAttributes(i);
+                for (int i = 0; i < material.getAttributesCount(); i++) {
+                    VertexAttribute modelAttribute = material.getAttributes(i);
                     VertexAttribute materialAttribute = GraphicsUtil.getAttributeByName(materialAttributes, modelAttribute.getName());
 
                     if (materialAttribute != null) {

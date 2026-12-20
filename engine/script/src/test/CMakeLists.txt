@@ -69,7 +69,8 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-linux|x86_64-linux|
     graphics_null
     profile)
   if(TARGET gameobject OR "gameobject" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS)
-    target_link_libraries(benchmark_lua_calls PRIVATE gameobject)
+    # Resolve gameobject's input helpers without bringing in a native window.
+    target_link_libraries(benchmark_lua_calls PRIVATE gameobject hid_null)
     target_compile_definitions(benchmark_lua_calls PRIVATE DM_BENCHMARK_GAMEOBJECT)
     set(_benchmark_exports ResourceProviderFile ResourceTypeGameObject ResourceTypeScript ResourceTypeAnim ComponentTypeScript ComponentTypeAnim)
     set(_benchmark_exports_file "${CMAKE_CURRENT_BINARY_DIR}/benchmark_lua_calls_exports.cpp")

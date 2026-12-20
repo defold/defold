@@ -442,16 +442,22 @@ public final class GamepadConverter {
             return true;
         }
 
-        if (!guid.regionMatches(true, 8, "5e04", 0, 4)) {
+        // The two Stratus Duo XInput rows use the Xbox layout. The DirectInput
+        // row has a different GUID and button triggers that must stay physical.
+        boolean stratusDuoXInput = ("03000000381000003014000000000000".equalsIgnoreCase(guid) ||
+                                    "03000000381000003114000000000000".equalsIgnoreCase(guid)) &&
+                                   hasSdlPhysicalBinding(mapping.mappings, "lefttrigger", "a2") &&
+                                   hasSdlPhysicalBinding(mapping.mappings, "righttrigger", "a5");
+        if (!guid.regionMatches(true, 8, "5e04", 0, 4) && !stratusDuoXInput) {
             return false;
         }
 
-        return hasSdlPhysicalBinding(mapping.mappings, "a", "b0") &&
-               hasSdlPhysicalBinding(mapping.mappings, "b", "b1") &&
-               hasSdlPhysicalBinding(mapping.mappings, "leftx", "a0") &&
-               hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1") &&
-               hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3") &&
-               hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
+        return hasSdlPhysicalBinding(mapping.mappings, "a", "b0")
+            && hasSdlPhysicalBinding(mapping.mappings, "b", "b1")
+            && hasSdlPhysicalBinding(mapping.mappings, "leftx", "a0")
+            && hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1")
+            && hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3")
+            && hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
     }
 
     private static boolean hasSdlPhysicalBinding(String sdlMappings, String logical, String binding) {
@@ -753,5 +759,4 @@ public final class GamepadConverter {
                 .replace("\r", "\\r")
                 .replace("\t", "\\t");
     }
-
 }

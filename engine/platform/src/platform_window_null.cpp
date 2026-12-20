@@ -22,19 +22,19 @@
 
 #if defined(ANDROID)
 #include "platform_window_android.h"
-#elif defined(DM_PLATFORM_WINDOWS)
-#include "platform_window_win32.h"
 #endif
 
 struct dmWindow
 {
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
+
     WindowCreateParams m_CreateParams;
     uint32_t           m_WindowWidth;
     uint32_t           m_WindowHeight;
-    uint32_t           m_WindowOpened             : 1;
-    uint32_t           m_StateCursor              : 1;
-    uint32_t           m_StateCursorLock          : 1;
+    uint32_t           m_ResizeGeneration;
+    uint32_t           m_WindowOpened : 1;
+    uint32_t           m_StateCursor : 1;
+    uint32_t           m_StateCursorLock : 1;
     uint32_t           m_StateCursorAccelerometer : 1;
     uint32_t           m_StateKeyboard            : 3;
 };
@@ -110,6 +110,14 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+    void SetCursorShape(HWindow, DesktopCursorShape)
+    {
+    }
+
+    void SetClipboardText(HWindow, const char*, uint32_t)
+    {
+    }
+
     void RequestClose(HWindow window)
     {
         if (window->m_WindowOpened)
@@ -128,6 +136,11 @@ namespace dmPlatform
     uint32_t GetWindowHeight(HWindow window)
     {
         return window->m_WindowHeight;
+    }
+
+    uint32_t GetWindowResizeGeneration(HWindow window)
+    {
+        return window->m_ResizeGeneration;
     }
 
     bool GetSafeArea(HWindow window, WindowSafeArea* out)
@@ -235,13 +248,7 @@ namespace dmPlatform
         return false;
     }
 
-#if defined(DM_PLATFORM_WINDOWS)
-    const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index)
-    {
-        return 0;
-    }
-
-#elif defined(DM_PLATFORM_LINUX)
+#if defined(DM_PLATFORM_LINUX)
     LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
     {
         return {};
@@ -279,6 +286,11 @@ namespace dmPlatform
 
     void SetWindowSize(HWindow window, uint32_t width, uint32_t height)
     {
+        if (window->m_WindowWidth != width || window->m_WindowHeight != height)
+        {
+            ++window->m_ResizeGeneration;
+        }
+
         window->m_WindowWidth  = width;
         window->m_WindowHeight = height;
 

@@ -68,8 +68,7 @@ public class AndroidTools {
         String stdout = new String(res.stdOutErr, StandardCharsets.UTF_8);
         if (res.ret != 0) {
             throw new IOException(stdout);
-        }
-        else {
+        } else {
             logger.info("result: %s", stdout);
         }
         return res;
@@ -115,15 +114,14 @@ public class AndroidTools {
         String bundletoolEntry = bundletoolPlatformName + "/" + aapt2Name;
         File bundletool = new File(Bob.getLibExecPath("bundletool-all.jar"));
         File aapt2File = new File(bundletool.getParent(), aapt2Name);
-        if (!aapt2File.exists())
-        {
+        if (!aapt2File.exists()) {
             try {
                 ToolsHelper.extractFile(bundletool, bundletoolEntry, aapt2File);
                 aapt2File.setExecutable(true);
             } catch (Exception e) {
                 IOException ioe = new IOException(String.format(
-                    "Failed to prepare aapt2 for host platform '%s'. Missing packed tool '/libexec/%s/%s' and failed to extract '%s' from '%s' to '%s'.",
-                    hostPlatform.getPair(), hostPlatform.getPair(), aapt2Name, bundletoolEntry, bundletool.getAbsolutePath(), aapt2File.getAbsolutePath()), e);
+                        "Failed to prepare aapt2 for host platform '%s'. Missing packed tool '/libexec/%s/%s' and failed to extract '%s' from '%s' to '%s'.",
+                        hostPlatform.getPair(), hostPlatform.getPair(), aapt2Name, bundletoolEntry, bundletool.getAbsolutePath(), aapt2File.getAbsolutePath()), e);
                 ioe.addSuppressed(missingPackedAapt2);
                 throw ioe;
             }
@@ -133,8 +131,7 @@ public class AndroidTools {
 
     public static synchronized void init() {
         TimeProfiler.start("Init Android");
-        if (!initialized)
-        {
+        if (!initialized) {
             Bob.init();
             File rootFolder = Bob.getRootFolder();
             try {
@@ -163,7 +160,6 @@ public class AndroidTools {
                 extractOptionalResource(rootFolder, "libexec/x86_64-android/libvkquality.so", false);
 
                 getAapt2Path();
-
             } catch (Exception e) {
                 throw new RuntimeException("Failed to initialize Android tools for host platform " + Platform.getHostPlatform().getPair(), e);
             }

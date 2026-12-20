@@ -54,22 +54,22 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         addFile("/vp.vp", ShaderProgramBuilderTest.vp);
         addFile("/fp.fp", ShaderProgramBuilderTest.fp);
         addFile("/material.material", "name: \"material\"\nvertex_program: \"/vp.vp\"\nfragment_program: \"/fp.fp\"");
-        String src = "\n" +
-                "go.property(\"number\", 1)\n" +
-                "go.property(\"hash\", hash(\"hash\"))\n" +
-                "go.property(\"url\", msg.url())\n" +
-                "go.property(\"vec3\", vmath.vector3(1, 2, 3))\n" +
-                "go.property(\"vec3empt\", vmath.vector3())\n" +
-                "go.property(\"vec3negative\", vmath.vector3(-1))\n" +
-                "go.property(\"vec4\", vmath.vector4(4, 5, 6, 7))\n" +
-                "go.property(\"quat\", vmath.quat(8, 9, 10, 11))\n" +
-                "go.property(\"bool\", true)\n" +
-                "go.property(\"text\", \"hello\")\n" +
-                "go.property(\"long_text\", [[\nhello\nworld]])\n" +
-                "go.property(\"material\", resource.material(\"/material.material\"))\n" +
-                "\n" +
-                "    go.property(  \"space_number\"  ,  1   )\n" +
-                "go.property(\"semi_colon\", 1);\n";
+        String src = "\n"
+                + "go.property(\"number\", 1)\n"
+                + "go.property(\"hash\", hash(\"hash\"))\n"
+                + "go.property(\"url\", msg.url())\n"
+                + "go.property(\"vec3\", vmath.vector3(1, 2, 3))\n"
+                + "go.property(\"vec3empt\", vmath.vector3())\n"
+                + "go.property(\"vec3negative\", vmath.vector3(-1))\n"
+                + "go.property(\"vec4\", vmath.vector4(4, 5, 6, 7))\n"
+                + "go.property(\"quat\", vmath.quat(8, 9, 10, 11))\n"
+                + "go.property(\"bool\", true)\n"
+                + "go.property(\"text\", \"hello\")\n"
+                + "go.property(\"long_text\", [[\nhello\nworld]])\n"
+                + "go.property(\"material\", resource.material(\"/material.material\"))\n"
+                + "\n"
+                + "    go.property(  \"space_number\"  ,  1   )\n"
+                + "go.property(\"semi_colon\", 1);\n";
         LuaModule luaModule = getMessage(build("/test.script", src), LuaModule.class);
         PropertyDeclarations properties = luaModule.getProperties();
         assertEquals(3, properties.getNumberEntriesCount());
@@ -117,13 +117,13 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
             @SuppressWarnings("unused")
             LuaModule luaModule = (LuaModule) build("/test.script", src.toString()).get(0);
             fail();
-        } catch (CompileExceptionError e) { }
+        } catch (CompileExceptionError e) {}
     }
 
     @Test
     public void testPropString() throws Exception {
-        String src = "\n" +
-                "go.property(\"string\", \"\")\n";
+        String src = "\n"
+                + "go.property(\"string\", \"\")\n";
 
         LuaModule luaModule = getMessage(build("/test.script", src), LuaModule.class);
         PropertiesTestUtil.assertText(luaModule.getProperties(), "", 0);
@@ -140,8 +140,8 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         LuaModule luaModule = getMessage(build("/test.script", source), LuaModule.class);
         assertEquals(1, luaModule.getProperties().getNumberEntriesCount());
 
-        for (String path : new String[]{"/test.lua", "/test.gui_script", "/test.render_script"}) {
-            for (String invalidSource : new String[]{source, resourceSource, invalidArgsSource, invalidValueSource, invalidLocationSource}) {
+        for (String path : new String[] {"/test.lua", "/test.gui_script", "/test.render_script"}) {
+            for (String invalidSource : new String[] {source, resourceSource, invalidArgsSource, invalidValueSource, invalidLocationSource}) {
                 try {
                     build(path, invalidSource);
                     fail("Expected go.property rejection for " + path);
@@ -160,7 +160,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
 
         final String path = "/test.script";
         final String scriptSource = "function foo() print('foo') end";
-        LuaModule luaModule = (LuaModule)build(path, scriptSource).get(0);
+        LuaModule luaModule = (LuaModule) build(path, scriptSource).get(0);
         LuaSource luaSource = luaModule.getSource();
         assertNotNull(luaSource.getScript());
         assertTrue(luaSource.getScript().size() > 0);
@@ -177,7 +177,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
 
         final String path = "/test.script";
         final String scriptSource = "function foo() print('foo') end";
-        LuaModule luaModule = (LuaModule)build(path, scriptSource).get(0);
+        LuaModule luaModule = (LuaModule) build(path, scriptSource).get(0);
         LuaSource luaSource = luaModule.getSource();
         assertNotNull(luaSource.getScript());
         assertTrue(luaSource.getScript().size() > 0);
@@ -193,9 +193,9 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
     public void testOutputFlagsDeclaredDuringTaskCreation() throws Exception {
         Project project = getProject();
         project.setOption("platform", "wasm-web");
-        for (boolean uncompressed : new boolean[]{false, true}) {
+        for (boolean uncompressed : new boolean[] {false, true}) {
             project.setOption("use-uncompressed-lua-source", Boolean.toString(uncompressed));
-            for (String extension : new String[]{".lua", ".script", ".gui_script", ".render_script"}) {
+            for (String extension : new String[] {".lua", ".script", ".gui_script", ".render_script"}) {
                 String path = "/flags_" + uncompressed + extension;
                 addFile(path, "function foo() print('foo') end");
                 Task task = project.createTask(project.getResource(path));
@@ -239,7 +239,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         p.setOption("platform", "armv7-android");
         p.setOption("architectures", "arm64-android");
 
-        LuaModule luaModule = (LuaModule)build("/test.script", "function foo() print('foo') end").get(0);
+        LuaModule luaModule = (LuaModule) build("/test.script", "function foo() print('foo') end").get(0);
         LuaSource luaSource = luaModule.getSource();
         assertEquals(0, luaSource.getScript().size());
         assertTrue(luaSource.getBytecode().size() > 0);
@@ -254,7 +254,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         p.setOption("architectures", "armv7-android");
 
         StringBuilder src = new StringBuilder();
-        LuaModule luaModule = (LuaModule)build("/test.script", "function foo() print('foo') end").get(0);
+        LuaModule luaModule = (LuaModule) build("/test.script", "function foo() print('foo') end").get(0);
         LuaSource luaSource = luaModule.getSource();
         assertEquals(0, luaSource.getScript().size());
         assertTrue(luaSource.getBytecode().size() > 0);
@@ -268,7 +268,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         p.setOption("platform", "armv7-android");
         p.setOption("architectures", "armv7-android,arm64-android");
 
-        LuaModule luaModule = (LuaModule)build("/test.script", "function foo() print('foo') end").get(0);
+        LuaModule luaModule = (LuaModule) build("/test.script", "function foo() print('foo') end").get(0);
         LuaSource luaSource = luaModule.getSource();
         assertEquals(0, luaSource.getScript().size());
         assertTrue(luaSource.getBytecode32().size() > 0);
@@ -284,7 +284,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         p.setOption("use-lua-bytecode-delta", "true");
 
         StringBuilder src = new StringBuilder();
-        LuaModule luaModule = (LuaModule)build("/test.script", "function foo() print('foo') end").get(0);
+        LuaModule luaModule = (LuaModule) build("/test.script", "function foo() print('foo') end").get(0);
         LuaSource luaSource = luaModule.getSource();
         assertEquals(0, luaSource.getScript().size());
         assertTrue(luaSource.getBytecode().size() > 0);
@@ -303,7 +303,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         b32[0] = 5;
         b64[0] = 5;
         // bytes 1 to 256 are diffing
-        for (int i=1; i <= 256; i++) {
+        for (int i = 1; i <= 256; i++) {
             b32[i] = 99;
             b64[i] = 66;
         }
@@ -349,8 +349,7 @@ public class LuaBuilderTest extends AbstractProtoBuilderTest {
         try {
             build("/main.lua", "require(\"first\")");
             fail("Expected a CompileExceptionError due to circular dependency, but no exception was thrown.");
-        }
-        catch (CompileExceptionError e) {
+        } catch (CompileExceptionError e) {
             assertTrue(e.getMessage().contains("Circular dependency detected"));
         }
     }

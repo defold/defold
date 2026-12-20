@@ -90,10 +90,10 @@ public final class PackageArtifacts {
             byte[] path = output.path().toString().getBytes(StandardCharsets.UTF_8);
             byte[] name = output.name().getBytes(StandardCharsets.UTF_8);
             text.append(output.directory()).append(' ')
-                    .append(output.bundle()).append(' ')
-                    .append(Base64.getEncoder().encodeToString(path)).append(' ')
-                    .append(Base64.getEncoder().encodeToString(name)).append(' ')
-                    .append(output.legacy()).append(" package:").append(output.packageName()).append('\n');
+                .append(output.bundle()).append(' ')
+                .append(Base64.getEncoder().encodeToString(path)).append(' ')
+                .append(Base64.getEncoder().encodeToString(name)).append(' ')
+                .append(output.legacy()).append(" package:").append(output.packageName()).append('\n');
         }
         return text.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -218,9 +218,9 @@ public final class PackageArtifacts {
         Set<String> paths = new LinkedHashSet<>();
         try (var indexes = Files.list(directory)) {
             List<Path> outputIndexes = indexes
-                    .filter(path -> path.getFileName().toString().endsWith(".outputs"))
-                    .sorted()
-                    .toList();
+                        .filter(path -> path.getFileName().toString().endsWith(".outputs"))
+                        .sorted()
+                        .toList();
             for (Path index : outputIndexes) {
                 for (Output output : read(projectRoot, index)) {
                     if (output.path().startsWith(projectRoot)) {

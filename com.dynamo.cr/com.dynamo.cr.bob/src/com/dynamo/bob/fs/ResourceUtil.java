@@ -74,11 +74,11 @@ public class ResourceUtil {
         return path;
     }
 
-   /**
-    * Get the output suffix from an input siffix
-    * @param inExt the input file suffix (including the '.')
-    * @return the output suffix (including the '.')
-    */
+    /**
+     * Get the output suffix from an input siffix
+     * @param inExt the input file suffix (including the '.')
+     * @return the output suffix (including the '.')
+     */
     public static String getOutputExt(String inExt) {
         String outExt = extensionMapping.get(StringUtil.toLowerCase(inExt)); // Get the output ext, or use the inExt as default
         if (outExt != null)
@@ -176,10 +176,10 @@ public class ResourceUtil {
         // Normally I wouldn't put 65k files into the same folder, but here we are also
         // relying on the fact that the hash has a good distribution, and thus getting us an "equal" spread
         // over the different buckets. // MAWE
-        int bucket0 = (int)((hash >> 0 ) & 0xFFFFL);
-        int bucket1 = (int)((hash >> 16) & 0xFFFFL);
-        int bucket2 = (int)((hash >> 32) & 0xFFFFL);
-        int bucket3 = (int)((hash >> 48) & 0xFFFFL);
+        int bucket0 = (int) ((hash >> 0) & 0xFFFFL);
+        int bucket1 = (int) ((hash >> 16) & 0xFFFFL);
+        int bucket2 = (int) ((hash >> 32) & 0xFFFFL);
+        int bucket3 = (int) ((hash >> 48) & 0xFFFFL);
 
         String prefix = isBuildPath ? buildDirectory : "";
         String minifiedPath = String.format("%s/%s/%s/%s/%s%s", prefix,
@@ -202,5 +202,4 @@ public class ResourceUtil {
     public static String getBuildDirectory() {
         return buildDirectory;
     }
-
 }

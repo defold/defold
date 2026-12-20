@@ -1764,7 +1764,7 @@ namespace dmPhysics
             case SHAPE_TYPE_CIRCLE:
             {
                 CircleShapeData* circle_shape      = (CircleShapeData*) shape;
-                CircleShapeData* circle_shape_prim = new CircleShapeData;
+                CircleShapeData* circle_shape_prim = new CircleShapeData();
 
                 circle_shape_prim->m_ShapeDataBase.m_Type     = shape->m_Type;
                 circle_shape_prim->m_ShapeDataBase.m_Resource = (ShapeData*) shape;

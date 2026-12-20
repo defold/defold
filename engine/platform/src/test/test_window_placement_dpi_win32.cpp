@@ -42,16 +42,17 @@ struct dmWindow
 
 static TestMonitor  g_Monitors[2];
 static int          g_MonitorCount;
+static int          g_Enumerations;
 static bool         g_HasWindowContentScale;
 
 // Model the Win32 geometry contract: the monitor follows the largest
 // overlap, and either a move or a resize can synchronously trigger automatic
 // DPI scaling. The outer origin stays fixed while frame insets change with DPI,
 // shifting the client origin. No display server or event timing is involved.
-static void SetGeometry(dmWindow* window, dmPlatform::WindowPlacement::Rect rect)
+static TestMonitor* MonitorForRect(const dmPlatform::WindowPlacement::Rect& rect, TestMonitor* fallback)
 {
     int64_t largest_overlap = 0;
-    TestMonitor* monitor = window->m_Monitor;
+    TestMonitor* monitor = fallback;
     for (int i = 0; i < g_MonitorCount; ++i)
     {
         const dmPlatform::WindowPlacement::Rect& work = g_Monitors[i].m_State.m_WorkArea;
@@ -63,6 +64,12 @@ static void SetGeometry(dmWindow* window, dmPlatform::WindowPlacement::Rect rect
             monitor = &g_Monitors[i];
         }
     }
+    return monitor;
+}
+
+static void SetGeometry(dmWindow* window, dmPlatform::WindowPlacement::Rect rect)
+{
+    TestMonitor* monitor = MonitorForRect(rect, window->m_Monitor);
     rect.m_Width = (int32_t) roundf(rect.m_Width * monitor->m_State.m_ScaleX / window->m_Monitor->m_State.m_ScaleX);
     rect.m_Height = (int32_t) roundf(rect.m_Height * monitor->m_State.m_ScaleY / window->m_Monitor->m_State.m_ScaleY);
     rect.m_X += (int) (8 * monitor->m_State.m_ScaleX) - (int) (8 * window->m_Monitor->m_State.m_ScaleX);
@@ -88,27 +95,40 @@ namespace dmPlatform
         return window->m_Rect;
     }
 
-    void Win32GetDisplays(dmArray<Win32Display>& displays)
+    static WindowPlacement::Monitor ReadMonitor(const TestMonitor& native)
     {
+        WindowPlacement::Monitor display = native.m_State;
+        if (!native.m_HasContentScale)
+        {
+            display.m_ScaleX = display.m_ScaleY = 0;
+        }
+
+        if (!native.m_HasWorkArea)
+        {
+            display.m_WorkArea.m_Width = display.m_WorkArea.m_Height = 0;
+        }
+
+        return display;
+    }
+
+    bool Win32GetMonitor(const WindowPlacement::Rect& rect, WindowPlacement::Monitor* out)
+    {
+        if (!g_MonitorCount)
+        {
+            return false;
+        }
+
+        *out = ReadMonitor(*MonitorForRect(rect, &g_Monitors[0]));
+        return true;
+    }
+
+    void Win32GetDisplays(dmArray<WindowPlacement::Monitor>& displays)
+    {
+        ++g_Enumerations;
         displays.SetCapacity(g_MonitorCount);
         for (int i = 0; i < g_MonitorCount; ++i)
         {
-            TestMonitor& native = g_Monitors[i];
-            Win32Display display = {};
-            display.m_Monitor = native.m_State;
-            display.m_Bounds = native.m_State.m_WorkArea;
-            display.m_Bounds.m_Height = 2160;
-            if (!native.m_HasContentScale)
-            {
-                display.m_Monitor.m_ScaleX = display.m_Monitor.m_ScaleY = 0;
-            }
-
-            if (!native.m_HasWorkArea)
-            {
-                display.m_Monitor.m_WorkArea.m_Width = display.m_Monitor.m_WorkArea.m_Height = 0;
-            }
-
-            displays.Push(display);
+            displays.Push(ReadMonitor(g_Monitors[i]));
         }
     }
 
@@ -162,11 +182,11 @@ static void SetStateEnvironment(const char* value)
 class WindowPlacementDpiTest : public jc_test_base_class
 {
     protected:
-    char*                m_PreviousEnvironment;
-    const char*          m_Path;
-    WindowCreateParams   m_Params;
+    char*                              m_PreviousEnvironment;
+    const char*                        m_Path;
+    WindowCreateParams                 m_Params;
     dmPlatform::WindowPlacement::State m_Saved;
-    dmWindow             m_Window;
+    dmWindow                           m_Window;
 
     void SetUp()
     {
@@ -212,7 +232,7 @@ class WindowPlacementDpiTest : public jc_test_base_class
         dmPlatform::DeleteWindowPlacement(&m_Window);
         // Each launch starts at the project size on the primary monitor.
         dmPlatform::WindowPlacement::Rect rect = { 100, 100, (int32_t) (m_Params.m_Width * g_Monitors[0].m_State.m_ScaleX),
-                                     (int32_t) (m_Params.m_Height * g_Monitors[0].m_State.m_ScaleY) };
+                                                   (int32_t) (m_Params.m_Height * g_Monitors[0].m_State.m_ScaleY) };
         m_Window.m_Rect = rect;
         m_Window.m_Monitor = &g_Monitors[0];
         dmPlatform::InitWindowPlacement(&m_Window, m_Params);
@@ -250,6 +270,21 @@ class WindowPlacementDpiTest : public jc_test_base_class
         free(m_PreviousEnvironment);
     }
 };
+
+// Only restoring a saved display needs a full enumeration. Capture and clamping use the client rectangle.
+TEST_F(WindowPlacementDpiTest, EnumerateDisplaysOnlyForRestore)
+{
+    ASSERT_TRUE(dmPlatform::WindowPlacement::Save(m_Path, m_Saved));
+    g_Enumerations = 0;
+    Restore();
+    ASSERT_EQ(1, g_Enumerations);
+    m_Window.m_Rect.m_X = -400;
+    dmPlatform::WindowPlacement::State state = {};
+    ASSERT_TRUE(dmPlatform::ReadPlacementGeometry(&m_Window, &state, false));
+    EXPECT_EQ(g_Monitors[1].m_State.m_NameHash, state.m_Monitor.m_NameHash);
+    dmPlatform::ClampWindowPlacement(&m_Window);
+    EXPECT_EQ(1, g_Enumerations);
+}
 
 // Verifies the native backend can reopen a version-one state file written by the GLFW player.
 TEST_F(WindowPlacementDpiTest, LegacyWin32State)

@@ -53,9 +53,9 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
     private void ensureBuildProject() throws Exception {
         // We need to build some dummy data
         addImage("/test.png", 16, 16);
-        String src = "images: {" +
-                "  image: \"/test.png\"" +
-                "}";
+        String src = "images: {"
+                + "  image: \"/test.png\""
+                + "}";
         build("/test.atlas", src);
     }
 
@@ -117,9 +117,9 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
     @Test
     public void testMissingCompressorIsBuildErrorBeforeCache() throws Exception {
         String path = "/test.texture_profiles";
-        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false " +
-                "formats { format: TEXTURE_FORMAT_RGBA compressor: \"MISSING_COMPRESSOR\" " +
-                "compressor_preset: \"UNCOMPRESSED\" } } }";
+        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false "
+                + "formats { format: TEXTURE_FORMAT_RGBA compressor: \"MISSING_COMPRESSOR\" "
+                + "compressor_preset: \"UNCOMPRESSED\" } } }";
         getProject().setOption("texture-compression", "false");
         assertNotNull(getMessage(build(path, source), Graphics.TextureProfiles.class));
 
@@ -138,9 +138,9 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
     public void testMissingPresetIsProfileBuildError() throws Exception {
         getProject().setOption("texture-compression", "true");
         String path = "/test.texture_profiles";
-        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false " +
-                "formats { format: TEXTURE_FORMAT_RGBA compressor: \"BasisU\" " +
-                "compressor_preset: \"MISSING_PRESET\" } } }";
+        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false "
+                + "formats { format: TEXTURE_FORMAT_RGBA compressor: \"BasisU\" "
+                + "compressor_preset: \"MISSING_PRESET\" } } }";
         try {
             build(path, source);
             fail("Expected a missing preset build error");
@@ -155,11 +155,11 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
     public void testCompressionValidationIgnoresInactivePlatforms() throws Exception {
         getProject().setOption("texture-compression", "true");
         getProject().setOption("platform", "x86_64-linux");
-        String source = "profiles { name: \"Default\" " +
-                "platforms { os: OS_ID_GENERIC mipmaps: false formats { format: TEXTURE_FORMAT_RGBA " +
-                "compressor: \"Uncompressed\" compressor_preset: \"UNCOMPRESSED\" } } " +
-                "platforms { os: OS_ID_WINDOWS mipmaps: false formats { format: TEXTURE_FORMAT_RGBA " +
-                "compressor: \"MISSING_COMPRESSOR\" compressor_preset: \"MISSING_PRESET\" } } }";
+        String source = "profiles { name: \"Default\" "
+                + "platforms { os: OS_ID_GENERIC mipmaps: false formats { format: TEXTURE_FORMAT_RGBA "
+                + "compressor: \"Uncompressed\" compressor_preset: \"UNCOMPRESSED\" } } "
+                + "platforms { os: OS_ID_WINDOWS mipmaps: false formats { format: TEXTURE_FORMAT_RGBA "
+                + "compressor: \"MISSING_COMPRESSOR\" compressor_preset: \"MISSING_PRESET\" } } }";
         Graphics.TextureProfiles profiles = getMessage(build("/test.texture_profiles", source), Graphics.TextureProfiles.class);
         assertEquals(1, profiles.getProfiles(0).getPlatformsCount());
         assertEquals(Graphics.PlatformProfile.OS.OS_ID_GENERIC, profiles.getProfiles(0).getPlatforms(0).getOs());
@@ -169,9 +169,9 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
     @Test
     public void testCompressionValidationAcceptsLegacyProfiles() throws Exception {
         getProject().setOption("texture-compression", "true");
-        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false " +
-                "formats { format: TEXTURE_FORMAT_RGBA compression_type: COMPRESSION_TYPE_BASIS_UASTC " +
-                "compression_level: BEST } } }";
+        String source = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false "
+                + "formats { format: TEXTURE_FORMAT_RGBA compression_type: COMPRESSION_TYPE_BASIS_UASTC "
+                + "compression_level: BEST } } }";
         Graphics.TextureProfiles profiles = getMessage(build("/test.texture_profiles", source), Graphics.TextureProfiles.class);
         Graphics.TextureFormatAlternative format = profiles.getProfiles(0).getPlatforms(0).getFormats(0);
         assertEquals("", format.getCompressor());
@@ -187,14 +187,14 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
         TextureCompressorPreset presetOne = TextureCompression.getPreset("PresetOne");
         assertNotNull(presetOne);
 
-        assert(presetOne.getOptionInt("test_int") == 7);
-        assert(presetOne.getOptionFloat("test_float") == 42.0);
-        assert(presetOne.getOptionString("test_string").equals("test_preset_one"));
+        assert (presetOne.getOptionInt("test_int") == 7);
+        assert (presetOne.getOptionFloat("test_float") == 42.0);
+        assert (presetOne.getOptionString("test_string").equals("test_preset_one"));
 
         TextureCompressorPreset presetTwo = TextureCompression.getPreset("PresetTwo");
-        assert(presetTwo.getOptionInt("test_int") == 1337);
-        assert(presetTwo.getOptionFloat("test_float") == 999.0);
-        assert(presetTwo.getOptionString("test_string").equals("test_preset_two"));
+        assert (presetTwo.getOptionInt("test_int") == 1337);
+        assert (presetTwo.getOptionFloat("test_float") == 999.0);
+        assert (presetTwo.getOptionString("test_string").equals("test_preset_two"));
     }
 
     @Test
@@ -234,6 +234,6 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
         TextureCompression.registerCompressor(testCompressor);
         ensureBuildProject();
 
-        assert(TestTextureCompressor.didRun);
+        assert (TestTextureCompressor.didRun);
     }
 }

@@ -517,16 +517,12 @@
        :id ::debugger-connection-error
        :message (localization/message "notification.debug-view.connect-failed.error" {"error" error-text})})))
 
-(defn- latest-target [target]
-  (or (coll/first-where #(= (:id target) (:id %)) (targets/all-launched-targets))
-      target))
-
 (defn- connect-debugger!
   [debug-view project target stop-on-entry]
   (let [workspace (project/workspace project)
         resolve-port
         (fn resolve-port []
-          (let [target (latest-target target)]
+          (let [target (targets/latest target)]
             (or (:debugger-port target)
                 (when (targets/remote-target? target)
                   (engine/debugger-port target)))))
@@ -704,7 +700,7 @@
     (current-session debug-view evaluation-context))
   (run [debug-view]
     (let [session (current-session debug-view)
-          target (latest-target (:target @session))]
+          target (targets/latest (:target @session))]
       (g/transact
         {:undoable false}
         (g/set-property debug-view :pending-debugger-start nil))

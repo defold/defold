@@ -23,58 +23,58 @@ import com.dynamo.bob.logging.LogHelper;
  */
 public class Logger extends java.util.logging.Logger {
 
-	protected Logger(String name, String resourceBundleName) {
-		super(name, resourceBundleName);
-	}
+    protected Logger(String name, String resourceBundleName) {
+        super(name, resourceBundleName);
+    }
 
-	public static Logger getLogger(String name) {
-		Logger logger = new Logger(name, null);
-		LogHelper.configureLogger(logger);
-		return logger;
-	}
+    public static Logger getLogger(String name) {
+        Logger logger = new Logger(name, null);
+        LogHelper.configureLogger(logger);
+        return logger;
+    }
 
-	public static Logger getLogger(String name, String resourceBundleName) {
-		Logger logger = new Logger(name, resourceBundleName);
-		LogHelper.configureLogger(logger);
-		return logger;
-	}
+    public static Logger getLogger(String name, String resourceBundleName) {
+        Logger logger = new Logger(name, resourceBundleName);
+        LogHelper.configureLogger(logger);
+        return logger;
+    }
 
-	public void severe(String message, Throwable t) {
-		super.log(Level.SEVERE, message, t);
-	}
+    public void severe(String message, Throwable t) {
+        super.log(Level.SEVERE, message, t);
+    }
 
-	public void severe(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.SEVERE, message, v);
-	}
+    public void severe(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.SEVERE, message, v);
+    }
 
-	public void warning(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.WARNING, message, v);
-	}
+    public void warning(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.WARNING, message, v);
+    }
 
-	public void config(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.CONFIG, message, v);
-	}
+    public void config(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.CONFIG, message, v);
+    }
 
-	public void info(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.INFO, message, v);
-	}
+    public void info(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.INFO, message, v);
+    }
 
-	public void fine(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.FINE, message, v);
-	}
+    public void fine(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.FINE, message, v);
+    }
 
-	public void finer(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.FINER, message, v);
-	}
+    public void finer(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.FINER, message, v);
+    }
 
-	public void finest(String message, Object... args) {
-		Object[] v = args;
-		super.log(Level.FINEST, message, v);
-	}
+    public void finest(String message, Object... args) {
+        Object[] v = args;
+        super.log(Level.FINEST, message, v);
+    }
 }

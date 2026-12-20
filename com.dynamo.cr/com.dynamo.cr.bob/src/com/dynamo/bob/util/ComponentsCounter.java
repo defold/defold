@@ -93,20 +93,19 @@ public class ComponentsCounter {
 
         public void add(Storage storage) {
             Map<String, Integer> comps = storage.get();
-            for (Map.Entry<String,Integer> entry : comps.entrySet()) {
+            for (Map.Entry<String, Integer> entry : comps.entrySet()) {
                 add(entry.getKey(), entry.getValue());
             }
         }
 
         public void add(Storage storage, Integer count) {
             Map<String, Integer> comps = storage.get();
-            for (Map.Entry<String,Integer> entry : comps.entrySet()) {
+            for (Map.Entry<String, Integer> entry : comps.entrySet()) {
                 Integer value = entry.getValue();
                 // We can't multiply or sum DYNAMIC_VALUE, just set it
                 if (count.equals(DYNAMIC_VALUE) || value.equals(DYNAMIC_VALUE)) {
                     value = DYNAMIC_VALUE;
-                }
-                else {
+                } else {
                     value *= count;
                 }
                 add(entry.getKey(), value);
@@ -151,8 +150,7 @@ public class ComponentsCounter {
         if (type.charAt(0) == '.') {
             type = type.substring(1);
         }
-        if (compiled)
-        {
+        if (compiled) {
             type = type.substring(0, type.length() - 1);
         }
         return type.equals("factory") || type.equals("collectionfactory");
@@ -168,30 +166,31 @@ public class ComponentsCounter {
         }
         return null;
     }
+
     private static Map.Entry<String, Boolean> getCounterNameAndPrototypeInfo(String type, IResource resource, byte[] resourceContent) throws IOException, CompileExceptionError {
         if (type.equals("factory")) {
             FactoryDesc.Builder factoryDesc = FactoryDesc.newBuilder();
             ProtoUtil.merge(resource, resourceContent, factoryDesc);
             Boolean isDynamic = factoryDesc.getDynamicPrototype();
             String counterName = ResourceUtil.minifyPathAndReplaceExt(factoryDesc.getPrototype(), ".go", EXT_GO);
-            Map.Entry<String,Boolean> entry = new AbstractMap.SimpleEntry<String, Boolean>(counterName, isDynamic);
+            Map.Entry<String, Boolean> entry = new AbstractMap.SimpleEntry<String, Boolean>(counterName, isDynamic);
             return entry;
         } else if (type.equals("collectionfactory")) {
             CollectionFactoryDesc.Builder factoryDesc = CollectionFactoryDesc.newBuilder();
             ProtoUtil.merge(resource, resourceContent, factoryDesc);
             Boolean isDynamic = factoryDesc.getDynamicPrototype();
             String counterName = ResourceUtil.minifyPathAndReplaceExt(factoryDesc.getPrototype(), ".collection", EXT_COL);
-            Map.Entry<String,Boolean> entry = new AbstractMap.SimpleEntry<String, Boolean>(counterName, isDynamic);
+            Map.Entry<String, Boolean> entry = new AbstractMap.SimpleEntry<String, Boolean>(counterName, isDynamic);
             return entry;
         }
         return null;
     }
 
     public static Boolean ifStaticFactoryAddProtoAsInput(EmbeddedComponentDesc ec,
-                                                         IResource genResource,
-                                                         byte[] genResourceContent,
-                                                         TaskBuilder taskBuilder,
-                                                         IResource input) throws IOException, CompileExceptionError {
+            IResource genResource,
+            byte[] genResourceContent,
+            TaskBuilder taskBuilder,
+            IResource input) throws IOException, CompileExceptionError {
         Map.Entry<String, Boolean> info = getCounterNameAndPrototypeInfo(ec.getType(), genResource, genResourceContent);
         if (info != null) {
             Boolean isStatic = !info.getValue();
@@ -204,8 +203,8 @@ public class ComponentsCounter {
     }
 
     public static Boolean ifStaticFactoryAddProtoAsInput(ComponentDesc cd, TaskBuilder taskBuilder,
-        IResource input, Project project) throws IOException, CompileExceptionError {
-        
+            IResource input, Project project) throws IOException, CompileExceptionError {
+
         String comp = cd.getComponent();
         String type = FilenameUtils.getExtension(comp);
         if (ComponentsCounter.isFactoryType(type, false)) {
@@ -234,13 +233,12 @@ public class ComponentsCounter {
     }
 
     public static void sumInputs(Storage targetStorage, List<IResource> inputs, Integer count) throws IOException, CompileExceptionError  {
-        for (IResource res :  inputs) {
+        for (IResource res : inputs) {
             if (isCompCounterStorage(res.getPath())) {
                 Storage inputStorage = Storage.load(res);
                 if (inputStorage.isDynamic()) {
                     targetStorage.makeDynamic();
-                }
-                else {
+                } else {
                     targetStorage.add(inputStorage, count);
                 }
             }
@@ -248,14 +246,13 @@ public class ComponentsCounter {
     }
 
     public static void sumInputs(Storage targetStorage, List<IResource> inputs,
-        Map<IResource, Integer> compCounterInputsCount) throws IOException, CompileExceptionError  {
-        for (IResource res :  inputs) {
+            Map<IResource, Integer> compCounterInputsCount) throws IOException, CompileExceptionError  {
+        for (IResource res : inputs) {
             if (isCompCounterStorage(res.getPath())) {
                 Storage inputStorage = Storage.load(res);
                 if (inputStorage.isDynamic()) {
                     targetStorage.makeDynamic();
-                }
-                else {
+                } else {
                     targetStorage.add(inputStorage, compCounterInputsCount.getOrDefault(res, 0));
                 }
             }

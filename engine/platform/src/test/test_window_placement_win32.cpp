@@ -12,16 +12,27 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "test_window_placement_native.h"
+#include "test_window_placement_fixture.h"
 #include "../win32/window_win32.h"
-#include <jc_test/jc_test.h>
-#include <GL/gl.h>
 
 namespace dmWindowTest
 {
     const char* Backend()
     {
         return "win32";
+    }
+
+    WindowsGraphicsApi GraphicsApi()
+    {
+        return WINDOW_GRAPHICS_API_DIRECTX;
+    }
+
+    void CheckNativeWindowId(HWindow window, dmPlatform::NativeWindowId identity)
+    {
+        ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_WIN32, identity.m_Type);
+        HWND hwnd = (HWND)(uintptr_t)identity.m_Id;
+        ASSERT_EQ(dmPlatform::GetWindowsHWND(window), hwnd);
+        ASSERT_TRUE(IsWindow(hwnd));
     }
 
     void Position(HWindow window, int* x, int* y)
@@ -100,111 +111,6 @@ static void CountResize(void* data, uint32_t, uint32_t)
     ++*(unsigned*)data;
 }
 
-// WebGPU clients must receive an HWND without requiring a graphics context.
-TEST(Win32Desktop, WebGPUOpensWindow)
-{
-    HWindow window = dmPlatform::NewWindow();
-    ASSERT_NE((HWindow)0, window);
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_WEBGPU;
-    params.m_Hidden = true;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-    EXPECT_NE((HWND)0, dmPlatform::GetWindowsHWND(window));
-    EXPECT_EQ((HGLRC)0, window->m_Context);
-    dmPlatform::DeleteWindow(window);
-}
-
-static bool HasANGLE()
-{
-    HMODULE egl = LoadLibraryW(L"libEGL.dll");
-    HMODULE gles = LoadLibraryW(L"libGLESv2.dll");
-    if (egl)
-    {
-        FreeLibrary(egl);
-    }
-
-    if (gles)
-    {
-        FreeLibrary(gles);
-    }
-
-    return egl && gles;
-}
-
-// OpenGL ES must create a current ANGLE context that can resolve GL calls and draw.
-TEST(Win32Desktop, OpenGLESContextRenders)
-{
-    if (!HasANGLE())
-    {
-        SKIP();
-    }
-
-    HWindow window = dmPlatform::NewWindow();
-    ASSERT_NE((HWindow)0, window);
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
-    params.m_Hidden = true;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-    EXPECT_NE((HWND)0, dmPlatform::GetWindowsHWND(window));
-    EXPECT_EQ((HGLRC)0, window->m_Context);
-    typedef void (APIENTRY* ClearColorFn)(GLfloat, GLfloat, GLfloat, GLfloat);
-    typedef void (APIENTRY* ClearFn)(GLbitfield);
-    typedef void (APIENTRY* ReadPixelsFn)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
-    ClearColorFn clear_color = (ClearColorFn)dmPlatform::GetProcAddress(window, "glClearColor");
-    ClearFn clear = (ClearFn)dmPlatform::GetProcAddress(window, "glClear");
-    ReadPixelsFn read_pixels = (ReadPixelsFn)dmPlatform::GetProcAddress(window, "glReadPixels");
-    ASSERT_NE((ClearColorFn)0, clear_color);
-    ASSERT_NE((ClearFn)0, clear);
-    ASSERT_NE((ReadPixelsFn)0, read_pixels);
-    clear_color(1, 0, 0, 1);
-    clear(GL_COLOR_BUFFER_BIT);
-    GLubyte pixel[4] = {};
-    read_pixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-    EXPECT_EQ(255u, pixel[0]);
-    EXPECT_EQ(0u, pixel[1]);
-    EXPECT_EQ(0u, pixel[2]);
-    EXPECT_EQ(255u, pixel[3]);
-    dmPlatform::SwapBuffers(window);
-    dmPlatform::DeleteWindow(window);
-}
-
-// An oversized MSAA request must keep a supported sample count and report the actual EGL framebuffer.
-TEST(Win32Desktop, OpenGLESMultisampleFallback)
-{
-    if (!HasANGLE())
-    {
-        SKIP();
-    }
-
-    HWindow window = dmPlatform::NewWindow();
-    ASSERT_NE((HWindow)0, window);
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
-    params.m_Hidden = true;
-    const uint32_t requests[] = { 1, 4, 1024, 0 };
-    GLint samples[DM_ARRAY_SIZE(requests)] = {};
-    for (unsigned i = 0; i < DM_ARRAY_SIZE(requests); ++i)
-    {
-        params.m_Samples = requests[i];
-        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-        typedef void (APIENTRY* GetIntegerFn)(GLenum, GLint*);
-        GetIntegerFn get_integer = (GetIntegerFn)dmPlatform::GetProcAddress(window, "glGetIntegerv");
-        ASSERT_NE((GetIntegerFn)0, get_integer);
-        get_integer(0x80A9, &samples[i]); // GL_SAMPLES
-        EXPECT_EQ(requests[i], dmPlatform::GetWindowStateParam(window, WINDOW_STATE_FSAA_SAMPLES));
-        EXPECT_EQ((uint32_t)(samples[i] > 1 ? samples[i] : 1), dmPlatform::GetWindowStateParam(window, WINDOW_STATE_SAMPLE_COUNT));
-        dmPlatform::CloseWindow(window);
-    }
-
-    EXPECT_GE(samples[1], samples[0]);
-    EXPECT_GE(samples[2], samples[1]);
-    EXPECT_LE(samples[3], samples[0]);
-    dmPlatform::DeleteWindow(window);
-}
-
 // A per-monitor v1 window must keep its title bar and borders at the monitor's DPI after a move.
 TEST(Win32Desktop, PerMonitorV1WindowFrame)
 {
@@ -258,7 +164,7 @@ TEST(Win32Desktop, PerMonitorV1WindowFrame)
     }
 }
 
-// DPI changes must notify once, including when the window retains its pixel dimensions.
+// DPI changes notify once, but only a change in pixel dimensions advances the resize generation.
 TEST(Win32Desktop, DpiResizeCallback)
 {
     for (int fullscreen = 0; fullscreen < 2; ++fullscreen)
@@ -277,16 +183,19 @@ TEST(Win32Desktop, DpiResizeCallback)
         RECT bounds;
         ASSERT_TRUE(GetWindowRect(hwnd, &bounds));
         UINT dpi = dmPlatform::GetDisplayScaleFactor(window) == 1.0f ? 144 : 96;
+        const uint32_t generation = dmPlatform::GetWindowResizeGeneration(window);
         count = 0;
         SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&bounds);
         EXPECT_EQ(1u, count);
         EXPECT_EQ(dpi / 96.0f, dmPlatform::GetDisplayScaleFactor(window));
+        EXPECT_EQ(generation, dmPlatform::GetWindowResizeGeneration(window));
         if (!fullscreen)
         {
             bounds.right += 64;
             dpi = dpi == 96 ? 144 : 96;
             SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&bounds);
             EXPECT_EQ(2u, count);
+            EXPECT_NE(generation, dmPlatform::GetWindowResizeGeneration(window));
         }
 
         dmPlatform::DeleteWindow(window);
@@ -454,4 +363,40 @@ TEST(Win32Desktop, CursorLockFollowsWindow)
     ASSERT_EQ(center.y, actual.y);
     ASSERT_EQ(x, after_x);
     ASSERT_EQ(y, after_y);
+}
+
+// Wallpaper and same-layout display notifications must preserve saved placement until a work-area change.
+TEST_F(WindowPlacementTest, OnlyWorkAreaSettingsClampPosition)
+{
+    OpenAndShow();
+    HWND hwnd = dmPlatform::GetWindowsHWND(m_Window);
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    ASSERT_TRUE(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+    const int x = monitor.rcWork.left - 64;
+    const int y = monitor.rcWork.top + 80;
+    SetPosition(x, y);
+
+    SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER, 0);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    int actual_x, actual_y;
+    dmWindowTest::Position(m_Window, &actual_x, &actual_y);
+    EXPECT_EQ(x, actual_x);
+    EXPECT_EQ(y, actual_y);
+
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    ASSERT_TRUE(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &mode));
+    SendMessageW(hwnd, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(mode.dmPelsWidth, mode.dmPelsHeight));
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    dmPlatform::WindowPlacement::State saved = {};
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
+    EXPECT_EQ(x, saved.m_Rect.m_X);
+    EXPECT_EQ(y, saved.m_Rect.m_Y);
+
+    SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+    dmPlatform::UpdateWindowPlacement(m_Window, true);
+    dmWindowTest::Position(m_Window, &actual_x, &actual_y);
+    EXPECT_GE(actual_x, monitor.rcWork.left);
+    EXPECT_EQ(y, actual_y);
 }
