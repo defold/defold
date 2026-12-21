@@ -1454,7 +1454,8 @@ TEST_F(Win32JoystickHandoff, PartialStartupEnumerationReversedUsers)
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 
-    // A's XInput user disappears before B's interface arrives.
+    // Only A's path is visible when its XInput user disappears.
+    g_RawInputDeviceCount = 2;
     g_Connected[3] = false;
     dmPlatform::Win32PollJoysticks(true, 6100);
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
