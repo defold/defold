@@ -567,6 +567,171 @@
                    (get-in (read-value "/other/embedded.collection") [:embedded-instances 0 :data :components 0 :scale])))
             (is (= [3.0 4.0 5.0] (get-in (read-value "/c.go") [:components 0 :scale])))))))))
 
+(defn- register-game-object-io! [workspace io-functions]
+  (let [resource-type (workspace/get-resource-type workspace "go")]
+    (g/transact
+      (workspace/register-resource-type workspace
+        (-> resource-type
+            (update :view-types #(mapv :id %))
+            (merge io-functions))))))
+
+;; A failed write of a defunloaded game object must remain retryable after the
+;; label has lost its legacy scale. A replacement must not inherit the retry.
+(deftest retry-defunloaded-migration-save-test
+  (doseq [operation [:save :upgrade :replace :delete]]
+    (testing (name operation)
+      (check-migration-project
+        :excluded
+        {"/shared.label" scaled-label
+         "/other/host.go" {:components [{:id "shared" :component "/shared.label"}]}}
+        (fn check-retry! [workspace project]
+          (let [host (test-util/resource workspace "/other/host.go")
+                label (test-util/resource workspace "/shared.label")
+                node-id (test-util/resource-node project host)
+                original (slurp host)
+                writes (atom 0)
+
+                write-fn
+                (:write-fn (workspace/get-resource-type workspace "go"))]
+            ;; Exercise the protobuf writer with an invalid scale twice.
+            (register-game-object-io!
+              workspace
+              {:write-fn (fn write-game-object [save-value]
+                           (write-fn (cond-> save-value
+                                       (<= (swap! writes inc) 2)
+                                       (assoc-in [:components 0 :scale] ["invalid"]))))})
+            (test-util/prop! (test-util/resource-node project label) :text "Edited")
+            (test-util/with-temp-dir! logs
+              (dotimes [_ 2]
+                (is (false? (save-with-log-directory! project project/dirty-save-data logs)))
+                (is (nil? (:scale (protobuf/read-map-without-defaults Label$LabelDesc label))))
+                (is (= original (slurp host)))
+                (test-util/clear-cached-save-data! project)
+                (is (= #{"/other/host.go"} (test-util/dirty-proj-paths project)))
+                (is (not (g/connected? (g/now) node-id :save-data project :save-data))))
+              (is (= 2 @writes))
+              (is (= 1 (count (.listFiles logs))))
+              (when-let [report (first (.listFiles logs))]
+                (let [contents (slurp report)]
+                  (is (string/includes? contents "Legacy scale: [2.0 3.0 4.0]"))
+                  (is (string/includes? contents "/other/host.go (Could not save)"))))
+              (case operation
+                (:save :upgrade)
+                (let [save-data-fn
+                      (if (= :save operation)
+                        project/dirty-save-data
+                        (partial project/upgraded-file-formats-save-data true))]
+                  ;; A retry must save the current graph, including any edits
+                  ;; made after the failed write.
+                  (when (= :save operation)
+                    (let [component
+                          (test-util/resource-outline-node-id project "/other/host.go" "shared")]
+                      (test-util/prop! component :scale [6.0 7.0 8.0])))
+                  (is (save-with-log-directory! project save-data-fn logs))
+                  (is (= (if (= :save operation) [6.0 7.0 8.0] [2.0 3.0 4.0])
+                         (get-in (protobuf/read-map-without-defaults GameObject$PrototypeDesc host)
+                                 [:components 0 :scale])))
+                  (is (not (g/connected? (g/now) node-id :save-data project :save-data))))
+
+                (:replace :delete)
+                (do
+                  (if (= :replace operation)
+                    (test-util/write-file-resource! workspace "/other/host.go" {})
+                    (fs/delete-file! (io/file host)))
+                  (workspace/resource-sync! workspace)
+                  (is (not= node-id (project/get-resource-node project "/other/host.go")))))
+              (is (coll/empty? (test-util/dirty-proj-paths project)))
+              (is (coll/empty? (g/inputs (g/now) project :pending-migration-save-data)))
+              (let [before @writes]
+                (test-util/prop! (test-util/resource-node project label) :text "Edited again")
+                (is (save-with-log-directory! project project/dirty-save-data logs))
+                (is (= before @writes)))
+              (is (= 1 (count (.listFiles logs)))))))))))
+
+;; Cascading label migrations must scan unrelated files only once per save.
+;; A later save must still discover references introduced outside the editor.
+(deftest cascading-migration-reads-test
+  (let [first-label {:id "first" :component "/first.label"}
+        second-label {:id "second" :component "/second.label"}
+        third-label {:id "third" :component "/third.label"}
+        last-label {:id "last" :component "/last.label"}]
+    (check-migration-project
+      :editable
+      {"/first.label" scaled-label
+       "/second.label" (assoc scaled-label :scale [3.0 4.0 5.0 0.0])
+       "/third.label" (assoc scaled-label :scale [4.0 5.0 6.0 0.0])
+       "/last.label" scaled-label
+       "/a.go" {:components [first-label second-label]}
+       "/b.go" {:components [second-label third-label]}
+       "/c.go" {:components [third-label]}
+       "/explicit.go" {:components [(assoc first-label :scale [8.0 8.0 8.0])]}
+       "/unrelated.go" {}}
+      (fn check-reads! [workspace project]
+        (let [reads (atom {})
+              read-fn (:read-fn (workspace/get-resource-type workspace "go"))
+              nodes (g/node-value project :nodes-by-resource-path)
+
+              saved-scales
+              (fn saved-scales [proj-path]
+                (let [game-object (test-util/resource workspace proj-path)]
+                  (mapv :scale (:components (protobuf/read-map-without-defaults GameObject$PrototypeDesc game-object)))))]
+          (register-game-object-io!
+            workspace
+            {:read-fn (fn read-game-object [read-opts resource input]
+                        (swap! reads update (resource/proj-path resource) (fnil inc 0))
+                        (read-fn read-opts resource input))})
+          (test-util/prop! (nodes "/first.label") :text "Edited")
+          (is (save-resources! project project/dirty-save-data))
+          (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]] (saved-scales "/a.go")))
+          (is (= [[3.0 4.0 5.0] [4.0 5.0 6.0]] (saved-scales "/b.go")))
+          (is (= [[4.0 5.0 6.0]] (saved-scales "/c.go")))
+          ;; Only matches first discovered in later passes need a second read.
+          (is (= 1 (@reads "/a.go")))
+          (is (= 2 (@reads "/b.go")))
+          (is (= 2 (@reads "/c.go")))
+          (doseq [proj-path ["/unrelated.go" "/explicit.go"]]
+            (is (= 1 (@reads proj-path)) proj-path)
+            (is (not (resource-node/loaded? (nodes proj-path))) proj-path))
+          (test-util/write-file-resource! workspace "/unrelated.go" {:components [last-label]})
+          (test-util/prop! (nodes "/last.label") :text "Edited")
+          (is (save-resources! project project/dirty-save-data))
+          (is (= 2 (@reads "/unrelated.go")))
+          (is (= [[2.0 3.0 4.0]] (saved-scales "/unrelated.go"))))))))
+
+;; A later pass must recheck newly relevant files on disk and rebuild the
+;; index if resource sync changed the set of references between loads.
+(deftest migration-scan-between-loads-test
+  (let [first-label {:id "first" :component "/first.label"}
+        second-label {:id "second" :component "/second.label"}]
+    (doseq [operation [:external-edit :resource-sync]]
+      (testing (name operation)
+        (test-util/with-temp-project-content
+          {"/first.label" scaled-label
+           "/second.label" scaled-label
+           "/first.go" {:components [first-label second-label]}
+           "/second.go" {:components [second-label]}
+           "/unrelated.go" {}}
+          (let [prepare!
+                (fn prepare! [migration-scan]
+                  (g/with-auto-evaluation-context evaluation-context
+                    (project/prepare-save-data! project evaluation-context project/dirty-save-data
+                                                progress/null-render-progress! migration-scan)))]
+            (test-util/prop! (test-util/resource-node project "/first.label") :text "Edited")
+            (let [{:keys [force-loaded-node-load-infos migration-scan]}
+                  (prepare! nil)]
+              (is (= #{"/first.go" "/second.label"}
+                     (coll/into-> force-loaded-node-load-infos #{}
+                       (map (comp resource/proj-path :resource)))))
+              (project/load-migration-referencers! project force-loaded-node-load-infos)
+              (test-util/write-file-resource! workspace "/second.go" {})
+              (when (= :resource-sync operation)
+                (test-util/write-file-resource! workspace "/unrelated.go" {:components [second-label]})
+                (workspace/resource-sync! workspace))
+              (let [next-loads
+                    (:force-loaded-node-load-infos (prepare! migration-scan))]
+                (is (= (if (= :resource-sync operation) ["/unrelated.go"] [])
+                       (mapv (comp resource/proj-path :resource) next-loads)))))))))))
+
 ;; Saving a migrated embedded game object must preserve script property
 ;; overrides on instances of defunloaded .go files in the same collection.
 (deftest save-defunloaded-collection-preserves-overrides-test

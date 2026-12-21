@@ -1446,59 +1446,129 @@
     (resource/read-only? resource) :read-only
     (g/defective? basis node-id) :load-error))
 
-(defn- migration-referencers [project migration-info-by-proj-path {:keys [basis-ref] :as evaluation-context}]
+(defn- current-migration-scan
+  [previous-scan workspace migration-proj-paths {:keys [basis-ref] :as evaluation-context}]
+  (let [resource-snapshot
+        (g/raw-property-value @basis-ref workspace :resource-snapshot)
+
+        {:keys [editable->type-ext->resource-type]}
+        (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)]
+    ;; Loading a batch can add migrations. If a migration disappeared or a
+    ;; resource sync changed the nodes or how proj-paths resolve, start over.
+    (if (and (identical? resource-snapshot (:resource-snapshot previous-scan))
+             (= editable->type-ext->resource-type (:editable->type-ext->resource-type previous-scan))
+             (set/subset? (:migration-proj-paths previous-scan) migration-proj-paths))
+      previous-scan
+      {:resource-snapshot resource-snapshot
+       :editable->type-ext->resource-type editable->type-ext->resource-type
+       :migration-proj-paths #{}
+       :scanned-referencer-exts #{}
+       :referencer-node-ids-by-prerequisite-proj-path {}
+       :referencers {}})))
+
+(defn- matching-migration-proj-paths
+  [read-opts migration-info-by-proj-path referenced-proj-paths node-id resource node-load-info evaluation-context]
+  ;; Several migrations may share one referencer. Only get its original
+  ;; source-value if a migration needs to inspect it.
+  (let [referencer-source-value
+        (delay
+          (or (:source-value node-load-info)
+              (g/node-value node-id :source-value evaluation-context)
+              ;; Non-editable nodes may have released the source-value.
+              (g/node-value node-id :non-materializing-save-value evaluation-context)))]
+    (coll/into-> referenced-proj-paths #{}
+      (filter (fn [proj-path]
+                (when-let [migration-info (migration-info-by-proj-path proj-path)]
+                  (if-let [referencer-needs-migration? (:referencer-needs-migration? migration-info)]
+                    (referencer-needs-migration? read-opts resource @referencer-source-value proj-path)
+                    true)))))))
+
+(defn- migration-referencers
+  [project migration-info-by-proj-path previous-scan {:keys [basis-ref] :as evaluation-context}]
   ;; A referencer that reads data from another resource during load-time
   ;; migration must declare that resource as an editor prerequisite.
   (let [selected-classifications #{:editor-prerequisite}
+        migration-proj-paths (coll/key-set migration-info-by-proj-path)
 
         resources
         (coll/into-> (coll/vals migration-info-by-proj-path) []
-          (map :resource))]
+          (map :resource))
+
+        workspace (resource/workspace (first resources))
+
+        {:keys [scanned-referencer-exts referencer-node-ids-by-prerequisite-proj-path] :as migration-scan}
+        (current-migration-scan previous-scan workspace migration-proj-paths evaluation-context)
+
+        ;; Suppose /a.go uses both /first.label and /second.label, while
+        ;; /b.go uses only /second.label. When migrating /first.label, we
+        ;; read both game objects but only need to load /a.go. Loading it
+        ;; can reveal that /second.label also has a legacy scale to migrate.
+        ;; The index tells us to read /b.go again on the next pass without
+        ;; rereading every other unopened game object.
+        newly-relevant-node-ids
+        (coll/into-> migration-proj-paths #{}
+          (remove (:migration-proj-paths migration-scan))
+          (mapcat referencer-node-ids-by-prerequisite-proj-path))
+
+        initial-result
+        (assoc migration-scan
+          :migration-proj-paths migration-proj-paths
+          :node-load-infos-by-node-id {})]
     (resource-node/reduce-referencer-candidates
       potential-dependencies/referencer-exts
       selected-classifications project resources evaluation-context
-      {:referencers {} :node-load-infos-by-node-id {}}
-      (fn [result node-id referencer-resource read-opts]
-        ;; Loaded nodes may have unsaved edits. For unopened files, even a
-        ;; successful search read can predate an external edit that added or
-        ;; removed a reference. Check the file before deciding whether to
-        ;; migrate it. Also try disk if a defective node cannot supply its
-        ;; dependencies. Skip candidates we still cannot read.
-        (let [loaded (resource-node/loaded? @basis-ref node-id)
+      initial-result
+      (fn [result node-id resource read-opts]
+        ;; Loading a batch can materialize referencers, and the user may
+        ;; have edited a loaded resource since the previous pass. Query
+        ;; loaded nodes on every pass so we see their current references.
+        ;; If a defective node cannot supply its dependency classifications,
+        ;; referenced-proj-paths returns nil. We can still read the file to
+        ;; identify which migrations to report as failed for that referencer.
+        (let [ext (resource/type-ext resource)
+              loaded (resource-node/loaded? @basis-ref node-id)
 
               referenced-proj-paths
               (when loaded
-                (resource-node/referenced-proj-paths selected-classifications node-id referencer-resource evaluation-context))
-
-              node-load-info
-              (when-not referenced-proj-paths
-                (read-node-load-info read-opts node-id referencer-resource))
-
-              referenced-proj-paths
-              (or referenced-proj-paths
-                  (dependency-classifications/select (:dependency-classifications node-load-info) selected-classifications))
-
-              ;; Only read the referencer's source-value if a matching
-              ;; migration needs to inspect it. Several migrations may share it.
-              referencer-source-value
-              (delay
-                (or (:source-value node-load-info)
-                    (g/node-value node-id :source-value evaluation-context)
-                    ;; Non-editable nodes may have released the source-value.
-                    (g/node-value node-id :non-materializing-save-value evaluation-context)))
-
-              proj-paths
-              (coll/into-> referenced-proj-paths #{}
-                (filter (fn [proj-path]
-                          (when-let [migration-info (migration-info-by-proj-path proj-path)]
-                            (if-let [referencer-needs-migration? (:referencer-needs-migration? migration-info)]
-                              (referencer-needs-migration? read-opts referencer-resource @referencer-source-value proj-path)
-                              true)))))]
-          (if (coll/empty? proj-paths)
+                (resource-node/referenced-proj-paths selected-classifications node-id resource evaluation-context))]
+          (if (and (nil? referenced-proj-paths)
+                   (contains? scanned-referencer-exts ext)
+                   (not (contains? newly-relevant-node-ids node-id)))
             result
-            (cond-> (assoc-in result [:referencers node-id] proj-paths)
-              (not (or loaded (migration-failure-reason @basis-ref node-id referencer-resource)))
-              (assoc-in [:node-load-infos-by-node-id node-id] node-load-info))))))))
+            (let [;; Project search can cache the source-value of an unopened
+                  ;; file on its shell node. An external edit before the next
+                  ;; resource sync can add or remove references, and migrating
+                  ;; the cached value could overwrite that edit. Read the file
+                  ;; directly both when building the index and when a later
+                  ;; pass selects it for a newly discovered migration.
+                  node-load-info
+                  (when-not referenced-proj-paths
+                    (read-node-load-info read-opts node-id resource))
+
+                  referenced-proj-paths
+                  (or referenced-proj-paths
+                      (dependency-classifications/select (:dependency-classifications node-load-info) selected-classifications))
+
+                  ;; Index other prerequisites without retaining potentially
+                  ;; large source-values for the duration of the save.
+                  result
+                  (cond-> (update result :scanned-referencer-exts conj ext)
+                    node-load-info
+                    (update :referencer-node-ids-by-prerequisite-proj-path
+                            (fn [index]
+                              (coll/reduce-> referenced-proj-paths index
+                                (remove migration-proj-paths)
+                                (fn [index proj-path]
+                                  (update index proj-path coll/conj-set node-id))))))
+
+                  proj-paths
+                  (matching-migration-proj-paths read-opts migration-info-by-proj-path referenced-proj-paths
+                                                 node-id resource node-load-info evaluation-context)]
+              (if (coll/empty? proj-paths)
+                (update result :referencers dissoc node-id)
+                (cond-> (assoc-in result [:referencers node-id] proj-paths)
+                  (not (or loaded (migration-failure-reason @basis-ref node-id resource)))
+                  (assoc-in [:node-load-infos-by-node-id node-id] node-load-info))))))))))
 
 (defn- migration-source-value [node-id resource resource-type evaluation-context]
   (if (resource/editable? resource)
@@ -1595,8 +1665,9 @@
                 result
 
                 :else
-                ;; Defunloaded nodes stay disconnected from automatic saves.
-                ;; Include their migration changes for this save only.
+                ;; Defunloaded nodes have no automatic save connection.
+                ;; Include their migration changes here. Only a failed write
+                ;; needs a temporary connection for subsequent saves.
                 (let [save-data
                       (g/node-value node-id :save-data evaluation-context)]
                   (cond
@@ -1643,21 +1714,48 @@
             (map (comp resource/proj-path :resource)))]
       (select-keys (:failed-migrations result) written-proj-paths))))
 
+(defn pending-migration-save-tx-data
+  "Tracks failed writes of defunloaded referencers until they are saved.
+
+  Run on the system thread in the transaction that updates disk state.
+  Connect the node's current save-data so that retries include later edits
+  and the editor still prompts to save when closing the project."
+  [basis {:keys [failed-defunloaded-referencers written-disk-states-by-node-id]} endpoint-invalidated-since-snapshot?]
+  (let [project (get-project basis)]
+    [(coll/into-> failed-defunloaded-referencers :eduction
+       (keep (fn [{:keys [node-id resource]}]
+               (when (and (= resource (resource-node/as-resource basis node-id))
+                          (not (g/defective? basis node-id))
+                          (not (g/connected? basis node-id :save-data project :pending-migration-save-data)))
+                 (g/connect node-id :save-data project :pending-migration-save-data)))))
+     (coll/into-> (g/inputs basis project :pending-migration-save-data) :eduction
+       (keep (fn [arc]
+               (let [node-id (gt/source-id arc)]
+                 (when (and (contains? written-disk-states-by-node-id node-id)
+                            (not (endpoint-invalidated-since-snapshot? (g/endpoint node-id :save-data))))
+                   (g/disconnect node-id :save-data project :pending-migration-save-data))))))]))
+
 (defn prepare-save-data!
   "Plans cross-file migrations before writing any files.
+
+  On the first call for each save operation, pass nil as the migration-scan
+  argument. This starts a fresh index of editor prerequisites if the save
+  requires any migrations. Reuse the index only between passes of the same
+  save operation, since files may change on disk between saves.
 
   Returns a map with one of two results.
 
   :force-loaded-node-load-infos contains the node-load-infos read for
   unopened referencers and their prerequisites. Pass them to
   load-migration-referencers! on the system thread, then call prepare-save-data!
-  again with a fresh evaluation-context before writing any files.
+  again with a fresh evaluation-context and the returned :migration-scan
+  as the last argument. Repeat until the result contains :save-datas.
 
   :save-datas contains the save-data entries in write order or an error from
   save-data-fn. When there are pending migrations, pass the returned map
   and the post-save-actions to failed-migrations to combine failures found
   during preparation with individual write errors."
-  [project evaluation-context save-data-fn render-progress!]
+  [project evaluation-context save-data-fn render-progress! migration-scan]
   (let [save-datas
         (save-data-with-progress project evaluation-context save-data-fn render-progress!)
 
@@ -1667,13 +1765,14 @@
             (keep #(pending-migration-info % evaluation-context))))]
     (if (coll/empty? migration-info-by-proj-path)
       {:save-datas save-datas}
-      (let [{:keys [referencers node-load-infos-by-node-id]}
-            (migration-referencers project migration-info-by-proj-path evaluation-context)]
+      (let [{:keys [referencers node-load-infos-by-node-id] :as migration-scan}
+            (migration-referencers project migration-info-by-proj-path migration-scan evaluation-context)]
         (if (coll/empty? node-load-infos-by-node-id)
           (finalize-migration-save-data save-datas migration-info-by-proj-path referencers evaluation-context)
           ;; Loading a referencer can migrate another prerequisite. The next
           ;; save snapshot will include those migrations as well.
-          {:force-loaded-node-load-infos
+          {:migration-scan (dissoc migration-scan :node-load-infos-by-node-id)
+           :force-loaded-node-load-infos
            (forced-migration-node-load-infos project node-load-infos-by-node-id evaluation-context)})))))
 
 (defn make-count-progress-steps-tracer [watched-label ^AtomicLong step-count]
@@ -1956,7 +2055,11 @@
                             ;; Reloaded targets have already reestablished their
                             ;; incoming arcs.
                             (keep (fn [[source-label [target-node target-label]]]
-                                    (when (g/node-by-id basis target-node)
+                                    ;; Only the original node holds the unsaved
+                                    ;; migration. Never retry a replacement.
+                                    (when (and (not (and (= project target-node)
+                                                         (= :pending-migration-save-data target-label)))
+                                               (g/node-by-id basis target-node))
                                       (g/connect source-node source-label target-node target-label)))))))
                       (:transfer-outgoing-arcs plan)))))
 
@@ -2042,7 +2145,9 @@
               (for [node-id (:mark-deleted plan)]
                 (let [resource (resource-node/resource basis node-id)
                       flaw (make-file-not-found-error node-id resource)]
-                  (g/mark-defective node-id flaw))))))
+                  [(when (g/connected? basis node-id :save-data project :pending-migration-save-data)
+                     (g/disconnect node-id :save-data project :pending-migration-save-data))
+                   (g/mark-defective node-id flaw)])))))
 
         ;; restore overridden properties.
         (du/measuring process-metrics :restore-overridden-properties
@@ -2266,6 +2371,7 @@
   (input all-selected-node-outlines g/Any :array :substitute gu/array-subst-remove-errors)
   (input resources g/Any)
   (input save-data g/Any :array :substitute gu/array-subst-remove-errors)
+  (input pending-migration-save-data g/Any :array :substitute gu/array-subst-remove-errors)
   (input node-id+resources g/Any :array :cascade-delete)
   (input settings g/Any :substitute nil)
   (input display-profiles g/Any)
@@ -2329,7 +2435,10 @@
                 #(filterv (comp selected-node-id-set first) %)
                 all-sub-selections))))
   (output nodes-by-resource-path g/Any :cached (g/fnk [node-id+resources] (make-resource-nodes-by-proj-path-map node-id+resources)))
-  (output save-data g/Any :cached (g/fnk [save-data] (filterv :save-value save-data)))
+  (output save-data g/Any :cached
+          (g/fnk [save-data pending-migration-save-data]
+            (coll/into-> pending-migration-save-data (filterv :save-value save-data)
+              (filter :dirty))))
   (output dirty-save-data g/Any :cached (g/fnk [save-data]
                                           (filterv (fn [save-data]
                                                      (and (:dirty save-data)
@@ -2587,7 +2696,8 @@
                      (filter output-cached?)
                      (map #(g/endpoint node-id %))
                      [:save-data :save-value]))))))
-         (g/inputs basis project :save-data))))
+         (e/concat (g/inputs basis project :save-data)
+                   (g/inputs basis project :pending-migration-save-data)))))
 
 (defn clear-cached-save-data! [project]
   (g/invalidate-outputs!

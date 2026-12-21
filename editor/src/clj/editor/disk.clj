@@ -171,7 +171,8 @@
         {:keys [basis outputs-modified]}
         (g/transact
           {:undoable false}
-          [(cond
+          [(project/pending-migration-save-tx-data (g/now) post-save-actions endpoint-invalidated-since-snapshot?)
+           (cond
              (coll/not-empty save-errors)
              (notifications/show (workspace/notifications workspace) (save-error-notification save-errors))
 
@@ -334,7 +335,7 @@
   Commit the returned evaluation-context and process the post-save-actions
   on the system thread."
   [project save-data-fn render-progress! localization]
-  (loop []
+  (loop [migration-scan nil]
     (let [evaluation-context (g/make-evaluation-context)
 
           result
@@ -343,29 +344,40 @@
                   (g/evaluation-context-invalidate-counters evaluation-context)
 
                   {:keys [force-loaded-node-load-infos save-datas] :as prepared-save-data}
-                  (project/prepare-save-data! project evaluation-context save-data-fn render-progress!)]
+                  (project/prepare-save-data! project evaluation-context save-data-fn render-progress! migration-scan)]
               (if force-loaded-node-load-infos
                 (ui/run-now
                   ;; The bulk loader commits a live transaction. Start a fresh
                   ;; snapshot afterwards, including any newly dirty resources.
                   (project/update-system-cache-save-data! evaluation-context)
                   (project/load-migration-referencers! project force-loaded-node-load-infos)
-                  nil)
+                  (select-keys prepared-save-data [:migration-scan]))
                 (let [post-save-actions
                       (write-save-data-to-disk! save-datas snapshot-invalidate-counters localization
                                                 {:render-progress! render-progress!})
 
                       failed-migrations
-                      (project/failed-migrations prepared-save-data post-save-actions)]
+                      (project/failed-migrations prepared-save-data post-save-actions)
+
+                      failed-defunloaded-referencers
+                      (filterv (fn [{:keys [node-id resource]}]
+                                 (and (not (resource/loaded? resource))
+                                      (contains? (:migration-referencers prepared-save-data) node-id)))
+                               (:save-errors post-save-actions))]
                   {:evaluation-context evaluation-context
                    :post-save-actions
                    (cond-> post-save-actions
+                     (coll/not-empty failed-defunloaded-referencers)
+                     (assoc :failed-defunloaded-referencers failed-defunloaded-referencers)
+
                      (coll/not-empty failed-migrations)
                      (assoc :migration-notification (report-failed-migrations! localization failed-migrations)))})))
             (catch Throwable error
               (g/close-evaluation-context! evaluation-context)
               (throw error)))]
-      (or result (recur)))))
+      (if-let [migration-scan (:migration-scan result)]
+        (recur migration-scan)
+        result))))
 
 (defn- start-save-job! [render-reload-progress! render-save-progress! save-data-fn project changes-view]
   {:pre [(ifn? render-reload-progress!)
