@@ -1560,6 +1560,29 @@ TEST_F(Win32JoystickHandoff, IdenticalPadsAtStartup)
     CheckIdenticalPadInputs(true);
 }
 
+// A controller can report capabilities before its first sample. Keep the two startup
+// interfaces together until both identical controllers have usable XInput samples.
+TEST_F(Win32JoystickHandoff, PendingSampleAtStartup)
+{
+    g_DirectDeviceCount = 2;
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 3;
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[0] = g_XInputProduct[3];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_StateResult[3] = ERROR_DEVICE_NOT_CONNECTED;
+    Open();
+    CheckIdenticalPadInputs(false);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    CheckIdenticalPadInputs(false);
+
+    g_StateResult[3] = ERROR_SUCCESS;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(true);
+}
+
 // A partial open must not publish the same controller twice or retire its working XInput slot.
 TEST_F(Win32JoystickHandoff, FailedDirectInputFallbackOpen)
 {

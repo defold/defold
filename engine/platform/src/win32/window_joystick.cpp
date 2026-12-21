@@ -574,9 +574,7 @@ namespace dmPlatform
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
             XInputUser& input = users[i];
-            // A user without a connected sample cannot take an existing player's interface.
-            if (input.m_Filtered || input.m_DirectSlot >= 0 ||
-                (input.m_Slot < 0 && (connected_only || !input.m_Name || input.m_StateResult == ERROR_DEVICE_NOT_CONNECTED)))
+            if (input.m_Filtered || input.m_DirectSlot >= 0 || (input.m_Slot < 0 && (connected_only || !input.m_Name)))
             {
                 continue;
             }
@@ -732,7 +730,15 @@ namespace dmPlatform
                 // A new sample could belong to the working pad, even if an old
                 // alias survived its owner. Let MatchActiveDevices decide.
                 bool active = CountActiveDirectInput(product) != 0;
-                XInputUser* owner = FindFilteredOwner(users, product, active);
+                // A new user's product ID alone cannot displace a live, confirmed pairing.
+                bool connected_only = active;
+                if (previous && previous->m_Confirmed && previous->m_Product == product)
+                {
+                    const XInputUser& current = users[previous - g_Joysticks.m_Aliases];
+                    connected_only |= current.m_Slot >= 0 && CanMatch(current, product);
+                }
+
+                XInputUser* owner = FindFilteredOwner(users, product, connected_only);
                 if (!owner)
                 {
                     continue;
