@@ -128,7 +128,15 @@ local function on_context_event(self, event_type)
         self.context_lost = false
         self.restores = self.restores + 1
         telemetry.emit("context.restored", { count = self.restores })
-        start_reload(self, "restored")
+        if self.hold_reload then
+            -- What a game can do before it reloads the resources, e.g. while it mounts its archives
+            render.set_render_target_size(self.runtime_rt, RT_SIZE, RT_SIZE)
+            self.float_rt = render.render_target("float_rt", {
+                [graphics.BUFFER_TYPE_COLOR0_BIT] = { format = graphics.TEXTURE_FORMAT_RGBA16F, width = 64, height = 64 }
+            })
+        else
+            start_reload(self, "restored")
+        end
     end
     publish_state(self)
 end
@@ -141,6 +149,9 @@ local function register_commands(self)
     telemetry.command("render.config", function(data)
         if data.reload_while_lost ~= nil then
             self.reload_while_lost = data.reload_while_lost
+        end
+        if data.hold_reload ~= nil then
+            self.hold_reload = data.hold_reload
         end
         if data.lose_at_progress ~= nil then
             self.lose_at_progress = data.lose_at_progress > 0 and data.lose_at_progress or nil
@@ -267,4 +278,10 @@ function update(self)
     render.draw(self.pred.text)
     render.disable_state(graphics.STATE_STENCIL_TEST)
     render.disable_state(graphics.STATE_BLEND)
+end
+
+function on_message(self, message_id, message)
+    if message_id == hash("release_reload") then
+        start_reload(self, "restored")
+    end
 end

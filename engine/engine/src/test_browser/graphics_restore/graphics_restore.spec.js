@@ -30,7 +30,8 @@ const CELL_BAD_FRACTION = 0;
 // Particles start from random seeds, so they differ between engine instances
 const RANDOM_CELLS = new Set(["particlefx", "gui_particlefx"]);
 // Runtime textures that the game deliberately doesn't upload again after a loss
-const NOT_REUPLOADED = new Set(["runtime_texture_control", "gui_new_texture.control"]);
+const NOT_REUPLOADED = new Set(["runtime_texture_control", "runtime_texture_filter", "gui_new_texture.control"]);
+const WEBGL_OBJECT_TABLES = ["buffers", "framebuffers", "programs", "renderbuffers", "shaders", "textures", "vaos"];
 const ADAPTER_FAMILY = { webgl2: "ADAPTER_FAMILY_OPENGL", webgl1: "ADAPTER_FAMILY_OPENGL", webgpu: "ADAPTER_FAMILY_WEBGPU" };
 const INSTALLED_RE = /Installed graphics device '(\w+)'/;
 // WebGL reports invalid calls, such as objects of the lost context used after the restore, and
@@ -237,12 +238,51 @@ class Game {
         return this.page.evaluate(() => window.testbed.restoreContext());
     }
 
-    // Loses the context and restores it; returns the finish data of the reload the restore started.
-    async loseAndRestore() {
+    // Loses the WebGL context inside the engine's next call of a function, or the next one with the text in an argument
+    loseInside(name, text = "") {
+        return this.page.evaluate(({ name, text }) => {
+            const canvas = document.getElementById("canvas");
+            const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+            gl[name] = function (...args) {
+                if (!gl.isContextLost() && args.some(arg => String(arg).includes(text))) {
+                    delete gl[name];
+                    window.testbed.loseContext();
+                }
+                return Object.getPrototypeOf(gl)[name].apply(gl, args);
+            };
+        }, { name, text });
+    }
+
+    async lateModels(load) {
+        const from = await this.eventCount();
+        await this.command("late_models", { load });
+        await this.waitEvent(load ? "late_models.loaded" : "late_models.unloaded", from);
+        await this.frames(5);
+    }
+
+    // A frame with the late models, which are unloaded again
+    async screenshotWithLateModels() {
+        const without = await this.screenshot();
+        await this.lateModels(true);
+        const before = await this.screenshot();
+        expect(this.differingCells(without, before), "cells of the late models").toEqual(["late_models"]);
+        await this.lateModels(false);
+        return before;
+    }
+
+    // The objects that Emscripten's WebGL bindings hold, by table
+    webglObjects() {
+        return this.page.evaluate(tables => Object.fromEntries(tables.map(t => [t, GL[t].filter(Boolean).length])), WEBGL_OBJECT_TABLES);
+    }
+
+    // Loses the context, runs whileLost and restores the context; returns the finish data of the reload
+    // the restore started.
+    async loseAndRestore(whileLost = async () => {}) {
         const before = await this.eventCount();
         await this.lose();
         await this.waitEvent("context.lost", before);
         await this.expectLost();
+        await whileLost();
         const lost = await this.eventCount();
         await this.restore();
         await this.waitEvent("context.restored", lost);
@@ -310,6 +350,20 @@ test("restores after repeated context losses", async ({ game }) => {
     await game.expectRestored(before, "after three losses");
 });
 
+// Each loss replaces the objects in the tables of Emscripten's WebGL bindings instead of adding to them. Guards
+// against tables that keep the objects of every lost context, or those created while the context was lost.
+test("keeps no WebGL objects of lost contexts", async ({ game, variant }) => {
+    test.skip(variant === "webgpu", "the tables belong to the WebGL bindings");
+    await game.freeze();
+    expectCompleteReload(await game.loseAndRestore());
+    const restored = await game.webglObjects();
+    for (const table of ["buffers", "programs", "shaders", "textures"])
+        expect(restored[table], `restored ${table}`).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++)
+        expectCompleteReload(await game.loseAndRestore(() => game.command("create_texture")));
+    expect(await game.webglObjects(), "WebGL objects after more losses").toEqual(restored);
+});
+
 // render.reload_resources() called while the context is lost fails with an error, and the reload
 // started by the restore still completes. Guards against a reload that runs on a lost context.
 test("rejects a reload while the context is lost", async ({ game }) => {
@@ -350,6 +404,68 @@ test("restores after a loss in the middle of a reload", async ({ game, page }) =
         .filter(e => e.name === "testbed.reload.finish" && e.data.id === id).length, { from, id: started.id });
     expect(finishes, "finish callbacks of the cancelled reload").toBe(0);
     await game.expectRestored(before, "after the loss during a reload");
+});
+
+// The game creates and resizes render targets after the restore, before it starts the reload some frames later, and
+// the engine uploads the pose texture of the skinned model meanwhile. Guards against a restored context that is
+// unusable until the reload, e.g. without its WebGL extensions.
+test("restores when the reload starts some frames after the restore", async ({ game }) => {
+    await game.freeze();
+    const before = await game.screenshot();
+    await game.command("render.config", { hold_reload: true });
+    const from = await game.eventCount();
+    await game.lose();
+    await game.waitEvent("context.lost", from);
+    await game.expectLost();
+    await game.restore();
+    await game.waitEvent("context.restored", from);
+    await game.frames(10);
+    await game.command("release_reload");
+    expectCompleteReload(await game.waitEvent("reload.finish", from, { source: "restored" }));
+    await game.frames(5);
+    await game.expectRestored(before, "after the delayed reload");
+});
+
+// A context lost while a program is created, before it compiled or while its uniforms are queried, leaves a program
+// that the restore completes. Guards against models that fail to load or miss their constants after such a loss.
+for (const name of ["compileShader", "getActiveUniform"]) {
+    test(`restores a program that was created during the loss, in ${name}`, async ({ game, variant }) => {
+        test.skip(variant === "webgpu", "loses the context inside a WebGL function");
+        await game.freeze();
+        const before = await game.screenshotWithLateModels();
+        const from = await game.eventCount();
+        await game.loseInside(name);
+        await game.lateModels(true);
+        await game.waitEvent("context.lost", from);
+        await game.expectLost();
+        await game.restore();
+        expectCompleteReload(await game.waitEvent("reload.finish", from, { source: "restored" }));
+        await game.frames(5);
+        await game.expectRestored(before, "after the loss during the creation");
+    });
+}
+
+// A material created from a program whose reload was interrupted by another loss gets its constants. Guards against
+// programs that stay without their uniforms until the next reload.
+test("restores a material that was created after a loss during the reload of its program", async ({ game, variant }) => {
+    test.skip(variant === "webgpu", "loses the context inside a WebGL function");
+    await game.freeze();
+    const before = await game.screenshotWithLateModels();
+    const from = await game.eventCount();
+    await game.lose();
+    await game.waitEvent("context.lost", from);
+    // cb_color is a constant of the program that one of the late models shares with the scene
+    await game.loseInside("shaderSource", "cb_color");
+    await game.restore();
+    const restored = (await game.waitEvent("context.restored", from)).count;
+    await game.waitEvent("context.lost", from, { count: restored + 1 });
+    await game.expectLost();
+    await game.lateModels(true);
+    const lost = await game.eventCount();
+    await game.restore();
+    expectCompleteReload(await game.waitEvent("reload.finish", lost, { source: "restored" }));
+    await game.frames(5);
+    await game.expectRestored(before, "after the loss during a program reload");
 });
 
 // sys.reboot() while the context is lost waits for the restore before it creates the new engine,

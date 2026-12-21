@@ -14,9 +14,14 @@ script calls `render.reload_resources()` when the context is restored.
 
 Each test compares the cells of the frame before the loss with the frame after the restore. Two
 runtime textures are never uploaded again by the game, so their cells must differ from the frame
-before the loss. The browser must also report the context as lost, which proves that the loss was
-real. The tests also fail on page errors, WebGL and WebGPU errors, resources the engine couldn't
-recreate, scene setup errors, and when the engine didn't install the graphics adapter of the variant.
+before the loss. One of them is drawn with two filters, so its sampler changes while it has no
+content. The browser must also report the context as lost, which proves that the loss was real. The
+tests also fail on page errors, WebGL and WebGPU errors, resources the engine couldn't recreate,
+scene setup errors, and when the engine didn't install the graphics adapter of the variant.
+
+`scenes/late.collection` is loaded only by the tests that create programs and materials around a
+loss. They lose the context inside a WebGL call of the engine, so the programs are created or
+reloaded only in part.
 
 | Variant | Bundle | Engine |
 |---|---|---|

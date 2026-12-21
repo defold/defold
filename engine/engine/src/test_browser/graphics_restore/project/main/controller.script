@@ -4,6 +4,7 @@ local telemetry = require "modules.telemetry"
 local layout = require "modules.layout"
 
 local SCENE_PROXY = "#scene_proxy"
+local LATE_PROXY = "#late_proxy"
 
 local function boot_info()
     return {
@@ -23,6 +24,18 @@ local function register_commands(self)
         msg.post(SCENE_PROXY, "set_time_step", { factor = data.on and 0 or 1, mode = 0 })
         self.frozen = data.on and true or false
         return { frozen = self.frozen, frame = telemetry.frame }
+    end)
+
+    -- The late models are not part of the scene, so their resources are created and released with the proxy.
+    telemetry.command("late_models", function(data)
+        msg.post(LATE_PROXY, data.load and "async_load" or "unload")
+        return { frame = telemetry.frame }
+    end)
+
+    -- Starts the reload that the render script held back; its own commands wait for its update
+    telemetry.command("release_reload", function(data)
+        msg.post("@render:", "release_reload")
+        return { frame = telemetry.frame }
     end)
 
     -- The engine reboots at the end of the frame; the new instance emits controller.init again.
@@ -53,7 +66,13 @@ function on_message(self, message_id, message, sender)
     if message_id == hash("proxy_loaded") then
         msg.post(sender, "init")
         msg.post(sender, "enable")
-        self.scene_loaded = true
-        telemetry.emit("scene.loaded", { frame = telemetry.frame })
+        if sender == msg.url(LATE_PROXY) then
+            telemetry.emit("late_models.loaded", { frame = telemetry.frame })
+        else
+            self.scene_loaded = true
+            telemetry.emit("scene.loaded", { frame = telemetry.frame })
+        end
+    elseif message_id == hash("proxy_unloaded") then
+        telemetry.emit("late_models.unloaded", { frame = telemetry.frame })
     end
 end

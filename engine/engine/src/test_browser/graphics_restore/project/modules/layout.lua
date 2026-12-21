@@ -31,6 +31,7 @@ M.cells = {
     runtime_texture_reupload = { 3, 2 },
     runtime_texture_control  = { 4, 2 },
     file_texture             = { 5, 2 },
+    runtime_texture_filter   = { 6, 2 },
 
     gui_box                  = { 0, 3 },
     gui_text                 = { 1, 3 },
@@ -38,6 +39,7 @@ M.cells = {
     gui_particlefx           = { 3, 3 },
     gui_new_texture          = { 4, 3 },
     gui_text_dynamic         = { 5, 3 },
+    late_models              = { 6, 3 },
 }
 
 -- World-space (bottom-left origin) centre of a cell

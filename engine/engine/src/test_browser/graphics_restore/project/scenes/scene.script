@@ -149,6 +149,12 @@ local function register_commands(self)
         publish(self)
         return { text = text, frame = telemetry.frame }
     end, "scene")
+
+    telemetry.command("create_texture", function(data)
+        self.textures_created = self.textures_created + 1
+        resource.create_texture("/restore_test/created_" .. self.textures_created .. ".texturec", texture_params(), self.tex_a_buffer)
+        return { created = self.textures_created }
+    end, "scene")
 end
 
 function init(self)
@@ -157,6 +163,7 @@ function init(self)
     self.reupload_errors = 0
     self.glyph_cursor = 1
     self.glyph_text = ""
+    self.textures_created = 0
     self.setup_errors = {}
 
     step(self, "p1_constants", function()
@@ -183,6 +190,8 @@ function init(self)
         local b = resource.create_texture(RT_B, texture_params(), rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_b))
         go.set("/rt_texture_a#model", "texture0", a)
         go.set("/rt_texture_b#model", "texture0", b)
+        -- Another filter on the same texture, so every frame changes its sampler
+        go.set("/rt_texture_b_linear#model", "texture0", b)
     end)
 
     -- The finish callback of render.reload_resources runs these hooks: re-upload the texture right

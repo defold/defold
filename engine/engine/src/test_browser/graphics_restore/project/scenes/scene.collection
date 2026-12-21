@@ -481,6 +481,26 @@ instances {
   }
 }
 instances {
+  id: "rt_texture_b_linear"
+  prototype: "/scenes/go/tex_quad_linear.go"
+  position {
+    x: 1040.0
+    y: 240.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 128
+    y: 128
+    z: 1
+  }
+}
+instances {
   id: "file_texture"
   prototype: "/scenes/go/gradient_quad.go"
   position {
