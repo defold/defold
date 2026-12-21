@@ -1434,7 +1434,6 @@ namespace dmGraphics
         context->m_ViewportChanged   = true;
         context->m_CullFaceChanged   = true;
         context->m_MSAASampleCount   = MetalGetClosestSampleCount(context->m_Device, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
-        context->m_BaseContext.m_BackbufferSampleCount = context->m_MSAASampleCount;
 
         SetupMainRenderTarget(context);
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;

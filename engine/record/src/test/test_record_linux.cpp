@@ -15,7 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <dmsdk/dlib/time.h>
-#include <dmsdk/graphics/graphics.h>
+#include <graphics/graphics.h>
 #include <wels/codec_api.h>
 #include <minimp4.h>
 #include <stdio.h>
@@ -42,10 +42,11 @@ namespace dmGraphics
     {
         return g_Height;
     }
-    Result ReadRenderTarget(HContext, HRenderTarget target, BufferType attachment, const ReadbackParams& params, void* buffer, uint32_t size)
+
+    Result ReadTexture(HContext, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t size)
     {
-        EXPECT_EQ(DM_RENDER_TARGET_BACKBUFFER, target);
-        EXPECT_EQ(BUFFER_TYPE_COLOR0_BIT, attachment);
+        EXPECT_EQ(DM_TEXTURE_BACKBUFFER, texture);
+        EXPECT_EQ(READBACK_ORIGIN_TOP_LEFT, params.m_Origin);
         EXPECT_EQ(0u, params.m_X);
         EXPECT_EQ(g_Height & 1u, params.m_Y);
         const uint32_t width = params.m_Width;

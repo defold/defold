@@ -18,7 +18,7 @@
 #include <dmsdk/dlib/dstrings.h>
 #include <dmsdk/dlib/thread.h>
 #include <dmsdk/dlib/time.h>
-#include <dmsdk/graphics/graphics.h>
+#include <graphics/graphics.h>
 #include <wels/codec_api.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -507,11 +507,11 @@ namespace dmRecord
         }
         frame->m_Time = now;
         dmGraphics::ReadbackParams params;
+        params.m_Origin = dmGraphics::READBACK_ORIGIN_TOP_LEFT;
         params.m_Width = width;
         params.m_Height = height;
         params.m_Y = recording->m_CaptureHeight - height; // Preserve the bottom-aligned I420 crop.
-        if (dmGraphics::ReadRenderTarget(recording->m_Context, dmGraphics::DM_RENDER_TARGET_BACKBUFFER,
-                                         dmGraphics::BUFFER_TYPE_COLOR0_BIT, params, frame->m_Pixels, bytes) != dmGraphics::RESULT_OK)
+        if (dmGraphics::ReadTexture(recording->m_Context, dmGraphics::DM_TEXTURE_BACKBUFFER, params, frame->m_Pixels, bytes) != dmGraphics::RESULT_OK)
         {
             Fail(recording, "failed to read the recording backbuffer");
             recording->m_Stop = true;

@@ -296,7 +296,6 @@ namespace dmGraphics
         uint64_t                           m_TextureFormatSupport;
         uint64_t                           m_ProgramVersion;
         HRenderTarget                      m_BoundRenderTarget;
-        uint32_t                           m_BackbufferSampleCount;
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;

@@ -74,6 +74,12 @@ namespace dmGraphics
     const static uint8_t DM_GRAPHICS_STATE_WRITE_B   = 0x4;
     const static uint8_t DM_GRAPHICS_STATE_WRITE_A   = 0x8;
 
+    // These aliases are resolved before any asset lookup. The window texture is
+    // borrowed and only valid for GetTextureInfo and ReadTexture.
+    static const HRenderTarget DM_RENDER_TARGET_BACKBUFFER      = 0;
+    static const HRenderTarget DM_RENDER_TARGET_CURRENTLY_BOUND = ~(HRenderTarget)0;
+    static const HTexture      DM_TEXTURE_BACKBUFFER            = MAX_ASSET_HANDLE_VALUE + 1;
+
     enum AdapterFamilyPriority
     {
         ADAPTER_FAMILY_PRIORITY_NULL     = 32,
@@ -542,7 +548,75 @@ namespace dmGraphics
     TextureFormat GetSupportedCompressionFormatForType(HContext context, TextureFormat format, uint32_t width, uint32_t height, TextureType type);
     TextureFormat GetSupportedCompressionFormat(HContext context, TextureFormat format, uint32_t width, uint32_t height);
     bool          GetAstcTextureFormat(const void* mem, uint32_t memsize, dmGraphics::TextureFormat* out);
+    uint32_t      GetTextureFormatBitsPerPixel(TextureFormat format);
+    // Size in bytes of a single image slice, compressed or not
+    uint32_t      GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
     uint16_t      GetTexturePageCount(HTexture texture);
+
+    struct TextureInfo
+    {
+        TextureType   m_Type;
+        TextureFormat m_Format;
+        uint32_t      m_UsageHintFlags;
+        uint16_t      m_Width;
+        uint16_t      m_Height;
+        uint16_t      m_Depth;
+        uint16_t      m_PageCount;
+        uint8_t       m_MipMapCount;
+    };
+
+    // The origin applies to both the crop and the order of the returned rows.
+    enum ReadbackOrigin
+    {
+        READBACK_ORIGIN_TEXTURE,  // Upload order. Row zero of a rendered image is the bottom row.
+        READBACK_ORIGIN_TOP_LEFT, // Top row first, including on the backbuffer.
+    };
+
+    // Coordinates are relative to the selected mip. Zero width/height reads the remaining extent.
+    struct ReadbackParams
+    {
+        ReadbackParams()
+        : m_X(0)
+        , m_Y(0)
+        , m_Z(0)
+        , m_Width(0)
+        , m_Height(0)
+        , m_Depth(1)
+        , m_Slice(0)
+        , m_LayerCount(1)
+        , m_MipMap(0)
+        , m_CubeMapFace(CUBEMAP_FACE_POSITIVE_X)
+        , m_Origin(READBACK_ORIGIN_TEXTURE)
+        {
+        }
+
+        uint32_t       m_X;
+        uint32_t       m_Y;
+        uint32_t       m_Z;          // First 3D depth slice
+        uint32_t       m_Width;
+        uint32_t       m_Height;
+        uint32_t       m_Depth;      // Number of 3D slices
+        uint32_t       m_Slice;      // First array layer
+        uint32_t       m_LayerCount;
+        uint32_t       m_MipMap;
+        CubeMapFace    m_CubeMapFace;
+        ReadbackOrigin m_Origin;
+    };
+
+    // Copies metadata without retaining the texture. The by-value overload returns
+    // zero dimensions for invalid handles. The virtual backbuffer reads as BGRA8.
+    Result      GetTextureInfo(HContext context, HTexture texture, TextureInfo* info_out);
+    TextureInfo GetTextureInfo(HContext context, HTexture texture);
+
+    // Select a color attachment for readback, including the backbuffer or currently
+    // bound target. The optional face is captured together with the resolved texture.
+    Result GetRenderTargetTexture(HContext context, HRenderTarget render_target, BufferType attachment, HTexture* texture_out, CubeMapFace* face_out);
+
+    // Between BeginFrame and Flip, wait for preceding writes and read tightly packed
+    // pixels in the reported format, in increasing slice order. Read in the active
+    // pass or store the attachment for later reads. Discarded contents are undefined.
+    // Compressed, memoryless and depth/stencil reads are unsupported.
+    Result ReadTexture(HContext context, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t buffer_size);
 
     /**
      * Check a 2D upload against the texture's current size and allocated mip levels.

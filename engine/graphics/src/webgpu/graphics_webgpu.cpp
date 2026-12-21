@@ -1321,7 +1321,6 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         else if (context->m_MainRenderTarget->m_Multisample != 1)
             context->m_MainRenderTarget->m_Multisample = 4; // only 1 and 4 are supported
         context->m_MainRenderTarget->m_Base.m_SampleCount = context->m_MainRenderTarget->m_Multisample;
-        context->m_BaseContext.m_BackbufferSampleCount = context->m_MainRenderTarget->m_Multisample;
         context->m_MainRenderTarget->m_BufferTypeFlags = BUFFER_TYPE_COLOR0_BIT;
         if (!context->m_BaseContext.m_DisableDepthStencil)
         {

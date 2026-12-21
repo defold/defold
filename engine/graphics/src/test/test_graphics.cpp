@@ -3024,22 +3024,61 @@ static inline dmGraphics::RenderTargetCreationParams InitializeRenderTargetParam
     return p;
 }
 
-// Backbuffer metadata must also work for a headless adapter without a platform window.
+// A virtual handle must follow the backing surface across resizes, even without a window.
 TEST(Graphics, WindowlessBackbufferInfo)
 {
     using namespace dmGraphics;
     GraphicsContext context = {};
     context.m_Width = 13;
     context.m_Height = 7;
-    const TextureInfo info = GetRenderTargetInfo(&context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT);
+    HTexture texture = 0;
+    CubeMapFace face = CUBEMAP_FACE_NEGATIVE_Z;
+    ASSERT_EQ(RESULT_OK, GetRenderTargetTexture(&context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &texture, &face));
+    ASSERT_EQ(DM_TEXTURE_BACKBUFFER, texture);
+    ASSERT_EQ(CUBEMAP_FACE_POSITIVE_X, face);
+    TextureInfo info;
+    ASSERT_EQ(RESULT_OK, GetTextureInfo(&context, texture, &info));
     ASSERT_EQ(13u, info.m_Width);
     ASSERT_EQ(7u, info.m_Height);
-    ASSERT_EQ(1u, info.m_SampleCount);
     ASSERT_EQ(TEXTURE_FORMAT_BGRA8U, info.m_Format);
+    ASSERT_EQ(1u, info.m_Depth);
+    ASSERT_EQ(1u, info.m_MipMapCount);
+    ASSERT_EQ(1u, info.m_PageCount);
+    ASSERT_EQ(0u, info.m_UsageHintFlags);
+    context.m_Width = 19;
+    ASSERT_EQ(19u, GetTextureInfo(&context, texture).m_Width);
+    uint8_t bytes[4] = { 11 };
+    ASSERT_EQ(RESULT_NOT_SUPPORTED, ReadTexture(&context, texture, ReadbackParams(), bytes, sizeof(bytes)));
+    ASSERT_EQ(11, bytes[0]);
 }
 
-// Verify sparse attachment selection and distinguish MSAA targets from resolved textures.
-TEST_F(dmGraphicsTest, ReadbackTargetInfo)
+// The readback alias must never escape as a native texture or reach a texture mutation.
+TEST_F(dmGraphicsTest, VirtualBackbufferTexture)
+{
+    using namespace dmGraphics;
+    HTexture texture = 0;
+    ASSERT_EQ(RESULT_OK, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, &texture, 0));
+    ASSERT_EQ(DM_TEXTURE_BACKBUFFER, texture);
+    ASSERT_EQ(0u, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR1_BIT, &texture, 0));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, 0, 0));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetTextureInfo(m_Context, texture, 0));
+    ASSERT_FALSE(IsAssetHandleValid(m_Context, texture));
+    void* native = 0;
+    ASSERT_EQ(HANDLE_RESULT_NOT_AVAILABLE, GetTextureHandle(texture, &native));
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 1;
+    ASSERT_FALSE(IsTextureUploadValid(m_Context, texture, upload));
+    SetTexture(m_Context, texture, upload);
+    EnableTexture(m_Context, 0, 0, texture);
+    DisableTexture(m_Context, 0, texture);
+    DeleteTexture(m_Context, texture);
+    TextureInfo info;
+    ASSERT_EQ(RESULT_OK, GetTextureInfo(m_Context, texture, &info));
+}
+
+// Select the actual resolve texture, reject missing attachments and invalidate stale handles.
+TEST_F(dmGraphicsTest, ReadbackTargetTexture)
 {
     using namespace dmGraphics;
     RenderTargetCreationParams params = InitializeRenderTargetParams(8, 4);
@@ -3049,22 +3088,27 @@ TEST_F(dmGraphicsTest, ReadbackTargetInfo)
     HRenderTarget target = NewRenderTarget(m_Context, BUFFER_TYPE_COLOR2_BIT, params);
     ASSERT_NE((HRenderTarget)0, target);
     SetRenderTarget(m_Context, target, RenderTargetBindingParams());
-    const dmGraphics::TextureInfo info = GetRenderTargetInfo(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT);
+    HTexture texture = 0;
+    ASSERT_EQ(RESULT_OK, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT, &texture, 0));
+    ASSERT_EQ(GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_COLOR2_BIT), texture);
+    ASSERT_EQ(4u, GetRenderTargetSampleCount(m_Context, target));
+    TextureInfo info;
+    ASSERT_EQ(RESULT_OK, GetTextureInfo(m_Context, texture, &info));
     ASSERT_EQ(8u, info.m_Width);
     ASSERT_EQ(4u, info.m_Height);
-    ASSERT_EQ(4u, info.m_SampleCount);
     ASSERT_EQ(TEXTURE_FORMAT_RGBA, info.m_Format);
-    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, BUFFER_TYPE_COLOR0_BIT).m_Width);
-    HTexture texture = GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_COLOR2_BIT);
-    ASSERT_EQ(1u, GetTextureInfo(m_Context, texture).m_SampleCount);
-    ASSERT_EQ(0u, GetTextureInfo(m_Context, target).m_Width);
-    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, texture, BUFFER_TYPE_COLOR2_BIT).m_Width);
-    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, (BufferType)(BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR2_BIT)).m_Width);
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetTextureInfo(m_Context, target, &info));
+    HTexture other = 0;
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_COLOR0_BIT, &other, 0));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, texture, BUFFER_TYPE_COLOR2_BIT, &other, 0));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, target, (BufferType)(BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR2_BIT), &other, 0));
     DeleteRenderTarget(m_Context, target);
-    ASSERT_EQ(TEXTURE_FORMAT_BGRA8U, GetRenderTargetInfo(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT).m_Format);
-    ASSERT_EQ(0u, GetRenderTargetInfo(m_Context, target, BUFFER_TYPE_COLOR2_BIT).m_Width);
+    ASSERT_EQ(RESULT_OK, GetRenderTargetTexture(m_Context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &other, 0));
+    ASSERT_EQ(DM_TEXTURE_BACKBUFFER, other);
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetRenderTargetTexture(m_Context, target, BUFFER_TYPE_COLOR2_BIT, &other, 0));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, GetTextureInfo(m_Context, texture, &info));
     uint8_t bytes[128] = {};
-    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadRenderTarget(m_Context, target, BUFFER_TYPE_COLOR2_BIT, ReadbackParams(), bytes, sizeof(bytes)));
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, ReadbackParams(), bytes, sizeof(bytes)));
 }
 
 // Exercise layer bounds above 255 on hosts without a DX12 device.
@@ -3130,7 +3174,7 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     ASSERT_EQ(data[4], result[2]);
     ASSERT_EQ(data[5], result[3]);
 
-    ReadbackParams invalid[8];
+    ReadbackParams invalid[9];
     invalid[0].m_X = 0xffffffffu;
     invalid[1].m_Y = 2;
     invalid[2].m_MipMap = 1;
@@ -3139,6 +3183,7 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     invalid[5].m_LayerCount = 0;
     invalid[6].m_Slice = 1;
     invalid[7].m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_X;
+    invalid[8].m_Origin = (ReadbackOrigin)2;
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(invalid); ++i)
     {
         ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, invalid[i], result, sizeof(result)));

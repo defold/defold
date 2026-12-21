@@ -375,7 +375,6 @@ struct DX12Test : public jc_test_base_class
         const D3D12_RESOURCE_DESC& desc = GetTextureData(rt->m_Base.m_TextureColor[0])->m_ResourceDesc;
         m_Context->m_BaseContext.m_Width = (uint32_t)desc.Width;
         m_Context->m_BaseContext.m_Height = desc.Height;
-        m_Context->m_BaseContext.m_BackbufferSampleCount = desc.SampleDesc.Count;
         SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
         m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
         SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
@@ -2402,7 +2401,8 @@ TEST_F(DX12Test, ReadbackAdvancesFrameFence)
     {
         Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, (uint8_t)i, 0, 0, 255, 1.0f, 0);
         uint8_t pixel[4] = {};
-        ASSERT_EQ(RESULT_OK, ReadRenderTarget(GetContext(), target, BUFFER_TYPE_COLOR0_BIT, ReadbackParams(), pixel, sizeof(pixel)));
+        const HTexture texture = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR0_BIT);
+        ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), texture, ReadbackParams(), pixel, sizeof(pixel)));
         ASSERT_EQ(i, pixel[0]);
         ASSERT_EQ((uint64_t)i, m_FrameFence->GetCompletedValue());
         ASSERT_EQ((uint64_t)i + 1, GetFrame().m_FenceValue);
@@ -2422,7 +2422,7 @@ TEST_F(DX12Test, ReadPixelsTargetContract)
     SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_MULTI_TARGET_RENDERING);
     GetContext()->m_Limits.m_MaxColorAttachments = MAX_BUFFER_COLOR_ATTACHMENTS;
     HRenderTarget window = BindTestBackbuffer(16, 8);
-    const TextureInfo info = GetRenderTargetInfo(GetContext(), DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT);
+    const TextureInfo info = GetTextureInfo(GetContext(), DM_TEXTURE_BACKBUFFER);
     ASSERT_EQ(16u, info.m_Width);
     ASSERT_EQ(8u, info.m_Height);
     ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), DM_RENDER_TARGET_BACKBUFFER, 0, 0));

@@ -46,6 +46,9 @@ if(TARGET record AND TARGET_PLATFORM MATCHES "linux$")
   # no display server or capture permission is needed on CI.
   record_test(test_record_linux test_record_linux.cpp)
   target_include_directories(test_record_linux PRIVATE "${DEFOLD_HOME}/external/minimp4")
+  if(TARGET graphics_sdk_headers)
+    add_dependencies(test_record_linux graphics_sdk_headers)
+  endif()
   defold_target_link_libraries(test_record_linux "${TARGET_PLATFORM}" record)
 endif()
 

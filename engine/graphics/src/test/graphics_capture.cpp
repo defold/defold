@@ -1436,19 +1436,46 @@ static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& res
     {
         // The backbuffer is top-down BGRA. Check the same bottom-aligned region
         // through both APIs, including on windows with a larger drawable.
-        const TextureInfo info = GetRenderTargetInfo(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT);
+        const TextureInfo info = GetTextureInfo(context, DM_TEXTURE_BACKBUFFER);
         if (info.m_Width < CAPTURE_SIZE || info.m_Height < CAPTURE_SIZE || info.m_Format != TEXTURE_FORMAT_BGRA8U)
         {
             return false;
         }
         ReadbackParams region;
+        region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
         region.m_Y = info.m_Height - CAPTURE_SIZE;
         region.m_Width = region.m_Height = CAPTURE_SIZE;
         dmArray<uint8_t> pixels;
         pixels.SetCapacity(CAPTURE_BYTES);
         pixels.SetSize(CAPTURE_BYTES);
-        return ReadRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, region, pixels.Begin(), pixels.Size()) == RESULT_OK &&
-               CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin());
+        if (ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, pixels.Begin(), pixels.Size()) != RESULT_OK ||
+            !CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, pixels.Begin()))
+        {
+            return false;
+        }
+
+        // Texture order starts at the bottom of the same image, including on top-down surfaces.
+        region.m_Origin = READBACK_ORIGIN_TEXTURE;
+        region.m_X = CAPTURE_SIZE / 2;
+        region.m_Y = CAPTURE_SIZE / 4;
+        region.m_Width = 1;
+        region.m_Height = 3;
+        uint8_t crop[12];
+        if (ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, crop, sizeof(crop)) != RESULT_OK)
+        {
+            return false;
+        }
+
+        for (uint32_t y = 0; y < region.m_Height; ++y)
+        {
+            const uint32_t row = CAPTURE_SIZE - 1 - region.m_Y - y;
+            if (memcmp(crop + y * 4, pixels.Begin() + (row * CAPTURE_SIZE + region.m_X) * 4, 4))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     uint8_t pixel[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
@@ -1624,7 +1651,9 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         const uint32_t row_size = region.m_Width * 4;
         repeated.SetCapacity(CAPTURE_BYTES);
         repeated.SetSize(CAPTURE_BYTES);
-        if (ReadRenderTarget(context, resources.m_Target, BUFFER_TYPE_COLOR0_BIT, region, repeated.Begin(), row_size * region.m_Height) != RESULT_OK)
+        const HTexture color = GetRenderTargetTexture(context, resources.m_Target, BUFFER_TYPE_COLOR0_BIT);
+        region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
+        if (ReadTexture(context, color, region, repeated.Begin(), row_size * region.m_Height) != RESULT_OK)
         {
             dmLogError("Failed to read the triangle crop.");
             valid = false;

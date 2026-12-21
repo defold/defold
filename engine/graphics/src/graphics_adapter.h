@@ -135,17 +135,17 @@ namespace dmGraphics
         TextureFormat  m_Format;     // Requested CPU format
         uint32_t       m_RowSize;
         uint32_t       m_SliceCount;
-        bool           m_FlipRows;
+        uint8_t        m_FlipRows : 1;
     };
 
     // Physical layout of the GPU copy. Slices can have padding independent of row padding.
     struct ReadbackLayout
     {
-        TextureFormat m_Format;
-        uint32_t      m_PixelSize;
-        uint32_t      m_RowPitch;
         uint64_t      m_SlicePitch;
         uint64_t      m_BufferSize;
+        uint32_t      m_PixelSize;
+        uint32_t      m_RowPitch;
+        TextureFormat m_Format;
     };
 
     ReadbackLayout GetReadbackLayout(const Readback& read, TextureFormat storage_format, uint32_t row_alignment = 1, uint32_t slice_alignment = 1);

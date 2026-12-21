@@ -1138,7 +1138,6 @@ namespace dmGraphics
         }
 
         VkRenderPass clear_pass = VK_NULL_HANDLE;
-        context->m_BaseContext.m_BackbufferSampleCount = context->m_SwapChain->m_SampleCountFlag;
         VkResult res = CreateRenderPass(&context->m_LogicalDevice, context->m_SwapChain->m_SampleCountFlag, attachments, 1, attachment_depth, attachment_resolve, &clear_pass);
         if (res != VK_SUCCESS)
         {

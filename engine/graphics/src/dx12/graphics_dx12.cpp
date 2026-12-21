@@ -826,7 +826,6 @@ namespace dmGraphics
         DXGI_FORMAT depth_format = context->m_BaseContext.m_DisableDepthStencil ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_D24_UNORM_S8_UINT;
 
         context->m_MSAASampleCount = GetClosestMultiSamplingCount(context->m_Device, color_format, depth_format, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
-        context->m_BaseContext.m_BackbufferSampleCount = context->m_MSAASampleCount;
 
         SetupSupportedTextureFormats(context);
 

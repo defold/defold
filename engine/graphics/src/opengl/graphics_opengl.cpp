@@ -1768,9 +1768,6 @@ static void LogFrameBufferError(GLenum status)
         }
 
         LoadIndexedScissorFunctions(_context);
-        GLint samples = 0;
-        glGetIntegerv(GL_SAMPLES, &samples);
-        _context->m_BackbufferSampleCount = samples;
 
         // RGTC is core in desktop OpenGL 3.0+, even if the extension is not listed.
         bool rgtc_core = !context->m_IsShaderLanguageGles && context->m_BaseContext.m_AdapterVersionMajor >= 3;

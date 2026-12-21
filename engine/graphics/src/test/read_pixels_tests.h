@@ -18,7 +18,7 @@
 #include <string.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
-#include <dmsdk/graphics/graphics.h>
+#include "../graphics.h"
 
 // Compare vertically offset crops, including both edges, with a full read.
 // This catches origin, row order, row pitch and writes beyond the requested size.
@@ -182,9 +182,10 @@ static bool CheckFloatTargetReadback(dmGraphics::HContext context)
     ReadbackParams region;
     region.m_Width = region.m_Height = 1;
     float pixel[4] = {};
-    bool valid = GetRenderTargetInfo(context, target, BUFFER_TYPE_COLOR0_BIT).m_Format == TEXTURE_FORMAT_RGBA32F;
-    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, 4) == RESULT_BUFFER_TOO_SMALL;
-    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
+    const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    bool valid = GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGBA32F;
+    valid &= ReadTexture(context, texture, region, pixel, 4) == RESULT_BUFFER_TOO_SMALL;
+    valid &= ReadTexture(context, texture, region, pixel, sizeof(pixel)) == RESULT_OK;
     valid &= pixel[0] == 1.0f && pixel[1] == 0.0f && pixel[2] == 0.0f && pixel[3] == 1.0f;
     SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
     DeleteRenderTarget(context, target);
@@ -229,31 +230,31 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
     Clear(context, flags, 0, 0, 255, 255, 1.0f, 0);
     Clear(context, BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
     const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR2_BIT);
-    const TextureInfo attachment = GetRenderTargetInfo(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT);
-    const TextureInfo info = GetTextureInfo(context, texture);
-    bool valid = attachment.m_Format == TEXTURE_FORMAT_RGBA32F && info.m_Format == attachment.m_Format;
-    valid &= attachment.m_Width == 16 && attachment.m_Height == 16 && info.m_Width == 16 && info.m_Height == 16;
+    HTexture bound = 0;
+    bool valid = GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT, &bound, 0) == RESULT_OK;
+    valid &= bound == texture;
+    TextureInfo info = {};
+    valid &= GetTextureInfo(context, texture, &info) == RESULT_OK;
+    valid &= info.m_Format == TEXTURE_FORMAT_RGBA32F && info.m_Width == 16 && info.m_Height == 16;
     valid &= GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT) == 0;
     ReadbackParams region;
     region.m_X = region.m_Y = 15;
     float pixel[4] = {};
-    float texel[4] = {};
-    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR2_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
-    valid &= ReadTexture(context, texture, region, texel, sizeof(texel)) == RESULT_OK;
+    valid &= ReadTexture(context, bound, region, pixel, sizeof(pixel)) == RESULT_OK;
     valid &= pixel[0] == 1 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 1;
-    valid &= memcmp(pixel, texel, sizeof(pixel)) == 0;
     if (with_color0)
     {
         uint8_t blue[4] = {};
-        valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, blue, sizeof(blue)) == RESULT_OK;
+        const HTexture color0 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+        valid &= ReadTexture(context, color0, region, blue, sizeof(blue)) == RESULT_OK;
         valid &= blue[0] == 0 && blue[1] == 0 && blue[2] == 255 && blue[3] == 255;
     }
     SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
     DeleteRenderTarget(context, target);
     if (!valid)
     {
-        dmLogError("Sparse COLOR2 readback failed (mask %u, attachment %d, texture %d, pixel %g %g %g %g).",
-                   flags, attachment.m_Format, info.m_Format, pixel[0], pixel[1], pixel[2], pixel[3]);
+        dmLogError("Sparse COLOR2 readback failed (mask %u, texture %d, pixel %g %g %g %g).",
+                   flags, info.m_Format, pixel[0], pixel[1], pixel[2], pixel[3]);
     }
     return valid;
 }
@@ -291,14 +292,11 @@ static bool CheckActivePassReadback(dmGraphics::HContext context, bool msaa)
     ReadbackParams region;
     region.m_Width = region.m_Height = 1;
     uint8_t pixel[4] = {};
-    uint8_t texel[4] = {};
     uint8_t legacy[4] = {};
-    bool valid = info.m_SampleCount == 1 && !(info.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS);
-    valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, region, pixel, sizeof(pixel)) == RESULT_OK;
-    valid &= ReadTexture(context, texture, region, texel, sizeof(texel)) == RESULT_OK;
+    bool valid = !(info.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS);
+    valid &= ReadTexture(context, texture, region, pixel, sizeof(pixel)) == RESULT_OK;
     ReadPixels(context, 0, 0, 1, 1, legacy, sizeof(legacy));
     valid &= pixel[0] == 21 && pixel[1] == 34 && pixel[2] == 56 && pixel[3] == 255;
-    valid &= memcmp(pixel, texel, sizeof(pixel)) == 0;
     valid &= legacy[0] == 56 && legacy[1] == 34 && legacy[2] == 21 && legacy[3] == 255;
     SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
     DeleteRenderTarget(context, target);
@@ -379,11 +377,26 @@ static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::
     {
         const bool base_only = gles2 && !IsExtensionSupported(context, "GL_OES_fbo_render_mipmap");
         valid = base_only ? status == RESULT_NOT_SUPPORTED : valid && result[0] == 0xff020143u && !result[1];
+        // Translating the top-left offset uses the dimensions of this mip, not the base level.
+        region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
+        if (!base_only)
+        {
+            valid &= ReadTexture(context, texture, region, result, sizeof(result)) == RESULT_OK;
+            valid &= result[0] == 0xff020141u;
+        }
         // The temporary mip range must be restored, even if the read failed.
+        region.m_Origin = READBACK_ORIGIN_TEXTURE;
         region.m_MipMap = 0;
         uint32_t base_pixel = 0;
         valid &= ReadTexture(context, texture, region, &base_pixel, sizeof(base_pixel)) == RESULT_OK;
         valid &= base_pixel == 0xff020105u;
+
+        // A two-row crop at the top catches a flipped buffer with an untranslated crop.
+        region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
+        region.m_Y = 0;
+        region.m_Height = 2;
+        valid &= ReadTexture(context, texture, region, result, sizeof(result)) == RESULT_OK;
+        valid &= result[0] == 0xff02010du && result[1] == 0xff020109u;
     }
     DeleteTexture(context, texture);
     if (!valid)
@@ -472,14 +485,21 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             const HTexture color = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
             valid &= ReadTexture(context, color, sample, pixel, sizeof(pixel)) == RESULT_OK;
             valid &= pixel[0] == 31 + face * 23 && pixel[1] == 73 && pixel[2] == 149 && pixel[3] == 255;
-            valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, sample, pixel, sizeof(pixel)) == RESULT_OK;
-            valid &= pixel[0] == 31 + face * 23 && pixel[1] == 73 && pixel[2] == 149 && pixel[3] == 255;
             if (kind == 1)
             {
-                valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR1_BIT, sample, pixel, sizeof(pixel)) == RESULT_OK;
+                const HTexture color1 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT);
+                valid &= ReadTexture(context, color1, sample, pixel, sizeof(pixel)) == RESULT_OK;
                 valid &= pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pixel[3] == 255;
             }
             SetRenderTarget(context, target, binding);
+
+            // The bound face must come from the binding, independently of the previous explicit read.
+            HTexture bound = 0;
+            sample.m_CubeMapFace = CUBEMAP_FACE_POSITIVE_X;
+            valid &= GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &bound, &sample.m_CubeMapFace) == RESULT_OK;
+            valid &= bound == color && sample.m_CubeMapFace == binding.m_CubeMapFace;
+            valid &= ReadTexture(context, bound, sample, pixel, sizeof(pixel)) == RESULT_OK;
+            valid &= pixel[0] == 31 + face * 23 && pixel[1] == 73 && pixel[2] == 149 && pixel[3] == 255;
             uint8_t pixels[size * size * 4];
             memset(pixels, 0, sizeof(pixels));
             ReadPixels(context, 0, 0, size, size, pixels, sizeof(pixels));
@@ -498,16 +518,24 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             ReadbackParams sample;
             sample.m_Width = sample.m_Height = 1;
             SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
-            valid &= ReadRenderTarget(context, target, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+            HTexture window = 0;
+            valid &= GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &window, 0) == RESULT_OK;
+            valid &= window == DM_TEXTURE_BACKBUFFER;
+            const HTexture offscreen = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+            valid &= ReadTexture(context, offscreen, sample, pixels, sizeof(pixels)) == RESULT_OK;
             valid &= pixels[0] == 197 && pixels[1] == 59 && pixels[2] == 11;
             Clear(context, BUFFER_TYPE_COLOR0_BIT, 23, 67, 137, 255, 1.0f, 0);
             SetRenderTarget(context, target, RenderTargetBindingParams());
             if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
             {
-                valid &= ReadRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+                valid &= ReadTexture(context, window, sample, pixels, sizeof(pixels)) == RESULT_OK;
                 valid &= pixels[0] == 137 && pixels[1] == 67 && pixels[2] == 23;
             }
-            valid &= ReadRenderTarget(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, sample, pixels, sizeof(pixels)) == RESULT_OK;
+
+            HTexture bound = 0;
+            valid &= GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &bound, 0) == RESULT_OK;
+            valid &= bound == offscreen;
+            valid &= ReadTexture(context, bound, sample, pixels, sizeof(pixels)) == RESULT_OK;
             valid &= pixels[0] == 197 && pixels[1] == 59 && pixels[2] == 11;
             memset(pixels, 0xa5, sizeof(pixels));
         }
