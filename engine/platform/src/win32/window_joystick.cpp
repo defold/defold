@@ -649,29 +649,13 @@ namespace dmPlatform
         return count;
     }
 
-    // The first XInput user and DirectInput interface can belong to opposite
-    // controllers. Wait for a second XInput user when both paths support it.
-    static bool WaitForSecondXInputUser(const XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products, DWORD product)
+    static bool WaitingForXInputUser(DWORD product)
     {
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
-            DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
-            if (!users[i].m_ConfirmedAlias || alias.m_Product != product)
+            const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+            if (alias.m_Product == product && alias.m_Confirmed && alias.m_PendingUsers)
             {
-                continue;
-            }
-
-            if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) != 2 ||
-                CountRawInputPaths(products, product, RAW_INPUT_DIRECT))
-            {
-                return false;
-            }
-
-            // A shorter Raw Input list cannot settle a previously ambiguous match.
-            uint32_t paths = CountRawInputPaths(products, product, RAW_INPUT_XINPUT);
-            if (paths == 2 || (paths < 2 && users[i].m_PendingUsers == 2))
-            {
-                alias.m_PendingUsers = 2;
                 return true;
             }
         }
@@ -708,7 +692,9 @@ namespace dmPlatform
         DirectInputAlias& alias = g_Joysticks.m_Aliases[user];
         alias.m_Instance = device.guidInstance;
         alias.m_Product = product;
-        uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
+        uint32_t active = CountActiveDirectInput(product);
+        uint32_t interfaces = CountInterfaces(devices, product, false) + active;
+        uint32_t paired = 0;
         uint32_t live = 0;
         uint32_t assigned = 0;
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
@@ -717,6 +703,11 @@ namespace dmPlatform
             if (users[i].m_DirectSlot >= 0 && g_Joysticks.m_Aliases[i].m_Product == product)
             {
                 ++interfaces;
+                ++paired;
+            }
+            else if (users[i].m_Filtered && users[i].m_Filtered->guidProduct.Data1 == product && users[i].m_Slot >= 0 && !users[i].m_Deferred)
+            {
+                ++paired;
             }
 
             if (users[i].m_Slot >= 0)
@@ -736,9 +727,21 @@ namespace dmPlatform
         uint32_t candidates = dmMath::Max(live, users[user].m_PendingUsers);
         alias.m_PendingUsers = !users[user].m_ConfirmedAlias && assigned < candidates ? candidates : 0;
 
-        // A confirmed pair can still be waiting for another interface of this model.
+        // The first XInput user and DirectInput interface can belong to opposite
+        // controllers. A shorter Raw Input list cannot settle that ambiguity.
+        if (users[user].m_ConfirmedAlias && paired == 1 && !active)
+        {
+            uint32_t paths = dmMath::Max(users[user].m_PendingUsers, CountRawInputPaths(products, product, RAW_INPUT_XINPUT));
+            if (paths > 1 && paths >= interfaces && !CountRawInputPaths(products, product, RAW_INPUT_DIRECT))
+            {
+                alias.m_PendingUsers = paths;
+            }
+        }
+
+        // The XInput timer already checks for new users. Retry DirectInput only
+        // for missing interfaces or unresolved matches.
         alias.m_Confirmed = users[user].m_ConfirmedAlias || !IsPending(alias);
-        g_Joysticks.m_RetryDirect |= IsPending(alias);
+        g_Joysticks.m_RetryDirect |= alias.m_PendingInterfaces || (!alias.m_Confirmed && alias.m_PendingUsers);
     }
 
     static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
@@ -1318,7 +1321,7 @@ namespace dmPlatform
                 continue;
             }
 
-            if (WaitForSecondXInputUser(users, devices, products, product))
+            if (WaitingForXInputUser(product))
             {
                 continue;
             }
