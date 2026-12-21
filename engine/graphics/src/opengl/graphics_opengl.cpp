@@ -6603,12 +6603,51 @@ static inline bool IsNativeContextLost()
         return 0;
     }
 
+    static bool IsLevelAllocated(OpenGLContext* context, const OpenGLTexture* tex, uint8_t mipmap)
+    {
+        return mipmap < 16 && HasTextureStorage(context, tex) && (tex->m_AllocatedMipMapMask & (1u << mipmap));
+    }
+
+    // Games upload texture arrays page by page (see resource.set_texture), so after a context loss the first whole
+    // page of a level allocates the level again, with the size it had
+    static bool IsPageOfLostLevel(OpenGLContext* context, const OpenGLTexture* tex, const TextureParams& params)
+    {
+        if (GetOpenGLTextureType(tex->m_Base.m_Type) != GL_TEXTURE_2D_ARRAY || params.m_MipMap >= 16 || IsLevelAllocated(context, tex, params.m_MipMap))
+        {
+            return false;
+        }
+        // The size of a level that never was allocated is zero
+        const OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
+        return size.m_Extent != 0 && params.m_Format == tex->m_Base.m_Format && params.m_DataSize != 0 &&
+               params.m_X == 0 && params.m_Y == 0 && params.m_Width == size.m_Width && params.m_Height == size.m_Height &&
+               params.m_LayerCount == 1 && params.m_Slice < size.m_Extent;
+    }
+
+    static void AllocateLostLevel(OpenGLTexture* tex, const TextureParams& params, GLint gl_internal_format, GLenum gl_format, GLenum gl_type)
+    {
+        const uint16_t page_count = tex->m_AllocatedLevelSizes[params.m_MipMap].m_Extent;
+        if (IsTextureFormatCompressed(params.m_Format))
+        {
+            // Compressed levels can't be allocated without data
+            const uint32_t data_size = params.m_DataSize * page_count;
+            void* data = calloc(1, data_size);
+            DMGRAPHICS_COMPRESSED_TEX_IMAGE_3D(GL_TEXTURE_2D_ARRAY, params.m_MipMap, gl_format, params.m_Width, params.m_Height, page_count, 0, data_size, data);
+            free(data);
+        }
+        else
+        {
+            DMGRAPHICS_TEX_IMAGE_3D(GL_TEXTURE_2D_ARRAY, params.m_MipMap, gl_internal_format, params.m_Width, params.m_Height, page_count, 0, gl_format, gl_type, 0);
+        }
+        CHECK_GL_ERROR;
+        tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
+    }
+
     // A sub-update must stay within the storage of its level, which only a full upload of that level defines
     static bool IsSubUpdateValid(OpenGLContext* context, const OpenGLTexture* tex, const TextureParams& params)
     {
-        if (!HasTextureStorage(context, tex) || params.m_MipMap >= 16 || !(tex->m_AllocatedMipMapMask & (1u << params.m_MipMap)))
+        if (!IsLevelAllocated(context, tex, params.m_MipMap))
         {
-            return false;
+            return IsPageOfLostLevel(context, tex, params);
         }
         const OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
         uint32_t offset;
@@ -6643,9 +6682,10 @@ static inline bool IsNativeContextLost()
 
         if (params.m_SubUpdate && !IsSubUpdateValid(context, tex, params))
         {
-            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level first", (uint32_t)params.m_MipMap);
+            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level (or a whole page of a texture array) first", (uint32_t)params.m_MipMap);
             return;
         }
+        const bool allocate_lost_level = params.m_SubUpdate && IsPageOfLostLevel(context, tex, params);
 
         int unpackAlignment = 4;
         /*
@@ -6719,6 +6759,11 @@ static inline bool IsNativeContextLost()
         {
             glBindTexture(type, GetGLHandle(context, tex->m_TextureIds[i]));
             CHECK_GL_ERROR;
+
+            if (allocate_lost_level)
+            {
+                AllocateLostLevel(tex, params, gl_internal_format, gl_format, gl_type);
+            }
 
             switch (params.m_Format)
             {

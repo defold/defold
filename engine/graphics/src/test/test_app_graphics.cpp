@@ -2044,8 +2044,8 @@ static void LoadGLFunction(dmGraphics::HContext context, const char* name, T* fu
     }
 }
 
-// Reads the first texel of a texture level. Use GL_TEXTURE_2D_ARRAY or GL_TEXTURE_3D to read from the first layer.
-static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture texture, GLenum target, GLint level, uint8_t pixel[4])
+// Reads the first texel of a texture level. The layer is for GL_TEXTURE_2D_ARRAY and GL_TEXTURE_3D.
+static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture texture, GLenum target, GLint level, GLint layer, uint8_t pixel[4])
 {
     void (APIENTRY* gen_framebuffers)(GLsizei, GLuint*);
     void (APIENTRY* bind_framebuffer)(GLenum, GLuint);
@@ -2079,7 +2079,7 @@ static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture 
     {
         void (APIENTRY* framebuffer_texture_layer)(GLenum, GLenum, GLuint, GLint, GLint);
         LoadGLFunction(context, "glFramebufferTextureLayer", &framebuffer_texture_layer);
-        framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, gl_texture, level, 0);
+        framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, gl_texture, level, layer);
     }
     else
     {
@@ -2274,6 +2274,10 @@ struct PipelineStateRestoreTest : ITest
 // rejected and skipped, also for a mip level that the upload after the restore didn't allocate, and that it works again
 // after a full upload of the level. Guards against glTexSubImage2D failing with GL_INVALID_OPERATION on a fresh
 // texture after a WebGL restore.
+// A whole page of a texture array is accepted then, as games can't upload all pages at once: verifies that it
+// allocates its level with every page again, also for mip 1, compressed pages and a second loss, and that other
+// sizes, formats and levels without an earlier upload are still rejected. Guards against runtime texture arrays
+// that stay black after a restore.
 struct TextureSubUpdateRestoreTest : ITest
 {
     dmGraphics::HTexture m_Texture;
@@ -2359,6 +2363,125 @@ struct TextureSubUpdateRestoreTest : ITest
         dmGraphics::SetTexture(context, m_Texture, mip1_full_params);
         dmGraphics::SetTexture(context, m_Texture, mip1_part_params);
         Check(engine, glGetError() == GL_NO_ERROR, "mip 1 sub-update after a full upload of mip 1 raised a GL error");
+
+        CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA);
+        if (dmGraphics::IsTextureFormatSupported(context, dmGraphics::TEXTURE_FORMAT_RGBA_BC3))
+        {
+            CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA_BC3);
+        }
+    }
+
+    enum { ARRAY_SIZE = 8, ARRAY_PAGES = 3 };
+
+    static dmGraphics::TextureParams MakePageParams(dmGraphics::TextureFormat format, const uint8_t* data, uint8_t mip, uint8_t page)
+    {
+        uint32_t level_size = ARRAY_SIZE >> mip;
+        dmGraphics::TextureParams params = MakeParams(data, 0, false);
+        params.m_Format     = format;
+        params.m_DataSize   = level_size * level_size * (format == dmGraphics::TEXTURE_FORMAT_RGBA ? 4 : 1);
+        params.m_MipMap     = mip;
+        params.m_Width      = level_size;
+        params.m_Height     = level_size;
+        params.m_Slice      = page;
+        params.m_LayerCount = 1;
+        params.m_SubUpdate  = true;
+        return params;
+    }
+
+    void CheckPages(EngineCtx* engine, dmGraphics::HTexture texture, dmGraphics::TextureFormat format, uint8_t mip, const uint8_t* expected)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (format == dmGraphics::TEXTURE_FORMAT_RGBA)
+        {
+            // The content of an uncompressed page without an upload is undefined outside WebGL
+            for (uint8_t page = 1; page < ARRAY_PAGES; ++page)
+            {
+                uint8_t pixel[4];
+                ReadTextureLevel(context, texture, GL_TEXTURE_2D_ARRAY, mip, page, pixel);
+                Check(engine, pixel[0] == expected[page] && pixel[3] == expected[page], "wrong content of a restored array page");
+            }
+            return;
+        }
+
+        void (APIENTRY* get_compressed_tex_image)(GLenum, GLint, void*);
+        LoadGLFunction(context, "glGetCompressedTexImage", &get_compressed_tex_image);
+        const uint32_t page_size = MakePageParams(format, 0, mip, 0).m_DataSize;
+        uint8_t pages[ARRAY_SIZE * ARRAY_SIZE * ARRAY_PAGES];
+        memset(pages, 0xff, sizeof(pages));
+        void* handle = 0;
+        dmGraphics::GetTextureHandle(texture, &handle);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, *(GLuint*) handle);
+        get_compressed_tex_image(GL_TEXTURE_2D_ARRAY, mip, pages);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+        {
+            const uint8_t* data = pages + page * page_size;
+            Check(engine, data[0] == expected[page] && data[page_size - 1] == expected[page], "wrong content of a restored compressed array page");
+        }
+        Check(engine, glGetError() == GL_NO_ERROR, "reading a restored compressed array raised a GL error");
+    }
+
+    void CheckArray(EngineCtx* engine, dmGraphics::TextureFormat format)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = ARRAY_SIZE;
+        creation_params.m_Height         = ARRAY_SIZE;
+        creation_params.m_OriginalWidth  = ARRAY_SIZE;
+        creation_params.m_OriginalHeight = ARRAY_SIZE;
+        creation_params.m_LayerCount     = ARRAY_PAGES;
+        creation_params.m_MipMapCount    = 3;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[ARRAY_SIZE * ARRAY_SIZE * 4 * ARRAY_PAGES];
+        memset(data, 0x11, sizeof(data));
+        for (uint8_t mip = 0; mip < 2; ++mip)
+        {
+            dmGraphics::TextureParams params = MakePageParams(format, data, mip, 0);
+            params.m_LayerCount = ARRAY_PAGES;
+            params.m_SubUpdate  = false;
+            dmGraphics::SetTexture(context, texture, params);
+        }
+
+        for (uint8_t loss = 0; loss < 2; ++loss)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            DrainGLErrors();
+
+            dmGraphics::TextureParams part = MakePageParams(format, data, 0, 1);
+            part.m_Width /= 2;
+            part.m_DataSize /= 2;
+            dmGraphics::TextureParams moved = part;
+            moved.m_X = part.m_Width;
+            dmGraphics::TextureParams other_format = MakePageParams(format, data, 0, 1);
+            other_format.m_Format = dmGraphics::TEXTURE_FORMAT_LUMINANCE;
+            dmGraphics::SetTexture(context, texture, part);
+            dmGraphics::SetTexture(context, texture, moved);
+            dmGraphics::SetTexture(context, texture, other_format);
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 0, ARRAY_PAGES));
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 2, 0));
+            void* handle = 0;
+            dmGraphics::GetTextureHandle(texture, &handle);
+            Check(engine, *(GLuint*) handle == 0, "an upload that isn't a page of a lost level created the array again");
+
+            for (uint8_t mip = 0; mip < 2; ++mip)
+            {
+                const uint8_t expected[ARRAY_PAGES] = { 0, (uint8_t) (0x21 + loss + 16 * mip), (uint8_t) (0x51 + loss + 16 * mip) };
+                for (uint8_t page = 1; page < ARRAY_PAGES; ++page)
+                {
+                    memset(data, expected[page], sizeof(data));
+                    dmGraphics::SetTexture(context, texture, MakePageParams(format, data, mip, page));
+                }
+                Check(engine, glGetError() == GL_NO_ERROR, "array page upload after a loss raised a GL error");
+                CheckPages(engine, texture, format, mip, expected);
+            }
+            dmGraphics::SetTexture(context, texture, part);
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 2, 0));
+            Check(engine, glGetError() == GL_NO_ERROR, "sub-update of a restored array raised a GL error");
+        }
+        dmGraphics::DeleteTexture(context, texture);
     }
 
     void AfterFlip(EngineCtx* engine) override
@@ -3407,7 +3530,7 @@ struct TextureArrayLayerChangeTest : ITest
             DrainGLErrors();
 
             uint8_t pixel[4];
-            ReadTextureLevel(context, cube, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 1, pixel);
+            ReadTextureLevel(context, cube, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 1, 0, pixel);
             if (pixel[0] != 255)
             {
                 dmLogError("Texture array layer change: the sub-update of mip 1 of a cube map was skipped after a same-size full upload of mip 0 with layer count %u", reset_layers);
@@ -3501,7 +3624,7 @@ struct TextureArrayLayerChangeTest : ITest
             DrainGLErrors();
 
             uint8_t pixel[4];
-            ReadTextureLevel(context, ft, GL_TEXTURE_2D, 1, pixel);
+            ReadTextureLevel(context, ft, GL_TEXTURE_2D, 1, 0, pixel);
             if (sub_error == GL_NO_ERROR && (!valid || pixel[0] != 255))
             {
                 dmLogError("Texture array layer change: the sub-update of mip 1 was skipped after a sub-update in another format and a full upload of mip 0 (valid %d, pixel %u)", valid, pixel[0]);
@@ -3612,7 +3735,7 @@ struct TextureArrayLayerChangeTest : ITest
 
                 GLenum target = is_3d ? GL_TEXTURE_3D : ((is_array && !c.m_Emulated) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
                 uint8_t pixel[4];
-                ReadTextureLevel(context, t, target, 1, pixel);
+                ReadTextureLevel(context, t, target, 1, 0, pixel);
                 if (pixel[0] != 255 || error != GL_NO_ERROR)
                 {
                     dmLogError("Texture array layer change (%s): mip 1 has 2x2 storage but its sub-update was skipped (pixel %u) or raised GL error 0x%x", c.m_Label, pixel[0], error);
