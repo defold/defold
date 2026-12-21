@@ -68,6 +68,7 @@ class Win32GamepadInput : public jc_test_base_class
             { dmInputDDF::GAMEPAD_RTRIGGER, "right" },
             { dmInputDDF::GAMEPAD_RSTICK_RIGHT, "rx" },
             { dmInputDDF::GAMEPAD_RSTICK_DOWN, "ry" },
+            { dmInputDDF::GAMEPAD_RAW, "raw" },
         };
         dmInputDDF::InputBinding ddf = {};
         ddf.m_GamepadTrigger.m_Data = triggers;
@@ -112,6 +113,11 @@ TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
     CheckAxes(false, 0, 0, 0, 0);
     g_DirectStates[0].lZ = 32767;
     CheckAxes(false, 1, 0, 0, 0);
+    // Mapped actions use independent triggers. Raw input must still report the physical Z axis.
+    const dmInput::Action* raw = m_Binding->m_GamepadBindings[0]->m_Actions.Get(dmHashString64("raw"));
+    ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
+    EXPECT_EQ(1.0f, raw->m_GamepadPacket.m_Axis[2]);
+    EXPECT_EQ(0.0f, raw->m_GamepadPacket.m_Axis[5]);
     g_DirectStates[0].lZ = -32768;
     CheckAxes(false, 0, 1, 0, 0);
     g_DirectStates[0].lZ = 0;

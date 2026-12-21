@@ -301,7 +301,7 @@ namespace dmInput
         dmHID::SetGamepadMapping(binding->m_Context->m_HidContext, gamepad, config->m_RawMapping);
     }
 
-    static void MapCombinedTriggerAxis(const GamepadConfig* config, dmHID::GamepadPacket* packet)
+    static bool MapCombinedTriggerAxis(const GamepadConfig* config, const dmHID::GamepadPacket& physical, dmHID::GamepadPacket* packet)
     {
         // Only adapt rows compiled for separate triggers. Physical bindings already use Z, Rx and Ry.
         const GamepadInput& left = config->m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
@@ -312,15 +312,18 @@ namespace dmInput
             config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_RIGHT].m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X ||
             config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_DOWN].m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y)
         {
-            return;
+            return false;
         }
 
+        // Keep the original packet for GAMEPAD_RAW.
+        *packet = physical;
         // Both integer midpoints of the signed 16-bit Z range represent released triggers.
-        float z = packet->m_Axis[2];
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X] = packet->m_Axis[3];
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y] = packet->m_Axis[4];
+        float z = physical.m_Axis[2];
+        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X] = physical.m_Axis[3];
+        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y] = physical.m_Axis[4];
         packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = z > 1.0f / 65535.0f ? 2.0f * z - 1.0f : -1.0f;
         packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER] = z < -1.0f / 65535.0f ? -2.0f * z - 1.0f : -1.0f;
+        return true;
     }
 
     static void GetGamepadGuidString(HBinding binding, dmHID::HGamepad gamepad, char guid_string[dmHID::MAX_GAMEPAD_GUID_LENGTH + 1])
@@ -1230,10 +1233,12 @@ namespace dmInput
                     if (config != 0x0)
                     {
                         dmHID::GetGamepadPacket(gamepad, packet);
+                        dmHID::GamepadPacket mapped_packet;
                         if (config->m_RawMapping && dmHID::GetGamepadAxisCount(gamepad) == 5 &&
-                            (dmHID::GetGamepadMappingSupport(binding->m_Context->m_HidContext, gamepad) & dmHID::GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS))
+                            (dmHID::GetGamepadMappingSupport(binding->m_Context->m_HidContext, gamepad) & dmHID::GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS) &&
+                            MapCombinedTriggerAxis(config, *packet, &mapped_packet))
                         {
-                            MapCombinedTriggerAxis(config, packet);
+                            packet = &mapped_packet;
                         }
 
                         float deadzone_sq = config->m_DeadZone * config->m_DeadZone;
