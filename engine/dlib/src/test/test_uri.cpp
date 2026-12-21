@@ -80,6 +80,18 @@ TEST(dmURI, TestWindowsDrivePaths)
     }
 }
 
+// Verifies that a single-letter scheme followed by :// is preserved when checking for Windows drives.
+TEST(dmURI, TestSingleLetterScheme)
+{
+    dmURI::Parts uri_parts;
+    ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse("x://host:123/path", &uri_parts));
+    ASSERT_STREQ("x", uri_parts.m_Scheme);
+    ASSERT_STREQ("host:123", uri_parts.m_Location);
+    ASSERT_STREQ("host", uri_parts.m_Hostname);
+    ASSERT_EQ(123, uri_parts.m_Port);
+    ASSERT_STREQ("/path", uri_parts.m_Path);
+}
+
 TEST(dmURI, TestFile1)
 {
     dmURI::Parts* uri_parts = new dmURI::Parts();

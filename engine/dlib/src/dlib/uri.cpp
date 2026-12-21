@@ -39,7 +39,7 @@ namespace dmURI
     {
         return scheme_end == uri + 1 &&
                isalpha((unsigned char) uri[0]) &&
-               (scheme_end[1] == '/' || scheme_end[1] == '\\');
+               ((scheme_end[1] == '/' && scheme_end[2] != '/') || scheme_end[1] == '\\');
     }
 
     // NOTE: This parser is not even close to rfc2396 but good enough for our purposes
