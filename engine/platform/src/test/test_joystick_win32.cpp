@@ -759,43 +759,134 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(0U, m_Events.m_Connected[2]);
     }
 
-    void OpenUnidentifiedUsers(bool extended_available)
+    void CheckNewPathBeforeInterface(UINT raw_count, uint32_t direct_count, bool pending_user)
+    {
+        g_DirectButtonCount = 2;
+        g_DirectStates[1].rgbButtons[1] = 0x80;
+        g_RawInputDeviceCount = 2;
+        g_Connected[0] = true;
+        g_XInputProduct[0] = pending_user ? 0 : g_DirectProducts[0];
+        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        Open();
+
+        g_RawInputDeviceCount = 3;
+        if (pending_user)
+        {
+            g_Connected[3] = true;
+            g_StateResult[3] = ERROR_DEVICE_NOT_CONNECTED;
+        }
+
+        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32PollJoysticks(true, 200);
+        EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+        // Incomplete data on the first timer scan must not cancel the retry.
+        g_RawInputDeviceCount = raw_count;
+        g_DirectDeviceCount = direct_count;
+        dmPlatform::Win32PollJoysticks(true, 3200);
+        EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+        // The next timer should find B even without another device notification.
+        g_RawInputDeviceCount = 3;
+        g_DirectDeviceCount = 2;
+        dmPlatform::Win32PollJoysticks(true, 6200);
+        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+        EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+
+        g_Connected[3] = true;
+        g_StateResult[3] = ERROR_SUCCESS;
+        g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        dmPlatform::Win32PollJoysticks(true, 9200);
+        CheckIdenticalPadInputs(true);
+        EXPECT_EQ(1U, m_Events.m_Connected[0]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    }
+
+    void CheckThirdPadAfterHandoff(bool path_first)
+    {
+        g_DirectButtonCount = 3;
+        g_DirectProducts[2] = g_DirectProducts[0];
+        g_DirectStates[1].rgbButtons[1] = 0x80;
+        g_DirectStates[2].rgbButtons[2] = 0x80;
+        Open();
+
+        // A is already open through DirectInput. XInput reports B first, then A.
+        g_DirectDeviceCount = 2;
+        g_RawInputDeviceCount = 3;
+        g_Connected[0] = g_Connected[3] = true;
+        g_XInputProduct[0] = g_DirectProducts[0];
+        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32PollJoysticks(true, 200);
+        CheckIdenticalPadInputs(true);
+
+        g_RawInputDeviceCount = 4;
+        dmPlatform::Win32JoysticksChanged();
+        if (path_first)
+        {
+            dmPlatform::Win32PollJoysticks(true, 300);
+            CheckIdenticalPadInputs(true);
+        }
+
+        g_DirectDeviceCount = 3;
+        const DWORD arrival = path_first ? 3300 : 300;
+        for (DWORD now = arrival; now <= arrival + 3000; now += 3000)
+        {
+            dmPlatform::Win32PollJoysticks(true, now);
+            const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+            const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+            const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+            EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[1]);
+            EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
+            EXPECT_TRUE(third && !third->m_IsXInput && third->m_Buttons[2]);
+            EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+            EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+            EXPECT_EQ(0U, m_Events.m_Connected[3]);
+        }
+    }
+
+    void OpenPartialStartup(DWORD user_a)
     {
         // Only A has a visible path and interface, but either XInput user could own it.
-        g_ExtendedAvailable = extended_available;
         g_DirectButtonCount = 2;
         g_DirectStates[1].rgbButtons[1] = 0x80;
         g_RawInputDeviceCount = 2;
         g_Connected[0] = g_Connected[3] = true;
-        g_XInputProduct[3] = 0;
-        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-        g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        g_State[user_a].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_State[3 - user_a].Gamepad.wButtons = XINPUT_GAMEPAD_B;
         Open();
         CheckIdenticalPadInputs(true);
     }
 
-    void CheckUnidentifiedUsersAtStartup(bool extended_available, bool delayed_interface)
+    // A negative count skips the intermediate DirectInput scan.
+    void CheckPartialStartup(DWORD user_a, int intermediate_count)
     {
-        OpenUnidentifiedUsers(extended_available);
+        OpenPartialStartup(user_a);
         // A loses XInput. B must not occupy both slots when its interface appears.
-        g_Connected[0] = false;
+        g_Connected[user_a] = false;
         dmPlatform::Win32JoysticksChanged();
-        if (delayed_interface)
+        if (intermediate_count >= 0)
         {
+            g_DirectDeviceCount = (uint32_t)intermediate_count;
             dmPlatform::Win32PollJoysticks(true, 150);
-            EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
-            EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+            const uint32_t slot_a = user_a == 0 ? 0 : 1;
+            EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(slot_a));
+            EXPECT_EQ(0U, m_Events.m_Disconnected[1 - slot_a]);
         }
 
         g_DirectDeviceCount = 2;
         g_RawInputDeviceCount = 3;
-        const DWORD now = delayed_interface ? 3150 : 200;
+        const DWORD now = intermediate_count >= 0 ? 3150 : 200;
         dmPlatform::Win32PollJoysticks(true, now);
         CheckIdenticalPadInputs(false);
         dmPlatform::Win32PollJoysticks(true, now + 3000);
         CheckIdenticalPadInputs(false);
 
-        g_Connected[0] = true;
+        g_Connected[user_a] = true;
         dmPlatform::Win32PollJoysticks(true, now + 6000);
         dmPlatform::Win32PollJoysticks(true, now + 9000);
         CheckIdenticalPadInputs(true);
@@ -1363,34 +1454,25 @@ TEST_F(Win32JoystickHandoff, InitiallyFilteredController)
 // A second Raw Input path can precede its DirectInput interface. The first player must stay connected.
 TEST_F(Win32JoystickHandoff, NewPathBeforeInterface)
 {
-    g_DirectButtonCount = 2;
-    g_DirectStates[1].rgbButtons[1] = 0x80;
-    g_RawInputDeviceCount = 2;
-    g_Connected[0] = true;
-    g_XInputProduct[0] = g_DirectProducts[0];
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-    Open();
+    CheckNewPathBeforeInterface(3, 1, false);
+}
 
-    g_RawInputDeviceCount = 3;
-    dmPlatform::Win32JoysticksChanged();
-    dmPlatform::Win32PollJoysticks(true, 200);
-    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+// A failed Raw Input list read while waiting for the new interface must not cancel the retry.
+TEST_F(Win32JoystickHandoff, NewPathBeforeMissingRawInput)
+{
+    CheckNewPathBeforeInterface(0, 1, false);
+}
 
-    // The timer should find B even without another device notification.
-    g_DirectDeviceCount = 2;
-    dmPlatform::Win32PollJoysticks(true, 3200);
-    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
-    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
-    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
-    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
-    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+// An empty DirectInput scan provides no evidence that either controller has gone away.
+TEST_F(Win32JoystickHandoff, NewPathBeforeEmptyEnumeration)
+{
+    CheckNewPathBeforeInterface(3, 0, false);
+}
 
-    g_Connected[3] = true;
-    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
-    dmPlatform::Win32PollJoysticks(true, 6200);
-    CheckIdenticalPadInputs(true);
-    EXPECT_EQ(1U, m_Events.m_Connected[0]);
-    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+// B may report its product before its first sample. Keep the existing interface with A.
+TEST_F(Win32JoystickHandoff, NewPathBeforePendingUser)
+{
+    CheckNewPathBeforeInterface(3, 1, true);
 }
 
 // A's old alias must not claim B's sample if A stops reporting through XInput.
@@ -1436,39 +1518,21 @@ TEST_F(Win32JoystickHandoff, NewInterfaceBeforePairedController)
 // A third identical pad must not displace a player just handed over from DirectInput to XInput.
 TEST_F(Win32JoystickHandoff, ThirdPadAfterHandoff)
 {
-    g_DirectButtonCount = 3;
-    g_DirectProducts[2] = g_DirectProducts[0];
-    g_DirectStates[1].rgbButtons[1] = 0x80;
-    g_DirectStates[2].rgbButtons[2] = 0x80;
-    Open();
+    CheckThirdPadAfterHandoff(false);
+}
 
-    // A is already open through DirectInput. XInput reports B first, then A.
-    g_DirectDeviceCount = 2;
-    g_RawInputDeviceCount = 3;
-    g_Connected[0] = g_Connected[3] = true;
-    g_XInputProduct[0] = g_DirectProducts[0];
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
-    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-    dmPlatform::Win32JoysticksChanged();
-    dmPlatform::Win32PollJoysticks(true, 200);
-    CheckIdenticalPadInputs(true);
+// Reordering existing interfaces when a third path arrives must not disconnect either player.
+TEST_F(Win32JoystickHandoff, ThirdPathAfterHandoffInReverseOrder)
+{
+    g_ReverseDirectOrder = true;
+    CheckThirdPadAfterHandoff(true);
+}
 
-    g_DirectDeviceCount = 3;
-    g_RawInputDeviceCount = 4;
-    dmPlatform::Win32JoysticksChanged();
-    for (DWORD now = 300; now <= 3300; now += 3000)
-    {
-        dmPlatform::Win32PollJoysticks(true, now);
-        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
-        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
-        const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
-        EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[1]);
-        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
-        EXPECT_TRUE(third && !third->m_IsXInput && third->m_Buttons[2]);
-        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
-        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
-        EXPECT_EQ(0U, m_Events.m_Connected[3]);
-    }
+// Without hardware IDs, XInput users can be matched to the existing interfaces in either order.
+TEST_F(Win32JoystickHandoff, ThirdPathAfterHandoffWithoutHardwareIds)
+{
+    g_ExtendedAvailable = false;
+    CheckThirdPadAfterHandoff(true);
 }
 
 // Both DirectInput interfaces can be present at startup before the first pad reports XInput.
@@ -1570,25 +1634,57 @@ TEST_F(Win32JoystickHandoff, XInputReturnsDuringFailedFallback)
 // Without the optional ID query, a single startup path cannot identify either of two users.
 TEST_F(Win32JoystickHandoff, PartialStartupWithoutExtendedCapabilities)
 {
-    CheckUnidentifiedUsersAtStartup(false, false);
+    g_ExtendedAvailable = false;
+    CheckPartialStartup(0, -1);
 }
 
 // Some drivers export the ID query but report ERROR_NOT_SUPPORTED for both users.
 TEST_F(Win32JoystickHandoff, PartialStartupWithUnsupportedIdentities)
 {
-    CheckUnidentifiedUsersAtStartup(true, false);
+    g_XInputProduct[3] = 0;
+    CheckPartialStartup(0, -1);
+}
+
+// B's product ID identifies the model, but the only visible interface may still belong to A.
+TEST_F(Win32JoystickHandoff, PartialStartupWithOneIdentity)
+{
+    g_XInputProduct[3] = g_DirectProducts[1];
+    CheckPartialStartup(0, -1);
 }
 
 // Losing one XInput user a scan earlier cannot confirm the other user's provisional match.
 TEST_F(Win32JoystickHandoff, UnidentifiedUserBeforeLateInterface)
 {
-    CheckUnidentifiedUsersAtStartup(false, true);
+    g_ExtendedAvailable = false;
+    CheckPartialStartup(0, 1);
+}
+
+// A provisional interface can change XInput user when the original candidate drops out.
+TEST_F(Win32JoystickHandoff, UnidentifiedUserBeforeLateInterfaceReversed)
+{
+    g_XInputProduct[3] = 0;
+    CheckPartialStartup(3, 1);
+}
+
+// The missing interface may still belong to the remaining user after an empty scan.
+TEST_F(Win32JoystickHandoff, UnidentifiedUserAfterEmptyEnumeration)
+{
+    g_ExtendedAvailable = false;
+    CheckPartialStartup(3, 0);
+}
+
+// Even with both product IDs, an empty scan cannot resolve two pads of the same model.
+TEST_F(Win32JoystickHandoff, IdenticalUsersAfterEmptyEnumeration)
+{
+    g_XInputProduct[0] = g_XInputProduct[3] = g_DirectProducts[0];
+    CheckPartialStartup(0, 0);
 }
 
 // A late interface of another model completes the pair without any more timer scans.
 TEST_F(Win32JoystickHandoff, UnidentifiedUsersWithDifferentModels)
 {
-    OpenUnidentifiedUsers(false);
+    g_ExtendedAvailable = false;
+    OpenPartialStartup(0);
     g_DirectProducts[1] = 0x02fd;
     g_DirectDeviceCount = 2;
     g_RawInputDeviceCount = 3;
