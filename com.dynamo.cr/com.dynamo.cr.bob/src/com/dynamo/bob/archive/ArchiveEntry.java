@@ -56,7 +56,7 @@ public class ArchiveEntry implements Comparable<ArchiveEntry> {
         }
 
         this.size = (int) file.length();
-        if(compress) {
+        if (compress) {
             // Will be set to real value after compression
             this.compressedSize = 0;
         } else {
@@ -142,7 +142,7 @@ public class ArchiveEntry implements Comparable<ArchiveEntry> {
     public void setFilename(String fileName) {
         this.fileName = fileName;
     }
-    
+
     public String getRelativeFilename() {
         return relName;
     }
@@ -177,10 +177,10 @@ public class ArchiveEntry implements Comparable<ArchiveEntry> {
 
     // For checking duplicate when constructing archive
     @Override
-    public boolean equals(Object other){
+    public boolean equals(Object other) {
         boolean result = this.getClass().equals(other.getClass());
         if (result) {
-            ArchiveEntry entryOther = (ArchiveEntry)other;
+            ArchiveEntry entryOther = (ArchiveEntry) other;
             result = this.fileName.equals(entryOther.fileName)
                     && this.relName.equals(entryOther.relName)
                     && this.flags == entryOther.flags;

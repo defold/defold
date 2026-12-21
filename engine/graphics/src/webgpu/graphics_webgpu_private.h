@@ -20,6 +20,7 @@
 
 #include <dlib/hashtable.h>
 #include <dlib/object_pool.h>
+#include <dmsdk/dlib/atomic.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/opaque_handle_container.h>
 
@@ -76,12 +77,23 @@ namespace dmGraphics
 
     struct WebGPUStorageBuffer
     {
+        WebGPUStorageBuffer()
+        : m_Buffer(0)
+        , m_Data(0)
+        , m_VertexBuffer(WGPUBufferUsage_Vertex)
+        , m_LastRenderPass(0)
+        , m_DeviceGeneration(0)
+        , m_RenderPassAccess(0)
+        {
+        }
+
         StorageBuffer m_Base;
         WGPUBuffer    m_Buffer;
         uint8_t*      m_Data; // Content uploaded from the CPU, uploaded again after a lost device. Shader writes are not kept.
-        uint64_t      m_LastRenderPass = 0;
-        uint32_t      m_DeviceGeneration = 0;
-        uint8_t       m_RenderPassAccess = 0;
+        WebGPUBuffer  m_VertexBuffer;
+        uint64_t      m_LastRenderPass;
+        uint32_t      m_DeviceGeneration;
+        uint8_t       m_RenderPassAccess;
     };
 
     struct WebGPUShaderModule
@@ -234,6 +246,18 @@ namespace dmGraphics
 
     struct WebGPUContext;
 
+    struct WebGPUAsyncBufferReadback
+    {
+        WebGPUContext*             m_Context;
+        WebGPUAsyncBufferReadback* m_Next;
+        WGPUBuffer                 m_Buffer;
+        uint32_t                   m_Size;
+        int32_atomic_t             m_References;
+        int32_atomic_t             m_Status;
+        bool                       m_Submitted;
+        bool                       m_MapStarted;
+    };
+
     struct WebGPUStencilClearPipelineRequest
     {
         WebGPUContext* m_Context;
@@ -300,6 +324,7 @@ namespace dmGraphics
         WGPUTextureFormat                  m_Format;
         WGPUPresentMode                    m_PresentMode;
         WGPUCommandEncoder                 m_CommandEncoder;
+        WebGPUAsyncBufferReadback*         m_PendingReadbacks;
         WebGPUStencilClearPipelineRequest* m_StencilClearPipelineRequest;
         WebGPUDeviceRequest*               m_DeviceRequest;
         // Stamped on the native objects; a mismatch means they belong to a lost device

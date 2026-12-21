@@ -974,11 +974,82 @@ static WebGPUProgramLayout& WebGPUGetProgramLayout(WebGPUProgram* program)
     return program->m_Layouts[program->m_LayoutIndex];
 }
 
-static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context)
+struct WebGPUComputePipelineRequest
+{
+    WGPUComputePipeline m_Pipeline;
+    bool                m_Done;
+    bool                m_Abandoned;
+};
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+static void WebGPUComputePipelineReady(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void* userdata, void*)
+#else
+static void WebGPUComputePipelineReady(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, const char* message, void* userdata)
+#endif
+{
+    WebGPUComputePipelineRequest* request = (WebGPUComputePipelineRequest*)userdata;
+    if (!request->m_Abandoned && status == WGPUCreatePipelineAsyncStatus_Success)
+    {
+        request->m_Pipeline = pipeline;
+    }
+    else if (pipeline)
+    {
+        wgpuComputePipelineRelease(pipeline);
+    }
+
+    request->m_Done = true;
+    if (request->m_Abandoned)
+    {
+        delete request;
+    }
+}
+
+// Synchronous WebGPU creation can return an invalid, non-null pipeline.
+// Only wait for a confirmed result when preparing the optional culling path.
+static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* context, const WGPUComputePipelineDescriptor* desc)
+{
+    WebGPUComputePipelineRequest* request = new WebGPUComputePipelineRequest();
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUCreateComputePipelineAsyncCallbackInfo callback = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    callback.mode      = WGPUCallbackMode_AllowProcessEvents;
+    callback.callback  = WebGPUComputePipelineReady;
+    callback.userdata1 = request;
+    wgpuDeviceCreateComputePipelineAsync(context->m_Device, desc, callback);
+#else
+    wgpuDeviceCreateComputePipelineAsync(context->m_Device, desc, WebGPUComputePipelineReady, request);
+#endif
+    // A stalled optional pipeline must not block startup. A late callback
+    // owns the request and releases its pipeline without touching the context.
+    const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    while (!request->m_Done)
+    {
+        if (dmTime::GetMonotonicTime() >= deadline)
+        {
+            request->m_Abandoned = true;
+            dmLogWarning("Timed out preparing WebGPU compute pipeline.");
+            return 0;
+        }
+#if defined(__EMSCRIPTEN__)
+        emscripten_sleep(1);
+#else
+        wgpuInstanceProcessEvents(context->m_Instance);
+        if (!request->m_Done)
+        {
+            dmTime::Sleep(1000);
+        }
+#endif
+    }
+
+    WGPUComputePipeline pipeline = request->m_Pipeline;
+    delete request;
+    return pipeline;
+}
+
+static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context, WebGPUProgram* program, bool verify)
 {
     HashState64 pipeline_hash_state;
     dmHashInit64(&pipeline_hash_state, false);
-    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(context->m_CurrentProgram);
+    const WebGPUProgramLayout& layout = WebGPUGetProgramLayout(program);
     dmHashUpdateBuffer64(&pipeline_hash_state, &layout.m_Hash, sizeof(layout.m_Hash));
 
     const uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
@@ -1001,13 +1072,22 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
 #else
     desc.compute.entryPoint        = "main";
 #endif
-    desc.compute.module            = context->m_CurrentProgram->m_ComputeModule->m_Module;
+    desc.compute.module            = program->m_ComputeModule->m_Module;
 
-    WGPUComputePipeline pipeline = wgpuDeviceCreateComputePipeline(context->m_Device, &desc);
+    WGPUComputePipeline pipeline = verify ? WebGPUCreateCheckedComputePipeline(context, &desc) : wgpuDeviceCreateComputePipeline(context->m_Device, &desc);
+    if (!pipeline)
+    {
+        return 0;
+    }
     if (context->m_ComputePipelineCache.Full())
         context->m_ComputePipelineCache.SetCapacity(32, context->m_ComputePipelineCache.Capacity() + 4);
     context->m_ComputePipelineCache.Put(pipeline_hash, pipeline);
     return pipeline;
+}
+
+static bool WebGPUPrepareComputePipeline(HContext context, HProgram program)
+{
+    return WebGPUGetOrCreateComputePipeline((WebGPUContext*)context, (WebGPUProgram*)program, true) != 0;
 }
 
 static void WebGPUCacheRenderPipeline(WebGPUContext* context, uint64_t hash, WGPURenderPipeline pipeline)
@@ -1634,7 +1714,7 @@ static void WebGPURequestAdapterCallback(WGPURequestAdapterStatus status, WGPUAd
 
 #if defined(DM_GRAPHICS_WEBGPU_WAGYU_USE_DEPTHSTENCIL)
     WGPUWagyuDeviceDescriptor wagyuDescriptor = WGPU_WAGYU_DEVICE_DESCRIPTOR_INIT;
-    wagyuDescriptor.wantsIndirectRendering = WGPUOptionalBool_False;
+    wagyuDescriptor.wantsIndirectRendering = WGPUOptionalBool_True;
     descriptor.nextInChain = reinterpret_cast<WGPUChainedStruct*>(&wagyuDescriptor);
 #endif
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -1995,6 +2075,7 @@ static bool InitializeWebGPUContext(WebGPUContext* context, const ContextParams&
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
+    SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
     SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_BLEND_EQUATION_MIN_MAX);
 
@@ -2103,9 +2184,36 @@ static void WebGPUDetachStencilClearPipelineRequest(WebGPUContext* context)
     }
 }
 
+static void WebGPUReleaseReadback(WebGPUAsyncBufferReadback* request)
+{
+    if (dmAtomicDecrement32(&request->m_References) == 1)
+    {
+        wgpuBufferRelease(request->m_Buffer);
+        delete request;
+    }
+}
+
+// A resize can discard the entire encoder. Only copies in a submitted
+// encoder can be mapped, even if a later frame submits successfully.
+static void WebGPUFinishPendingReadbacks(WebGPUContext* context, bool submitted)
+{
+    while (context->m_PendingReadbacks)
+    {
+        WebGPUAsyncBufferReadback* request = context->m_PendingReadbacks;
+        context->m_PendingReadbacks = request->m_Next;
+        request->m_Submitted = submitted;
+        if (!submitted)
+        {
+            dmAtomicStore32(&request->m_Status, BUFFER_READBACK_FAILED);
+        }
+        WebGPUReleaseReadback(request);
+    }
+}
+
 static void WebGPUDestroyContext(WebGPUContext* context)
 {
     TRACE_CALL;
+    WebGPUFinishPendingReadbacks(context, false);
     WebGPUDetachStencilClearPipelineRequest(context);
     WebGPUInvalidateBindGroups(context);
     delete context->m_BindGroupPool;
@@ -2297,7 +2405,8 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
         WebGPUEndComputePass(context);
         WebGPUEndRenderPass(context);
 
-        if (!context->m_FrameBegun || WebGPUIsFrameValid(context))
+        bool submit = !context->m_FrameBegun || WebGPUIsFrameValid(context);
+        if (submit)
         {
             const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
             wgpuQueueSubmit(context->m_Queue, 1, &buffer);
@@ -2305,6 +2414,7 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
             context->m_LastSubmittedRenderPass = context->m_RenderPasses;
         }
 
+        WebGPUFinishPendingReadbacks(context, submit);
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
     }
@@ -3258,8 +3368,11 @@ static void WebGPUEnableUniformBuffer(HContext _context, HUniformBuffer uniform_
     WebGPUContext* context = (WebGPUContext*)_context;
     WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) uniform_buffer;
 
-    ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-    ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+    if (ubo)
+    {
+        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+    }
 
     context->m_CurrentUniformBuffers[set][binding] = ubo;
 
@@ -3267,6 +3380,12 @@ static void WebGPUEnableUniformBuffer(HContext _context, HUniformBuffer uniform_
     {
         context->m_CurrentProgram->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
     }
+}
+
+static HUniformBuffer WebGPUGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+{
+    WebGPUContext* context = (WebGPUContext*) _context;
+    return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
 }
 
 static void WebGPUDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -3296,7 +3415,9 @@ static bool WebGPUEnsureStorageBuffer(WebGPUContext* context, WebGPUStorageBuffe
         wgpuBufferRelease(buffer->m_Buffer);
     }
 
-    buffer->m_Buffer = WebGPUCreateBuffer(context, buffer->m_Base.m_Size, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, &buffer->m_DeviceGeneration);
+    buffer->m_Buffer = WebGPUCreateBuffer(context, buffer->m_Base.m_Size,
+                                          WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex | WGPUBufferUsage_Indirect,
+                                          &buffer->m_DeviceGeneration);
     if (stale)
     {
         wgpuQueueWriteBuffer(context->m_Queue, buffer->m_Buffer, 0, buffer->m_Data, buffer->m_Base.m_Size);
@@ -3401,6 +3522,12 @@ static void WebGPUSetStorageBufferSubData(HContext _context, HStorageBuffer stor
 static uint32_t WebGPUGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
 {
     return ((WebGPUStorageBuffer*) storage_buffer)->m_Base.m_Size;
+}
+
+static HStorageBuffer WebGPUGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+{
+    WebGPUContext* context = (WebGPUContext*)_context;
+    return (HStorageBuffer)context->m_CurrentStorageBuffers[set][binding];
 }
 
 static void WebGPUEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
@@ -4198,7 +4325,11 @@ static bool WebGPUSetupComputePipeline(WebGPUContext* context)
     WebGPUUpdateBindGroups(context);
 
     // Get the pipeline for the active draw state
-    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(context);
+    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(context, context->m_CurrentProgram, false);
+    if (!pipeline)
+    {
+        return false;
+    }
     if (pipeline != context->m_CurrentComputePass.m_Pipeline)
     {
         wgpuComputePassEncoderSetPipeline(context->m_CurrentComputePass.m_Encoder, pipeline);
@@ -4214,7 +4345,6 @@ static bool WebGPUSetupComputePipeline(WebGPUContext* context)
             wgpuComputePassEncoderSetBindGroup(context->m_CurrentComputePass.m_Encoder, set, context->m_BindGroupPool->Get(group_index).m_BindGroup, 0, 0);
         }
     }
-
     return true;
 }
 
@@ -4260,8 +4390,10 @@ static bool WebGPUSetupRenderPipeline(WebGPUContext* context, WebGPUBuffer* inde
         const ShaderResourceBinding& resource = resources[i];
         WebGPUStorageBuffer* buffer = context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding];
         const uint8_t access = resource.m_AccessFlags ? resource.m_AccessFlags : SHADER_RESOURCE_ACCESS_READ | SHADER_RESOURCE_ACCESS_WRITE;
-        if (buffer && context->m_CurrentRenderPass.m_Encoder && buffer->m_LastRenderPass == context->m_RenderPasses &&
-            ((access | buffer->m_RenderPassAccess) & SHADER_RESOURCE_ACCESS_WRITE))
+        bool                         vertex_read = buffer && buffer->m_VertexBuffer.m_LastRenderPass == context->m_RenderPasses;
+        if (buffer && context->m_CurrentRenderPass.m_Encoder &&
+            ((buffer->m_LastRenderPass == context->m_RenderPasses && ((access | buffer->m_RenderPassAccess) & SHADER_RESOURCE_ACCESS_WRITE)) ||
+             (vertex_read && (access & SHADER_RESOURCE_ACCESS_WRITE))))
         {
             WebGPUEndRenderPass(context);
             break;
@@ -4358,6 +4490,43 @@ static void WebGPUDrawElements(HContext _context, PrimitiveType prim_type, uint3
     }
 
     wgpuRenderPassEncoderDrawIndexed(context->m_CurrentRenderPass.m_Encoder, count, dmMath::Max(1u, instance_count), first / (type == TYPE_UNSIGNED_SHORT ? 2 : 4), 0, 0);
+}
+
+static HVertexBuffer WebGPUGetStorageBufferVertexView(HContext context, HStorageBuffer storage_buffer)
+{
+    WebGPUStorageBuffer* buffer = (WebGPUStorageBuffer*)storage_buffer;
+    WebGPUEnsureStorageBuffer((WebGPUContext*)context, buffer);
+    buffer->m_VertexBuffer.m_Buffer = buffer->m_Buffer;
+    buffer->m_VertexBuffer.m_Used = buffer->m_Base.m_Size;
+    buffer->m_VertexBuffer.m_DeviceGeneration = buffer->m_DeviceGeneration;
+    return (HVertexBuffer)&buffer->m_VertexBuffer;
+}
+
+static void WebGPUDrawElementsIndirect(HContext _context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+{
+    WebGPUContext*       context = (WebGPUContext*)_context;
+    WebGPUStorageBuffer* buffer = (WebGPUStorageBuffer*)arguments;
+    if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
+    {
+        return;
+    }
+
+    if (context->m_CurrentRenderPass.m_Encoder && buffer->m_LastRenderPass == context->m_RenderPasses &&
+        (buffer->m_RenderPassAccess & SHADER_RESOURCE_ACCESS_WRITE))
+    {
+        WebGPUEndRenderPass(context);
+    }
+
+    context->m_CurrentPipelineState.m_PrimtiveType = primitive;
+    if (!WebGPUSetupRenderPipeline(context, (WebGPUBuffer*)indices, index_type))
+    {
+        return;
+    }
+
+    WebGPUEnsureStorageBuffer(context, buffer);
+    buffer->m_LastRenderPass = context->m_RenderPasses;
+    buffer->m_RenderPassAccess = SHADER_RESOURCE_ACCESS_READ;
+    wgpuRenderPassEncoderDrawIndexedIndirect(context->m_CurrentRenderPass.m_Encoder, buffer->m_Buffer, offset);
 }
 
 static void WebGPUDraw(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
@@ -5186,6 +5355,106 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     wgpuBufferRelease(staging);
     // Submission ended the pass and invalidated its cached bindings. The next
     // draw creates an encoder and reloads this target without clearing it.
+}
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+static void WebGPUAsyncReadbackMapped(WGPUMapAsyncStatus status, WGPUStringView message, void* userdata, void*)
+#else
+static void WebGPUAsyncReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata)
+#endif
+{
+    WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)userdata;
+#if defined(DM_GRAPHICS_WEBGPU2)
+    bool success = status == WGPUMapAsyncStatus_Success;
+#else
+    bool success = status == WGPUBufferMapAsyncStatus_Success;
+#endif
+    dmAtomicStore32(&request->m_Status, success ? BUFFER_READBACK_READY : BUFFER_READBACK_FAILED);
+    WebGPUReleaseReadback(request);
+}
+
+static HAsyncBufferReadback WebGPURequestStorageBufferReadback(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size)
+{
+    WebGPUContext*             context = (WebGPUContext*)_context;
+    WebGPUAsyncBufferReadback* request = new WebGPUAsyncBufferReadback;
+    WebGPUEnsureStorageBuffer(context, (WebGPUStorageBuffer*)storage_buffer);
+    request->m_Context = context;
+    request->m_Size = size;
+    request->m_References = 2; // The caller and the encoder each hold a reference.
+    request->m_Status = BUFFER_READBACK_PENDING;
+    request->m_Submitted = false;
+    request->m_MapStarted = false;
+#if defined(DM_GRAPHICS_WEBGPU2)
+    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+#else
+    WGPUBufferDescriptor desc = {};
+#endif
+    desc.size = size;
+    desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    request->m_Buffer = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+    WebGPUEndComputePass(context);
+    WebGPUEndRenderPass(context);
+    WebGPUCreateCommandEncoder(context);
+    wgpuCommandEncoderCopyBufferToBuffer(context->m_CommandEncoder, ((WebGPUStorageBuffer*)storage_buffer)->m_Buffer, offset, request->m_Buffer, 0, size);
+    request->m_Next = context->m_PendingReadbacks;
+    context->m_PendingReadbacks = request;
+    return (HAsyncBufferReadback)request;
+}
+
+static BufferReadbackStatus WebGPUPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+{
+    WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)handle;
+    // Mapping before this copy is submitted would make its destination unusable
+    // by the GPU. Polling must not submit or wait for pending draw commands.
+    if (!request->m_Submitted)
+    {
+        return (BufferReadbackStatus)dmAtomicGet32(&request->m_Status);
+    }
+
+    if (!request->m_MapStarted)
+    {
+        request->m_MapStarted = true;
+        dmAtomicIncrement32(&request->m_References);
+#if defined(DM_GRAPHICS_WEBGPU2)
+        WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_AllowProcessEvents;
+        callback.callback = WebGPUAsyncReadbackMapped;
+        callback.userdata1 = request;
+        wgpuBufferMapAsync(request->m_Buffer, WGPUMapMode_Read, 0, request->m_Size, callback);
+#else
+        wgpuBufferMapAsync(request->m_Buffer, WGPUMapMode_Read, 0, request->m_Size, WebGPUAsyncReadbackMapped, request);
+#endif
+    }
+
+#if !defined(__EMSCRIPTEN__)
+    wgpuInstanceProcessEvents(request->m_Context->m_Instance);
+#endif
+    BufferReadbackStatus status = (BufferReadbackStatus)dmAtomicGet32(&request->m_Status);
+    if (status != BUFFER_READBACK_READY)
+    {
+        return status;
+    }
+
+    const void* mapped = wgpuBufferGetConstMappedRange(request->m_Buffer, 0, request->m_Size);
+    if (!mapped)
+    {
+        return BUFFER_READBACK_FAILED;
+    }
+
+    memcpy(data, mapped, request->m_Size);
+    return BUFFER_READBACK_READY;
+}
+
+static void WebGPUDeleteStorageBufferReadback(HAsyncBufferReadback handle)
+{
+    WebGPUAsyncBufferReadback* request = (WebGPUAsyncBufferReadback*)handle;
+    if (request->m_MapStarted && dmAtomicGet32(&request->m_Status) != BUFFER_READBACK_FAILED)
+    {
+        wgpuBufferUnmap(request->m_Buffer);
+    }
+
+    // A pending mapping callback retains the request even if its owner deletes it.
+    WebGPUReleaseReadback(request);
 }
 
 static bool WebGPUIsRenderTargetTextureType(TextureType type)
@@ -6401,6 +6670,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable()
 {
     GraphicsAdapterFunctionTable fn_table = {};
     DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, WebGPU);
+    DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, WebGPU);
 #if defined(DM_GRAPHICS_DAWN)
     DM_REGISTER_GRAPHICS_FUNCTION(fn_table, WebGPU, SetSwapInterval);
 #endif

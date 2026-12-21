@@ -1,0 +1,6 @@
+name: "sound_device_failure"
+embedded_instances {
+  id: "player"
+  data: "components { id: \"script\" component: \"/sound_device_failure/main.script\" }\n"
+  "components { id: \"sound\" component: \"/attacker_target/shot.sound\" }\n"
+}

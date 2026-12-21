@@ -120,7 +120,7 @@ public class ArchiveBuilder {
         this.project = project;
         this.compiledResourceValidator = compiledResourceValidator;
         this.publisher = project.getPublisher();
-        Arrays.fill(archiveEntryPadding, (byte)0xED);
+        Arrays.fill(archiveEntryPadding, (byte) 0xED);
     }
 
     public int getResourcePadding() {
@@ -179,6 +179,7 @@ public class ArchiveBuilder {
     public List<ArchiveEntry> getExcludedEntries() {
         return excludedEntries;
     }
+
     public List<ArchiveEntry> getIncludedEntries() {
         return includedEntries;
     }
@@ -238,10 +239,10 @@ public class ArchiveBuilder {
 
         entry.setHexDigest(hexDigest);
         byte[] header = ByteBuffer.allocate(16)
-                .putInt(entry.getSize())
-                .put((byte)(entry.getFlags() | ArchiveEntry.FLAG_LIVEUPDATE))
-                .put(archiveEntryPadding)
-                .array();
+                    .putInt(entry.getSize())
+                    .put((byte) (entry.getFlags() | ArchiveEntry.FLAG_LIVEUPDATE))
+                    .put(archiveEntryPadding)
+                    .array();
         entry.setHeader(header);
         return buffer;
     }
@@ -278,8 +279,7 @@ public class ArchiveBuilder {
                     entry.setResourceOffset(archiveData.getFilePointer());
                     archiveData.write(buffer, 0, buffer.length);
                 }
-            }
-            else {
+            } else {
                 entry.setDuplicatedDataBlob(true);
             }
             resourceEntryFlags |= ResourceEntryFlag.BUNDLED.getNumber();
@@ -311,7 +311,7 @@ public class ArchiveBuilder {
 
         // Write sorted hashes to index file
         int hashOffset = (int) archiveIndex.getFilePointer();
-        for(ArchiveEntry entry : archiveEntries) {
+        for (ArchiveEntry entry : archiveEntries) {
             archiveIndex.write(entry.getHash());
         }
 
@@ -409,8 +409,7 @@ public class ArchiveBuilder {
             if (excluded) {
                 entry.setFlag(ArchiveEntry.FLAG_LIVEUPDATE);
                 excludedEntries.add(entry);
-            }
-            else {
+            } else {
                 includedEntries.add(entry);
             }
             completed.submit(() -> {
@@ -498,12 +497,12 @@ public class ArchiveBuilder {
             printUsageAndTerminate("Too few arguments");
         }
 
-        File dirpathRoot            = new File(args[0]);
-        File filepathArchiveIndex   = new File(args[1] + ".arci");
-        File filepathArchiveData    = new File(args[1] + ".arcd");
-        File filepathManifest       = new File(args[1] + ".dmanifest");
-        File filepathManifestHash   = new File(args[1] + ".manifest_hash");
-        File filepathZipArchive     = new File(args[1] + ".zip");
+        File dirpathRoot = new File(args[0]);
+        File filepathArchiveIndex = new File(args[1] + ".arci");
+        File filepathArchiveData = new File(args[1] + ".arcd");
+        File filepathManifest = new File(args[1] + ".dmanifest");
+        File filepathManifestHash = new File(args[1] + ".manifest_hash");
+        File filepathZipArchive = new File(args[1] + ".zip");
 
         if (!dirpathRoot.isDirectory()) {
             printUsageAndTerminate("root does not exist: " + dirpathRoot.getAbsolutePath());
@@ -562,11 +561,11 @@ public class ArchiveBuilder {
             archiveBuilder.setForceCompression(doCompress);
             for (File currentInput : inputs) {
                 String absolutePath = currentInput.getAbsolutePath();
-                boolean encrypt = ( absolutePath.endsWith("luac") ||
-                                    absolutePath.endsWith("scriptc") ||
-                                    absolutePath.endsWith("gui_scriptc") ||
-                                    absolutePath.endsWith("render_scriptc"));
-                if (currentInput.getName().startsWith("liveupdate.")){
+                boolean encrypt = (absolutePath.endsWith("luac")
+                        || absolutePath.endsWith("scriptc")
+                        || absolutePath.endsWith("gui_scriptc")
+                        || absolutePath.endsWith("render_scriptc"));
+                if (currentInput.getName().startsWith("liveupdate.")) {
                     archiveBuilder.add(absolutePath, doCompress, encrypt, true);
 
                     String relativePath = currentInput.getAbsolutePath().substring(dirpathRootString.length());
@@ -582,7 +581,7 @@ public class ArchiveBuilder {
             System.out.println("Added " + Integer.toString(archivedEntries + excludedResources.size()) + " entries to archive (" + Integer.toString(excludedResources.size()) + " entries tagged as 'liveupdate' in archive).");
 
             RandomAccessFile archiveIndex = new RandomAccessFile(filepathArchiveIndex, "rw");
-            RandomAccessFile archiveData  = new RandomAccessFile(filepathArchiveData, "rw");
+            RandomAccessFile archiveData = new RandomAccessFile(filepathArchiveData, "rw");
             archiveIndex.setLength(0);
             archiveData.setLength(0);
 
@@ -612,7 +611,6 @@ public class ArchiveBuilder {
                 File luManifestFile = new File(dirpathRoot, liveupdateManifestFilename);
                 FileUtils.copyFile(filepathManifest, luManifestFile);
                 publisher.publish(new ArchiveEntry(dirpathRoot.getAbsolutePath(), luManifestFile.getAbsolutePath()), luManifestFile);
-
             } finally {
                 try {
                     publisher.stop();

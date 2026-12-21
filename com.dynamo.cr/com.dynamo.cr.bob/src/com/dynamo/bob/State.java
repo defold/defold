@@ -109,5 +109,4 @@ public class State implements Serializable {
         os.close();
         resource.setContent(bos.toByteArray());
     }
-
 }

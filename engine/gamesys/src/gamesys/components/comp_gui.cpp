@@ -3397,7 +3397,7 @@ namespace dmGameSystem
     {
         for (dmGui::HNode node = dmGui::GetFirstChildNode(scene, parent); node; node = dmGui::GetNextNode(scene, node))
         {
-            if (!dmGui::IsNodeEnabled(scene, node, false))
+            if (!dmGui::GetNodeEnabled(scene, node, false))
             {
                 continue;
             }
@@ -3942,7 +3942,7 @@ namespace dmGameSystem
             if (index == 0)
             {
                 pit->m_Property.m_Type = dmGameObject::SCENE_NODE_PROPERTY_TYPE_BOOLEAN;
-                pit->m_Property.m_Value.m_Bool = dmGui::IsNodeEnabled(component->m_Scene, node, false);
+                pit->m_Property.m_Value.m_Bool = dmGui::GetNodeEnabled(component->m_Scene, node, false);
                 pit->m_Property.m_NameHash = dmHashString64("enabled");
             }
             return true;

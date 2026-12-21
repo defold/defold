@@ -49,251 +49,251 @@ import static org.junit.Assert.assertNotNull;
 
 public class ResourceCacheKeyTest {
 
-	@BuilderParams(name = "DummyBuilder", outExt = "", inExts = {}, paramsForSignature = {"important_option"})
-	private static class DummyBuilder extends Builder {
-		private TaskBuilder builder;
+    @BuilderParams(name = "DummyBuilder", outExt = "", inExts = {}, paramsForSignature = {"important_option"})
+    private static class DummyBuilder extends Builder {
+        private TaskBuilder builder;
 
-		public DummyBuilder() {
-			builder = Task. newBuilder(this);
-		}
-		public DummyBuilder addInput(IResource input) {
-			builder.addInput(input);
-			return this;
-		}
-		public DummyBuilder addOutput(IResource output) {
-			builder.addOutput(output);
-			return this;
-		}
-		public DummyBuilder addExtraCacheKey(String key) {
-			builder.addExtraCacheKey(key);
-			return this;
-		}
-		@Override
-		public Task create(IResource input) throws IOException, CompileExceptionError {
-			if (input != null) {
-				builder.addInput(input);
-			}
-			return builder.build();
-		}
+        public DummyBuilder() {
+            builder = Task.newBuilder(this);
+        }
+        public DummyBuilder addInput(IResource input) {
+            builder.addInput(input);
+            return this;
+        }
 
-		@Override
-		public void build(Task task) throws CompileExceptionError, IOException {
+        public DummyBuilder addOutput(IResource output) {
+            builder.addOutput(output);
+            return this;
+        }
 
-		}
-	}
+        public DummyBuilder addExtraCacheKey(String key) {
+            builder.addExtraCacheKey(key);
+            return this;
+        }
 
-	private MockFileSystem fs;
+        @Override
+        public Task create(IResource input) throws IOException, CompileExceptionError {
+            if (input != null) {
+                builder.addInput(input);
+            }
+            return builder.build();
+        }
 
-	private int resourceCount = 0;
+        @Override
+        public void build(Task task) throws CompileExceptionError, IOException {
+        }
+    }
 
-	private MockResource createResource(String content) throws IOException {
-		resourceCount = resourceCount + 1;
-		String name = "tmpresource" + resourceCount;
-		return fs.addFile(name, content.getBytes());
-	}
+    private MockFileSystem fs;
 
-	@Before
-	public void setUp() throws Exception {
-		fs = new MockFileSystem();
-		fs.setBuildDirectory("build");
-	}
+    private int resourceCount = 0;
 
-	@After
-	public void tearDown() throws IOException {
-	}
+    private MockResource createResource(String content) throws IOException {
+        resourceCount = resourceCount + 1;
+        String name = "tmpresource" + resourceCount;
+        return fs.addFile(name, content.getBytes());
+    }
 
-	// can we create a cache key at all?
-	@Test
-	public void testBasicKeyCreation() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
-		IResource output = createResource("someOutput").output();
+    @Before
+    public void setUp() throws Exception {
+        fs = new MockFileSystem();
+        fs.setBuildDirectory("build");
+    }
 
-		DummyBuilder builder = new DummyBuilder();
-		Task task = builder.addInput(input).addOutput(output).create(null);
-		String key = ResourceCacheKey.calculate(task.calculateSignature(), output);
+    @After
+    public void tearDown() throws IOException {
+    }
+
+    // can we create a cache key at all?
+    @Test
+    public void testBasicKeyCreation() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
+        IResource output = createResource("someOutput").output();
+
+        DummyBuilder builder = new DummyBuilder();
+        Task task = builder.addInput(input).addOutput(output).create(null);
+        String key = ResourceCacheKey.calculate(task.calculateSignature(), output);
         assertNotNull(key);
-	}
+    }
 
-	// do we always get the same key with the same input?
-	@Test
-	public void testDeterministicKeyCreation() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
-		IResource output = createResource("someOutput").output();
+    // do we always get the same key with the same input?
+    @Test
+    public void testDeterministicKeyCreation() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
+        IResource output = createResource("someOutput").output();
 
-		DummyBuilder builder1 = new DummyBuilder();
-		Task task1 = builder1.addInput(input).addOutput(output).create(null);
-		String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
+        DummyBuilder builder1 = new DummyBuilder();
+        Task task1 = builder1.addInput(input).addOutput(output).create(null);
+        String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
 
-		DummyBuilder builder2 = new DummyBuilder();
-		Task task2 = builder2.addInput(input).addOutput(output).create(null);
-		String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
+        DummyBuilder builder2 = new DummyBuilder();
+        Task task2 = builder2.addInput(input).addOutput(output).create(null);
+        String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
 
-		assertEquals(key1, key2);
-	}
+        assertEquals(key1, key2);
+    }
 
-	// Repeated keys and insertion order must not change cache identity, but a new distinct key must.
-	@Test
-	public void testExtraCacheKeySetSemantics() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource output = createResource("someOutput").output();
-		// These strings have the same hash code, so unsorted set iteration would depend on insertion order.
-		DummyBuilder builder = new DummyBuilder().addExtraCacheKey("Aa").addExtraCacheKey("BB");
-		Task task = builder.create(null);
-		String key = ResourceCacheKey.calculate(task.calculateSignature(), output);
+    // Repeated keys and insertion order must not change cache identity, but a new distinct key must.
+    @Test
+    public void testExtraCacheKeySetSemantics() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource output = createResource("someOutput").output();
+        // These strings have the same hash code, so unsorted set iteration would depend on insertion order.
+        DummyBuilder builder = new DummyBuilder().addExtraCacheKey("Aa").addExtraCacheKey("BB");
+        Task task = builder.create(null);
+        String key = ResourceCacheKey.calculate(task.calculateSignature(), output);
 
-		builder.addExtraCacheKey("Aa").addExtraCacheKey("BB");
-		assertEquals(key, ResourceCacheKey.calculate(task.calculateSignature(), output));
+        builder.addExtraCacheKey("Aa").addExtraCacheKey("BB");
+        assertEquals(key, ResourceCacheKey.calculate(task.calculateSignature(), output));
 
-		Task reversed = new DummyBuilder().addExtraCacheKey("BB").addExtraCacheKey("Aa").create(null);
-		assertEquals(key, ResourceCacheKey.calculate(reversed.calculateSignature(), output));
+        Task reversed = new DummyBuilder().addExtraCacheKey("BB").addExtraCacheKey("Aa").create(null);
+        assertEquals(key, ResourceCacheKey.calculate(reversed.calculateSignature(), output));
 
-		builder.addExtraCacheKey("new-version");
-		assertNotEquals(key, ResourceCacheKey.calculate(task.calculateSignature(), output));
-	}
+        builder.addExtraCacheKey("new-version");
+        assertNotEquals(key, ResourceCacheKey.calculate(task.calculateSignature(), output));
+    }
 
-	// is project options taken into account and produce different keys?
-	@Test
-	public void testProjectOptions() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
-		IResource output = createResource("someOutput").output();
+    // is project options taken into account and produce different keys?
+    @Test
+    public void testProjectOptions() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
+        IResource output = createResource("someOutput").output();
 
-		DummyBuilder builder = new DummyBuilder();
-		Task task = builder.addInput(input).addOutput(output).create(null);
-		String key1 = ResourceCacheKey.calculate(task.calculateSignature(), output);
-		DummyBuilder.addParamsDigest(DummyBuilder.class, Map.ofEntries(
-				entry("important_option", "yep")
-			), DummyBuilder.class.getAnnotation(BuilderParams.class));
-		String key2 = ResourceCacheKey.calculate(task.calculateSignature(), output);
+        DummyBuilder builder = new DummyBuilder();
+        Task task = builder.addInput(input).addOutput(output).create(null);
+        String key1 = ResourceCacheKey.calculate(task.calculateSignature(), output);
+        DummyBuilder.addParamsDigest(DummyBuilder.class, Map.ofEntries(
+                entry("important_option", "yep")
+            ), DummyBuilder.class.getAnnotation(BuilderParams.class));
+        String key2 = ResourceCacheKey.calculate(task.calculateSignature(), output);
 
-		assertNotEquals(key1, key2);
-	}
+        assertNotEquals(key1, key2);
+    }
 
-	// are input resources taken into account and produce different keys?
-	@Test
-	public void testInputs() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
-		IResource output = createResource("someOutput").output();
+    // are input resources taken into account and produce different keys?
+    @Test
+    public void testInputs() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
+        IResource output = createResource("someOutput").output();
 
-		DummyBuilder builder1 = new DummyBuilder();
-		Task task1 = builder1.addInput(input).addOutput(output).create(null);
-		String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
+        DummyBuilder builder1 = new DummyBuilder();
+        Task task1 = builder1.addInput(input).addOutput(output).create(null);
+        String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
 
-		DummyBuilder builder2 = new DummyBuilder();
-		input.setContent("someOtherInput".getBytes());
-		Task task2 = builder2.addInput(input).addOutput(output).create(null);
-		String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
+        DummyBuilder builder2 = new DummyBuilder();
+        input.setContent("someOtherInput".getBytes());
+        Task task2 = builder2.addInput(input).addOutput(output).create(null);
+        String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
 
-		assertNotEquals(key1, key2);
-	}
+        assertNotEquals(key1, key2);
+    }
 
-	// are output resource names taken into account and produce different keys?
-	@Test
-	public void testOutputNames() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
+    // are output resource names taken into account and produce different keys?
+    @Test
+    public void testOutputNames() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
 
-		DummyBuilder builder1 = new DummyBuilder();
-		IResource output1 = createResource("someOutput").output();
-		Task task1 = builder1.addInput(input).addOutput(output1).create(null);
-		String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output1);
+        DummyBuilder builder1 = new DummyBuilder();
+        IResource output1 = createResource("someOutput").output();
+        Task task1 = builder1.addInput(input).addOutput(output1).create(null);
+        String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output1);
 
-		DummyBuilder builder2 = new DummyBuilder();
-		IResource output2 = createResource("someOutput").output();
-		Task task2 = builder2.addInput(input).addOutput(output2).create(null);
-		String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output2);
+        DummyBuilder builder2 = new DummyBuilder();
+        IResource output2 = createResource("someOutput").output();
+        Task task2 = builder2.addInput(input).addOutput(output2).create(null);
+        String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output2);
 
-		assertNotEquals(key1, key2);
-	}
+        assertNotEquals(key1, key2);
+    }
 
-	// some project options have no impact on key creation
-	@Test
-	public void testIgnoredOptions() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
-		IResource input = createResource("someInput");
-		IResource output = createResource("someOutput").output();
-		DummyBuilder.addParamsDigest(DummyBuilder.class, Map.ofEntries(
-				entry("not_important_option", "yep")
-		), DummyBuilder.class.getAnnotation(BuilderParams.class));
-		DummyBuilder builder1 = new DummyBuilder();
-		Task task1 = builder1.addInput(input).addOutput(output).create(null);
-		String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
+    // some project options have no impact on key creation
+    @Test
+    public void testIgnoredOptions() throws CompileExceptionError, IOException, NoSuchAlgorithmException {
+        IResource input = createResource("someInput");
+        IResource output = createResource("someOutput").output();
+        DummyBuilder.addParamsDigest(DummyBuilder.class, Map.ofEntries(
+                entry("not_important_option", "yep")
+        ), DummyBuilder.class.getAnnotation(BuilderParams.class));
+        DummyBuilder builder1 = new DummyBuilder();
+        Task task1 = builder1.addInput(input).addOutput(output).create(null);
+        String key1 = ResourceCacheKey.calculate(task1.calculateSignature(), output);
 
-		DummyBuilder builder2 = new DummyBuilder();
-		Task task2 = builder2.addInput(input).addOutput(output).create(null);
-		String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
+        DummyBuilder builder2 = new DummyBuilder();
+        Task task2 = builder2.addInput(input).addOutput(output).create(null);
+        String key2 = ResourceCacheKey.calculate(task2.calculateSignature(), output);
 
-		assertEquals(key1, key2);
-	}
+        assertEquals(key1, key2);
+    }
 
-	// Ensure that all parameters specified in all builders exist in Bob
-	@Test
-	public void testAllParametersExist() throws IOException, CompileExceptionError, NoSuchFieldException, IllegalAccessException, NoSuchMethodException, InvocationTargetException {
-		// Initialize project
-		try (Project project = new Project(new DefaultFileSystem())) {
-			project.scanJavaClasses();
-			project.configurePreBuildProjectOptions();
+    // Ensure that all parameters specified in all builders exist in Bob
+    @Test
+    public void testAllParametersExist() throws IOException, CompileExceptionError, NoSuchFieldException, IllegalAccessException, NoSuchMethodException, InvocationTargetException {
+        // Initialize project
+        try (Project project = new Project(new DefaultFileSystem())) {
+            project.scanJavaClasses();
+            project.configurePreBuildProjectOptions();
 
-			// Access private static field classToParamsDigest
-			Class<?> builderClass = Builder.class;
-			Field field = builderClass.getDeclaredField("classToParamsDigest");
-			field.setAccessible(true);
-			Map<Class<?>, byte[]> map = (Map<Class<?>, byte[]>) field.get(null);
+            // Access private static field classToParamsDigest
+            Class<?> builderClass = Builder.class;
+            Field field = builderClass.getDeclaredField("classToParamsDigest");
+            field.setAccessible(true);
+            Map<Class<?>, byte[]> map = (Map<Class<?>, byte[]>) field.get(null);
 
-			// Get all available command line options
-			List<Bob.CommandLineOption> commandLineOptions = Bob.getCommandLineOptions();
-			Set<String> allOptions = new HashSet<>();
+            // Get all available command line options
+            List<Bob.CommandLineOption> commandLineOptions = Bob.getCommandLineOptions();
+            Set<String> allOptions = new HashSet<>();
 
-			// Collect all long options
-			for (Bob.CommandLineOption option : commandLineOptions) {
-				allOptions.add(option.longOpt);
-			}
+            // Collect all long options
+            for (Bob.CommandLineOption option : commandLineOptions) {
+                allOptions.add(option.longOpt);
+            }
 
             allOptions.addAll(project.getOptions().keySet());
 
-			// Validate each parameter in classToParamsDigest
-			for (Class<?> klass : map.keySet()) {
-				String[] params = klass.getAnnotation(BuilderParams.class).paramsForSignature();
+            // Validate each parameter in classToParamsDigest
+            for (Class<?> klass : map.keySet()) {
+                String[] params = klass.getAnnotation(BuilderParams.class).paramsForSignature();
 
-				for (String param : params) {
-					if (!allOptions.contains(param)) {
-						if (param.equals("important_option"))
-						{
-							assertEquals(BuilderParams.class.toString(), "interface com.dynamo.bob.BuilderParams");
-						}
-						else {
-							Assert.fail("Class " + klass.getName() + " uses parameter '" + param + "' in classToParamsDigest, but it does not exist in the command line options.");
-						}
-					}
-				}
-			}
-		}
-	}
+                for (String param : params) {
+                    if (!allOptions.contains(param)) {
+                        if (param.equals("important_option")) {
+                            assertEquals(BuilderParams.class.toString(), "interface com.dynamo.bob.BuilderParams");
+                        } else {
+                            Assert.fail("Class " + klass.getName() + " uses parameter '" + param + "' in classToParamsDigest, but it does not exist in the command line options.");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-	// Fails if a new Bob parameter is added.
-	// Ensure that new Bob parameters do not affect build signatures.
-	// If a parameter does affect builders, add it to @BuilderParams -> paramsForSignature,
-	// then update the list in this test.
-	@Test
-	public void testNoNewParametersAdded() throws IOException, CompileExceptionError, NoSuchFieldException, IllegalAccessException {
-		// Initialize project
-		try (Project project = new Project(new DefaultFileSystem())) {
-			project.scanJavaClasses();
+    // Fails if a new Bob parameter is added.
+    // Ensure that new Bob parameters do not affect build signatures.
+    // If a parameter does affect builders, add it to @BuilderParams -> paramsForSignature,
+    // then update the list in this test.
+    @Test
+    public void testNoNewParametersAdded() throws IOException, CompileExceptionError, NoSuchFieldException, IllegalAccessException {
+        // Initialize project
+        try (Project project = new Project(new DefaultFileSystem())) {
+            project.scanJavaClasses();
 
-			// Access private static field classToParamsDigest
-			Class<?> builderClass = Builder.class;
-			Field field = builderClass.getDeclaredField("classToParamsDigest");
-			field.setAccessible(true);
-			Map<Class<?>, byte[]> map = (Map<Class<?>, byte[]>) field.get(null);
+            // Access private static field classToParamsDigest
+            Class<?> builderClass = Builder.class;
+            Field field = builderClass.getDeclaredField("classToParamsDigest");
+            field.setAccessible(true);
+            Map<Class<?>, byte[]> map = (Map<Class<?>, byte[]>) field.get(null);
 
-			// Get all available command line options
-			List<Bob.CommandLineOption> commandLineOptions = Bob.getCommandLineOptions();
-			List<String> allOptions = new ArrayList<>();
+            // Get all available command line options
+            List<Bob.CommandLineOption> commandLineOptions = Bob.getCommandLineOptions();
+            List<String> allOptions = new ArrayList<>();
 
-			// Collect all long options
-			for (Bob.CommandLineOption option : commandLineOptions) {
-				allOptions.add(option.longOpt);
-			}
-			Collections.sort(allOptions);
+            // Collect all long options
+            for (Bob.CommandLineOption option : commandLineOptions) {
+                allOptions.add(option.longOpt);
+            }
+            Collections.sort(allOptions);
 
-			// Package selection changes which tasks run, not their compiled output signatures.
-			List<String> existentParameters = new ArrayList<>(List.of("all-packages",
+            // Package selection changes which tasks run, not their compiled output signatures.
+            List<String> existentParameters = new ArrayList<>(List.of("all-packages",
                     "architectures",
                     "archive",
                     "archive-resource-padding",
@@ -359,9 +359,9 @@ public class ResourceCacheKeyTest {
                     "with-sha1",
                     "with-symbols"));
 
-			Collections.sort(existentParameters);
+            Collections.sort(existentParameters);
 
-			assertEquals("Lists are not equal!", existentParameters, allOptions);
-		}
-	}
+            assertEquals("Lists are not equal!", existentParameters, allOptions);
+        }
+    }
 }

@@ -990,7 +990,7 @@ namespace dmGui
         return false;
     }
 
-    bool IsNodeEnabled(HScene scene, HNode node, bool recursive)
+    bool GetNodeEnabled(HScene scene, HNode node, bool recursive)
     {
         return false;
     }

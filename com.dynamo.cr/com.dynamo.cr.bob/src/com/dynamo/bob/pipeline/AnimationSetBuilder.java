@@ -39,16 +39,16 @@ import com.dynamo.rig.proto.Rig.AnimationInstanceDesc;
 import com.dynamo.rig.proto.Rig.RigAnimation;
 import com.google.protobuf.TextFormat;
 
-@BuilderParams(name="AnimationSet", inExts=".animationset", outExt=".animationsetc", isCacheble = true)
-public class AnimationSetBuilder extends Builder  {
+@BuilderParams(name = "AnimationSet", inExts = ".animationset", outExt = ".animationsetc", isCacheble = true)
+public class AnimationSetBuilder extends Builder {
 
     private static final String GENERATED_ANIMATION_SET_EXT = "_generated_0.animationsetc";
 
     public static void collectAnimations(Task.TaskBuilder taskBuilder, Project project, IResource owner, AnimationSetDesc.Builder animSetDescBuilder) throws IOException, CompileExceptionError  {
-        for(AnimationInstanceDesc instance : animSetDescBuilder.getAnimationsList()) {
+        for (AnimationInstanceDesc instance : animSetDescBuilder.getAnimationsList()) {
             IResource animFile = BuilderUtil.checkResource(project, owner, "animationset", instance.getAnimation());
 
-            if(instance.getAnimation().endsWith(".animationset")) {
+            if (instance.getAnimation().endsWith(".animationset")) {
                 taskBuilder.addInput(animFile);
                 ByteArrayInputStream animFileIS = new ByteArrayInputStream(animFile.getContent());
                 InputStreamReader subAnimSetDescBuilderISR = new InputStreamReader(animFileIS);
@@ -75,11 +75,11 @@ public class AnimationSetBuilder extends Builder  {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-            .setName(params.name())
-            .addInput(input)
-            .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
-        if( input.getAbsPath().endsWith(".animationset") ) {
+        if (input.getAbsPath().endsWith(".animationset")) {
             ByteArrayInputStream animFileIS = new ByteArrayInputStream(input.getContent());
             InputStreamReader animSetDescBuilderISR = new InputStreamReader(animFileIS);
             AnimationSetDesc.Builder animSetDescBuilder = AnimationSetDesc.newBuilder();
@@ -92,7 +92,7 @@ public class AnimationSetBuilder extends Builder  {
     }
 
     private void validateAndAddFile(Task task, String path, ArrayList<String> animFiles) throws CompileExceptionError {
-        if(animFiles.contains(path)) {
+        if (animFiles.contains(path)) {
             throw new CompileExceptionError(task.input(0), -1, "Animation file referenced more than once: " + path);
         }
         animFiles.add(path);
@@ -109,7 +109,7 @@ public class AnimationSetBuilder extends Builder  {
     }
 
     private static void addCompiledAnimations(AnimationSet.Builder animationSetBuilder, AnimationSet compiledAnimations,
-                                              boolean isAnimationSet, String animId) {
+            boolean isAnimationSet, String animId) {
         if (!isAnimationSet) {
             animationSetBuilder.addAllAnimations(compiledAnimations.getAnimationsList());
             return;
@@ -118,17 +118,17 @@ public class AnimationSetBuilder extends Builder  {
         RigAnimation longestAnimation = getLongestAnimation(compiledAnimations);
         if (longestAnimation != null) {
             animationSetBuilder.addAnimations(longestAnimation.toBuilder()
-                    .setId(MurmurHash.hash64(animId))
-                    .build());
+                        .setId(MurmurHash.hash64(animId))
+                        .build());
         }
     }
 
     private void buildAnimations(Task task, boolean isAnimationSet, AnimationSetDesc.Builder animSetDescBuilder, AnimationSet.Builder animationSetBuilder,
-                                            String parentId, ArrayList<String> animFiles) throws CompileExceptionError, IOException {
+            String parentId, ArrayList<String> animFiles) throws CompileExceptionError, IOException {
         ArrayList<String> idList = new ArrayList<>(animSetDescBuilder.getAnimationsCount());
 
-        for(AnimationInstanceDesc instance : animSetDescBuilder.getAnimationsList()) {
-            if(instance.getAnimation().endsWith(".animationset")) {
+        for (AnimationInstanceDesc instance : animSetDescBuilder.getAnimationsList()) {
+            if (instance.getAnimation().endsWith(".animationset")) {
                 IResource animFile = BuilderUtil.checkResource(this.project, task.input(0), "animationset", instance.getAnimation());
                 validateAndAddFile(task, animFile.getAbsPath(), animFiles);
                 ByteArrayInputStream animFileIS = new ByteArrayInputStream(animFile.getContent());
@@ -145,8 +145,8 @@ public class AnimationSetBuilder extends Builder  {
             // but now we grab all animations inside it.
             // However, for .animationset files we still expect each model file to contain one animation
 
-            String animId = (parentId.isEmpty() ? "" : parentId + "/" ) + FilenameUtils.getBaseName(animFile.getPath());
-            if(idList.contains(animId)) {
+            String animId = (parentId.isEmpty() ? "" : parentId + "/") + FilenameUtils.getBaseName(animFile.getPath());
+            if (idList.contains(animId)) {
                 throw new CompileExceptionError(task.input(0), -1, "Animation id already exists: " + animId);
             }
             idList.add(animId);
@@ -182,15 +182,15 @@ public class AnimationSetBuilder extends Builder  {
 
     static public ArrayList<String> getAnimationsPaths(AnimationSetDesc desc) {
         ArrayList<String> animations = new ArrayList<String>();
-        for(AnimationInstanceDesc instance : desc.getAnimationsList()) {
+        for (AnimationInstanceDesc instance : desc.getAnimationsList()) {
             animations.add(instance.getAnimation());
         }
         return makeUnique(animations);
     }
 
     static void loadModelAnimations(boolean isAnimationSet, AnimationSet.Builder animationSetBuilder,
-                                    InputStream is, ModelImporterJni.DataResolver dataResolver, String animId, String parentId,
-                                    String path, ArrayList<String> animationIds) throws IOException {
+            InputStream is, ModelImporterJni.DataResolver dataResolver, String animId, String parentId,
+            String path, ArrayList<String> animationIds) throws IOException {
 
         Modelimporter.Scene scene = ModelUtil.loadScene(is, path, new Modelimporter.Options(), dataResolver);
 
@@ -207,8 +207,7 @@ public class AnimationSetBuilder extends Builder  {
         ModelUtil.unloadScene(scene);
     }
 
-    public static class ResourceDataResolver implements ModelImporterJni.DataResolver
-    {
+    public static class ResourceDataResolver implements ModelImporterJni.DataResolver {
         Project project;
 
         public ResourceDataResolver(Project project) {
@@ -219,8 +218,7 @@ public class AnimationSetBuilder extends Builder  {
             File file = new File(path);
             File bufferFile = new File(file.getParentFile(), uri);
             IResource resource = project.getResource(bufferFile.getPath());
-            if (resource == null)
-            {
+            if (resource == null) {
                 System.out.printf("Failed to find data for %s\n", bufferFile.getPath());
                 return null;
             }
@@ -234,7 +232,7 @@ public class AnimationSetBuilder extends Builder  {
 
     // For the editor
     static public void buildAnimations(boolean isAnimationSet, List<String> paths, List<InputStream> streams, ModelImporterJni.DataResolver dataResolver, List<String> parentIds,
-                             AnimationSet.Builder animationSetBuilder, ArrayList<String> animationIds) throws IOException, CompileExceptionError {
+            AnimationSet.Builder animationSetBuilder, ArrayList<String> animationIds) throws IOException, CompileExceptionError {
 
 
         int count = paths.size();
@@ -249,8 +247,8 @@ public class AnimationSetBuilder extends Builder  {
             // but now we grab all animations inside it.
             // However, for .animationset files we still expect each model file to contain one animation
 
-            String animId = (parentId.isEmpty() ? "" : parentId + "/" ) + baseName;
-            if(animationIds.contains(animId)) {
+            String animId = (parentId.isEmpty() ? "" : parentId + "/") + baseName;
+            if (animationIds.contains(animId)) {
                 throw new CompileExceptionError(String.format("Animation set contains duplicate entries for animation id '%s'", animId));
             }
             animationIds.add(animId);
@@ -267,6 +265,7 @@ public class AnimationSetBuilder extends Builder  {
             }
         }
     }
+
 // END EDITOR SPECIFIC FUNCTIONS
 
     @Override

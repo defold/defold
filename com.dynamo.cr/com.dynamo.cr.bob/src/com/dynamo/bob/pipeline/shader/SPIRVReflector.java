@@ -67,13 +67,13 @@ public class SPIRVReflector {
             return false;
         if (typeA.members.length != typeB.members.length)
             return false;
-        for (int i=0; i < typeA.members.length; i++) {
+        for (int i = 0; i < typeA.members.length; i++) {
             if (!typeA.members[i].name.equals(typeB.members[i].name))
                 return false;
             // The actual type index might differ, so we can't compare those.
             if (typeA.members[i].type.useTypeIndex != typeB.members[i].type.useTypeIndex)
                 return false;
-            if (typeA.members[i].type.useTypeIndex)  {
+            if (typeA.members[i].type.useTypeIndex) {
                 // Follow type information for sub types recursively
                 Shaderc.ResourceTypeInfo subTypeA = reflectionA.getTypes().get(typeA.members[i].type.typeIndex);
                 if (!AreResourceTypesEqual(reflectionA, reflectionB, subTypeA.name))
@@ -88,18 +88,18 @@ public class SPIRVReflector {
         if (resourceA.type.useTypeIndex && resourceB.type.useTypeIndex) {
             return AreResourceTypesEqual(reflectionA, reflectionB, resourceA.name);
         }
-        return resourceA.type.baseType == resourceB.type.baseType &&
-                resourceA.type.dimensionType == resourceB.type.dimensionType &&
-                resourceA.type.imageStorageType == resourceB.type.imageStorageType &&
-                resourceA.type.imageAccessQualifier == resourceB.type.imageAccessQualifier &&
-                resourceA.type.imageBaseType == resourceB.type.imageBaseType &&
-                resourceA.type.typeIndex == resourceB.type.typeIndex &&
-                resourceA.type.vectorSize == resourceB.type.vectorSize &&
-                resourceA.type.columnCount == resourceB.type.columnCount &&
-                resourceA.type.arraySize == resourceB.type.arraySize &&
-                resourceA.type.useTypeIndex == resourceB.type.useTypeIndex &&
-                resourceA.type.imageIsArrayed == resourceB.type.imageIsArrayed &&
-                resourceA.type.imageIsStorage == resourceB.type.imageIsStorage;
+        return resourceA.type.baseType == resourceB.type.baseType
+            && resourceA.type.dimensionType == resourceB.type.dimensionType
+            && resourceA.type.imageStorageType == resourceB.type.imageStorageType
+            && resourceA.type.imageAccessQualifier == resourceB.type.imageAccessQualifier
+            && resourceA.type.imageBaseType == resourceB.type.imageBaseType
+            && resourceA.type.typeIndex == resourceB.type.typeIndex
+            && resourceA.type.vectorSize == resourceB.type.vectorSize
+            && resourceA.type.columnCount == resourceB.type.columnCount
+            && resourceA.type.arraySize == resourceB.type.arraySize
+            && resourceA.type.useTypeIndex == resourceB.type.useTypeIndex
+            && resourceA.type.imageIsArrayed == resourceB.type.imageIsArrayed
+            && resourceA.type.imageIsStorage == resourceB.type.imageIsStorage;
     }
 
     public static boolean CanMergeResources(SPIRVReflector A, SPIRVReflector B, Shaderc.ShaderResource resA, Shaderc.ShaderResource resB) throws CompileExceptionError {

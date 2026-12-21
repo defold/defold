@@ -62,5 +62,4 @@ public class BuilderUtil {
         }
         return path.substring(buildDirectory.length());
     }
-
 }

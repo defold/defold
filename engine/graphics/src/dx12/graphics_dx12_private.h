@@ -94,12 +94,13 @@ namespace dmGraphics
 
     struct DX12DeviceBuffer
     {
-        Buffer          m_Base;
-        ID3D12Resource* m_Resource;
-        uint8_t*        m_MappedDataPtr;
-        uint32_t        m_DataSize;  // Valid/uploaded bytes
-        uint32_t        m_Capacity;  // Allocated resource size in bytes
-        uint32_t        m_Destroyed : 1;
+        Buffer                m_Base;
+        ID3D12Resource*       m_Resource;
+        uint8_t*              m_MappedDataPtr;
+        D3D12_RESOURCE_STATES m_ResourceState;
+        uint32_t              m_DataSize;  // Valid/uploaded bytes
+        uint32_t              m_Capacity;  // Allocated resource size in bytes
+        uint32_t              m_Destroyed : 1;
     };
 
     struct DX12UniformBuffer
@@ -112,7 +113,6 @@ namespace dmGraphics
     {
         StorageBuffer         m_BaseStorageBuffer;
         DX12DeviceBuffer      m_DeviceBuffer;
-        D3D12_RESOURCE_STATES m_ResourceState;
     };
 
     struct DX12VertexBuffer
@@ -347,6 +347,7 @@ namespace dmGraphics
         ID3D12DescriptorHeap*              m_RtvDescriptorHeap;
         ID3D12DescriptorHeap*              m_DsvDescriptorHeap;
         ID3D12GraphicsCommandList*         m_CommandList;
+        ID3D12CommandSignature*            m_DrawIndexedSignature;
         HANDLE                             m_FenceEvent;
         DX12FrameResource                  m_FrameResources[MAX_FRAMEBUFFERS];
         CD3DX12_CPU_DESCRIPTOR_HANDLE      m_RtvHandle;
@@ -394,6 +395,7 @@ namespace dmGraphics
 
     bool            CommonInitialize(DX12Context* context);
     void            SetupSupportedTextureFormats(DX12Context* context);
+    void            SetupIndirectDraw(DX12Context* context);
     void            WaitForDX12Idle(DX12Context* context);
     void            ResizeSwapChain(DX12Context* context, uint32_t width, uint32_t height);
     int32_t         CreateTextureSampler(DX12Context* context, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, uint8_t maxLod, float max_anisotropy);

@@ -99,7 +99,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
             }
             node.setText(animation);
             node.addCustomProperties(Property.newBuilder().setId("compiled_animation")
-                    .setType(PropertyType.TYPE_HASH).setString(animation));
+                        .setType(PropertyType.TYPE_HASH).setString(animation));
             IResource scene = context.getResources().get(GuiBuildContext.getProperty(node, "scene").getString());
             if (scene != null) {
                 node.addCustomProperties(stringProperty("source_path", scene.getPath()));
@@ -147,7 +147,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
                 Assert.assertSame("All custom types, nodes, layouts and phases must share one GUI context", previous, context);
             }
             Assert.assertTrue(invocations.computeIfAbsent(context, key -> ConcurrentHashMap.newKeySet())
-                    .add(phase + ":" + layoutName + ":" + node.getId()));
+                        .add(phase + ":" + layoutName + ":" + node.getId()));
         }
 
         @Override
@@ -214,7 +214,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
                 node.addCustomProperties(stringProperty("animation", node.getText().substring("legacy:".length())));
                 node.clearText();
                 List<Integer> fields = node.getOverriddenFieldsList().stream()
-                        .filter(field -> field != NodeDesc.TEXT_FIELD_NUMBER).toList();
+                            .filter(field -> field != NodeDesc.TEXT_FIELD_NUMBER).toList();
                 node.clearOverriddenFields().addAllOverriddenFields(fields);
             }
         }
@@ -343,7 +343,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
     @Test
     public void testUnmigratedSparseOverridesFailBeforeInheritance() throws Exception {
         NodeDesc.Builder override = NodeDesc.newBuilder().setId("template/actor").setType(NodeDesc.Type.TYPE_CUSTOM)
-                .setTemplateNodeChild(true).addOverriddenFields(NodeDesc.SPINE_CREATE_BONES_FIELD_NUMBER);
+                    .setTemplateNodeChild(true).addOverriddenFields(NodeDesc.SPINE_CREATE_BONES_FIELD_NUMBER);
         assertMigrationError(scene().addNodes(override), "test.gui", "Node 'template/actor': ", "spine_create_bones");
         assertMigrationError(scene().addLayouts(LayoutDesc.newBuilder().setName("Portrait").addNodes(override)),
                 "test.gui", "Node 'template/actor', layout 'Portrait': ", "spine_create_bones");
@@ -356,7 +356,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
         assertMigrationError(scene().addNodes(template("template", "/template.gui")),
                 "template.gui", "Node 'actor': ", "spine_scene");
         assertMigrationError(scene().addSpineScenes(SceneDesc.SpineSceneDesc.newBuilder()
-                .setName("scene").setSpineScene("/unused.spinescene")), "test.gui", "", "spine_scenes");
+                    .setName("scene").setSpineScene("/unused.spinescene")), "test.gui", "", "spine_scenes");
     }
 
     // Reuse one context across custom types, nodes, layouts and phases without sharing it between GUI tasks.
@@ -477,7 +477,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
     public void testResolvedCustomResourceValidation() throws Exception {
         addScene("/resource.gui", scene());
         addScene("/template.gui", scene().addNodes(node("actor", "LifecycleTest")
-                .addCustomProperties(stringProperty("scene", "missing"))));
+                    .addCustomProperties(stringProperty("scene", "missing"))));
         SceneDesc.Builder root = scene().addResources(resource("scene", "/resource.gui"))
                 .addNodes(template("template", "/template.gui"))
                 .addNodes(node("template/actor", "LifecycleTest").setTemplateNodeChild(true)
@@ -546,19 +546,19 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
             addScene("/" + name + "-resource.gui", scene());
         }
         addScene("/leaf.gui", scene().addResources(resource("scene", "/leaf-resource.gui"))
-                .addNodes(node("actor", "LifecycleTest").addCustomProperties(stringProperty("scene", "scene"))));
+                    .addNodes(node("actor", "LifecycleTest").addCustomProperties(stringProperty("scene", "scene"))));
         addScene("/first.gui", scene().addResources(resource("scene", "/first-resource.gui"))
-                .addNodes(template("leaf", "/leaf.gui")));
+                    .addNodes(template("leaf", "/leaf.gui")));
         addScene("/second.gui", scene().addResources(resource("scene", "/second-resource.gui"))
-                .addNodes(template("leaf", "/leaf.gui")));
+                    .addNodes(template("leaf", "/leaf.gui")));
 
         for (boolean reverse : List.of(false, true)) {
             for (boolean local : List.of(false, true)) {
                 SceneDesc.Builder source = scene()
-                        .addNodes(template("first", reverse ? "/second.gui" : "/first.gui"))
-                        .addNodes(template("second", reverse ? "/first.gui" : "/second.gui"))
-                        .addNodes(template("again", "/leaf.gui"))
-                        .addLayouts(LayoutDesc.newBuilder().setName("Landscape"));
+                            .addNodes(template("first", reverse ? "/second.gui" : "/first.gui"))
+                            .addNodes(template("second", reverse ? "/first.gui" : "/second.gui"))
+                            .addNodes(template("again", "/leaf.gui"))
+                            .addLayouts(LayoutDesc.newBuilder().setName("Landscape"));
                 if (local) {
                     source.addResources(resource("scene", "/root-resource.gui"));
                 }
@@ -580,7 +580,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
     @Test
     public void testParentOverridesInvalidTemplateValues() throws Exception {
         addScene("/template.gui", scene().addNodes(node("actor", "LifecycleTest")
-                .addCustomProperties(stringProperty("animation", "invalid-create"))));
+                    .addCustomProperties(stringProperty("animation", "invalid-create"))));
         SceneDesc result = buildScene(scene().addNodes(template("template", "/template.gui"))
                 .addNodes(node("template/actor", "LifecycleTest").setTemplateNodeChild(true)
                         .addCustomProperties(stringProperty("animation", "idle"))));
@@ -596,7 +596,7 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
         Assert.assertEquals(TaskResult.Result.SKIPPED, rebuild().getResult());
 
         addScene("/template.gui", scene().addNodes(node("actor", "LifecycleTest")
-                .addCustomProperties(stringProperty("animation", "invalid-build"))));
+                    .addCustomProperties(stringProperty("animation", "invalid-build"))));
         TaskResult result = rebuild();
         Assert.assertEquals(TaskResult.Result.FAILED, result.getResult());
         Assert.assertEquals("Node 'template/actor': Invalid animation during build", result.getMessage());
@@ -653,10 +653,10 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
     public void testDependenciesAndCacheInvalidation() throws Exception {
         addFile("/animation.data", "idle");
         addScene("/generated.gui", scene().addNodes(NodeDesc.newBuilder().setId("box")
-                .setType(NodeDesc.Type.TYPE_BOX).setText("compiled dependency")));
+                    .setType(NodeDesc.Type.TYPE_BOX).setText("compiled dependency")));
         addScene("/test.gui", scene().addNodes(node("actor", "LifecycleTest")
-                .addCustomProperties(stringProperty("dependency", "/animation.data"))
-                .addCustomProperties(stringProperty("compiled_dependency", "/generated.gui"))));
+                    .addCustomProperties(stringProperty("dependency", "/animation.data"))
+                    .addCustomProperties(stringProperty("compiled_dependency", "/generated.gui"))));
 
         TaskResult first = rebuild();
         Assert.assertEquals(first.getMessage(), TaskResult.Result.SUCCESS, first.getResult());
@@ -727,8 +727,8 @@ public class GuiCustomNodeTest extends AbstractProtoBuilderTest {
     public void testOptionalCallbacksAndLegacyPlugin() throws Exception {
         addFile("/create-only.data", "data");
         addScene("/test.gui", scene().addNodes(node("build-only", "BuildOnlyTest"))
-                .addNodes(node("legacy", "LegacyTest"))
-                .addNodes(node("create-only", "CreateOnlyTest").setText("unchanged")));
+                    .addNodes(node("legacy", "LegacyTest"))
+                    .addNodes(node("create-only", "CreateOnlyTest").setText("unchanged")));
         TaskResult taskResult = rebuild();
         Assert.assertEquals(taskResult.getMessage(), TaskResult.Result.SUCCESS, taskResult.getResult());
         Assert.assertTrue(taskResult.getTask().getInputs().contains(getProject().getResource("/create-only.data")));

@@ -128,6 +128,12 @@ namespace dmPhysics
 
     void OverlapCacheAdd(OverlapCache* cache, const OverlapCacheAddData& data)
     {
+        // Skip pairs without two components before they consume a trigger slot or generate enter/exit events.
+        if (!data.m_UserDataA || !data.m_UserDataB)
+        {
+            return;
+        }
+
         bool found = false;
         OverlapEntry* entry_a = cache->m_OverlapCache.Get(data.m_ObjectA);
         if (entry_a != 0x0)

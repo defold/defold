@@ -113,7 +113,9 @@ namespace dmGraphics
         // Availability for the current surface; query after BeginFrame.
         CONTEXT_FEATURE_BACKBUFFER_READBACK    = 10,
         CONTEXT_FEATURE_UNIFORM_BUFFER         = 11,
-        MAX_CONTEXT_FEATURE_COUNT              = 12,
+        // Compute-written indexed draw arguments and vertex/storage-buffer aliasing.
+        CONTEXT_FEATURE_INDIRECT_DRAW          = 12,
+        MAX_CONTEXT_FEATURE_COUNT              = 13,
     };
 
     // Binding family for shader resources in a program.
@@ -123,6 +125,16 @@ namespace dmGraphics
         BINDING_FAMILY_UNIFORM_BUFFER = 1,
         BINDING_FAMILY_STORAGE_BUFFER = 2,
         BINDING_FAMILY_TEXTURE        = 3,
+    };
+
+    // Caller-owned snapshot request, released with DeleteStorageBufferReadback.
+    typedef struct AsyncBufferReadback* HAsyncBufferReadback;
+
+    enum BufferReadbackStatus
+    {
+        BUFFER_READBACK_PENDING,
+        BUFFER_READBACK_READY,
+        BUFFER_READBACK_FAILED,
     };
 
     // Translation table to translate RenderTargetAttachment to BufferType
@@ -501,6 +513,37 @@ namespace dmGraphics
 
     void     DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     void     DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
+    // Prepare the compute pipeline for an indirect draw without binding the
+    // program or dispatching work. Returns false if the pipeline is unavailable.
+    bool     PrepareComputePipeline(HContext context, HProgram program);
+
+    // Returns the currently bound buffer without changing the binding, or zero for an empty slot.
+    HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding);
+    // Borrows the storage allocation as a vertex buffer. The storage owner retains
+    // lifetime; do not delete or update this borrowed handle as a vertex buffer.
+    HVertexBuffer GetStorageBufferVertexView(HContext context, HStorageBuffer buffer);
+    // Arguments are five 32-bit words: index count, instance count, first index,
+    // signed base vertex, base instance. Requires CONTEXT_FEATURE_INDIRECT_DRAW.
+    void DrawElementsIndirect(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset);
+
+    // Load the optional vertex-fetch companion for a material whose instanced
+    // world-matrix attribute matches the shader input. Call during material setup.
+    // The original program owns the companion; reload/delete invalidate it.
+    void LoadVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute);
+    // Return the loaded companion without creating a GPU program, or zero when
+    // the material does not match or loading failed.
+    HProgram GetVisibleInstanceProgram(HProgram program, dmhash_t world_attribute);
+
+    // Encodes a snapshot copy in the current frame without submitting or waiting.
+    // Offset and size must be multiples of four bytes, and size must be nonzero.
+    // Returns zero for unsupported requests, invalid ranges or allocation failure.
+    // Caller owns the request and must delete it, including after a failed read.
+    HAsyncBufferReadback RequestStorageBufferReadback(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size);
+    // Never waits. Only READY writes the requested byte count to data.
+    // Poll again only while PENDING. A failed request must be discarded.
+    BufferReadbackStatus PollStorageBufferReadback(HAsyncBufferReadback request, void* data);
+    // Releases the request even if the snapshot is still pending.
+    void DeleteStorageBufferReadback(HAsyncBufferReadback request);
 
     bool                 IsShaderLanguageSupported(HContext _context, ShaderDesc::Language language, ShaderDesc::ShaderType shader_type);
     ShaderDesc::Language GetProgramLanguage(HProgram program);
@@ -530,8 +573,12 @@ namespace dmGraphics
     HUniformBuffer      NewUniformBuffer(HContext context, UniformBufferLayout layout, uint32_t size);
     void                DeleteUniformBuffer(HContext context, HUniformBuffer uniform_buffer);
     void                SetUniformBuffer(HContext context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data);
+    // A null buffer clears just this binding, without disturbing other bindings.
     void                EnableUniformBuffer(HContext context, HUniformBuffer uniform_buffer, uint32_t set, uint32_t binding);
     void                DisableUniformBuffer(HContext context, HUniformBuffer uniform_buffer);
+    HUniformBuffer      GetBoundUniformBuffer(HContext context, uint32_t set, uint32_t binding);
+    // Report upload failure where the backend can detect it (currently Vulkan).
+    bool                TrySetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data);
 
     void SetConstantV4(HContext context, const dmVMath::Vector4* data, int count, HUniformLocation base_location);
     void SetConstantM4(HContext context, const dmVMath::Vector4* data, int count, HUniformLocation base_location);

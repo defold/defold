@@ -234,8 +234,8 @@ public final class PackageWriter implements ArchiveBuilder.PreparedResourceConsu
             }
 
             PackageOutput.Builder reference = PackageOutput.newBuilder()
-                    .setPackage(name)
-                    .setProvider(providerId);
+                        .setPackage(name)
+                        .setProvider(providerId);
             for (PackageProvider.Artifact artifact : artifacts) {
                 Path relative = Path.of(artifact.name());
                 if (relative.isAbsolute()
@@ -265,7 +265,7 @@ public final class PackageWriter implements ArchiveBuilder.PreparedResourceConsu
 
                 for (String source : plan.sourceOutputs().keySet()) {
                     Path sourcePath = Path.of(project.getRootDirectory())
-                            .resolve(source.substring(1)).toAbsolutePath().normalize();
+                                .resolve(source.substring(1)).toAbsolutePath().normalize();
                     if (resolveExistingPath(sourcePath).startsWith(resolvedDestination)) {
                         throw new CompileExceptionError("Package output would overwrite a source resource: " + destination);
                     }
@@ -303,13 +303,13 @@ public final class PackageWriter implements ArchiveBuilder.PreparedResourceConsu
                 storedSizes.put(pkg.description().getName(), Map.copyOf(sizes));
             }
             PackageMetadata.Builder metadata = PackageMetadata.newBuilder()
-                    .setName(pkg.description().getName())
-                    .addAllOutputs(references);
+                        .setName(pkg.description().getName())
+                        .addAllOutputs(references);
             Map<String, List<String>> requirements = plan.requirements().get(pkg.description().getName());
             for (Map.Entry<String, List<String>> requirement : requirements.entrySet()) {
                 metadata.addRequirements(PackageRequirement.newBuilder()
-                        .setUrlHash(MurmurHash.hash64(requirement.getKey()))
-                        .addAllPackages(requirement.getValue()));
+                            .setUrlHash(MurmurHash.hash64(requirement.getKey()))
+                            .addAllPackages(requirement.getValue()));
             }
 
             List<PackageProvider.PreparedResource> resources = new ArrayList<>();
@@ -482,8 +482,8 @@ public final class PackageWriter implements ArchiveBuilder.PreparedResourceConsu
         affected.addAll(outputs.keySet());
         List<Path> roots = new ArrayList<>();
         List<Path> sortedPaths = affected.stream()
-                .sorted(Comparator.comparingInt(Path::getNameCount))
-                .toList();
+                    .sorted(Comparator.comparingInt(Path::getNameCount))
+                    .toList();
         for (Path path : sortedPaths) {
             if (roots.stream().noneMatch(path::startsWith)) {
                 roots.add(path);

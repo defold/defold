@@ -446,12 +446,12 @@ public final class GamepadConverter {
             return false;
         }
 
-        return hasSdlPhysicalBinding(mapping.mappings, "a", "b0") &&
-               hasSdlPhysicalBinding(mapping.mappings, "b", "b1") &&
-               hasSdlPhysicalBinding(mapping.mappings, "leftx", "a0") &&
-               hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1") &&
-               hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3") &&
-               hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
+        return hasSdlPhysicalBinding(mapping.mappings, "a", "b0")
+            && hasSdlPhysicalBinding(mapping.mappings, "b", "b1")
+            && hasSdlPhysicalBinding(mapping.mappings, "leftx", "a0")
+            && hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1")
+            && hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3")
+            && hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
     }
 
     private static boolean hasSdlPhysicalBinding(String sdlMappings, String logical, String binding) {
@@ -753,5 +753,4 @@ public final class GamepadConverter {
                 .replace("\r", "\\r")
                 .replace("\t", "\\t");
     }
-
 }

@@ -33,7 +33,7 @@ public final class ModelBuffersBenchmark {
         }
         System.setProperty("java.awt.headless", "true");
         List<String[]> inputs = Files.readAllLines(Path.of(args[0]), StandardCharsets.UTF_8).stream()
-                .map(line -> line.split("\t")).toList();
+                    .map(line -> line.split("\t")).toList();
         int warmups = Integer.parseInt(args[1]);
         int samples = Integer.parseInt(args[2]);
 

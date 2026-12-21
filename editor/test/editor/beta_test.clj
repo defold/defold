@@ -17,11 +17,11 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.beta :as beta]
-            [editor.fs :as fs]
             [editor.notifications :as notifications]
             [editor.prefs :as prefs]
             [editor.progress :as progress]
             [editor.ui :as ui]
+            [integration.test-util :as test-util]
             [service.log :as log]
             [support.test-support :refer [with-clean-system]]
             [util.http-server :as http-server])
@@ -69,10 +69,6 @@
           :version "1.13.2"
           :platform Platform/X86_64Linux}
          overrides))
-
-(defn- make-temp-prefs []
-  (prefs/make :scopes {:global (fs/create-temp-file! "beta-test" ".editor_settings")}
-              :schemas [:default]))
 
 (defn- make-hidden-stage
   ^Stage []
@@ -145,7 +141,7 @@
       (doseq [[channel ran-beta] [["beta" true]
                                   ["stable" false]]]
         (testing channel
-          (let [prefs (make-temp-prefs)]
+          (let [prefs (test-util/make-test-prefs)]
             (is (nil? (beta/suggest! (beta/make-session) (make-source server :channel channel) (make-hidden-stage) nil nil nil prefs nil progress/null-render-progress!)))
             (is (= ran-beta (prefs/get prefs [:versioning :ran-beta]))))))
       (is (= [] @requests)))))
@@ -163,20 +159,22 @@
         (doseq [[label path] [["Opt-out" [:versioning :beta-suggestions-disabled]]
                               ["Ran a beta" [:versioning :ran-beta]]]]
           (testing label
-            (let [prefs (make-temp-prefs)]
+            (let [prefs (test-util/make-test-prefs)]
               (prefs/set! prefs path true)
               (is (nil? (check! (make-source server) prefs))))))
         (testing "Other channels"
           (doseq [channel ["beta" "alpha" nil]]
-            (is (nil? (check! (make-source server :channel channel) (make-temp-prefs))))
+            (is (nil? (check! (make-source server :channel channel)
+                              (test-util/make-test-prefs))))
             (is (nil? (try! (beta/make-session) (make-source server :channel channel) stage progress/null-render-progress!)))))
         (testing "Unsupported platform"
-          (is (nil? (check! (make-source server :platform Platform/WasmWeb) (make-temp-prefs)))))
+          (is (nil? (check! (make-source server :platform Platform/WasmWeb)
+                            (test-util/make-test-prefs)))))
         (is (= [] @requests))
         (testing "Once per session"
           (let [session (beta/make-session)
                 source (make-source server)
-                prefs (make-temp-prefs)]
+                prefs (test-util/make-test-prefs)]
             (is (nil? (deref (suggest! session source stage nil prefs) timeout-ms :timed-out)))
             (is (nil? (deref (suggest! session source stage nil prefs) timeout-ms :timed-out)))
             (is (= [info-path] @requests))))))))
@@ -190,7 +188,7 @@
       (with-open [server (start-server! routes requests)]
         (let [session (beta/make-session)
               source (make-source server)
-              prefs (make-temp-prefs)
+              prefs (test-util/make-test-prefs)
               notifications-node (g/make-node! notifications/NotificationsNode)
               stage (make-hidden-stage)]
           (is (not= :timed-out (deref (suggest! session source stage notifications-node prefs) timeout-ms :timed-out)))

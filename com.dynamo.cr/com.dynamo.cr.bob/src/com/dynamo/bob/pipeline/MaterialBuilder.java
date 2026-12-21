@@ -55,8 +55,7 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         "pbrNormalScaleAndOcclusionStrength",
     };
 
-    public static enum PbrParameterType
-    {
+    public static enum PbrParameterType {
         PBR_PARAMETER_TYPE_METALLIC_ROUGHNESS("PbrMetallicRoughness", "baseColorFactor", "metallicAndRoughnessFactor", "metallicRoughnessTextures"),
         PBR_PARAMETER_TYPE_SPECULAR_GLOSSINESS("PbrSpecularGlossiness", "diffuseFactor", "specularAndSpecularGlossinessFactor", "specularGlossinessTextures"),
         PBR_PARAMETER_TYPE_CLEARCOAT("PbrClearCoat", "clearCoatAndClearCoatRoughnessFactor", "clearCoatTextures"),
@@ -72,7 +71,7 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         private final String memberName;
         private final String[] members;
 
-        PbrParameterType(String structName, String... members) {
+        PbrParameterType(String structName, String ... members) {
             this.structName = structName;
             this.memberName = "p" + structName.substring(1);
             this.members = members;
@@ -108,14 +107,14 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
     }
 
     private static void buildVertexAttributes(MaterialDesc.Builder materialBuilder) throws CompileExceptionError {
-        for (int i=0; i < materialBuilder.getAttributesCount(); i++) {
+        for (int i = 0; i < materialBuilder.getAttributesCount(); i++) {
             VertexAttribute materialAttribute = materialBuilder.getAttributes(i);
             materialBuilder.setAttributes(i, GraphicsUtil.buildVertexAttribute(materialAttribute, materialAttribute));
         }
     }
 
     private static void buildSamplers(MaterialDesc.Builder materialBuilder) throws CompileExceptionError {
-        for (int i=0; i < materialBuilder.getSamplersCount(); i++) {
+        for (int i = 0; i < materialBuilder.getSamplersCount(); i++) {
             MaterialDesc.Sampler sampler = materialBuilder.getSamplers(i);
             materialBuilder.setSamplers(i, GraphicsUtil.buildSampler(sampler));
         }
@@ -154,9 +153,9 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         shaderResourceOut.setContent(modules.toByteArray());
 
         Task.TaskBuilder materialTaskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
         createSubTask(shaderResourceOut, materialTaskBuilder);
 
@@ -167,8 +166,8 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         for (ShaderDesc.Shader shader : shaderBuilder.getShadersList()) {
             if (shader.getVariantTextureArray()) {
                 for (ShaderDesc.ResourceBinding resourceBinding : shaderBuilder.getReflection().getTexturesList()) {
-                    if (resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY ||
-                            resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY) {
+                    if (resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D_ARRAY
+                            || resourceBinding.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D_ARRAY) {
 
                         MaterialDesc.Sampler.Builder samplerBuilder = getSamplerBuilder(materialBuilder.getSamplersBuilderList(), resourceBinding.getName());
 
@@ -185,7 +184,7 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
     }
 
     private static void addPbrParameter(MaterialDesc.PbrParameters.Builder pbrParametersBuilder, PbrParameterType type) {
-        switch(type) {
+        switch (type) {
             case PBR_PARAMETER_TYPE_METALLIC_ROUGHNESS -> pbrParametersBuilder.setHasMetallicRoughness(true);
             case PBR_PARAMETER_TYPE_SPECULAR_GLOSSINESS -> pbrParametersBuilder.setHasSpecularGlossiness(true);
             case PBR_PARAMETER_TYPE_CLEARCOAT -> pbrParametersBuilder.setHasClearcoat(true);
@@ -200,9 +199,9 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
     }
 
     private static boolean isPbrVec4(ShaderDesc.ResourceMember member, String name, int offset) {
-        return member.getName().equals(name) && !member.getType().getUseTypeIndex() &&
-                member.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4 &&
-                member.getElementCount() <= 1 && member.getOffset() == offset;
+        return member.getName().equals(name) && !member.getType().getUseTypeIndex()
+            && member.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4
+            && member.getElementCount() <= 1 && member.getOffset() == offset;
     }
 
     private static ShaderDesc.ResourceTypeInfo getPbrStruct(ShaderDesc.ShaderReflection reflection, ShaderDesc.ResourceType type) {
@@ -371,7 +370,7 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         }
 
         try (Reader reader = new BufferedReader(new FileReader(pathIn));
-             OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
+        OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
 
             MaterialDesc.Builder materialBuilder = MaterialDesc.newBuilder();
             TextFormat.merge(reader, materialBuilder);

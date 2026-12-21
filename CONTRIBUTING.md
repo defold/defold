@@ -67,6 +67,7 @@ Submit Pull Requests (PRs) to contribute to the Defold engine and/or editor sour
     * CI does not run automatically on a PR from a fork. A maintainer reviews the change and applies the `ok to test` label, which builds your commit as a branch in this repository. Pushing new commits removes the label, so a maintainer has to review and label again. See [README_CI.md](/README_CI.md#external-contributions).
   * Must follow the defined coding style.
     * Use Uncrustify 0.83.0 with [engine/.uncrustify.cfg](engine/.uncrustify.cfg) for engine C and C++ code. See the [formatting instructions](engine/docs/CODE_STYLE.md#formatting).
+    * Follow the [OpenJDK Java Style Guidelines](https://cr.openjdk.org/~alundblad/styleguide/index-v6.html) for Bob Java code. Use Uncrustify 0.83.0 with [com.dynamo.cr/.uncrustify.cfg](com.dynamo.cr/.uncrustify.cfg) as described in the [Bob formatting instructions](com.dynamo.cr/README.md#java-code-style).
   * Should if possible be tested on all target platforms (preferably on physical hardware).
     * Please note in the PR on which platforms the change has been tested.
 * All pull requests should be made to `defold:dev` by default.

@@ -323,7 +323,6 @@ namespace dmDeviceOpenSL
 
         opensl = new OpenSLDevice;
         opensl->m_MixRate = rate_hz;
-        AllocateBuffers(opensl, params);
 
         opensl->m_SL = sl;
         opensl->m_Engine = engine;
@@ -339,8 +338,11 @@ namespace dmDeviceOpenSL
 
         res = (*buffer_queue)->RegisterCallback(buffer_queue, BufferQueueCallback, opensl);
         if (CheckAndPrintError(res))
+        {
             goto cleanup_device;
+        }
 
+        AllocateBuffers(opensl, params);
         *device = opensl;
 
         return dmSound::RESULT_OK;

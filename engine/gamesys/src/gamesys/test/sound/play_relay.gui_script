@@ -1,0 +1,3 @@
+local relay = require "sound.play_relay"
+init = relay.init
+on_message = relay.on_message

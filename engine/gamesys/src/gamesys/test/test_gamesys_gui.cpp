@@ -446,11 +446,15 @@ TEST_F(GuiTest, ScriptURLWithLateOwnerIdentifier)
 // Reload callbacks must see the reattached GUI socket, including for a scene spawned into a finalized collection.
 TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
 {
-    dmGameObjectDDF::InstanceDesc panel = {};
+    dmGameObjectDDF::InstanceDesc panel;
+    // DDF serializes a fourth Vector3 lane, which is padding in scalar Vectormath.
+    memset(&panel, 0, sizeof(panel));
     panel.m_Id = "/panel";
     panel.m_Prototype = "/gui/valid_gui.goc";
+    panel.m_Position = Point3(0.0f, 0.0f, 0.0f);
     panel.m_Rotation = Quat::identity();
     panel.m_Scale = 1.0f;
+    panel.m_Scale3 = Vector3(1.0f);
     dmGameObjectDDF::CollectionDesc desc = {};
     desc.m_Name = "original";
     desc.m_Instances.m_Data = &panel;

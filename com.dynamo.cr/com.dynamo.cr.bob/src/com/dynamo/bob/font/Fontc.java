@@ -65,7 +65,7 @@ public class Fontc {
         int end = 126;
         ASCII_7BIT = new char[end - start + 1];
         for (int i = start; i <= end; ++i)
-            ASCII_7BIT[i - start] = (char)i;
+            ASCII_7BIT[i - start] = (char) i;
     }
 
     /** Font metadata and optional uncompressed glyph output returned by {@link #compileForEditor} for Editor previews. */
@@ -166,8 +166,8 @@ public class Fontc {
         // Preserve the layout padding used by compiled fonts. The native SDF
         // sampling border is separate and must not add space between text nodes.
         if (fontDesc.getOutputFormat() == FontTextureFormat.TYPE_DISTANCE_FIELD)
-            return fontDesc.getShadowBlur() + (int)fontDesc.getOutlineWidth() + 1;
-        return Math.min(4, fontDesc.getShadowBlur()) + (int)fontDesc.getOutlineWidth();
+            return fontDesc.getShadowBlur() + (int) fontDesc.getOutlineWidth() + 1;
+        return Math.min(4, fontDesc.getShadowBlur()) + (int) fontDesc.getOutlineWidth();
     }
 
     public static float GetFontMapSdfSpread(FontDesc fontDesc) {
@@ -189,24 +189,24 @@ public class Fontc {
     }
 
     private static boolean isVectorFont(FontDesc fontDesc) {
-        return !isBitmapFont(fontDesc) &&
-               fontDesc.getVectorFontMode() == VectorFontMode.VECTOR_FONT_MODE_VECTOR;
+        return !isBitmapFont(fontDesc)
+            && fontDesc.getVectorFontMode() == VectorFontMode.VECTOR_FONT_MODE_VECTOR;
     }
 
     private static boolean hasOutline(FontDesc fontDesc) {
-        return fontDesc.getOutlineAlpha() > 0.0f &&
-               (isBitmapFont(fontDesc) || fontDesc.getOutlineWidth() > 0.0f);
+        return fontDesc.getOutlineAlpha() > 0.0f
+            && (isBitmapFont(fontDesc) || fontDesc.getOutlineWidth() > 0.0f);
     }
 
     private static boolean hasShadow(FontDesc fontDesc) {
-        return fontDesc.getShadowAlpha() > 0.0f &&
-               (isBitmapFont(fontDesc) || fontDesc.getShadowBlur() > 0 ||
-                fontDesc.getShadowX() != 0.0f || fontDesc.getShadowY() != 0.0f);
+        return fontDesc.getShadowAlpha() > 0.0f
+            && (isBitmapFont(fontDesc) || fontDesc.getShadowBlur() > 0
+            || fontDesc.getShadowX() != 0.0f || fontDesc.getShadowY() != 0.0f);
     }
 
     private static float getNativeSdfPadding(FontDesc fontDesc) {
-        return FontRenderer.DEFAULT_SDF_BASE_PADDING + fontDesc.getOutlineWidth() +
-            (isVectorFont(fontDesc) ? 3.0f : 1.0f) * fontDesc.getShadowBlur();
+        return FontRenderer.DEFAULT_SDF_BASE_PADDING + fontDesc.getOutlineWidth()
+            + (isVectorFont(fontDesc) ? 3.0f : 1.0f) * fontDesc.getShadowBlur();
     }
 
     private static float calculateNativeSdfLimit(float padding, float width) {
@@ -221,7 +221,7 @@ public class Fontc {
                 requested.codePoints().forEach(characters::add);
             } else {
                 for (char c : ASCII_7BIT)
-                    characters.add((int)c);
+                    characters.add((int) c);
                 fontDesc.getExtraCharacters().codePoints().forEach(characters::add);
             }
             Set<Integer> sorted = new TreeSet<Integer>(characters);
@@ -247,7 +247,7 @@ public class Fontc {
                 continue;
             }
             Glyph glyph = new Glyph();
-            glyph.ascent = bmfont.base - (int)source.yoffset;
+            glyph.ascent = bmfont.base - (int) source.yoffset;
             glyph.descent = source.height - glyph.ascent;
             glyph.sourceX = source.x;
             glyph.sourceY = source.y;
@@ -267,8 +267,8 @@ public class Fontc {
     private GeneratedGlyph[] generateSupportedGlyphs(byte[] fontBytes, FontRenderer.Params params, GlyphMetrics[] metrics) throws IOException {
         GeneratedGlyph[] generatedGlyphs = new GeneratedGlyph[metrics.length];
         int workerCount = metrics.length < PARALLEL_GLYPH_COUNT
-                          ? 1
-                          : Math.min(metrics.length, Math.max(1, ForkJoinPool.getCommonPoolParallelism()));
+                ? 1
+                : Math.min(metrics.length, Math.max(1, ForkJoinPool.getCommonPoolParallelism()));
         if (workerCount == 1) {
             try (FontRenderer renderer = new FontRenderer(fontDesc.getFont(), fontBytes, params)) {
                 for (int i = 0; i < metrics.length; ++i)
@@ -307,8 +307,8 @@ public class Fontc {
     private void buildNativeTTF(FontRenderer renderer, boolean copyPixels, byte[] fontBytes, FontRenderer.Params params) throws IOException {
         ArrayList<Integer> characters = getRequestedCharacters();
         int nativeGlyphChannels = params.outputBitmap
-                                  ? (params.outlineWidth > 0.0f || params.hasShadow ? 3 : 1)
-                                  : (params.shadowBlur > 0.0f ? 3 : 1);
+                ? (params.outlineWidth > 0.0f || params.hasShadow ? 3 : 1)
+                : (params.shadowBlur > 0.0f ? 3 : 1);
         GlyphMetrics[] supportedMetrics;
         try {
             supportedMetrics = fontDesc.getAllChars() ? renderer.getSupportedGlyphMetrics() : null;
@@ -317,8 +317,8 @@ public class Fontc {
         }
         int count = supportedMetrics == null ? characters.size() : supportedMetrics.length;
         GeneratedGlyph[] generatedGlyphs = copyPixels && supportedMetrics != null
-                                           ? generateSupportedGlyphs(fontBytes, params, supportedMetrics)
-                                           : null;
+                ? generateSupportedGlyphs(fontBytes, params, supportedMetrics)
+                : null;
         float maxAdvance = 0.0f;
         int maxWidth = 0;
         for (int i = 0; i < count; ++i) {
@@ -367,8 +367,8 @@ public class Fontc {
     }
 
     private byte[] makeCellBytes(Glyph glyph, DecodedImage bitmapImage, int channels) {
-        if (glyph.width == 0 || glyph.pixelHeight == 0 ||
-            (bitmapImage == null && (glyph.pixels == null || !glyph.pixels.hasRemaining())))
+        if (glyph.width == 0 || glyph.pixelHeight == 0
+                || (bitmapImage == null && (glyph.pixels == null || !glyph.pixels.hasRemaining())))
             return new byte[0];
         int cellWidth = glyph.width + 2;
         int cellHeight = glyph.pixelHeight + 2;
@@ -390,12 +390,12 @@ public class Fontc {
                     int green = sourceChannels < 3 ? red : source.get(sourceOffset + 1) & 0xff;
                     int blue = sourceChannels < 3 ? red : source.get(sourceOffset + 2) & 0xff;
                     int alpha = sourceChannels == 2 ? source.get(sourceOffset + 1) & 0xff
-                              : sourceChannels == 4 ? source.get(sourceOffset + 3) & 0xff
-                              : 0xff;
-                    output[targetOffset] = (byte)(red * alpha / 255);
-                    output[targetOffset + 1] = (byte)(green * alpha / 255);
-                    output[targetOffset + 2] = (byte)(blue * alpha / 255);
-                    output[targetOffset + 3] = (byte)alpha;
+                            : sourceChannels == 4 ? source.get(sourceOffset + 3) & 0xff
+                            : 0xff;
+                    output[targetOffset] = (byte) (red * alpha / 255);
+                    output[targetOffset + 1] = (byte) (green * alpha / 255);
+                    output[targetOffset + 2] = (byte) (blue * alpha / 255);
+                    output[targetOffset + 3] = (byte) alpha;
                 }
             }
         }
@@ -411,7 +411,7 @@ public class Fontc {
         boolean useCompressed = compressed.isCompressed && compressed.data.length < uncompressed.length;
         byte[] payload = useCompressed ? compressed.data : uncompressed;
         byte[] output = new byte[payload.length + 1];
-        output[0] = useCompressed ? (byte)1 : 0;
+        output[0] = useCompressed ? (byte) 1 : 0;
         System.arraycopy(payload, 0, output, 1, payload.length);
         return output;
     }
@@ -419,8 +419,8 @@ public class Fontc {
     private byte[][] makeGlyphData(DecodedImage bitmapImage, int channels, boolean compressGlyphData, int includeCount) throws IOException {
         byte[][] glyphData = new byte[includeCount][];
         int workerCount = bitmapImage != null || includeCount < PARALLEL_GLYPH_COUNT
-                          ? 1
-                          : Math.min(includeCount, Math.max(1, ForkJoinPool.getCommonPoolParallelism()));
+                ? 1
+                : Math.min(includeCount, Math.max(1, ForkJoinPool.getCommonPoolParallelism()));
         if (workerCount == 1) {
             for (int i = 0; i < includeCount; ++i)
                 glyphData[i] = makeGlyphData(glyphs.get(i), bitmapImage, channels, compressGlyphData);
@@ -476,10 +476,10 @@ public class Fontc {
             maxDescent = Math.max(maxDescent, glyph.descent);
             cellMaxAscent = Math.max(cellMaxAscent, glyph.ascent);
         }
-        long cellHeightLong = Math.max(1L, (long)maxAscent + maxDescent + 2);
+        long cellHeightLong = Math.max(1L, (long) maxAscent + maxDescent + 2);
         if (cellHeightLong > Integer.MAX_VALUE)
             throw new IOException("Font cache cell height is too large");
-        int cellHeight = (int)cellHeightLong;
+        int cellHeight = (int) cellHeightLong;
         if (channels == 3)
             cellWidth = (cellWidth + 3) & ~3;
 
@@ -487,13 +487,13 @@ public class Fontc {
         int columns = Math.max(1, cacheWidth / cellWidth);
         int cacheHeight = fontDesc.getCacheHeight();
         if (cacheHeight == 0) {
-            int totalHeight = (int)Math.ceil((double)glyphs.size() / columns) * cellHeight;
+            int totalHeight = (int) Math.ceil((double) glyphs.size() / columns) * cellHeight;
             cacheHeight = Math.min(Integer.highestOneBit(Math.max(1, totalHeight - 1)) << 1, 2048);
         }
         int includeCount = preview ? Math.min(glyphs.size(), cacheHeight / cellHeight * columns) : glyphs.size();
         byte[][] generatedGlyphData = includeGlyphData
-                                      ? makeGlyphData(bitmapImage, channels, compressGlyphData, includeCount)
-                                      : null;
+                ? makeGlyphData(bitmapImage, channels, compressGlyphData, includeCount)
+                : null;
         int dataOffset = 0;
         for (int i = 0; i < includeCount; ++i) {
             Glyph glyph = glyphs.get(i);
@@ -536,12 +536,12 @@ public class Fontc {
         for (int i = 0; i < includeCount; ++i) {
             Glyph glyph = glyphs.get(i);
             GlyphBank.Glyph.Builder output = GlyphBank.Glyph.newBuilder().setCharacter(glyph.character)
-                .setWidth(glyph.width).setAdvance(glyph.advance).setLeftBearing(glyph.leftBearing)
-                .setAscent(glyph.ascent).setDescent(glyph.descent)
-                .setGlyphDataOffset(glyph.dataOffset).setGlyphDataSize(glyph.dataSize)
-                .setVectorDataOffset(glyph.vectorDataOffset).setVectorDataSize(glyph.vectorDataSize)
-                .setOutlineWidth(glyph.outlineWidth).setOutlineLeftBearing(glyph.outlineLeftBearing)
-                .setOutlineAscent(glyph.outlineAscent).setOutlineDescent(glyph.outlineDescent);
+                        .setWidth(glyph.width).setAdvance(glyph.advance).setLeftBearing(glyph.leftBearing)
+                        .setAscent(glyph.ascent).setDescent(glyph.descent)
+                        .setGlyphDataOffset(glyph.dataOffset).setGlyphDataSize(glyph.dataSize)
+                        .setVectorDataOffset(glyph.vectorDataOffset).setVectorDataSize(glyph.vectorDataSize)
+                        .setOutlineWidth(glyph.outlineWidth).setOutlineLeftBearing(glyph.outlineLeftBearing)
+                        .setOutlineAscent(glyph.outlineAscent).setOutlineDescent(glyph.outlineDescent);
             if (glyphBankBuilder.getHasLayoutMetrics())
                 output.setLayoutWidth(glyph.layoutWidth).setLayoutLeftBearing(glyph.layoutLeftBearing);
             if (glyphBankBuilder.getHasUnpaddedMetrics())
@@ -578,8 +578,8 @@ public class Fontc {
         glyphs = new ArrayList<Glyph>();
         bmfont = null;
         glyphBankBuilder = GlyphBank.newBuilder().setImageFormat(vectorFont
-            ? GlyphBankProto.FontTextureFormat.TYPE_VECTOR
-            : GlyphBankProto.FontTextureFormat.forNumber(fontDesc.getOutputFormat().getNumber()));
+                ? GlyphBankProto.FontTextureFormat.TYPE_VECTOR
+                : GlyphBankProto.FontTextureFormat.forNumber(fontDesc.getOutputFormat().getNumber()));
         if (bitmapFont) {
             buildBMFont(fontStream);
             generateGlyphBank(preview, bitmapPath, bitmapStream, compressGlyphData, true);
@@ -624,17 +624,17 @@ public class Fontc {
         compile(fontStream, fontDesc, false, bitmapPath, bitmapStream, false, metadataOnly);
         GlyphBank glyphBank = getGlyphBank();
         FontMap fontMap = FontMap.newBuilder()
-            .setMaterial(ResourceUtil.minifyPathAndReplaceExt(fontDesc.getMaterial(), ".material", ".materialc"))
-            .setSize(fontDesc.getSize()).setAntialias(fontDesc.getAntialias())
-            .setShadowX(fontDesc.getShadowX()).setShadowY(fontDesc.getShadowY()).setShadowBlur(fontDesc.getShadowBlur())
-            .setShadowAlpha(fontDesc.getShadowAlpha()).setAlpha(fontDesc.getAlpha())
-            .setOutlineAlpha(fontDesc.getOutlineAlpha()).setOutlineWidth(fontDesc.getOutlineWidth())
-            .addAllStyles(FontStyles.compileStyles(fontDesc))
-            .setLayerMask(GetFontMapLayerMask(fontDesc)).setOutputFormat(fontDesc.getOutputFormat())
-            .setRenderMode(fontDesc.getRenderMode()).setAllChars(fontDesc.getAllChars()).setCharacters(fontDesc.getCharacters())
-            .setCacheWidth(glyphBank.getCacheWidth()).setCacheHeight(glyphBank.getCacheHeight())
-            .setSdfSpread(glyphBank.getSdfSpread()).setSdfOutline(glyphBank.getSdfOutline())
-            .setSdfShadow(glyphBank.getSdfShadow()).setPadding(glyphBank.getPadding()).build();
+                    .setMaterial(ResourceUtil.minifyPathAndReplaceExt(fontDesc.getMaterial(), ".material", ".materialc"))
+                    .setSize(fontDesc.getSize()).setAntialias(fontDesc.getAntialias())
+                    .setShadowX(fontDesc.getShadowX()).setShadowY(fontDesc.getShadowY()).setShadowBlur(fontDesc.getShadowBlur())
+                    .setShadowAlpha(fontDesc.getShadowAlpha()).setAlpha(fontDesc.getAlpha())
+                    .setOutlineAlpha(fontDesc.getOutlineAlpha()).setOutlineWidth(fontDesc.getOutlineWidth())
+                    .addAllStyles(FontStyles.compileStyles(fontDesc))
+                    .setLayerMask(GetFontMapLayerMask(fontDesc)).setOutputFormat(fontDesc.getOutputFormat())
+                    .setRenderMode(fontDesc.getRenderMode()).setAllChars(fontDesc.getAllChars()).setCharacters(fontDesc.getCharacters())
+                    .setCacheWidth(glyphBank.getCacheWidth()).setCacheHeight(glyphBank.getCacheHeight())
+                    .setSdfSpread(glyphBank.getSdfSpread()).setSdfOutline(glyphBank.getSdfOutline())
+                    .setSdfShadow(glyphBank.getSdfShadow()).setPadding(glyphBank.getPadding()).build();
         return new EditorFontMap(fontMap, glyphBank);
     }
 
@@ -709,13 +709,13 @@ public class Fontc {
 
             Fontc fontc = new Fontc();
             try (InputStream fontStream = new BufferedInputStream(new FileInputStream(sourceFont));
-                 InputStream bitmapStream = bitmapFile == null ? null : new BufferedInputStream(new FileInputStream(bitmapFile))) {
+            InputStream bitmapStream = bitmapFile == null ? null : new BufferedInputStream(new FileInputStream(bitmapFile))) {
                 fontc.compile(fontStream, fontDesc, false, bitmapPath, bitmapStream);
             }
 
             Path basedirPath = Paths.get(basedir).toAbsolutePath();
             FontMap.Builder fontMap = FontMap.newBuilder()
-                .setMaterial(ResourceUtil.minifyPathAndReplaceExt(fontDesc.getMaterial(), ".material", ".materialc"));
+                        .setMaterial(ResourceUtil.minifyPathAndReplaceExt(fontDesc.getMaterial(), ".material", ".materialc"));
             if (dynamic) {
                 if (fontDesc.getOutputFormat() != FontTextureFormat.TYPE_DISTANCE_FIELD) {
                     System.err.printf("Dynamic fonts currently only support distance fields! '%s'%n", fontInput);
@@ -723,7 +723,7 @@ public class Fontc {
                 }
                 fontMap.setFont(fontDesc.getFont());
                 Files.copy(sourceFont.toPath(), Paths.get(outfile).toAbsolutePath().getParent().resolve(sourceFont.getName()),
-                           StandardCopyOption.REPLACE_EXISTING);
+                        StandardCopyOption.REPLACE_EXISTING);
             } else {
                 Path glyphBankPath = Paths.get(fontInput.getAbsolutePath().replace(".font", ".glyph_bankc"));
                 String projectPath = "/" + basedirPath.relativize(glyphBankPath).toString().replace("\\", "/");

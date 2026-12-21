@@ -175,9 +175,10 @@ EM_JS(void, dmGraphicsForgetGLObject, (int name), {
     PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC glCompressedTexSubImage3D = NULL;
 
     // Compute
-    PFNGLDISPATCHCOMPUTEPROC  glDispatchCompute  = NULL;
-    PFNGLMEMORYBARRIERPROC    glMemoryBarrier    = NULL;
-    PFNGLBINDIMAGETEXTUREPROC glBindImageTexture = NULL;
+    PFNGLDISPATCHCOMPUTEPROC      glDispatchCompute      = NULL;
+    PFNGLDRAWELEMENTSINDIRECTPROC glDrawElementsIndirect = NULL;
+    PFNGLMEMORYBARRIERPROC        glMemoryBarrier        = NULL;
+    PFNGLBINDIMAGETEXTUREPROC     glBindImageTexture     = NULL;
 
     // Uniform buffer objects
     PFNGLBINDBUFFERBASEPROC          glBindBufferBase          = NULL;
@@ -589,6 +590,9 @@ static inline bool IsNativeContextLost()
 
     typedef void (* DM_PFNGLDISPATCHCOMPUTEPROC) (GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
     DM_PFNGLDISPATCHCOMPUTEPROC glDispatchCompute = NULL;
+
+    typedef void (* DM_PFNGLDRAWELEMENTSINDIRECTPROC) (GLenum mode, GLenum type, const void* indirect);
+    DM_PFNGLDRAWELEMENTSINDIRECTPROC glDrawElementsIndirect = NULL;
 
     typedef void (* DM_PFNGLBINDIMAGETEXTUREPROC) (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);
     DM_PFNGLBINDIMAGETEXTUREPROC glBindImageTexture = NULL;
@@ -1694,9 +1698,10 @@ static inline bool IsNativeContextLost()
         GET_PROC_ADDRESS(glCompressedTexImage3D, "glCompressedTexImage3D", PFNGLCOMPRESSEDTEXIMAGE3DPROC);
         GET_PROC_ADDRESS(glCompressedTexSubImage3D, "glCompressedTexSubImage3D", PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC);
 
-        GET_PROC_ADDRESS_OPTIONAL(glDispatchCompute,  "glDispatchCompute",  PFNGLDISPATCHCOMPUTEPROC);
-        GET_PROC_ADDRESS_OPTIONAL(glMemoryBarrier,    "glMemoryBarrier",    PFNGLMEMORYBARRIERPROC);
-        GET_PROC_ADDRESS_OPTIONAL(glBindImageTexture, "glBindImageTexture", PFNGLBINDIMAGETEXTUREPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glDispatchCompute,      "glDispatchCompute",      PFNGLDISPATCHCOMPUTEPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glDrawElementsIndirect, "glDrawElementsIndirect", PFNGLDRAWELEMENTSINDIRECTPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glMemoryBarrier,        "glMemoryBarrier",        PFNGLMEMORYBARRIERPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glBindImageTexture,     "glBindImageTexture",     PFNGLBINDIMAGETEXTUREPROC);
 
         GET_PROC_ADDRESS(glBindBufferBase, "glBindBufferBase", PFNGLBINDBUFFERBASEPROC);
         GET_PROC_ADDRESS(glBufferData, "glBufferData", PFNGLBUFFERDATAPROC);
@@ -1814,6 +1819,7 @@ static inline bool IsNativeContextLost()
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glMemoryBarrier,               "glMemoryBarrier",           "shader_image_load_store", "glMemoryBarrier",           DM_PFNGLMEMORYBARRIERPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindImageTexture,            "glBindImageTexture",        "shader_image_load_store", "glBindImageTexture",        DM_PFNGLBINDIMAGETEXTUREPROC,        _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDispatchCompute,             "glDispatchCompute",         "compute_shader",          "glDispatchCompute",         DM_PFNGLDISPATCHCOMPUTEPROC,         _context);
+        DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDrawElementsIndirect,        "glDrawElementsIndirect",    NULL,                      "glDrawElementsIndirect",    DM_PFNGLDRAWELEMENTSINDIRECTPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindBufferBase,              "glBindBufferBase",           "",                       "glBindBufferBase",          DM_PFNGLBINDBUFFERBASEPROC,          _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetUniformBlockIndex,        "glGetUniformBlockIndex",     "",                       "glGetUniformBlockIndex",    DM_PFNGLGETUNIFORMBLOCKINDEXPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetActiveUniformBlockiv,     "glGetActiveUniformBlockiv",  "",                       "glGetActiveUniformBlockiv", DM_PFNGLGETACTIVEUNIFORMBLOCKIVPROC, _context);
@@ -2127,33 +2133,16 @@ static inline bool IsNativeContextLost()
 #endif
 
     #ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
-        int32_t version_major = 0, version_minor = 0;
-        glGetIntegerv(DMGRAPHICS_MAJOR_VERSION, &version_major);
-        glGetIntegerv(DMGRAPHICS_MINOR_VERSION, &version_minor);
-
-        #define COMPUTE_VERSION_NEEDED(MAJOR, MINOR) (MAJOR > version_major || (version_major ==  MAJOR && version_minor >= MINOR))
-
-        #if defined(GL_ES_VERSION_3_0) || defined(GL_ES_VERSION_2_0)
-            context->m_ComputeSupport = COMPUTE_VERSION_NEEDED(3,1);
-        #else
-            context->m_ComputeSupport = COMPUTE_VERSION_NEEDED(4,3);
-        #endif
-
-        context->m_ComputeSupport &= glDispatchCompute  != 0;
-        context->m_ComputeSupport &= glMemoryBarrier    != 0;
-        context->m_ComputeSupport &= glBindImageTexture != 0;
-
-    #if defined(GL_SHADER_STORAGE_BUFFER)
-        #if defined(GL_ES_VERSION_3_0) || defined(GL_ES_VERSION_2_0)
-            const bool storage_buffer_version_supported = version_major > 3 || (version_major == 3 && version_minor >= 1);
-        #else
-            const bool storage_buffer_version_supported = version_major > 4 || (version_major == 4 && version_minor >= 3);
-        #endif
-
-        context->m_StorageBufferSupport = storage_buffer_version_supported && glBindBufferBase != 0 && glMemoryBarrier != 0;
-    #endif
-
-        #undef COMPUTE_VERSION_NEEDED
+        const uint32_t major = context->m_BaseContext.m_AdapterVersionMajor;
+        const uint32_t minor = context->m_BaseContext.m_AdapterVersionMinor;
+        const bool compute_version = context->m_IsShaderLanguageGles ? (major > 3 || (major == 3 && minor >= 1))
+                                                                    : (major > 4 || (major == 4 && minor >= 3));
+        context->m_ComputeSupport = compute_version && glDispatchCompute && glMemoryBarrier && glBindImageTexture;
+        context->m_StorageBufferSupport = compute_version && glBindBufferBase && glMemoryBarrier;
+        if (context->m_ComputeSupport && context->m_StorageBufferSupport && context->m_InstancingSupport && glDrawElementsIndirect)
+        {
+            SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
+        }
     #endif
 
         // GL_MIN/GL_MAX blend equations are core in GLES3+ and desktop GL.
@@ -2599,11 +2588,22 @@ static inline bool IsNativeContextLost()
         OpenGLContext* context = (OpenGLContext*)_context;
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static HUniformBuffer OpenGLGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
+    }
+#endif
 
     static void OpenGLDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
     {
@@ -2651,15 +2651,15 @@ static inline bool IsNativeContextLost()
     // Returns 0 while the context is still lost
     static GLuint EnsureGLStorageBuffer(OpenGLContext* context, OpenGLStorageBuffer* buffer)
     {
-        GLuint handle = GetGLHandle(context, buffer->m_Id);
+        GLuint handle = GetGLHandle(context, buffer->m_Buffer.m_Id);
         if (handle == 0)
         {
             glGenBuffersARB(1, &handle);
             if (handle != 0)
             {
-                SetGLHandle(context, buffer->m_Id, handle);
+                SetGLHandle(context, buffer->m_Buffer.m_Id, handle);
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
-                glBufferData(GL_SHADER_STORAGE_BUFFER, buffer->m_BaseStorageBuffer.m_Size, buffer->m_Data, GetOpenGLBufferUsage(buffer->m_BaseStorageBuffer.m_Usage));
+                glBufferData(GL_SHADER_STORAGE_BUFFER, buffer->m_Buffer.m_Base.m_Size, buffer->m_Data, GetOpenGLBufferUsage(buffer->m_Usage));
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
             }
         }
@@ -2673,20 +2673,36 @@ static inline bool IsNativeContextLost()
     {
     #if defined(GL_SHADER_STORAGE_BUFFER)
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* storage_buffer = new OpenGLStorageBuffer();
-        storage_buffer->m_BaseStorageBuffer.m_Size = size;
-        storage_buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
-        storage_buffer->m_Data = 0;
-        KeepStorageBufferData(storage_buffer, 0, size, data, true);
-
         GLuint handle = 0;
+        OpenGLClearGLError();
         glGenBuffersARB(1, &handle);
-        storage_buffer->m_Id = AddNewGLHandle(context, handle);
+        if (handle)
+        {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
 
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        CHECK_GL_ERROR;
+        GLenum error = glGetError();
+        // A buffer created on a lost context is allocated when it is first used after the restore
+        const bool lost = context->m_BaseContext.m_ContextLost || IsNativeContextLost();
+        if (!lost && (!handle || error != GL_NO_ERROR))
+        {
+            dmLogOnceWarning("Failed to allocate OpenGL storage buffer (%u bytes): %s.",
+                             size, handle ? GetGLErrorLiteral(error) : "no buffer handle");
+            if (handle)
+            {
+                glDeleteBuffersARB(1, &handle);
+            }
+
+            return 0;
+        }
+
+        OpenGLStorageBuffer* storage_buffer = new OpenGLStorageBuffer();
+        storage_buffer->m_Buffer.m_Base.m_Size = size;
+        storage_buffer->m_Buffer.m_Id = AddNewGLHandle(context, handle);
+        storage_buffer->m_Usage = buffer_usage;
+        KeepStorageBufferData(storage_buffer, 0, size, data, true);
         return (HStorageBuffer) storage_buffer;
     #else
         (void) _context;
@@ -2724,9 +2740,9 @@ static inline bool IsNativeContextLost()
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
         OpenGLDisableStorageBuffer(_context, storage_buffer);
 
-        GLuint handle = GetGLHandle(context, buffer->m_Id);
+        GLuint handle = GetGLHandle(context, buffer->m_Buffer.m_Id);
         glDeleteBuffersARB(1, &handle);
-        CleanupGLHandle(context, buffer->m_Id);
+        CleanupGLHandle(context, buffer->m_Buffer.m_Id);
         free(buffer->m_Data);
         delete buffer;
     }
@@ -2736,8 +2752,8 @@ static inline bool IsNativeContextLost()
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
         OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        buffer->m_BaseStorageBuffer.m_Size = size;
-        buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
+        buffer->m_Buffer.m_Base.m_Size = size;
+        buffer->m_Usage = buffer_usage;
         KeepStorageBufferData(buffer, 0, size, data, true);
 
         if (context->m_StorageBufferUpdateBarrierPending)
@@ -2764,7 +2780,7 @@ static inline bool IsNativeContextLost()
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
         OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        assert(offset + size <= buffer->m_BaseStorageBuffer.m_Size);
+        assert(offset + size <= buffer->m_Buffer.m_Base.m_Size);
         KeepStorageBufferData(buffer, offset, size, data, false);
 
         if (context->m_StorageBufferUpdateBarrierPending)
@@ -2789,7 +2805,7 @@ static inline bool IsNativeContextLost()
     static uint32_t OpenGLGetStorageBufferSize(HContext, HStorageBuffer storage_buffer)
     {
         OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        return buffer ? buffer->m_BaseStorageBuffer.m_Size : 0;
+        return buffer ? buffer->m_Buffer.m_Base.m_Size : 0;
     }
 
     static void OpenGLEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
@@ -2798,6 +2814,21 @@ static inline bool IsNativeContextLost()
         assert(set < MAX_SET_COUNT && binding < MAX_BINDINGS_PER_SET_COUNT);
         context->m_CurrentStorageBuffers[set][binding] = (OpenGLStorageBuffer*) storage_buffer;
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static HStorageBuffer OpenGLGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        return (HStorageBuffer) context->m_CurrentStorageBuffers[set][binding];
+    }
+
+    static HVertexBuffer OpenGLGetStorageBufferVertexView(HContext, HStorageBuffer buffer)
+    {
+        // GL buffer objects have no fixed target. The storage buffer owns the
+        // allocation even when the vertex declaration binds it as GL_ARRAY_BUFFER.
+        return (HVertexBuffer) &((OpenGLStorageBuffer*) buffer)->m_Buffer;
+    }
+#endif
 
     static HVertexBuffer OpenGLNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
@@ -3578,10 +3609,12 @@ static inline bool IsNativeContextLost()
         return true;
     }
 
-    static void OpenGLStorageBufferBarrier(OpenGLContext* context)
+    static void OpenGLStorageBufferBarrier(OpenGLContext* context, bool indirect)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
-        if (context->m_StorageBufferSupport && !context->m_CurrentProgram->m_BaseProgram.m_ShaderMeta.m_StorageBuffers.Empty())
+        // Indirect draws also read storage buffers as arguments and vertex data,
+        // even when the draw shader itself declares no storage buffers.
+        if (indirect || (context->m_StorageBufferSupport && !context->m_CurrentProgram->m_BaseProgram.m_ShaderMeta.m_StorageBuffers.Empty()))
         {
             // Order readonly draws before later shader writes too. A barrier
             // after the writer cannot protect reads from an earlier draw.
@@ -3592,6 +3625,7 @@ static inline bool IsNativeContextLost()
         }
     #else
         (void) context;
+        (void) indirect;
     #endif
     }
 
@@ -3622,8 +3656,32 @@ static inline bool IsNativeContextLost()
             glDrawElements(GetOpenGLPrimitiveType(prim_type), count, GetOpenGLType(type), (GLvoid*)(uintptr_t) first);
             CHECK_GL_ERROR
         }
-        OpenGLStorageBufferBarrier(context);
+        OpenGLStorageBufferBarrier(context, false);
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static void OpenGLDrawElementsIndirect(HContext _context, PrimitiveType prim_type, Type type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+    {
+        DM_PROFILE(__FUNCTION__);
+        DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
+        OpenGLContext* context = (OpenGLContext*) _context;
+        OpenGLBuffer* index_buffer = (OpenGLBuffer*) indices;
+        OpenGLStorageBuffer* argument_buffer = (OpenGLStorageBuffer*) arguments;
+        if (!DrawSetup(context))
+        {
+            return;
+        }
+
+        glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER, GetGLHandle(context, index_buffer->m_Id));
+        glBindBufferARB(GL_DRAW_INDIRECT_BUFFER, EnsureGLStorageBuffer(context, argument_buffer));
+        // Compaction writes both the draw arguments and the instance attributes.
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+        glDrawElementsIndirect(GetOpenGLPrimitiveType(prim_type), GetOpenGLType(type), (const void*)(uintptr_t) offset);
+        glBindBufferARB(GL_DRAW_INDIRECT_BUFFER, 0);
+        CHECK_GL_ERROR;
+        OpenGLStorageBufferBarrier(context, true);
+    }
+#endif
 
     static void OpenGLDraw(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
@@ -3647,7 +3705,7 @@ static inline bool IsNativeContextLost()
             glDrawArrays(GetOpenGLPrimitiveType(prim_type), first, count);
             CHECK_GL_ERROR
         }
-        OpenGLStorageBufferBarrier(context);
+        OpenGLStorageBufferBarrier(context, false);
     }
 
     static void OpenGLDispatchCompute(HContext _context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
@@ -4853,6 +4911,19 @@ static inline bool IsNativeContextLost()
         }
 
         OpenGLContext* context = (OpenGLContext*) _context;
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+        // GLES may expose more indexed bindings than a single compute shader can use.
+        if (ddf_cp && ddf->m_Reflection.m_StorageBuffers.m_Count > (uint32_t) OpenGLGetInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS))
+        {
+            if (error_buffer && error_buffer_size)
+            {
+                dmSnPrintf(error_buffer, error_buffer_size, "Too many storage buffers for the compute shader.");
+            }
+
+            return 0;
+        }
+#endif
+
         OpenGLProgram* program = new OpenGLProgram();
 
         CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
@@ -5192,6 +5263,10 @@ static inline bool IsNativeContextLost()
     {
         OpenGLContext* context = (OpenGLContext*) _context;
 
+        if (shader_type == ShaderDesc::SHADER_TYPE_COMPUTE)
+        {
+            return context->m_ComputeSupport && language == (context->m_IsShaderLanguageGles ? ShaderDesc::LANGUAGE_GLES_SM300 : ShaderDesc::LANGUAGE_GLSL_SM430);
+        }
         if (context->m_IsShaderLanguageGles) // 0 == glsl, 1 == gles
         {
             if (context->m_IsGles3Version)
@@ -5199,10 +5274,6 @@ static inline bool IsNativeContextLost()
                 return language == ShaderDesc::LANGUAGE_GLES_SM300;
             }
             return language == ShaderDesc::LANGUAGE_GLES_SM100;
-        }
-        else if (shader_type == ShaderDesc::SHADER_TYPE_COMPUTE)
-        {
-            return language == ShaderDesc::LANGUAGE_GLSL_SM430;
         }
         if (language == ShaderDesc::LANGUAGE_GLSL_SM430)
             return context->m_StorageBufferSupport;
@@ -7367,6 +7438,12 @@ static inline bool IsNativeContextLost()
     {
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, OpenGL);
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundUniformBuffer);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundStorageBuffer);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetStorageBufferVertexView);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, DrawElementsIndirect);
+#endif
         return fn_table;
     }
 }
