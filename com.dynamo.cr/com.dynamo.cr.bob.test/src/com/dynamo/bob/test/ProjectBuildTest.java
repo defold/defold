@@ -196,7 +196,7 @@ public class ProjectBuildTest {
             }
 
             List<TaskResult> result = project.build(Progress.discarding(), archive
-                    ? new String[]{"clean", "build", "bundle"} : new String[]{"clean", "build"});
+                    ? new String[] {"clean", "build", "bundle"} : new String[] {"clean", "build"});
             for (TaskResult taskResult : result) {
                 assertTrue(taskResult.toString(), taskResult.isOk());
             }
@@ -266,10 +266,10 @@ public class ProjectBuildTest {
         createFile(contentRoot, "data/valid.data", "tags: \"tag-one\"\ndata { string: \"hello\" }\n");
         createFile(contentRoot, "build.inputs", "# direct test data roots\n/data/valid.data\n\n");
 
-        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", contentRoot,
-                "--build-input-file", "build.inputs",
-                "build"
+        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", contentRoot,
+            "--build-input-file", "build.inputs",
+            "build"
         });
 
         assertTrue(result.success);
@@ -305,11 +305,11 @@ public class ProjectBuildTest {
                 + "}\n");
         createFile(contentRoot, "build.inputs", "# direct test data roots\n/input/valid.gamepads\n\n");
 
-        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", contentRoot,
-                "--build-input-file", "build.inputs",
-                "--platform", "x86_64-macos",
-                "build"
+        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", contentRoot,
+            "--build-input-file", "build.inputs",
+            "--platform", "x86_64-macos",
+            "build"
         });
 
         assertTrue(result.success);
@@ -325,20 +325,20 @@ public class ProjectBuildTest {
     @Test
     public void testBuildWithMissingTextureCompressionSettings() throws Exception {
         createFile(contentRoot, "main.collection", "name: \"main\"\n");
-        createFile(contentRoot, "game.project", "[bootstrap]\nmain_collection=/main.collectionc\n" +
-                "[input]\ngame_binding=/builtins/input/all.input_bindingc\n" +
-                "[graphics]\ntexture_profiles=/test.texture_profiles\n");
+        createFile(contentRoot, "game.project", "[bootstrap]\nmain_collection=/main.collectionc\n"
+                + "[input]\ngame_binding=/builtins/input/all.input_bindingc\n"
+                + "[graphics]\ntexture_profiles=/test.texture_profiles\n");
 
         for (String[] settings : new String[][] {
-                {"MISSING_COMPRESSOR", "UNCOMPRESSED", "Texture compressor 'MISSING_COMPRESSOR' not found"},
-                {"BasisU", "MISSING_PRESET", "Texture compressor preset 'MISSING_PRESET' not found"}}) {
-            createFile(contentRoot, "test.texture_profiles", "profiles { name: \"Default\" " +
-                    "platforms { os: OS_ID_GENERIC mipmaps: false formats { format: TEXTURE_FORMAT_RGBA " +
-                    "compressor: \"" + settings[0] + "\" compressor_preset: \"" + settings[1] + "\" } } }");
+            {"MISSING_COMPRESSOR", "UNCOMPRESSED", "Texture compressor 'MISSING_COMPRESSOR' not found"},
+            {"BasisU", "MISSING_PRESET", "Texture compressor preset 'MISSING_PRESET' not found"}}) {
+            createFile(contentRoot, "test.texture_profiles", "profiles { name: \"Default\" "
+                    + "platforms { os: OS_ID_GENERIC mipmaps: false formats { format: TEXTURE_FORMAT_RGBA "
+                    + "compressor: \"" + settings[0] + "\" compressor_preset: \"" + settings[1] + "\" } } }");
 
             try {
-                Bob.invoke(null, Progress.discarding(), null, new String[]{
-                        "--root", contentRoot, "--texture-compression", "build"
+                Bob.invoke(null, Progress.discarding(), null, new String[] {
+                    "--root", contentRoot, "--texture-compression", "build"
                 });
                 fail("Expected a structured compilation error");
             } catch (CompileExceptionError e) {
@@ -351,9 +351,9 @@ public class ProjectBuildTest {
             String javaExecutable = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
             Process process = new ProcessBuilder(javaExecutable, "-cp", System.getProperty("java.class.path"),
                     Bob.class.getName(), "--root", contentRoot, "--texture-compression", "build")
-                    .redirectErrorStream(true)
-                    .redirectOutput(output)
-                    .start();
+                        .redirectErrorStream(true)
+                        .redirectOutput(output)
+                        .start();
             try {
                 assertTrue("Bob did not exit", process.waitFor(60, TimeUnit.SECONDS));
                 assertEquals(1, process.exitValue());
@@ -441,12 +441,12 @@ public class ProjectBuildTest {
         assertEquals(mapping, Files.readString(buildMapping.toPath()));
         assertFalse(new File(contentRoot, "bundle/minified_paths.json").exists());
 
-        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", contentRoot,
-                "--platform", Platform.getHostPlatform().getPair(),
-                "--architectures", Platform.getHostPlatform().getPair(),
-                "--output", "build/minified",
-                "--exclude-archive", "bundle"
+        Bob.InvocationResult result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", contentRoot,
+            "--platform", Platform.getHostPlatform().getPair(),
+            "--architectures", Platform.getHostPlatform().getPair(),
+            "--output", "build/minified",
+            "--exclude-archive", "bundle"
         });
         assertTrue(result.success);
         assertEquals(mapping, Files.readString(buildMapping.toPath()));
@@ -778,23 +778,23 @@ public class ProjectBuildTest {
         checkGamepadSourceFieldCombination(
                 "/input/custom.gamepadsc", "/input/gamecontrollerdb.txt",
                 "/input/custom.gamepadsc", "input/custom.gamepadsc",
-                new String[]{"SDL Only Pad", "Manual Project Pad"});
+                new String[] {"SDL Only Pad", "Manual Project Pad"});
         checkGamepadSourceFieldCombination(
                 "/input/custom.gamepadsc", "",
                 "/input/custom.gamepadsc", "input/custom.gamepadsc",
-                new String[]{"Manual Project Pad"});
+                new String[] {"Manual Project Pad"});
         checkGamepadSourceFieldCombination(
                 "", "/input/gamecontrollerdb.txt",
                 "/input/gamecontrollerdb.gamepadsc", "input/gamecontrollerdb.gamepadsc",
-                new String[]{"SDL Only Pad"});
+                new String[] {"SDL Only Pad"});
         checkGamepadSourceFieldCombination("", "", "", null, new String[0]);
     }
 
     private void checkGamepadSourceFieldCombination(String gamepads,
-                                                    String gamepadDatabase,
-                                                    String expectedProjectGamepads,
-                                                    String expectedBuildPath,
-                                                    String[] expectedDevices) throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
+            String gamepadDatabase,
+            String expectedProjectGamepads,
+            String expectedBuildPath,
+            String[] expectedDevices) throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         createFile(contentRoot, "game.project", "[display]\n"
                 + "width=640\n"
                 + "height=480\n"
@@ -882,13 +882,11 @@ public class ProjectBuildTest {
         }
     }
 
-    static private void checkProjectSetting(BobProjectProperties properties, String category, String key, String expectedValue)
-    {
+    static private void checkProjectSetting(BobProjectProperties properties, String category, String key, String expectedValue) {
         assertEquals(expectedValue, properties.getStringValue(category, key));
     }
 
-    static private void checkProjectSettingArray(BobProjectProperties properties, String category, String key, String[] expectedValues)
-    {
+    static private void checkProjectSettingArray(BobProjectProperties properties, String category, String key, String[] expectedValues) {
         String[] values = properties.getStringArrayValue(category, key, new String[0]);
 
         assertEquals(expectedValues.length, values.length);
@@ -904,7 +902,7 @@ public class ProjectBuildTest {
     public void testGamePropertiesBuildtimeTransform() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         projectName = "Game Project Properties Transform";
         createDefaultFiles();
-        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName +"\ndependencies = http://test.com/test.zip\n\n[display]" + "\nvariable_dt = 1\n" + "vsync = 1\n" + "update_frequency = 30\n");
+        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName + "\ndependencies = http://test.com/test.zip\n\n[display]" + "\nvariable_dt = 1\n" + "vsync = 1\n" + "update_frequency = 30\n");
         build();
         BobProjectProperties outputProps = new BobProjectProperties();
         outputProps.load(new FileInputStream(contentRoot + "/build/game.projectc"));
@@ -917,7 +915,7 @@ public class ProjectBuildTest {
     public void testGameProperties() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         projectName = "Game Project Properties";
         createDefaultFiles();
-        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName +"\ndependencies = http://test.com/test.zip\n\n[custom]\nlove = defold\nshould_be_empty =\nempty_list =\nempty_list2 =,,,\nlist1 = a\nlist2 = a,b,c\n");
+        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName + "\ndependencies = http://test.com/test.zip\n\n[custom]\nlove = defold\nshould_be_empty =\nempty_list =\nempty_list2 =,,,\nlist1 = a\nlist2 = a,b,c\n");
         build();
         BobProjectProperties outputProps = new BobProjectProperties();
         outputProps.load(new FileInputStream(contentRoot + "/build/game.projectc"));
@@ -955,24 +953,24 @@ public class ProjectBuildTest {
         // Check different types of string array values
         checkProjectSettingArray(outputProps, "custom", "empty_list", new String[0]);
         checkProjectSettingArray(outputProps, "custom", "empty_list2", new String[0]);
-        checkProjectSettingArray(outputProps, "custom", "list1", new String[]{"a"});
-        checkProjectSettingArray(outputProps, "custom", "list2", new String[]{"a", "b", "c"});
+        checkProjectSettingArray(outputProps, "custom", "list1", new String[] {"a"});
+        checkProjectSettingArray(outputProps, "custom", "list2", new String[] {"a", "b", "c"});
     }
 
     @Test
     public void testStringArray() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
-       /* This test helps to make sure that any array of strings that uses # for indices may be parsed,
-        * build into a comma separated string and then be parsed again in the same order.
-        */
+        /* This test helps to make sure that any array of strings that uses # for indices may be parsed,
+         * build into a comma separated string and then be parsed again in the same order.
+         */
         projectName = "String Array";
         createDefaultFiles();
-        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName +
-            "\ncustom_string_list#0 = http://test.com/test.zip\ncustom_string_list#2 = http://test.com/test2.zip\ncustom_string_list#1 = http://test.com/test1.zip\n");
+        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName
+                + "\ncustom_string_list#0 = http://test.com/test.zip\ncustom_string_list#2 = http://test.com/test2.zip\ncustom_string_list#1 = http://test.com/test1.zip\n");
         build();
         BobProjectProperties outputProps = new BobProjectProperties();
         outputProps.load(new FileInputStream(contentRoot + "/build/game.projectc"));
 
-        checkProjectSettingArray(outputProps, "project", "custom_string_list", new String[]{"http://test.com/test.zip", "http://test.com/test1.zip", "http://test.com/test2.zip"});
+        checkProjectSettingArray(outputProps, "project", "custom_string_list", new String[] {"http://test.com/test.zip", "http://test.com/test1.zip", "http://test.com/test2.zip"});
     }
 
     @Test
@@ -1075,8 +1073,8 @@ public class ProjectBuildTest {
     public void testGameProjectMetaProperties() throws IOException, ConfigurationException, CompileExceptionError, MultipleCompileException, ParseException {
         projectName = "String Array";
         createDefaultFiles();
-        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName +
-            "\ncustom_property = just content");
+        createFile(contentRoot, "game.project", "[project]\ntitle = " + projectName
+                + "\ncustom_property = just content");
         createFile(contentRoot, BobProjectProperties.PROPERTIES_PROJECT_FILE, "[project]\ncustom_property.private = 1\n");
         build();
         BobProjectProperties outputProps = new BobProjectProperties();
@@ -1110,7 +1108,7 @@ public class ProjectBuildTest {
         String[] serializedCustomResources = outputProperties.getStringArrayValue("project", "custom_resources", new String[0]);
         assertEquals(3, serializedCustomResourcesValue.split(", ", -1).length);
         assertEquals(new HashSet<>(Arrays.asList("/project_resource.txt", "/extension1_resource.txt", "/extension2_resource.txt")),
-                     new HashSet<>(Arrays.asList(serializedCustomResources)));
+                new HashSet<>(Arrays.asList(serializedCustomResources)));
     }
 
     @Test
@@ -1132,15 +1130,15 @@ public class ProjectBuildTest {
     public void testArchiveBuildWithLuaCustomResourceTreatsItAsLeaf() throws IOException, CompileExceptionError, MultipleCompileException {
         createDefaultFiles();
         createFile(contentRoot, "game.project",
-                "[project]\n" +
-                "custom_resources = /custom\n" +
-                "\n" +
-                "[display]\n" +
-                "width=640\n" +
-                "height=480\n");
+                "[project]\n"
+                + "custom_resources = /custom\n"
+                + "\n"
+                + "[display]\n"
+                + "width=640\n"
+                + "height=480\n");
         createFile(contentRoot, "custom/payload.lua",
-                "function init(self)\n" +
-                "end\n");
+                "function init(self)\n"
+                + "end\n");
 
         buildArchive(false);
 
@@ -1153,9 +1151,9 @@ public class ProjectBuildTest {
     public void testIncrementalArchiveKeepsStreamedOggUncompressed() throws Exception {
         createDefaultFiles();
         createFile(contentRoot, "logic/main.collection",
-                "name: \"main\"\n" +
-                "instances { id: \"sfx\" prototype: \"/logic/sfx.go\" " +
-                "position { x: 0 y: 0 z: 0 } rotation { x: 0 y: 0 z: 0 w: 1 } }\n");
+                "name: \"main\"\n"
+                + "instances { id: \"sfx\" prototype: \"/logic/sfx.go\" "
+                + "position { x: 0 y: 0 z: 0 } rotation { x: 0 y: 0 z: 0 w: 1 } }\n");
         createFile(contentRoot, "logic/sfx.go", "components { id: \"sound\" component: \"/assets/short.sound\" }\n");
         createFile(contentRoot, "assets/short.sound", "sound: \"/assets/short.ogg\"\n");
         byte[] soundData;
@@ -1171,8 +1169,8 @@ public class ProjectBuildTest {
             boolean streaming = streamingOptions[buildIndex];
             if (buildIndex < 3) {
                 createFile(contentRoot, "game.project",
-                        "[project]\ntitle = Streaming Archive " + buildIndex + "\n" +
-                        "[sound]\nstream_enabled = " + (buildIndex < 2 ? 1 : 0) + "\n");
+                        "[project]\ntitle = Streaming Archive " + buildIndex + "\n"
+                        + "[sound]\nstream_enabled = " + (buildIndex < 2 ? 1 : 0) + "\n");
             }
             try (Project project = new ArchiveProject(contentRoot, "build")) {
                 project.setPublisher(new NullPublisher(new PublisherSettings()));
@@ -1200,8 +1198,8 @@ public class ProjectBuildTest {
             }
 
             Manifest.ResourceEntry soundResource = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                    .filter(entry -> entry.getUrlHash() == MurmurHash.hash64("/assets/short.oggc"))
-                    .findFirst().orElseThrow();
+                        .filter(entry -> entry.getUrlHash() == MurmurHash.hash64("/assets/short.oggc"))
+                        .findFirst().orElseThrow();
             // Release manifests omit URLs, so match the archive entry by its content hash.
             byte[] soundHash = Arrays.copyOf(soundResource.getHash().getData().toByteArray(), ArchiveReader.HASH_BUFFER_BYTESIZE);
             ArchiveReader reader = new ArchiveReader(
@@ -1211,8 +1209,8 @@ public class ProjectBuildTest {
             try {
                 reader.read();
                 ArchiveEntry soundEntry = reader.getEntries().stream()
-                        .filter(entry -> Arrays.equals(entry.getHash(), soundHash))
-                        .findFirst().orElseThrow();
+                            .filter(entry -> Arrays.equals(entry.getHash(), soundHash))
+                            .findFirst().orElseThrow();
                 assertEquals("Archive compression must match the streaming option",
                         streaming ? 0 : ArchiveEntry.FLAG_COMPRESSED, soundEntry.getFlags() & ArchiveEntry.FLAG_COMPRESSED);
                 if (streaming) {
@@ -1374,17 +1372,17 @@ public class ProjectBuildTest {
         createDefaultFiles();
         Files.deleteIfExists(new File(contentRoot, "test.png").toPath());
         createFile(contentRoot, "game.project",
-                "[project]\n" +
-                "title = Large Archive Test\n" +
-                "compress_archive = 0\n" +
-                "custom_resources = /large\n" +
-                "\n" +
-                "[bootstrap]\n" +
-                "main_collection = /logic/main.collectionc\n" +
-                "\n" +
-                "[display]\n" +
-                "width=640\n" +
-                "height=480\n");
+                "[project]\n"
+                + "title = Large Archive Test\n"
+                + "compress_archive = 0\n"
+                + "custom_resources = /large\n"
+                + "\n"
+                + "[bootstrap]\n"
+                + "main_collection = /logic/main.collectionc\n"
+                + "\n"
+                + "[display]\n"
+                + "width=640\n"
+                + "height=480\n");
 
         for (int i = 0; i < LARGE_ARCHIVE_CUSTOM_RESOURCE_COUNT; ++i) {
             createLargeCustomResource(new File(contentRoot, String.format("large/blob_%02d.raw", i)), LARGE_ARCHIVE_CUSTOM_RESOURCE_SIZE, i);
@@ -1465,61 +1463,61 @@ public class ProjectBuildTest {
         createFile(contentRoot, "game.project", gameProject.toString());
 
         createFile(contentRoot, "logic/main.collection",
-                "name: \"main\"\n" +
-                "instances {\n" +
-                "  id: \"main\"\n" +
-                "  prototype: \"/logic/main.go\"\n" +
-                "  position {\n" +
-                "    x: 0.0\n" +
-                "    y: 0.0\n" +
-                "    z: 0.0\n" +
-                "  }\n" +
-                "  rotation {\n" +
-                "    x: 0.0\n" +
-                "    y: 0.0\n" +
-                "    z: 0.0\n" +
-                "    w: 1.0\n" +
-                "  }\n" +
-                "}\n");
+                "name: \"main\"\n"
+                + "instances {\n"
+                + "  id: \"main\"\n"
+                + "  prototype: \"/logic/main.go\"\n"
+                + "  position {\n"
+                + "    x: 0.0\n"
+                + "    y: 0.0\n"
+                + "    z: 0.0\n"
+                + "  }\n"
+                + "  rotation {\n"
+                + "    x: 0.0\n"
+                + "    y: 0.0\n"
+                + "    z: 0.0\n"
+                + "    w: 1.0\n"
+                + "  }\n"
+                + "}\n");
         createFile(contentRoot, "logic/main.go",
-                "components {\n" +
-                "  id: \"level_proxy\"\n" +
-                "  component: \"/logic/level.collectionproxy\"\n" +
-                "}\n");
+                "components {\n"
+                + "  id: \"level_proxy\"\n"
+                + "  component: \"/logic/level.collectionproxy\"\n"
+                + "}\n");
         createFile(contentRoot, "logic/level.collectionproxy",
-                "collection: \"/logic/level.collection\"\n" +
-                "exclude: true\n");
+                "collection: \"/logic/level.collection\"\n"
+                + "exclude: true\n");
         createFile(contentRoot, "logic/level.collection",
-                "name: \"level\"\n" +
-                "instances {\n" +
-                "  id: \"level\"\n" +
-                "  prototype: \"/logic/level.go\"\n" +
-                "  position {\n" +
-                "    x: 0.0\n" +
-                "    y: 0.0\n" +
-                "    z: 0.0\n" +
-                "  }\n" +
-                "  rotation {\n" +
-                "    x: 0.0\n" +
-                "    y: 0.0\n" +
-                "    z: 0.0\n" +
-                "    w: 1.0\n" +
-                "  }\n" +
-                "}\n");
+                "name: \"level\"\n"
+                + "instances {\n"
+                + "  id: \"level\"\n"
+                + "  prototype: \"/logic/level.go\"\n"
+                + "  position {\n"
+                + "    x: 0.0\n"
+                + "    y: 0.0\n"
+                + "    z: 0.0\n"
+                + "  }\n"
+                + "  rotation {\n"
+                + "    x: 0.0\n"
+                + "    y: 0.0\n"
+                + "    z: 0.0\n"
+                + "    w: 1.0\n"
+                + "  }\n"
+                + "}\n");
         createFile(contentRoot, "logic/level.go",
-                "components {\n" +
-                "  id: \"script\"\n" +
-                "  component: \"/logic/level.script\"\n" +
-                "}\n");
+                "components {\n"
+                + "  id: \"script\"\n"
+                + "  component: \"/logic/level.script\"\n"
+                + "}\n");
         createFile(contentRoot, "logic/level.script", "function init(self)\nend\n");
     }
 
     private void createLiveUpdatePublisherSettings() throws IOException {
         createFile(contentRoot, "liveupdate.settings",
-                "[liveupdate]\n" +
-                "mode = Folder\n" +
-                "output-directory = liveupdate_output\n" +
-                "output-folder-name = published\n");
+                "[liveupdate]\n"
+                + "mode = Folder\n"
+                + "output-directory = liveupdate_output\n"
+                + "output-folder-name = published\n");
     }
 
     private File getBundledManifestFile() {
@@ -1693,7 +1691,7 @@ public class ProjectBuildTest {
         }
         assertArrayEquals(written, Files.readAllBytes(zip));
         try (ZipFile archive = new ZipFile(zip.toFile());
-             InputStream manifestFile = archive.getInputStream(archive.getEntry("liveupdate.game.dmanifest"))) {
+        InputStream manifestFile = archive.getInputStream(archive.getEntry("liveupdate.game.dmanifest"))) {
             var manifest = Manifest.ManifestFile.parseFrom(manifestFile);
             assertEquals(plan.packages().get("liveupdate").resources(), manifestPaths(Manifest.ManifestData.parseFrom(manifest.getData())));
         }
@@ -1823,9 +1821,9 @@ public class ProjectBuildTest {
             try {
                 reader.read();
                 Set<String> expectedHashes = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                        .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray())).collect(Collectors.toSet());
+                            .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray())).collect(Collectors.toSet());
                 Set<String> storedHashes = reader.getEntries().stream()
-                        .map(entry -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(Arrays.copyOf(entry.getHash(), 20))).collect(Collectors.toSet());
+                            .map(entry -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(Arrays.copyOf(entry.getHash(), 20))).collect(Collectors.toSet());
                 assertEquals(expectedHashes, storedHashes);
             } finally {
                 reader.close();
@@ -1843,7 +1841,7 @@ public class ProjectBuildTest {
             Manifest.ManifestData manifest = Manifest.ManifestData.parseFrom(Manifest.ManifestFile.parseFrom(payloads.remove("liveupdate.game.dmanifest")).getData());
             assertEquals(excluded, manifestPaths(manifest));
             Set<String> hashes = manifest.getResourcesList().stream()
-                    .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray())).collect(Collectors.toSet());
+                        .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray())).collect(Collectors.toSet());
             assertEquals(hashes, payloads.keySet());
             if (mode.equals("Zip")) zipPayloads.putAll(payloads);
             else for (String hash : hashes) assertArrayEquals(zipPayloads.get(hash), payloads.get(hash));
@@ -1977,8 +1975,8 @@ public class ProjectBuildTest {
         var settings = LiveUpdateManifest.ProviderSettings.newBuilder().setProvider(provider);
         values.forEach((name, value) -> settings.addProperties(LiveUpdateManifest.ProviderProperty.newBuilder().setName(name).setValue(value)));
         Files.writeString(path, TextFormat.printer().printToString(manifest.toBuilder().clearProviders()
-                .addAllProviders(manifest.getProvidersList().stream().filter(item -> !item.getProvider().equals(provider)).toList())
-                .addProviders(settings).build()));
+                    .addAllProviders(manifest.getProvidersList().stream().filter(item -> !item.getProvider().equals(provider)).toList())
+                    .addProviders(settings).build()));
     }
 
     private static PackageResolver.Plan readPackagePlan(Project project) throws IOException, CompileExceptionError {
@@ -2000,7 +1998,7 @@ public class ProjectBuildTest {
             if (!preview && !requested.contains("bundle")) {
                 requested.add("bundle");
             }
-            for (TaskResult result : project.build(Progress.discarding(), requested.toArray(String[]::new))) assertTrue(result.toString(), result.isOk());
+            for (TaskResult result : project.build(Progress.discarding(), requested.toArray(String[] ::new))) assertTrue(result.toString(), result.isOk());
             return readPackagePlan(project);
         }
     }
@@ -2040,7 +2038,7 @@ public class ProjectBuildTest {
             project.setOption("package", "episode");
             assertTrue(project.build(Progress.discarding(), "bundle").isEmpty());
             assertEquals(Set.of("episode"), PackageArtifacts.readOutputs(project).stream()
-                    .map(PackageArtifacts.Output::packageName).collect(Collectors.toSet()));
+                        .map(PackageArtifacts.Output::packageName).collect(Collectors.toSet()));
         }
         assertArrayEquals(compiled, Files.readAllBytes(root.resolve("build/extra/data.json")));
         assertFalse(Files.exists(root.resolve("packages/copy")));
@@ -2221,10 +2219,10 @@ public class ProjectBuildTest {
             // Recreate ownership records that could have been written before the overlap check.
             Files.move(zip, nestedZip);
             var outputs = PackageArtifacts.readOutputs(project).stream()
-                    .map(output -> output.packageName().equals("common")
-                            ? new PackageArtifacts.Output(nestedZip, output.name(), output.directory(), output.bundle(), output.legacy(), output.packageName())
-                            : output)
-                    .toList();
+                        .map(output -> output.packageName().equals("common")
+                    ? new PackageArtifacts.Output(nestedZip, output.name(), output.directory(), output.bundle(), output.legacy(), output.packageName())
+                    : output)
+                        .toList();
             byte[] nestedOwnership = PackageArtifacts.serializeOutputs(project, outputs);
             Files.write(ownership, nestedOwnership);
             setPackageOutputDirectory("relocated");
@@ -2293,7 +2291,7 @@ public class ProjectBuildTest {
                 manifestPaths(zipManifest("episode")));
         assertEquals(Set.of("/other/isolated.collectionc"), manifestPaths(zipManifest("isolated")));
         Manifest.ResourceEntry script = zipManifest("episode").getResourcesList().stream()
-                .filter(resource -> resource.getUrl().equals("/logic/level.scriptc")).findFirst().orElseThrow();
+                    .filter(resource -> resource.getUrl().equals("/logic/level.scriptc")).findFirst().orElseThrow();
         assertTrue((script.getFlags() & ResourceEntryFlag.ENCRYPTED_VALUE) != 0);
     }
 
@@ -2451,7 +2449,7 @@ public class ProjectBuildTest {
         byte[] graph = Files.readAllBytes(root.resolve("build/game.graph.json"));
         savePackages(livePackage("notes", "zip", addPath("Notes", "/extra/notes[.]txt")));
         setFileCompressionPreset("notes", LiveUpdateManifest.FileCompressionPreset.newBuilder()
-                .setName("plain").setFileCompression(LiveUpdateManifest.FileCompression.NONE).build());
+                    .setName("plain").setFileCompression(LiveUpdateManifest.FileCompression.NONE).build());
         try (Project project = packageReportProject(false)) {
             project.setOption("variant", "debug");
             project.setOption("package", "notes");
@@ -2660,9 +2658,10 @@ public class ProjectBuildTest {
         java.io.PrintStream original = System.out;
         try (var capture = new java.io.PrintStream(output, true, java.nio.charset.StandardCharsets.UTF_8)) {
             System.setOut(capture);
-            var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                    "--root", contentRoot, "--output", "build", "--variant", "debug",
-                    "-a", "--archive", "--liveupdate", "yes", "--all-packages", "build"});
+            var result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+                "--root", contentRoot, "--output", "build", "--variant", "debug",
+                "-a", "--archive", "--liveupdate", "yes", "--all-packages", "build"
+            });
             assertTrue(result.success);
         } finally {
             System.setOut(original);
@@ -2672,9 +2671,10 @@ public class ProjectBuildTest {
         assertEquals(1, warnings.split("--liveupdate is deprecated", -1).length - 1);
         assertFalse(Files.exists(Path.of(contentRoot, "build/game.arcd")));
         assertFalse(Files.exists(Path.of(contentRoot, "packages")));
-        var result = Bob.invoke(null, Progress.discarding(), null, new String[]{
-                "--root", contentRoot, "--output", "build", "--variant", "debug",
-                "--liveupdate", "no", "--package", "episode", "--package", "copy", "bundle"});
+        var result = Bob.invoke(null, Progress.discarding(), null, new String[] {
+            "--root", contentRoot, "--output", "build", "--variant", "debug",
+            "--liveupdate", "no", "--package", "episode", "--package", "copy", "bundle"
+        });
         assertTrue(result.success);
         assertTrue(Files.exists(Path.of(contentRoot, "packages/episode.zip")));
         assertTrue(Files.exists(Path.of(contentRoot, "packages/copy/liveupdate.game.dmanifest")));
@@ -2771,7 +2771,7 @@ public class ProjectBuildTest {
             arguments.addAll(options);
             arguments.add("build");
             try {
-                Bob.invoke(null, Progress.discarding(), null, arguments.toArray(String[]::new));
+                Bob.invoke(null, Progress.discarding(), null, arguments.toArray(String[] ::new));
                 org.junit.Assert.fail("Conflicting package selection must fail");
             } catch (Bob.OptionValidationException expected) {
                 // The CLI rejected the combination before invoking any build command.
@@ -3036,7 +3036,7 @@ public class ProjectBuildTest {
         Process browser = new ProcessBuilder(chrome.toString(), "--headless", "--disable-background-networking",
                 "--window-size=1200,900",
                 "--user-data-dir=" + Path.of(contentRoot, "profile"), "--dump-dom", report.toUri().toString())
-                .redirectOutput(dom.toFile()).redirectError(errors.toFile()).start();
+                    .redirectOutput(dom.toFile()).redirectError(errors.toFile()).start();
         try {
             assertTrue("Chrome did not finish rendering the report", browser.waitFor(30, TimeUnit.SECONDS));
             assertEquals(Files.readString(errors), 0, browser.exitValue());
@@ -3096,7 +3096,7 @@ public class ProjectBuildTest {
         Path cache = Path.of(contentRoot, "build/game.lureport.json");
         Path zip = Path.of(contentRoot, "packages/episode.zip");
         FileTime unchanged = FileTime.fromMillis(946684800000L);
-        for (String[] commands : List.of(new String[]{"build", "bundle"}, new String[]{"bundle"})) {
+        for (String[] commands : List.of(new String[] {"build", "bundle"}, new String[] {"bundle"})) {
             Files.setLastModifiedTime(cache, unchanged);
             Files.setLastModifiedTime(zip, unchanged);
             Files.delete(Path.of(contentRoot, "report.html"));
@@ -3268,7 +3268,7 @@ public class ProjectBuildTest {
             for (Manifest.ManifestData manifest : List.of(zip, folder)) {
                 assertEquals(expected, manifestPaths(manifest));
                 Manifest.ResourceEntry entry = manifest.getResourcesList().stream()
-                        .filter(resource -> resource.getUrl().equals(collection)).findFirst().orElseThrow();
+                            .filter(resource -> resource.getUrl().equals(collection)).findFirst().orElseThrow();
                 assertEquals(dependencies, Set.copyOf(entry.getDependantsList()));
             }
             assertFalse(manifestPaths(readManifestData(getBundledManifestFile())).contains(collection));
@@ -3276,7 +3276,7 @@ public class ProjectBuildTest {
 
         buildPackageProject(false, false);
         Manifest.ResourceEntry bundled = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                .filter(resource -> resource.getUrl().equals(collection)).findFirst().orElseThrow();
+                    .filter(resource -> resource.getUrl().equals(collection)).findFirst().orElseThrow();
         assertEquals(0, bundled.getDependantsCount());
     }
 
@@ -3301,13 +3301,13 @@ public class ProjectBuildTest {
         assertEquals(2, zipManifest.getPackageMetadata().getOutputsCount());
         assertEquals(0, zipManifest.getPackageMetadata().getRequirementsCount());
         Set<String> expectedFiles = zipManifest.getResourcesList().stream()
-                .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray()))
-                .collect(Collectors.toSet());
+                    .map(resource -> com.dynamo.bob.archive.ManifestBuilder.CryptographicOperations.hexdigest(resource.getHash().getData().toByteArray()))
+                    .collect(Collectors.toSet());
         expectedFiles.add("liveupdate.game.dmanifest");
         Path folder = Path.of(contentRoot, "packages/copy");
         try (var files = Files.walk(folder)) {
             assertEquals(expectedFiles, files.filter(path -> !path.equals(folder))
-                    .map(path -> folder.relativize(path).toString().replace('\\', '/')).collect(Collectors.toSet()));
+                        .map(path -> folder.relativize(path).toString().replace('\\', '/')).collect(Collectors.toSet()));
         }
         try (ZipFile zip = new ZipFile(new File(contentRoot, "packages/episode.zip"))) {
             assertEquals(expectedFiles, zip.stream().map(entry -> entry.getName()).collect(Collectors.toSet()));
@@ -3341,15 +3341,15 @@ public class ProjectBuildTest {
         manifest.addContainerPresets(LiveUpdateManifest.ContainerPreset.newBuilder().setName("test-package").setProvider("test-package"));
         for (var compression : List.of(LiveUpdateManifest.FileCompression.LZ4, LiveUpdateManifest.FileCompression.NONE)) {
             manifest.addFileCompressionPresets(LiveUpdateManifest.FileCompressionPreset.newBuilder().setName(compression.name())
-                    .setFileCompression(compression).setLz4Level(12));
+                        .setFileCompression(compression).setLz4Level(12));
             for (String provider : List.of("zip", "folder")) {
                 manifest.addPackages(livePackage(provider + compression, provider,
                         addPath("Shared resources", "/extra/data[.]txt|/logic/startup[.]script"))
-                        .toBuilder().setFileCompressionPreset(compression.name()));
+                            .toBuilder().setFileCompressionPreset(compression.name()));
             }
         }
         manifest.addPackages(livePackage("custom", "test-package", addPath("Data", "/extra/data[.]txt"))
-                .toBuilder().setFileCompressionPreset("NONE"));
+                    .toBuilder().setFileCompressionPreset("NONE"));
         String gameProject = Files.readString(Path.of(contentRoot, "game.project"));
         for (var compression : List.of(LiveUpdateManifest.FileCompression.NONE, LiveUpdateManifest.FileCompression.LZ4)) {
             boolean compressed = compression == LiveUpdateManifest.FileCompression.LZ4;
@@ -3361,7 +3361,7 @@ public class ProjectBuildTest {
                 for (TaskResult result : project.build(Progress.discarding(), "build", "bundle")) assertTrue(result.toString(), result.isOk());
             }
             Manifest.ResourceEntry base = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                    .filter(entry -> entry.getUrl().equals("/logic/startup.scriptc")).findFirst().orElseThrow();
+                        .filter(entry -> entry.getUrl().equals("/logic/startup.scriptc")).findFirst().orElseThrow();
             assertEquals(compressed, (base.getFlags() & Manifest.ResourceEntryFlag.COMPRESSED_VALUE) != 0);
             var report = packageReport();
             Map<String, com.fasterxml.jackson.databind.JsonNode> sizes = new LinkedHashMap<>();
@@ -3403,7 +3403,7 @@ public class ProjectBuildTest {
         // Turning export off puts all selected files in Base using Base's compression.
         buildPackageProject(false, false);
         Manifest.ResourceEntry data = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                .filter(entry -> entry.getUrl().equals("/extra/data.txt")).findFirst().orElseThrow();
+                    .filter(entry -> entry.getUrl().equals("/extra/data.txt")).findFirst().orElseThrow();
         assertTrue((data.getFlags() & Manifest.ResourceEntryFlag.COMPRESSED_VALUE) != 0);
     }
 
@@ -3423,7 +3423,7 @@ public class ProjectBuildTest {
         for (String provider : List.of("zip", "folder", "test-package")) {
             manifest.addContainerPresets(LiveUpdateManifest.ContainerPreset.newBuilder().setName(provider).setProvider(provider));
             manifest.addPackages(livePackage("unselected-" + provider, provider, addPath("Data", "/extra/unselected[.]txt"))
-                    .toBuilder().setFileCompressionPreset("hc12"));
+                        .toBuilder().setFileCompressionPreset("hc12"));
         }
         Files.writeString(Path.of(contentRoot, "content.archivemanifest"), TextFormat.printer().printToString(manifest.build()));
         try (Project project = packageReportProject(false)) {
@@ -3478,7 +3478,7 @@ public class ProjectBuildTest {
                 int offset = random.nextInt(data.length() - 50);
                 data.append(data.substring(offset, offset + 50));
             } else {
-                data.append((char)('a' + random.nextInt(26)));
+                data.append((char) ('a' + random.nextInt(26)));
             }
         }
         createFile(contentRoot, "extra/data.txt", data.toString());
@@ -3487,7 +3487,7 @@ public class ProjectBuildTest {
             String name = "level" + level;
             manifest.addFileCompressionPresets(LiveUpdateManifest.FileCompressionPreset.newBuilder().setName(name).setLz4Level(level));
             manifest.addPackages(livePackage(name, "zip", addPath("Data", "/extra/data[.]txt"))
-                    .toBuilder().setFileCompressionPreset(name));
+                        .toBuilder().setFileCompressionPreset(name));
         }
         Files.writeString(Path.of(contentRoot, "content.archivemanifest"), TextFormat.printer().printToString(manifest.build()));
         buildPackageProject(true, false);
@@ -3506,7 +3506,7 @@ public class ProjectBuildTest {
                     TextFormat.printer().printToString(manifest.setBaseFileCompressionPreset("level" + level).build()));
             buildPackageProject(false, false, "bundle");
             Manifest.ResourceEntry base = readManifestData(getBundledManifestFile()).getResourcesList().stream()
-                    .filter(entry -> entry.getUrl().equals("/extra/data.txt")).findFirst().orElseThrow();
+                        .filter(entry -> entry.getUrl().equals("/extra/data.txt")).findFirst().orElseThrow();
             assertEquals(zipManifest("level" + level).getResources(0).getHash(), base.getHash());
         }
     }
@@ -3859,11 +3859,11 @@ public class ProjectBuildTest {
         try {
             values.clear();
             org.junit.Assert.fail("Provider settings should be immutable");
-        } catch (UnsupportedOperationException expected) { }
+        } catch (UnsupportedOperationException expected) {}
         try {
             values.get("test-package").clear();
             org.junit.Assert.fail("Provider values should be immutable");
-        } catch (UnsupportedOperationException expected) { }
+        } catch (UnsupportedOperationException expected) {}
         buildPackageProject(true, false);
         assertEquals(3, PackageProviderFixture.writes);
         FileUtils.deleteDirectory(new File(contentRoot, "builtins"));
@@ -3954,8 +3954,8 @@ public class ProjectBuildTest {
     }
 
     private static String collection(String name, String prototype) {
-        return "name: \"" + name + "\" instances { id: \"go\" prototype: \"" + prototype +
-                "\" position { x: 0 y: 0 z: 0 } rotation { x: 0 y: 0 z: 0 w: 1 } }";
+        return "name: \"" + name + "\" instances { id: \"go\" prototype: \"" + prototype
+            + "\" position { x: 0 y: 0 z: 0 } rotation { x: 0 y: 0 z: 0 w: 1 } }";
     }
 
     // Case-insensitive filesystems must not let a differently cased artifact overwrite authored content.
@@ -4134,27 +4134,27 @@ public class ProjectBuildTest {
         AtomicBoolean canceled = new AtomicBoolean();
         AtomicInteger checks = new AtomicInteger();
         try (var executor = Executors.newFixedThreadPool(2);
-             Project first = new ArchiveProject(contentRoot, "build") {
-                 @Override
-                 public void loadProjectFile(boolean scan) throws IOException {
-                     active.countDown();
-                     try {
-                         if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("Build was not released");
-                     } catch (InterruptedException e) {
-                         Thread.currentThread().interrupt();
-                         throw new IOException(e);
-                     }
-                     super.loadProjectFile(scan);
-                 }
-             };
-             Project second = new Project(new DefaultFileSystem(), contentRoot, "other-build") {
-                 @Override
-                 public void loadProjectFile(boolean scan) throws IOException {
-                     entered.set(true);
-                     waiting.countDown();
-                     super.loadProjectFile(scan);
-                 }
-             }) {
+        Project first = new ArchiveProject(contentRoot, "build") {
+            @Override
+            public void loadProjectFile(boolean scan) throws IOException {
+                active.countDown();
+                try {
+                    if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("Build was not released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                super.loadProjectFile(scan);
+            }
+        };
+        Project second = new Project(new DefaultFileSystem(), contentRoot, "other-build") {
+            @Override
+            public void loadProjectFile(boolean scan) throws IOException {
+                entered.set(true);
+                waiting.countDown();
+                super.loadProjectFile(scan);
+            }
+        }) {
             var firstBuild = executor.submit(() -> first.build(Progress.discarding(), "build"));
             try {
                 assertTrue(active.await(30, TimeUnit.SECONDS));
@@ -4288,7 +4288,7 @@ public class ProjectBuildTest {
             project.setOption("architectures", "wasm-web");
             Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.WasmWeb.getExtenderPair());
             Files.createDirectories(engines);
-            for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) Files.write(engines.resolve(name), new byte[]{1});
+            for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) Files.write(engines.resolve(name), new byte[] {1});
             File bundle = new File(contentRoot, "bundle");
             Path app = bundle.toPath().resolve("Packages");
             HTML5Bundler bundler = new HTML5Bundler();
@@ -4328,7 +4328,7 @@ public class ProjectBuildTest {
             Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.WasmWeb.getExtenderPair());
             Files.createDirectories(engines);
             for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) {
-                Files.write(engines.resolve(name), new byte[]{1});
+                Files.write(engines.resolve(name), new byte[] {1});
             }
             project.build(Progress.discarding(), "bundle");
             Path source = root.resolve("packages/episode.zip");
@@ -4378,9 +4378,9 @@ public class ProjectBuildTest {
             Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.WasmWeb.getExtenderPair());
             Files.createDirectories(engines);
             for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) {
-                Files.write(engines.resolve(name), new byte[]{1});
+                Files.write(engines.resolve(name), new byte[] {1});
             }
-            for (String[] commands : List.of(new String[]{"bundle"}, new String[]{"bundle"}, new String[]{"build", "bundle"})) {
+            for (String[] commands : List.of(new String[] {"bundle"}, new String[] {"bundle"}, new String[] {"build", "bundle"})) {
                 for (TaskResult result : project.build(Progress.discarding(), commands)) {
                     assertTrue(result.toString(), result.isOk());
                 }
@@ -4415,7 +4415,7 @@ public class ProjectBuildTest {
             Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.WasmWeb.getExtenderPair());
             Files.createDirectories(engines);
             for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) {
-                Files.write(engines.resolve(name), new byte[]{1});
+                Files.write(engines.resolve(name), new byte[] {1});
             }
             Path previous = root.resolve("bundle/Packages/previous.txt");
             Files.createDirectories(previous.getParent());
@@ -4458,7 +4458,7 @@ public class ProjectBuildTest {
             Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.WasmWeb.getExtenderPair());
             Files.createDirectories(engines);
             for (String name : Platform.WasmWeb.formatBinaryName("dmengine")) {
-                Files.write(engines.resolve(name), new byte[]{1});
+                Files.write(engines.resolve(name), new byte[] {1});
             }
             Path previous = root.resolve("bundle/Packages/previous.txt");
             Files.writeString(previous, "previous application");
@@ -4595,9 +4595,9 @@ public class ProjectBuildTest {
                 // Content builds clear host-platform engines, so create the dummy after building.
                 Path engines = Path.of(project.getBinaryOutputDirectory(), Platform.X86_64Linux.getExtenderPair());
                 Files.createDirectories(engines);
-                for (String name : Platform.X86_64Linux.formatBinaryName("dmengine")) Files.write(engines.resolve(name), new byte[]{1});
+                for (String name : Platform.X86_64Linux.formatBinaryName("dmengine")) Files.write(engines.resolve(name), new byte[] {1});
                 new LinuxBundler().bundleApplication(project, Platform.X86_64Linux, bundle.toFile(), () -> false);
-                assertArrayEquals(new byte[]{1}, Files.readAllBytes(bundle.resolve("Application/Application.x86_64")));
+                assertArrayEquals(new byte[] {1}, Files.readAllBytes(bundle.resolve("Application/Application.x86_64")));
                 assertFalse(Files.exists(bundle.resolve("Application/game.arci")));
                 assertFalse(Files.exists(bundle.resolve("episode.zip")));
                 assertFalse(Files.exists(bundle.resolve("copy")));
@@ -4776,7 +4776,7 @@ public class ProjectBuildTest {
         var folder = livePackage("metadata", "folder", addPath("Data", "/extra/.*"));
         var custom = livePackage("custom", "test-package", addPath("Data", "/extra/.*"));
         for (var packages : List.of(List.of(folder, custom), List.of(custom, folder))) {
-            savePackages(packages.toArray(LiveUpdateManifest.PackageDesc[]::new));
+            savePackages(packages.toArray(LiveUpdateManifest.PackageDesc[] ::new));
             try {
                 buildPackageProject(true, false);
                 org.junit.Assert.fail("The folder and metadata/custom.json must collide");
@@ -4794,7 +4794,7 @@ public class ProjectBuildTest {
     public void testPackageDependencyMetadata() throws Exception {
         createPackageProject();
         var removeScript = LiveUpdateManifest.RuleDesc.newBuilder().setName("Separate script")
-                .setOperation(LiveUpdateManifest.RuleOperation.REMOVE).setPath("/logic/level[.]script").build();
+                    .setOperation(LiveUpdateManifest.RuleOperation.REMOVE).setPath("/logic/level[.]script").build();
         savePackages(livePackage("episode", "zip", addPath("Level", "/logic/level[.]collection"), removeScript),
                 livePackage("common", "folder", addPath("Script", "/logic/level[.]script")),
                 livePackage("alternative", "zip", addPath("Script", "/logic/level[.]script")));
@@ -4939,7 +4939,7 @@ public class ProjectBuildTest {
             plan = readPackagePlan(project);
         }
         String generated = plan.packages().get("episode").resources().stream()
-                .filter(path -> path.startsWith("/_generated") && path.endsWith(".goc")).findFirst().orElseThrow();
+                    .filter(path -> path.startsWith("/_generated") && path.endsWith(".goc")).findFirst().orElseThrow();
         assertEquals("/extra/embedded.collection", plan.primarySources().get(generated));
         assertEquals(Set.of("/extra/embedded.collectionc", generated), Set.copyOf(plan.sourceOutputs().get("/extra/embedded.collection")));
         Map<String, String> reportedSources = new LinkedHashMap<>();
@@ -5005,13 +5005,13 @@ public class ProjectBuildTest {
             initial = readPackagePlan(project);
         }
         String generated = initial.packages().get("first").resources().stream()
-                .filter(path -> path.endsWith(".goc")).findFirst().orElseThrow();
+                    .filter(path -> path.endsWith(".goc")).findFirst().orElseThrow();
         assertEquals(!minify, generated.contains("_generated_"));
         assertTrue(initial.packages().get("second").resources().contains(generated));
         Map<String, String> collections = new LinkedHashMap<>();
         for (String name : List.of("first", "second")) {
             collections.put(name, initial.packages().get(name).resources().stream()
-                    .filter(path -> path.endsWith(".collectionc")).findFirst().orElseThrow());
+                        .filter(path -> path.endsWith(".collectionc")).findFirst().orElseThrow());
         }
         Path compiled = Path.of(contentRoot, "build", generated.substring(1));
         byte[] original = Files.readAllBytes(compiled);
@@ -5293,5 +5293,4 @@ public class ProjectBuildTest {
         FileUtils.copyInputStreamToFile(new ByteArrayInputStream(content.getBytes()), file);
         return file.getAbsolutePath();
     }
-
 }

@@ -1550,7 +1550,8 @@ class ResourceMutationTest : public jc_test_base_class
                                                                   0, RecreateResourceCreate, 0, GuardedResourceDestroy, GuardedResourceRecreate));
         dmResource::RegisterResourceReloadedCallback(m_Probe.m_Factory, GuardedResourceReloaded, &m_Probe);
 
-        char data[] = "1";
+        // AddFile keeps the pointer for reloads after SetUp returns.
+        static const char data[] = "1";
         ASSERT_EQ(dmResource::RESULT_OK, dmResource::AddFile(m_Probe.m_Factory, "/replace.foo", sizeof(data), data));
         ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Probe.m_Factory, "/replace.foo", (void**)&m_Probe.m_Resource));
     }

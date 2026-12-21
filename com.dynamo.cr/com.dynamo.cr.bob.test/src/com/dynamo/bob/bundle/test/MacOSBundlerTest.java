@@ -128,5 +128,4 @@ public class MacOSBundlerTest {
         FileUtils.copyInputStreamToFile(new ByteArrayInputStream(content.getBytes()), file);
         return file.getAbsolutePath();
     }
-
 }

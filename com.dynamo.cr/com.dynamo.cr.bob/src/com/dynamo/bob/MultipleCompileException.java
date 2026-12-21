@@ -41,12 +41,15 @@ public class MultipleCompileException extends Exception {
         public int getSeverity() {
             return severity;
         }
+
         public IResource getResource() {
             return resource;
         }
+
         public String getMessage() {
             return message;
         }
+
         public int getLineNumber() {
             return lineNumber;
         }

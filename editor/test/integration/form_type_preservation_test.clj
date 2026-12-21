@@ -15,11 +15,10 @@
 (ns integration.form-type-preservation-test
   (:require [clojure.test :refer :all]
             [dynamo.graph :as g]
-            [editor.cljfx-form-view :as cljfx-form-view]
             [editor.types :as t]
             [editor.ui :as ui]
+            [editor.workspace :as workspace]
             [integration.test-util :as test-util]
-            [internal.graph.types :as gt]
             [support.test-support :refer [with-clean-system]]
             [util.fn :as fn])
   (:import [javafx.scene Parent]
@@ -117,13 +116,6 @@
        (filterv #(and (instance? Control %)
                       (not (instance? Label %))))))
 
-(defn- render-form! [view-node]
-  (let [promise (promise)]
-    (g/node-value view-node :form-view)
-    (ui/run-later
-      (deliver promise true))
-    (deref promise)))
-
 (defn- form-row-vboxes [^Parent form-view-parent]
   (let [^ScrollPane scroll-pane (.lookup form-view-parent "ScrollPane")
         ^Parent fields-grid-pane (-> scroll-pane .getContent (.lookup ".cljfx-form-fields"))]
@@ -139,19 +131,18 @@
       (test-util/editable-controls)))
 
 (defn- check-text-fields! [resource-node prop-kw new-num-values text-fields-fn]
-  (let [view-node (some-> (first (g/outputs (g/now) resource-node :form-data)) gt/target-id)
-        original-value (g/node-value resource-node prop-kw)
+  (let [original-value (g/node-value resource-node prop-kw)
 
         check-field!
         (fn check-field! [field-index new-num-value]
           (with-open [_ (test-util/make-system-reverter)]
             (let [text-field-count
                   (do
-                    (render-form! view-node)
+                    (test-util/refresh-form!)
                     (let [text-fields (text-fields-fn)
                           text-field (get text-fields field-index)]
                       (when text-field
-                        (test-util/set-control-value! text-field new-num-value))
+                        (ui/run-now (test-util/set-control-value! text-field new-num-value)))
                       (count text-fields)))]
               (let [modified-value (g/node-value resource-node prop-kw)]
                 (when (is (= (count new-num-values) text-field-count))
@@ -195,20 +186,28 @@
                          [prop-kw decorated-value])))
                 original-property-values)
 
+          workspace
+          (workspace/make-workspace "test/resources/nil_project" {} {} test-util/localization)
+
           form-view-parent (AnchorPane.)
-          resource-node (apply g/make-node! NumericPropertiesNode (mapcat identity property-values))
-          view-node (cljfx-form-view/make-form-view-node! form-view-parent resource-node nil nil nil test-util/localization)
-          form-data (g/node-value view-node :form-data)
-          fields (->> form-data
-                      (:sections)
-                      (first)
-                      (:fields)
-                      (map-indexed (fn [row field]
-                                     (assoc field :row row))))]
-      (is (= 5 (count fields)))
-      (doseq [field fields]
-        (testing (str "Types preserved after editing " (:path field))
-          (test-form-widget! resource-node field form-view-parent))))))
+
+          resource-node
+          (apply g/make-node! NumericPropertiesNode (mapcat identity property-values))
+
+          form-data (g/node-value resource-node :form-data)
+
+          fields
+          (->> form-data
+               (:sections)
+               (first)
+               (:fields)
+               (map-indexed (fn [row field]
+                              (assoc field :row row))))]
+      (with-open [_ (test-util/open-form! workspace nil form-view-parent resource-node)]
+        (is (= 5 (count fields)))
+        (doseq [field fields]
+          (testing (str "Types preserved after editing " (:path field))
+            (test-form-widget! resource-node field form-view-parent)))))))
 
 (deftest float-form-fields-preserve-type-test
   (testing "Values are 32-bit in generic vectors before editing"

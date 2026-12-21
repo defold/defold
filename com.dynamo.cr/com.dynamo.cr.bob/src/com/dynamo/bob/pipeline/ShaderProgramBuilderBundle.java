@@ -26,7 +26,7 @@ public class ShaderProgramBuilderBundle {
     public static final String EXT = ".shbundle";
     public static final String EXT_OUT = ".shbundlec";
 
-    public static class  ModuleBundle implements Serializable {
+    public static class ModuleBundle implements Serializable {
         private static final long serialVersionUID = 1L;
         private ArrayList<String> modules = new ArrayList<>();
 

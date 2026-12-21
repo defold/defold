@@ -63,7 +63,7 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
-        // Size of each level's last full upload (layers or depth in m_Extent), valid where the mask is set
+        // Size of each level's last full upload (layers or depth in m_Extent), zero without one. A context loss keeps it
         struct LevelSize { uint16_t m_Width; uint16_t m_Height; uint16_t m_Extent; } m_AllocatedLevelSizes[16];
     };
 
@@ -127,9 +127,9 @@ namespace dmGraphics
 
     struct OpenGLStorageBuffer
     {
-        StorageBuffer m_BaseStorageBuffer;
-        uint8_t*      m_Data; // Android only: content uploaded from the CPU, uploaded again after a lost context
-        HOpenglID     m_Id;
+        OpenGLBuffer m_Buffer; // First, a storage buffer is also drawn from as a vertex buffer
+        uint8_t*     m_Data;   // Android only: content uploaded from the CPU, uploaded again after a lost context
+        BufferUsage  m_Usage;
     };
 
     struct OpenGLScratchUniformBuffer
@@ -211,6 +211,8 @@ namespace dmGraphics
         PipelineState           m_PipelineState;      // Last applied pipeline state
         PipelineState           m_PipelineStateDirty; // Current dirty state
         int32_t                 m_ViewportRect[4];
+        float                   m_PolygonOffsetFactor;
+        float                   m_PolygonOffsetUnits;
         int32_t                 m_ScissorRect[4];
         int32_t                 m_ScissorRectDirty[4];
         HOpenglID               m_GlobalVAO;

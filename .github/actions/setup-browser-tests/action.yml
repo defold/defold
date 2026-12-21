@@ -1,0 +1,35 @@
+name: Set up browser tests
+description: Install Playwright and Chromium, reusing APT downloads where allowed.
+inputs:
+  cache:
+    description: Allow restoring and saving APT downloads
+    default: 'false'
+  cache-key:
+    description: Dependency key derived from the browser test lockfile
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore APT downloads
+      id: apt
+      if: inputs.cache == 'true'
+      continue-on-error: true
+      uses: ./.github/actions/cache-apt-downloads
+      with:
+        key: ${{ inputs.cache-key }}
+    - name: Install browser test dependencies
+      shell: bash
+      working-directory: engine/platform/src/test/browser
+      env:
+        APT_SETUP: |
+          npm ci
+          npm ci --prefix ../../../../engine/src/test_browser/graphics_restore
+          npx playwright install --with-deps --no-shell chromium
+      run: bash "$GITHUB_WORKSPACE/.github/actions/retry-apt.sh"
+    - name: Save updated APT downloads
+      if: steps.apt.outcome == 'success'
+      continue-on-error: true
+      uses: ./.github/actions/cache-apt-downloads
+      with:
+        key: ${{ inputs.cache-key }}
+        save-if-changed-from: ${{ steps.apt.outputs.digest }}

@@ -361,7 +361,7 @@ public class Project implements AutoCloseable {
     public static Class<?> getClass(String className) {
         try {
             return Class.forName(className, true, scanner.getClassLoader());
-        } catch(ClassNotFoundException e) {
+        } catch (ClassNotFoundException e) {
             return null;
         }
     }
@@ -384,18 +384,17 @@ public class Project implements AutoCloseable {
             resEnum = Thread.currentThread().getContextClassLoader().getResources(JarFile.MANIFEST_NAME);
             while (resEnum.hasMoreElements()) {
                 try {
-                    URL url = (URL)resEnum.nextElement();
+                    URL url = (URL) resEnum.nextElement();
                     InputStream is = url.openStream();
                     if (is != null) {
                         Manifest manifest = new Manifest(is);
                         Attributes mainAttribs = manifest.getMainAttributes();
                         String value = mainAttribs.getValue(attribute);
-                        if(value != null) {
+                        if (value != null) {
                             return value;
                         }
                     }
-                }
-                catch (Exception e) {
+                } catch (Exception e) {
                     // Silently ignore wrong manifests on classpath?
                 }
             }
@@ -411,17 +410,17 @@ public class Project implements AutoCloseable {
         return classNames.stream()
                 .filter(className ->
                         // classes with static initializers we don't want to initialize on this stage
-                        !className.startsWith("com.dynamo.bob.pipeline.TexcLibrary") &&
-                        !className.startsWith("com.dynamo.bob.pipeline.Shaderc") &&
-                        !className.startsWith("com.dynamo.bob.pipeline.ModelImporter") &&
-                        !className.startsWith("com.dynamo.bob.font.FontRenderer") &&
-                        !className.startsWith("com.dynamo.bob.font.generated.") &&
-                        !className.equals("com.dynamo.bob.util.LZ4") &&
+                        !className.startsWith("com.dynamo.bob.pipeline.TexcLibrary")
+                        && !className.startsWith("com.dynamo.bob.pipeline.Shaderc")
+                        && !className.startsWith("com.dynamo.bob.pipeline.ModelImporter")
+                        && !className.startsWith("com.dynamo.bob.font.FontRenderer")
+                        && !className.startsWith("com.dynamo.bob.font.generated.")
+                        && !className.equals("com.dynamo.bob.util.LZ4")
                         // namespaces we don't need to scan
-                        !className.startsWith("com.dynamo.bob.pipeline.antlr") &&
+                        && !className.startsWith("com.dynamo.bob.pipeline.antlr")
                         // classes we don't need to bob light
-                        !(is_bob_light && className.startsWith("com.dynamo.bob.pipeline.ExtenderUtil")) &&
-                        !(is_bob_light && className.startsWith("com.dynamo.bob.bundle.BundleHelper")))
+                        && !(is_bob_light && className.startsWith("com.dynamo.bob.pipeline.ExtenderUtil"))
+                        && !(is_bob_light && className.startsWith("com.dynamo.bob.bundle.BundleHelper")))
                 .toList();
     }
 
@@ -547,7 +546,7 @@ public class Project implements AutoCloseable {
      */
     public Task createTask(IResource inputResource, Class<? extends Builder> builderClass) throws CompileExceptionError {
         // It's possible to build the same resource using different builders
-        String key = inputResource.getPath()+" "+builderClass;
+        String key = inputResource.getPath() + " " + builderClass;
         if (!circularDependencyChecker.add(key)) {
             throw new CompileExceptionError(generateCircularDependencyErrorMessage(key), null);
         }
@@ -614,7 +613,7 @@ public class Project implements AutoCloseable {
             builder = new GamepadBuilder();
             builder.setProject(this);
             Task.TaskBuilder taskBuilder = Task.newBuilder(builder)
-                    .setName(builder.getParams().name());
+                        .setName(builder.getParams().name());
             if (gamepadDbInput != null) {
                 taskBuilder.addInput(gamepadDbInput);
             }
@@ -623,8 +622,8 @@ public class Project implements AutoCloseable {
             }
             IResource outputAnchor = gamepadsInput != null ? gamepadsInput : gamepadDbInput;
             task = taskBuilder
-                    .addOutput(outputAnchor.changeExt(builder.getParams().outExt()))
-                    .build();
+                        .addOutput(outputAnchor.changeExt(builder.getParams().outExt()))
+                        .build();
             if (task != null) {
                 TimeProfiler.addData("output", StringUtil.truncate(task.getOutputsString(), 1000));
                 TimeProfiler.addData("name", task.getName());
@@ -678,6 +677,7 @@ public class Project implements AutoCloseable {
     private void logWarning(String fmt, Object... args) {
         System.err.printf((fmt) + "%n", args);
     }
+
     private void logInfo(String fmt, Object... args) {
         System.out.printf((fmt) + "%n", args);
     }
@@ -735,7 +735,7 @@ public class Project implements AutoCloseable {
         ByteArrayInputStream is = new ByteArrayInputStream(data);
         try {
             properties.load(is, isMeta);
-        } catch(ParseException e) {
+        } catch (ParseException e) {
             throw new IOException("Could not parse: " + filepath);
         }
     }
@@ -766,8 +766,8 @@ public class Project implements AutoCloseable {
                 project.findResourcePaths("", resourcePaths);
                 String propertiesSuffix = "/" + BobProjectProperties.PROPERTIES_FILE;
                 for (String resourcePath : resourcePaths) {
-                    if (resourcePath.equals(BobProjectProperties.PROPERTIES_FILE) ||
-                            resourcePath.endsWith(propertiesSuffix)) {
+                    if (resourcePath.equals(BobProjectProperties.PROPERTIES_FILE)
+                            || resourcePath.endsWith(propertiesSuffix)) {
                         IResource resource = project.getResource(resourcePath);
                         if (resource.exists()) {
                             // resources from extensions in ZIP files can't be read as files, but getContent() works fine
@@ -779,12 +779,12 @@ public class Project implements AutoCloseable {
             // load property file from the project
             IResource gameProjectProperties = projectFile.getResource(BobProjectProperties.PROPERTIES_PROJECT_FILE);
             if (gameProjectProperties.exists()) {
-               loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
+                loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
             }
             if (hasProjectFile) {
                 Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
             }
-        } catch(ParseException e) {
+        } catch (ParseException e) {
             throw new IOException("Could not parse: " + projectFile.getAbsPath());
         }
         // load settings file specified in `--settings` for bob.jar
@@ -842,9 +842,7 @@ public class Project implements AutoCloseable {
                 Path settingsFile = path.normalize().toAbsolutePath();
                 Path relativePath = rootDir.relativize(settingsFile);
                 resources.add(fileSystem.get(relativePath.toString()));
-            }
-            else
-            {
+            } else {
                 resources.add(fileSystem.get(projectRelativeSettingsPaths.getOrDefault(propertyFile, path.getFileName().toString())));
             }
         }
@@ -1003,11 +1001,11 @@ public class Project implements AutoCloseable {
             return inputs2.get(0);
         }
         IResource resource = getMatchingResourceByName(output, inputs1);
-        if(resource != null){
+        if (resource != null) {
             return resource;
         }
         resource = getMatchingResourceByName(output, inputs2);
-        if(resource != null){
+        if (resource != null) {
             return resource;
         }
         return inputs1.get(0);
@@ -1216,14 +1214,11 @@ public class Project implements AutoCloseable {
         if (pair != null) {
             // backwards compatibility.
             // TODO: remove in some future update
-            if (pair.equals("x86_64-darwin"))
-            {
+            if (pair.equals("x86_64-darwin")) {
                 String deprecatedPair = pair;
                 pair = Platform.X86_64MacOS.getPair();
                 System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
-            }
-            else if (pair.equals("arm64-darwin"))
-            {
+            } else if (pair.equals("arm64-darwin")) {
                 String deprecatedPair = pair;
                 pair = Platform.Arm64Ios.getPair();
                 System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
@@ -1242,24 +1237,21 @@ public class Project implements AutoCloseable {
         Platform p = getPlatform();
         PlatformArchitectures platformArchs = p.getArchitectures();
         String[] platformStrings;
-        if (p == Platform.Arm64Ios || p == Platform.WasmWeb || p == Platform.WasmPthreadWeb || p == Platform.Armv7Android || p == Platform.Arm64Android)
-        {
+        if (p == Platform.Arm64Ios || p == Platform.WasmWeb || p == Platform.WasmPthreadWeb || p == Platform.Armv7Android || p == Platform.Arm64Android) {
             // Here we'll get a list of all associated architectures (armv7, arm64) and build them at the same time
             platformStrings = platformArchs.getArchitectures();
-        }
-        else
-        {
+        } else {
             platformStrings = new String[1];
             platformStrings[0] = p.getPair();
         }
         return platformStrings;
     }
 
-    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
         buildEnginePlatform(buildDir, cacheDir, appmanifestOptions, platform, Progress.discarding());
     }
 
-    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
 
         // Get SHA1 and create log file
         final String sdkVersion = this.option("defoldsdk", EngineVersion.sha1);
@@ -1321,11 +1313,11 @@ public class Project implements AutoCloseable {
         }
     }
 
-    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
         buildLibraryPlatform(buildDir, cacheDir, appmanifestOptions, platform, Progress.discarding());
     }
 
-    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
 
         // Get SHA1 and create log file
         final String sdkVersion = this.option("defoldsdk", EngineVersion.sha1);
@@ -1395,7 +1387,7 @@ public class Project implements AutoCloseable {
         }
     }
 
-    public void buildEngine(IProgress progress, String[] architectures, Map<String,String> appmanifestOptions) throws CompileExceptionError, MultipleCompileException {
+    public void buildEngine(IProgress progress, String[] architectures, Map<String, String> appmanifestOptions) throws CompileExceptionError, MultipleCompileException {
         try (progress) {
             // Store the build one level above the content build since that folder gets removed during a distclean
             String internalDir = FilenameUtils.concat(rootDirectory, ".internal");
@@ -1594,18 +1586,17 @@ public class Project implements AutoCloseable {
 
             try {
                 buildEngine(progress, architectures, appmanifestOptions);
-            }
-            catch (Exception e) {
-                if ((e instanceof MultipleCompileException) ||
-                    (e instanceof CompileExceptionError)) {
+            } catch (Exception e) {
+                if ((e instanceof MultipleCompileException)
+                || (e instanceof CompileExceptionError)) {
                     remoteBuildFailed.set(true);
                 }
                 throw  e;
             }
 
             long tend = System.currentTimeMillis();
-            logger.info("Engine build took %f s", (tend-tstart)/1000.0);
-            return (Void)null;
+            logger.info("Engine build took %f s", (tend - tstart) / 1000.0);
+            return (Void) null;
         });
     }
 
@@ -1652,9 +1643,9 @@ public class Project implements AutoCloseable {
     }
 
     private static boolean isDesktopOpenGLPlatform(Platform platform) {
-        return platform.isWindows() ||
-               platform.isMacOS() ||
-               (platform.isLinux() && !ShaderCompilers.usesGlesShaderLanguages(platform));
+        return platform.isWindows()
+            || platform.isMacOS()
+            || (platform.isLinux() && !ShaderCompilers.usesGlesShaderLanguages(platform));
     }
 
     @SuppressWarnings("unchecked")
@@ -1692,7 +1683,7 @@ public class Project implements AutoCloseable {
             case "GraphicsAdapterOpenGL":
                 // Linux registers OpenGL and OpenGLES separately; excluding one must not exclude the other.
                 return !platform.isLinux() && ShaderCompilers.usesGlesShaderLanguages(platform)
-                        ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
+                    ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
             case "GraphicsAdapterMetal":
                 return ShaderCompilers.SHADER_ADAPTER_METAL;
             case "GraphicsAdapterWebGPU":
@@ -1804,12 +1795,12 @@ public class Project implements AutoCloseable {
         }
         architectureSet.addAll(Arrays.asList(currentPlatform.getExtenderPaths()));
         List<Map<String, Object>> platformsSettings = new ArrayList<>();
-        for(String arch : architectureSet) {
+        for (String arch : architectureSet) {
             platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
         }
         this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
 
-        for(GameProjectBuildOption option:options) {
+        for (GameProjectBuildOption option : options) {
             this.setOption(option.outputOption, option.getValue(this));
         }
 
@@ -2090,8 +2081,8 @@ public class Project implements AutoCloseable {
             BundleHelper.throwIfCanceled(progress);
 
             progress.message(IProgress.Message.Working.INSTANCE);
-            boolean generateBundleReport = hasOption("bundle-report-html") &&
-                    BundleHelper.isArchiveIncluded(this) && Arrays.asList(commands).contains("bundle");
+            boolean generateBundleReport = hasOption("bundle-report-html")
+                    && BundleHelper.isArchiveIncluded(this) && Arrays.asList(commands).contains("bundle");
             var split = progress.split(commands.length + 1L + (generateBundleReport ? 1L : 0L));
             // it should be done before scanJavaClasses to have updated options
             configurePreBuildProjectOptions();
@@ -2202,8 +2193,8 @@ public class Project implements AutoCloseable {
                                         remoteBuildFuture.get();
                                     } catch (ExecutionException | InterruptedException e) {
                                         Throwable cause = e.getCause();
-                                        if ((cause instanceof MultipleCompileException) ||
-                                                (cause instanceof CompileExceptionError)) {
+                                        if ((cause instanceof MultipleCompileException)
+                                                || (cause instanceof CompileExceptionError)) {
                                             throw cause;
                                         } else {
                                             throw new CompileExceptionError(cause);
@@ -2246,7 +2237,6 @@ public class Project implements AutoCloseable {
                     }
                     TimeProfiler.stop();
                 }
-
             }
 
             if (generateBundleReport && !anyFailing(result)) {
@@ -2431,7 +2421,7 @@ public class Project implements AutoCloseable {
         }
         if (mustExist) {
             if (resource == null) {
-                throw new IOException(String.format("Resource is null: %s.%s = '%s'", category, key, val==null?"null":val));
+                throw new IOException(String.format("Resource is null: %s.%s = '%s'", category, key, val == null ? "null" : val));
             }
             if (!resource.exists()) {
                 throw new IOException(String.format("Resource does not exist: %s.%s = '%s'", category, key, resource.getPath()));
@@ -2505,8 +2495,7 @@ public class Project implements AutoCloseable {
         int availableProcessors = Runtime.getRuntime().availableProcessors();
         if (availableProcessors > 4) {
             maxThreads = availableProcessors - 2;
-        }
-        else if (availableProcessors > 1) {
+        } else if (availableProcessors > 1) {
             maxThreads = availableProcessors - 1;
         }
         return maxThreads;
@@ -2529,5 +2518,4 @@ public class Project implements AutoCloseable {
     public void removeTask(Task task) {
         tasks.values().remove(task);
     }
-
 }

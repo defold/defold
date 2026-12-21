@@ -393,12 +393,15 @@ namespace dmGraphics
         BufferUsage m_Usage;
     };
 
+    struct VisibleInstanceProgram;
+
     struct Program
     {
         uint64_t                     m_Version;
         ProgramResourceBinding       m_ResourceBindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         ShaderMeta                   m_ShaderMeta;
         dmArray<Uniform>             m_Uniforms;
+        VisibleInstanceProgram*      m_VisibleInstanceProgram;
         dmArray<UniformBufferLayout> m_UniformBufferLayouts;
         uint8_t                      m_MaxSet;
         uint8_t                      m_MaxBinding;
@@ -475,7 +478,7 @@ namespace dmGraphics
     uint32_t                   CountShaderResourceLeafMembers(const dmArray<ShaderResourceTypeInfo>& type_infos, ShaderResourceType type, uint32_t count = 0);
     // Builds the uniforms from the shader reflection, with or without the uniform block instance names in the names,
     // and with a uniform per element of an array of structs (as OpenGL reports them) or one for all elements
-    void                       BuildUniforms(Program* program, bool prepend_instance_name = true, bool expand_struct_arrays = false);
+    void                       BuildUniforms(Program* program, bool prepend_instance_name, bool expand_struct_arrays);
     void                       IterateUniforms(Program* program, bool prepend_instance_name, IterateUniformsCallback callback, void* user_data);
     void                       IterateUniforms(Program* program, bool prepend_instance_name, bool expand_struct_arrays, IterateUniformsCallback callback, void* user_data);
     UniformBufferLayout*       AddUniformBufferLayout(Program* program, const ShaderResourceBinding* res, const ShaderResourceTypeInfo* type_infos, uint32_t num_type_infos);

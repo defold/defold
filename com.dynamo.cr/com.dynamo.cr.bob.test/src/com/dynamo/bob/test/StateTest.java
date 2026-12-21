@@ -69,7 +69,7 @@ public class StateTest {
     }
 
     private static byte[] signature(int worker, int output) {
-        return new byte[]{(byte) worker, (byte) output};
+        return new byte[] {(byte) worker, (byte) output};
     }
 
     private static void assertSignatures(State state, boolean legacy) {

@@ -70,7 +70,7 @@ Both packages target the repository's macOS minimum (currently 12.0).
 
 ### Linux packages
 
-Use the repository's Ubuntu 22.04 Dockerfile; see
+Use the repository's Ubuntu 24.04 Dockerfile; see
 [`scripts/docker/README.md`](../../scripts/docker/README.md) for background.
 From the repository root, build and load each architecture under a separate tag.
 Separate tags also support Docker installations whose image store cannot load
@@ -159,7 +159,7 @@ root-signature tests use Windows SDK validation and run on Windows.
 
 ## Linux compatibility
 
-Use the Ubuntu 22.04 baseline from the documented Docker image for both x86_64
+Use the Ubuntu 24.04 baseline from the documented Docker image for both x86_64
 and arm64. Build within a matching Linux architecture, either directly or in an
 emulated container. The source wrapper checks the build environment's OS and
 architecture to prevent installing a binary under the wrong platform name.

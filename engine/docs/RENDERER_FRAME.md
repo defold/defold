@@ -101,6 +101,40 @@ owner and follows the same input-lifetime rules as drawing. Different views can
 produce different visible sets from the same snapshot; a pass without a frustum
 resets visibility rather than inheriting the previous pass's result.
 
+### GPU model culling
+
+GPU-driven instancing is enabled by default for eligible models. The GPU prepares instance data for indexed indirect draws and culls instances when the render pass supplies a frustum. Set `gpu_driven_instancing = 0` under `[render]` in `game.project` or pass `--config=render.gpu_driven_instancing=0` to use CPU culling and direct draws.
+
+Metal, Vulkan, WebGPU, DirectX 12, OpenGL 4.3+ and OpenGL ES 3.1+ support this path on devices with compute shaders, storage buffers and indirect drawing. The renderer falls back to CPU culling if the compute stage cannot bind all five storage buffers. macOS OpenGL 4.1, WebGL 1 and WebGL 2 also use CPU culling.
+
+The renderer embeds `engine/render/content/culling_instances.cp` and initializes it in `render_gpu_culling.cpp`. Eligible models use indexed geometry, local vertex space and instance attributes containing only world or normal matrices. Skinned models, morph targets, animation data and dynamic vertex attributes use CPU culling. Materials with per-draw world or normal constants also use CPU culling because those constants depend on the first visible model.
+
+GPU culling preserves the existing batch and instance order, including for blending, stencil tests and draws with depth testing or depth writes disabled. It does not add depth sorting for transparent instances.
+
+With `render.enable_material()`, the original material still determines the tags and batches. The override supplies the shader and instance layout. An eligible model can use GPU culling if the override uses local vertex space, mesh attributes and instanced world or normal matrices. Overrides that require extra per-model values or per-draw world constants use CPU culling. The renderer also falls back to CPU culling when GPU batches could exhaust the draw budget before visibility is known, or when storage buffers are unavailable.
+
+The renderer retains bounds and world matrices between frames and uploads changed values. If all batches between two matching draws are hidden, the renderer uses CPU culling for that pass so it can merge the visible instances. Within each draw, compute preserves instance order so shaders see the same `gl_InstanceIndex` as conventional instancing. Up to 128 candidates fit in one workgroup. Larger batches first generate visibility masks, then scan group counts and write visible instances in order. The draw consumes the resulting count without CPU readback.
+
+Shaders opt in to fetching matrices through visible IDs with `#define DM_USE_INSTANCE_TRANSFORM_BUFFER`. The optional `/builtins/materials/instance_transforms.glsl` helper supplies the standard transform lookup.
+
+```glsl
+#version 430
+#define DM_USE_INSTANCE_TRANSFORM_BUFFER
+#include "/builtins/materials/instance_transforms.glsl"
+in highp vec4 position;
+uniform Constants { mat4 view_proj; };
+void main()
+{
+    gl_Position = view_proj * dm_instance_world() * position;
+}
+```
+
+The include declares an ordinary `mtx_world` instance attribute for conventional drawing. Both Bob and the editor compile the optional variant with `DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER` for Metal, Vulkan and WebGPU. The material must mark `mtx_world` as an instanced world matrix. Define `DM_INSTANCE_WORLD_ATTRIBUTE` before the include to use a custom attribute name.
+
+The variant reserves descriptor set 3 for transforms and visible IDs. If the original shader uses this set or the variant changes material bindings or uniform layouts, the renderer uses matrix compaction with the original shader. DirectX 12, OpenGL and OpenGL ES always use matrix compaction for GPU-driven draws.
+
+The renderer retains optional asynchronous visibility statistics, with collection disabled by default and no project setting to enable it. Counts can describe an earlier completed frame. Rendering never waits for the readbacks. OpenGL and OpenGL ES do not support these optional readbacks.
+
 ## Batching
 
 After selection and culling, the renderer calculates view-dependent sort values

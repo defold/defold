@@ -1954,12 +1954,12 @@ namespace dmGui
         params.m_RenderNodes(scene, c->m_RenderNodes.Begin(), c->m_RenderTransforms.Begin(), c->m_RenderOpacities.Begin(), (const StencilScope**)c->m_StencilScopes.Begin(), c->m_RenderNodes.Size(), context);
     }
 
-    static bool IsNodeEnabledRecursive(HScene scene, uint16_t node_index)
+    static bool GetNodeEnabledRecursive(HScene scene, uint16_t node_index)
     {
         InternalNode* node = &scene->m_Nodes[node_index];
         if (node->m_Node.m_Enabled && node->m_ParentIndex != INVALID_INDEX)
         {
-            return IsNodeEnabledRecursive(scene, node->m_ParentIndex);
+            return GetNodeEnabledRecursive(scene, node->m_ParentIndex);
         }
         else
         {
@@ -2056,7 +2056,7 @@ namespace dmGui
             {
                 continue;
             }
-            if (!IsNodeEnabledRecursive(scene, anim->m_Node & 0xffff))
+            if (!GetNodeEnabledRecursive(scene, anim->m_Node & 0xffff))
             {
                 continue;
             }
@@ -2506,10 +2506,13 @@ namespace dmGui
     Result DispatchMessage(HScene scene, dmMessage::Message* message)
     {
         int custom_ref = LUA_NOREF;
-        if (message->m_UserData2) {
-            // NOTE: By convention m_FunctionRef is offset by LUA_NOREF, see message.h in dlib
-            custom_ref = message->m_UserData2 + LUA_NOREF;
-            // RunScript method will DeRef the custom_ref if it is not LUA_NOREF
+        if (message->m_UserData2)
+        {
+            custom_ref = dmScript::TakeMessageCallback(message, scene->m_ScriptInstance.m_UniqueScriptId);
+            if (custom_ref == LUA_NOREF)
+            {
+                return RESULT_OK;
+            }
         }
 
         Result r = RunScript(scene, SCRIPT_FUNCTION_ONMESSAGE, custom_ref, (void*)message);
@@ -4486,12 +4489,12 @@ namespace dmGui
         return true;
     }
 
-    bool IsNodeEnabled(HScene scene, HNode node, bool recursive)
+    bool GetNodeEnabled(HScene scene, HNode node, bool recursive)
     {
         InternalNode* n = GetNode(scene, node);
         if (recursive)
         {
-            return IsNodeEnabledRecursive(scene, n->m_Index);
+            return GetNodeEnabledRecursive(scene, n->m_Index);
         }
         return n->m_Node.m_Enabled;
     }

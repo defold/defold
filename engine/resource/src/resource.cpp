@@ -1315,7 +1315,7 @@ Result ReloadResource(HFactory factory, const char* name, HResourceDescriptor* o
             dmLogError("%s has invalid format and could not be reloaded.", name);
             break;
         case RESULT_RESOURCE_NOT_FOUND:
-            dmLogError("%s could not be reloaded since it was never loaded before.", name);
+            dmLogError("Failed to reload '%s': a resource was not found.", name);
             break;
         case RESULT_NOT_SUPPORTED:
             dmLogWarning("Reloading of resource %s not supported.", name);

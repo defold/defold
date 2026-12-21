@@ -9,4 +9,17 @@ function M.get_commands()
     }
 end
 
+local function pane(id)
+    return editor.pane {
+        id = id,
+        title = id,
+        location = "bottom",
+        render = function() return editor.ui.label {text = id} end
+    }
+end
+
+function M.get_panes()
+    return {pane("test.z"), pane("test.a")}
+end
+
 return M

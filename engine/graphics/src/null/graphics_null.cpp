@@ -1020,7 +1020,7 @@ namespace dmGraphics
         program->m_UniformData              = new uint8_t[binding_info.m_UniformDataSize];
         memset(program->m_UniformData, 0, binding_info.m_UniformDataSize);
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
         BuildUniformBuffers(program);
     }
 

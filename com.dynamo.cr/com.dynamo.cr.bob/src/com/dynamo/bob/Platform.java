@@ -30,24 +30,24 @@ import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 public class Platform {
     // os, arch, is64bit, osName, exeSuffixes, exePrefix, libSuffix, libPrefix, extenderPaths, architectures, extenderPair
     //    extenderPaths: The extenderPaths are the search directories that we use when looking for platform resources for a remote build
-    public static final Platform X86_64MacOS    = new Platform(OS.OS_ID_OSX,        "x86_64",       true,    "macos",   new String[] {""},               "",     "lib",  ".dylib",   new String[] {"osx", "x86_64-osx"},         PlatformArchitectures.MacOS,        "x86_64-osx");
-    public static final Platform Arm64MacOS     = new Platform(OS.OS_ID_OSX,        "arm64",        true,    "macos",   new String[] {""},               "",     "lib",  ".dylib",   new String[] {"osx", "arm64-osx"},          PlatformArchitectures.MacOS,        "arm64-osx");
-    public static final Platform X86_64Win32    = new Platform(OS.OS_ID_WINDOWS,    "x86_64",       true,    "win32",   new String[] {".exe"},           "",     "",     ".dll",     new String[] {"win32", "x86_64-win32"},     PlatformArchitectures.Windows64,    "x86_64-win32");
-    public static final Platform X86_64Linux    = new Platform(OS.OS_ID_LINUX,      "x86_64",       true,    "linux",   new String[] {""},               "",     "lib",  ".so",      new String[] {"linux", "x86_64-linux"},     PlatformArchitectures.Linux,        "x86_64-linux");
-    public static final Platform Arm64Linux     = new Platform(OS.OS_ID_LINUX,      "arm64",        true,    "linux",   new String[] {""},               "",     "lib",  ".so",      new String[] {"linux", "arm64-linux"},      PlatformArchitectures.LinuxArm64,   "arm64-linux");
-    public static final Platform Arm64Ios       = new Platform(OS.OS_ID_IOS,        "arm64",        true,    "ios",     new String[] {""},               "",     "lib",  ".so",      new String[] {"ios", "arm64-ios"},          PlatformArchitectures.iOS,          "arm64-ios");
-    public static final Platform Arm64IosSim    = new Platform(OS.OS_ID_IOS,        "arm64_sim",    true,    "ios",     new String[] {""},               "",     "lib",  ".so",      new String[] {"ios", "arm64_sim-ios"},      PlatformArchitectures.iOSSimulator, "arm64_sim-ios");
-    public static final Platform Armv7Android   = new Platform(OS.OS_ID_ANDROID,    "armv7",        false,   "android", new String[] {".so"},            "lib", "lib",   ".so",      new String[] {"android", "armv7-android"},  PlatformArchitectures.Android,      "armv7-android");
-    public static final Platform Arm64Android   = new Platform(OS.OS_ID_ANDROID,    "arm64",        true,    "android", new String[] {".so"},            "lib", "lib",   ".so",      new String[] {"android", "arm64-android"},  PlatformArchitectures.Android,      "arm64-android");
-    public static final Platform X86_64Android  = new Platform(OS.OS_ID_ANDROID,    "x86_64",       true,    "android", new String[] {".so"},            "lib", "lib",   ".so",      new String[] {"android", "x86_64-android"}, PlatformArchitectures.Android,      "x86_64-android");
-    public static final Platform WasmWeb        = new Platform(OS.OS_ID_WEB,        "wasm",         true,    "web",     new String[] {".js", ".wasm"},   "",     "lib",  "",         new String[] {"web", "wasm-web"},           PlatformArchitectures.Web,          "wasm-web");
-    public static final Platform WasmPthreadWeb = new Platform(OS.OS_ID_WEB,        "wasm_pthread", true,    "web",     new String[] {".js", ".wasm"},   "",     "lib",  "",         new String[] {"web", "wasm_pthread-web"},   PlatformArchitectures.Web,          "wasm_pthread-web");
+    public static final Platform X86_64MacOS = new Platform(OS.OS_ID_OSX, "x86_64", true, "macos", new String[] {""}, "", "lib", ".dylib", new String[] {"osx", "x86_64-osx"}, PlatformArchitectures.MacOS, "x86_64-osx");
+    public static final Platform Arm64MacOS = new Platform(OS.OS_ID_OSX, "arm64", true, "macos", new String[] {""}, "", "lib", ".dylib", new String[] {"osx", "arm64-osx"}, PlatformArchitectures.MacOS, "arm64-osx");
+    public static final Platform X86_64Win32 = new Platform(OS.OS_ID_WINDOWS, "x86_64", true, "win32", new String[] {".exe"}, "", "", ".dll", new String[] {"win32", "x86_64-win32"}, PlatformArchitectures.Windows64, "x86_64-win32");
+    public static final Platform X86_64Linux = new Platform(OS.OS_ID_LINUX, "x86_64", true, "linux", new String[] {""}, "", "lib", ".so", new String[] {"linux", "x86_64-linux"}, PlatformArchitectures.Linux, "x86_64-linux");
+    public static final Platform Arm64Linux = new Platform(OS.OS_ID_LINUX, "arm64", true, "linux", new String[] {""}, "", "lib", ".so", new String[] {"linux", "arm64-linux"}, PlatformArchitectures.LinuxArm64, "arm64-linux");
+    public static final Platform Arm64Ios = new Platform(OS.OS_ID_IOS, "arm64", true, "ios", new String[] {""}, "", "lib", ".so", new String[] {"ios", "arm64-ios"}, PlatformArchitectures.iOS, "arm64-ios");
+    public static final Platform Arm64IosSim = new Platform(OS.OS_ID_IOS, "arm64_sim", true, "ios", new String[] {""}, "", "lib", ".so", new String[] {"ios", "arm64_sim-ios"}, PlatformArchitectures.iOSSimulator, "arm64_sim-ios");
+    public static final Platform Armv7Android = new Platform(OS.OS_ID_ANDROID, "armv7", false, "android", new String[] {".so"}, "lib", "lib", ".so", new String[] {"android", "armv7-android"}, PlatformArchitectures.Android, "armv7-android");
+    public static final Platform Arm64Android = new Platform(OS.OS_ID_ANDROID, "arm64", true, "android", new String[] {".so"}, "lib", "lib", ".so", new String[] {"android", "arm64-android"}, PlatformArchitectures.Android, "arm64-android");
+    public static final Platform X86_64Android = new Platform(OS.OS_ID_ANDROID, "x86_64", true, "android", new String[] {".so"}, "lib", "lib", ".so", new String[] {"android", "x86_64-android"}, PlatformArchitectures.Android, "x86_64-android");
+    public static final Platform WasmWeb = new Platform(OS.OS_ID_WEB, "wasm", true, "web", new String[] {".js", ".wasm"}, "", "lib", "", new String[] {"web", "wasm-web"}, PlatformArchitectures.Web, "wasm-web");
+    public static final Platform WasmPthreadWeb = new Platform(OS.OS_ID_WEB, "wasm_pthread", true, "web", new String[] {".js", ".wasm"}, "", "lib", "", new String[] {"web", "wasm_pthread-web"}, PlatformArchitectures.Web, "wasm_pthread-web");
 
     // TODO: add these from the extension plugins instead!
-    public static final Platform Arm64NX64      = new Platform(OS.OS_ID_SWITCH,     "arm64",        true,   "nx64",     new String[] {".nss"},           "",     "",     "",         new String[] {"nx64", "arm64-nx64"},        PlatformArchitectures.NX64,         "arm64-nx64");
-    public static final Platform X86_64PS4      = new Platform(OS.OS_ID_PS4,        "x86_64",       true,   "ps4",      new String[] {".elf"},           "",     "",     "",         new String[] {"ps4", "x86_64-ps4"},         PlatformArchitectures.PS4,          "x86_64-ps4");
-    public static final Platform X86_64PS5      = new Platform(OS.OS_ID_PS5,        "x86_64",       true,   "ps5",      new String[] {".elf"},           "",     "",     "",         new String[] {"ps5", "x86_64-ps5"},         PlatformArchitectures.PS5,          "x86_64-ps5");
-    public static final Platform X86_64XBone    = new Platform(OS.OS_ID_XBOX,       "x86_64",       true,   "xbone",    new String[] {".exe"},           "",     "",     ".dll",     new String[] {"x86_64-xbone"},              PlatformArchitectures.XBoxOne,      "x86_64-xbone");
+    public static final Platform Arm64NX64 = new Platform(OS.OS_ID_SWITCH, "arm64", true, "nx64", new String[] {".nss"}, "", "", "", new String[] {"nx64", "arm64-nx64"}, PlatformArchitectures.NX64, "arm64-nx64");
+    public static final Platform X86_64PS4 = new Platform(OS.OS_ID_PS4, "x86_64", true, "ps4", new String[] {".elf"}, "", "", "", new String[] {"ps4", "x86_64-ps4"}, PlatformArchitectures.PS4, "x86_64-ps4");
+    public static final Platform X86_64PS5 = new Platform(OS.OS_ID_PS5, "x86_64", true, "ps5", new String[] {".elf"}, "", "", "", new String[] {"ps5", "x86_64-ps5"}, PlatformArchitectures.PS5, "x86_64-ps5");
+    public static final Platform X86_64XBone = new Platform(OS.OS_ID_XBOX, "x86_64", true, "xbone", new String[] {".exe"}, "", "", ".dll", new String[] {"x86_64-xbone"}, PlatformArchitectures.XBoxOne, "x86_64-xbone");
 
     private static final HashMap<String, Platform> map = new HashMap<>();
 
@@ -57,8 +57,8 @@ public class Platform {
 
     private static void loadClassData() {
         Arrays.stream(Platform.class.getDeclaredFields())
-                .filter(declaredField -> declaredField.getType() == Platform.class)
-                .forEach(Platform::putInMap);
+            .filter(declaredField -> declaredField.getType() == Platform.class)
+            .forEach(Platform::putInMap);
     }
 
     private static void putInMap(Field declaredField) {
@@ -70,7 +70,7 @@ public class Platform {
     }
 
     public static Platform[] values() {
-        return map.values().toArray(Platform[]::new).clone();
+        return map.values().toArray(Platform[] ::new).clone();
     }
 
     public static Platform valueOf(String name) {
@@ -81,7 +81,7 @@ public class Platform {
         return platform;
     }
 
-    OS     osID;
+    OS osID;
     String arch;
     String osName;
     Boolean isPlatform64bit;
@@ -94,8 +94,8 @@ public class Platform {
     String extenderPair;
 
     Platform(OS os, String arch, boolean isPlatform64bit, String osName,
-             String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
-             String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
+            String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
+            String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
         this.osID = os;
         this.arch = arch;
         this.isPlatform64bit = isPlatform64bit;
@@ -162,8 +162,7 @@ public class Platform {
         String[] architecturesStrings;
         if (architectures == null || architectures.length() == 0) {
             architecturesStrings = defaultPlatform.getArchitectures().getDefaultArchitectures();
-        }
-        else {
+        } else {
             architecturesStrings = architectures.split(",");
         }
 
@@ -264,8 +263,7 @@ public class Platform {
         } else if (os_name.indexOf("linux") != -1) {
             if (arch.equals("x86_64") || arch.equals("amd64")) {
                 return Platform.X86_64Linux;
-            }
-            else if (arch.equals("aarch64")) {
+            } else if (arch.equals("aarch64")) {
                 return Platform.Arm64Linux;
             }
         }

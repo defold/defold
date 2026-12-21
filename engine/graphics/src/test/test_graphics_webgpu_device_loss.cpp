@@ -44,6 +44,13 @@ static const char* STORAGE_TEXTURE_FRAGMENT_SOURCE =
     "  return vec4<f32>(1.0, 0.0, 0.0, 1.0);\n"
     "}\n";
 
+static const char* COMPUTE_SAMPLER_SOURCE =
+    "@group(0) @binding(0) var color: texture_2d<f32>;\n"
+    "@group(0) @binding(1) var color_separated: sampler;\n"
+    "@compute @workgroup_size(1) fn main() {\n"
+    "  _ = textureSampleLevel(color, color_separated, vec2<f32>(0.5, 0.5), 0.0);\n"
+    "}\n";
+
 static const char* UNIFORM_FRAGMENT_SOURCE =
     "struct Colors { color: vec4<f32>, tint: vec4<f32>, };\n"
     "@group(0) @binding(0) var<uniform> colors: Colors;\n"
@@ -56,6 +63,14 @@ static const char* STORAGE_FRAGMENT_SOURCE =
     "@group(0) @binding(0) var<storage, read> colors: Colors;\n"
     "@fragment fn main() -> @location(0) vec4<f32> {\n"
     "  return colors.color + colors.tint;\n"
+    "}\n";
+
+static const char* STORAGE_WRITE_FRAGMENT_SOURCE =
+    "struct Colors { color: vec4<f32>, tint: vec4<f32>, };\n"
+    "@group(0) @binding(0) var<storage, read_write> colors: Colors;\n"
+    "@fragment fn main() -> @location(0) vec4<f32> {\n"
+    "  colors.color = vec4<f32>(0.0, 1.0, 0.0, 1.0);\n"
+    "  return vec4<f32>(0.0, 0.0, 1.0, 1.0);\n"
     "}\n";
 
 // Reflection of a fragment shader returning the sum of the two vec4 members of a buffer at set 0, binding 0
@@ -305,6 +320,16 @@ struct WebGPUDeviceLossTest : jc_test_base_class
         EndPixel(bgra);
     }
 
+    void Dispatch(dmGraphics::HProgram program, dmGraphics::HTexture texture)
+    {
+        WebGPUEnableProgram(m_GraphicsContext, program);
+        WebGPUEnableTexture(m_GraphicsContext, 0, 0, texture);
+        WebGPUDispatchCompute(m_GraphicsContext, 1, 1, 1);
+        WebGPUDisableTexture(m_GraphicsContext, 0, texture);
+        WebGPUDisableProgram(m_GraphicsContext);
+        WebGPUSubmitCommandEncoder(m_Context);
+    }
+
     void DrawUniformPixel(dmGraphics::HRenderTarget rt, dmGraphics::HProgram program, dmGraphics::HUniformBuffer buffer, uint8_t bgra[4])
     {
         BeginPixel(rt, program);
@@ -538,6 +563,57 @@ TEST_F(WebGPUDeviceLossTest, StaleStorageTextureBindsDefault)
     DeleteRenderTarget(rt);
 }
 
+// A runtime texture of the lost device that a compute program samples is replaced by a default texture until it
+// is uploaded again. Verifies that the sampler of the default matches the non-filtering sampler binding of compute
+// programs. Guards against the restored device rejecting the bind group with a filtering sampler.
+TEST_F(WebGPUDeviceLossTest, StaleTextureInComputeBindsNonFilteringSampler)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    dmGraphics::ShaderDesc::Shader shader = m_Shaders[1];
+    shader.m_ShaderType    = dmGraphics::ShaderDesc::SHADER_TYPE_COMPUTE;
+    shader.m_Source.m_Data  = (uint8_t*) COMPUTE_SAMPLER_SOURCE;
+    shader.m_Source.m_Count = strlen(COMPUTE_SAMPLER_SOURCE);
+    dmGraphics::ShaderDesc::ResourceBinding bindings[2] = { m_Texture, m_Texture };
+    bindings[0].m_StageFlags                        = dmGraphics::SHADER_STAGE_FLAG_COMPUTE;
+    bindings[1].m_StageFlags                        = dmGraphics::SHADER_STAGE_FLAG_COMPUTE;
+    bindings[1].m_Name                              = "color_separated";
+    bindings[1].m_NameHash                          = dmHashString64("color_separated");
+    bindings[1].m_Type.m_Type.m_ShaderType          = dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER;
+    bindings[1].m_Binding                           = 1;
+    bindings[1].m_Bindinginfo.m_SamplerTextureIndex = 0;
+    dmGraphics::ShaderDesc desc = m_ShaderDesc;
+    desc.m_Shaders.m_Data                = &shader;
+    desc.m_Shaders.m_Count               = 1;
+    desc.m_Reflection.m_Textures.m_Data  = bindings;
+    desc.m_Reflection.m_Textures.m_Count = 2;
+
+    dmGraphics::HProgram program = WebGPUNewProgram(m_GraphicsContext, &desc, 0, 0);
+    ASSERT_NE((dmGraphics::HProgram)0, program);
+
+    const uint8_t red[4] = { 255, 0, 0, 255 };
+    dmGraphics::HTexture texture = NewTexture(red);
+    WebGPUSetTextureParams(m_GraphicsContext, texture, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, 1.0f);
+
+    PushValidationScope();
+    Dispatch(program, texture);
+    AssertNoValidationErrors();
+
+    LoseAndRestoreDevice();
+    PushValidationScope();
+    WebGPURecreateGraphicsHandles(m_GraphicsContext);
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, program, &desc, 0, 0));
+    ASSERT_FALSE(WebGPUIsTextureBindable(GetTexture(m_Context, texture)));
+    Dispatch(program, texture);
+    AssertNoValidationErrors();
+
+    WebGPUDeleteTexture(m_GraphicsContext, texture);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 // Buffers keep their capacity and are recreated on the new device by their next write, also by a
 // partial one. Guards against writes into, and bindings of, buffers of the lost device.
 TEST_F(WebGPUDeviceLossTest, BuffersAreRecreatedOnWrite)
@@ -703,6 +779,57 @@ TEST_F(WebGPUDeviceLossTest, StorageBuffersKeepContent)
     }
 
     dmGraphics::DeleteProgram(m_GraphicsContext, program);
+    DeleteRenderTarget(rt);
+}
+
+// A storage buffer recreated by the first draw on the new device is read by that draw, written by the second and
+// read by the third, all into the same render target. Verifies that the write still gets a render pass of its own.
+// Guards against the recreated buffer losing its use in the current pass, which failed validation as a read and
+// a write in one usage scope.
+TEST_F(WebGPUDeviceLossTest, StorageBufferIsReadThenWrittenAfterRestore)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    ColorsShaderDesc read_desc(m_Shaders[0], true);
+    ColorsShaderDesc write_desc(m_Shaders[0], true);
+    write_desc.m_Shaders[1].m_Source.m_Data   = (uint8_t*) STORAGE_WRITE_FRAGMENT_SOURCE;
+    write_desc.m_Shaders[1].m_Source.m_Count  = strlen(STORAGE_WRITE_FRAGMENT_SOURCE);
+    write_desc.m_Colors.m_ResourceAccessFlags = dmGraphics::SHADER_RESOURCE_ACCESS_READ | dmGraphics::SHADER_RESOURCE_ACCESS_WRITE;
+
+    dmGraphics::HRenderTarget rt = NewRenderTarget();
+    dmGraphics::HProgram reader = WebGPUNewProgram(m_GraphicsContext, &read_desc.m_Desc, 0, 0);
+    dmGraphics::HProgram writer = WebGPUNewProgram(m_GraphicsContext, &write_desc.m_Desc, 0, 0);
+    ASSERT_NE((dmGraphics::HProgram)0, reader);
+    ASSERT_NE((dmGraphics::HProgram)0, writer);
+    const dmVMath::Vector4 red[2] = { dmVMath::Vector4(1, 0, 0, 1), dmVMath::Vector4(0, 0, 0, 0) };
+    dmGraphics::HStorageBuffer buffer = WebGPUNewStorageBuffer(m_GraphicsContext, sizeof(red), red, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+
+    LoseAndRestoreDevice();
+    PushValidationScope();
+    WebGPURecreateGraphicsHandles(m_GraphicsContext);
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, reader, &read_desc.m_Desc, 0, 0));
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, writer, &write_desc.m_Desc, 0, 0));
+
+    BeginPixel(rt, reader);
+    WebGPUEnableStorageBuffer(m_GraphicsContext, buffer, 0, 0);
+    WebGPUDraw(m_GraphicsContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+    WebGPUEnableProgram(m_GraphicsContext, writer);
+    WebGPUEnableStorageBuffer(m_GraphicsContext, buffer, 0, 0);
+    WebGPUDraw(m_GraphicsContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+    WebGPUEnableProgram(m_GraphicsContext, reader);
+    WebGPUEnableStorageBuffer(m_GraphicsContext, buffer, 0, 0);
+    uint8_t bgra[4] = {};
+    EndPixel(bgra);
+    AssertNoValidationErrors();
+    const uint8_t green[4] = { 0, 255, 0, 255 };
+    ASSERT_EQ(0, memcmp(green, bgra, sizeof(bgra)));
+
+    WebGPUDeleteStorageBuffer(m_GraphicsContext, buffer);
+    dmGraphics::DeleteProgram(m_GraphicsContext, reader);
+    dmGraphics::DeleteProgram(m_GraphicsContext, writer);
     DeleteRenderTarget(rt);
 }
 

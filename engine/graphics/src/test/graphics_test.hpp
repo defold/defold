@@ -42,6 +42,7 @@ namespace dmGraphics
     void                          TestSetContextSize(HContext context, uint32_t width, uint32_t height);
     uint32_t                      TestGetContextFeatures(HContext context);
     void                          TestSetContextFeatures(HContext context, uint32_t features);
+    void                          TestSetContextLimits(HContext context, const GraphicsContextLimits& limits);
     uint64_t                      TestGetTextureFormats(HContext context);
     void                          TestSetTextureFormats(HContext context, uint64_t formats);
     void                          TestSetAsyncTextureLoad(HContext context, bool enabled);

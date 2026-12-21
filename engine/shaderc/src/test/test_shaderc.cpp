@@ -28,10 +28,18 @@
 #include <d3d12.h>
 #include <d3d12shader.h>
 #include <d3dcompiler.h>
+#include <io.h>
 #endif
 
 #ifndef DM_SHADERC_TEST_DATA_DIR
 #define DM_SHADERC_TEST_DATA_DIR "./build/src/test/data"
+#endif
+
+// DXC is not MSAN-instrumented, so its heap writes remain poisoned to MSAN.
+#if defined(DM_SHADERC_SKIP_DXC_TESTS)
+#define SKIP_DXC_TEST_IF_MSAN() SKIP()
+#else
+#define SKIP_DXC_TEST_IF_MSAN() do {} while (0)
 #endif
 
 static void* ReadFile(const char* path, uint32_t* file_size)
@@ -79,6 +87,50 @@ static void* ReadFile(const char* path, uint32_t* file_size)
 }
 
 #if defined(_WIN32)
+// Parallel compiler launches must not inherit handles to another shader's temporary files.
+TEST(Shaderc, HLSLTempFilesAreNotInheritable)
+{
+    const bool write_modes[] = { true, false };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(write_modes); ++i)
+    {
+        FILE* file = dmShaderc::OpenHLSLTempFile("NUL", write_modes[i]);
+        ASSERT_NE((FILE*)0, file);
+        DWORD flags = 0;
+        BOOL ok = GetHandleInformation((HANDLE)_get_osfhandle(_fileno(file)), &flags);
+        fclose(file);
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(0u, flags & HANDLE_FLAG_INHERIT);
+    }
+}
+
+// External compiler arguments must reach the executable literally, and its stderr must survive cleanup.
+TEST(Shaderc, HLSLExternalCompilerDiagnostic)
+{
+    char executable[MAX_PATH];
+    DWORD length = GetModuleFileNameA(0, executable, sizeof(executable));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, sizeof(executable));
+
+    uint32_t data_size;
+    void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
+    ASSERT_NE((void*) 0, data);
+    dmShaderc::HShaderContext context = dmShaderc::NewShaderContext(dmShaderc::SHADER_STAGE_FRAGMENT, data, data_size);
+    dmShaderc::HShaderCompiler compiler = dmShaderc::NewShaderCompiler(context, dmShaderc::SHADER_LANGUAGE_HLSL);
+    dmShaderc::ShaderCompilerOptions options;
+    options.m_Version = 60;
+    options.m_ExternalCompilerPath = executable;
+    options.m_ExternalCompilerArgs = "--test-external-compiler \"%CD%\" {profile}";
+
+    dmShaderc::ShaderCompileResult* result = dmShaderc::Compile(context, compiler, options);
+    dmShaderc::DeleteShaderCompiler(compiler);
+    dmShaderc::DeleteShaderContext(context);
+    free(data);
+    ASSERT_NE((void*) 0, result);
+    ASSERT_EQ(0u, result->m_Data.Size());
+    ASSERT_STREQ("compiler error: %CD% ps_6_0", result->m_LastError);
+    dmShaderc::FreeShaderCompileResult(result);
+}
+
 static ID3DBlob* CreateTestRootSignatureBlobWin32(UINT register_space)
 {
     D3D12_DESCRIPTOR_RANGE1 range = {};
@@ -317,6 +369,7 @@ TEST(Shaderc, SamplerlessIntegerTextureRetainsNativeResources)
 // Pixel output metadata preserves sparse target slots and numeric types, excluding depth.
 TEST(Shaderc, HLSLPixelOutputMetadata)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     const char* source =
         "struct Out { float4 color:SV_Target0; int2 signedValue:SV_Target2; uint3 unsignedValue:SV_Target5; float depth:SV_Depth; };"
         "Out main() { Out o; o.color=1; o.signedValue=int2(-1,2); o.unsignedValue=uint3(3,4,5); o.depth=0.5; return o; }";
@@ -347,6 +400,7 @@ TEST(Shaderc, HLSLPixelOutputMetadata)
 // HLSL binary compilation must succeed and preserve the samplerless texture binding.
 TEST(Shaderc, SamplerlessIntegerTextureCompilesToHLSLBinary)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/samplerless_uint.spv", &data_size);
     ASSERT_NE((void*)0, data);
@@ -750,6 +804,7 @@ TEST(Shaderc, Structs)
 
 TEST(Shaderc, TestHLSLSimple)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -798,6 +853,7 @@ TEST(Shaderc, HLSLPreservesCrossCompilationError)
 // Verifies DXC compiles dynamic texture-sampling loops without the FXC loop-unrolling workaround.
 TEST(Shaderc, HLSLCompilesDynamicSampleLoops)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/hlsl_dynamic_sample_loops.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -821,6 +877,7 @@ TEST(Shaderc, HLSLCompilesDynamicSampleLoops)
 // Verifies binary compilation returns its diagnostic through the public API instead of null.
 TEST(Shaderc, HLSLPreservesBinaryCompilationError)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -845,6 +902,7 @@ TEST(Shaderc, HLSLPreservesBinaryCompilationError)
 // Verifies full compiler diagnostics remain readable after blob cleanup, even beyond the log message limit.
 TEST(Shaderc, HLSLPreservesLongCompilerDiagnostic)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     char source[8192];
     uint32_t offset = dmSnPrintf(source, sizeof(source), "float4 main() : SV_Target {\n");
     for (uint32_t i = 0; i < 64; ++i)
@@ -1079,6 +1137,7 @@ TEST(Shaderc, TestHLSLStorageBuffersUseByteAddressResources)
 // Verifies readonly storage buffers retain their set, binding and root parameter index.
 TEST(Shaderc, TestHLSLStorageBufferResourceMapping)
 {
+    SKIP_DXC_TEST_IF_MSAN();
     uint32_t data_size;
     void* data = ReadFile("./build/src/test/data/ssbo_readonly.spv", &data_size);
     ASSERT_NE((void*) 0, data);
@@ -1558,6 +1617,18 @@ static int TestStandalone(const char* filename, const char* languageStr, const c
 
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+    if (argc > 1 && strcmp(argv[1], "--test-external-compiler") == 0)
+    {
+        if (argc == 4)
+        {
+            fprintf(stderr, "compiler error: %s %s", argv[2], argv[3]);
+        }
+
+        return 1;
+    }
+
+#endif
     if (argc > 1 && (strstr(argv[1], ".spv") != 0))
     {
         if (argc > 2)
