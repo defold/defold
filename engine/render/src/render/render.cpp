@@ -1886,6 +1886,27 @@ namespace dmRender
         return end;
     }
 
+    // Splitting one ordinary instance batch at a CPU/GPU boundary would restart
+    // gl_InstanceIndex in the second draw. Use CPU culling for that pass instead.
+    static bool HasMixedGpuBatch(HRenderContext context)
+    {
+        const dmArray<uint32_t>& indices = context->m_RenderListScratch.m_SortBuffer;
+        const RenderListEntry* entries = context->m_RenderList.Begin();
+        for (uint32_t i = 1; i < indices.Size(); ++i)
+        {
+            const RenderListEntry& previous = entries[indices[i - 1]];
+            const RenderListEntry& current = entries[indices[i]];
+            if (previous.m_Dispatch == current.m_Dispatch && previous.m_BatchKey == current.m_BatchKey &&
+                previous.m_MinorOrder == current.m_MinorOrder &&
+                (previous.m_FrustumHash == FRUSTUM_HASH_GPU_CULLING) != (current.m_FrustumHash == FRUSTUM_HASH_GPU_CULLING))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // With A, B, A in draw order, CPU culling can remove B and join both As.
     // Separate indirect draws would restart gl_InstanceIndex at the second A.
     static bool HasHiddenBatchGap(HRenderContext context, GpuRenderListCache* cache)
@@ -2214,7 +2235,9 @@ namespace dmRender
             DM_PROPERTY_ADD_U32(rmtp_GpuBatchCacheHits, 1);
         }
 
-        if (indirect.m_DrawEnabled && (!FitsDrawBudget(context, cache) ||
+        // A prepared GPU cache contains only eligible entries, so it cannot
+        // contain a mixed CPU/GPU batch and needs no additional scan.
+        if (indirect.m_DrawEnabled && ((!cache && HasMixedGpuBatch(context)) || !FitsDrawBudget(context, cache) ||
                                        (frustum.m_NumPlanes && HasHiddenBatchGap(context, cache))))
         {
             indirect.m_DrawEnabled = false;

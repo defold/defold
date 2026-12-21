@@ -2703,10 +2703,19 @@ namespace dmGraphics
         DX12Context* context = (DX12Context*) _context;
         DX12UniformBuffer* ubo = (DX12UniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
+    }
+
+    static HUniformBuffer DX12GetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        DX12Context* context = (DX12Context*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
     }
 
     static void DX12DeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)

@@ -3859,6 +3859,16 @@ namespace dmGraphics
         g_functions.m_DisableUniformBuffer(context, uniform_buffer);
     }
 
+    HUniformBuffer GetBoundUniformBuffer(HContext context, uint32_t set, uint32_t binding)
+    {
+        if (!g_functions.m_GetBoundUniformBuffer || set >= MAX_SET_COUNT || binding >= MAX_BINDINGS_PER_SET_COUNT)
+        {
+            return 0;
+        }
+
+        return g_functions.m_GetBoundUniformBuffer(context, set, binding);
+    }
+
     HStorageBuffer NewStorageBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         // Some backends expose storage buffers as 32-bit raw buffer elements, so
@@ -3910,6 +3920,28 @@ namespace dmGraphics
         {
             g_functions.m_SetStorageBufferSubData(context, storage_buffer, offset, size, data);
         }
+    }
+
+    bool TrySetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        if (!storage_buffer || !data || size == 0 || ((offset | size) & 3) != 0)
+        {
+            return false;
+        }
+
+        const uint32_t buffer_size = GetStorageBufferSize(context, storage_buffer);
+        if (offset > buffer_size || size > buffer_size - offset)
+        {
+            return false;
+        }
+
+        if (g_functions.m_TrySetStorageBufferSubData)
+        {
+            return g_functions.m_TrySetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        }
+
+        g_functions.m_SetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        return true;
     }
 
     uint32_t GetStorageBufferSize(HContext context, HStorageBuffer storage_buffer)

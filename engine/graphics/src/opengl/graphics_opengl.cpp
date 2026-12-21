@@ -2427,11 +2427,22 @@ static void LogFrameBufferError(GLenum status)
         OpenGLContext* context = (OpenGLContext*)_context;
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static HUniformBuffer OpenGLGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
+    }
+#endif
 
     static void OpenGLDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
     {
@@ -6530,6 +6541,7 @@ static void LogFrameBufferError(GLenum status)
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, OpenGL);
 #ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundUniformBuffer);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundStorageBuffer);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetStorageBufferVertexView);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, DrawElementsIndirect);

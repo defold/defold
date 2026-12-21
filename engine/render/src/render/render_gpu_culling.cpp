@@ -397,6 +397,7 @@ namespace dmRender
     {
         // GPU classification has already bypassed CPU visibility and packing.
         // Recover both here if a storage-buffer limit or allocation prevents compaction.
+        // A failed slot or argument upload also requires a fresh GPU batch next time.
         batch->m_Computed = 0;
         batch->m_VisibleInstanceProgram = 0;
         const uint32_t stride = layout.m_Stride;
@@ -462,11 +463,24 @@ namespace dmRender
         return AddToRender(context, object);
     }
 
+    static Result FallbackGpuBatch(HRenderContext context, RenderObject* object, HGpuRenderBatch batch,
+                                   const uint32_t* slots, uint32_t count, const InstanceTransformLayout& layout)
+    {
+        uint32_t previous_count = context->m_RenderObjects.Size();
+        Result result = AddToRenderCpuBatch(context, object, batch, slots, count, layout);
+        // An entirely culled or failed fallback has no queued buffer user.
+        if (context->m_RenderObjects.Size() != previous_count)
+        {
+            ++context->m_GpuCullingContext.m_BatchCursor;
+        }
+
+        return result;
+    }
+
     // Both queues refer to renderer slots until upload. The dense GPU slot can
     // change when an item is removed, so resolve it only after the last edit.
     static void UpdateGpuInput(PersistentRenderItem& item, dmArray<GpuCullingBounds>& bounds)
     {
-        item.m_GpuBoundsDirty = 0;
         if (item.m_GpuSlot != ~0u)
         {
             PackBounds(item, &bounds[item.m_GpuSlot]);
@@ -475,17 +489,27 @@ namespace dmRender
 
     static void UpdateGpuInput(PersistentRenderItem& item, dmArray<Matrix4>& worlds)
     {
-        item.m_GpuWorldDirty = 0;
         if (item.m_GpuSlot != ~0u)
         {
             worlds[item.m_GpuSlot] = item.m_WorldTransform;
         }
     }
 
+    static void ClearGpuInputDirty(PersistentRenderItem& item, const dmArray<GpuCullingBounds>&)
+    {
+        item.m_GpuBoundsDirty = 0;
+    }
+
+    static void ClearGpuInputDirty(PersistentRenderItem& item, const dmArray<Matrix4>&)
+    {
+        item.m_GpuWorldDirty = 0;
+    }
+
     template <typename T>
     static bool UploadGpuInputs(HRenderContext context, dmGraphics::HStorageBuffer* buffer, dmArray<T>& data, dmArray<uint32_t>& dirty)
     {
-        const dmArray<uint32_t>& slots = context->m_GpuCullingContext.m_RenderSlots;
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
+        const dmArray<uint32_t>& slots = gpu.m_RenderSlots;
         if (dirty.Empty() && *buffer && data.Size() == slots.Size())
         {
             return true;
@@ -507,57 +531,87 @@ namespace dmRender
             return false;
         }
 
-        uint32_t count = 0;
+        // Keep renderer-slot dirty entries intact until every upload succeeds.
+        // The scratch list holds dense GPU slots for sorting and range merging.
+        dmArray<uint32_t>& dirty_slots = gpu.m_UploadSlots;
+        if (dirty_slots.Capacity() < dirty.Size())
+        {
+            dirty_slots.SetCapacity(dirty.Size());
+        }
+
+        dirty_slots.SetSize(0);
         for (uint32_t i = 0; i < dirty.Size(); ++i)
         {
             PersistentRenderItem& item = context->m_PersistentRenderItems[dirty[i]];
             UpdateGpuInput(item, data);
             if (item.m_GpuSlot != ~0u)
             {
-                dirty[count++] = item.m_GpuSlot;
+                dirty_slots.Push(item.m_GpuSlot);
             }
         }
 
-        dirty.SetSize(count);
+        uint32_t count = dirty_slots.Size();
 
         bool full = resized || count > slots.Size() / 2;
-        if (!full && count == 0)
-        {
-            return true;
-        }
-
         if (!full && count > 1)
         {
-            std::sort(dirty.Begin(), dirty.End());
+            std::sort(dirty_slots.Begin(), dirty_slots.End());
         }
 
         uint32_t bytes = 0;
         uint32_t uploads = 0;
-        if (full || UseDirtySpan(dirty))
+        if (full || (count && UseDirtySpan(dirty_slots)))
         {
-            uint32_t first = full ? 0 : dirty[0];
-            uint32_t end = full ? slots.Size() : dirty.Back() + 1;
+            uint32_t first = full ? 0 : dirty_slots[0];
+            uint32_t end = full ? slots.Size() : dirty_slots.Back() + 1;
             bytes = (end - first) * sizeof(T);
-            dmGraphics::SetStorageBufferSubData(graphics, *buffer, first * sizeof(T), bytes, data.Begin() + first);
+            if (!dmGraphics::TrySetStorageBufferSubData(graphics, *buffer, first * sizeof(T), bytes, data.Begin() + first))
+            {
+                // A new buffer has no old records to preserve. Recreate it so
+                // the next attempt uploads every slot, including clean ones.
+                if (resized)
+                {
+                    dmGraphics::DeleteStorageBuffer(graphics, *buffer);
+                    *buffer = 0;
+                }
+
+                return false;
+            }
+
             uploads = 1;
         }
         else
         {
             for (uint32_t i = 0; i < count;)
             {
-                uint32_t first = dirty[i++];
+                uint32_t first = dirty_slots[i++];
                 uint32_t end = first + 1;
                 // A one-record gap costs less than a separate staging upload.
-                while (i < count && dirty[i] <= end + 1)
+                while (i < count && dirty_slots[i] <= end + 1)
                 {
-                    end = dirty[i++] + 1;
+                    end = dirty_slots[i++] + 1;
                 }
 
                 uint32_t size = (end - first) * sizeof(T);
-                dmGraphics::SetStorageBufferSubData(graphics, *buffer, first * sizeof(T), size, data.Begin() + first);
+                if (!dmGraphics::TrySetStorageBufferSubData(graphics, *buffer, first * sizeof(T), size, data.Begin() + first))
+                {
+                    if (resized)
+                    {
+                        dmGraphics::DeleteStorageBuffer(graphics, *buffer);
+                        *buffer = 0;
+                    }
+
+                    return false;
+                }
+
                 bytes += size;
                 ++uploads;
             }
+        }
+
+        for (uint32_t i = 0; i < dirty.Size(); ++i)
+        {
+            ClearGpuInputDirty(context->m_PersistentRenderItems[dirty[i]], data);
         }
 
         dirty.SetSize(0);
@@ -604,6 +658,11 @@ namespace dmRender
     {
         dmGraphics::HContext graphics = context->m_GraphicsContext;
         const GpuCullingContext& gpu = context->m_GpuCullingContext;
+        // The compute program owns set 0, binding 5. An application buffer at
+        // that binding could replace the frustum constants or be discarded by
+        // pipeline layout validation, so borrow the binding for this dispatch.
+        dmGraphics::HUniformBuffer previous_constants = dmGraphics::GetBoundUniformBuffer(graphics, 0, 5);
+        dmGraphics::EnableUniformBuffer(graphics, 0, 0, 5);
         dmGraphics::EnableProgram(graphics, gpu.m_Program);
         if (batch->m_Frustum.m_NumPlanes)
         {
@@ -648,6 +707,7 @@ namespace dmRender
         }
 
         dmGraphics::DisableProgram(graphics);
+        dmGraphics::EnableUniformBuffer(graphics, previous_constants, 0, 5);
         DM_PROPERTY_ADD_U32(rmtp_GpuIndirectPasses, groups > 1 ? 3 : 1);
     }
 
@@ -747,15 +807,7 @@ namespace dmRender
             !UploadGpuInputs(context, &gpu.m_BoundsBuffer, gpu.m_Bounds, gpu.m_DirtyBoundsSlots) ||
             !UploadGpuInputs(context, &gpu.m_WorldBuffer, gpu.m_Worlds, gpu.m_DirtyWorldSlots))
         {
-            uint32_t previous_count = context->m_RenderObjects.Size();
-            Result result = AddToRenderCpuBatch(context, object, batch, slots, count, layout);
-            // An entirely culled or failed fallback has no queued buffer user.
-            if (context->m_RenderObjects.Size() != previous_count)
-            {
-                ++gpu.m_BatchCursor;
-            }
-
-            return result;
+            return FallbackGpuBatch(context, object, batch, slots, count, layout);
         }
 
         if (membership_changed)
@@ -780,7 +832,11 @@ namespace dmRender
                 gpu.m_UploadSlots[i] = slot;
             }
 
-            dmGraphics::SetStorageBufferSubData(graphics, batch->m_SlotBuffer, 0, count * sizeof(uint32_t), gpu.m_UploadSlots.Begin());
+            if (!dmGraphics::TrySetStorageBufferSubData(graphics, batch->m_SlotBuffer, 0, count * sizeof(uint32_t), gpu.m_UploadSlots.Begin()))
+            {
+                return FallbackGpuBatch(context, object, batch, slots, count, layout);
+            }
+
             DM_PROPERTY_ADD_U32(rmtp_GpuInstanceUploadedBytes, count * sizeof(uint32_t));
         }
 
@@ -800,7 +856,10 @@ namespace dmRender
             if (arguments_changed)
             {
                 uint32_t arguments[ARGUMENT_WORDS] = { object->m_VertexCount, 0, first_index, 0, 0 };
-                dmGraphics::SetStorageBufferSubData(graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments);
+                if (!dmGraphics::TrySetStorageBufferSubData(graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments))
+                {
+                    return FallbackGpuBatch(context, object, batch, slots, count, layout);
+                }
             }
 
             batch->m_Frustum = gpu.m_Frustum;

@@ -3083,8 +3083,11 @@ static void WebGPUEnableUniformBuffer(HContext _context, HUniformBuffer uniform_
     WebGPUContext* context = (WebGPUContext*)_context;
     WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) uniform_buffer;
 
-    ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-    ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+    if (ubo)
+    {
+        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+    }
 
     context->m_CurrentUniformBuffers[set][binding] = ubo;
 
@@ -3092,6 +3095,12 @@ static void WebGPUEnableUniformBuffer(HContext _context, HUniformBuffer uniform_
     {
         context->m_CurrentProgram->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
     }
+}
+
+static HUniformBuffer WebGPUGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+{
+    WebGPUContext* context = (WebGPUContext*) _context;
+    return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
 }
 
 static void WebGPUDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)

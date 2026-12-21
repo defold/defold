@@ -3211,10 +3211,19 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*)_context;
         VulkanUniformBuffer* ubo = (VulkanUniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
+    }
+
+    static HUniformBuffer VulkanGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
     }
 
     static void VulkanDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -3368,17 +3377,18 @@ namespace dmGraphics
                 pool->m_Blocks.Push(new_block);
                 block = &pool->m_Blocks.Back();
             }
+
             VkResult result = CreateUploadStagingBuffer(context, capacity, &block->m_Allocation);
-            CHECK_VK_ERROR(result);
             if (result != VK_SUCCESS)
             {
+                dmLogError("Failed to allocate Vulkan buffer upload storage: %s", VkResultToStr(result));
                 return 0;
             }
 
             result = block->m_Allocation.MapMemory(device);
-            CHECK_VK_ERROR(result);
             if (result != VK_SUCCESS)
             {
+                dmLogError("Failed to map Vulkan buffer upload storage: %s", VkResultToStr(result));
                 DestroyDeviceBufferAllocation(device, &block->m_Allocation);
                 return 0;
             }
@@ -3462,9 +3472,17 @@ namespace dmGraphics
         return true;
     }
 
+    static bool VulkanTrySetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        return UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
+    }
+
     static void VulkanSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
+        if (!VulkanTrySetStorageBufferSubData(_context, storage_buffer, offset, size, data))
+        {
+            dmLogWarning("Failed to upload Vulkan storage buffer range.");
+        }
     }
 
     static uint32_t VulkanGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
@@ -7730,6 +7748,7 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, Vulkan);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Vulkan, SetSwapInterval);
         DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, Vulkan);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Vulkan, TrySetStorageBufferSubData);
         return fn_table;
     }
 }

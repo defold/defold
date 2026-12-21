@@ -567,8 +567,12 @@ namespace dmGraphics
     HUniformBuffer      NewUniformBuffer(HContext context, UniformBufferLayout layout, uint32_t size);
     void                DeleteUniformBuffer(HContext context, HUniformBuffer uniform_buffer);
     void                SetUniformBuffer(HContext context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data);
+    // A null buffer clears just this binding, without disturbing other bindings.
     void                EnableUniformBuffer(HContext context, HUniformBuffer uniform_buffer, uint32_t set, uint32_t binding);
     void                DisableUniformBuffer(HContext context, HUniformBuffer uniform_buffer);
+    HUniformBuffer      GetBoundUniformBuffer(HContext context, uint32_t set, uint32_t binding);
+    // Report upload failure where the backend can detect it (currently Vulkan).
+    bool                TrySetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data);
 
     void SetConstantV4(HContext context, const dmVMath::Vector4* data, int count, HUniformLocation base_location);
     void SetConstantM4(HContext context, const dmVMath::Vector4* data, int count, HUniformLocation base_location);

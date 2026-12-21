@@ -549,6 +549,9 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     {
         capture.m_Items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
         dmRender::SetMaterial(m_Render, capture.m_Items[i], i < 4 ? &models : &sprites);
+        // Keep GPU and CPU model groups distinct here; the mixed-key case is
+        // covered by MixedEligibilityKeepsOneCpuBatch.
+        dmRender::SetBatchKey(m_Render, capture.m_Items[i], i < 4 ? i % 2 : 0);
         if (i != 3 && i != 4)
         {
             dmRender::SetBoundingSphere(m_Render, capture.m_Items[i], Point3(i == 0 ? 100 : 0, 0, 0), 0.1f);
@@ -603,7 +606,7 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     capture.m_Batches = capture.m_GpuItems = capture.m_CpuItems = 0;
     m_Render->m_Material = &models;
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(1u, capture.m_Batches);
+    ASSERT_EQ(3u, capture.m_Batches);
     ASSERT_EQ(0u, capture.m_GpuItems);
     ASSERT_EQ(3u, capture.m_CpuItems);
     m_Render->m_Material = 0;
@@ -618,7 +621,7 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     capture.m_Batches = capture.m_GpuItems = capture.m_CpuItems = 0;
     dmRender::SetBoundingAABB(m_Render, capture.m_Items[2], Vector3(1), Vector3(-1));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(2u, capture.m_Batches);
+    ASSERT_EQ(4u, capture.m_Batches);
     ASSERT_EQ(1u, capture.m_GpuItems);
     ASSERT_EQ(3u, capture.m_CpuItems);
     ASSERT_FALSE(capture.m_MixedBatch);
@@ -631,7 +634,7 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, gui_predicate, 0, 0, dmRender::SORT_NONE));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, model_predicate, 0, &options, dmRender::SORT_NONE));
     ASSERT_EQ(visibility_calls, capture.m_VisibilityCalls);
-    ASSERT_EQ(1u, capture.m_Batches);
+    ASSERT_EQ(3u, capture.m_Batches);
     ASSERT_EQ(0u, capture.m_GpuItems);
     ASSERT_EQ(3u, capture.m_CpuItems);
     m_Render->m_GpuCullingContext.m_Program = program;
@@ -645,6 +648,38 @@ TEST_F(GpuIndirectTest, PredicateRangesAndMixedBatches)
     dmRender::DeletePredicate(sprite_predicate);
     dmRender::DeletePredicate(gui_predicate);
     dmGraphics::DeleteProgram(m_Graphics, material_program);
+}
+
+// Models with one batch key must retain a single instance-index sequence when
+// one item cannot use GPU culling; splitting them changes shader output.
+TEST_F(GpuIndirectTest, MixedEligibilityKeepsOneCpuBatch)
+{
+    GpuBatchCapture capture = {};
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, CaptureGpuBatches, CaptureGpuVisibility, &capture);
+    dmRender::RenderListBegin(m_Render);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        capture.m_Items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        dmRender::SetBatchKey(m_Render, capture.m_Items[i], 77);
+        dmRender::SetOrder(m_Render, capture.m_Items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+        dmRender::SetBoundingOBB(m_Render, capture.m_Items[i], Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetRenderItemGpuDriven(m_Render, capture.m_Items[i], i == 0);
+        dmRender::Enable(m_Render, capture.m_Items[i], true);
+    }
+
+    dmRender::SubmitRenderListDispatch(m_Render, dispatch);
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+    ASSERT_EQ(1u, capture.m_Batches);
+    ASSERT_EQ(0u, capture.m_GpuItems);
+    ASSERT_EQ(2u, capture.m_CpuItems);
+    ASSERT_FALSE(capture.m_MixedBatch);
+
+    dmRender::DeleteRenderItem(m_Render, capture.m_Items[0]);
+    dmRender::DeleteRenderItem(m_Render, capture.m_Items[1]);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
 
 // An empty indirect draw must not displace the only visible mesh.
@@ -729,13 +764,15 @@ TEST_F(GpuIndirectTest, InterleavedBatchVisibility)
     dmRender::SetBoundingSphere(m_Render, items[2], Point3(0, 0, 0), 0.1f);
     BeginPreparedFrame(m_Render, dispatch, 0);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
-    ASSERT_EQ(3u, capture.m_GpuItems);
-    ASSERT_EQ(4u, capture.m_Count);
-    ASSERT_EQ(4u, capture.m_Batches);
+    ASSERT_EQ(0u, capture.m_GpuItems);
+    ASSERT_EQ(3u, capture.m_Count);
+    ASSERT_EQ(3u, capture.m_Batches);
+    ASSERT_EQ(0u, capture.m_Ids[0]);
+    ASSERT_EQ(2u, capture.m_Ids[1]);
+    ASSERT_EQ(3u, capture.m_Ids[2]);
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
     {
-        ASSERT_EQ(i, capture.m_Ids[i]);
         dmRender::DeleteRenderItem(m_Render, items[i]);
     }
 
@@ -1060,6 +1097,201 @@ TEST_F(GpuIndirectTest, RendererOwnedBatchBuffers)
 
     dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
 }
+
+// A caller's compatible or incompatible uniform buffer at the culling program's
+// constants binding must neither change visibility nor be lost after compaction.
+TEST_F(GpuIndirectTest, CullingRestoresUniformBinding)
+{
+    dmGraphics::UniformBufferBindingInfo constants = {};
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(m_Render->m_GpuCullingContext.m_Program, dmHashString64("Constants"), &constants));
+    ASSERT_EQ(0u, constants.m_Set);
+    ASSERT_EQ(5u, constants.m_Binding);
+
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
+    uint32_t slot = (uint32_t)item;
+    dmRender::SetBoundingOBB(m_Render, item, Vector3(-0.1f), Vector3(0.1f));
+    dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+    dmRender::Enable(m_Render, item, true);
+
+    dmRender::RenderObject object;
+    object.Init();
+    object.m_VertexCount = 3;
+    object.m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
+    dmArray<uint8_t> zeros;
+    zeros.SetCapacity(constants.m_Size);
+    zeros.SetSize(constants.m_Size);
+    memset(zeros.Begin(), 0, zeros.Size());
+
+    for (uint32_t layout = 0; layout < 2; ++layout)
+    {
+        dmGraphics::UniformBufferLayout bound_layout = layout ? constants.m_Layout ^ 1u : constants.m_Layout;
+        dmGraphics::HUniformBuffer application_buffer = dmGraphics::NewUniformBuffer(m_Graphics, bound_layout, constants.m_Size);
+        ASSERT_NE((dmGraphics::HUniformBuffer)0, application_buffer);
+        dmGraphics::SetUniformBuffer(m_Graphics, application_buffer, 0, zeros.Size(), zeros.Begin());
+        dmGraphics::EnableUniformBuffer(m_Graphics, application_buffer, constants.m_Set, constants.m_Binding);
+
+        Matrix4 projection = Matrix4::orthographic(-1.0f - layout, 1.0f + layout, -1, 1, -1, 1);
+        dmIntersection::CreateFrustumFromMatrix(projection, true, 6, m_Render->m_GpuCullingContext.m_Frustum);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, WORLD_LAYOUT));
+        ASSERT_EQ(application_buffer, dmGraphics::GetBoundUniformBuffer(m_Graphics, constants.m_Set, constants.m_Binding));
+        dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+        ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+        uint32_t arguments[5] = {};
+        ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
+        ASSERT_EQ(1u, arguments[1]);
+
+        dmRender::ClearRenderObjects(m_Render);
+        dmGraphics::DisableUniformBuffer(m_Graphics, application_buffer);
+        dmGraphics::DeleteUniformBuffer(m_Graphics, application_buffer);
+    }
+
+    dmRender::DeleteRenderItem(m_Render, item);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
+// Rejected slot and argument writes must use CPU output for this draw, then
+// rebuild the GPU batch rather than accepting the CPU-side cached values.
+TEST_F(GpuIndirectTest, FailedBatchUploadsRetry)
+{
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem items[2];
+    uint32_t slots[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Render, dispatch, i);
+        slots[i] = (uint32_t)items[i];
+        dmRender::SetBoundingOBB(m_Render, items[i], Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetWorldTransform(m_Render, items[i], Matrix4::translation(Vector3(i ? 0.75f : 0.25f, 0, 0)));
+        dmRender::SetRenderItemGpuDriven(m_Render, items[i], true);
+        dmRender::Enable(m_Render, items[i], true);
+    }
+
+    dmRender::RenderObject object;
+    object.Init();
+    object.m_VertexCount = 3;
+    object.m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots, 2, WORLD_LAYOUT));
+    dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+    uint32_t arguments[5] = {};
+    ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
+    dmRender::ClearRenderObjects(m_Render);
+
+    dmGraphics::DeleteStorageBuffer(m_Graphics, batch->m_SlotBuffer);
+    batch->m_SlotBuffer = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(uint32_t), 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    ASSERT_NE((dmGraphics::HStorageBuffer)0, batch->m_SlotBuffer);
+    uint32_t reversed[2] = { slots[1], slots[0] };
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, reversed, 2, WORLD_LAYOUT));
+    ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
+    ASSERT_EQ(2u, object.m_InstanceCount);
+    dmRender::ClearRenderObjects(m_Render);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, reversed, 2, WORLD_LAYOUT));
+    batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+    Matrix4 actual;
+    ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, sizeof(actual), &actual));
+    ASSERT_EQ(0.75f, actual.getTranslation().getX());
+    dmRender::ClearRenderObjects(m_Render);
+
+    dmGraphics::DeleteStorageBuffer(m_Graphics, batch->m_ArgumentBuffer);
+    batch->m_ArgumentBuffer = dmGraphics::NewStorageBuffer(m_Graphics, sizeof(uint32_t), 0, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    ASSERT_NE((dmGraphics::HStorageBuffer)0, batch->m_ArgumentBuffer);
+    object.m_VertexCount = 6;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, reversed, 2, WORLD_LAYOUT));
+    ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
+    ASSERT_EQ(2u, object.m_InstanceCount);
+    dmRender::ClearRenderObjects(m_Render);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, reversed, 2, WORLD_LAYOUT));
+    batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+    ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
+    ASSERT_EQ(6u, arguments[0]);
+    ASSERT_EQ(2u, arguments[1]);
+
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+
+#if defined(DM_TEST_GPU_VULKAN)
+// A failed staging upload must draw through the CPU and retain dirty transforms
+// so the next batch retries instead of reusing stale GPU output.
+TEST_F(GpuIndirectTest, FailedVulkanWorldUploadRetries)
+{
+    const uint32_t count = 1025;
+    dmArray<dmRender::HRenderItem> items;
+    dmArray<uint32_t> slots;
+    items.SetCapacity(count);
+    slots.SetCapacity(count);
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    for (uint32_t i = 0; i < count - 1; ++i)
+    {
+        dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, i);
+        items.Push(item);
+        slots.Push((uint32_t)item);
+        dmRender::SetBoundingOBB(m_Render, item, Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+        dmRender::Enable(m_Render, item, true);
+    }
+
+    dmRender::RenderObject object;
+    object.Init();
+    object.m_VertexCount = 3;
+    object.m_IndexType = dmGraphics::TYPE_UNSIGNED_INT;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots.Begin(), count - 1, WORLD_LAYOUT));
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
+    dmRender::ClearRenderObjects(m_Render);
+
+    dmRender::HRenderItem last = dmRender::NewRenderItem(m_Render, dispatch, count - 1);
+    items.Push(last);
+    slots.Push((uint32_t)last);
+    dmRender::SetBoundingOBB(m_Render, last, Vector3(-0.1f), Vector3(0.1f));
+    dmRender::SetRenderItemGpuDriven(m_Render, last, true);
+    dmRender::Enable(m_Render, last, true);
+
+    for (uint32_t i = 0; i < count - 1; ++i)
+    {
+        if (i != 1)
+        {
+            dmRender::SetWorldTransform(m_Render, items[i], Matrix4::translation(Vector3(0.25f, 0, 0)));
+        }
+    }
+
+    g_FailedMemoryMappings = 0;
+    g_FailVulkanMemoryMapping = true;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots.Begin(), count, WORLD_LAYOUT));
+    ASSERT_EQ(1u, g_FailedMemoryMappings);
+    ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Render->m_GpuCullingContext.GetRenderBatch(0));
+    ASSERT_EQ(count, object.m_InstanceCount);
+    ASSERT_EQ(count - 1, m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Size());
+
+    dmRender::ClearRenderObjects(m_Render);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, slots.Begin(), count, WORLD_LAYOUT));
+    dmRender::HGpuRenderBatch batch = m_Render->m_GpuCullingContext.GetRenderBatch(0);
+    ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+    ASSERT_TRUE(m_Render->m_GpuCullingContext.m_DirtyWorldSlots.Empty());
+    Matrix4 actual;
+    ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, sizeof(actual), &actual));
+    ASSERT_EQ(0.25f, actual.getTranslation().getX());
+    ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, sizeof(actual), sizeof(actual), &actual));
+    ASSERT_EQ(0.0f, actual.getTranslation().getX());
+    ASSERT_EQ(1.0f, actual.getElem(0, 0));
+    ASSERT_EQ(1.0f, actual.getElem(3, 3));
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Render, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+}
+#endif
 
 // A growing batch must reserve output capacity and reuse it for the next draw.
 TEST_F(GpuIndirectTest, GrowBatchOutputCapacity)
