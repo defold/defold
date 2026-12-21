@@ -5820,8 +5820,8 @@ namespace dmGraphics
                 return RESULT_NOT_SUPPORTED;
             }
             if (params.m_MipMap >= source_texture->mipmapLevelCount() ||
-                params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)source_texture->width() >> params.m_MipMap) ||
-                params.m_Y + params.m_Height > dmMath::Max(1u, (uint32_t)source_texture->height() >> params.m_MipMap))
+                (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)source_texture->width() >> params.m_MipMap) ||
+                (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, (uint32_t)source_texture->height() >> params.m_MipMap))
             {
                 return RESULT_INVALID_ARGUMENT;
             }

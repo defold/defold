@@ -64,6 +64,29 @@ namespace dmGraphics
      */
     typedef uint64_t HRenderTarget;
 
+    /*# Window backbuffer
+     * Selects the window in the five-argument overload of `GetRenderTargetTexture`.
+     * Only `BUFFER_TYPE_COLOR0_BIT` is available.
+     * @constant
+     * @name DM_RENDER_TARGET_BACKBUFFER
+     */
+    static const HRenderTarget DM_RENDER_TARGET_BACKBUFFER = 0;
+
+    /*# Currently bound render target
+     * Selects the active target when the five-argument overload of `GetRenderTargetTexture` is called.
+     * @constant
+     * @name DM_RENDER_TARGET_CURRENTLY_BOUND
+     */
+    static const HRenderTarget DM_RENDER_TARGET_CURRENTLY_BOUND = ~(HRenderTarget)0;
+
+    /*# Virtual texture for the window backbuffer
+     * Use only with `GetTextureInfo` and `ReadTexture`. The handle refers to the current
+     * window image, including after a resize. Do not bind, modify or delete it.
+     * @constant
+     * @name DM_TEXTURE_BACKBUFFER
+     */
+    static const HTexture DM_TEXTURE_BACKBUFFER = 1ULL << 53; // Outside the range of asset handles.
+
     /*#
      * Program handle
      * @typedef
@@ -237,7 +260,7 @@ namespace dmGraphics
      * @member TEXTURE_FORMAT_R32F                 Full 32-bit float single channel
      * @member TEXTURE_FORMAT_RG32F                Full 32-bit float two channels
      * @member TEXTURE_FORMAT_RGBA32UI             32-bit unsigned integer RGBA
-     * @member TEXTURE_FORMAT_BGRA8U               Internal: 32-bit BGRA layout
+     * @member TEXTURE_FORMAT_BGRA8U               32-bit BGRA layout used for backbuffer readback
      * @member TEXTURE_FORMAT_R32UI                32-bit unsigned integer single channel
      * @member TEXTURE_FORMAT_RGBA_ASTC_5X4        ASTC 5x4 block compression
      * @member TEXTURE_FORMAT_RGBA_ASTC_5X5        ASTC 5x5 block compression
@@ -944,6 +967,91 @@ namespace dmGraphics
         uint8_t     m_UsageHintBits;
     };
 
+    /*# Texture metadata
+     * Describes the base mip level. Query the render target's sample count separately
+     * with `GetRenderTargetSampleCount` when reading a resolved attachment.
+     * @struct
+     * @name TextureInfo
+     * @member m_Type [type:dmGraphics::TextureType] Texture type
+     * @member m_Format [type:dmGraphics::TextureFormat] Pixel format returned by a successful read
+     * @member m_UsageHintFlags [type:uint32_t] Texture usage flags
+     * @member m_Width [type:uint16_t] Width in pixels
+     * @member m_Height [type:uint16_t] Height in pixels
+     * @member m_Depth [type:uint16_t] Number of depth slices in a 3D texture
+     * @member m_PageCount [type:uint16_t] Number of layers in an array texture
+     * @member m_MipMapCount [type:uint8_t] Number of mip levels, including the base level
+     */
+    struct TextureInfo
+    {
+        TextureType   m_Type;
+        TextureFormat m_Format;
+        uint32_t      m_UsageHintFlags;
+        uint16_t      m_Width;
+        uint16_t      m_Height;
+        uint16_t      m_Depth;
+        uint16_t      m_PageCount;
+        uint8_t       m_MipMapCount;
+    };
+
+    /*# Origin for both the read region and the first row in the output buffer
+     * @enum
+     * @name ReadbackOrigin
+     * @member READBACK_ORIGIN_TEXTURE Follow upload order. For rendered images, row zero is the bottom row.
+     * @member READBACK_ORIGIN_TOP_LEFT Measure Y from the top and return the top row first.
+     */
+    enum ReadbackOrigin : uint8_t
+    {
+        READBACK_ORIGIN_TEXTURE,
+        READBACK_ORIGIN_TOP_LEFT,
+    };
+
+    /*# Region to read with `ReadTexture`
+     * Coordinates are relative to the selected mip level. By default the entire
+     * first image of the base level is read. Leave unused fields at their defaults.
+     * @struct
+     * @name ReadbackParams
+     * @member m_CubeMapFace [type:dmGraphics::CubeMapFace] Cubemap face, defaults to `CUBEMAP_FACE_POSITIVE_X`
+     * @member m_X [type:uint16_t] First column, defaults to zero
+     * @member m_Y [type:uint16_t] First row relative to `m_Origin`, defaults to zero
+     * @member m_Z [type:uint16_t] First 3D depth slice, defaults to zero
+     * @member m_Width [type:uint16_t] Width in pixels. Zero reads to the right edge.
+     * @member m_Height [type:uint16_t] Height in pixels. Zero reads all remaining rows.
+     * @member m_Depth [type:uint16_t] Number of 3D depth slices, defaults to one
+     * @member m_Slice [type:uint16_t] First array layer, defaults to zero
+     * @member m_LayerCount [type:uint16_t] Number of array layers, defaults to one
+     * @member m_MipMap [type:uint8_t] Mip level, defaults to zero
+     * @member m_Origin [type:dmGraphics::ReadbackOrigin] Row origin, defaults to `READBACK_ORIGIN_TEXTURE`
+     */
+    struct ReadbackParams
+    {
+        ReadbackParams()
+        : m_CubeMapFace(CUBEMAP_FACE_POSITIVE_X)
+        , m_X(0)
+        , m_Y(0)
+        , m_Z(0)
+        , m_Width(0)
+        , m_Height(0)
+        , m_Depth(1)
+        , m_Slice(0)
+        , m_LayerCount(1)
+        , m_MipMap(0)
+        , m_Origin(READBACK_ORIGIN_TEXTURE)
+        {
+        }
+
+        CubeMapFace    m_CubeMapFace;
+        uint16_t       m_X;
+        uint16_t       m_Y;
+        uint16_t       m_Z;
+        uint16_t       m_Width;
+        uint16_t       m_Height;
+        uint16_t       m_Depth;
+        uint16_t       m_Slice;
+        uint16_t       m_LayerCount;
+        uint8_t        m_MipMap;
+        ReadbackOrigin m_Origin;
+    };
+
     /*#
      * Texture update parameters.
      *
@@ -1277,6 +1385,56 @@ namespace dmGraphics
      * @return extension [type:const char*] the extension. 0 if index was out of bounds
      */
     const char* GetSupportedExtension(HContext context, uint32_t index);
+
+    /*# Get texture metadata
+     * The virtual backbuffer reports the current window dimensions and `TEXTURE_FORMAT_BGRA8U`.
+     * A successful query does not guarantee that the adapter supports reading this texture.
+     * @name GetTextureInfo
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param texture [type:dmGraphics::HTexture] Texture handle or `DM_TEXTURE_BACKBUFFER`
+     * @param info_out [type:dmGraphics::TextureInfo*] Receives a copy of the metadata on success
+     * @return result [type:dmGraphics::Result] `RESULT_OK` on success or an error code
+     */
+    Result GetTextureInfo(HContext context, HTexture texture, TextureInfo* info_out);
+
+    /*# Get texture metadata by value
+     * @name GetTextureInfo
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param texture [type:dmGraphics::HTexture] Texture handle or `DM_TEXTURE_BACKBUFFER`
+     * @return info [type:dmGraphics::TextureInfo] Texture metadata with zero dimensions on failure
+     */
+    TextureInfo GetTextureInfo(HContext context, HTexture texture);
+
+    /*# Synchronously read pixels from a texture
+     * Call on the graphics thread between `BeginFrame` and `Flip`. The call waits for
+     * preceding GPU writes and can stall rendering. Read an attachment during its
+     * active pass or preserve it with `ATTACHMENT_OP_STORE` for later reads.
+     * Discarded and uninitialized pixels have undefined values.
+     *
+     * Pixels use the format reported by `GetTextureInfo`, with tightly packed rows
+     * and slices in increasing index order. The backbuffer returns BGRA8.
+     * Compressed, memoryless, depth and stencil textures are unsupported.
+     * Other formats and backbuffer availability depend on the adapter and surface.
+     * @name ReadTexture
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param texture [type:dmGraphics::HTexture] Texture handle or `DM_TEXTURE_BACKBUFFER`
+     * @param params [type:dmGraphics::ReadbackParams] Region, subresource and row origin
+     * @param buffer [type:void*] Destination for the requested pixels
+     * @param buffer_size [type:uint32_t] Capacity in bytes for all requested rows and slices
+     * @return result [type:dmGraphics::Result] `RESULT_OK`, `RESULT_INVALID_ARGUMENT`, `RESULT_BUFFER_TOO_SMALL`, `RESULT_NOT_SUPPORTED` or `RESULT_ERROR`
+     * @examples
+     *
+     * Read the top-left pixel of the window without changing the bound render target.
+     *
+     * ```cpp
+     * dmGraphics::ReadbackParams params;
+     * params.m_Width = params.m_Height = 1;
+     * params.m_Origin = dmGraphics::READBACK_ORIGIN_TOP_LEFT;
+     * uint8_t bgra[4];
+     * dmGraphics::Result result = dmGraphics::ReadTexture(context, dmGraphics::DM_TEXTURE_BACKBUFFER, params, bgra, sizeof(bgra));
+     * ```
+     */
+    Result ReadTexture(HContext context, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t buffer_size);
 
     /*#
      * Read the current render target's first color attachment (or the backbuffer).
@@ -1732,7 +1890,22 @@ namespace dmGraphics
      */
     void SetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params);
 
-    /*#
+    /*# Get a color attachment and its selected cubemap face for readback
+     * Returns the resolve texture for a multisampled attachment. The target owns
+     * the returned texture. Pass `&params.m_CubeMapFace` as `face_out` to read
+     * the selected face with `ReadTexture`.
+     * @name GetRenderTargetTexture
+     * @param context [type:dmGraphics::HContext] Graphics context
+     * @param render_target [type:dmGraphics::HRenderTarget] Target handle, `DM_RENDER_TARGET_CURRENTLY_BOUND` or `DM_RENDER_TARGET_BACKBUFFER`
+     * @param attachment [type:dmGraphics::BufferType] One color attachment, such as `BUFFER_TYPE_COLOR0_BIT`
+     * @param texture_out [type:dmGraphics::HTexture*] Receives the attachment texture or `DM_TEXTURE_BACKBUFFER` on success
+     * @param face_out [type:dmGraphics::CubeMapFace*] Receives the selected face or `CUBEMAP_FACE_POSITIVE_X` for a non-cubemap. Pass zero to ignore.
+     * @return result [type:dmGraphics::Result] `RESULT_OK`, `RESULT_INVALID_ARGUMENT` or `RESULT_NOT_SUPPORTED`
+     */
+    Result GetRenderTargetTexture(HContext context, HRenderTarget render_target, BufferType attachment, HTexture* texture_out, CubeMapFace* face_out);
+
+    /*# Get an attachment texture from an explicit render target
+     * Use the five-argument overload to select the currently bound target or backbuffer.
      * @name GetRenderTargetTexture
      * @param context [type:dmGraphics::HContext] Graphics context
      * @param render_target [type:dmGraphics::HRenderTarget]

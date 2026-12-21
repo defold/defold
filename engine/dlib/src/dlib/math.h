@@ -36,6 +36,10 @@ namespace dmMath
 #define DM_RAND_MAX (0x7fff)
 #define DM_RAND_MAX_RECIP (0.000030518509476f)
 
+    /**
+     * Pack a float into the 16-bit half-float representation shared by texture
+     * conversion and pixel readback. The returned bits are in host byte order.
+     */
     static inline uint16_t FloatToHalf(float value)
     {
         uint32_t bits;

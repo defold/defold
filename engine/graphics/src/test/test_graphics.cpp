@@ -3093,6 +3093,28 @@ TEST(Graphics, WindowlessBackbufferInfo)
     uint8_t bytes[4] = { 11 };
     ASSERT_EQ(RESULT_NOT_SUPPORTED, ReadTexture(&context, texture, ReadbackParams(), bytes, sizeof(bytes)));
     ASSERT_EQ(11, bytes[0]);
+
+    context.m_Width = UINT16_MAX;
+    ASSERT_EQ(RESULT_OK, GetTextureInfo(&context, texture, &info));
+    ASSERT_EQ(UINT16_MAX, info.m_Width);
+    context.m_Width++;
+    ASSERT_EQ(RESULT_NOT_SUPPORTED, GetTextureInfo(&context, texture, &info));
+    ASSERT_EQ(0u, GetTextureInfo(&context, texture).m_Width);
+}
+
+// Legacy coordinates and sizes must not wrap into a valid 16-bit readback region.
+TEST_F(dmGraphicsTest, ReadPixelsRejectsOversizedRegions)
+{
+    using namespace dmGraphics;
+    const uint32_t overflow = UINT16_MAX + 1u;
+    uint32_t pixel = 123;
+    ReadPixels(m_Context, overflow, 0, 1, 1, &pixel, sizeof(pixel));
+    ReadPixels(m_Context, 0, overflow, 1, 1, &pixel, sizeof(pixel));
+    ReadPixels(m_Context, 0, 0, overflow + 1, 1, &pixel, sizeof(pixel));
+    ReadPixels(m_Context, 0, 0, 1, overflow + 1, &pixel, sizeof(pixel));
+    ASSERT_EQ(123u, pixel);
+    ReadPixels(m_Context, 0, 0, 1, 1, &pixel, sizeof(pixel));
+    ASSERT_EQ(0u, pixel);
 }
 
 // The readback alias must never escape as a native texture or reach a texture mutation.
@@ -3177,6 +3199,10 @@ TEST_F(dmGraphicsTest, ReadbackLargeArray)
     ASSERT_EQ(2048u, GetTextureInfo(m_Context, texture).m_PageCount);
     ASSERT_EQ(2048u, GetTexturePageCount(texture));
     ReadbackParams region;
+    region.m_LayerCount = 2048;
+    uint8_t all_layers[sizeof(pixels)];
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, all_layers, sizeof(all_layers)));
+    ASSERT_EQ(0, memcmp(pixels, all_layers, sizeof(pixels)));
     region.m_Slice = 2046;
     region.m_LayerCount = 2;
     uint8_t result[8] = {};
@@ -3218,10 +3244,10 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     ASSERT_EQ(data[5], result[3]);
 
     ReadbackParams invalid[9];
-    invalid[0].m_X = 0xffffffffu;
+    invalid[0].m_X = UINT16_MAX;
     invalid[1].m_Y = 2;
     invalid[2].m_MipMap = 1;
-    invalid[3].m_Width = 0xffffffffu;
+    invalid[3].m_Width = UINT16_MAX;
     invalid[4].m_Depth = 2;
     invalid[5].m_LayerCount = 0;
     invalid[6].m_Slice = 1;

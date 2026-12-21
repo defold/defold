@@ -18,7 +18,7 @@
 #include <dmsdk/dlib/dstrings.h>
 #include <dmsdk/dlib/thread.h>
 #include <dmsdk/dlib/time.h>
-#include <graphics/graphics.h>
+#include <dmsdk/graphics/graphics.h>
 #include <wels/codec_api.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -376,7 +376,8 @@ namespace dmRecord
         {
             Fail(recording, "recording requires a framebuffer of at least 16x16 pixels");
         }
-        else if ((uint64_t)recording->m_CaptureWidth * recording->m_CaptureHeight > MAX_CAPTURE_PIXELS)
+        else if (recording->m_CaptureWidth > UINT16_MAX || recording->m_CaptureHeight > UINT16_MAX ||
+                 (uint64_t)recording->m_CaptureWidth * recording->m_CaptureHeight > MAX_CAPTURE_PIXELS)
         {
             Fail(recording, "framebuffer exceeds the recording readback size limit");
         }
@@ -508,9 +509,9 @@ namespace dmRecord
         frame->m_Time = now;
         dmGraphics::ReadbackParams params;
         params.m_Origin = dmGraphics::READBACK_ORIGIN_TOP_LEFT;
-        params.m_Width = width;
-        params.m_Height = height;
-        params.m_Y = recording->m_CaptureHeight - height; // Preserve the bottom-aligned I420 crop.
+        params.m_Width = (uint16_t)width;
+        params.m_Height = (uint16_t)height;
+        params.m_Y = (uint16_t)(recording->m_CaptureHeight - height); // Preserve the bottom-aligned I420 crop.
         if (dmGraphics::ReadTexture(recording->m_Context, dmGraphics::DM_TEXTURE_BACKBUFFER, params, frame->m_Pixels, bytes) != dmGraphics::RESULT_OK)
         {
             Fail(recording, "failed to read the recording backbuffer");

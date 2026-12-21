@@ -5675,8 +5675,8 @@ namespace dmGraphics
         const bool volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         if (desc.SampleDesc.Count != 1 || params.m_MipMap >= desc.MipLevels ||
             (!volume && params.m_Slice + params.m_LayerCount > desc.DepthOrArraySize) ||
-            params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)desc.Width >> params.m_MipMap) ||
-            params.m_Y + params.m_Height > dmMath::Max(1u, desc.Height >> params.m_MipMap))
+            (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)desc.Width >> params.m_MipMap) ||
+            (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, desc.Height >> params.m_MipMap))
         {
             return RESULT_NOT_SUPPORTED;
         }
@@ -5743,8 +5743,8 @@ namespace dmGraphics
         }
 
         const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
-        D3D12_BOX box = { params.m_X, params.m_Y, params.m_Z, params.m_X + params.m_Width,
-                          params.m_Y + params.m_Height, params.m_Z + params.m_Depth };
+        D3D12_BOX box = { params.m_X, params.m_Y, params.m_Z, (UINT)params.m_X + params.m_Width,
+                          (UINT)params.m_Y + params.m_Height, (UINT)params.m_Z + params.m_Depth };
         for (uint32_t i = 0; i < params.m_LayerCount; ++i)
         {
             const UINT subresource = first + i * desc.MipLevels;

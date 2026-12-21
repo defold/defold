@@ -3051,11 +3051,17 @@ namespace dmGraphics
         if (texture == DM_TEXTURE_BACKBUFFER)
         {
             // The window can resize or rotate its swapchain image between reads.
+            const uint32_t width = context->m_Window ? GetWindowWidth(context) : context->m_Width;
+            const uint32_t height = context->m_Window ? GetWindowHeight(context) : context->m_Height;
+            if (width > UINT16_MAX || height > UINT16_MAX)
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
             TextureInfo info = {};
             info.m_Type        = TEXTURE_TYPE_2D;
             info.m_Format      = TEXTURE_FORMAT_BGRA8U;
-            info.m_Width       = context->m_Window ? GetWindowWidth(context) : context->m_Width;
-            info.m_Height      = context->m_Window ? GetWindowHeight(context) : context->m_Height;
+            info.m_Width       = (uint16_t)width;
+            info.m_Height      = (uint16_t)height;
             info.m_Depth       = 1;
             info.m_MipMapCount = 1;
             info.m_PageCount   = 1;
@@ -3991,11 +3997,11 @@ namespace dmGraphics
         }
         if (!p.m_Width)
         {
-            p.m_Width = w - p.m_X;
+            p.m_Width = (uint16_t)(w - p.m_X);
         }
         if (!p.m_Height)
         {
-            p.m_Height = h - p.m_Y;
+            p.m_Height = (uint16_t)(h - p.m_Y);
         }
 
         if (IsTextureFormatCompressed(info.m_Format) || info.m_Format == TEXTURE_FORMAT_DEPTH || info.m_Format == TEXTURE_FORMAT_STENCIL ||
@@ -4013,7 +4019,7 @@ namespace dmGraphics
 
         if (cube)
         {
-            p.m_Slice = (uint32_t)p.m_CubeMapFace;
+            p.m_Slice = (uint16_t)p.m_CubeMapFace;
         }
         return RESULT_OK;
     }
@@ -4055,14 +4061,16 @@ namespace dmGraphics
         if (read.m_FlipRows)
         {
             const uint32_t height = dmMath::Max(1u, (uint32_t)info.m_Height >> params.m_MipMap);
-            read.m_Params.m_Y = height - params.m_Y - read.m_Params.m_Height;
+            read.m_Params.m_Y = (uint16_t)(height - params.m_Y - read.m_Params.m_Height);
         }
+
         return g_functions.m_ReadbackPixels(context, read, buffer);
     }
 
     void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
     {
-        if (x < 0 || y < 0 || !width || !height)
+        // Reject out-of-range values before narrowing the legacy arguments to ReadbackParams.
+        if (x < 0 || y < 0 || !width || !height || x > UINT16_MAX || y > UINT16_MAX || width > UINT16_MAX || height > UINT16_MAX)
         {
             return;
         }
@@ -4080,17 +4088,18 @@ namespace dmGraphics
         {
             read.m_Texture = 0;
         }
-        read.m_Params.m_X = x;
-        read.m_Params.m_Y = y;
-        read.m_Params.m_Width = width;
-        read.m_Params.m_Height = height;
+
+        read.m_Params.m_X = (uint16_t)x;
+        read.m_Params.m_Y = (uint16_t)y;
+        read.m_Params.m_Width = (uint16_t)width;
+        read.m_Params.m_Height = (uint16_t)height;
         if (PrepareReadback(info, read, buffer, buffer_size) != RESULT_OK)
         {
             return;
         }
         if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_NULL)
         {
-            memset(buffer, 0, read.m_RowSize * height);
+            memset(buffer, 0, read.m_RowSize * read.m_Params.m_Height);
             return;
         }
 
@@ -4099,8 +4108,9 @@ namespace dmGraphics
         read.m_FlipRows = IsOpenGLAdapter();
         if (!read.m_FlipRows)
         {
-            read.m_Params.m_Y = info.m_Height - y - height;
+            read.m_Params.m_Y = (uint16_t)(info.m_Height - y - height);
         }
+
         g_functions.m_ReadbackPixels(context, read, buffer);
     }
 

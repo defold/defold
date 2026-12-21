@@ -15,7 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <dmsdk/dlib/time.h>
-#include <graphics/graphics.h>
+#include <dmsdk/graphics/graphics.h>
 #include <wels/codec_api.h>
 #include <minimp4.h>
 #include <stdio.h>
@@ -423,6 +423,20 @@ TEST_F(LinuxRecordingTest, OversizedOutputFails)
     status = Complete();
     ASSERT_FALSE(status.m_Active);
     ASSERT_NE(0, status.m_Failure[0]);
+}
+
+// A narrow framebuffer can fit the pixel budget but exceed the readback coordinate range.
+TEST_F(LinuxRecordingTest, ReadbackWidthOverflowFails)
+{
+    g_Width = UINT16_MAX + 1u;
+    g_Height = 16;
+    dmRecord::StartParams params = Params();
+    dmRecord::Status status;
+    ASSERT_TRUE(dmRecord::Start(&params, &status));
+    status = Complete();
+    ASSERT_FALSE(status.m_Active);
+    ASSERT_STREQ("framebuffer exceeds the recording readback size limit", status.m_Failure);
+    ASSERT_EQ(0U, g_Reads);
 }
 
 // A native framebuffer below the encoder minimum fails instead of being silently enlarged.

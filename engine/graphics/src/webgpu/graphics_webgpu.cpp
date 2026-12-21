@@ -4884,8 +4884,8 @@ static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read,
     }
 
     if (params.m_MipMap >= wgpuTextureGetMipLevelCount(texture->m_Texture) ||
-        params.m_X + params.m_Width > dmMath::Max(1u, wgpuTextureGetWidth(texture->m_Texture) >> params.m_MipMap) ||
-        params.m_Y + params.m_Height > dmMath::Max(1u, wgpuTextureGetHeight(texture->m_Texture) >> params.m_MipMap))
+        (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, wgpuTextureGetWidth(texture->m_Texture) >> params.m_MipMap) ||
+        (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, wgpuTextureGetHeight(texture->m_Texture) >> params.m_MipMap))
     {
         return RESULT_INVALID_ARGUMENT;
     }
