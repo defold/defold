@@ -379,6 +379,20 @@ TEST_F(WebGPUDeviceLossTest, LostDeviceIsReplaced)
     ASSERT_EQ(dmGraphics::CONTEXT_EVENT_NONE, WebGPUPollContextEvent(m_GraphicsContext));
 }
 
+// A validation error of the lost device isn't reported for its replacement. Guards against every
+// frame after a restore logging a validation failure when graphics calls are verified.
+TEST_F(WebGPUDeviceLossTest, ValidationErrorEndsWithTheDevice)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    m_Context->m_HasValidationError = 1;
+    LoseAndRestoreDevice();
+    ASSERT_EQ(0u, (uint32_t)m_Context->m_HasValidationError);
+}
+
 // Render targets are recreated with the graphics handles, the stale program and texture are
 // skipped or replaced by a default texture until the resource reload recreates them, and the
 // result draws without validation errors on the new device. Guards against binding objects of

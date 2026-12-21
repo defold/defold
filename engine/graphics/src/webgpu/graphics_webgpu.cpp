@@ -6534,6 +6534,7 @@ static void WebGPURestoreDevice(WebGPUContext* context, WebGPUDeviceRequest* req
     wgpuDeviceRelease(context->m_Device);
     wgpuAdapterRelease(context->m_Adapter);
 
+    context->m_HasValidationError = 0;
     WebGPUSetDevice(context, request);
     WebGPUCreateDefaultTextures(context);
     context->m_SurfaceNeedsConfigure = 1;
