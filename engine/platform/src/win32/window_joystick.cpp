@@ -735,7 +735,9 @@ namespace dmPlatform
                 if (previous && previous->m_Confirmed && previous->m_Product == product)
                 {
                     const XInputUser& current = users[previous - g_Joysticks.m_Aliases];
-                    connected_only |= current.m_Slot >= 0 && CanMatch(current, product);
+                    // The previous owner may already hold another interface of this model.
+                    DWORD id = KnownProduct(current);
+                    connected_only |= current.m_Slot >= 0 && (!id || id == product);
                 }
 
                 XInputUser* owner = FindFilteredOwner(users, product, connected_only);

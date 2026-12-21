@@ -672,12 +672,12 @@ struct Win32JoystickHandoff : public jc_test_base_class
         dmPlatform::DeleteWindow(m_Window);
         g_Connected[0] = g_Connected[1] = g_Connected[2] = g_Connected[3] = false;
         g_State[0] = g_State[1] = g_State[2] = g_State[3] = XINPUT_STATE();
-        g_StateResult[0] = g_StateResult[3] = ERROR_SUCCESS;
+        g_StateResult[0] = g_StateResult[1] = g_StateResult[3] = ERROR_SUCCESS;
         g_ExtendedAvailable = true;
         g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
         g_DirectProducts[0] = g_DirectProducts[1] = 0x028e;
         g_DirectProducts[2] = g_DirectProducts[3] = 0;
-        g_XInputProduct[0] = g_XInputProduct[2] = 0;
+        g_XInputProduct[0] = g_XInputProduct[1] = g_XInputProduct[2] = 0;
         g_XInputProduct[3] = 0x028e;
         g_RawInputDeviceCount = 0;
         g_DirectInput = 0;
@@ -805,7 +805,7 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     }
 
-    void CheckThirdPadAfterHandoff(bool path_first)
+    void CheckThirdPadAfterHandoff(bool path_first, bool pending_user)
     {
         g_DirectButtonCount = 3;
         g_DirectProducts[2] = g_DirectProducts[0];
@@ -825,6 +825,13 @@ struct Win32JoystickHandoff : public jc_test_base_class
         CheckIdenticalPadInputs(true);
 
         g_RawInputDeviceCount = 4;
+        if (pending_user)
+        {
+            g_Connected[1] = true;
+            g_XInputProduct[1] = g_DirectProducts[2];
+            g_StateResult[1] = ERROR_DEVICE_NOT_CONNECTED;
+        }
+
         dmPlatform::Win32JoysticksChanged();
         if (path_first)
         {
@@ -1518,21 +1525,29 @@ TEST_F(Win32JoystickHandoff, NewInterfaceBeforePairedController)
 // A third identical pad must not displace a player just handed over from DirectInput to XInput.
 TEST_F(Win32JoystickHandoff, ThirdPadAfterHandoff)
 {
-    CheckThirdPadAfterHandoff(false);
+    CheckThirdPadAfterHandoff(false, false);
 }
 
 // Reordering existing interfaces when a third path arrives must not disconnect either player.
 TEST_F(Win32JoystickHandoff, ThirdPathAfterHandoffInReverseOrder)
 {
     g_ReverseDirectOrder = true;
-    CheckThirdPadAfterHandoff(true);
+    CheckThirdPadAfterHandoff(true, false);
 }
 
 // Without hardware IDs, XInput users can be matched to the existing interfaces in either order.
 TEST_F(Win32JoystickHandoff, ThirdPathAfterHandoffWithoutHardwareIds)
 {
     g_ExtendedAvailable = false;
-    CheckThirdPadAfterHandoff(true);
+    CheckThirdPadAfterHandoff(true, false);
+}
+
+// A third user with only a product ID must not take either of the two reordered interfaces.
+TEST_F(Win32JoystickHandoff, ThirdPathWithPendingUserInReverseOrder)
+{
+    g_XInputProduct[3] = 0;
+    g_ReverseDirectOrder = true;
+    CheckThirdPadAfterHandoff(true, true);
 }
 
 // Both DirectInput interfaces can be present at startup before the first pad reports XInput.
