@@ -239,15 +239,23 @@
                 (is (= 200 (:status (request! "/command/fetch-libraries" "POST" nil))))))
 
             (testing "Bob build and bundle"
-              (let [bundle-directory
+              ;; macOS defaults to a universal bundle, but local Bob builds
+              ;; may only include the host engine.
+              (let [host-platform (.getPair (Platform/getHostPlatform))
+
+                    bundle-directory
                     (fs/create-temp-directory! "headless-bundle")
 
                     response
-                    (request! "/bob" "POST" (json/write-str {:options {:platform (.getPair (Platform/getHostPlatform))
-                                                                       :archive true
-                                                                       :output "build/headless-bob"
-                                                                       :bundle-output (str bundle-directory)}
-                                                             :commands ["build" "bundle"]}))]
+                    (request! "/bob"
+                              "POST"
+                              (json/write-str
+                                {:options {:platform host-platform
+                                           :architectures host-platform
+                                           :archive true
+                                           :output "build/headless-bob"
+                                           :bundle-output (str bundle-directory)}
+                                 :commands ["build" "bundle"]}))]
                 (is (= 200 (:status response)) (:body response))
                 (is (.isFile (io/file directory "build/headless-bob/main.scriptc")))
                 (is (coll/not-empty (FileUtils/listFiles bundle-directory ^"[Ljava.lang.String;" (into-array String ["arcd"]) true))))
