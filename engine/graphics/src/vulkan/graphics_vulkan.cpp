@@ -7483,7 +7483,7 @@ namespace dmGraphics
         return context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D;
     }
 
-    static Result VulkanReadback(HContext _context, const Readback& read, void* buffer)
+    static Result VulkanReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
     {
         VulkanContext* context = (VulkanContext*) _context;
 
@@ -7491,7 +7491,7 @@ namespace dmGraphics
         // and present. Readback must include the draws recorded in this frame.
         if (!context->m_FrameBegun)
         {
-            dmLogError("VulkanReadback requires an active frame before Flip.");
+            dmLogError("VulkanReadbackPixels requires an active frame before Flip.");
             return RESULT_ERROR;
         }
 
@@ -7507,7 +7507,7 @@ namespace dmGraphics
         VulkanTexture* texture = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
         if (!texture)
         {
-            dmLogError("VulkanReadback: no color attachment to read");
+            dmLogError("VulkanReadbackPixels: no color attachment to read");
             return RESULT_NOT_SUPPORTED;
         }
 
@@ -7521,11 +7521,11 @@ namespace dmGraphics
 
         const TextureFormat storage_format = format == VK_FORMAT_R8G8B8A8_UNORM ? TEXTURE_FORMAT_RGBA :
                                              format == VK_FORMAT_B8G8R8A8_UNORM ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
-        const ReadbackLayout layout = GetReadbackLayout(read, storage_format);
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format);
         const VkDeviceSize readback_size = layout.m_BufferSize;
         if (readback_size > MAX_DEVICE_BUFFER_SIZE)
         {
-            dmLogError("VulkanReadback: readback region exceeds the device buffer size limit");
+            dmLogError("VulkanReadbackPixels: readback region exceeds the device buffer size limit");
             return RESULT_NOT_SUPPORTED;
         }
 
@@ -7535,7 +7535,7 @@ namespace dmGraphics
                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage_buffer);
         if (res != VK_SUCCESS)
         {
-            dmLogError("VulkanReadback: failed to allocate staging buffer (%s)", VkResultToStr(res));
+            dmLogError("VulkanReadbackPixels: failed to allocate staging buffer (%s)", VkResultToStr(res));
             return RESULT_ERROR;
         }
 
@@ -7546,7 +7546,7 @@ namespace dmGraphics
         if (res != VK_SUCCESS)
         {
             DestroyDeviceBufferAllocation(vk_device, &stage_buffer.m_Allocation);
-            dmLogError("VulkanReadback: failed to create fence (%s)", VkResultToStr(res));
+            dmLogError("VulkanReadbackPixels: failed to create fence (%s)", VkResultToStr(res));
             return RESULT_ERROR;
         }
 
@@ -7666,7 +7666,7 @@ namespace dmGraphics
         }
         else
         {
-            dmLogError("VulkanReadback: failed to read staging buffer (%s)", VkResultToStr(res));
+            dmLogError("VulkanReadbackPixels: failed to read staging buffer (%s)", VkResultToStr(res));
         }
         DestroyDeviceBufferDeferred(context, &stage_buffer);
 
@@ -7683,7 +7683,7 @@ namespace dmGraphics
 
         if (res != VK_SUCCESS)
         {
-            dmLogError("VulkanReadback: failed to resume frame (%s)", VkResultToStr(res));
+            dmLogError("VulkanReadbackPixels: failed to resume frame (%s)", VkResultToStr(res));
             return RESULT_ERROR;
         }
         context->m_CurrentPipeline = 0;

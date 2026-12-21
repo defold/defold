@@ -1856,7 +1856,7 @@ namespace dmGraphics
         ((NullContext*) context)->m_Textures[unit] = 0;
     }
 
-    static Result NullReadback(HContext context, const Readback& read, void* buffer)
+    static Result NullReadbackPixels(HContext context, const PixelReadback& read, void* buffer)
     {
         // The null adapter only retains the last complete upload.
         if (!read.m_Texture)
@@ -1872,7 +1872,7 @@ namespace dmGraphics
         }
         const uint32_t width = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Width >> p.m_MipMap);
         const uint32_t height = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Height >> p.m_MipMap);
-        ReadbackLayout layout = GetReadbackLayout(read, texture->m_Base.m_Format);
+        PixelReadbackLayout layout = GetReadbackLayout(read, texture->m_Base.m_Format);
         layout.m_RowPitch = width * layout.m_PixelSize;
         layout.m_SlicePitch = (uint64_t)height * layout.m_RowPitch;
         const uint32_t first = p.m_Z + p.m_Slice;

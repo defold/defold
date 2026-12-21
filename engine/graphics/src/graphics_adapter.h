@@ -128,31 +128,7 @@ namespace dmGraphics
     typedef void (*EnableTextureFn)(HContext context, uint32_t unit, uint8_t id_index, HTexture texture);
     typedef void (*DisableTextureFn)(HContext context, uint32_t unit, HTexture texture);
     typedef uint32_t (*GetMaxTextureSizeFn)(HContext context);
-    // Normalized and bounds-checked by graphics.cpp. A zero texture selects the window.
-    struct Readback
-    {
-        ReadbackParams m_Params;
-        HTexture       m_Texture;
-        TextureFormat  m_Format;     // Requested CPU format
-        uint32_t       m_RowSize;
-        uint32_t       m_SliceCount;
-        uint8_t        m_FlipRows : 1;
-    };
-
-    // Physical layout of the GPU copy. Slices can have padding independent of row padding.
-    struct ReadbackLayout
-    {
-        uint64_t      m_SlicePitch;
-        uint64_t      m_BufferSize;
-        uint32_t      m_PixelSize;
-        uint32_t      m_RowPitch;
-        TextureFormat m_Format;
-    };
-
-    ReadbackLayout GetReadbackLayout(const Readback& read, TextureFormat storage_format, uint32_t row_alignment = 1, uint32_t slice_alignment = 1);
-    void           CopyReadback(const Readback& read, const ReadbackLayout& layout, const void* src, void* dst);
-
-    typedef Result (*ReadbackFn)(HContext context, const Readback& read, void* buffer);
+    typedef Result (*ReadbackPixelsFn)(HContext context, const PixelReadback& read, void* buffer);
     typedef void (*RunApplicationLoopFn)(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running);
     typedef HandleResult (*GetTextureHandleFn)(HTexture texture, void** out_handle);
     typedef bool (*IsExtensionSupportedFn)(HContext context, const char* extension);
@@ -259,7 +235,7 @@ namespace dmGraphics
         EnableTextureFn m_EnableTexture;
         DisableTextureFn m_DisableTexture;
         GetMaxTextureSizeFn m_GetMaxTextureSize;
-        ReadbackFn m_Readback;
+        ReadbackPixelsFn m_ReadbackPixels;
         RunApplicationLoopFn m_RunApplicationLoop;
         GetTextureHandleFn m_GetTextureHandle;
         IsExtensionSupportedFn m_IsExtensionSupported;
@@ -381,7 +357,7 @@ namespace dmGraphics
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, EnableTexture); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, DisableTexture); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetMaxTextureSize); \
-        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, Readback); \
+        DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, ReadbackPixels); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, RunApplicationLoop); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetTextureHandle); \
         DM_REGISTER_GRAPHICS_FUNCTION(tbl, adapter_name, GetMaxElementsIndices); \

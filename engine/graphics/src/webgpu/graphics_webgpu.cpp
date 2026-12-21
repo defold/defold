@@ -4849,7 +4849,7 @@ static void WebGPUReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata
     readback->m_Done = true;
 }
 
-static Result WebGPUReadback(HContext _context, const Readback& read, void* buffer)
+static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
@@ -4872,7 +4872,7 @@ static Result WebGPUReadback(HContext _context, const Readback& read, void* buff
     WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
     if (!texture)
     {
-        dmLogError("WebGPUReadback: no color attachment to read");
+        dmLogError("WebGPUReadbackPixels: no color attachment to read");
         return RESULT_NOT_SUPPORTED;
     }
 
@@ -4892,7 +4892,7 @@ static Result WebGPUReadback(HContext _context, const Readback& read, void* buff
 
     if (!(wgpuTextureGetUsage(texture->m_Texture) & WGPUTextureUsage_CopySrc))
     {
-        dmLogError("WebGPUReadback: color attachment does not support copy-source usage");
+        dmLogError("WebGPUReadbackPixels: color attachment does not support copy-source usage");
         return RESULT_NOT_SUPPORTED;
     }
 
@@ -4904,7 +4904,7 @@ static Result WebGPUReadback(HContext _context, const Readback& read, void* buff
     }
 
     const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
-    const ReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
     const uint64_t size = layout.m_BufferSize;
     if (size > SIZE_MAX)
     {
@@ -4924,7 +4924,7 @@ static Result WebGPUReadback(HContext _context, const Readback& read, void* buff
     WGPUBuffer staging = wgpuDeviceCreateBuffer(context->m_Device, &desc);
     if (!staging)
     {
-        dmLogError("WebGPUReadback: failed to create staging buffer");
+        dmLogError("WebGPUReadbackPixels: failed to create staging buffer");
         return RESULT_ERROR;
     }
 
@@ -4979,7 +4979,7 @@ static Result WebGPUReadback(HContext _context, const Readback& read, void* buff
     }
     else
     {
-        dmLogError("WebGPUReadback: buffer mapping failed");
+        dmLogError("WebGPUReadbackPixels: buffer mapping failed");
     }
     if (readback.m_Success)
     {

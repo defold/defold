@@ -5789,7 +5789,7 @@ namespace dmGraphics
         return context->m_BaseContext.m_Limits.m_MaxTextureSize2D;
     }
 
-    static Result MetalReadback(HContext _context, const Readback& read, void* buffer)
+    static Result MetalReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
     {
         MetalContext* context = (MetalContext*) _context;
         assert(context);
@@ -5852,7 +5852,8 @@ namespace dmGraphics
                 break;
             }
         }
-        const ReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
+
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
         MTL::Buffer* readback_buffer = context->m_Device->newBuffer(layout.m_BufferSize, MTL::ResourceStorageModeShared);
         if (!readback_buffer)
         {

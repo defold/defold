@@ -45,6 +45,30 @@ namespace dmGraphics
         int32_atomic_t m_DataState; // mip bits for upload pending; mutable so const Texture* can pass &m_DataState to atomics
     };
 
+    // Normalized and bounds-checked by graphics.cpp. A zero texture selects the window.
+    struct PixelReadback
+    {
+        ReadbackParams m_Params;
+        HTexture       m_Texture;
+        TextureFormat  m_Format;     // Requested CPU format
+        uint32_t       m_RowSize;
+        uint32_t       m_SliceCount;
+        uint8_t        m_FlipRows : 1;
+    };
+
+    // Physical layout of the GPU copy. Slices can have padding independent of row padding.
+    struct PixelReadbackLayout
+    {
+        uint64_t      m_SlicePitch;
+        uint64_t      m_BufferSize;
+        uint32_t      m_PixelSize;
+        uint32_t      m_RowPitch;
+        TextureFormat m_Format;
+    };
+
+    PixelReadbackLayout GetReadbackLayout(const PixelReadback& read, TextureFormat storage_format, uint32_t row_alignment = 1, uint32_t slice_alignment = 1);
+    void                CopyReadback(const PixelReadback& read, const PixelReadbackLayout& layout, const void* src, void* dst);
+
     struct Buffer
     {
         uint32_t m_Size;

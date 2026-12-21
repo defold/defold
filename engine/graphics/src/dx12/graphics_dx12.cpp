@@ -5651,7 +5651,7 @@ namespace dmGraphics
         g_DX12Context->m_CurrentTextures[unit] = 0x0;
     }
 
-    static Result DX12Readback(HContext _context, const Readback& read, void* buffer)
+    static Result DX12ReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
     {
         DX12Context* context = (DX12Context*) _context;
         const ReadbackParams& params = read.m_Params;
@@ -5701,8 +5701,8 @@ namespace dmGraphics
         const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U :
                                              GetTextureStorageFormat(read.m_Format, (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0);
         // Array layers use separate placed footprints. Volume slices share a single footprint.
-        const ReadbackLayout layout = GetReadbackLayout(read, storage_format, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT,
-                                                        volume ? 1 : D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT,
+                                                             volume ? 1 : D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
         if (row_bytes != (UINT64)layout.m_PixelSize * footprint.Footprint.Width || layout.m_PixelSize * params.m_Width < read.m_RowSize)
         {
             return RESULT_NOT_SUPPORTED;

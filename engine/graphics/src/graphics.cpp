@@ -3852,11 +3852,11 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    ReadbackLayout GetReadbackLayout(const Readback& read, TextureFormat storage_format, uint32_t row_alignment, uint32_t slice_alignment)
+    PixelReadbackLayout GetReadbackLayout(const PixelReadback& read, TextureFormat storage_format, uint32_t row_alignment, uint32_t slice_alignment)
     {
         assert(row_alignment && !(row_alignment & (row_alignment - 1)));
         assert(slice_alignment && !(slice_alignment & (slice_alignment - 1)));
-        ReadbackLayout layout;
+        PixelReadbackLayout layout;
         layout.m_Format     = storage_format;
         layout.m_PixelSize  = GetTextureFormatBitsPerPixel(storage_format) / 8;
         layout.m_RowPitch   = (read.m_Params.m_Width * layout.m_PixelSize + row_alignment - 1) & ~(row_alignment - 1);
@@ -3865,7 +3865,7 @@ namespace dmGraphics
         return layout;
     }
 
-    static void CopyReadbackRow(const Readback& read, const ReadbackLayout& layout, bool swizzle, const uint8_t* src, uint8_t* dst)
+    static void CopyReadbackRow(const PixelReadback& read, const PixelReadbackLayout& layout, bool swizzle, const uint8_t* src, uint8_t* dst)
     {
         const uint32_t width = read.m_Params.m_Width;
         const uint32_t bytes = read.m_RowSize / width;
@@ -3919,7 +3919,7 @@ namespace dmGraphics
         }
     }
 
-    void CopyReadback(const Readback& read, const ReadbackLayout& layout, const void* src, void* dst)
+    void CopyReadback(const PixelReadback& read, const PixelReadbackLayout& layout, const void* src, void* dst)
     {
         const uint32_t height = read.m_Params.m_Height;
         const uint32_t slice_size = read.m_RowSize * height;
@@ -3966,7 +3966,7 @@ namespace dmGraphics
         }
     }
 
-    static Result PrepareReadback(const TextureInfo& info, Readback& read, void* buffer, uint32_t buffer_size)
+    static Result PrepareReadback(const TextureInfo& info, PixelReadback& read, void* buffer, uint32_t buffer_size)
     {
         ReadbackParams& p = read.m_Params;
         const bool cube = info.m_Type == TEXTURE_TYPE_CUBE_MAP || info.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
@@ -4039,7 +4039,7 @@ namespace dmGraphics
             return RESULT_NOT_SUPPORTED;
         }
 
-        Readback read = {};
+        PixelReadback read = {};
         read.m_Texture = backbuffer ? 0 : texture;
         read.m_Params = params;
         result = PrepareReadback(info, read, buffer, buffer_size);
@@ -4057,7 +4057,7 @@ namespace dmGraphics
             const uint32_t height = dmMath::Max(1u, (uint32_t)info.m_Height >> params.m_MipMap);
             read.m_Params.m_Y = height - params.m_Y - read.m_Params.m_Height;
         }
-        return g_functions.m_Readback(context, read, buffer);
+        return g_functions.m_ReadbackPixels(context, read, buffer);
     }
 
     void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
@@ -4067,7 +4067,7 @@ namespace dmGraphics
             return;
         }
 
-        Readback read = {};
+        PixelReadback read = {};
         TextureInfo info;
         if (GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &read.m_Texture, &read.m_Params.m_CubeMapFace) != RESULT_OK ||
             GetTextureInfo(context, read.m_Texture, &info) != RESULT_OK ||
@@ -4101,7 +4101,7 @@ namespace dmGraphics
         {
             read.m_Params.m_Y = info.m_Height - y - height;
         }
-        g_functions.m_Readback(context, read, buffer);
+        g_functions.m_ReadbackPixels(context, read, buffer);
     }
 
     void RunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)

@@ -3676,14 +3676,14 @@ TEST_F(dmGraphicsTest, TestTextureSupport)
 TEST(Graphics, ReadbackPaddedSlices)
 {
     using namespace dmGraphics;
-    Readback read = {};
+    PixelReadback read = {};
     read.m_Params.m_Width = 1;
     read.m_Params.m_Height = 2;
     read.m_SliceCount = 2;
     read.m_RowSize = 4;
     read.m_Format = TEXTURE_FORMAT_BGRA8U;
     read.m_FlipRows = true;
-    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 8, 32);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 8, 32);
     ASSERT_EQ(8u, layout.m_RowPitch);
     ASSERT_EQ(32u, layout.m_SlicePitch);
     ASSERT_EQ(64u, layout.m_BufferSize);
@@ -3705,13 +3705,13 @@ TEST(Graphics, ReadbackPaddedSlices)
 TEST(Graphics, ReadbackExpandedRGB)
 {
     using namespace dmGraphics;
-    Readback read = {};
+    PixelReadback read = {};
     read.m_Params.m_Width = 2;
     read.m_Params.m_Height = 2;
     read.m_SliceCount = 1;
     read.m_RowSize = 6;
     read.m_Format = TEXTURE_FORMAT_RGB;
-    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 16);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 16);
     const uint8_t input[32] = { 1, 2, 3, 99, 4, 5, 6, 99, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8, 9, 99, 10, 11, 12, 99 };
     const uint8_t expected[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
     uint8_t result[sizeof(expected)] = {};
@@ -3723,11 +3723,11 @@ TEST(Graphics, ReadbackExpandedRGB)
 TEST(Graphics, ReadbackPackedColor)
 {
     using namespace dmGraphics;
-    Readback read = {};
+    PixelReadback read = {};
     read.m_Params.m_Width = 2;
     read.m_Params.m_Height = read.m_SliceCount = 1;
     read.m_RowSize = 4;
-    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
     const uint8_t input[] = { 255, 0, 0, 255, 0, 255, 255, 0 };
     uint16_t result[2] = {};
     read.m_Format = TEXTURE_FORMAT_RGB_16BPP;
@@ -3744,7 +3744,7 @@ TEST(Graphics, ReadbackPackedColor)
 TEST(Graphics, ReadbackExpandedHalfFloat)
 {
     using namespace dmGraphics;
-    Readback read = {};
+    PixelReadback read = {};
     read.m_Params.m_Width = 2;
     read.m_Params.m_Height = read.m_SliceCount = 1;
     read.m_RowSize = 8;
@@ -3777,13 +3777,13 @@ TEST(Graphics, ReadbackInPlace)
     };
 
     using namespace dmGraphics;
-    Readback read = {};
+    PixelReadback read = {};
     read.m_Params.m_Width = 1;
     read.m_Params.m_Height = 3;
     read.m_SliceCount = 1;
     read.m_RowSize = 4;
     read.m_Format = TEXTURE_FORMAT_BGRA8U;
-    const ReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
     uint8_t flipped[sizeof(pixels)];
     memcpy(flipped, pixels, sizeof(pixels));
     CopyReadback(read, layout, pixels + 1, pixels + 1);

@@ -6465,7 +6465,7 @@ static void LogFrameBufferError(GLenum status)
         return TEXTURE_FORMAT_RGBA;
     }
 
-    static Result OpenGLReadback(HContext _context, const Readback& read, void* buffer)
+    static Result OpenGLReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         const ReadbackParams& params = read.m_Params;
@@ -6589,9 +6589,9 @@ static void LogFrameBufferError(GLenum status)
         Result result = RESULT_OK;
         GLenum format = 0;
         GLenum type = 0;
-        Readback slice = read;
+        PixelReadback slice = read;
         slice.m_SliceCount = 1;
-        ReadbackLayout layout;
+        PixelReadbackLayout layout;
         dmArray<uint8_t> staging;
         for (uint32_t i = 0; i < read.m_SliceCount; ++i)
         {
