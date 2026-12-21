@@ -31,7 +31,13 @@ static IDirectInputDevice8W g_DirectDevices[16];
 static WORD g_DirectProducts[16] = { 0x028e, 0x028e };
 static uint32_t g_DirectDeviceCount;
 static bool g_ReverseDirectOrder;
-static bool g_XboxDirectLayout;
+enum MockDirectLayout
+{
+    MOCK_DIRECT_JOYSTICK,
+    MOCK_DIRECT_XBOX,
+    MOCK_DIRECT_PS5,
+};
+static MockDirectLayout g_DirectLayout;
 static HRESULT g_DirectStatus, g_DirectRead, g_DirectEnumResult;
 static uint32_t g_DirectReads;
 static uint32_t g_DirectEnumerations;
@@ -98,13 +104,24 @@ static UINT WINAPI MockGetRawInputDeviceList(PRAWINPUTDEVICELIST devices, PUINT 
     return g_RawInputDeviceCount;
 }
 
+static DWORD MockDirectProductId(uint32_t index)
+{
+    if (g_DirectLayout == MOCK_DIRECT_PS5)
+    {
+        return MAKELONG(0x054c, 0x0ce6);
+    }
+
+    return MAKELONG(0x045e, g_DirectProducts[index]);
+}
+
 static UINT WINAPI MockGetRawInputDeviceInfo(HANDLE device, UINT command, LPVOID data, PUINT size)
 {
     if (command == RIDI_DEVICEINFO && *size >= sizeof(RID_DEVICE_INFO))
     {
         RID_DEVICE_INFO* info = (RID_DEVICE_INFO*)data;
-        info->hid.dwVendorId = 0x045e;
-        info->hid.dwProductId = g_DirectProducts[(IDirectInputDevice8W*)device - g_DirectDevices];
+        DWORD product = MockDirectProductId((uint32_t)((IDirectInputDevice8W*)device - g_DirectDevices));
+        info->hid.dwVendorId = LOWORD(product);
+        info->hid.dwProductId = HIWORD(product);
         return sizeof(*info);
     }
 
@@ -157,8 +174,17 @@ static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUM
 {
     DIDEVICEOBJECTINSTANCEW control = {};
     control.dwType = DIDFT_ABSAXIS;
-    const GUID* axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RxAxis, &GUID_RyAxis };
-    const uint32_t count = g_XboxDirectLayout ? DM_ARRAY_SIZE(axes) : 1;
+    const GUID* axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis };
+    uint32_t count = 1;
+    if (g_DirectLayout == MOCK_DIRECT_XBOX)
+    {
+        count = 5;
+    }
+    else if (g_DirectLayout == MOCK_DIRECT_PS5)
+    {
+        count = DM_ARRAY_SIZE(axes);
+    }
+
     for (uint32_t i = 0; i < count; ++i)
     {
         control.guidType = *axes[i];
@@ -232,7 +258,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         DIDEVICEINSTANCEW instance = {};
         instance.dwSize = sizeof(instance);
         instance.tszInstanceName[0] = L'J';
-        if (g_XboxDirectLayout)
+        if (g_DirectLayout != MOCK_DIRECT_JOYSTICK)
         {
             memcpy(instance.guidProduct.Data4 + 2, "PIDVID", 6);
         }
@@ -240,7 +266,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         for (uint32_t i = 0; i < g_DirectDeviceCount; ++i)
         {
             uint32_t index = g_ReverseDirectOrder ? g_DirectDeviceCount - 1 - i : i;
-            instance.guidProduct.Data1 = MAKELONG(0x045e, g_DirectProducts[index]);
+            instance.guidProduct.Data1 = MockDirectProductId(index);
             instance.guidInstance.Data1 = index + 1;
             if (callback(&instance, data) == DIENUM_STOP)
             {
@@ -282,7 +308,7 @@ static void InitMockDirectInput()
 
     g_DirectDeviceCount = 1;
     g_ReverseDirectOrder = false;
-    g_XboxDirectLayout = false;
+    g_DirectLayout = MOCK_DIRECT_JOYSTICK;
     static IDirectInput8WVtbl driver = {};
     driver.CreateDevice = MockCreateDevice;
     driver.EnumDevices = MockEnumDevices;

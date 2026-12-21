@@ -53,7 +53,7 @@ class Win32GamepadInput : public jc_test_base_class
         m_Binding = dmInput::NewBinding(m_Context);
 
         char path[256];
-        dmTestUtil::MakeHostPath(path, sizeof(path), "build/src/test/build/win32_xbox.gamepadsc");
+        dmTestUtil::MakeHostPath(path, sizeof(path), "build/src/test/build/win32.gamepadsc");
         dmInputDDF::GamepadMapsRuntime* maps = 0;
         ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(path, dmInputDDF::GamepadMapsRuntime::m_DDFDescriptor, (void**)&maps));
         dmInput::RegisterGamepads(m_Context, maps);
@@ -82,7 +82,7 @@ class Win32GamepadInput : public jc_test_base_class
 
     void ConnectXboxPair()
     {
-        g_XboxDirectLayout = true;
+        g_DirectLayout = MOCK_DIRECT_XBOX;
         g_DirectDeviceCount = 2;
         g_RawInputDeviceCount = 3;
         g_XInputProduct[0] = g_DirectProducts[0];
@@ -170,6 +170,63 @@ TEST_F(Win32GamepadInput, ReplaceXInputBetweenPolls)
     EXPECT_EQ(0x02fd, action->m_GamepadGuid.m_Product);
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 
+    Update();
+    it = dmInput::IterateActions(m_Context);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
+}
+
+// A failed DirectInput read or unplug must not turn idle PS5 triggers into half presses.
+TEST_F(Win32GamepadInput, IdlePS5TriggersOnLossAndDisconnect)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_LTRIGGER, "left" },
+        { dmInputDDF::GAMEPAD_RTRIGGER, "right" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_DirectLayout = MOCK_DIRECT_PS5;
+    g_DirectDeviceCount = 1;
+    g_DirectStates[0].lRx = 32767;
+    g_DirectStates[0].lRy = 32767;
+    DeviceChanged();
+
+    // Exercise both scaled axes before checking zero, so an unmapped controller cannot pass.
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    const dmhash_t left = dmHashString64("left");
+    const dmhash_t right = dmHashString64("right");
+    ASSERT_EQ(1.0f, dmInput::GetValue(pad, left));
+    ASSERT_EQ(1.0f, dmInput::GetValue(pad, right));
+    g_DirectStates[0].lRx = -32768;
+    g_DirectStates[0].lRy = -32768;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
+
+    g_DirectRead = DIERR_INPUTLOST;
+    Update();
+    EXPECT_TRUE(pad->m_Connected);
+    EXPECT_TRUE(pad->m_Packet.m_InputLost);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
+    dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
+
+    g_DirectRead = DI_OK;
+    Update();
+    EXPECT_FALSE(pad->m_Packet.m_InputLost);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
+
+    g_DirectRead = DIERR_INPUTLOST;
+    g_DirectStatus = DI_NOTATTACHED;
+    Update();
+    EXPECT_FALSE(pad->m_Connected);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
+    it = dmInput::IterateActions(m_Context);
+    ASSERT_TRUE(dmInput::ActionIterateNext(&it));
+    EXPECT_TRUE(dmInput::GetInputAction(&it)->m_GamepadDisconnected);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
     Update();
     it = dmInput::IterateActions(m_Context);
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));

@@ -116,13 +116,13 @@ input_configure_test(test_input_api)
 # Exercise the compiled controller layout through native HID and the Windows driver mocks.
 if(TARGET_PLATFORM STREQUAL "x86_64-win32")
   defold_protoc_encode(
-    "${INPUT_TEST_BUILD_DIR}/win32_xbox.gamepadsc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/win32_xbox.gamepads"
+    "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/win32.gamepads"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../proto/input/input_ddf.proto"
     "dmInputDDF.GamepadMapsRuntime"
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../../proto"
   )
-  add_custom_target(input_win32_gamepad_data DEPENDS "${INPUT_TEST_BUILD_DIR}/win32_xbox.gamepadsc")
+  add_custom_target(input_win32_gamepad_data DEPENDS "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc")
   defold_add_executable(test_input_win32_gamepad "${CMAKE_CURRENT_LIST_DIR}/test_input_win32_gamepad.cpp")
   add_dependencies(test_input_win32_gamepad input_win32_gamepad_data)
   target_include_directories(test_input_win32_gamepad PRIVATE
