@@ -1405,6 +1405,29 @@ namespace dmGraphics
      */
     TextureInfo GetTextureInfo(HContext context, HTexture texture);
 
+    /*# Get the size in bytes of one 2D image
+     * The size covers one mip level of one face, array layer or depth slice.
+     * It includes any padding required by a compressed format. A size alone
+     * does not indicate whether `ReadTexture` supports the format.
+     * @name GetTextureFormatDataSize
+     * @param format [type:dmGraphics::TextureFormat] Pixel format from `GetTextureInfo`
+     * @param width [type:uint32_t] Image width in pixels
+     * @param height [type:uint32_t] Image height in pixels
+     * @return size [type:uint32_t] Size in bytes. The result must fit in a `uint32_t`.
+     * @examples
+     *
+     * To size a `ReadTexture` buffer, use the actual region width and height at
+     * the requested mip level. Resolve zero extents to the remaining pixels first.
+     * For uncompressed pixels, calculate one row and multiply in 64 bits so you
+     * can reject a total above `UINT32_MAX` before allocating the buffer.
+     *
+     * ```cpp
+     * const uint64_t row_size = dmGraphics::GetTextureFormatDataSize(info.m_Format, width, 1);
+     * const uint64_t buffer_size = row_size * height * params.m_Depth * params.m_LayerCount;
+     * ```
+     */
+    uint32_t GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
+
     /*# Synchronously read pixels from a texture
      * Call on the graphics thread between `BeginFrame` and `Flip`. The call waits for
      * preceding GPU writes and can stall rendering. Read an attachment during its
@@ -1420,7 +1443,7 @@ namespace dmGraphics
      * @param texture [type:dmGraphics::HTexture] Texture handle or `DM_TEXTURE_BACKBUFFER`
      * @param params [type:dmGraphics::ReadbackParams] Region, subresource and row origin
      * @param buffer [type:void*] Destination for the requested pixels
-     * @param buffer_size [type:uint32_t] Capacity in bytes for all requested rows and slices
+     * @param buffer_size [type:uint32_t] Capacity in bytes for all requested rows and slices. See `GetTextureFormatDataSize`.
      * @return result [type:dmGraphics::Result] `RESULT_OK`, `RESULT_INVALID_ARGUMENT`, `RESULT_BUFFER_TOO_SMALL`, `RESULT_NOT_SUPPORTED` or `RESULT_ERROR`
      * @examples
      *

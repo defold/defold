@@ -590,8 +590,6 @@ namespace dmGraphics
     TextureFormat GetSupportedCompressionFormat(HContext context, TextureFormat format, uint32_t width, uint32_t height);
     bool          GetAstcTextureFormat(const void* mem, uint32_t memsize, dmGraphics::TextureFormat* out);
     uint32_t      GetTextureFormatBitsPerPixel(TextureFormat format);
-    // Size in bytes of a single image slice, compressed or not
-    uint32_t      GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
     uint16_t      GetTexturePageCount(HTexture texture);
 
     /**

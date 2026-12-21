@@ -3196,12 +3196,17 @@ TEST_F(dmGraphicsTest, ReadbackLargeArray)
 
     // Simulate the layer count reported by the backend after allocating the array.
     GetAssetFromContainer<Texture>(m_Context->m_AssetHandleContainer, texture)->m_PageCount = 2048;
-    ASSERT_EQ(2048u, GetTextureInfo(m_Context, texture).m_PageCount);
+    const TextureInfo info = GetTextureInfo(m_Context, texture);
+    ASSERT_EQ(2048u, info.m_PageCount);
     ASSERT_EQ(2048u, GetTexturePageCount(texture));
     ReadbackParams region;
     region.m_LayerCount = 2048;
     uint8_t all_layers[sizeof(pixels)];
-    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, all_layers, sizeof(all_layers)));
+    const uint64_t row_size = GetTextureFormatDataSize(info.m_Format, info.m_Width, 1);
+    const uint64_t size = row_size * info.m_Height * region.m_LayerCount;
+    ASSERT_EQ(sizeof(all_layers), size);
+    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, all_layers, (uint32_t)size - 1));
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, all_layers, (uint32_t)size));
     ASSERT_EQ(0, memcmp(pixels, all_layers, sizeof(pixels)));
     region.m_Slice = 2046;
     region.m_LayerCount = 2;
@@ -3230,14 +3235,17 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     upload.m_Data = data;
     upload.m_DataSize = sizeof(data);
     SetTexture(m_Context, texture, upload);
-    ASSERT_EQ(TEXTURE_FORMAT_R32F, GetTextureInfo(m_Context, texture).m_Format);
+    const TextureInfo info = GetTextureInfo(m_Context, texture);
+    ASSERT_EQ(TEXTURE_FORMAT_R32F, info.m_Format);
 
     float result[4] = {};
     ReadbackParams region;
     region.m_X = 1;
-    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, result, sizeof(result) - 1));
+    const uint32_t size = GetTextureFormatDataSize(info.m_Format, info.m_Width - region.m_X, info.m_Height);
+    ASSERT_EQ(sizeof(result), size);
+    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, result, size - 1));
     ASSERT_EQ(0.0f, result[0]);
-    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, sizeof(result)));
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, size));
     ASSERT_EQ(data[1], result[0]);
     ASSERT_EQ(data[2], result[1]);
     ASSERT_EQ(data[4], result[2]);
