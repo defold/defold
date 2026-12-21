@@ -107,7 +107,6 @@ namespace dmPlatform
 
     extern const wchar_t* const WIN32_WINDOW_CLASS;
     float     Win32MonitorScale(HMONITOR monitor);
-    void      Win32InitDpi();
     bool      Win32UpdateDisplayLayout();
     void      Win32AdjustFrame(RECT* rect, DWORD style, DWORD ex_style, UINT dpi);
     bool      Win32HandleInput(HWindow window, UINT message, WPARAM wp, LPARAM lp, LRESULT* result);
@@ -117,7 +116,6 @@ namespace dmPlatform
     void      Win32CenterCursor(HWindow window);
     void      Win32JoysticksChanged();
     void      Win32PollJoysticks(bool initialize, DWORD now_ms);
-    void      Win32ShutdownJoysticks();
     void      Win32NotifyGamepad(int index, WindowGamepadEvent event);
     bool      Win32JoystickPresent(int index);
 

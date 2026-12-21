@@ -30,13 +30,19 @@ namespace dmPlatform
         DWORD               m_Reserved2;
     };
 
+    typedef BOOLEAN (WINAPI* HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
+
     struct Win32JoystickDrivers
     {
         IDirectInput8W* m_Direct;
         HMODULE         m_XInput;
+        HMODULE         m_Hid;
+        HidDGetStringFn m_HidDGetManufacturerString;
+        HidDGetStringFn m_HidDGetProductString;
         DWORD(WINAPI * m_State)(DWORD, XINPUT_STATE*);
         DWORD(WINAPI * m_Capabilities)(DWORD, DWORD, XINPUT_CAPABILITIES*);
         DWORD(WINAPI * m_Extended)(DWORD, DWORD, DWORD, Win32XInputCapabilities*);
+        uint8_t m_HidFunctionsResolved : 1;
     };
 
     enum Win32JoystickInterface

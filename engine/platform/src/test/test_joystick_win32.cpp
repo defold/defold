@@ -89,6 +89,53 @@ static void DeleteFromGamepadCallback(void* data, int, WindowGamepadEvent event)
     }
 }
 
+// Deleting one of two windows must keep the device and its slot alive until the last window is deleted.
+TEST(Win32Joystick, SharedJoystickLifetime)
+{
+    InitMockDirectInput();
+    HWindow first = dmPlatform::NewWindow();
+    HWindow second = dmPlatform::NewWindow();
+    ASSERT_TRUE(first && second);
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    GamepadEvents first_events = {};
+    GamepadEvents second_events = {};
+    dmPlatform::SetGamepadEventCallback(first, OnGamepad, &first_events);
+    dmPlatform::SetGamepadEventCallback(second, OnGamepad, &second_events);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, params));
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, params));
+    ASSERT_EQ(1U, first_events.m_Connected[0]);
+    ASSERT_EQ(1U, second_events.m_Connected[0]);
+    EXPECT_EQ(1U, g_CreateAttempts);
+
+    dmPlatform::DeleteWindow(first);
+    EXPECT_EQ(0U, g_DirectReleases);
+    g_DirectStates[0].lX = -32768;
+    dmPlatform::PollEvents(second);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    ASSERT_TRUE(packet);
+    EXPECT_EQ(-1.0f, packet->m_Axes[0]);
+    EXPECT_EQ(1U, g_CreateAttempts);
+    EXPECT_EQ(0U, second_events.m_Disconnected[0]);
+    dmPlatform::DeleteWindow(second);
+    EXPECT_EQ(1U, g_DirectReleases);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
+
+    HWindow next = dmPlatform::NewWindow();
+    ASSERT_TRUE(next);
+    GamepadEvents next_events = {};
+    dmPlatform::SetGamepadEventCallback(next, OnGamepad, &next_events);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(next, params));
+    EXPECT_EQ(2U, g_CreateAttempts);
+    EXPECT_EQ(1U, next_events.m_Connected[0]);
+    EXPECT_EQ(0U, next_events.m_Disconnected[0]);
+    dmPlatform::DeleteWindow(next);
+    EXPECT_EQ(2U, g_DirectReleases);
+    g_DirectInput = 0;
+}
+
 // Deleting this callback's window and its successor must still deliver the hotplug to the remaining window.
 TEST(Win32Joystick, DeleteWindowsInHotplugCallback)
 {

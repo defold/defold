@@ -7,6 +7,12 @@ that particular window. `PollEvents` drains the calling thread's message queue,
 so polling one handle also delivers messages for other windows on that thread.
 [Window procedure and event loop](window_win32.cpp)
 
+The [Win32 platform context](platform_context.h) owns the window list, display
+cache, controller drivers and device listener. The first window initializes
+display state. Controller discovery starts on demand. Closing and reopening
+an HWND keeps the shared state alive. Deleting the last window releases it
+after any active gamepad callbacks have returned.
+
 ## Closing a window
 
 `WM_CLOSE` is a request. The player returns zero from its close callback,

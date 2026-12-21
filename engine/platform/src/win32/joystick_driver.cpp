@@ -12,7 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "joystick_driver.h"
+#include "platform_context.h"
 
 #include <dlib/array.h>
 #include <cfgmgr32.h>
@@ -76,15 +76,6 @@ namespace dmPlatform
         return result;
     }
 
-    typedef BOOLEAN (WINAPI* HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
-
-    static struct Win32GamepadDriverContext
-    {
-        HidDGetStringFn m_HidDGetManufacturerString;
-        HidDGetStringFn m_HidDGetProductString;
-        uint8_t         m_HidFunctionsResolved : 1;
-    } g_Win32GamepadDriverContext;
-
     static void ConvertWideStringToUTF8(const wchar_t* source, char* destination, uint32_t destination_size)
     {
         if (!WideCharToMultiByte(CP_UTF8, 0, source, -1, destination, destination_size, 0, 0))
@@ -93,23 +84,22 @@ namespace dmPlatform
         }
     }
 
-    static void ResolveHidFunctions()
+    static void ResolveHidFunctions(Win32JoystickDrivers& driver)
     {
-        Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
         if (driver.m_HidFunctionsResolved)
         {
             return;
         }
 
         driver.m_HidFunctionsResolved = true;
-        HMODULE hid_module = LoadLibraryW(L"hid.dll");
-        if (!hid_module)
+        driver.m_Hid = LoadLibraryW(L"hid.dll");
+        if (!driver.m_Hid)
         {
             return;
         }
 
-        driver.m_HidDGetManufacturerString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetManufacturerString");
-        driver.m_HidDGetProductString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetProductString");
+        driver.m_HidDGetManufacturerString = (HidDGetStringFn) GetProcAddress(driver.m_Hid, "HidD_GetManufacturerString");
+        driver.m_HidDGetProductString = (HidDGetStringFn) GetProcAddress(driver.m_Hid, "HidD_GetProductString");
     }
 
     static bool GetRawInputInfo(const RAWINPUTDEVICELIST& device, RID_DEVICE_INFO& info)
@@ -183,8 +173,8 @@ namespace dmPlatform
 
     bool Win32GetRawInputIdentity(uint16_t vendor, uint16_t product, Win32JoystickIdentity* identity)
     {
-        ResolveHidFunctions();
-        const Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
+        Win32JoystickDrivers& driver = g_Win32.m_Joysticks.m_Drivers;
+        ResolveHidFunctions(driver);
         dmArray<RAWINPUTDEVICELIST> devices;
         if (!driver.m_HidDGetManufacturerString || !driver.m_HidDGetProductString || !Win32GetRawInputDevices(devices, GetRawInputDeviceList))
         {
