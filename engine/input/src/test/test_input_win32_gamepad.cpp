@@ -1,0 +1,163 @@
+// Copyright 2020-2026 The Defold Foundation
+// Copyright 2014-2020 King
+// Copyright 2009-2014 Ragnar Svensson, Christian Murray
+// Licensed under the Defold License version 1.0 (the "License"); you may not use
+// this file except in compliance with the License.
+//
+// You may obtain a copy of the License, together with FAQs at
+// https://www.defold.com/license
+//
+// Unless required by applicable law or agreed to in writing, software distributed
+// under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+// CONDITIONS OF ANY KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations under the License.
+
+#include "mock_win32_joystick.h"
+#define JC_TEST_IMPLEMENTATION
+#include <jc_test/jc_test.h>
+#include <ddf/ddf.h>
+#include <dlib/testutil.h>
+#include "../input.h"
+#include "../input_private.h"
+
+class Win32GamepadInput : public jc_test_base_class
+{
+    protected:
+    HWindow           m_Window;
+    dmHID::HContext   m_Hid;
+    dmInput::HContext m_Context;
+    dmInput::HBinding m_Binding;
+
+    void SetUp()
+    {
+        InitMockDirectInput();
+        g_XboxDirectLayout = true;
+        g_DirectDeviceCount = 2;
+        g_RawInputDeviceCount = 3;
+        g_XInputProduct[0] = g_DirectProducts[0];
+        g_Connected[0] = true;
+        g_DirectStates[0] = DIJOYSTATE2();
+
+        m_Window = dmPlatform::NewWindow();
+        WindowCreateParams params;
+        WindowCreateParamsInitialize(&params);
+        params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+        params.m_Hidden = true;
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, params));
+
+        dmHID::NewContextParams hid_params;
+        m_Hid = dmHID::NewContext(hid_params);
+        dmHID::SetWindow(m_Hid, m_Window);
+        ASSERT_TRUE(dmHID::Init(m_Hid));
+
+        dmInput::NewContextParams input_params = {};
+        input_params.m_HidContext = m_Hid;
+        input_params.m_GamepadDeadZone = 0.2f;
+        m_Context = dmInput::NewContext(input_params);
+        dmHID::SetGamepadConnectivityCallback(m_Hid, dmInput::GamepadConnectivityCallback, m_Context);
+        m_Binding = dmInput::NewBinding(m_Context);
+
+        char path[256];
+        dmTestUtil::MakeHostPath(path, sizeof(path), "build/src/test/build/win32_xbox.gamepadsc");
+        dmInputDDF::GamepadMapsRuntime* maps = 0;
+        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(path, dmInputDDF::GamepadMapsRuntime::m_DDFDescriptor, (void**)&maps));
+        dmInput::RegisterGamepads(m_Context, maps);
+        dmDDF::FreeMessage(maps);
+        dmInputDDF::GamepadTrigger triggers[] = {
+            { dmInputDDF::GAMEPAD_LTRIGGER, "left" },
+            { dmInputDDF::GAMEPAD_RTRIGGER, "right" },
+            { dmInputDDF::GAMEPAD_RSTICK_RIGHT, "rx" },
+            { dmInputDDF::GAMEPAD_RSTICK_DOWN, "ry" },
+        };
+        dmInputDDF::InputBinding ddf = {};
+        ddf.m_GamepadTrigger.m_Data = triggers;
+        ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+        dmInput::SetBinding(m_Binding, &ddf);
+    }
+
+    void TearDown()
+    {
+        dmInput::DeleteBinding(m_Binding);
+        dmInput::DeleteContext(m_Context);
+        dmHID::Final(m_Hid);
+        dmHID::DeleteContext(m_Hid);
+        dmPlatform::DeleteWindow(m_Window);
+        g_Connected[0] = g_Connected[3] = false;
+        g_State[0] = XINPUT_STATE();
+        g_XInputProduct[0] = 0;
+        g_RawInputDeviceCount = 0;
+        g_DirectInput = 0;
+    }
+
+    void CheckAxes(bool xinput, float left, float right, float rx, float ry)
+    {
+        dmHID::Update(m_Hid);
+        dmInput::UpdateBinding(m_Binding, 1.0f / 60.0f);
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+        ASSERT_TRUE(packet && packet->m_IsXInput == xinput);
+        EXPECT_EQ(xinput ? 6U : 5U, packet->m_AxisCount);
+        ASSERT_STREQ("030000005e0400008e02000000000000", packet->m_Guid);
+        dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+        EXPECT_EQ(left, dmInput::GetValue(pad, dmHashString64("left")));
+        EXPECT_EQ(right, dmInput::GetValue(pad, dmHashString64("right")));
+        EXPECT_EQ(rx, dmInput::GetValue(pad, dmHashString64("rx")));
+        EXPECT_EQ(ry, dmInput::GetValue(pad, dmHashString64("ry")));
+    }
+
+};
+
+// The same Xbox 360 database row must work on five combined axes and six independent axes.
+TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
+{
+    CheckAxes(false, 0, 0, 0, 0);
+    g_DirectStates[0].lZ = 32767;
+    CheckAxes(false, 1, 0, 0, 0);
+    g_DirectStates[0].lZ = -32768;
+    CheckAxes(false, 0, 1, 0, 0);
+    g_DirectStates[0].lZ = 0;
+    g_DirectStates[0].lRx = 32767;
+    g_DirectStates[0].lRy = 32767;
+    CheckAxes(false, 0, 0, 1, 1);
+
+    g_Connected[3] = true;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    CheckAxes(true, 0, 0, 0, 0);
+    g_State[0].Gamepad.bLeftTrigger = 255;
+    CheckAxes(true, 1, 0, 0, 0);
+    g_State[0].Gamepad.bRightTrigger = 255;
+    CheckAxes(true, 1, 1, 0, 0);
+    g_State[0] = XINPUT_STATE();
+    g_State[0].Gamepad.sThumbRX = 32767;
+    g_State[0].Gamepad.sThumbRY = -32768;
+    CheckAxes(true, 0, 0, 1, 1);
+}
+
+// Physical DirectInput bindings must keep the original Z, Rx and Ry indices.
+TEST_F(Win32GamepadInput, PhysicalDirectInputAxes)
+{
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    dmInput::GamepadConfig& config = m_Context->m_GamepadConfigs[*m_Context->m_GamepadMaps.Get(pad->m_DeviceId)];
+    config.m_Inputs[dmInputDDF::GAMEPAD_RSTICK_LEFT].m_Index = 3;
+    config.m_Inputs[dmInputDDF::GAMEPAD_RSTICK_RIGHT].m_Index = 3;
+    config.m_Inputs[dmInputDDF::GAMEPAD_RSTICK_UP].m_Index = 4;
+    config.m_Inputs[dmInputDDF::GAMEPAD_RSTICK_DOWN].m_Index = 4;
+    dmInput::GamepadInput& left = config.m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
+    left.m_Index = 2;
+    left.m_Scale = 0;
+    left.m_Clamp = 1;
+    dmInput::GamepadInput& right = config.m_Inputs[dmInputDDF::GAMEPAD_RTRIGGER];
+    right = left;
+    right.m_Negate = 1;
+    g_DirectStates[0].lZ = 32767;
+    CheckAxes(false, 1, 0, 0, 0);
+    g_DirectStates[0].lZ = -32768;
+    g_DirectStates[0].lRx = 32767;
+    g_DirectStates[0].lRy = 32767;
+    CheckAxes(false, 0, 1, 1, 1);
+}
+
+int main(int argc, char** argv)
+{
+    jc_test_init(&argc, argv);
+    return jc_test_run_all();
+}

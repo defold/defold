@@ -279,6 +279,8 @@ namespace dmPlatform
         if (memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) == 0)
         {
             HardwareGuid(device.m_Guid, LOWORD(instance.guidProduct.Data1), HIWORD(instance.guidProduct.Data1));
+            // The DirectInput view of an XUSB gamepad exposes X, Y, Z, Rx and Ry.
+            device.m_Packet.m_HasCombinedTriggerAxis = device.m_Controls.m_AxisMask == 0x1f;
         }
         else
         {

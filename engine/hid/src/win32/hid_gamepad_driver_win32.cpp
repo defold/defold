@@ -408,7 +408,13 @@ namespace dmHID
 
     uint32_t GetPlatformGamepadMappingSupport(HContext, PlatformGamepadDevice* device)
     {
-        return device->m_IsXInput ? GAMEPAD_MAPPING_SUPPORT_AUTOMATIC : GAMEPAD_MAPPING_SUPPORT_NONE;
+        if (device->m_IsXInput)
+        {
+            return GAMEPAD_MAPPING_SUPPORT_AUTOMATIC;
+        }
+
+        const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
+        return sample && sample->m_HasCombinedTriggerAxis ? GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS : GAMEPAD_MAPPING_SUPPORT_NONE;
     }
 
     void SetPlatformGamepadMapping(HContext, PlatformGamepadDevice* device, const char* mapping)
