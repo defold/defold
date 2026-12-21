@@ -560,3 +560,31 @@ instances {
     z: 1
   }
 }
+instances {
+  id: "model_instanced_a"
+  prototype: "/scenes/go/model_instanced.go"
+  position { x: 1010 y: 590 z: 0.0 }
+  rotation { x: 0.293578 y: 0.206422 z: 0.065085 w: 0.93111 }
+  scale3 { x: 18 y: 18 z: 18 }
+}
+instances {
+  id: "model_instanced_b"
+  prototype: "/scenes/go/model_instanced.go"
+  position { x: 1070 y: 590 z: 0.0 }
+  rotation { x: 0.293578 y: 0.206422 z: 0.065085 w: 0.93111 }
+  scale3 { x: 18 y: 18 z: 18 }
+}
+instances {
+  id: "model_instanced_c"
+  prototype: "/scenes/go/model_instanced.go"
+  position { x: 1040 y: 530 z: 0.0 }
+  rotation { x: 0.293578 y: 0.206422 z: 0.065085 w: 0.93111 }
+  scale3 { x: 18 y: 18 z: 18 }
+}
+instances {
+  id: "model_instanced_outside"
+  prototype: "/scenes/go/model_instanced.go"
+  position { x: 1400 y: 560 z: 0.0 }
+  rotation { x: 0.293578 y: 0.206422 z: 0.065085 w: 0.93111 }
+  scale3 { x: 18 y: 18 z: 18 }
+}

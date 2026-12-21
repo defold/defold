@@ -17,6 +17,7 @@ M.cells = {
     label_bitmap             = { 3, 0 },
     label_df                 = { 4, 0 },
     label_dynamic            = { 5, 0 },
+    model_instanced          = { 6, 0 },
 
     model_static             = { 0, 1 },
     model_skinned            = { 1, 1 },

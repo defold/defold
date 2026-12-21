@@ -251,7 +251,7 @@ function update(self)
 
     render.enable_state(graphics.STATE_DEPTH_TEST)
     render.enable_state(graphics.STATE_CULL_FACE)
-    render.draw(self.pred.model)
+    render.draw(self.pred.model, { frustum = self.proj * self.view })
     render.disable_state(graphics.STATE_CULL_FACE)
     render.set_depth_mask(false)
 

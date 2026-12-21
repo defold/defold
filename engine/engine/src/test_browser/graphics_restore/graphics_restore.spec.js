@@ -44,7 +44,7 @@ const KNOWN_GPU_ERRORS = { webgl1: ["WebGL: INVALID_ENUM: getParameter: invalid 
 
 // Records the devices of the page and holds the engine's next requestDevice while a loss lasts.
 function webgpuHook() {
-    const hook = window.webgpuHook = { devices: 0, current: null, lost: [], uncaptured: [], gate: null };
+    const hook = window.webgpuHook = { devices: 0, current: null, lost: [], uncaptured: [], gate: null, indirectDraws: 0 };
     if (!navigator.gpu) return;
     const requestDevice = GPUAdapter.prototype.requestDevice;
     GPUAdapter.prototype.requestDevice = async function (...args) {
@@ -55,6 +55,11 @@ function webgpuHook() {
         device.lost.then(info => hook.lost.push({ device: index, reason: info.reason }));
         device.addEventListener("uncapturederror", e => hook.uncaptured.push(String(e.error && e.error.message)));
         return device;
+    };
+    const drawIndexedIndirect = GPURenderPassEncoder.prototype.drawIndexedIndirect;
+    GPURenderPassEncoder.prototype.drawIndexedIndirect = function (...args) {
+        hook.indirectDraws++;
+        return drawIndexedIndirect.apply(this, args);
     };
     hook.hold = () => {
         let open;
@@ -338,6 +343,21 @@ test("@smoke restores every cell after a context loss", async ({ game }) => {
     const before = await game.screenshot();
     expectCompleteReload(await game.loseAndRestore());
     await game.expectRestored(before, "after the loss");
+});
+
+// WebGPU culls instanced models in a compute shader and draws them indirectly, and the smoke test compares their
+// cell. Guards against that cell silently falling back to CPU culling, which would leave the GPU path untested.
+test("draws instanced models indirectly before and after a loss", async ({ game, page, variant }) => {
+    test.skip(variant !== "webgpu", "only WebGPU draws instanced models indirectly in the browser");
+    const countIndirectDraws = async () => {
+        await page.evaluate(() => { window.webgpuHook.indirectDraws = 0; });
+        await game.frames(3);
+        return page.evaluate(() => window.webgpuHook.indirectDraws);
+    };
+    await game.freeze();
+    expect(await countIndirectDraws(), "indirect draws before the loss").toBeGreaterThan(0);
+    expectCompleteReload(await game.loseAndRestore());
+    expect(await countIndirectDraws(), "indirect draws after the restore").toBeGreaterThan(0);
 });
 
 // Later losses restore as well as the first one. Guards against state kept from the previous
