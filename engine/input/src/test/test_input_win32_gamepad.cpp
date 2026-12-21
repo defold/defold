@@ -184,6 +184,46 @@ TEST_F(Win32GamepadHotplug, ReplaceXInputBetweenPolls)
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 }
 
+// Both the built-in row and a gdc recording must deliver each XInput button to exactly one matching action.
+TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_BACK, "back" },
+        { dmInputDDF::GAMEPAD_START, "start" },
+        { dmInputDDF::GAMEPAD_LSTICK_CLICK, "leftstick" },
+        { dmInputDDF::GAMEPAD_RSTICK_CLICK, "rightstick" },
+        { dmInputDDF::GAMEPAD_LSHOULDER, "leftshoulder" },
+        { dmInputDDF::GAMEPAD_RSHOULDER, "rightshoulder" },
+    };
+    const WORD buttons[] = { XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB,
+                             XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    const WORD products[] = { 0x028e, 0x02d1 };
+    g_Connected[0] = true;
+    for (unsigned p = 0; p < DM_ARRAY_SIZE(products); ++p)
+    {
+        g_XInputProduct[0] = products[p];
+        g_State[0] = XINPUT_STATE();
+        DeviceChanged();
+        dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+        ASSERT_TRUE(pad && pad->m_Connected);
+        const uint32_t* index = m_Context->m_GamepadMaps.Get(pad->m_DeviceId);
+        ASSERT_TRUE(index);
+        const dmInput::GamepadConfig& config = m_Context->m_GamepadConfigs[*index];
+        ASSERT_TRUE(config.m_RawMapping);
+        ASSERT_EQ(products[p], config.m_Guid.m_Product);
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(buttons); ++i)
+        {
+            g_State[0].Gamepad.wButtons = buttons[i];
+            Update();
+            for (unsigned j = 0; j < DM_ARRAY_SIZE(triggers); ++j)
+            {
+                EXPECT_EQ(i == j ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64(triggers[j].m_Action)));
+            }
+        }
+    }
+}
+
 // A late hardware ID must be visible to HID while the active mapping and held action stay unchanged.
 TEST_F(Win32GamepadHotplug, LateXInputHardwareId)
 {

@@ -321,7 +321,7 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
-    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC, m_MappingSupport);
+    EXPECT_EQ((uint32_t)(dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | dmHID::GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER), m_MappingSupport);
     EXPECT_STREQ("Xbox Controller", m_Name);
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));

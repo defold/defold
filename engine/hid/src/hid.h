@@ -186,10 +186,12 @@ namespace dmHID
 
     enum GamepadMappingSupport
     {
-        GAMEPAD_MAPPING_SUPPORT_NONE = 0,
-        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC = 1 << 0,
-        GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE = 1 << 1,
-        GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS = 1 << 2,
+        GAMEPAD_MAPPING_SUPPORT_NONE                    = 0,
+        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC               = 1 << 0,
+        GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE       = 1 << 1,
+        GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS       = 1 << 2,
+        // A mapping selects native button indices. A null mapping selects GamepadMappedButton order.
+        GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER = 1 << 3,
     };
 
     /**

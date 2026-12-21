@@ -284,21 +284,46 @@ namespace dmInput
         return 0x0;
     }
 
-    static bool UseLegacyGamepadPacketLayout(HBinding binding, dmHID::HGamepad gamepad, const GamepadConfig* config)
+    static bool UsesAutomaticButtonOrder(HBinding binding, const GamepadConfig* config)
     {
-        // Semantic drivers reproduce a database row's physical packet when a
-        // row exists, and use their stable automatic packet otherwise.
-        const uint32_t mapping_support = dmHID::GetGamepadMappingSupport(binding->m_Context->m_HidContext, gamepad);
-        if (config->m_RawMapping && (mapping_support & dmHID::GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE) != 0)
-            return true;
+        // gdc records the automatic packet. Compare only the buttons whose positions differ
+        // in XInput, since a recording can skip controls and Bob can rewrite the original row.
+        const GamepadConfig* automatic = GetGamepadConfigFromId(binding, AUTOMATIC_GAMEPAD_CONFIG_ID);
+        bool matched = false;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(config->m_Inputs); ++i)
+        {
+            const GamepadInput& input = config->m_Inputs[i];
+            if (input.m_Type != dmInputDDF::GAMEPAD_TYPE_BUTTON || input.m_Index < dmHID::GAMEPAD_MAPPED_BUTTON_BACK ||
+                input.m_Index > dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER)
+            {
+                continue;
+            }
 
-        return config->m_Legacy != 0;
+            const GamepadInput& expected = automatic->m_Inputs[i];
+            if (input.m_Type != expected.m_Type || input.m_Index != expected.m_Index)
+            {
+                return false;
+            }
+
+            matched = true;
+        }
+
+        return matched;
     }
 
     static void ConfigureGamepadPacketLayout(HBinding binding, dmHID::HGamepad gamepad, const GamepadConfig* config)
     {
-        dmHID::SetGamepadLayoutLegacy(gamepad, UseLegacyGamepadPacketLayout(binding, gamepad, config));
-        dmHID::SetGamepadMapping(binding->m_Context->m_HidContext, gamepad, config->m_RawMapping);
+        dmHID::HContext hid = binding->m_Context->m_HidContext;
+        const uint32_t support = dmHID::GetGamepadMappingSupport(hid, gamepad);
+        const char* mapping = config->m_RawMapping;
+        const bool legacy = config->m_Legacy || (mapping && (support & dmHID::GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE));
+        if (mapping && (support & dmHID::GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER) && UsesAutomaticButtonOrder(binding, config))
+        {
+            mapping = 0;
+        }
+
+        dmHID::SetGamepadLayoutLegacy(gamepad, legacy);
+        dmHID::SetGamepadMapping(hid, gamepad, mapping);
     }
 
     static bool MapCombinedTriggerAxis(const GamepadConfig* config, const dmHID::GamepadPacket& physical, dmHID::GamepadPacket* packet)

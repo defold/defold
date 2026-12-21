@@ -266,7 +266,7 @@ namespace dmHID
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
         device->m_IsXInput = sample && sample->m_IsXInput;
         device->m_HasAutomaticIdentity = false;
-        device->m_HasDatabaseMapping = false;
+        device->m_UseNativeButtons = false;
         device->m_Gamepad->m_LayoutLegacy = true;
         ClearWin32GamepadControls(device);
     }
@@ -277,7 +277,7 @@ namespace dmHID
         uint32_t hats_button_count = gamepad->m_HatCount * 4;
         if (!gamepad->m_LayoutLegacy)
         {
-            if (device->m_IsXInput && !device->m_HasDatabaseMapping)
+            if (device->m_IsXInput && !device->m_UseNativeButtons)
             {
                 // The Windows backend reports face buttons, shoulders, back, start, then stick clicks.
                 // Automatic mappings use the SDL order declared by GamepadMappedButton.
@@ -428,7 +428,7 @@ namespace dmHID
     {
         if (device->m_IsXInput)
         {
-            return GAMEPAD_MAPPING_SUPPORT_AUTOMATIC;
+            return GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER;
         }
 
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
@@ -437,8 +437,8 @@ namespace dmHID
 
     void SetPlatformGamepadMapping(HContext, PlatformGamepadDevice* device, const char* mapping)
     {
-        // Bob compiles Windows GUID mappings against the native packet, including shoulders at 4 and 5.
-        device->m_HasDatabaseMapping = mapping && mapping[0];
+        // Input requests the automatic order for gdc recordings, even when they have a hardware GUID.
+        device->m_UseNativeButtons = mapping && mapping[0];
     }
 
 }

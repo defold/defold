@@ -72,7 +72,7 @@ namespace dmHID
         char        m_AutomaticName[MAX_GAMEPAD_NAME_LENGTH];
         bool        m_IsXInput;
         bool        m_HasAutomaticIdentity;
-        bool        m_HasDatabaseMapping;
+        bool        m_UseNativeButtons;
 #elif defined(ANDROID)
         AndroidGamepadMapping m_AndroidMapping;
 #endif

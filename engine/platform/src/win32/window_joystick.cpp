@@ -48,6 +48,12 @@ namespace dmPlatform
         uint8_t               m_RetryIdentity : 1;
     };
 
+    struct DirectInputFailures
+    {
+        GUID     m_Instance;
+        uint32_t m_Count;
+    };
+
     static struct
     {
         Joystick             m_Devices[16];
@@ -55,6 +61,7 @@ namespace dmPlatform
         HWND                 m_Listener;
         HDEVNOTIFY           m_Notification;
         DWORD                m_LastScan;
+        DirectInputFailures  m_DirectFailures;
         uint8_t              m_DirectRetries;
         uint8_t              m_Initialized : 1;
         uint8_t              m_Rescan : 1;
@@ -270,14 +277,8 @@ namespace dmPlatform
         return Win32HasXInputHidFilter(path);
     }
 
-    struct DirectInputScan
-    {
-        bool m_Attempted;
-        bool m_Retry;
-    };
-
     // A vendor/product pair describes a model. Filter XInput interfaces on this instance only.
-    static bool UseDirectInput(IDirectInputDevice8W* device, DWORD device_type, DirectInputScan& scan)
+    static bool UseDirectInput(IDirectInputDevice8W* device, DWORD device_type, bool& retry)
     {
         if (!g_Joysticks.m_Drivers.m_State)
         {
@@ -304,7 +305,7 @@ namespace dmPlatform
             }
 
             // The interface may still be starting. Retry before publishing a possible duplicate.
-            scan.m_Retry = true;
+            retry = true;
             return false;
         }
 
@@ -346,6 +347,34 @@ namespace dmPlatform
         return PollDirectInput(device);
     }
 
+    // Both an opened controller and a confirmed XInput interface resolve this instance.
+    static bool ResolveDirectInput(const DIDEVICEINSTANCEW& instance, int slot)
+    {
+        IDirectInputDevice8W* direct;
+        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &direct, 0)))
+        {
+            return false;
+        }
+
+        bool retry = false;
+        if (!UseDirectInput(direct, instance.dwDevType, retry))
+        {
+            direct->Release();
+            return !retry;
+        }
+
+        Joystick& device = g_Joysticks.m_Devices[slot];
+        device.m_Direct = direct;
+        if (!PrepareDirectInput(instance, device))
+        {
+            ReleaseJoystick(device);
+            return false;
+        }
+
+        Connect(slot);
+        return true;
+    }
+
     static BOOL CALLBACK OpenDirectInput(const DIDEVICEINSTANCEW* instance, void* data)
     {
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
@@ -357,38 +386,22 @@ namespace dmPlatform
             }
         }
 
-        DirectInputScan& scan = *(DirectInputScan*)data;
-        scan.m_Attempted = true;
         int slot = FreeIndex();
-        if (slot < 0)
+        DirectInputFailures& failed = *(DirectInputFailures*)data;
+        if (slot < 0 || !ResolveDirectInput(*instance, slot))
         {
-            scan.m_Retry = true;
-            return DIENUM_STOP;
+            failed.m_Instance = instance->guidInstance;
+            ++failed.m_Count;
+            return slot < 0 ? DIENUM_STOP : DIENUM_CONTINUE;
         }
 
-        IDirectInputDevice8W* direct;
-        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance->guidInstance, &direct, 0)))
+        // Only finish early when the sole failed instance is resolved, or a failed
+        // enumeration (no instance) has now opened a controller.
+        const DirectInputFailures& pending = g_Joysticks.m_DirectFailures;
+        if ((pending.m_Count == 1 && IsEqualGUID(pending.m_Instance, instance->guidInstance)) ||
+            (pending.m_Count == 0 && g_Joysticks.m_Devices[slot].m_Direct))
         {
-            scan.m_Retry = true;
-            return DIENUM_CONTINUE;
-        }
-
-        if (!UseDirectInput(direct, instance->dwDevType, scan))
-        {
-            direct->Release();
-            return DIENUM_CONTINUE;
-        }
-
-        Joystick& device = g_Joysticks.m_Devices[slot];
-        device.m_Direct = direct;
-        if (PrepareDirectInput(*instance, device))
-        {
-            Connect(slot);
-        }
-        else
-        {
-            ReleaseJoystick(device);
-            scan.m_Retry = true;
+            g_Joysticks.m_DirectRetries = 0;
         }
 
         return DIENUM_CONTINUE;
@@ -535,17 +548,13 @@ namespace dmPlatform
         IDirectInput8W* direct = g_Joysticks.m_Drivers.m_Direct;
         if (direct && (rescan || (g_Joysticks.m_DirectRetries && FreeIndex() >= 0)))
         {
-            DirectInputScan scan = {};
-            HRESULT result = direct->EnumDevices(DI8DEVCLASS_GAMECTRL, OpenDirectInput, &scan, DIEDFL_ATTACHEDONLY);
-            if (FAILED(result) || scan.m_Retry)
+            DirectInputFailures failed = {};
+            HRESULT result = direct->EnumDevices(DI8DEVCLASS_GAMECTRL, OpenDirectInput, &failed, DIEDFL_ATTACHEDONLY);
+            if (FAILED(result) || failed.m_Count)
             {
-                // A starting device may disappear from the next list. Allow one more
-                // empty scan without polling forever after a real unplug.
+                // A partial list can omit a starting controller. Keep one more scan in reserve.
+                g_Joysticks.m_DirectFailures = failed;
                 g_Joysticks.m_DirectRetries = 2;
-            }
-            else if (scan.m_Attempted)
-            {
-                g_Joysticks.m_DirectRetries = 0;
             }
             else if (g_Joysticks.m_DirectRetries)
             {

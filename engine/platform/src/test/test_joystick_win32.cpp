@@ -985,6 +985,68 @@ TEST_F(Win32JoystickDiscovery, RetryAfterEmptyEnumeration)
     EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[1]);
 }
 
+// A filtered XInput interface must not cancel the retry for a different pad missing from a partial list.
+TEST_F(Win32JoystickDiscovery, RetryAfterAliasOnlyEnumeration)
+{
+    g_Connected[3] = true;
+    g_DirectDeviceCount = 0;
+    Open();
+    g_DirectDeviceCount = 2;
+    g_DirectLayout = MOCK_DIRECT_PS5;
+    g_DirectProducts[0] = MAKELONG(0x045e, 0x028e);
+    g_DirectPaths[0] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#xbox";
+    g_DirectPaths[1] = L"\\\\?\\HID#VID_054C&PID_0CE6&MI_00#ps5";
+    g_DirectStates[1].rgbButtons[0] = 0x80;
+    // Enumerate the alias last so remembering only the last failure would end the retry too early.
+    g_ReverseDirectOrder = true;
+    g_DirectPathResult = DIERR_NOTINITIALIZED;
+    Rescan(100);
+    ASSERT_EQ(2U, g_DirectReleases);
+    ASSERT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_DirectPathResult = DI_OK;
+    g_DirectDeviceCount = 1;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_DirectDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    const dmPlatform::Win32JoystickPacket* direct = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(direct && !direct->m_IsXInput && direct->m_Buttons[0]);
+    EXPECT_STREQ("030000004c050000e60c000000000000", direct ? direct->m_Guid : 0);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(4U, g_DirectEnumerations);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+// When only one open failed, resolving a different instance of the same model cannot finish its retry.
+TEST_F(Win32JoystickDiscovery, RetryMissingInstanceOfSameModel)
+{
+    g_Connected[3] = true;
+    g_DirectDeviceCount = 0;
+    Open();
+    g_DirectDeviceCount = 2;
+    g_DirectLayout = MOCK_DIRECT_XBOX;
+    g_DirectPaths[0] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#xbox";
+    g_FailCreateAttempt = 2;
+    Rescan(100);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_DirectDeviceCount = 1;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+    g_DirectDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    const dmPlatform::Win32JoystickPacket* direct = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(direct && !direct->m_IsXInput);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
 // A failed open followed by a real unplug must not keep enumerating every three seconds.
 TEST_F(Win32JoystickDiscovery, StopRetryWhenDeviceIsGone)
 {
