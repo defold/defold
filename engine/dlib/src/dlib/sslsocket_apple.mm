@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include "sslsocket.h"
+#include "atomic.h"
+#include "time.h"
 
 #include <errno.h>
 #include <float.h>
@@ -154,13 +156,13 @@ namespace dmSSLSocket
         CFRunLoopRef     m_RunLoop;
     };
 
-    static void ScheduleStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, CFRunLoopRef run_loop, CFRunLoopMode mode = kCFRunLoopDefaultMode)
+    static void ScheduleStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, CFRunLoopRef run_loop, CFRunLoopMode mode)
     {
         CFReadStreamScheduleWithRunLoop(read_stream, run_loop, mode);
         CFWriteStreamScheduleWithRunLoop(write_stream, run_loop, mode);
     }
 
-    static void UnscheduleStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, CFRunLoopRef run_loop, CFRunLoopMode mode = kCFRunLoopDefaultMode)
+    static void UnscheduleStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, CFRunLoopRef run_loop, CFRunLoopMode mode)
     {
         CFReadStreamUnscheduleFromRunLoop(read_stream, run_loop, mode);
         CFWriteStreamUnscheduleFromRunLoop(write_stream, run_loop, mode);
@@ -178,12 +180,12 @@ namespace dmSSLSocket
 
         if (socket->m_RunLoop != 0)
         {
-            UnscheduleStreams(socket->m_ReadStream, socket->m_WriteStream, socket->m_RunLoop);
+            UnscheduleStreams(socket->m_ReadStream, socket->m_WriteStream, socket->m_RunLoop, kCFRunLoopDefaultMode);
             CFRelease(socket->m_RunLoop);
         }
 
         CFRetain(run_loop);
-        ScheduleStreams(socket->m_ReadStream, socket->m_WriteStream, run_loop);
+        ScheduleStreams(socket->m_ReadStream, socket->m_WriteStream, run_loop, kCFRunLoopDefaultMode);
         socket->m_RunLoop = run_loop;
     }
 
@@ -264,9 +266,42 @@ namespace dmSSLSocket
         CFRunLoopStop(CFRunLoopGetCurrent());
     }
 
+    static Result WaitForHandshake(CFRunLoopMode mode, uint64_t deadline, int* cancelflag)
+    {
+        // Setting the request's cancellation flag does not wake CFRunLoop.
+        // Limit each wait only for callers that support cancellation.
+        const CFTimeInterval cancel_interval = 0.05;
+        while (!cancelflag || !dmAtomicGet32(cancelflag))
+        {
+            CFTimeInterval seconds = DBL_MAX;
+            if (deadline)
+            {
+                uint64_t now = dmTime::GetMonotonicTime();
+                if (now >= deadline)
+                {
+                    return RESULT_WOULDBLOCK;
+                }
+
+                seconds = (deadline - now) / 1000000.0;
+            }
+
+            if (cancelflag && seconds > cancel_interval)
+            {
+                seconds = cancel_interval;
+            }
+
+            if (CFRunLoopRunInMode(mode, seconds, false) != kCFRunLoopRunTimedOut)
+            {
+                return RESULT_OK;
+            }
+        }
+
+        return RESULT_WOULDBLOCK;
+    }
+
     // Wait for the first read or write readiness event before querying peer
     // trust (Apple TN2232). Validate the peer before exposing the socket to callers.
-    static Result OpenVerifiedStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, uint64_t timeout)
+    static Result OpenVerifiedStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, uint64_t deadline, int* cancelflag)
     {
         // Register before opening so we catch the first event. Errors and EOF
         // must also wake the caller when the socket has no timeout.
@@ -284,11 +319,9 @@ namespace dmSSLSocket
             ScheduleStreams(read_stream, write_stream, run_loop, mode);
 
             result = OpenStreams(read_stream, write_stream);
-            // Defold uses microseconds and treats zero as an unlimited wait.
-            CFTimeInterval seconds = timeout ? timeout / 1000000.0 : DBL_MAX;
-            if (result == RESULT_OK && CFRunLoopRunInMode(mode, seconds, false) == kCFRunLoopRunTimedOut)
+            if (result == RESULT_OK)
             {
-                result = RESULT_WOULDBLOCK;
+                result = WaitForHandshake(mode, deadline, cancelflag);
             }
 
             UnscheduleStreams(read_stream, write_stream, run_loop, mode);
@@ -317,7 +350,14 @@ namespace dmSSLSocket
             return RESULT_CONNREFUSED;
         }
 
-        return events && ValidatePeerCertificateChain(read_stream) ? RESULT_OK : RESULT_HANDSHAKE_FAILED;
+        // Trust evaluation is synchronous and can consume the rest of the timeout.
+        bool trusted = events && ValidatePeerCertificateChain(read_stream);
+        if ((deadline && dmTime::GetMonotonicTime() >= deadline) || (cancelflag && dmAtomicGet32(cancelflag)))
+        {
+            return RESULT_WOULDBLOCK;
+        }
+
+        return trusted ? RESULT_OK : RESULT_HANDSHAKE_FAILED;
     }
 
     static dmSocket::Result ReadStreamNotReadyResult(CFReadStreamRef read_stream)
@@ -379,6 +419,13 @@ namespace dmSSLSocket
 
     Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, Socket* sslsocket)
     {
+        return New(socket, host, timeout, 0, sslsocket);
+    }
+
+    Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, int* cancelflag, Socket* sslsocket)
+    {
+        // Stream setup, waiting for readiness and evaluating trust share one deadline.
+        uint64_t deadline = timeout ? dmTime::GetMonotonicTime() + timeout : 0;
         if (sslsocket == 0)
         {
             return RESULT_UNKNOWN;
@@ -443,7 +490,7 @@ namespace dmSSLSocket
         Result result;
         if (g_TrustedCertificates != 0)
         {
-            result = OpenVerifiedStreams(read_stream, write_stream, timeout);
+            result = OpenVerifiedStreams(read_stream, write_stream, deadline, cancelflag);
             if (result == RESULT_OK)
             {
                 EnsureStreamsScheduledOnCurrentRunLoop(ssl_socket);
@@ -474,7 +521,7 @@ namespace dmSSLSocket
 
         if (socket->m_RunLoop != 0)
         {
-            UnscheduleStreams(socket->m_ReadStream, socket->m_WriteStream, socket->m_RunLoop);
+            UnscheduleStreams(socket->m_ReadStream, socket->m_WriteStream, socket->m_RunLoop, kCFRunLoopDefaultMode);
             CFRelease(socket->m_RunLoop);
         }
 

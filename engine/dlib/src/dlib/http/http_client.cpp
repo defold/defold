@@ -243,7 +243,7 @@ namespace dmHttpClient
             return RESULT_SOCKET_ERROR;
         }
 
-        dmConnectionPool::Result r = dmConnectionPool::CreateSSLSocket(m_Pool, m_Connection, host, timeout, &m_Client->m_SocketResult);
+        dmConnectionPool::Result r = dmConnectionPool::CreateSSLSocket(m_Pool, m_Connection, host, timeout, m_Client->m_CancelFlag, &m_Client->m_SocketResult);
         if (r == dmConnectionPool::RESULT_OK)
         {
             m_SSLSocket = dmConnectionPool::GetSSLSocket(m_Pool, m_Connection);
@@ -380,14 +380,48 @@ namespace dmHttpClient
         return client->m_SocketResult;
     }
 
-    static bool HasRequestTimedOut(HClient client)
+    /**
+     * Calculate how much time remains for the current request.
+     * @param client [type:dmHttpClient::HClient] HTTP client handling the request.
+     * @return -1 if the request was cancelled or its deadline has expired, 0 if no timeout
+     *     is set, or the positive number of microseconds remaining.
+     */
+    static int RemainingRequestTimeout(HClient client)
     {
         if (client->m_CancelFlag && dmAtomicGet32(client->m_CancelFlag))
-            return true;
-        if( client->m_RequestTimeout == 0 )
-            return false;
-        uint64_t currenttime = dmTime::GetMonotonicTime();
-        return int(currenttime - client->m_RequestStart) >= client->m_RequestTimeout;
+        {
+            return -1;
+        }
+
+        if (client->m_RequestTimeout == 0)
+        {
+            return 0;
+        }
+
+        int64_t elapsed = (int64_t)(dmTime::GetMonotonicTime() - client->m_RequestStart);
+        return elapsed >= client->m_RequestTimeout ? -1 : client->m_RequestTimeout - (int)elapsed;
+    }
+
+    /**
+     * Check whether the current request should stop. Cancellation applies even when no timeout is set.
+     * @param client [type:dmHttpClient::HClient] HTTP client handling the request.
+     * @return true if the request was cancelled or its deadline has expired, false otherwise.
+     */
+    static bool HasRequestTimedOut(HClient client)
+    {
+        return RemainingRequestTimeout(client) < 0;
+    }
+
+    /**
+     * Report a timed-out or cancelled request as a socket error.
+     * @param client [type:dmHttpClient::HClient] HTTP client whose last socket result is set
+     *     to dmSocket::RESULT_WOULDBLOCK.
+     * @return dmHttpClient::RESULT_SOCKET_ERROR.
+     */
+    static Result SetSocketTimeoutResult(HClient client)
+    {
+        client->m_SocketResult = dmSocket::RESULT_WOULDBLOCK;
+        return RESULT_SOCKET_ERROR;
     }
 
     static dmSocket::Result SendAll(Response* response, const char* buffer, int length)
@@ -1025,9 +1059,13 @@ bail:
 
     static Result DoDoRequest(HClient client, Response& response, const char* path, const char* method)
     {
-        dmSocket::Result sock_res;
+        // A direct connection or a proxy tunnel can finish after the request deadline.
+        if (HasRequestTimedOut(client))
+        {
+            return SetSocketTimeoutResult(client);
+        }
 
-        sock_res = SendRequest(client, &response, path, method);
+        dmSocket::Result sock_res = SendRequest(client, &response, path, method);
 
         bool method_is_head = strcmp(method, "HEAD") == 0;
         bool method_is_connect = strcmp(method, "CONNECT") == 0;
@@ -1194,18 +1232,18 @@ bail:
 
             client->m_SocketResult = dmSocket::RESULT_OK;
 
-            // host, port, secure, timeout, cancel
+            int timeout = RemainingRequestTimeout(client);
+            if (timeout < 0)
+            {
+                return SetSocketTimeoutResult(client);
+            }
+
             Result r = response.Connect(use_proxy ? client->m_ProxyURI.m_Hostname : client->m_HostURI.m_Hostname,
                                         use_proxy ? client->m_ProxyURI.m_Port : client->m_HostURI.m_Port,
                                         use_proxy ? false : client->m_Secure,
-                                        client->m_RequestTimeout,
+                                        timeout,
                                         client->m_CancelFlag);
             if (r != RESULT_OK)
-            {
-                return r;
-            }
-
-            if( HasRequestTimedOut(client) )
             {
                 return r;
             }
@@ -1246,7 +1284,13 @@ bail:
             {
                 if (client->m_Secure)
                 {
-                    r = response.CreateSSLSocket(client->m_HostURI.m_Hostname, client->m_RequestTimeout);
+                    timeout = RemainingRequestTimeout(client);
+                    if (timeout < 0)
+                    {
+                        return SetSocketTimeoutResult(client);
+                    }
+
+                    r = response.CreateSSLSocket(client->m_HostURI.m_Hostname, timeout);
                 }
 
                 if (r == RESULT_OK)

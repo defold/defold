@@ -61,16 +61,29 @@ namespace dmConnectionPool
     void Reopen(HPool pool);
 
     /**
-     * Create an SSL Socket for the specified connection. The socket perform an
-     * SSL handshake with the specified host.
+     * Perform a TLS handshake on an existing connection without a cancellation flag.
      * @param pool [type:dmConnectionPool::HPool] pool
      * @param connection [type:dmConnectionPool::HConnection] connection
      * @param host [type:const char*] host
-     * @param timeout [type:int] The timeout (micro seconds) for the connection and ssl handshake
-     * @param sock_res [type:int] Pointer to write a dmSocket::Result to
+     * @param timeout [type:int] Handshake timeout in microseconds, or 0 for no timeout.
+     * @param sock_res [type:dmSocket::Result*] Socket result on failure.
      * @return dmConnectionPool::RESULT_OK on success
      */
     Result CreateSSLSocket(HPool pool, HConnection connection, const char* host, int timeout, dmSocket::Result* sock_res);
+
+    /**
+     * Perform a TLS handshake on an existing connection, such as a proxy tunnel.
+     * @param pool [type:dmConnectionPool::HPool] Pool that owns the connection.
+     * @param connection [type:dmConnectionPool::HConnection] Connection to secure.
+     * @param host [type:const char*] Server hostname for the TLS handshake.
+     * @param timeout [type:int] Handshake timeout in microseconds, or 0 for no timeout.
+     * @param cancelflag [type:int*] Optional request cancellation flag. Set it atomically to a nonzero
+     *     value to interrupt the verified Apple TLS handshake. Keep it valid until this call returns,
+     *     or pass 0 to disable cancellation.
+     * @param sock_res [type:dmSocket::Result*] Socket result on failure.
+     * @return dmConnectionPool::RESULT_OK on success.
+     */
+    Result CreateSSLSocket(HPool pool, HConnection connection, const char* host, int timeout, int* cancelflag, dmSocket::Result* sock_res);
 }
 
 #endif // #ifndef DM_CONNECTION_POOL
