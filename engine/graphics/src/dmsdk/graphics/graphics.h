@@ -1405,18 +1405,6 @@ namespace dmGraphics
      */
     TextureInfo GetTextureInfo(HContext context, HTexture texture);
 
-    /*# Get the size in bytes of one 2D image
-     * The size covers one mip level of one face, array layer or depth slice.
-     * It includes any padding required by a compressed format.
-     * Use `GetTextureReadbackSize` to size a buffer for `ReadTexture`.
-     * @name GetTextureFormatDataSize
-     * @param format [type:dmGraphics::TextureFormat] Pixel format from `GetTextureInfo`
-     * @param width [type:uint32_t] Image width in pixels
-     * @param height [type:uint32_t] Image height in pixels
-     * @return size [type:uint32_t] Size in bytes. The result must fit in a `uint32_t`.
-     */
-    uint32_t GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height);
-
     /*# Get the buffer size required by `ReadTexture`
      * Calculates the tightly packed byte count for the selected mip level, region,
      * cubemap face, array layers or 3D slices. Zero width or height includes all
