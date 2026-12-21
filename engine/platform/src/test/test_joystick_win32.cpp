@@ -1739,6 +1739,35 @@ TEST_F(Win32JoystickHandoff, UnsupportedExtendedCapabilities)
     EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
 }
 
+// Two matching paths and interfaces can switch together after the same users twice lack optional IDs.
+TEST_F(Win32JoystickHandoff, UnsupportedExtendedCapabilitiesPair)
+{
+    g_DirectDeviceCount = 2;
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 3;
+    Open();
+    CheckIdenticalPadInputs(false);
+
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[3] = 0;
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    CheckIdenticalPadInputs(false);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(true);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    CheckIdenticalPadInputs(true);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(2U, m_Events.m_Connected[0]);
+    EXPECT_EQ(2U, m_Events.m_Connected[1]);
+}
+
 // Raw Input can identify a duplicate after both APIs have already published the same controller.
 TEST_F(Win32JoystickHandoff, UnsupportedIdentityWithLatePath)
 {

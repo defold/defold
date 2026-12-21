@@ -787,7 +787,7 @@ namespace dmPlatform
             uint32_t known = 0;
             uint32_t identified = 0;
             XInputUser* owner = 0;
-            XInputUser* single = 0;
+            bool unsupported = true;
             XInputUser* unidentified = 0;
             uint32_t interfaces = CountActiveDirectInput(product) + CountInterfaces(devices, product, false);
             for (DWORD j = 0; j < XUSER_MAX_COUNT; ++j)
@@ -800,7 +800,7 @@ namespace dmPlatform
 
                 if (CanMatch(input, product))
                 {
-                    single = group ? 0 : &input;
+                    unsupported &= input.m_IdentityUnsupported;
                     group |= 1u << j;
                     ++group_size;
                     if (KnownProduct(input))
@@ -847,14 +847,15 @@ namespace dmPlatform
                 owner = unidentified;
             }
 
-            // Some drivers export the optional query but never support it. Require the
-            // same single candidate on two consecutive scans before switching without an ID.
-            if (ready && paths.m_Total == 1 && !missing_path && single && single->m_IdentityUnsupported && single->m_DirectSlot < 0)
+            // Some drivers export the optional query but never support it. Require the same
+            // complete group on two consecutive scans before switching without hardware IDs.
+            if (ready && unsupported && !missing_path && group_size == interfaces &&
+                group_size == paths.m_Matching && group_size == paths.m_Total)
             {
                 device.m_PendingXInput = group;
                 if (previous == group)
                 {
-                    owner = single;
+                    owner = unidentified;
                 }
             }
 
