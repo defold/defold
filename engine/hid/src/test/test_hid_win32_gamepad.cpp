@@ -35,10 +35,8 @@ class Win32GamepadTest : public jc_test_base_class
 
     void SetUp()
     {
-        InitMockDirectInput();
-        g_DirectStatus = DI_NOTATTACHED;
-        g_Connected[0] = false;
-        g_State[0] = XINPUT_STATE();
+        InitMockJoystickContext();
+        g_Mock.m_DirectStatus = DI_NOTATTACHED;
         m_MappingSupport = 0;
         m_Name[0] = 0;
         m_Window = dmPlatform::NewWindow();
@@ -62,13 +60,12 @@ class Win32GamepadTest : public jc_test_base_class
         dmHID::Final(m_Context);
         dmHID::DeleteContext(m_Context);
         dmPlatform::DeleteWindow(m_Window);
-        g_DirectInput = 0;
     }
 
     void ConnectDirectInput()
     {
-        g_DirectRead = DI_OK;
-        g_DirectStatus = DI_OK;
+        g_Mock.m_DirectRead = DI_OK;
+        g_Mock.m_DirectStatus = DI_OK;
         SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
         dmHID::Update(m_Context);
     }
@@ -96,7 +93,7 @@ TEST_F(Win32GamepadTest, PollBetweenHidContexts)
     ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
     ASSERT_FALSE(marked.m_HasText);
 
-    g_Connected[0] = true;
+    g_Mock.m_Connected[0] = true;
     SendMessageW(hwnd, WM_DEVICECHANGE, 0, 0);
     dmPlatform::PollEvents(m_Window);
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
@@ -111,7 +108,7 @@ TEST_F(Win32GamepadTest, PollBetweenHidContexts)
     ASSERT_TRUE(dmHID::GetMarkedTextPacket(m_Context, &marked));
     EXPECT_TRUE(marked.m_HasText);
 
-    g_Connected[0] = false;
+    g_Mock.m_Connected[0] = false;
     dmHID::Update(m_Context);
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
 }
@@ -131,8 +128,8 @@ TEST_F(Win32GamepadTest, OneConnectionAttemptPerArrival)
     EXPECT_EQ(1U, attempts);
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
 
-    g_DirectRead = DIERR_INPUTLOST;
-    g_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
     dmHID::Update(m_Context);
     ConnectDirectInput();
     EXPECT_EQ(2U, attempts);
@@ -144,10 +141,10 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
 {
     ConnectDirectInput();
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
-    EXPECT_EQ(1U, g_DirectReads);
-    g_DirectReads = 0;
+    EXPECT_EQ(1U, g_Mock.m_DirectReads);
+    g_Mock.m_DirectReads = 0;
     dmHID::Update(m_Context);
-    EXPECT_EQ(1U, g_DirectReads);
+    EXPECT_EQ(1U, g_Mock.m_DirectReads);
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_TRUE(packet.m_GamepadConnected);
@@ -156,14 +153,14 @@ TEST_F(Win32GamepadTest, OneSamplePerUpdate)
     EXPECT_TRUE(dmHID::GetGamepadButton(&packet, 3));
     EXPECT_TRUE(dmHID::GetGamepadButton(&packet, 4));
 
-    g_DirectRead = DIERR_INPUTLOST;
-    g_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
     // Mapping selection must see the identity of this sample until the next update delivers the removal.
     dmHID::GamepadGuid guid;
     ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Context, m_Gamepad, &guid));
     dmHID::GetGamepadDeviceName(m_Context, m_Gamepad, m_Name);
     EXPECT_STREQ("J", m_Name);
-    EXPECT_EQ(1U, g_DirectReads);
+    EXPECT_EQ(1U, g_Mock.m_DirectReads);
     EXPECT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
     dmHID::Update(m_Context);
     EXPECT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
@@ -186,7 +183,7 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     ASSERT_FALSE(packet.m_InputLost);
     ASSERT_EQ(1.0f, packet.m_Axis[0]);
 
-    g_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
@@ -194,8 +191,8 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     EXPECT_FALSE(packet.m_GamepadDisconnected);
     EXPECT_EQ(0.0f, packet.m_Axis[0]);
 
-    g_DirectRead = DI_OK;
-    g_DirectStates[0].lX = -32768;
+    g_Mock.m_DirectRead = DI_OK;
+    g_Mock.m_DirectStates[0].lX = -32768;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_FALSE(packet.m_InputLost);
@@ -212,15 +209,15 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
     const uint32_t automatic[] = { dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER, dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER,
                                    dmHID::GAMEPAD_MAPPED_BUTTON_BACK, dmHID::GAMEPAD_MAPPED_BUTTON_START,
                                    dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_THUMB, dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_THUMB };
-    g_XInputProduct[0] = 0x028e;
-    g_Connected[0] = true;
+    g_Mock.m_XInputProduct[0] = 0x028e;
+    g_Mock.m_Connected[0] = true;
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
     ASSERT_STREQ("030000005e0400008e02000000000000", dmPlatform::GetJoystickDeviceGuid(m_Window, 0));
     for (unsigned i = 0; i < DM_ARRAY_SIZE(buttons); ++i)
     {
-        g_State[0].Gamepad.wButtons = buttons[i];
+        g_Mock.m_State[0].Gamepad.wButtons = buttons[i];
         dmHID::GamepadPacket packet;
         dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
         dmHID::SetGamepadMapping(m_Context, m_Gamepad, mapping);
@@ -240,7 +237,7 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
     }
 
     // Some database rows bind D-pad Up to the hat and Guide to button 10.
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_DPAD_UP;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_DPAD_UP;
     dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
     dmHID::SetGamepadMapping(m_Context, m_Gamepad, mapping);
     dmHID::Update(m_Context);
@@ -249,8 +246,6 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
     EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPED_BUTTON_COUNT, dmHID::GetGamepadButtonCount(m_Gamepad));
     EXPECT_EQ(1U, packet.m_Hat[0]);
     EXPECT_FALSE(dmHID::GetGamepadButton(&packet, 10));
-
-    g_XInputProduct[0] = 0;
 }
 
 static bool SelectRecordingLayout(uint32_t index, bool connected, void* data)
@@ -267,10 +262,10 @@ static bool SelectRecordingLayout(uint32_t index, bool connected, void* data)
 TEST_F(Win32GamepadTest, RecordingLayoutOnReconnect)
 {
     dmHID::SetGamepadConnectivityCallback(m_Context, SelectRecordingLayout, m_Context);
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_A;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_A;
     for (uint32_t i = 0; i < 2; ++i)
     {
-        g_Connected[0] = true;
+        g_Mock.m_Connected[0] = true;
         SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
         dmHID::Update(m_Context);
         ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
@@ -278,7 +273,7 @@ TEST_F(Win32GamepadTest, RecordingLayoutOnReconnect)
         ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
         EXPECT_EQ((1U << dmHID::GAMEPAD_MAPPED_BUTTON_BACK) | 1U, packet.m_Buttons[0]);
 
-        g_Connected[0] = false;
+        g_Mock.m_Connected[0] = false;
         dmHID::Update(m_Context);
         ASSERT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
     }
@@ -287,8 +282,8 @@ TEST_F(Win32GamepadTest, RecordingLayoutOnReconnect)
 // The automatic button layout is shorter. It must not expose the old legacy face buttons in raw packets.
 TEST_F(Win32GamepadTest, SwitchLayoutWithHeldButton)
 {
-    g_Connected[0] = true;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     dmHID::Update(m_Context);
     dmHID::GamepadPacket packet;
@@ -300,7 +295,7 @@ TEST_F(Win32GamepadTest, SwitchLayoutWithHeldButton)
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ(1U << dmHID::GAMEPAD_MAPPED_BUTTON_A, packet.m_Buttons[0]);
 
-    g_State[0].Gamepad.wButtons = 0;
+    g_Mock.m_State[0].Gamepad.wButtons = 0;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ(0U, packet.m_Buttons[0]);
@@ -315,8 +310,8 @@ TEST_F(Win32GamepadTest, DisconnectReleasesXInputTriggers)
 {
     for (int legacy = 0; legacy <= 1; ++legacy)
     {
-        g_Connected[0] = true;
-        g_State[0].Gamepad.bRightTrigger = 255;
+        g_Mock.m_Connected[0] = true;
+        g_Mock.m_State[0].Gamepad.bRightTrigger = 255;
         SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
         dmHID::Update(m_Context);
         dmHID::SetGamepadLayoutLegacy(m_Gamepad, legacy != 0);
@@ -326,7 +321,7 @@ TEST_F(Win32GamepadTest, DisconnectReleasesXInputTriggers)
         EXPECT_EQ(-1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER]);
         EXPECT_EQ(1.0f, packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER]);
 
-        g_Connected[0] = false;
+        g_Mock.m_Connected[0] = false;
         dmHID::Update(m_Context);
         ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
         EXPECT_TRUE(packet.m_GamepadDisconnected);
@@ -345,10 +340,10 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
     EXPECT_STREQ("J", m_Name);
     dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
 
-    g_DirectRead = DIERR_INPUTLOST;
-    g_DirectStatus = DI_NOTATTACHED;
-    g_Connected[0] = true;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
@@ -358,7 +353,7 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ(1U << 12, packet.m_Buttons[0]);
 
-    g_Connected[0] = false;
+    g_Mock.m_Connected[0] = false;
     ConnectDirectInput();
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
     EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_NONE, m_MappingSupport);
@@ -371,9 +366,9 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
 // Each hat needs four independent directions, with physical buttons following the last hat.
 TEST_F(Win32GamepadTest, MultipleLegacyHats)
 {
-    g_DirectHatCount = 2;
-    g_DirectStates[0].rgdwPOV[0] = 0xffffffff;
-    g_DirectStates[0].rgdwPOV[1] = 0;
+    g_Mock.m_DirectHatCount = 2;
+    g_Mock.m_DirectStates[0].rgdwPOV[0] = 0xffffffff;
+    g_Mock.m_DirectStates[0].rgdwPOV[1] = 0;
     ConnectDirectInput();
     ASSERT_EQ(2U, dmHID::GetGamepadHatCount(m_Gamepad));
     ASSERT_EQ(9U, dmHID::GetGamepadButtonCount(m_Gamepad));
@@ -381,9 +376,9 @@ TEST_F(Win32GamepadTest, MultipleLegacyHats)
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 4) | (1U << 8), packet.m_Buttons[0]);
 
-    g_DirectStates[0].rgdwPOV[0] = 22500; // Down and left
-    g_DirectStates[0].rgdwPOV[1] = 9000; // Right
-    g_DirectStates[0].rgbButtons[0] = 0;
+    g_Mock.m_DirectStates[0].rgdwPOV[0] = 22500; // Down and left
+    g_Mock.m_DirectStates[0].rgdwPOV[1] = 9000; // Right
+    g_Mock.m_DirectStates[0].rgbButtons[0] = 0;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 1) | (1U << 2) | (1U << 7), packet.m_Buttons[0]);
@@ -392,17 +387,17 @@ TEST_F(Win32GamepadTest, MultipleLegacyHats)
 // A full button array must retain the legacy D-pad without treating physical buttons as directions.
 TEST_F(Win32GamepadTest, LegacyHatWithFullButtonArray)
 {
-    g_DirectButtonCount = 32;
-    g_DirectStates[0].rgdwPOV[0] = 0;
-    g_DirectStates[0].rgbButtons[27] = 0x80;
+    g_Mock.m_DirectButtonCount = 32;
+    g_Mock.m_DirectStates[0].rgdwPOV[0] = 0;
+    g_Mock.m_DirectStates[0].rgbButtons[27] = 0x80;
     ConnectDirectInput();
     ASSERT_EQ(32U, dmHID::GetGamepadButtonCount(m_Gamepad));
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ(1U | (1U << 4) | (1U << 31), packet.m_Buttons[0]);
 
-    g_DirectStates[0].rgdwPOV[0] = 0xffffffff;
-    g_DirectStates[0].rgbButtons[28] = 0x80;
+    g_Mock.m_DirectStates[0].rgdwPOV[0] = 0xffffffff;
+    g_Mock.m_DirectStates[0].rgbButtons[28] = 0x80;
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
     EXPECT_EQ((1U << 4) | (1U << 31), packet.m_Buttons[0]);

@@ -30,10 +30,10 @@ class Win32GamepadInput : public jc_test_base_class
 
     void SetUp() override
     {
-        InitMockDirectInput();
-        g_DirectLayout = MOCK_DIRECT_XBOX;
-        g_DirectButtonCount = 10;
-        g_DirectStates[0] = DIJOYSTATE2();
+        InitMockJoystickContext();
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectButtonCount = 10;
+        g_Mock.m_DirectStates[0] = DIJOYSTATE2();
         OpenInput(0);
     }
 
@@ -117,10 +117,6 @@ class Win32GamepadInput : public jc_test_base_class
         dmHID::Final(m_Hid);
         dmHID::DeleteContext(m_Hid);
         dmPlatform::DeleteWindow(m_Window);
-        g_Connected[0] = g_Connected[3] = false;
-        g_State[0] = XINPUT_STATE();
-        g_XInputProduct[0] = 0;
-        g_DirectInput = 0;
     }
 
     void CheckAxes(bool xinput, float left, float right, float rx, float ry)
@@ -144,8 +140,8 @@ class Win32GamepadHotplug : public Win32GamepadInput
     protected:
     void SetUp() override
     {
-        InitMockDirectInput();
-        g_DirectDeviceCount = 0;
+        InitMockJoystickContext();
+        g_Mock.m_DirectDeviceCount = 0;
         OpenInput(0);
     }
 
@@ -160,14 +156,14 @@ TEST_F(Win32GamepadHotplug, ReplaceXInputBetweenPolls)
         { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_XInputProduct[0] = 0x028e;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-    g_Connected[0] = true;
+    g_Mock.m_XInputProduct[0] = 0x028e;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_Connected[0] = true;
     DeviceChanged();
     ASSERT_TRUE(dmInput::Pressed(m_Binding->m_GamepadBindings[0], dmHashString64("button")));
 
-    g_XInputProduct[0] = 0x02fd;
-    g_State[0] = XINPUT_STATE();
+    g_Mock.m_XInputProduct[0] = 0x02fd;
+    g_Mock.m_State[0] = XINPUT_STATE();
     DeviceChanged();
 
     dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
@@ -208,20 +204,20 @@ TEST_F(Win32GamepadHotplug, ConnectAndRemoveBetweenUpdates)
     Bind(triggers, DM_ARRAY_SIZE(triggers));
     for (unsigned replacement = 0; replacement < 2; ++replacement)
     {
-        g_XInputProduct[0] = 0x028e;
-        g_Connected[0] = true;
-        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_XInputProduct[0] = 0x028e;
+        g_Mock.m_Connected[0] = true;
+        g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
         PollDeviceChange();
         ASSERT_TRUE(dmHID::IsGamepadConnected(dmHID::GetGamepad(m_Hid, 0)));
 
-        g_Connected[0] = false;
+        g_Mock.m_Connected[0] = false;
         PollDeviceChange();
         ASSERT_FALSE(dmHID::IsGamepadConnected(dmHID::GetGamepad(m_Hid, 0)));
         if (replacement)
         {
-            g_XInputProduct[0] = 0x02fd;
-            g_State[0] = XINPUT_STATE();
-            g_Connected[0] = true;
+            g_Mock.m_XInputProduct[0] = 0x02fd;
+            g_Mock.m_State[0] = XINPUT_STATE();
+            g_Mock.m_Connected[0] = true;
             PollDeviceChange();
         }
 
@@ -258,11 +254,11 @@ TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
                              XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
     const WORD products[] = { 0x028e, 0x02d1, 0x0b13, 0x0291, 0x02ea, 0x02dd };
-    g_Connected[0] = true;
+    g_Mock.m_Connected[0] = true;
     for (unsigned p = 0; p < DM_ARRAY_SIZE(products); ++p)
     {
-        g_XInputProduct[0] = products[p];
-        g_State[0] = XINPUT_STATE();
+        g_Mock.m_XInputProduct[0] = products[p];
+        g_Mock.m_State[0] = XINPUT_STATE();
         DeviceChanged();
         dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
         ASSERT_TRUE(pad && pad->m_Connected);
@@ -273,7 +269,7 @@ TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
         ASSERT_EQ(products[p], config.m_Guid.m_Product);
         for (unsigned i = 0; i < DM_ARRAY_SIZE(buttons); ++i)
         {
-            g_State[0].Gamepad.wButtons = buttons[i];
+            g_Mock.m_State[0].Gamepad.wButtons = buttons[i];
             Update();
             const dmInput::Action* raw = pad->m_Actions.Get(dmHashString64("raw"));
             ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
@@ -300,11 +296,11 @@ TEST_F(Win32GamepadHotplug, DelayedRawInputIdentity)
     Bind(triggers, DM_ARRAY_SIZE(triggers));
     for (unsigned available = 1; available <= 3; ++available)
     {
-        g_RawIdentityQueries = 0;
-        g_RawIdentityAvailableAt = available;
-        g_XInputProduct[0] = 0x028e;
-        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
-        g_Connected[0] = true;
+        g_Mock.m_RawIdentityQueries = 0;
+        g_Mock.m_RawIdentityAvailableAt = available;
+        g_Mock.m_XInputProduct[0] = 0x028e;
+        g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+        g_Mock.m_Connected[0] = true;
         DeviceChanged();
         dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
         ASSERT_TRUE(pad && pad->m_Connected);
@@ -332,7 +328,7 @@ TEST_F(Win32GamepadHotplug, DelayedRawInputIdentity)
             Update();
         }
 
-        g_Connected[0] = false;
+        g_Mock.m_Connected[0] = false;
         DeviceChanged();
     }
 }
@@ -345,19 +341,19 @@ TEST_F(Win32GamepadHotplug, NamedMappingBeforeHardwareFallback)
         { dmInputDDF::GAMEPAD_BACK, "back" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_RawIdentityName = "Xbox 360 Controller";
-    g_RawIdentityAvailableAt = 1;
-    g_XInputProduct[0] = 0x0b13;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
-    g_Connected[0] = true;
+    g_Mock.m_RawIdentityName = "Xbox 360 Controller";
+    g_Mock.m_RawIdentityAvailableAt = 1;
+    g_Mock.m_XInputProduct[0] = 0x0b13;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    g_Mock.m_Connected[0] = true;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
-    EXPECT_EQ(dmHashString32(g_RawIdentityName), pad->m_DeviceId);
+    EXPECT_EQ(dmHashString32(g_Mock.m_RawIdentityName), pad->m_DeviceId);
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("back")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
 
     // A specific Raw Input row takes precedence over that same project name.
-    g_XInputProduct[0] = 0x028e;
+    g_Mock.m_XInputProduct[0] = 0x028e;
     DeviceChanged();
     EXPECT_EQ(dmHashString64("Raw Xbox Controller"), pad->m_DeviceNameHash);
 }
@@ -370,10 +366,10 @@ TEST_F(Win32GamepadHotplug, PreviousBobXboxButtonsWithRawInput)
         { dmInputDDF::GAMEPAD_LSTICK_CLICK, "stick" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_RawIdentityAvailableAt = 1;
-    g_XInputProduct[0] = 0x0291;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
-    g_Connected[0] = true;
+    g_Mock.m_RawIdentityAvailableAt = 1;
+    g_Mock.m_XInputProduct[0] = 0x0291;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    g_Mock.m_Connected[0] = true;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
@@ -385,8 +381,8 @@ struct Win32CustomMappings : public Win32GamepadInput
     protected:
     void SetUp() override
     {
-        InitMockDirectInput();
-        g_DirectDeviceCount = 0;
+        InitMockJoystickContext();
+        g_Mock.m_DirectDeviceCount = 0;
 
         dmInputDDF::GamepadMapEntry entries[4] = {};
         entries[0].m_Input = dmInputDDF::GAMEPAD_BACK;
@@ -426,15 +422,14 @@ TEST_F(Win32CustomMappings, PreviousBobGenericXbox)
         { dmInputDDF::GAMEPAD_BACK, "back" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_ExtendedAvailable = false;
-    g_Connected[0] = true;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     EXPECT_EQ(dmHashString64("Generic Xbox"), pad->m_DeviceNameHash);
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
-    g_ExtendedAvailable = true;
 }
 
 // A previous F310 recording can use the database axes and still have different button assignments.
@@ -445,10 +440,10 @@ TEST_F(Win32CustomMappings, CustomF310Buttons)
         { dmInputDDF::GAMEPAD_START, "start" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_XInputVendor = 0x046d;
-    g_XInputProduct[0] = 0xc21d;
-    g_Connected[0] = true;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
+    g_Mock.m_XInputVendor = 0x046d;
+    g_Mock.m_XInputProduct[0] = 0xc21d;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     EXPECT_EQ(dmHashString64("Custom F310"), pad->m_DeviceNameHash);
@@ -467,34 +462,34 @@ TEST_F(Win32GamepadHotplug, ThirdPartyXInputLayout)
         { dmInputDDF::GAMEPAD_RSTICK_DOWN, "ry" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_XInputVendor = 0x046d;
+    g_Mock.m_XInputVendor = 0x046d;
     const WORD products[] = { 0xc21d, 0xc21d, 0xc21e, 0xc21f };
     for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
     {
-        g_XInputProduct[0] = products[i];
-        g_RawIdentityAvailableAt = i == 1 ? 1 : 0;
-        g_Connected[0] = true;
-        g_State[0] = XINPUT_STATE();
+        g_Mock.m_XInputProduct[0] = products[i];
+        g_Mock.m_RawIdentityAvailableAt = i == 1 ? 1 : 0;
+        g_Mock.m_Connected[0] = true;
+        g_Mock.m_State[0] = XINPUT_STATE();
         DeviceChanged();
         dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
         ASSERT_TRUE(pad && pad->m_Connected);
         EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("left")));
         EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
 
-        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
-        g_State[0].Gamepad.sThumbRX = 32767;
+        g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+        g_Mock.m_State[0].Gamepad.sThumbRX = 32767;
         Update();
         EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
         EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("stick")));
         EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rx")));
         EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("left")));
 
-        g_State[0].Gamepad.sThumbRX = 0;
-        g_State[0].Gamepad.bLeftTrigger = 255;
+        g_Mock.m_State[0].Gamepad.sThumbRX = 0;
+        g_Mock.m_State[0].Gamepad.bLeftTrigger = 255;
         Update();
         EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("left")));
         EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
-        g_Connected[0] = false;
+        g_Mock.m_Connected[0] = false;
         DeviceChanged();
     }
 }
@@ -507,13 +502,13 @@ TEST_F(Win32GamepadHotplug, RawInputFallbackToHardwareGuid)
         { dmInputDDF::GAMEPAD_START, "start" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_RawIdentityAvailableAt = 1;
-    g_XInputProduct[0] = 0x0b13;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
-    g_Connected[0] = true;
+    g_Mock.m_RawIdentityAvailableAt = 1;
+    g_Mock.m_XInputProduct[0] = 0x0b13;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
+    g_Mock.m_Connected[0] = true;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
-    EXPECT_EQ(1U, g_RawIdentityQueries);
+    EXPECT_EQ(1U, g_Mock.m_RawIdentityQueries);
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("start")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
 }
@@ -526,7 +521,7 @@ TEST_F(Win32GamepadInput, DirectInputDatabaseButtons)
         { dmInputDDF::GAMEPAD_BACK, "back" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_DirectStates[0].rgbButtons[4] = 0x80;
+    g_Mock.m_DirectStates[0].rgbButtons[4] = 0x80;
     Update();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
@@ -542,16 +537,16 @@ TEST_F(Win32GamepadHotplug, LateXInputHardwareId)
         { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_Connected[0] = true;
-    g_XInputProduct[0] = 0;
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_XInputProduct[0] = 0;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
     DeviceChanged();
     const dmhash_t button = dmHashString64("button");
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     ASSERT_TRUE(pad && dmInput::Pressed(pad, button));
     const uint32_t mapping = pad->m_DeviceId;
 
-    g_XInputProduct[0] = 0x028e;
+    g_Mock.m_XInputProduct[0] = 0x028e;
     DeviceChanged();
     dmHID::GamepadGuid guid;
     ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Hid, pad->m_Gamepad, &guid));
@@ -579,21 +574,21 @@ TEST_F(Win32GamepadHotplug, IdenticalControllersKeepPlayerActions)
         { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_XInputProduct[0] = g_XInputProduct[3];
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-    g_Connected[0] = true;
+    g_Mock.m_XInputProduct[0] = g_Mock.m_XInputProduct[3];
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_Connected[0] = true;
     DeviceChanged();
     const dmhash_t button = dmHashString64("button");
     ASSERT_TRUE(dmInput::Pressed(m_Binding->m_GamepadBindings[0], button));
 
-    g_DirectDeviceCount = 2;
-    g_DirectLayout = MOCK_DIRECT_XBOX;
-    g_DirectPaths[0] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#A";
-    g_DirectPaths[1] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#B";
-    g_ReverseDirectOrder = true;
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectPaths[0] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_ReverseDirectOrder = true;
     for (unsigned i = 0; i < 2; ++i)
     {
-        g_Connected[3] = i == 1;
+        g_Mock.m_Connected[3] = i == 1;
         DeviceChanged();
         uint32_t connections = 0;
         dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
@@ -627,10 +622,10 @@ TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
         { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_DirectLayout = MOCK_DIRECT_PS5;
-    g_DirectDeviceCount = 1;
-    g_DirectStates[0].lRx = 32767;
-    g_DirectStates[0].lRy = 32767;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_PS5;
+    g_Mock.m_DirectDeviceCount = 1;
+    g_Mock.m_DirectStates[0].lRx = 32767;
+    g_Mock.m_DirectStates[0].lRy = 32767;
     DeviceChanged();
 
     // Exercise both scaled axes before checking zero, so an unmapped controller cannot pass.
@@ -639,13 +634,13 @@ TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
     const dmhash_t right = dmHashString64("right");
     ASSERT_EQ(1.0f, dmInput::GetValue(pad, left));
     ASSERT_EQ(1.0f, dmInput::GetValue(pad, right));
-    g_DirectStates[0].lRx = -32768;
-    g_DirectStates[0].lRy = -32768;
+    g_Mock.m_DirectStates[0].lRx = -32768;
+    g_Mock.m_DirectStates[0].lRy = -32768;
     Update();
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
 
-    g_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
     Update();
     EXPECT_TRUE(pad->m_Connected);
     EXPECT_TRUE(pad->m_Packet.m_InputLost);
@@ -654,7 +649,7 @@ TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
     dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 
-    g_DirectRead = DI_OK;
+    g_Mock.m_DirectRead = DI_OK;
     Update();
     EXPECT_TRUE(pad->m_Connected);
     EXPECT_FALSE(pad->m_Packet.m_InputLost);
@@ -663,8 +658,8 @@ TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
     it = dmInput::IterateActions(m_Context);
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 
-    g_DirectRead = DIERR_INPUTLOST;
-    g_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
     Update();
     EXPECT_FALSE(pad->m_Connected);
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
@@ -683,34 +678,34 @@ TEST_F(Win32GamepadInput, XboxAxesAcrossDrivers)
 {
     BindXboxAxes();
     CheckAxes(false, 0, 0, 0, 0);
-    g_DirectStates[0].lZ = 32767;
+    g_Mock.m_DirectStates[0].lZ = 32767;
     CheckAxes(false, 1, 0, 0, 0);
     // Mapped actions use independent triggers. Raw input must still report the physical Z axis.
     const dmInput::Action* raw = m_Binding->m_GamepadBindings[0]->m_Actions.Get(dmHashString64("raw"));
     ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
     EXPECT_EQ(1.0f, raw->m_GamepadPacket.m_Axis[2]);
     EXPECT_EQ(0.0f, raw->m_GamepadPacket.m_Axis[5]);
-    g_DirectStates[0].lZ = -32768;
+    g_Mock.m_DirectStates[0].lZ = -32768;
     CheckAxes(false, 0, 1, 0, 0);
-    g_DirectStates[0].lZ = 0;
-    g_DirectStates[0].lRx = 32767;
-    g_DirectStates[0].lRy = 32767;
+    g_Mock.m_DirectStates[0].lZ = 0;
+    g_Mock.m_DirectStates[0].lRx = 32767;
+    g_Mock.m_DirectStates[0].lRy = 32767;
     CheckAxes(false, 0, 0, 1, 1);
 
     // Switch the controller from DirectInput to XInput mode between polls.
-    g_DirectRead = DIERR_INPUTLOST;
-    g_DirectStatus = DI_NOTATTACHED;
-    g_XInputProduct[0] = HIWORD(MockDirectProductId());
-    g_Connected[0] = true;
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_XInputProduct[0] = HIWORD(MockDirectProductId());
+    g_Mock.m_Connected[0] = true;
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     CheckAxes(true, 0, 0, 0, 0);
-    g_State[0].Gamepad.bLeftTrigger = 255;
+    g_Mock.m_State[0].Gamepad.bLeftTrigger = 255;
     CheckAxes(true, 1, 0, 0, 0);
-    g_State[0].Gamepad.bRightTrigger = 255;
+    g_Mock.m_State[0].Gamepad.bRightTrigger = 255;
     CheckAxes(true, 1, 1, 0, 0);
-    g_State[0] = XINPUT_STATE();
-    g_State[0].Gamepad.sThumbRX = 32767;
-    g_State[0].Gamepad.sThumbRY = -32768;
+    g_Mock.m_State[0] = XINPUT_STATE();
+    g_Mock.m_State[0].Gamepad.sThumbRX = 32767;
+    g_Mock.m_State[0].Gamepad.sThumbRY = -32768;
     CheckAxes(true, 0, 0, 1, 1);
 }
 
@@ -718,18 +713,18 @@ TEST_F(Win32GamepadInput, XboxAxesAcrossDrivers)
 TEST_F(Win32GamepadHotplug, DirectInputF310Triggers)
 {
     BindXboxAxes();
-    g_DirectLayout = MOCK_DIRECT_XBOX;
-    g_DirectProducts[0] = MAKELONG(0x046d, 0xc21d);
-    g_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x046d, 0xc21d);
+    g_Mock.m_DirectDeviceCount = 1;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     ASSERT_EQ(dmHashString64("Logitech F310"), pad->m_DeviceNameHash);
     const int z[] = { -1, 0, 32767, -32768 };
     for (unsigned i = 0; i < DM_ARRAY_SIZE(z); ++i)
     {
-        g_DirectStates[0].lZ = z[i];
-        g_DirectStates[0].lRx = i == 2 ? 32767 : 0;
-        g_DirectStates[0].lRy = i == 2 ? 32767 : 0;
+        g_Mock.m_DirectStates[0].lZ = z[i];
+        g_Mock.m_DirectStates[0].lRx = i == 2 ? 32767 : 0;
+        g_Mock.m_DirectStates[0].lRy = i == 2 ? 32767 : 0;
         Update();
         const dmInput::Action* raw = pad->m_Actions.Get(dmHashString64("raw"));
         ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
@@ -746,16 +741,16 @@ TEST_F(Win32GamepadHotplug, DirectInputF310Triggers)
 TEST_F(Win32GamepadHotplug, RecordedCombinedTrigger)
 {
     BindXboxAxes();
-    g_DirectLayout = MOCK_DIRECT_XBOX;
-    g_DirectProducts[0] = MAKELONG(0x045e, 0x0719);
-    g_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, 0x0719);
+    g_Mock.m_DirectDeviceCount = 1;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     ASSERT_EQ(dmHashString64("Combined Z"), pad->m_DeviceNameHash);
     const int z[] = { -1, 0, 16384, -16385 };
     for (unsigned i = 0; i < DM_ARRAY_SIZE(z); ++i)
     {
-        g_DirectStates[0].lZ = z[i];
+        g_Mock.m_DirectStates[0].lZ = z[i];
         Update();
         const dmInput::Action* raw = pad->m_Actions.Get(dmHashString64("raw"));
         ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
@@ -772,16 +767,16 @@ TEST_F(Win32GamepadHotplug, RecordedCombinedTrigger)
 TEST_F(Win32GamepadHotplug, PreviousBobCombinedTrigger)
 {
     BindXboxAxes();
-    g_DirectLayout = MOCK_DIRECT_XBOX;
-    g_DirectProducts[0] = MAKELONG(0x28de, 0x11ff);
-    g_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x28de, 0x11ff);
+    g_Mock.m_DirectDeviceCount = 1;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     ASSERT_EQ(dmHashString64("Steam Virtual Gamepad"), pad->m_DeviceNameHash);
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("left")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("right")));
 
-    g_DirectStates[0].lZ = -16385;
+    g_Mock.m_DirectStates[0].lZ = -16385;
     Update();
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("left")));
     EXPECT_EQ(16384.5f / 32767.5f, dmInput::GetValue(pad, dmHashString64("right")));
@@ -804,11 +799,11 @@ TEST_F(Win32GamepadInput, PhysicalDirectInputAxes)
     dmInput::GamepadInput& right = config.m_Inputs[dmInputDDF::GAMEPAD_RTRIGGER];
     right = left;
     right.m_Negate = 1;
-    g_DirectStates[0].lZ = 32767;
+    g_Mock.m_DirectStates[0].lZ = 32767;
     CheckAxes(false, 1, 0, 0, 0);
-    g_DirectStates[0].lZ = -32768;
-    g_DirectStates[0].lRx = 32767;
-    g_DirectStates[0].lRy = 32767;
+    g_Mock.m_DirectStates[0].lZ = -32768;
+    g_Mock.m_DirectStates[0].lRx = 32767;
+    g_Mock.m_DirectStates[0].lRy = 32767;
     CheckAxes(false, 0, 1, 1, 1);
 }
 
