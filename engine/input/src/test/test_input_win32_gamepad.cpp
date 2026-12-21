@@ -28,11 +28,20 @@ class Win32GamepadInput : public jc_test_base_class
     dmInput::HContext m_Context;
     dmInput::HBinding m_Binding;
 
-    void SetUp()
+    void SetUp() override
     {
         InitMockDirectInput();
-        g_DirectDeviceCount = 0;
+        g_DirectLayout = MOCK_DIRECT_XBOX;
+        g_DirectDeviceCount = 2;
+        g_RawInputDeviceCount = 3;
+        g_XInputProduct[0] = g_DirectProducts[0];
+        g_Connected[0] = true;
+        g_DirectStates[0] = DIJOYSTATE2();
+        OpenInput();
+    }
 
+    void OpenInput()
+    {
         m_Window = dmPlatform::NewWindow();
         WindowCreateParams params;
         WindowCreateParamsInitialize(&params);
@@ -80,14 +89,8 @@ class Win32GamepadInput : public jc_test_base_class
         Update();
     }
 
-    void ConnectXboxPair()
+    void BindXboxAxes()
     {
-        g_DirectLayout = MOCK_DIRECT_XBOX;
-        g_DirectDeviceCount = 2;
-        g_RawInputDeviceCount = 3;
-        g_XInputProduct[0] = g_DirectProducts[0];
-        g_Connected[0] = true;
-        g_DirectStates[0] = DIJOYSTATE2();
         dmInputDDF::GamepadTrigger triggers[] = {
             { dmInputDDF::GAMEPAD_LTRIGGER, "left" },
             { dmInputDDF::GAMEPAD_RTRIGGER, "right" },
@@ -96,10 +99,9 @@ class Win32GamepadInput : public jc_test_base_class
             { dmInputDDF::GAMEPAD_RAW, "raw" },
         };
         Bind(triggers, DM_ARRAY_SIZE(triggers));
-        DeviceChanged();
     }
 
-    void TearDown()
+    void TearDown() override
     {
         dmInput::DeleteBinding(m_Binding);
         dmInput::DeleteContext(m_Context);
@@ -129,8 +131,20 @@ class Win32GamepadInput : public jc_test_base_class
 
 };
 
+class Win32GamepadHotplug : public Win32GamepadInput
+{
+    protected:
+    void SetUp() override
+    {
+        InitMockDirectInput();
+        g_DirectDeviceCount = 0;
+        OpenInput();
+    }
+
+};
+
 // A replacement between polls must release the old button and disconnect before announcing the idle pad.
-TEST_F(Win32GamepadInput, ReplaceXInputBetweenPolls)
+TEST_F(Win32GamepadHotplug, ReplaceXInputBetweenPolls)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
@@ -176,7 +190,7 @@ TEST_F(Win32GamepadInput, ReplaceXInputBetweenPolls)
 }
 
 // A failed DirectInput read or unplug must not turn idle PS5 triggers into half presses.
-TEST_F(Win32GamepadInput, IdlePS5TriggersOnLossAndDisconnect)
+TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_LTRIGGER, "left" },
@@ -213,9 +227,12 @@ TEST_F(Win32GamepadInput, IdlePS5TriggersOnLossAndDisconnect)
 
     g_DirectRead = DI_OK;
     Update();
+    EXPECT_TRUE(pad->m_Connected);
     EXPECT_FALSE(pad->m_Packet.m_InputLost);
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, left));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, right));
+    it = dmInput::IterateActions(m_Context);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 
     g_DirectRead = DIERR_INPUTLOST;
     g_DirectStatus = DI_NOTATTACHED;
@@ -235,7 +252,7 @@ TEST_F(Win32GamepadInput, IdlePS5TriggersOnLossAndDisconnect)
 // The same Xbox 360 database row must work on five combined axes and six independent axes.
 TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
 {
-    ConnectXboxPair();
+    BindXboxAxes();
     CheckAxes(false, 0, 0, 0, 0);
     g_DirectStates[0].lZ = 32767;
     CheckAxes(false, 1, 0, 0, 0);
@@ -267,7 +284,7 @@ TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
 // Physical DirectInput bindings must keep the original Z, Rx and Ry indices.
 TEST_F(Win32GamepadInput, PhysicalDirectInputAxes)
 {
-    ConnectXboxPair();
+    BindXboxAxes();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
     dmInput::GamepadConfig& config = m_Context->m_GamepadConfigs[*m_Context->m_GamepadMaps.Get(pad->m_DeviceId)];
     config.m_Inputs[dmInputDDF::GAMEPAD_RSTICK_LEFT].m_Index = 3;
