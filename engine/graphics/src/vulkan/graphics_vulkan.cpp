@@ -4862,7 +4862,7 @@ namespace dmGraphics
 
         CreatePipelineLayout(context, program, bindings, binding_info.m_MaxSet);
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
     }
 
     static void CreateComputeProgram(VulkanContext* context, VulkanProgram* program, ShaderModule* compute_module)

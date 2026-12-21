@@ -211,6 +211,8 @@ namespace dmGraphics
         PipelineState           m_PipelineState;      // Last applied pipeline state
         PipelineState           m_PipelineStateDirty; // Current dirty state
         int32_t                 m_ViewportRect[4];
+        float                   m_PolygonOffsetFactor;
+        float                   m_PolygonOffsetUnits;
         int32_t                 m_ScissorRect[4];
         int32_t                 m_ScissorRectDirty[4];
         HOpenglID               m_GlobalVAO;

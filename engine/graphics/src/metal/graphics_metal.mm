@@ -3892,7 +3892,7 @@ namespace dmGraphics
         program->m_BaseProgram.m_MaxSet     = binding_info.m_MaxSet;
         program->m_BaseProgram.m_MaxBinding = binding_info.m_MaxBinding;
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
     }
 
     static void CreateArgumentBuffers(MetalContext* context, MetalProgram* program)

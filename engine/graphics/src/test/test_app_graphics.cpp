@@ -2102,8 +2102,10 @@ static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture 
 }
 
 // Run with "opengl pipeline-state-restore". A restored context starts with the GL default state, so blending
-// enabled before the loss must be enabled again before the first draw after the restore. Guards against the
-// applied state cache skipping glEnable(GL_BLEND), which drew transparent objects opaque after a WebGL restore.
+// enabled before the loss must be enabled again before the first draw after the restore, and the viewport and the
+// polygon offset must be set again even if the game set them only once. Guards against the applied state cache
+// skipping glEnable(GL_BLEND), which drew transparent objects opaque after a WebGL restore, and against state that
+// is set past that cache and stayed at the GL defaults.
 struct PipelineStateRestoreTest : ITest
 {
     dmGraphics::ShaderDesc         m_ShaderDesc;
@@ -2158,12 +2160,33 @@ struct PipelineStateRestoreTest : ITest
         dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
         m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
         dmGraphics::DeleteVertexStreamDeclaration(streams);
+
+        // Set only once
+        dmGraphics::SetViewport(context, 1, 2, dmGraphics::GetWindowWidth(context) - 1, dmGraphics::GetWindowHeight(context) - 2);
+        dmGraphics::SetPolygonOffset(context, 1.0f, 2.0f);
+    }
+
+    static void CheckStateSetOnce(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        GLint viewport[4] = {};
+        float factor = 0.0f;
+        float units = 0.0f;
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+        glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+        if (viewport[0] != 1 || viewport[1] != 2 || viewport[2] != (GLint) dmGraphics::GetWindowWidth(context) - 1 ||
+            viewport[3] != (GLint) dmGraphics::GetWindowHeight(context) - 2 || factor != 1.0f || units != 2.0f)
+        {
+            dmLogError("Pipeline state restore: got viewport %d,%d,%d,%d and polygon offset %f,%f", viewport[0], viewport[1], viewport[2], viewport[3], factor, units);
+            engine->m_Failed = true;
+        }
     }
 
     void Execute(EngineCtx* engine) override
     {
         dmGraphics::HContext context = engine->m_GraphicsContext;
-        dmGraphics::SetViewport(context, 0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+        CheckStateSetOnce(engine);
         dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
         dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
         dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
@@ -2199,6 +2222,13 @@ struct PipelineStateRestoreTest : ITest
         if (m_FrameIndex == 2)
         {
             dmGraphics::InvalidateGraphicsHandles(context);
+
+            // The live desktop context keeps its state, so reset it to the GL defaults as a restored context has it
+            glDisable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ZERO);
+            glViewport(0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+            glPolygonOffset(0.0f, 0.0f);
+
             dmGraphics::RecreateGraphicsHandles(context);
             char error_buffer[1024] = {};
             if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))
@@ -2208,10 +2238,6 @@ struct PipelineStateRestoreTest : ITest
             }
             const float vertices[] = { -1, -1, 3, -1, -1, 3 };
             dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
-
-            // The live desktop context keeps its state, so reset it to the GL defaults as a restored context has it
-            glDisable(GL_BLEND);
-            glBlendFunc(GL_ONE, GL_ZERO);
             m_Restored = true;
         }
 
@@ -2219,7 +2245,7 @@ struct PipelineStateRestoreTest : ITest
         {
             if (!engine->m_Failed)
             {
-                dmLogInfo("Pipeline state restore: blending applied again after a simulated context loss");
+                dmLogInfo("Pipeline state restore: state applied again after a simulated context loss");
             }
             engine->m_Running = 0;
         }
@@ -3654,7 +3680,9 @@ struct TextureArrayLayerChangeTest : ITest
 
 // Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
 // shown on screen, before and after a simulated context loss, and a restore without a loss keeps
-// their content. Guards the render target restore, which runs the code that creates them.
+// their content. A size set between the loss and the restore, as from a context event listener,
+// applies to the restored render targets. Guards the render target restore, which runs the code that
+// creates them, and against that resize attaching textures to the default framebuffer.
 struct RenderTargetRestoreTest : ITest
 {
     enum { TARGET_COUNT = 5, TARGET_SIZE = 64, DEPTH_ONLY_TARGET = 4 };
@@ -3665,10 +3693,11 @@ struct RenderTargetRestoreTest : ITest
     dmGraphics::HVertexBuffer      m_VertexBuffer;
     dmGraphics::HTexture           m_White;
     dmGraphics::HRenderTarget      m_Targets[TARGET_COUNT];
+    uint32_t                       m_TargetSize;
     uint32_t                       m_FrameIndex;
 
     RenderTargetRestoreTest()
-    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_White(0), m_FrameIndex(0)
+    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_White(0), m_TargetSize(TARGET_SIZE), m_FrameIndex(0)
     {
         memset(m_Targets, 0, sizeof(m_Targets));
     }
@@ -3791,7 +3820,7 @@ struct RenderTargetRestoreTest : ITest
         for (uint32_t i = 0; i < TARGET_COUNT; ++i)
         {
             dmGraphics::SetRenderTarget(context, m_Targets[i], dmGraphics::RenderTargetBindingParams());
-            dmGraphics::SetViewport(context, 0, 0, TARGET_SIZE, TARGET_SIZE);
+            dmGraphics::SetViewport(context, 0, 0, m_TargetSize, m_TargetSize);
             const uint8_t* color = clear_colors[i];
             dmGraphics::Clear(context, GetFlags(i), color[0], color[1], color[2], color[3], 0.25f, 0);
             dmGraphics::EnableTexture(context, 0, 0, m_White);
@@ -3856,6 +3885,12 @@ struct RenderTargetRestoreTest : ITest
         {
             // The live desktop context keeps the old GL objects; only the handles are dropped, as on a WebGL loss
             dmGraphics::InvalidateGraphicsHandles(context);
+            m_TargetSize = TARGET_SIZE / 2;
+            for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+            {
+                dmGraphics::SetRenderTargetSize(context, m_Targets[i], m_TargetSize, m_TargetSize);
+            }
+
             dmGraphics::RecreateGraphicsHandles(context);
             char error_buffer[1024] = {};
             if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))

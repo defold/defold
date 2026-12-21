@@ -2276,10 +2276,8 @@ namespace dmRender
     {
         state->m_Job = dmResource::ReloadResourcesWithFlag(state->m_Factory, RESOURCE_TYPE_FLAG_GRAPHICS);
 
-        // Restore context-owned graphics state up front, BEFORE any resource is recreated: on the web
-        // this re-fetches the WebGL extension objects invalidated with the lost context (texture
-        // re-uploads need the compressed-texture formats back, and the VAO regeneration below routes
-        // through an extension on WebGL1) and regenerates the global VAO.
+        // Restore context-owned graphics state (the global VAO and the render targets on OpenGL) up front,
+        // BEFORE any resource is recreated.
         dmGraphics::RecreateGraphicsHandles(context->m_GraphicsContext);
         RestoreDebugRenderer(context);
 

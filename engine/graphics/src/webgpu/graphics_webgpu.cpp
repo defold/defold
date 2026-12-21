@@ -1889,9 +1889,6 @@ static void WebGPUDestroyTexture(WebGPUTexture* texture)
 
 static void WebGPUCreateDefaultTextures(WebGPUContext* context)
 {
-    // Create default texture sampler
-    WGPUSampler sampler = WebGPUGetOrCreateSampler(context, TEXTURE_FILTER_LINEAR, TEXTURE_FILTER_LINEAR, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, TEXTURE_WRAP_REPEAT, 1.0f);
-
     // Create default dummy texture(s)
     TextureCreationParams default_texture_creation_params;
     default_texture_creation_params.m_Width          = 1;
@@ -1909,18 +1906,19 @@ static void WebGPUCreateDefaultTextures(WebGPUContext* context)
     default_texture_params.m_Depth  = 1;
     default_texture_params.m_Data   = default_texture_data;
     default_texture_params.m_Format = TEXTURE_FORMAT_RGBA;
+    // A nearest sampler is valid for both filtering and non-filtering sampler bindings
+    default_texture_params.m_MinFilter = TEXTURE_FILTER_NEAREST;
+    default_texture_params.m_MagFilter = TEXTURE_FILTER_NEAREST;
 
     context->m_DefaultTexture2D = WebGPUNewTextureInternal(default_texture_creation_params);
     WebGPUSetTextureInternal(context->m_DefaultTexture2D, default_texture_params);
 
     default_texture_params.m_Format            = TEXTURE_FORMAT_RGBA32UI;
     context->m_DefaultTexture2D32UI            = WebGPUNewTextureInternal(default_texture_creation_params);
-    context->m_DefaultTexture2D32UI->m_Sampler = sampler;
     WebGPUSetTextureInternal(context->m_DefaultTexture2D32UI, default_texture_params);
 
     default_texture_creation_params.m_Type      = TEXTURE_TYPE_2D_ARRAY;
     context->m_DefaultTexture2DArray            = WebGPUNewTextureInternal(default_texture_creation_params);
-    context->m_DefaultTexture2DArray->m_Sampler = sampler;
     default_texture_params.m_Format             = TEXTURE_FORMAT_RGBA;
     WebGPUSetTextureInternal(context->m_DefaultTexture2DArray, default_texture_params);
 
@@ -1928,7 +1926,6 @@ static void WebGPUCreateDefaultTextures(WebGPUContext* context)
     default_texture_creation_params.m_Type          = TEXTURE_TYPE_IMAGE_2D;
     default_texture_creation_params.m_UsageHintBits = TEXTURE_USAGE_FLAG_STORAGE | TEXTURE_USAGE_FLAG_SAMPLE;
     context->m_DefaultStorageImage2D                = WebGPUNewTextureInternal(default_texture_creation_params);
-    context->m_DefaultStorageImage2D->m_Sampler     = sampler;
     default_texture_params.m_Format                 = TEXTURE_FORMAT_RGBA32F;
     WebGPUSetTextureInternal(context->m_DefaultStorageImage2D, default_texture_params);
     default_texture_params.m_Format                 = TEXTURE_FORMAT_RGBA;
@@ -1938,7 +1935,6 @@ static void WebGPUCreateDefaultTextures(WebGPUContext* context)
     default_texture_creation_params.m_UsageHintBits = TEXTURE_USAGE_FLAG_SAMPLE;
     context->m_DefaultTextureCubeMap                = WebGPUNewTextureInternal(default_texture_creation_params);
     WebGPUSetTextureInternal(context->m_DefaultTextureCubeMap, default_texture_params);
-    context->m_DefaultTextureCubeMap->m_Sampler = sampler;
 }
 
 static void WebGPUDestroyDefaultTextures(WebGPUContext* context)
@@ -3301,7 +3297,6 @@ static bool WebGPUEnsureStorageBuffer(WebGPUContext* context, WebGPUStorageBuffe
     }
 
     buffer->m_Buffer = WebGPUCreateBuffer(context, buffer->m_Base.m_Size, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, &buffer->m_DeviceGeneration);
-    buffer->m_LastRenderPass = 0;
     if (stale)
     {
         wgpuQueueWriteBuffer(context->m_Queue, buffer->m_Buffer, 0, buffer->m_Data, buffer->m_Base.m_Size);
@@ -4562,7 +4557,7 @@ static void WebGPUUpdateProgramLayouts(WebGPUContext* context, WebGPUProgram* pr
     program->m_LayoutIndex = 0;
     program->m_DeviceGeneration = context->m_DeviceGeneration;
 
-    BuildUniforms(&program->m_BaseProgram);
+    BuildUniforms(&program->m_BaseProgram, true, false);
 }
 
 static void WebGPUCreateComputeProgram(WebGPUContext* context, WebGPUProgram* program, WebGPUShaderModule* compute_module)
