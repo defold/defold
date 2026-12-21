@@ -758,6 +758,53 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(0U, m_Events.m_Connected[2]);
     }
 
+    void CheckFailedDirectInputFallback(bool fail_open)
+    {
+        g_DirectDeviceCount = 2;
+        g_DirectButtonCount = 2;
+        g_DirectStates[1].rgbButtons[1] = 0x80;
+        g_RawInputDeviceCount = 3;
+        g_Connected[0] = g_Connected[3] = true;
+        g_XInputProduct[0] = g_DirectProducts[0];
+        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        Open();
+        CheckIdenticalPadInputs(true);
+
+        g_Connected[3] = false;
+        if (fail_open)
+        {
+            // Fail the second device after the first one has a good sample.
+            g_FailCreateAttempt = g_CreateAttempts + 2;
+        }
+        else
+        {
+            g_DirectRead = DIERR_INPUTLOST;
+        }
+
+        dmPlatform::Win32PollJoysticks(true, 3100);
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+        EXPECT_TRUE(packet && packet->m_IsXInput && !packet->m_InputLost && packet->m_Buttons[0]);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(1U, m_Events.m_Connected[1]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+
+        g_DirectRead = DI_OK;
+        const uint32_t attempts = g_CreateAttempts;
+        dmPlatform::Win32PollJoysticks(true, 6099);
+        EXPECT_EQ(attempts, g_CreateAttempts);
+        dmPlatform::Win32PollJoysticks(true, 6100);
+        CheckIdenticalPadInputs(false);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(2U, m_Events.m_Connected[0]);
+        EXPECT_EQ(2U, m_Events.m_Connected[1]);
+
+        g_Connected[3] = true;
+        dmPlatform::Win32PollJoysticks(true, 9100);
+        CheckIdenticalPadInputs(true);
+    }
+
     void CheckIdenticalPadArrival(bool original_first)
     {
         g_DirectButtonCount = 2;
@@ -1330,6 +1377,18 @@ TEST_F(Win32JoystickHandoff, IdenticalPadsAtStartup)
     g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
     dmPlatform::Win32PollJoysticks(true, 3200);
     CheckIdenticalPadInputs(true);
+}
+
+// A partial open must not publish the same controller twice or retire its working XInput slot.
+TEST_F(Win32JoystickHandoff, FailedDirectInputFallbackOpen)
+{
+    CheckFailedDirectInputFallback(true);
+}
+
+// An attached controller can still have no sample after DirectInput reacquisition.
+TEST_F(Win32JoystickHandoff, FailedDirectInputFallbackRead)
+{
+    CheckFailedDirectInputFallback(false);
 }
 
 // A single interface cannot identify the XInput user when both identical paths are already visible.
