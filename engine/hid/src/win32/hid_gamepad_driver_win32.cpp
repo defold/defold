@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "hid_gamepad_driver_platform.h"
+#include "hid_native_private.h"
 
 #include <string.h>
 #include <platform/platform_window_win32.h>
@@ -24,9 +25,12 @@ namespace dmHID
 {
     typedef BOOLEAN (WINAPI* HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
 
-    static HidDGetStringFn g_HidDGetManufacturerString = 0;
-    static HidDGetStringFn g_HidDGetProductString = 0;
-    static bool g_HidFunctionsResolved = false;
+    static struct Win32GamepadDriverContext
+    {
+        HidDGetStringFn m_HidDGetManufacturerString;
+        HidDGetStringFn m_HidDGetProductString;
+        uint8_t         m_HidFunctionsResolved : 1;
+    } g_Win32GamepadDriverContext;
 
     static uint16_t CRC16ForByte(uint8_t value)
     {
@@ -78,27 +82,29 @@ namespace dmHID
 
     static void ResolveHidFunctions()
     {
-        if (g_HidFunctionsResolved)
+        Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
+        if (driver.m_HidFunctionsResolved)
         {
             return;
         }
 
-        g_HidFunctionsResolved = true;
+        driver.m_HidFunctionsResolved = true;
         HMODULE hid_module = LoadLibraryW(L"hid.dll");
         if (!hid_module)
         {
             return;
         }
 
-        g_HidDGetManufacturerString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetManufacturerString");
-        g_HidDGetProductString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetProductString");
+        driver.m_HidDGetManufacturerString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetManufacturerString");
+        driver.m_HidDGetProductString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetProductString");
     }
 
     static bool GetRawInputDeviceIdentity(uint16_t vendor, uint16_t product, uint16_t* version,
                                           char manufacturer[128], char product_name[MAX_GAMEPAD_NAME_LENGTH])
     {
         ResolveHidFunctions();
-        if (!g_HidDGetManufacturerString || !g_HidDGetProductString)
+        const Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
+        if (!driver.m_HidDGetManufacturerString || !driver.m_HidDGetProductString)
         {
             return false;
         }
@@ -150,13 +156,13 @@ namespace dmHID
             }
 
             wchar_t wide_string[128] = {};
-            if (g_HidDGetManufacturerString(device, wide_string, sizeof(wide_string)))
+            if (driver.m_HidDGetManufacturerString(device, wide_string, sizeof(wide_string)))
             {
                 ConvertWideStringToUTF8(wide_string, manufacturer, 128);
             }
 
             wide_string[0] = 0;
-            if (g_HidDGetProductString(device, wide_string, sizeof(wide_string)))
+            if (driver.m_HidDGetProductString(device, wide_string, sizeof(wide_string)))
             {
                 ConvertWideStringToUTF8(wide_string, product_name, MAX_GAMEPAD_NAME_LENGTH);
             }

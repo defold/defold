@@ -19,7 +19,8 @@
 
 struct GamepadEvents
 {
-    unsigned           m_Connected[16], m_Disconnected[16];
+    uint32_t           m_Connected[16];
+    uint32_t           m_Disconnected[16];
     WindowGamepadEvent m_LastEvent[16];
 };
 

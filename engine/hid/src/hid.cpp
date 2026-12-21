@@ -185,6 +185,8 @@ namespace dmHID
 
     void AddKeyboardChar(HContext context, int chr)
     {
+        // NUL terminates the text buffer. Unicode scalar values range from 0 to 0x10ffff
+        // and exclude the UTF-16 surrogate range 0xd800 through 0xdfff.
         if (!context || chr <= 0 || chr > 0x10ffff || (chr >= 0xd800 && chr <= 0xdfff))
         {
             return;

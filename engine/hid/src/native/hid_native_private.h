@@ -61,6 +61,22 @@ namespace dmHID
     // Writes up to MAX_GAMEPAD_BUTTON_COUNT entries into the caller's buttons buffer.
     void UpdateAndroidGamepad(HWindow window, uint32_t joystick_index, HGamepad gamepad, const AndroidGamepadMapping* mapping, uint8_t* buttons);
 #endif
+
+    // One entry per platform slot, reset before reporting each new connection.
+    struct PlatformGamepadDevice
+    {
+        int      m_Id;
+        Gamepad* m_Gamepad;
+#if defined(DM_PLATFORM_WINDOWS)
+        GamepadGuid m_AutomaticGuid;
+        char        m_AutomaticName[MAX_GAMEPAD_NAME_LENGTH];
+        bool        m_IsXInput;
+        bool        m_HasAutomaticIdentity;
+        bool        m_HasDatabaseMapping;
+#elif defined(ANDROID)
+        AndroidGamepadMapping m_AndroidMapping;
+#endif
+    };
 }
 
 #endif // HID_NATIVE_PRIVATE_H

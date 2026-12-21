@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "hid_gamepad_driver_platform.h"
+#include "hid_native_private.h"
 
 #include <platform/window.hpp>
 #include <platform/platform_window_constants.h>
