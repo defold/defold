@@ -266,6 +266,16 @@ namespace dmSSLSocket
         CFRunLoopStop(CFRunLoopGetCurrent());
     }
 
+    /**
+     * Run the current thread's event loop while waiting for a TLS handshake event.
+     * @param mode [type:CFRunLoopMode] Run loop mode in which both streams are scheduled.
+     * @param deadline [type:uint64_t] Absolute deadline in microseconds on the dmTime::GetMonotonicTime()
+     *     clock, or 0 for an unlimited wait.
+     * @param cancelflag [type:int*] Optional request flag read atomically. A nonzero value cancels
+     *     the wait. Pass 0 to disable cancellation.
+     * @return RESULT_WOULDBLOCK on timeout or cancellation, or RESULT_OK when the run loop stops
+     *     or finishes. The caller must inspect the stream events and verify peer trust.
+     */
     static Result WaitForHandshake(CFRunLoopMode mode, uint64_t deadline, int* cancelflag)
     {
         // Setting the request's cancellation flag does not wake CFRunLoop.
@@ -299,8 +309,20 @@ namespace dmSSLSocket
         return RESULT_WOULDBLOCK;
     }
 
-    // Wait for the first read or write readiness event before querying peer
-    // trust (Apple TN2232). Validate the peer before exposing the socket to callers.
+    /**
+     * Open both streams and wait for the first read or write readiness event before
+     * evaluating peer trust against the configured certificates (Apple TN2232).
+     * @param read_stream [type:CFReadStreamRef] TLS input stream used to obtain peer trust.
+     * @param write_stream [type:CFWriteStreamRef] TLS output stream paired with the input stream.
+     * @param deadline [type:uint64_t] Absolute deadline in microseconds on the dmTime::GetMonotonicTime()
+     *     clock, including stream setup and trust evaluation, or 0 for no timeout.
+     * @param cancelflag [type:int*] Optional request flag read atomically. A nonzero value cancels
+     *     the handshake. Pass 0 to disable cancellation.
+     * @return RESULT_OK if the peer is trusted, RESULT_SSL_INIT_FAILED if callback registration
+     *     fails, RESULT_WOULDBLOCK on timeout, cancellation or a would-block error,
+     *     RESULT_CONNREFUSED if the connection closes or resets, or RESULT_HANDSHAKE_FAILED
+     *     if trust verification fails or another stream error occurs.
+     */
     static Result OpenVerifiedStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, uint64_t deadline, int* cancelflag)
     {
         // Register before opening so we catch the first event. Errors and EOF
