@@ -367,7 +367,14 @@ static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::
     region.m_Y = 1;
     region.m_Width = region.m_Height = 1;
     uint32_t result[2] = {};
-    Result status = ReadTexture(context, texture, region, result, sizeof(result));
+    const uint32_t size = GetTextureReadbackSize(GetTextureInfo(context, texture), region);
+    if (size != (array || volume ? sizeof(result) : sizeof(result[0])))
+    {
+        DeleteTexture(context, texture);
+        return false;
+    }
+
+    Result status = ReadTexture(context, texture, region, result, size);
     bool valid = status == RESULT_OK;
     if (array || volume)
     {

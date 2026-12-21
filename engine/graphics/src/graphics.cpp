@@ -3972,14 +3972,16 @@ namespace dmGraphics
         }
     }
 
-    static Result PrepareReadback(const TextureInfo& info, PixelReadback& read, void* buffer, uint32_t buffer_size)
+    static Result PrepareReadback(const TextureInfo& info, PixelReadback& read, uint32_t* size_out)
     {
         ReadbackParams& p = read.m_Params;
+        const bool image = info.m_Type == TEXTURE_TYPE_2D || info.m_Type == TEXTURE_TYPE_IMAGE_2D || info.m_Type == TEXTURE_TYPE_TEXTURE_2D;
         const bool cube = info.m_Type == TEXTURE_TYPE_CUBE_MAP || info.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
         const bool array = info.m_Type == TEXTURE_TYPE_2D_ARRAY || info.m_Type == TEXTURE_TYPE_TEXTURE_2D_ARRAY;
         const bool volume = IsTextureType3D(info.m_Type) || info.m_Type == TEXTURE_TYPE_TEXTURE_3D;
-        if ((p.m_Origin != READBACK_ORIGIN_TEXTURE && p.m_Origin != READBACK_ORIGIN_TOP_LEFT) ||
-            !buffer || !info.m_Width || !info.m_Height || p.m_MipMap >= info.m_MipMapCount || p.m_MipMap >= 16 ||
+        if (!(image || cube || array || volume) || (uint32_t)info.m_Format >= TEXTURE_FORMAT_COUNT ||
+            (p.m_Origin != READBACK_ORIGIN_TEXTURE && p.m_Origin != READBACK_ORIGIN_TOP_LEFT) ||
+            !info.m_Width || !info.m_Height || (volume && !info.m_Depth) || p.m_MipMap >= info.m_MipMapCount || p.m_MipMap >= 16 ||
             (uint32_t)p.m_CubeMapFace >= (cube ? (uint32_t)CUBEMAP_FACE_COUNT : 1u))
         {
             return RESULT_INVALID_ARGUMENT;
@@ -4012,7 +4014,8 @@ namespace dmGraphics
         read.m_Format = info.m_Format;
         read.m_RowSize = GetTextureFormatDataSize(info.m_Format, p.m_Width, 1);
         read.m_SliceCount = p.m_Depth * p.m_LayerCount;
-        if ((uint64_t)read.m_RowSize * p.m_Height * read.m_SliceCount > buffer_size)
+        const uint64_t size = (uint64_t)read.m_RowSize * p.m_Height * read.m_SliceCount;
+        if (size > UINT32_MAX)
         {
             return RESULT_BUFFER_TOO_SMALL;
         }
@@ -4021,7 +4024,17 @@ namespace dmGraphics
         {
             p.m_Slice = (uint16_t)p.m_CubeMapFace;
         }
+
+        *size_out = (uint32_t)size;
         return RESULT_OK;
+    }
+
+    uint32_t GetTextureReadbackSize(const TextureInfo& info, const ReadbackParams& params)
+    {
+        PixelReadback read = {};
+        read.m_Params = params;
+        uint32_t size;
+        return PrepareReadback(info, read, &size) == RESULT_OK ? size : 0;
     }
 
     static bool IsOpenGLAdapter()
@@ -4032,6 +4045,11 @@ namespace dmGraphics
 
     Result ReadTexture(HContext context, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
     {
+        if (!buffer)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
         TextureInfo info;
         Result result = GetTextureInfo(context, texture, &info);
         if (result != RESULT_OK)
@@ -4048,10 +4066,16 @@ namespace dmGraphics
         PixelReadback read = {};
         read.m_Texture = backbuffer ? 0 : texture;
         read.m_Params = params;
-        result = PrepareReadback(info, read, buffer, buffer_size);
+        uint32_t size;
+        result = PrepareReadback(info, read, &size);
         if (result != RESULT_OK)
         {
             return result;
+        }
+
+        if (buffer_size < size)
+        {
+            return RESULT_BUFFER_TOO_SMALL;
         }
 
         // Offscreen images and GL windows store the bottom row first. Translate
@@ -4070,7 +4094,7 @@ namespace dmGraphics
     void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
     {
         // Reject out-of-range values before narrowing the legacy arguments to ReadbackParams.
-        if (x < 0 || y < 0 || !width || !height || x > UINT16_MAX || y > UINT16_MAX || width > UINT16_MAX || height > UINT16_MAX)
+        if (!buffer || x < 0 || y < 0 || !width || !height || x > UINT16_MAX || y > UINT16_MAX || width > UINT16_MAX || height > UINT16_MAX)
         {
             return;
         }
@@ -4093,13 +4117,14 @@ namespace dmGraphics
         read.m_Params.m_Y = (uint16_t)y;
         read.m_Params.m_Width = (uint16_t)width;
         read.m_Params.m_Height = (uint16_t)height;
-        if (PrepareReadback(info, read, buffer, buffer_size) != RESULT_OK)
+        uint32_t size;
+        if (PrepareReadback(info, read, &size) != RESULT_OK || buffer_size < size)
         {
             return;
         }
         if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_NULL)
         {
-            memset(buffer, 0, read.m_RowSize * read.m_Params.m_Height);
+            memset(buffer, 0, size);
             return;
         }
 

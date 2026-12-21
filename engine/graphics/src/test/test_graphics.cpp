@@ -3088,6 +3088,7 @@ TEST(Graphics, WindowlessBackbufferInfo)
     ASSERT_EQ(1u, info.m_MipMapCount);
     ASSERT_EQ(1u, info.m_PageCount);
     ASSERT_EQ(0u, info.m_UsageHintFlags);
+    ASSERT_EQ(13u * 7 * 4, GetTextureReadbackSize(info, ReadbackParams()));
     context.m_Width = 19;
     ASSERT_EQ(19u, GetTextureInfo(&context, texture).m_Width);
     uint8_t bytes[4] = { 11 };
@@ -3176,6 +3177,72 @@ TEST_F(dmGraphicsTest, ReadbackTargetTexture)
     ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, ReadbackParams(), bytes, sizeof(bytes)));
 }
 
+// Crop the selected mip and count only the requested slices without changing the caller's region.
+TEST(Graphics, TextureReadbackSizeSubresources)
+{
+    using namespace dmGraphics;
+    TextureInfo info = {};
+    info.m_Type = TEXTURE_TYPE_3D;
+    info.m_Format = TEXTURE_FORMAT_RGB16F;
+    info.m_Width = 15;
+    info.m_Height = 9;
+    info.m_Depth = 7;
+    info.m_MipMapCount = 4;
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    region.m_X = 2;
+    region.m_Y = 1;
+    region.m_Z = 1;
+    region.m_Depth = 2;
+    // Mip 1 is 7x4x3, leaving 5x3 pixels on each of two slices.
+    ASSERT_EQ(5u * 3 * 2 * 6, GetTextureReadbackSize(info, region));
+    ASSERT_EQ(0u, region.m_Width);
+    ASSERT_EQ(0u, region.m_Height);
+    region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
+    region.m_Height = 2;
+    ASSERT_EQ(5u * 2 * 2 * 6, GetTextureReadbackSize(info, region));
+    region.m_Z = 2;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+
+    info.m_Type = TEXTURE_TYPE_CUBE_MAP;
+    info.m_Width = info.m_Height = 8;
+    info.m_Depth = 1;
+    region = ReadbackParams();
+    region.m_MipMap = 3;
+    region.m_CubeMapFace = CUBEMAP_FACE_NEGATIVE_Z;
+    ASSERT_EQ(6u, GetTextureReadbackSize(info, region));
+    region.m_CubeMapFace = CUBEMAP_FACE_COUNT;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+}
+
+// Reject unsupported images and byte counts that would wrap to a smaller destination size.
+TEST(Graphics, TextureReadbackSizeLimits)
+{
+    using namespace dmGraphics;
+    TextureInfo info = {};
+    ReadbackParams region;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+    info.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    info.m_Format = TEXTURE_FORMAT_RGBA32F;
+    info.m_Width = info.m_Height = 8192;
+    info.m_MipMapCount = 1;
+    info.m_PageCount = 5;
+    region.m_LayerCount = 3;
+    ASSERT_EQ(3u * 1024 * 1024 * 1024, GetTextureReadbackSize(info, region));
+    region.m_LayerCount = 5;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+    region.m_LayerCount = 1;
+    info.m_UsageHintFlags = TEXTURE_USAGE_FLAG_MEMORYLESS;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+    info.m_UsageHintFlags = 0;
+    info.m_Format = TEXTURE_FORMAT_RGB_BC1;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+    info.m_Format = TEXTURE_FORMAT_DEPTH;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+    info.m_Format = TEXTURE_FORMAT_COUNT;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
+}
+
 // Exercise layer bounds above 255 on hosts without a DX12 device.
 TEST_F(dmGraphicsTest, ReadbackLargeArray)
 {
@@ -3202,19 +3269,20 @@ TEST_F(dmGraphicsTest, ReadbackLargeArray)
     ReadbackParams region;
     region.m_LayerCount = 2048;
     uint8_t all_layers[sizeof(pixels)];
-    const uint64_t row_size = GetTextureFormatDataSize(info.m_Format, info.m_Width, 1);
-    const uint64_t size = row_size * info.m_Height * region.m_LayerCount;
+    const uint32_t size = GetTextureReadbackSize(info, region);
     ASSERT_EQ(sizeof(all_layers), size);
-    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, all_layers, (uint32_t)size - 1));
-    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, all_layers, (uint32_t)size));
+    ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, all_layers, size - 1));
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, all_layers, size));
     ASSERT_EQ(0, memcmp(pixels, all_layers, sizeof(pixels)));
     region.m_Slice = 2046;
     region.m_LayerCount = 2;
     uint8_t result[8] = {};
+    ASSERT_EQ(sizeof(result), GetTextureReadbackSize(info, region));
     ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, texture, region, result, sizeof(result)));
     ASSERT_EQ(77, result[0]);
     ASSERT_EQ(123, result[4]);
     region.m_Slice = 2047;
+    ASSERT_EQ(0u, GetTextureReadbackSize(info, region));
     ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, region, result, sizeof(result)));
     DeleteTexture(m_Context, texture);
 }
@@ -3241,7 +3309,7 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     float result[4] = {};
     ReadbackParams region;
     region.m_X = 1;
-    const uint32_t size = GetTextureFormatDataSize(info.m_Format, info.m_Width - region.m_X, info.m_Height);
+    const uint32_t size = GetTextureReadbackSize(info, region);
     ASSERT_EQ(sizeof(result), size);
     ASSERT_EQ(RESULT_BUFFER_TOO_SMALL, ReadTexture(m_Context, texture, region, result, size - 1));
     ASSERT_EQ(0.0f, result[0]);
@@ -3263,6 +3331,7 @@ TEST_F(dmGraphicsTest, ReadbackTextureRegion)
     invalid[8].m_Origin = (ReadbackOrigin)2;
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(invalid); ++i)
     {
+        ASSERT_EQ(0u, GetTextureReadbackSize(info, invalid[i]));
         ASSERT_EQ(RESULT_INVALID_ARGUMENT, ReadTexture(m_Context, texture, invalid[i], result, sizeof(result)));
     }
     ASSERT_EQ(data[1], result[0]);
