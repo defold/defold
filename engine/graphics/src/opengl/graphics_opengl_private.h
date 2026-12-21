@@ -122,12 +122,6 @@ namespace dmGraphics
         HOpenglID     m_Id;
     };
 
-    struct OpenGLStorageBuffer
-    {
-        StorageBuffer m_BaseStorageBuffer;
-        HOpenglID     m_Id;
-    };
-
     struct OpenGLScratchUniformBuffer
     {
         const UniformBufferLayout* m_Layout;
@@ -195,7 +189,7 @@ namespace dmGraphics
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
-        OpenGLStorageBuffer*    m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
+        OpenGLBuffer*           m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         OpenGLTextureBinding    m_CurrentTextures[DM_MAX_TEXTURE_UNITS];
         HRenderTarget           m_CurrentRenderTarget;
 
