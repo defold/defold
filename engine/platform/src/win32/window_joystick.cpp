@@ -621,6 +621,33 @@ namespace dmPlatform
         return count;
     }
 
+    // A temporarily shorter Raw Input list cannot confirm a guess made between identical users.
+    static uint32_t ExpectedInterfaces(const XInputUser* users, const dmArray<RawInputDevice>& products, DWORD product)
+    {
+        uint32_t live = 0;
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            if (users[i].m_Slot >= 0 && KnownProduct(users[i]) == product)
+            {
+                ++live;
+            }
+        }
+
+        return dmMath::Max(live, CountXInputPaths(products, product));
+    }
+
+    static void SaveFilteredAlias(const XInputUser* users, DWORD user, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
+    {
+        const DIDEVICEINSTANCEW& device = *users[user].m_Filtered;
+        DWORD product = device.guidProduct.Data1;
+        DirectInputAlias& alias = g_Joysticks.m_Aliases[user];
+        alias.m_Instance = device.guidInstance;
+        alias.m_Product = product;
+        uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
+        alias.m_Provisional = users[user].m_Deferred || interfaces < ExpectedInterfaces(users, products, product);
+        g_Joysticks.m_RetryDirect |= alias.m_Provisional;
+    }
+
     static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
     {
         // Reserve live aliases before considering a new interface of the same model.
@@ -681,15 +708,14 @@ namespace dmPlatform
             uint32_t count = CountInterfaces(devices, product, paired);
             if (!paired)
             {
-                uint32_t paths = CountXInputPaths(products, product);
-                if (input.m_Slot >= 0 && count < paths && CountActiveDirectInput(product) == 0)
+                uint32_t expected = ExpectedInterfaces(users, products, product);
+                if (input.m_Slot >= 0 && count < expected && CountActiveDirectInput(product) == 0)
                 {
                     // Keep the live users while the remaining interfaces are still arriving.
-                    input.m_Filtered = 0;
                     continue;
                 }
 
-                count = dmMath::Max(count, paths);
+                count = dmMath::Max(count, expected);
             }
 
             input.m_Deferred = input.m_Filtered && count > 1 && ready < count;
@@ -1105,12 +1131,6 @@ namespace dmPlatform
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
             PublishXInput(i, users[i]);
-            if (users[i].m_Filtered && users[i].m_Slot >= 0 && !users[i].m_Deferred)
-            {
-                const DIDEVICEINSTANCEW& device = *users[i].m_Filtered;
-                g_Joysticks.m_Aliases[i].m_Instance = device.guidInstance;
-                g_Joysticks.m_Aliases[i].m_Product = device.guidProduct.Data1;
-            }
         }
 
         if (!enumerated)
@@ -1120,10 +1140,26 @@ namespace dmPlatform
 
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
+            if (users[i].m_Filtered && users[i].m_Slot >= 0 && !users[i].m_Deferred)
+            {
+                SaveFilteredAlias(users, i, devices, products);
+            }
+        }
+
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
             DWORD product = users[i].m_FallbackProduct;
             if (product && !HasFallback(users, i, product) && !SwitchToDirectInput(users, devices, product))
             {
+                // Keep the group recognizable even if the next Raw Input query fails.
                 g_Joysticks.m_RetryDirect = true;
+                for (DWORD j = i; j < XUSER_MAX_COUNT; ++j)
+                {
+                    if (users[j].m_FallbackProduct == product && users[j].m_Filtered)
+                    {
+                        SaveFilteredAlias(users, j, devices, products);
+                    }
+                }
             }
         }
 
@@ -1143,13 +1179,7 @@ namespace dmPlatform
                 if (owner)
                 {
                     owner->m_Filtered = &device;
-                    DirectInputAlias& alias = g_Joysticks.m_Aliases[owner - users];
-                    alias.m_Instance = device.guidInstance;
-                    alias.m_Product = product;
-                    // This filters the duplicate for now, but does not identify its owner.
-                    uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
-                    alias.m_Provisional = interfaces < CountXInputPaths(products, product);
-                    g_Joysticks.m_RetryDirect |= alias.m_Provisional;
+                    SaveFilteredAlias(users, (DWORD)(owner - users), devices, products);
                 }
                 else if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) > 1 || CountXInputPaths(products, product) > 1)
                 {

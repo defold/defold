@@ -791,6 +791,8 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
 
         g_DirectRead = DI_OK;
+        // The retry must still recognize the group if Raw Input is temporarily unavailable.
+        g_RawInputDeviceCount = 0;
         const uint32_t attempts = g_CreateAttempts;
         dmPlatform::Win32PollJoysticks(true, 6099);
         EXPECT_EQ(attempts, g_CreateAttempts);
@@ -800,6 +802,7 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(2U, m_Events.m_Connected[0]);
         EXPECT_EQ(2U, m_Events.m_Connected[1]);
 
+        g_RawInputDeviceCount = 3;
         g_Connected[3] = true;
         dmPlatform::Win32PollJoysticks(true, 9100);
         CheckIdenticalPadInputs(true);
@@ -1421,12 +1424,15 @@ TEST_F(Win32JoystickHandoff, PartialStartupEnumerationReversedUsers)
     g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
     Open();
     CheckIdenticalPadInputs(true);
+    // A missing Raw Input list must not turn a provisional match into a confirmed alias.
+    g_RawInputDeviceCount = 0;
     dmPlatform::Win32PollJoysticks(true, 3100);
     CheckIdenticalPadInputs(true);
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 
     // B's interface arrives as A's user disappears, without another notification.
+    g_RawInputDeviceCount = 3;
     g_DirectDeviceCount = 2;
     g_Connected[3] = false;
     dmPlatform::Win32PollJoysticks(true, 6100);
