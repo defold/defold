@@ -421,6 +421,20 @@ namespace dmPlatform
             }
         }
 
+        // A failed handover can outlast the Raw Input list. Keep matching the
+        // whole pending group until it has a usable replacement or a new identity.
+        if (result == RAW_INPUT_UNKNOWN)
+        {
+            for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+            {
+                const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+                if (alias.m_Provisional && alias.m_Product == product)
+                {
+                    return RAW_INPUT_XINPUT;
+                }
+            }
+        }
+
         return result;
     }
 
@@ -644,7 +658,7 @@ namespace dmPlatform
         alias.m_Instance = device.guidInstance;
         alias.m_Product = product;
         uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
-        alias.m_Provisional = users[user].m_Deferred || interfaces < ExpectedInterfaces(users, products, product);
+        alias.m_Provisional = interfaces < ExpectedInterfaces(users, products, product);
         g_Joysticks.m_RetryDirect |= alias.m_Provisional;
     }
 
@@ -1125,7 +1139,20 @@ namespace dmPlatform
 
         if (enumerated)
         {
-            memset(g_Joysticks.m_Aliases, 0, sizeof(g_Joysticks.m_Aliases));
+            for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+            {
+                DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+                // An empty enumeration provides no evidence about a pending user.
+                bool same_user = users[i].m_Slot >= 0 && (!users[i].m_HardwareId || users[i].m_HardwareId == alias.m_Product);
+                if (alias.m_Provisional && same_user && CountInterfaces(devices, alias.m_Product, false) == 0)
+                {
+                    g_Joysticks.m_RetryDirect = true;
+                }
+                else
+                {
+                    alias = DirectInputAlias();
+                }
+            }
         }
 
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
@@ -1155,9 +1182,11 @@ namespace dmPlatform
                 g_Joysticks.m_RetryDirect = true;
                 for (DWORD j = i; j < XUSER_MAX_COUNT; ++j)
                 {
-                    if (users[j].m_FallbackProduct == product && users[j].m_Filtered)
+                    if (users[j].m_FallbackProduct == product)
                     {
-                        SaveFilteredAlias(users, j, devices, products);
+                        DirectInputAlias& alias = g_Joysticks.m_Aliases[j];
+                        alias.m_Product = product;
+                        alias.m_Provisional = true;
                     }
                 }
             }

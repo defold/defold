@@ -1394,6 +1394,29 @@ TEST_F(Win32JoystickHandoff, FailedDirectInputFallbackRead)
     CheckFailedDirectInputFallback(false);
 }
 
+// If XInput recovers before the retry, a missing Raw Input list must not expose a third slot.
+TEST_F(Win32JoystickHandoff, XInputReturnsDuringFailedFallback)
+{
+    g_DirectDeviceCount = 2;
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 3;
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[0] = g_DirectProducts[0];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    Open();
+
+    g_Connected[3] = false;
+    g_FailCreateAttempt = g_CreateAttempts + 1;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    g_RawInputDeviceCount = 0;
+    g_Connected[3] = true;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(true);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
 // A single interface cannot identify the XInput user when both identical paths are already visible.
 TEST_F(Win32JoystickHandoff, PartialStartupEnumeration)
 {
@@ -1431,17 +1454,22 @@ TEST_F(Win32JoystickHandoff, PartialStartupEnumerationReversedUsers)
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 
+    // A successful but empty scan is still incomplete.
+    g_DirectDeviceCount = 0;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(true);
+
     // B's interface arrives as A's user disappears, without another notification.
     g_RawInputDeviceCount = 3;
     g_DirectDeviceCount = 2;
     g_Connected[3] = false;
-    dmPlatform::Win32PollJoysticks(true, 6100);
-    CheckIdenticalPadInputs(false);
     dmPlatform::Win32PollJoysticks(true, 9100);
+    CheckIdenticalPadInputs(false);
+    dmPlatform::Win32PollJoysticks(true, 12100);
     CheckIdenticalPadInputs(false);
 
     g_Connected[3] = true;
-    dmPlatform::Win32PollJoysticks(true, 12100);
+    dmPlatform::Win32PollJoysticks(true, 15100);
     CheckIdenticalPadInputs(true);
 }
 
@@ -1581,6 +1609,27 @@ TEST_F(Win32JoystickHandoff, LateDirectInputInterface)
     CheckIdenticalPadInputs(true);
     EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
     EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+// A failed open can also leave a live DirectInput pad beside the surviving XInput user.
+TEST_F(Win32JoystickHandoff, FailedLateInterfaceWithoutRawInput)
+{
+    g_Connected[0] = true;
+    g_XInputProduct[0] = g_DirectProducts[1];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    Open();
+
+    g_DirectDeviceCount = 2;
+    g_RawInputDeviceCount = 3;
+    g_FailCreateAttempt = g_CreateAttempts + 1;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    g_RawInputDeviceCount = 0;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(false);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 }
 
 // Without hardware IDs, both matching paths still need separate samples before the switch.
