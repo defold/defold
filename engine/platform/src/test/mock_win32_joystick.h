@@ -34,6 +34,8 @@ static bool g_ReverseDirectOrder;
 static HRESULT g_DirectStatus, g_DirectRead, g_DirectEnumResult;
 static uint32_t g_DirectReads;
 static uint32_t g_DirectEnumerations;
+static uint32_t g_CreateAttempts;
+static uint32_t g_FailCreateAttempt;
 static uint32_t g_DirectButtonCount;
 static uint32_t g_DirectHatCount;
 static DIJOYSTATE2 g_DirectStates[DM_ARRAY_SIZE(g_DirectDevices)];
@@ -200,6 +202,12 @@ static HRESULT STDMETHODCALLTYPE MockGetDeviceState(IDirectInputDevice8W* device
 
 static HRESULT STDMETHODCALLTYPE MockCreateDevice(IDirectInput8W*, REFGUID instance, IDirectInputDevice8W** result, IUnknown*)
 {
+    if (++g_CreateAttempts == g_FailCreateAttempt)
+    {
+        *result = 0;
+        return DIERR_GENERIC;
+    }
+
     *result = &g_DirectDevices[instance.Data1 - 1];
     return DI_OK;
 }
@@ -272,6 +280,8 @@ static void InitMockDirectInput()
     g_DirectRead = g_DirectStatus = g_DirectEnumResult = DI_OK;
     g_DirectReads = 0;
     g_DirectEnumerations = 0;
+    g_CreateAttempts = 0;
+    g_FailCreateAttempt = 0;
     g_FirstRawInputDevice = 0;
     g_RawInputListReads = 0;
     g_SecondDeviceIsXInput = true;

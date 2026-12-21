@@ -1350,6 +1350,31 @@ TEST_F(Win32JoystickHandoff, PartialStartupEnumeration)
     CheckIdenticalPadInputs(false);
 }
 
+// A DirectInput-only pad can enumerate before CreateDevice succeeds. Retry on the timer, then stop.
+TEST_F(Win32JoystickHandoff, RetryDirectInputOpen)
+{
+    g_FailCreateAttempt = 1;
+    Open();
+    EXPECT_EQ(1U, g_CreateAttempts);
+    EXPECT_EQ(0U, m_Events.m_Connected[0]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
+
+    dmPlatform::Win32PollJoysticks(true, 3099);
+    EXPECT_EQ(1U, g_CreateAttempts);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(2U, g_CreateAttempts);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput && !packet->m_InputLost && packet->m_Buttons[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+
+    const uint32_t scans = g_DirectEnumerations;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(scans, g_DirectEnumerations);
+    EXPECT_EQ(2U, g_CreateAttempts);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
 // A failed enumeration must retry on the timer even without a second device notification.
 TEST_F(Win32JoystickHandoff, IdenticalPadsAfterFailedEnumeration)
 {

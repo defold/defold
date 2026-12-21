@@ -266,6 +266,7 @@ namespace dmPlatform
         Joystick& device = g_Joysticks.m_Devices[slot];
         if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &device.m_Direct, 0)))
         {
+            g_Joysticks.m_RetryDirect = true;
             return;
         }
 
@@ -275,6 +276,7 @@ namespace dmPlatform
             !WideCharToMultiByte(CP_UTF8, 0, instance.tszInstanceName, -1, device.m_Name, sizeof(device.m_Name), 0, 0))
         {
             Disconnect(slot, false);
+            g_Joysticks.m_RetryDirect = true;
             return;
         }
 
