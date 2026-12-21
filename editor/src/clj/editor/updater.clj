@@ -486,9 +486,9 @@
     (log/info :message "Update installed")))
 
 (defn restart! [updater]
-  (let [{:keys [launcher-path install-dir]} updater]
+  (let [{:keys [launcher-path install-dir restart-arguments]} updater]
     (log/info :message "Restarting editor")
-    (apply process/start! {:dir install-dir} launcher-path *command-line-args*)
+    (apply process/start! {:dir install-dir} launcher-path restart-arguments)
     (javafx.application.Platform/exit)))
 
 (defn delete-backup-files!
@@ -565,7 +565,7 @@
 (defn start!
   "Starts a timer that polls for updates periodically, returns updater which can be passed
   to other public functions in this namespace"
-  [prefs]
+  [prefs restart-arguments]
   (let [channel (system/defold-channel)
         sha1 (system/defold-editor-sha1)
         platform (Platform/getHostPlatform)
@@ -594,6 +594,8 @@
         nil)
       (let [^File update-sha1-file (:update-sha1-file (channel-update-paths channel))
             downloaded-sha1 (when (.exists update-sha1-file)
-                              (slurp update-sha1-file))]
-        (doto (make-updater channel sha1 downloaded-sha1 prefs platform install-dir launcher-path protected-dirs)
-          (start-timer! initial-update-delay update-delay))))))
+                              (slurp update-sha1-file))
+            updater (-> (make-updater channel sha1 downloaded-sha1 prefs platform install-dir launcher-path protected-dirs)
+                        (assoc :restart-arguments restart-arguments))]
+        (start-timer! updater initial-update-delay update-delay)
+        updater))))
