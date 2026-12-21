@@ -46,19 +46,19 @@ public final class MurmurHash {
      * @param seed initial seed value
      * @return 32 bit hash of the given array
      */
-    public static int hash32( final byte[] data, int length) {
+    public static int hash32(final byte[] data, int length) {
         // 'm' and 'r' are mixing constants generated offline.
         // They're not really 'magic', they just happen to work well.
         final int m = 0x5bd1e995;
         final int r = 24;
 
         int h = /*seed*/ 0;
-        int length4 = length/4;
+        int length4 = length / 4;
 
-        for (int i=0; i<length4; i++) {
-            final int i4 = i*4;
-            int k = (data[i4+0]&0xff) +((data[i4+1]&0xff)<<8)
-                    +((data[i4+2]&0xff)<<16) +((data[i4+3]&0xff)<<24);
+        for (int i = 0; i < length4; i++) {
+            final int i4 = i * 4;
+            int k = (data[i4 + 0] & 0xff) + ((data[i4 + 1] & 0xff) << 8)
+                    + ((data[i4 + 2] & 0xff) << 16) + ((data[i4 + 3] & 0xff) << 24);
             k *= m;
             k ^= k >>> r;
             k *= m;
@@ -68,10 +68,10 @@ public final class MurmurHash {
 
         int t = 0;
         // Handle the last few bytes of the input array
-        switch (length%4) {
-        case 3: t ^= (data[(length&~3) +2]&0xff) << 16;
-        case 2: t ^= (data[(length&~3) +1]&0xff) << 8;
-        case 1: t ^= (data[length&~3]&0xff);
+        switch (length % 4) {
+            case 3: t ^= (data[(length & ~3) + 2] & 0xff) << 16;
+            case 2: t ^= (data[(length & ~3) + 1] & 0xff) << 8;
+            case 1: t ^= (data[length & ~3] & 0xff);
         }
 
         t *= m;
@@ -100,9 +100,9 @@ public final class MurmurHash {
      * @param text string to hash
      * @return 32 bit hash of the given string
      */
-    public static int hash32( final String text) {
+    public static int hash32(final String text) {
         final byte[] bytes = text.getBytes();
-        return hash32( bytes, bytes.length);
+        return hash32(bytes, bytes.length);
     }
 
 
@@ -114,8 +114,8 @@ public final class MurmurHash {
      * @param length length of the substring to hash
      * @return 32 bit hash of the given string
      */
-    public static int hash32( final String text, int from, int length) {
-        return hash32( text.substring( from, from+length));
+    public static int hash32(final String text, int from, int length) {
+        return hash32(text.substring(from, from + length));
     }
 
 
@@ -127,20 +127,20 @@ public final class MurmurHash {
      * @param seed initial seed value
      * @return 64 bit hash of the given array
      */
-    public static long hash64( final byte[] data, int length) {
+    public static long hash64(final byte[] data, int length) {
         final long m = 0xc6a4a7935bd1e995L;
         final int r = 47;
 
         long h = /*seed*/ 0;
 
-        int length8 = length/8;
+        int length8 = length / 8;
 
-        for (int i=0; i<length8; i++) {
-            final int i8 = i*8;
-            long k =  ((long)data[i8+0]&0xff)      +(((long)data[i8+1]&0xff)<<8)
-                    +(((long)data[i8+2]&0xff)<<16) +(((long)data[i8+3]&0xff)<<24)
-                    +(((long)data[i8+4]&0xff)<<32) +(((long)data[i8+5]&0xff)<<40)
-                    +(((long)data[i8+6]&0xff)<<48) +(((long)data[i8+7]&0xff)<<56);
+        for (int i = 0; i < length8; i++) {
+            final int i8 = i * 8;
+            long k = ((long) data[i8 + 0] & 0xff) + (((long) data[i8 + 1] & 0xff) << 8)
+                    + (((long) data[i8 + 2] & 0xff) << 16) + (((long) data[i8 + 3] & 0xff) << 24)
+                    + (((long) data[i8 + 4] & 0xff) << 32) + (((long) data[i8 + 5] & 0xff) << 40)
+                    + (((long) data[i8 + 6] & 0xff) << 48) + (((long) data[i8 + 7] & 0xff) << 56);
 
             k *= m;
             k ^= k >>> r;
@@ -151,14 +151,14 @@ public final class MurmurHash {
 
         long t = 0;
 
-        switch (length%8) {
-        case 7: t ^= (long)(data[(length&~7)+6]&0xff) << 48;
-        case 6: t ^= (long)(data[(length&~7)+5]&0xff) << 40;
-        case 5: t ^= (long)(data[(length&~7)+4]&0xff) << 32;
-        case 4: t ^= (long)(data[(length&~7)+3]&0xff) << 24;
-        case 3: t ^= (long)(data[(length&~7)+2]&0xff) << 16;
-        case 2: t ^= (long)(data[(length&~7)+1]&0xff) << 8;
-        case 1: t ^= (long)(data[length&~7]&0xff);
+        switch (length % 8) {
+            case 7: t ^= (long) (data[(length & ~7) + 6] & 0xff) << 48;
+            case 6: t ^= (long) (data[(length & ~7) + 5] & 0xff) << 40;
+            case 5: t ^= (long) (data[(length & ~7) + 4] & 0xff) << 32;
+            case 4: t ^= (long) (data[(length & ~7) + 3] & 0xff) << 24;
+            case 3: t ^= (long) (data[(length & ~7) + 2] & 0xff) << 16;
+            case 2: t ^= (long) (data[(length & ~7) + 1] & 0xff) << 8;
+            case 1: t ^= (long) (data[length & ~7] & 0xff);
         }
 
         t *= m;
@@ -187,9 +187,9 @@ public final class MurmurHash {
      * @param text string to hash
      * @return 64 bit hash of the given string
      */
-    public static long hash64( final String text) {
+    public static long hash64(final String text) {
         final byte[] bytes = text.getBytes();
-        return hash64( bytes, bytes.length);
+        return hash64(bytes, bytes.length);
     }
 
 
@@ -201,7 +201,7 @@ public final class MurmurHash {
      * @param length length of the substring to hash
      * @return 64 bit hash of the given array
      */
-    public static long hash64( final String text, int from, int length) {
-        return hash64( text.substring( from, from+length));
+    public static long hash64(final String text, int from, int length) {
+        return hash64(text.substring(from, from + length));
     }
 }

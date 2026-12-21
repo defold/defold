@@ -73,11 +73,9 @@ public class PlatformTest {
 
     @Test
     public void testPlatformArchitectures() {
-        for (Platform platform : Platform.values())
-        {
+        for (Platform platform : Platform.values()) {
             List<String> availableArchitectures = Arrays.asList(platform.getArchitectures().getArchitectures());
-            if (!availableArchitectures.contains(platform.getPair()))
-            {
+            if (!availableArchitectures.contains(platform.getPair())) {
                 System.out.printf("ERROR! %s is not a supported architecture for %s platform. Available architectures: %s%n", platform.getPair(), platform.getPair(), String.join(", ", availableArchitectures));
                 fail();
             }
@@ -111,5 +109,4 @@ public class PlatformTest {
         assertTrue(Platform.WasmWeb.matchesOS(PlatformProfile.OS.OS_ID_WEB));
         assertTrue(Platform.WasmPthreadWeb.matchesOS(PlatformProfile.OS.OS_ID_WEB));
     }
-
 }

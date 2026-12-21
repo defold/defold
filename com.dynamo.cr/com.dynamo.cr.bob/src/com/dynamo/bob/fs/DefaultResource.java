@@ -128,5 +128,4 @@ public class DefaultResource extends AbstractResource<DefaultFileSystem> {
         File f = new File(getAbsPath());
         return f.isFile();
     }
-
 }

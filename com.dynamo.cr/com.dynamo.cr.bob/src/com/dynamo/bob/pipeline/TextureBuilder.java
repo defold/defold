@@ -35,9 +35,9 @@ public class TextureBuilder extends Builder {
     public Task create(IResource input) throws IOException {
 
         TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
         TextureUtil.addTextureProfileInput(taskBuilder, project);
 
@@ -46,10 +46,10 @@ public class TextureBuilder extends Builder {
 
     @Override
     public void build(Task task) throws CompileExceptionError,
-            IOException {
+    IOException {
 
         TextureProfile texProfile = TextureUtil.getTextureProfileByPath(task.lastInput(), task.firstInput().getPath());
-        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile!=null?texProfile.getName():"<none>");
+        logger.fine("Compiling %s using profile %s", task.firstInput().getPath(), texProfile != null ? texProfile.getName() : "<none>");
 
         TextureGenerator.GenerateResult generateResult;
         try {
@@ -61,5 +61,4 @@ public class TextureBuilder extends Builder {
 
         TextureUtil.writeGenerateResultToResource(generateResult, task.output(0));
     }
-
 }

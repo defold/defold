@@ -90,7 +90,7 @@ public class BundleHelper {
 
     private Map<String, Object> templateProperties = new HashMap<>();
 
-    public static final String SSL_CERTIFICATES_NAME   = "ssl_keys.pem";
+    public static final String SSL_CERTIFICATES_NAME = "ssl_keys.pem";
     private static final String[] ARCHIVE_FILE_NAMES = {
         "game.projectc",
         "game.arci",
@@ -99,7 +99,7 @@ public class BundleHelper {
     };
 
     public static void throwIfCanceled(ICanceled canceled) {
-        if(canceled.isCanceled()) {
+        if (canceled.isCanceled()) {
             throw new RuntimeException("Canceled");
         }
     }
@@ -120,7 +120,7 @@ public class BundleHelper {
 
     public BundleHelper(Project project, Platform platform, File bundleDir, String variant, IBundler bundler) throws CompileExceptionError {
         this.projectProperties = project.getProjectProperties();
-        this.propertiesMap = this.projectProperties.createTypedMap(new BobProjectProperties.PropertyType[]{BobProjectProperties.PropertyType.BOOL});
+        this.propertiesMap = this.projectProperties.createTypedMap(new BobProjectProperties.PropertyType[] {BobProjectProperties.PropertyType.BOOL});
         this.platformBundler = bundler;
 
         this.project = project;
@@ -134,7 +134,6 @@ public class BundleHelper {
 
         this.buildDir = new File(project.getRootDirectory(), project.getBuildDirectory());
         this.appDir = new File(bundleDir, title + appDirSuffix);
-
     }
 
     public static String[] getArchiveFilenames(File buildDir) {
@@ -162,8 +161,7 @@ public class BundleHelper {
 
     public IResource getResource(String category, String key, boolean mustExist) throws IOException {
         IResource resource = this.getResource(category, key);
-        if (mustExist && !resource.exists())
-        {
+        if (mustExist && !resource.exists()) {
             throw new IOException(String.format("Resource does not exist: '%s'  (%s.%s)", resource.getAbsPath(), category, key));
         }
         return resource;
@@ -172,6 +170,7 @@ public class BundleHelper {
     static public String formatResource(Map<String, Map<String, Object>> propertiesMap, Map<String, Object> properties, IResource resource) throws IOException {
         return formatResource(propertiesMap, properties, resource.getContent(), resource.getPath());
     }
+
     static public String formatResource(Map<String, Map<String, Object>> propertiesMap, Map<String, Object> properties, byte[] data, final String sourceLocation) throws IOException {
         if (data == null) {
             return "";
@@ -181,13 +180,13 @@ public class BundleHelper {
         StringWriter sw = new StringWriter();
         try {
             template.execute(propertiesMap, properties, sw);
-         } catch (MustacheException e) {
+        } catch (MustacheException e) {
             MustacheException.Context context = (MustacheException.Context) e;
             String key = context.key;
             int lineNo = context.lineNo;
             String cause = String.format("File '%s' requires '%s' in line %d. Make sure you have '%s' in your game.project", sourceLocation, key, lineNo, key);
             throw new MustacheException(cause);
-         }
+        }
         sw.flush();
         return sw.toString();
     }
@@ -197,14 +196,14 @@ public class BundleHelper {
     }
 
     private void formatResourceToFile(IResource resource, File toFile) throws IOException {
-        formatResourceToFile(resource.getContent(), resource.getPath(),toFile);
+        formatResourceToFile(resource.getContent(), resource.getPath(), toFile);
     }
 
     public void formatResourceToFile(byte[] content, final String sourceLocation, File toFile) throws IOException {
         FileUtils.write(toFile, formatResource(content, sourceLocation), StandardCharsets.UTF_8);
     }
 
-    public File getTargetManifestDir(Platform platform){
+    public File getTargetManifestDir(Platform platform) {
         String outputDir = project.getBinaryOutputDirectory();
         File buildDir = new File(FilenameUtils.concat(outputDir, platform.getExtenderPair()));
         File manifestsDir = new File(buildDir, "manifests");
@@ -274,8 +273,7 @@ public class BundleHelper {
         File extenderPrivacyManifest = new File(extenderBuildPlatformDir, privacyManifestFilename);
         if (extenderPrivacyManifest.exists()) {
             FileUtils.copyFile(extenderPrivacyManifest, targetPrivacyManifest);
-        }
-        else {
+        } else {
             IResource defaultPrivacyManifest = project.getResource(platform.getExtenderPaths()[0], "privacymanifest", false);
             if (defaultPrivacyManifest.exists()) {
                 ExtenderUtil.writeResourceToFile(defaultPrivacyManifest, targetPrivacyManifest);
@@ -295,7 +293,7 @@ public class BundleHelper {
         bundler.updateManifestProperties(project, platform, this.projectProperties, this.propertiesMap, this.templateProperties);
     }
 
-  private File getAppManifestFile(Platform platform, File appDir) throws CompileExceptionError {
+    private File getAppManifestFile(Platform platform, File appDir) throws CompileExceptionError {
         IBundler bundler = getOrCreateBundler();
         String name = bundler.getMainManifestTargetPath(platform);
         return new File(appDir, name);
@@ -319,7 +317,7 @@ public class BundleHelper {
 
             ExtenderResource resource = manifests.get(0);
             if (resource instanceof FileExtenderResource) {
-                manifestFile = ((FileExtenderResource)resource).getFile();
+                manifestFile = ((FileExtenderResource) resource).getFile();
             } else {
                 throw new IOException("Manifest file is of wrong type");
             }
@@ -327,7 +325,7 @@ public class BundleHelper {
             // At this stage, in case of a cloud build, we've written the main manifest down in the default name.
             String mainManifestName = getMainManifestName(platform);
 
-            File extenderPlatformDir = new File(project.getRootDirectory(), "build/"+platform.getExtenderPair());
+            File extenderPlatformDir = new File(project.getRootDirectory(), "build/" + platform.getExtenderPair());
             manifestFile = new File(extenderPlatformDir, mainManifestName); // the merged manifest
         }
         FileUtils.copyFile(manifestFile, targetManifest);
@@ -382,10 +380,9 @@ public class BundleHelper {
         }
         for (String item : input) {
             boolean excluded = false;
-            if (expressions.contains(item) ) {
+            if (expressions.contains(item)) {
                 excluded = true;
-            }
-            else {
+            } else {
                 for (Pattern pattern : patterns) {
                     Matcher m = pattern.matcher(item);
                     if (m.matches()) {
@@ -416,8 +413,7 @@ public class BundleHelper {
         return resizedImage;
     }
 
-    private void genIcon(BufferedImage fallbackImage, File outputDir, String propertyCategory, String propertyName, String outName, int size) throws IOException
-    {
+    private void genIcon(BufferedImage fallbackImage, File outputDir, String propertyCategory, String propertyName, String outName, int size) throws IOException {
         File outFile = new File(outputDir, outName);
 
         // If the property was found just copy icon file to output folder.
@@ -437,8 +433,7 @@ public class BundleHelper {
         ImageIO.write(resizeImage(fallbackImage, size), "png", outFile);
     }
 
-    private BufferedImage getFallbackIconImage(String categoryName, String[] alternativeKeys) throws IOException
-    {
+    private BufferedImage getFallbackIconImage(String categoryName, String[] alternativeKeys) throws IOException {
         // Try to use the largest icon as a fallback, otherwise use a builtin icon.
         String largestIcon = null;
         for (String propName : alternativeKeys) {
@@ -463,33 +458,31 @@ public class BundleHelper {
         return ImageIO.read(largestIconFile);
     }
 
-    public void copyIosIcons() throws IOException
-    {
+    public void copyIosIcons() throws IOException {
         // Get fallback icon as an image
         String[] iconPropNames = { "app_icon_76x76", "app_icon_120x120", "app_icon_152x152", "app_icon_167x167", "app_icon_180x180" };
         BufferedImage largestIconImage = getFallbackIconImage("ios", iconPropNames);
 
         // Copy game.project specified icons
-        genIcon(largestIconImage, appDir, "ios", "app_icon_120x120",          "AppIcon60x60@2x.png", 120);
-        genIcon(largestIconImage, appDir, "ios", "app_icon_180x180",          "AppIcon60x60@3x.png", 180);
-        genIcon(largestIconImage, appDir, "ios",   "app_icon_76x76",        "AppIcon76x76~ipad.png",  76);
-        genIcon(largestIconImage, appDir, "ios", "app_icon_152x152",     "AppIcon76x76@2x~ipad.png", 152);
+        genIcon(largestIconImage, appDir, "ios", "app_icon_120x120", "AppIcon60x60@2x.png", 120);
+        genIcon(largestIconImage, appDir, "ios", "app_icon_180x180", "AppIcon60x60@3x.png", 180);
+        genIcon(largestIconImage, appDir, "ios", "app_icon_76x76", "AppIcon76x76~ipad.png", 76);
+        genIcon(largestIconImage, appDir, "ios", "app_icon_152x152", "AppIcon76x76@2x~ipad.png", 152);
         genIcon(largestIconImage, appDir, "ios", "app_icon_167x167", "AppIcon83.5x83.5@2x~ipad.png", 167);
     }
 
-    public void copyAndroidIcons(File resDir) throws IOException
-    {
+    public void copyAndroidIcons(File resDir) throws IOException {
         // Get fallback icon as an image
         String[] iconPropNames = { "app_icon_32x32", "app_icon_36x36", "app_icon_48x48", "app_icon_72x72", "app_icon_96x96", "app_icon_144x144", "app_icon_192x192" };
         BufferedImage largestIconImage = getFallbackIconImage("android", iconPropNames);
 
         // copy old 32x32 icon first, the correct size is actually 36x36
-        genIcon(largestIconImage, resDir, "android",   "app_icon_32x32",    "drawable-ldpi/icon.png",  36);
-        genIcon(largestIconImage, resDir, "android",   "app_icon_36x36",    "drawable-ldpi/icon.png",  36);
-        genIcon(largestIconImage, resDir, "android",   "app_icon_48x48",    "drawable-mdpi/icon.png",  48);
-        genIcon(largestIconImage, resDir, "android",   "app_icon_72x72",    "drawable-hdpi/icon.png",  72);
-        genIcon(largestIconImage, resDir, "android",   "app_icon_96x96",   "drawable-xhdpi/icon.png",  96);
-        genIcon(largestIconImage, resDir, "android", "app_icon_144x144",  "drawable-xxhdpi/icon.png", 144);
+        genIcon(largestIconImage, resDir, "android", "app_icon_32x32", "drawable-ldpi/icon.png", 36);
+        genIcon(largestIconImage, resDir, "android", "app_icon_36x36", "drawable-ldpi/icon.png", 36);
+        genIcon(largestIconImage, resDir, "android", "app_icon_48x48", "drawable-mdpi/icon.png", 48);
+        genIcon(largestIconImage, resDir, "android", "app_icon_72x72", "drawable-hdpi/icon.png", 72);
+        genIcon(largestIconImage, resDir, "android", "app_icon_96x96", "drawable-xhdpi/icon.png", 96);
+        genIcon(largestIconImage, resDir, "android", "app_icon_144x144", "drawable-xxhdpi/icon.png", 144);
         genIcon(largestIconImage, resDir, "android", "app_icon_192x192", "drawable-xxxhdpi/icon.png", 192);
     }
 
@@ -518,7 +511,7 @@ public class BundleHelper {
 
     private boolean copyIconDPI(BobProjectProperties projectProperties, String projectRoot, File resDir, String category, String name, String outName, String dpi)
             throws IOException {
-            return copyFile(projectProperties, projectRoot, resDir, category, name + "_" + dpi, "drawable-" + dpi + "/" + outName);
+        return copyFile(projectProperties, projectRoot, resDir, category, name + "_" + dpi, "drawable-" + dpi + "/" + outName);
     }
 
     public static List<String> createArrayFromString(String line) {
@@ -530,8 +523,7 @@ public class BundleHelper {
         return new ArrayList<String>(Arrays.asList(line.split("\\s*,\\s*")));
     }
 
-    public static File copyResourceToTempFile(Project project, String resourcePath) throws IOException
-    {
+    public static File copyResourceToTempFile(Project project, String resourcePath) throws IOException {
         String filename = FilenameUtils.getName(resourcePath);
         File file = project.createTempFile("temp", filename);
         URL url = BundleHelper.class.getResource(resourcePath);
@@ -539,8 +531,7 @@ public class BundleHelper {
         return file;
     }
 
-    public static class ResourceInfo
-    {
+    public static class ResourceInfo {
         public String severity;
         public String resource;
         public String message;
@@ -610,7 +601,7 @@ public class BundleHelper {
 
                 // Some errors have a preceding line (with the same file name, but no line number)
                 if (count > 0) {
-                    String lineBefore = lines[count-1];
+                    String lineBefore = lines[count - 1];
                     m = compilerPattern.matcher(lineBefore);
                     if (!m.matches() && lineBefore.contains(info.resource)) {
                         m = BundleHelper.resourceIssueLineBeforeRe.matcher(lineBefore);
@@ -622,8 +613,8 @@ public class BundleHelper {
                 }
 
                 // Also, there might be a trailing line that belongs (See BundleHelperTest for examples)
-                if (count+1 < lines.length) {
-                    String lineAfter = lines[count+1];
+                if (count + 1 < lines.length) {
+                    String lineAfter = lines[count + 1];
                     m = BundleHelper.resourceIssueLineBeforeRe.matcher(lineAfter);
                     if (!line.isEmpty() && !m.matches()) {
                         info.message = info.message + "\n" + lineAfter;
@@ -659,7 +650,7 @@ public class BundleHelper {
             }
 
             // Compare with some lookahead if it matches
-            for (int i = 1; i <= 2 && (count+i) < lines.length; ++i) {
+            for (int i = 1; i <= 2 && (count + i) < lines.length; ++i) {
                 line.append("\n").append(lines[count + i]);
             }
             m = linkerPattern.matcher(line.toString());
@@ -757,7 +748,7 @@ public class BundleHelper {
             // So we can consume the rest of the log into this message
             Matcher m = BundleHelper.manifestIssueRe.matcher(line);
             if (m.matches()) {
-                allIssues.add( new BundleHelper.ResourceInfo("error", m.group(1), "1", log) );
+                allIssues.add(new BundleHelper.ResourceInfo("error", m.group(1), "1", log));
                 return;
             }
 
@@ -769,7 +760,7 @@ public class BundleHelper {
             m = BundleHelper.nonResourceIssueRe.matcher(line);
 
             if (m.matches()) {
-                allIssues.add( new BundleHelper.ResourceInfo(m.group(1), null, "0", m.group(2)) );
+                allIssues.add(new BundleHelper.ResourceInfo(m.group(1), null, "0", m.group(2)));
             }
         }
 
@@ -875,10 +866,10 @@ public class BundleHelper {
             extender.build(platform, sdkVersion, allSource, zipFile, logFile, createProgressListener(progress, platform, allSource));
         } catch (ExtenderClientException e) {
             if (e.getCause() instanceof ConnectException) {
-                throw (ConnectException)e.getCause();
+                throw (ConnectException) e.getCause();
             }
             if (e.getCause() instanceof NoHttpResponseException) {
-                throw (NoHttpResponseException)e.getCause();
+                throw (NoHttpResponseException) e.getCause();
             }
 
             String buildError = "<no log file>";
@@ -918,8 +909,8 @@ public class BundleHelper {
                         // If it's the app manifest, let's translate it back into its original name
                         if (info.resource != null && info.resource.endsWith(ExtenderClient.appManifestFilename)) {
                             for (ExtenderResource extResource : allSource) {
-                                if (((ExtenderUtil.FSAppManifestResource)extResource).getAbsPath().endsWith(info.resource)) {
-                                    issueResource = ((ExtenderUtil.FSAppManifestResource)extResource).getResource();
+                                if (((ExtenderUtil.FSAppManifestResource) extResource).getAbsPath().endsWith(info.resource)) {
+                                    issueResource = ((ExtenderUtil.FSAppManifestResource) extResource).getResource();
                                     info.message = info.message.replace(extResource.getPath(), issueResource.getPath());
                                     break;
                                 }
@@ -984,6 +975,7 @@ public class BundleHelper {
             }
         }
     }
+
     private static void extractFile(ZipInputStream zipIn, File file) throws IOException {
         BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(file));
         byte[] bytesIn = new byte[128 * 1024];
@@ -1027,7 +1019,7 @@ public class BundleHelper {
                 throw new CompileExceptionError(resource, 1, "Resource doesn't exist!");
             }
 
-            sources.addAll( listFilesRecursive( project, extension + "/plugins/" ) );
+            sources.addAll(listFilesRecursive(project, extension + "/plugins/"));
         }
 
         ExtenderUtil.storeResources(new File(pluginsDir), sources);
@@ -1057,9 +1049,9 @@ public class BundleHelper {
     // Copy prepared Live Update artifacts into the bundle when requested.
     public static void moveBundleIfNeed(Project project, File bundleDir) throws IOException {
         if (!isArchiveIncluded(project)) return;
-        if (com.dynamo.bob.archive.packages.PackageArtifacts.resource(project).exists() ||
-                project.option("liveupdate", "false").equals("true") ||
-                !com.dynamo.bob.archive.packages.PackageBuilder.manifestPath(project).isEmpty()) {
+        if (com.dynamo.bob.archive.packages.PackageArtifacts.resource(project).exists()
+                || project.option("liveupdate", "false").equals("true")
+                || !com.dynamo.bob.archive.packages.PackageBuilder.manifestPath(project).isEmpty()) {
             com.dynamo.bob.archive.packages.PackageWriter.copyOutputs(project, bundleDir.toPath());
         }
     }
@@ -1170,8 +1162,7 @@ public class BundleHelper {
         Result lipoResult = Exec.execResult(lipoArgList.toArray(new String[0]));
         if (lipoResult.ret == 0) {
             logger.info("Result of lipo command is a universal binary: " + getFileDescription(resultFile));
-        }
-        else {
+        } else {
             String errMessage = "Error executing lipo command:\n" + new String(lipoResult.stdOutErr);
             // logger.severe(errMessage);
             // this should be thrown but could disrupt users building macOS outside mac
@@ -1190,10 +1181,10 @@ public class BundleHelper {
             }
         }
     }
-    
+
     public static boolean isMacOS(Platform platform) {
-        return platform == Platform.X86_64MacOS ||
-               platform == Platform.Arm64MacOS;
+        return platform == Platform.X86_64MacOS
+            || platform == Platform.Arm64MacOS;
     }
 
     public static String getFileDescription(File file) {
@@ -1212,8 +1203,7 @@ public class BundleHelper {
             }
 
             return file.getAbsolutePath() + " (unknown size)";
-        }
-        catch (Exception e) {
+        } catch (Exception e) {
             // Ignore.
         }
         return file.getPath();

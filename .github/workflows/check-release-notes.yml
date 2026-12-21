@@ -15,7 +15,7 @@ jobs:
   check-review:
     name: Check review decision
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
       pull_request: ${{ steps.review.outputs.pull_request }}
@@ -58,7 +58,7 @@ jobs:
     name: Release notes
     needs: check-review
     if: ${{ needs.check-review.outputs.approved == 'true' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     concurrency:
       group: release-notes-${{ needs.check-review.outputs.pull_request }}

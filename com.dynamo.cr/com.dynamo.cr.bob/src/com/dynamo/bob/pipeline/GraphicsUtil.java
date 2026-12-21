@@ -192,7 +192,7 @@ public class GraphicsUtil {
             int elementCount = attributeBuilder.getElementCount();
             VertexAttribute.SemanticType semanticType = attributeBuilder.getSemanticType();
 
-            switch(elementCount) {
+            switch (elementCount) {
                 case 1:
                     attributeBuilder.setVectorType(VertexAttribute.VectorType.VECTOR_TYPE_SCALAR);
                     break;
@@ -204,8 +204,8 @@ public class GraphicsUtil {
                     break;
                 case 4:
                     // Guess the type based on semantic type, since it can be either a vec4 or a mat2
-                    if (semanticType == VertexAttribute.SemanticType.SEMANTIC_TYPE_WORLD_MATRIX ||
-                        semanticType == VertexAttribute.SemanticType.SEMANTIC_TYPE_NORMAL_MATRIX) {
+                    if (semanticType == VertexAttribute.SemanticType.SEMANTIC_TYPE_WORLD_MATRIX
+                            || semanticType == VertexAttribute.SemanticType.SEMANTIC_TYPE_NORMAL_MATRIX) {
                         attributeBuilder.setVectorType(VertexAttribute.VectorType.VECTOR_TYPE_MAT2);
                     } else {
                         attributeBuilder.setVectorType(VertexAttribute.VectorType.VECTOR_TYPE_VEC4);
@@ -217,7 +217,7 @@ public class GraphicsUtil {
                 case 16:
                     attributeBuilder.setVectorType(VertexAttribute.VectorType.VECTOR_TYPE_MAT4);
                     break;
-                default:break;
+                default: break;
             }
 
             if (!attributeBuilder.hasVectorType()) {
@@ -228,8 +228,7 @@ public class GraphicsUtil {
         }
     }
 
-    public static VertexAttribute getAttributeByName(List<VertexAttribute> materialAttributes, String attributeName)
-    {
+    public static VertexAttribute getAttributeByName(List<VertexAttribute> materialAttributes, String attributeName) {
         for (VertexAttribute attr : materialAttributes) {
             if (attr.getName().equals(attributeName)) {
                 return attr;

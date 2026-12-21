@@ -57,14 +57,14 @@ public class Ktx2TextureBuilderTest extends AbstractProtoBuilderTest {
         getProject().setOption("texture-compression", "true");
         getProject().getProjectProperties().putStringValue("graphics", "texture_profiles", "test.texture_profiles");
         addFile("/test.texture_profiles",
-                "path_settings { path: \"/textures/*.ktx2\" profile: \"Compressed\" }\n" +
-                "path_settings { path: \"/models/**/images/*.ktx2\" profile: \"Uncompressed\" }\n" +
-                "profiles { name: \"Compressed\" platforms { os: OS_ID_GENERIC mipmaps: false max_texture_size: 4 " +
-                "premultiply_alpha: false " +
-                "formats { format: TEXTURE_FORMAT_RGBA compressor: \"BasisU\" compressor_preset: \"BASISU_LOW\" } } }\n" +
-                "profiles { name: \"Uncompressed\" platforms { os: OS_ID_GENERIC mipmaps: true max_texture_size: 2 " +
-                "premultiply_alpha: false " +
-                "formats { format: TEXTURE_FORMAT_RGB_16BPP compressor: \"Uncompressed\" compressor_preset: \"UNCOMPRESSED\" } } }");
+                "path_settings { path: \"/textures/*.ktx2\" profile: \"Compressed\" }\n"
+                + "path_settings { path: \"/models/**/images/*.ktx2\" profile: \"Uncompressed\" }\n"
+                + "profiles { name: \"Compressed\" platforms { os: OS_ID_GENERIC mipmaps: false max_texture_size: 4 "
+                + "premultiply_alpha: false "
+                + "formats { format: TEXTURE_FORMAT_RGBA compressor: \"BasisU\" compressor_preset: \"BASISU_LOW\" } } }\n"
+                + "profiles { name: \"Uncompressed\" platforms { os: OS_ID_GENERIC mipmaps: true max_texture_size: 2 "
+                + "premultiply_alpha: false "
+                + "formats { format: TEXTURE_FORMAT_RGB_16BPP compressor: \"Uncompressed\" compressor_preset: \"UNCOMPRESSED\" } } }");
         Task profiles = getProject().createTask(getProject().getResource("/test.texture_profiles"));
         profiles.getBuilder().build(profiles);
 
@@ -105,7 +105,8 @@ public class Ktx2TextureBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void malformedImageErrorNamesTheResource() throws Exception {
         byte[] source = Ktx2TextureGeneratorTest.fixture("uastc");
-        source[80] = 0; source[81] = 0;
+        source[80] = 0;
+        source[81] = 0;
         addFile("/broken.ktx2", source);
         Task task = getProject().createTask(getProject().getResource("/broken.ktx2"));
         try {

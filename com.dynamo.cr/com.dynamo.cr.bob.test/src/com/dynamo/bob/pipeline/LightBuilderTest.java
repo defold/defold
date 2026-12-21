@@ -31,80 +31,80 @@ import static org.junit.Assert.fail;
 public class LightBuilderTest extends AbstractProtoBuilderTest {
 
     private static final String LIGHT_SOURCE =
-            "data {\n" +
-            "  struct {\n" +
-            "    fields {\n" +
-            "      key: \"color\"\n" +
-            "      value {\n" +
-            "        list {\n" +
-            "          values { number: 0.25 }\n" +
-            "          values { number: 0.5 }\n" +
-            "          values { number: 0.75 }\n" +
-            "        }\n" +
-            "      }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"intensity\"\n" +
-            "      value { number: 1.0 }\n" +
-            "    }\n" +
-            "  }\n" +
-            "}\n";
+            "data {\n"
+            + "  struct {\n"
+            + "    fields {\n"
+            + "      key: \"color\"\n"
+            + "      value {\n"
+            + "        list {\n"
+            + "          values { number: 0.25 }\n"
+            + "          values { number: 0.5 }\n"
+            + "          values { number: 0.75 }\n"
+            + "        }\n"
+            + "      }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"intensity\"\n"
+            + "      value { number: 1.0 }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
 
     private static final String POINT_LIGHT_SOURCE =
-            "data {\n" +
-            "  struct {\n" +
-            "    fields {\n" +
-            "      key: \"color\"\n" +
-            "      value {\n" +
-            "        list {\n" +
-            "          values { number: 1.0 }\n" +
-            "          values { number: 0.5 }\n" +
-            "          values { number: 0.25 }\n" +
-            "        }\n" +
-            "      }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"intensity\"\n" +
-            "      value { number: 1.0 }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"range\"\n" +
-            "      value { number: 10.0 }\n" +
-            "    }\n" +
-            "  }\n" +
-            "}\n";
+            "data {\n"
+            + "  struct {\n"
+            + "    fields {\n"
+            + "      key: \"color\"\n"
+            + "      value {\n"
+            + "        list {\n"
+            + "          values { number: 1.0 }\n"
+            + "          values { number: 0.5 }\n"
+            + "          values { number: 0.25 }\n"
+            + "        }\n"
+            + "      }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"intensity\"\n"
+            + "      value { number: 1.0 }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"range\"\n"
+            + "      value { number: 10.0 }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
 
     private static final String SPOT_LIGHT_SOURCE =
-            "data {\n" +
-            "  struct {\n" +
-            "    fields {\n" +
-            "      key: \"color\"\n" +
-            "      value {\n" +
-            "        list {\n" +
-            "          values { number: 0.2 }\n" +
-            "          values { number: 0.8 }\n" +
-            "          values { number: 0.1 }\n" +
-            "        }\n" +
-            "      }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"intensity\"\n" +
-            "      value { number: 1.0 }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"range\"\n" +
-            "      value { number: 10.0 }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"inner_cone_angle\"\n" +
-            "      value { number: 15.0 }\n" +
-            "    }\n" +
-            "    fields {\n" +
-            "      key: \"outer_cone_angle\"\n" +
-            "      value { number: 30.0 }\n" +
-            "    }\n" +
-            "  }\n" +
-            "}\n";
+            "data {\n"
+            + "  struct {\n"
+            + "    fields {\n"
+            + "      key: \"color\"\n"
+            + "      value {\n"
+            + "        list {\n"
+            + "          values { number: 0.2 }\n"
+            + "          values { number: 0.8 }\n"
+            + "          values { number: 0.1 }\n"
+            + "        }\n"
+            + "      }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"intensity\"\n"
+            + "      value { number: 1.0 }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"range\"\n"
+            + "      value { number: 10.0 }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"inner_cone_angle\"\n"
+            + "      value { number: 15.0 }\n"
+            + "    }\n"
+            + "    fields {\n"
+            + "      key: \"outer_cone_angle\"\n"
+            + "      value { number: 30.0 }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
 
     private void assertLightTags(String path, String source, String expectedTypeTag) throws Exception {
         List<Message> messages = build(path, source);
@@ -175,25 +175,25 @@ public class LightBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testLightBuilderRejectsAlphaComponent() throws Exception {
         String source =
-                "data {\n" +
-                "  struct {\n" +
-                "    fields {\n" +
-                "      key: \"color\"\n" +
-                "      value {\n" +
-                "        list {\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"intensity\"\n" +
-                "      value { number: 1.0 }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+                "data {\n"
+                + "  struct {\n"
+                + "    fields {\n"
+                + "      key: \"color\"\n"
+                + "      value {\n"
+                + "        list {\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "        }\n"
+                + "      }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"intensity\"\n"
+                + "      value { number: 1.0 }\n"
+                + "    }\n"
+                + "  }\n"
+                + "}\n";
 
         assertCompileFailure("/light/test.directional_light", source, "field 'color' must contain 3 numbers");
     }
@@ -213,36 +213,36 @@ public class LightBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSpotLightBuilderConvertsConeAnglesToRadians() throws Exception {
         String source =
-                "data {\n" +
-                "  struct {\n" +
-                "    fields {\n" +
-                "      key: \"color\"\n" +
-                "      value {\n" +
-                "        list {\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 0.5 }\n" +
-                "          values { number: 0.25 }\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"intensity\"\n" +
-                "      value { number: 2.0 }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"range\"\n" +
-                "      value { number: 12.0 }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"inner_cone_angle\"\n" +
-                "      value { number: 15.0 }\n" +
-                "    }\n" +
-                "    fields {\n" +
-                "      key: \"outer_cone_angle\"\n" +
-                "      value { number: 30.0 }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+                "data {\n"
+                + "  struct {\n"
+                + "    fields {\n"
+                + "      key: \"color\"\n"
+                + "      value {\n"
+                + "        list {\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 0.5 }\n"
+                + "          values { number: 0.25 }\n"
+                + "        }\n"
+                + "      }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"intensity\"\n"
+                + "      value { number: 2.0 }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"range\"\n"
+                + "      value { number: 12.0 }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"inner_cone_angle\"\n"
+                + "      value { number: 15.0 }\n"
+                + "    }\n"
+                + "    fields {\n"
+                + "      key: \"outer_cone_angle\"\n"
+                + "      value { number: 30.0 }\n"
+                + "    }\n"
+                + "  }\n"
+                + "}\n";
 
         List<Message> messages = build("/light/test.spot_light", source);
         Data data = getMessage(messages, Data.class);
@@ -263,40 +263,40 @@ public class LightBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testDirectionalLightBuilderRequiresIntensity() throws Exception {
         String source =
-                "data {\n" +
-                "  struct {\n" +
-                "    fields {\n" +
-                "      key: \"color\"\n" +
-                "      value {\n" +
-                "        list {\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+                "data {\n"
+                + "  struct {\n"
+                + "    fields {\n"
+                + "      key: \"color\"\n"
+                + "      value {\n"
+                + "        list {\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "        }\n"
+                + "      }\n"
+                + "    }\n"
+                + "  }\n"
+                + "}\n";
         assertCompileFailure("/light/test.directional_light", source, "missing required field 'intensity'");
     }
 
     @Test
     public void testAmbientLightBuilderRequiresIntensity() throws Exception {
         String source =
-                "data {\n" +
-                "  struct {\n" +
-                "    fields {\n" +
-                "      key: \"color\"\n" +
-                "      value {\n" +
-                "        list {\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "          values { number: 1.0 }\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+                "data {\n"
+                + "  struct {\n"
+                + "    fields {\n"
+                + "      key: \"color\"\n"
+                + "      value {\n"
+                + "        list {\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "          values { number: 1.0 }\n"
+                + "        }\n"
+                + "      }\n"
+                + "    }\n"
+                + "  }\n"
+                + "}\n";
         assertCompileFailure("/light/test.ambient_light", source, "missing required field 'intensity'");
     }
 

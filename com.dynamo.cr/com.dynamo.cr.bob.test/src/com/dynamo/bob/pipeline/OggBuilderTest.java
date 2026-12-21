@@ -37,10 +37,10 @@ public class OggBuilderTest extends AbstractProtoBuilderTest {
 
     @Test
     public void testOgg() throws Exception {
-        String src = "components {" +
-                "  id: \"sound\"\n" +
-                "  component: \"/test.ogg\"\n" +
-                "}\n";
+        String src = "components {"
+                + "  id: \"sound\"\n"
+                + "  component: \"/test.ogg\"\n"
+                + "}\n";
         build("/test.go", src);
     }
 
@@ -50,7 +50,7 @@ public class OggBuilderTest extends AbstractProtoBuilderTest {
         byte[] source = getFile("/test.ogg");
         byte[] stripped = OggUtil.stripMetadata(source);
         assertTrue(stripped.length < source.length);
-        for (boolean streaming : new boolean[]{false, true}) {
+        for (boolean streaming : new boolean[] {false, true}) {
             getProject().setOption("sound-stream-enabled", Boolean.toString(streaming));
             String path = "/metadata_" + streaming + ".ogg";
             addFile(path, source);
@@ -67,7 +67,7 @@ public class OggBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testOpusPreserved() throws Exception {
         byte[] source = getFile("/opus-audio.ogg");
-        for (boolean streaming : new boolean[]{false, true}) {
+        for (boolean streaming : new boolean[] {false, true}) {
             getProject().setOption("sound-stream-enabled", Boolean.toString(streaming));
             String path = "/opus_" + streaming + ".ogg";
             addFile(path, source);
@@ -84,9 +84,9 @@ public class OggBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testSoundOutputFlagsDeclaredDuringTaskCreation() throws Exception {
         Project project = getProject();
-        for (boolean streaming : new boolean[]{false, true}) {
+        for (boolean streaming : new boolean[] {false, true}) {
             project.setOption("sound-stream-enabled", Boolean.toString(streaming));
-            for (String extension : new String[]{".ogg", ".wav"}) {
+            for (String extension : new String[] {".ogg", ".wav"}) {
                 String path = "/flags_" + streaming + extension;
                 addFile(path, getFile("/test.ogg"));
                 Task task = project.createTask(project.getResource(path));

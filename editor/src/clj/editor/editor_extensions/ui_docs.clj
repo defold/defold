@@ -693,7 +693,7 @@
 (def show-external-file-dialog-doc
   {:name "show_external_file_dialog"
    :type :function
-   :description "Show a modal OS file selection dialog and await a result"
+   :description "Show a modal OS file selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_external_file_dialog.options"]
                  :doc "dialog options"}]
@@ -704,7 +704,7 @@
 (def show-external-directory-dialog-doc
   {:name "show_external_directory_dialog"
    :type :function
-   :description "Show a modal OS directory selection dialog and await a result"
+   :description "Show a modal OS directory selection dialog and await a result\n\nIn headless mode, returns `nil` immediately without showing the dialog."
    :parameters [{:name "[opts]"
                  :types ["editor.ui.show_external_directory_dialog.options"]
                  :doc "dialog options"}]

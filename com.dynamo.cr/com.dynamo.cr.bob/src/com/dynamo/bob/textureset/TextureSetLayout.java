@@ -39,9 +39,9 @@ public class TextureSetLayout {
         public int columns;
         public int rows;
 
-        public Grid( int columns, int rows ) {
+        public Grid(int columns, int rows) {
             this.columns = columns;
-            this.rows    = rows;
+            this.rows = rows;
         }
 
         @Override
@@ -50,8 +50,7 @@ public class TextureSetLayout {
         }
     }
 
-    public static class Pointi
-    {
+    public static class Pointi {
         public int x;
         public int y;
         public Pointi() {}
@@ -62,13 +61,12 @@ public class TextureSetLayout {
         }
 
         public Pointi(Point p) {
-            this.x = (int)p.x;
-            this.y = (int)p.y;
+            this.x = (int) p.x;
+            this.y = (int) p.y;
         }
     }
 
-    public static class Sizei
-    {
+    public static class Sizei {
         public int width;
         public int height;
         public Sizei(int width, int height) {
@@ -77,8 +75,7 @@ public class TextureSetLayout {
         }
     }
 
-    public static class Rectanglei
-    {
+    public static class Rectanglei {
         public int x;
         public int y;
         public int width;
@@ -92,10 +89,10 @@ public class TextureSetLayout {
         }
 
         public Rectanglei(Rectangle rect) {
-            this.x = (int)rect.x;
-            this.y = (int)rect.y;
-            this.width = (int)rect.width;
-            this.height = (int)rect.height;
+            this.x = (int) rect.x;
+            this.y = (int) rect.y;
+            this.width = (int) rect.width;
+            this.height = (int) rect.height;
         }
 
         public Point getCenter() {
@@ -110,8 +107,11 @@ public class TextureSetLayout {
         }
 
         public int getX() { return x; }
+
         public int getY() { return y; }
+
         public int getWidth() { return width; }
+
         public int getHeight() { return height; }
     }
 
@@ -140,7 +140,7 @@ public class TextureSetLayout {
             this.index = index;
             this.page = page;
             this.rotated = rotated;
-            this.pivot = new Point(width/2.0f, height/2.0f);
+            this.pivot = new Point(width / 2.0f, height / 2.0f);
             this.rect = new Rectanglei(x, y, width, height);
             this.vertices = new ArrayList<>();
             this.indices = new ArrayList<>();
@@ -163,72 +163,95 @@ public class TextureSetLayout {
         public String getId() {
             return id;
         }
+
         public void setId(String id) {
             this.id = id;
         }
+
         public int getIndex() {
             return index;
         }
+
         public void setIndex(int index) {
             this.index = index;
         }
+
         public int getPage() {
             return page;
         }
+
         public void setPage(int page) {
             this.page = page;
         }
+
         public boolean getRotated() {
             return rotated;
         }
+
         public void setRotated(boolean rotated) {
             this.rotated = rotated;
         }
+
         public int getX() {
             return rect.x;
         }
+
         public void setX(int x) {
             rect.x = x;
         }
+
         public int getY() {
             return rect.y;
         }
+
         public void setY(int y) {
             rect.y = y;
         }
+
         public int getWidth() {
             return rect.width;
         }
+
         public void setWidth(int width) {
             rect.width = width;
         }
+
         public int getHeight() {
             return rect.height;
         }
+
         public void setHeight(int height) {
             rect.height = height;
         }
+
         public int getArea() {
             return rect.width * rect.height;
         }
+
         public Point getCenter() {
             return rect.getCenter();
         }
+
         public Point getPivot() {
             return pivot;
         }
+
         public void setPivot(Point pivot) {
             this.pivot = pivot;
         }
+
         public List<Pointi> getVertices() {
             return vertices;
         }
+
         public void addVertex(Pointi vertex) {
             vertices.add(vertex);
         }
+
         public List<Integer> getIndices() {
             return indices;
         }
+
         public void setIndices(List<Integer> indices) {
             this.indices = new ArrayList<>(indices);
         }
@@ -239,7 +262,7 @@ public class TextureSetLayout {
 
         @Override
         public String toString() {
-            return String.format("Rect: x/y: %d, %d  w/h: %d, %d  p: %f, %f  r: %d  id: %s", rect.x, rect.y, rect.width, rect.height, pivot.x, pivot.y, rotated?1:0, id);
+            return String.format("Rect: x/y: %d, %d  w/h: %d, %d  p: %f, %f  r: %d  id: %s", rect.x, rect.y, rect.width, rect.height, pivot.x, pivot.y, rotated ? 1 : 0, id);
         }
     }
 
@@ -257,12 +280,15 @@ public class TextureSetLayout {
         public List<Rect> getRectangles() {
             return rectangles;
         }
+
         public int getWidth() {
             return width;
         }
+
         public int getHeight() {
             return height;
         }
+
         public float getOccupancy() {
             long used = 0;
             for (Rect r : rectangles) {
@@ -294,31 +320,31 @@ public class TextureSetLayout {
 
     private static int getExponentNextOrMatchingPowerOfTwo(int value) {
         int exponent = 0;
-        while (value > (1<<exponent)) {
+        while (value > (1 << exponent)) {
             ++exponent;
         }
         return exponent;
     }
 
-    public static Layout gridLayout(int margin, List<Rect> rectangles, Grid gridSize ) throws CompileExceptionError {
+    public static Layout gridLayout(int margin, List<Rect> rectangles, Grid gridSize) throws CompileExceptionError {
 
         // We assume here that all images have the same size,
         // since they will be "packed" into a uniformly sized grid.
-        int cellWidth  = rectangles.get(0).rect.width;
+        int cellWidth = rectangles.get(0).rect.width;
         int cellHeight = rectangles.get(0).rect.height;
 
         // Scale layout area so it's a power of two
-        int inputWidth  = gridSize.columns * cellWidth + margin*2;
-        int inputHeight = gridSize.rows * cellHeight + margin*2;
+        int inputWidth = gridSize.columns * cellWidth + margin * 2;
+        int inputHeight = gridSize.rows * cellHeight + margin * 2;
         int layoutWidth = 1 << getExponentNextOrMatchingPowerOfTwo(inputWidth);
         int layoutHeight = 1 << getExponentNextOrMatchingPowerOfTwo(inputHeight);
-        
+
         // Validate atlas size limits
         if (layoutWidth > MAX_ATLAS_DIMENSION || layoutHeight > MAX_ATLAS_DIMENSION) {
             throw new CompileExceptionError(String.format(
-                "Atlas grid layout size (%dx%d) exceeds maximum allowed dimensions (%dx%d). " +
-                "Consider reducing image sizes, using multiple atlases, or using a multi-page atlas.",
-                layoutWidth, layoutHeight, MAX_ATLAS_DIMENSION, MAX_ATLAS_DIMENSION, gridSize.columns, gridSize.rows));
+                    "Atlas grid layout size (%dx%d) exceeds maximum allowed dimensions (%dx%d). "
+                    + "Consider reducing image sizes, using multiple atlases, or using a multi-page atlas.",
+                    layoutWidth, layoutHeight, MAX_ATLAS_DIMENSION, MAX_ATLAS_DIMENSION, gridSize.columns, gridSize.rows));
         }
 
         int x = margin;
@@ -331,13 +357,12 @@ public class TextureSetLayout {
             r.setX(x);
             r.setY(y);
 
-             if (x + cellWidth >= inputWidth - margin) {
-                 x = margin;
-                 y += cellHeight;
-             } else {
-                 x += cellWidth;
-             }
-
+            if (x + cellWidth >= inputWidth - margin) {
+                x = margin;
+                y += cellHeight;
+            } else {
+                x += cellWidth;
+            }
         }
 
         return layout;
@@ -392,7 +417,7 @@ public class TextureSetLayout {
 
     // Fallback orderings for cases where the area-descending seed is not enough.
     private static final List<Comparator<Rect>> ALTERNATE_SORTS =
-        Arrays.asList(SORT_LONGSIDE_DESC, SORT_PERIMETER_DESC);
+            Arrays.asList(SORT_LONGSIDE_DESC, SORT_PERIMETER_DESC);
 
     // The smallest square power-of-two page that could conceivably hold all rects,
     // bounded below by both the total area and the longest single side.
@@ -405,7 +430,7 @@ public class TextureSetLayout {
             maxLengthScale = Math.max(maxLengthScale, rect.rect.height);
         }
         maxLengthScale += margin * 2;
-        return 1 << getExponentNextOrMatchingPowerOfTwo(Math.max((int)Math.sqrt(area), maxLengthScale));
+        return 1 << getExponentNextOrMatchingPowerOfTwo(Math.max((int) Math.sqrt(area), maxLengthScale));
     }
 
     // Ranks two candidate page-sets: fewer pages wins, then smaller page area.
@@ -415,8 +440,8 @@ public class TextureSetLayout {
         if (candidate.size() != incumbent.size()) {
             return candidate.size() < incumbent.size();
         }
-        long ca = (long)candidate.get(0).getWidth() * (long)candidate.get(0).getHeight();
-        long ia = (long)incumbent.get(0).getWidth() * (long)incumbent.get(0).getHeight();
+        long ca = (long) candidate.get(0).getWidth() * (long) candidate.get(0).getHeight();
+        long ia = (long) incumbent.get(0).getWidth() * (long) incumbent.get(0).getHeight();
         return ca < ia;
     }
 
@@ -451,44 +476,40 @@ public class TextureSetLayout {
     private static List<Layout> layoutWithSort(int margin, List<Rect> rectangles, boolean rotate, float maxPageSizeW, float maxPageSizeH, Comparator<Rect> comparator) throws CompileExceptionError {
         Collections.sort(rectangles, comparator);
 
-        boolean useMaxPageSize       = maxPageSizeW > 0 && maxPageSizeH > 0;
+        boolean useMaxPageSize = maxPageSizeW > 0 && maxPageSizeH > 0;
         final int defaultMinPageSize = 16;
 
         if (useMaxPageSize) {
             MaxRectsLayoutStrategy.Settings settings = new MaxRectsLayoutStrategy.Settings();
             settings.maxPageHeight = (int) maxPageSizeH;
-            settings.maxPageWidth  = (int) maxPageSizeW;
+            settings.maxPageWidth = (int) maxPageSizeW;
             settings.minPageHeight = defaultMinPageSize;
-            settings.minPageWidth  = defaultMinPageSize;
-            settings.paddingX      = margin;
-            settings.paddingY      = margin;
-            settings.rotation      = rotate;
-            settings.square        = false;
+            settings.minPageWidth = defaultMinPageSize;
+            settings.paddingX = margin;
+            settings.paddingY = margin;
+            settings.rotation = rotate;
+            settings.square = false;
 
             MaxRectsLayoutStrategy strategy = new MaxRectsLayoutStrategy(settings);
             List<Layout> layouts = strategy.createLayout(rectangles);
 
-            int maxWidth  = -1;
+            int maxWidth = -1;
             int maxHeight = -1;
-            int minWidth  = Integer.MAX_VALUE;
+            int minWidth = Integer.MAX_VALUE;
             int minHeight = Integer.MAX_VALUE;
 
-            for (Layout l : layouts)
-            {
-                maxWidth  = Math.max(maxWidth, l.getWidth());
+            for (Layout l : layouts) {
+                maxWidth = Math.max(maxWidth, l.getWidth());
                 maxHeight = Math.max(maxHeight, l.getHeight());
-                minWidth  = Math.min(minWidth, l.getWidth());
+                minWidth = Math.min(minWidth, l.getWidth());
                 minHeight = Math.min(minHeight, l.getHeight());
             }
 
             // The layout strategy might not guarantee that all layouts have the same dimensions,
             // so we need to make sure this is the case
-            if (maxWidth != minWidth || maxHeight != minHeight)
-            {
-                for (int i=0; i < layouts.size(); i++)
-                {
-                    if (layouts.get(i).getWidth() != maxWidth || layouts.get(i).getHeight() != maxHeight)
-                    {
+            if (maxWidth != minWidth || maxHeight != minHeight) {
+                for (int i = 0; i < layouts.size(); i++) {
+                    if (layouts.get(i).getWidth() != maxWidth || layouts.get(i).getHeight() != maxHeight) {
                         layouts.set(i, new Layout(maxWidth, maxHeight, layouts.get(i).getRectangles()));
                     }
                 }
@@ -523,15 +544,14 @@ public class TextureSetLayout {
                 layouts = strategy.createLayout(rectangles);
             }
 
-            return layouts.subList(0,1);
+            return layouts.subList(0, 1);
         }
     }
 
     /////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Public api for extensions!
 
-    public static class Point
-    {
+    public static class Point {
         public float x;
         public float y;
         public Point(float x, float y) {
@@ -544,14 +564,16 @@ public class TextureSetLayout {
             this.y = rhs.y;
         }
 
-        public float getX()                 { return x; }
-        public void setX(float x)           { this.x = x; }
-        public float getY()                 { return y; }
-        public void setY(float y)           { this.y = y; }
+        public float getX() { return x; }
+
+        public void setX(float x) { this.x = x; }
+
+        public float getY() { return y; }
+
+        public void setY(float y) { this.y = y; }
     }
 
-    public static class Size
-    {
+    public static class Size {
         public float width;
         public float height;
         public Size(float width, float height) {
@@ -559,14 +581,16 @@ public class TextureSetLayout {
             this.height = height;
         }
 
-        public float getWidth()                 { return width; }
-        public void setWidth(float width)       { this.width = width; }
-        public float getHeight()                { return height; }
-        public void setHeight(float height)     { this.height = height; }
+        public float getWidth() { return width; }
+
+        public void setWidth(float width) { this.width = width; }
+
+        public float getHeight() { return height; }
+
+        public void setHeight(float height) { this.height = height; }
     }
 
-    public static class Rectangle
-    {
+    public static class Rectangle {
         public float x;
         public float y;
         public float width;
@@ -578,27 +602,33 @@ public class TextureSetLayout {
             this.height = height;
         }
 
-        public float getX()                 { return x; }
-        public void setX(float x)           { this.x = x; }
-        public float getY()                 { return y; }
-        public void setY(float y)           { this.y = y; }
-        public float getWidth()             { return width; }
-        public void setWidth(float width)   { this.width = width; }
-        public float getHeight()            { return height; }
+        public float getX() { return x; }
+
+        public void setX(float x) { this.x = x; }
+
+        public float getY() { return y; }
+
+        public void setY(float y) { this.y = y; }
+
+        public float getWidth() { return width; }
+
+        public void setWidth(float width) { this.width = width; }
+
+        public float getHeight() { return height; }
+
         public void setHeight(float height) { this.height = height; }
     }
 
-    public static class SourceImage
-    {
-        public String       name;           // Name of this image (no path, no suffix)
-        public Point        pivot;          // Image coord of pivot point
+    public static class SourceImage {
+        public String name;                 // Name of this image (no path, no suffix)
+        public Point pivot;                 // Image coord of pivot point
                                             // * May lay outside of image
                                             // * Not rotated
-        public Rectangle    rect;           // The final placement of the rectangle.
+        public Rectangle rect;              // The final placement of the rectangle.
                                             // * May overlap other images
                                             // * May be extending beyond the texture.
                                             // * May be rotated
-        public boolean      rotated;        // True if it has been rotated 90 deg ccw
+        public boolean rotated;             // True if it has been rotated 90 deg ccw
 
         // Texel coordinates within the original image.
         // Origin is top left corner of original image.
@@ -612,24 +642,31 @@ public class TextureSetLayout {
         public String getName() {
             return name;
         }
+
         public void setName(String name) {
             this.name = name;
         }
+
         public Point getPivot() {
             return pivot;
         }
+
         public void setPivot(Point pivot) {
             this.pivot = pivot;
         }
+
         public Rectangle getRect() {
             return rect;
         }
+
         public void setRect(Rectangle rect) {
             this.rect = rect;
         }
+
         public boolean getRotated() {
             return rotated;
         }
+
         public void setRotated(boolean rotated) {
             this.rotated = rotated;
         }
@@ -637,12 +674,15 @@ public class TextureSetLayout {
         public List<Point> getVertices() {
             return vertices;
         }
+
         public void setVertices(List<Point> vertices) {
             this.vertices = vertices;
         }
+
         public List<Integer> getIndices() {
             return indices;
         }
+
         public void setIndices(List<Integer> indices) {
             this.indices = indices;
         }
@@ -655,14 +695,12 @@ public class TextureSetLayout {
             System.out.printf("    pivot: %f, %f\n", pivot.x, pivot.y);
             System.out.printf("    rect: %f, %f, %f, %f\n", rect.x, rect.y, rect.width, rect.height);
             System.out.print("    vertices:  {\n");
-            for (Point p : vertices)
-            {
+            for (Point p : vertices) {
                 System.out.printf("        %f, %f\n", p.x, p.y);
             }
             System.out.print("    }\n");
             System.out.print("    indices:  {\n");
-            for (int i : indices)
-            {
+            for (int i : indices) {
                 System.out.printf("        %d", i);
             }
             System.out.print("\n");
@@ -673,9 +711,9 @@ public class TextureSetLayout {
 
     // Public api for extensions!
     public static class Page {
-        public int                  index; // index in the list of pages
-        public String               name;  // name of texture
-        public Size                 size;  // size of the texture
+        public int index;                  // index in the list of pages
+        public String name;                // name of texture
+        public Size size;                  // size of the texture
         public List<SourceImage>    images;
     }
 
@@ -685,13 +723,13 @@ public class TextureSetLayout {
         List<Layout> layouts = new ArrayList<>();
         int imageCount = 0;
         for (Page page : pages) {
-            Layout layout = new Layout((int)page.size.width, (int)page.size.height, new ArrayList<>());
+            Layout layout = new Layout((int) page.size.width, (int) page.size.height, new ArrayList<>());
 
             for (SourceImage image : page.images) {
                 // image.rect is the actual rect within the texture, but we want the "original" size/placement
-                int width = (int)image.rect.width;
-                int height = (int)image.rect.height;
-                Rect rect = new Rect(image.name, imageCount++, (int)image.rect.x, (int)image.rect.y, width, height);
+                int width = (int) image.rect.width;
+                int height = (int) image.rect.height;
+                Rect rect = new Rect(image.name, imageCount++, (int) image.rect.x, (int) image.rect.y, width, height);
                 rect.setPage(page.index);
                 rect.setRotated(image.rotated);
 
@@ -699,11 +737,11 @@ public class TextureSetLayout {
                 if (image.pivot != null)
                     p = new Point(image.pivot);
                 else
-                    p = new Point(width/2.0f, height/2.0f);
+                    p = new Point(width / 2.0f, height / 2.0f);
                 rect.setPivot(p);
 
                 for (Point vertex : image.vertices) {
-                    rect.addVertex(new Pointi((int)vertex.x, (int)vertex.y));
+                    rect.addVertex(new Pointi((int) vertex.x, (int) vertex.y));
                 }
 
                 rect.indices = new ArrayList<Integer>(image.indices);
@@ -718,5 +756,4 @@ public class TextureSetLayout {
 
     // end Public api!
     /////////////////////////////////////////////////////////////////////////////////////////////////////////
-
 }

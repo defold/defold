@@ -114,7 +114,7 @@ public class ArchiveReader {
 
         // Read entries
         archiveIndexFile.seek(entryOffset);
-        for (int i = 0; i< entryCount; ++i) {
+        for (int i = 0; i < entryCount; ++i) {
             ArchiveEntry e = entries.get(i);
 
             long offsetAndFlags = archiveIndexFile.readLong();

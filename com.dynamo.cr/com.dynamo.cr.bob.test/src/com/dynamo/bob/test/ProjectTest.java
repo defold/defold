@@ -77,7 +77,7 @@ public class ProjectTest {
     }
 
     private static class MockProject extends Project {
-        public HashMap<String,String> env;
+        public HashMap<String, String> env;
 
         public MockProject(IFileSystem fileSystem, String sourceRootDirectory, String buildDirectory) {
             super(fileSystem, sourceRootDirectory, buildDirectory);
@@ -504,7 +504,7 @@ public class ProjectTest {
     }
 
     private class FileHandler extends ResourceHandler {
-        public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) throws IOException ,javax.servlet.ServletException {
+        public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) throws IOException, javax.servlet.ServletException {
             // Library probes the host without the credentials used for archive downloads.
             if ("HEAD".equals(request.getMethod()) && "/".equals(target)) {
                 response.setStatus(HttpServletResponse.SC_OK);
@@ -556,7 +556,6 @@ public class ProjectTest {
                     e.printStackTrace();
                     throw e;
                 }
-
             } else {
                 response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             }

@@ -39,25 +39,25 @@ public class ResourceGraphTest {
         ResourceGraph graph = new ResourceGraph(project);
 
         /*
-        root
-        |
-        +--/main/main.collectionc
-           +--/main/main.goc
-           |  +--/main/main.scriptc
-           |
-           +--/main/shared_go.goc
-           |
-           +--/main/level1.collectionproxyc
-           |  +--/main/level1.collectionc
-           |     +--/main/level1.goc
-           |        +--/main/level1.scriptc
-           |        +--/main/shared_go.goc
-           |
-           +--/main/level2.collectionproxyc
-              +--/main/level2.collectionc
-                 +--/main/level2.goc
-                    +--/main/level2.soundc
-        */
+           root
+         |
+         +--/main/main.collectionc
+         +--/main/main.goc
+         |  +--/main/main.scriptc
+         |
+         +--/main/shared_go.goc
+         |
+         +--/main/level1.collectionproxyc
+         |  +--/main/level1.collectionc
+         |     +--/main/level1.goc
+         |        +--/main/level1.scriptc
+         |        +--/main/shared_go.goc
+         |
+         +--/main/level2.collectionproxyc
+         +--/main/level2.collectionc
+         +--/main/level2.goc
+         +--/main/level2.soundc
+         */
 
         ResourceNode root = graph.getRootNode();
         ResourceNode main_collectionc = graph.add("/main/main.collectionc", root);

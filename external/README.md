@@ -71,7 +71,7 @@ The DXC packages can be rebuilt with
 `./scripts/build.py build_external --package=dxc --platform=<platform>`.
 Each package includes `bin`, `lib`, `include`, and license files under `share`.
 Use the [DXC Linux rebuild instructions](dxc/README.md#linux-packages) with the
-repository's Ubuntu 22.04 Docker image for both Linux architectures.
+repository's Ubuntu 24.04 Docker image for both Linux architectures.
 
 From the repository root, with the platform SDK set up:
 

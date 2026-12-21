@@ -332,8 +332,8 @@ public class TextureGenerator {
     }
 
     private static TextureGenerationSettings createTextureGenerationSettings(DecodedImage source,
-        TextureFormat textureFormat, String compressorName, String compressorPresetName,
-        boolean generateMipMaps, int maxTextureSize, boolean premulAlpha) throws TextureGeneratorException {
+            TextureFormat textureFormat, String compressorName, String compressorPresetName,
+            boolean generateMipMaps, int maxTextureSize, boolean premulAlpha) throws TextureGeneratorException {
 
         TextureGenerationSettings settings = new TextureGenerationSettings();
         settings.compressorName = compressorName;
@@ -459,10 +459,10 @@ public class TextureGenerator {
             }
 
             builder.setWidth(newWidth)
-                    .setHeight(newHeight)
-                    .setOriginalWidth(source.width)
-                    .setOriginalHeight(source.height)
-                    .setFormat(settings.textureFormat);
+                .setHeight(newHeight)
+                .setOriginalWidth(source.width)
+                .setOriginalHeight(source.height)
+                .setFormat(settings.textureFormat);
 
             List<byte[]> imageDatas = new ArrayList<>();
             int offset = 0;
@@ -535,15 +535,15 @@ public class TextureGenerator {
                 newHeight = Math.max(newHeight / 2, 1);
             }
 
-            assert(newWidth <= settings.maxTextureSize && newHeight <= settings.maxTextureSize);
+            assert (newWidth <= settings.maxTextureSize && newHeight <= settings.maxTextureSize);
         }
 
-        if (settings.squarePVRTC &&
-            (newHeight != newWidth) &&
-            (settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_4BPPV1 ||
-            settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_4BPPV1 ||
-            settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_2BPPV1 ||
-            settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_2BPPV1)) {
+        if (settings.squarePVRTC
+                && (newHeight != newWidth)
+                && (settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_4BPPV1
+                || settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_4BPPV1
+                || settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_2BPPV1
+                || settings.textureFormat == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_2BPPV1)) {
 
             Logger.getLogger(TextureGenerator.class.getName()).warning("PVR compressed texture is not square and will be resized.");
 
@@ -560,7 +560,7 @@ public class TextureGenerator {
 
     /** Tests the KTX2 signature without loading the native texture compiler. */
     public static boolean isKtx2(byte[] data) {
-        byte[] magic = {(byte)0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, (byte)0xbb, 0x0d, 0x0a, 0x1a, 0x0a};
+        byte[] magic = {(byte) 0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, (byte) 0xbb, 0x0d, 0x0a, 0x1a, 0x0a};
         if (data.length < magic.length) return false;
         for (int i = 0; i < magic.length; ++i) {
             if (data[i] != magic[i]) return false;
@@ -585,7 +585,7 @@ public class TextureGenerator {
                 int alpha = decoded.data[i + 3] & 0xff;
                 for (int c = 0; c < 3; ++c) {
                     int value = decoded.data[i + c] & 0xff;
-                    decoded.data[i + c] = (byte)(alpha == 0 ? 0 : Math.min(255, (value * 255 + alpha / 2) / alpha));
+                    decoded.data[i + c] = (byte) (alpha == 0 ? 0 : Math.min(255, (value * 255 + alpha / 2) / alpha));
                 }
             }
             decoded.premultiplied = false;
@@ -594,7 +594,7 @@ public class TextureGenerator {
     }
 
     private static List<byte[]> generateFromKtx2(TextureImage.Image.Builder builder, DecodedImage source,
-                                                TextureGenerationSettings settings, EnumSet<FlipAxis> flipAxis)
+            TextureGenerationSettings settings, EnumSet<FlipAxis> flipAxis)
             throws TextureGeneratorException, IOException {
         TexcLibraryJni.Ktx2Texture texture = source.ktx2;
         ITextureCompressor compressor = TextureCompression.getCompressor(settings.compressorName);
@@ -623,7 +623,7 @@ public class TextureGenerator {
         boolean preserve = settings.ktx2Encoder != null && texture.canRepack && flips.isEmpty()
                 && (texture.channels == 3 || texture.premultiplied == settings.premulAlpha);
         builder.setWidth(dimensions[0]).setHeight(dimensions[1])
-                .setOriginalWidth(source.width).setOriginalHeight(source.height).setFormat(settings.textureFormat);
+            .setOriginalWidth(source.width).setOriginalHeight(source.height).setFormat(settings.textureFormat);
         List<byte[]> result = new ArrayList<>();
         int offset = 0;
         int lastLevel = settings.generateMipMaps ? texture.levelCount - 1 : firstLevel;
@@ -651,8 +651,8 @@ public class TextureGenerator {
                 byte[] bytes = mipData.get(mip);
                 result.add(bytes);
                 builder.addMipMapOffset(offset).addMipMapSize(bytes.length).addMipMapSizeCompressed(bytes.length)
-                        .addMipMapDimensions(mipBuilder.getMipMapDimensions(mip * 2))
-                        .addMipMapDimensions(mipBuilder.getMipMapDimensions(mip * 2 + 1));
+                    .addMipMapDimensions(mipBuilder.getMipMapDimensions(mip * 2))
+                    .addMipMapDimensions(mipBuilder.getMipMapDimensions(mip * 2 + 1));
                 offset += bytes.length;
             }
             if (preserve && completeTail) {
@@ -668,8 +668,8 @@ public class TextureGenerator {
                     byte[] bytes = tailData.get(mip);
                     result.add(bytes);
                     builder.addMipMapOffset(offset).addMipMapSize(bytes.length).addMipMapSizeCompressed(bytes.length)
-                            .addMipMapDimensions(tail.getMipMapDimensions(mip * 2))
-                            .addMipMapDimensions(tail.getMipMapDimensions(mip * 2 + 1));
+                        .addMipMapDimensions(tail.getMipMapDimensions(mip * 2))
+                        .addMipMapDimensions(tail.getMipMapDimensions(mip * 2 + 1));
                     offset += bytes.length;
                 }
             }
@@ -795,7 +795,7 @@ public class TextureGenerator {
         result.imageDatas = new ArrayList<>(generateFromDecodedImage(image, decodeKtx2Mip(source, level, true), settings,
                 ktx2FlipAxes(texture, EnumSet.of(FlipAxis.FLIP_AXIS_Y)), 0));
         result.textureImage = TextureImage.newBuilder().setType(TextureImage.Type.TYPE_2D).setCount(1)
-                .addAlternatives(image).build();
+                    .addAlternatives(image).build();
         return result;
     }
 
@@ -912,12 +912,12 @@ public class TextureGenerator {
 
                     TextureImage.Image.Builder imageBuilder = TextureImage.Image.newBuilder();
                     TextureGenerationSettings settings = createTextureGenerationSettings(source,
-                                                                                         textureFormat,
-                                                                                         textureCompressor,
-                                                                                         textureCompressorPreset,
-                                                                                         platformProfile.getMipmaps(),
-                                                                                         platformProfile.getMaxTextureSize(),
-                                                                                         !source.hdr && platformProfile.getPremultiplyAlpha());
+                            textureFormat,
+                            textureCompressor,
+                            textureCompressorPreset,
+                            platformProfile.getMipmaps(),
+                            platformProfile.getMaxTextureSize(),
+                            !source.hdr && platformProfile.getPremultiplyAlpha());
                     List<byte[]> imageDatas = generateFromDecodedImage(imageBuilder, source, settings, flipAxis, 0);
                     imageBuilder.setCompressionType(compressionType);
                     textureBuilder.addAlternatives(imageBuilder);
@@ -936,12 +936,12 @@ public class TextureGenerator {
                     : pickOptimalFormat(source.componentCount, TextureFormat.TEXTURE_FORMAT_RGBA);
             TextureImage.Image.Builder imageBuilder = TextureImage.Image.newBuilder();
             TextureGenerationSettings settings = createTextureGenerationSettings(source,
-                                                                                 textureFormat,
-                                                                                 TextureCompressorUncompressed.TextureCompressorName,
-                                                                                 TextureCompressorUncompressed.TextureCompressorUncompressedPresetName,
-                                                                                 true,
-                                                                                 0,
-                                                                                 !source.hdr);
+                    textureFormat,
+                    TextureCompressorUncompressed.TextureCompressorName,
+                    TextureCompressorUncompressed.TextureCompressorUncompressedPresetName,
+                    true,
+                    0,
+                    !source.hdr);
             List<byte[]> imageDatas = generateFromDecodedImage(imageBuilder, source, settings, flipAxis, 0);
             imageBuilder.setCompressionType(TextureImage.CompressionType.COMPRESSION_TYPE_DEFAULT);
             textureBuilder.addAlternatives(imageBuilder);
@@ -1072,7 +1072,7 @@ public class TextureGenerator {
         TextureCompression.registerCompressor(new TextureCompressorASTC());
 
         try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(args[0]));
-             BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(args[1]))) {
+        BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(args[1]))) {
             GenerateResult result = generate(is);
             TextureUtil.writeGenerateResultToOutputStream(result, os);
         }
