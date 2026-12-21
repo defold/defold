@@ -364,6 +364,40 @@ namespace dmRender
         return RENDER_FRAME_OK;
     }
 
+    RenderFrameResult AppendRenderFrameDynamicBytes(HRenderFrameStorage frame, uint32_t type, uint32_t bytes, uint32_t* table_index, void** data)
+    {
+        RenderFrameResult result = CheckCapture(frame);
+        if (result != RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        if (!bytes || !table_index || !data)
+        {
+            return FailCapture(frame, RENDER_FRAME_INVALID_ARGUMENT);
+        }
+
+        // Fixed tables can be interleaved with these ranges. Only extend a table
+        // that still ends at the dynamic cursor, without padding or relocation.
+        RenderFrameUsage& usage = frame->m_View.m_Usage;
+        RenderFrameDynamicBlock* block = frame->m_CurrentDynamicBlock;
+        if (block && *table_index < usage.m_TableCount && !(block->m_Used & 15) && bytes <= block->m_Capacity - block->m_Used)
+        {
+            RenderFrameTable& table = frame->m_Tables[*table_index];
+            uint8_t* next = block->m_Payload + block->m_Used;
+            if (table.m_Type == type && table.m_Stride == 1 && (const uint8_t*)table.m_Data + table.m_Count == next)
+            {
+                *data = next;
+                table.m_Count += bytes;
+                block->m_Used += bytes;
+                usage.m_DynamicPayloadBytes += bytes;
+                return RENDER_FRAME_OK;
+            }
+        }
+
+        return AllocateRenderFrameDynamicTable(frame, type, bytes, 1, 16, table_index, data);
+    }
+
     RenderFrameResult CopyRenderFrameTable(HRenderFrameStorage frame, uint32_t type, uint32_t count,
                                            uint32_t stride, uint32_t alignment, const void* data, uint32_t* table_index, void** copied_data)
     {

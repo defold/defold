@@ -58,7 +58,7 @@ namespace dmRender
 
     /**
      * Current storage usage, used to allocate payloads, read tables and release references.
-     * TableCount includes tables trimmed to zero elements; each reservation appends one table.
+     * TableCount includes tables trimmed to zero elements. Packed ranges share one table.
      * PayloadBytes and DynamicPayloadBytes include alignment padding within their storage.
      * DynamicPayloadCapacity counts retained block payload bytes and survives reset;
      * DynamicAllocationCount counts new blocks and metadata expansions during this capture.
@@ -177,6 +177,18 @@ namespace dmRender
      * @return RENDER_FRAME_OK, or a sticky argument/state/capacity/allocation error
      */
     RenderFrameResult AllocateRenderFrameDynamicTable(HRenderFrameStorage frame, uint32_t type, uint32_t count, uint32_t stride, uint32_t alignment, uint32_t* table_index, void** data);
+
+    /**
+     * Append a 16-byte aligned range to a dynamic byte table without moving earlier ranges.
+     * Start a new table if another payload intervened or the current block is full.
+     * @param frame Building storage
+     * @param type Caller-defined table type
+     * @param bytes Nonzero size of the new range
+     * @param table_index Initialize to UINT32_MAX for each capture, then reuse the returned index
+     * @param data Receives the start of the new range
+     * @return RENDER_FRAME_OK on success, otherwise a sticky capture error
+     */
+    RenderFrameResult AppendRenderFrameDynamicBytes(HRenderFrameStorage frame, uint32_t type, uint32_t bytes, uint32_t* table_index, void** data);
 
     /**
      * Reserve a table and copy its input bytes. The source remains caller-owned and may be

@@ -886,6 +886,12 @@ namespace dmGameSystem
         dmRender::HNamedConstantBuffer m_Buffer;
     };
 
+    struct SpriteConstantCache
+    {
+        SpriteConstantEntry m_Entries[64];
+        uint32_t            m_BlockTable;
+    };
+
     static bool MatchesSpriteConstants(HComponentRenderConstants constants, uint32_t count, dmRender::HNamedConstantBuffer buffer)
     {
         if (count != dmRender::GetNamedConstantCount(buffer))
@@ -912,7 +918,7 @@ namespace dmGameSystem
     }
 
     static dmRender::RenderFrameResult CaptureSpriteConstants(dmRender::HRenderFrameStorage frame, const SpriteComponent* component,
-                                                              SpriteConstantEntry* cache, uint32_t capacity, dmRender::HNamedConstantBuffer* buffer)
+                                                              SpriteConstantCache& cache, dmRender::HNamedConstantBuffer* buffer)
     {
         HComponentRenderConstants constants = GetRenderConstants(component);
         uint32_t count = GetRenderConstantCount(constants);
@@ -924,10 +930,11 @@ namespace dmGameSystem
         // Bound the search even if every sprite has different constants. On
         // eviction the old buffer remains valid for draws already captured.
         uint32_t hash = component->m_MixedHash;
-        SpriteConstantEntry* slot = &cache[hash % capacity];
+        const uint32_t capacity = DM_ARRAY_SIZE(cache.m_Entries);
+        SpriteConstantEntry* slot = &cache.m_Entries[hash % capacity];
         for (uint32_t i = 0; i < 8; ++i)
         {
-            SpriteConstantEntry* entry = &cache[(hash + i) % capacity];
+            SpriteConstantEntry* entry = &cache.m_Entries[(hash + i) % capacity];
             if (!entry->m_Buffer)
             {
                 slot = entry;
@@ -941,7 +948,7 @@ namespace dmGameSystem
             }
         }
 
-        dmRender::RenderFrameResult result = dmRender::CopyRenderCommandConstants(frame, UpdateRenderConstantsNamedBuffer(constants), buffer);
+        dmRender::RenderFrameResult result = dmRender::CopyRenderCommandConstants(frame, UpdateRenderConstantsNamedBuffer(constants), buffer, &cache.m_BlockTable);
         if (result == dmRender::RENDER_FRAME_OK)
         {
             slot->m_Hash = hash;
@@ -1047,7 +1054,8 @@ namespace dmGameSystem
         }
 
         SpriteRenderTransform* transforms = (SpriteRenderTransform*)data;
-        SpriteConstantEntry constant_cache[64] = {};
+        SpriteConstantCache constant_cache = {};
+        constant_cache.m_BlockTable = UINT32_MAX;
         SpriteRenderData* draws = 0;
         SpriteRenderData* previous = 0;
         uint32_t draw_table = 0;
@@ -1074,7 +1082,7 @@ namespace dmGameSystem
             dmRender::HNamedConstantBuffer constants = 0;
             if (component->m_RenderConstants)
             {
-                result = CaptureSpriteConstants(params.m_Frame, component, constant_cache, DM_ARRAY_SIZE(constant_cache), &constants);
+                result = CaptureSpriteConstants(params.m_Frame, component, constant_cache, &constants);
                 if (result != dmRender::RENDER_FRAME_OK)
                 {
                     return result;

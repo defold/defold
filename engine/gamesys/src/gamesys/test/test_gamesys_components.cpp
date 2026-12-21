@@ -1249,6 +1249,36 @@ TEST_F(CapturedSpriteTest, ShareCapturedConstants)
     ASSERT_GT(alternating.m_PayloadBytes, identical.m_PayloadBytes);
 }
 
+// Distinct values must survive cache eviction and draw block boundaries
+// without allocating a separate frame table for every sprite.
+TEST_F(CapturedSpriteTest, PackDistinctSpriteConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    const dmhash_t sprite = dmHashString64("sprite");
+    const dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    const uint32_t count = 96;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, go);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, dmHashString64("material"), dmHashString64(path)));
+        dmGameObject::PropertyVar value(Vector4((float)i));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, name, options, value));
+    }
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage usage = CaptureUsage();
+    ASSERT_TRUE(Draw());
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(count, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(count, dmGraphics::GetDrawCount());
+    ASSERT_LT(usage.m_TableCount, count / 2);
+}
+
 // A constant changed after capture must first reach the shader on the next frame.
 TEST_F(CapturedSpriteTest, FreezeMaterialConstants)
 {

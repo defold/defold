@@ -518,6 +518,63 @@ TEST(RenderFrame, FixedAndDynamicPayloadAreIndependent)
     DeleteRenderFrame(frame);
 }
 
+// Packing can span fixed tables but must never overwrite another dynamic
+// payload or extend an already sealed frame.
+TEST(RenderFrame, AppendDynamicBytes)
+{
+    const RenderFrameLimits limits = { 1, 4, 0 };
+    HRenderFrameStorage frame = NewRenderFrame(limits);
+    BeginRenderFrame(frame, 1);
+    uint32_t first = UINT32_MAX;
+    uint32_t second = UINT32_MAX;
+    void* data;
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 1, 16);
+    uint32_t fixed;
+    const uint8_t prefix = 0;
+    ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 2, 1, 1, 1, &prefix, &fixed));
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 2, 16);
+    ASSERT_EQ(0u, first);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &second, &data));
+    memset(data, 3, 16);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 4, 16);
+    ASSERT_EQ(3u, first);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 5, 16);
+    ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
+    const RenderFrameView* view = GetRenderFrameView(frame);
+    ASSERT_EQ(32u, view->m_Tables[0].m_Count);
+    ASSERT_EQ(32u, view->m_Tables[first].m_Count);
+    ASSERT_EQ(2u, ((const uint8_t*)GetRenderFrameTableData(*view, 0))[16]);
+    ASSERT_EQ(3u, *(const uint8_t*)GetRenderFrameTableData(*view, second));
+    ASSERT_EQ(5u, ((const uint8_t*)GetRenderFrameTableData(*view, first))[16]);
+    ASSERT_EQ(RENDER_FRAME_INVALID_STATE, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    ASSERT_EQ((uint64_t)80, GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
+    DeleteRenderFrame(frame);
+}
+
+// A misaligned tail needs a new table. If the table budget is exhausted,
+// leave the last range intact and reject publication of the partial capture.
+TEST(RenderFrame, AppendDynamicBytesAlignmentFailure)
+{
+    const RenderFrameLimits limits = { 0, 1, 0 };
+    HRenderFrameStorage frame = NewRenderFrame(limits);
+    BeginRenderFrame(frame, 1);
+    uint32_t table = UINT32_MAX;
+    void* data;
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 1, &table, &data));
+    *(uint8_t*)data = 42;
+    void* original = data;
+    ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, AppendRenderFrameDynamicBytes(frame, 1, 16, &table, &data));
+    ASSERT_EQ(original, data);
+    ASSERT_EQ(42u, *(uint8_t*)data);
+    ASSERT_EQ((uint64_t)1, GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
+    ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, SealRenderFrame(frame));
+    DeleteRenderFrame(frame);
+}
+
 // Verify fixed and dynamic tables share the metadata limit and rejected growth is atomic and sticky.
 TEST(RenderFrame, DynamicTableLimitIsAtomic)
 {

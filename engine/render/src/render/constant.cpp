@@ -132,7 +132,7 @@ struct NamedConstantBuffer
     dmArray<dmVMath::Vector4>   m_Values;
 };
 
-RenderFrameResult CopyRenderCommandConstants(HRenderFrameStorage frame, HNamedConstantBuffer source, HNamedConstantBuffer* destination)
+RenderFrameResult CopyRenderCommandConstants(HRenderFrameStorage frame, HNamedConstantBuffer source, HNamedConstantBuffer* destination, uint32_t* block_table)
 {
     *destination = 0;
     if (!source)
@@ -154,7 +154,9 @@ RenderFrameResult CopyRenderCommandConstants(HRenderFrameStorage frame, HNamedCo
 
     uint32_t table_index;
     void* storage;
-    RenderFrameResult result = AllocateRenderFrameDynamicTable(frame, RENDER_COMMAND_PAYLOAD_TABLE_TYPE, 1, (uint32_t)storage_size, 16, &table_index, &storage);
+    RenderFrameResult result = block_table
+                               ? AppendRenderFrameDynamicBytes(frame, RENDER_COMMAND_PAYLOAD_TABLE_TYPE, (uint32_t)storage_size, block_table, &storage)
+                               : AllocateRenderFrameDynamicTable(frame, RENDER_COMMAND_PAYLOAD_TABLE_TYPE, 1, (uint32_t)storage_size, 16, &table_index, &storage);
     if (result != RENDER_FRAME_OK)
     {
         return result;

@@ -75,7 +75,9 @@ Use `RetainComponentRenderResource(params, resource)` to
    overrides. Dynamic vertex attributes still require individual records.
    A small cache local to the capture lets nonadjacent sprites reuse a constant
    buffer. A batch hash selects candidates. Names, types, lengths and values
-   must match before reuse. The frame owns the copies and retains its resources.
+   must match before reuse. Distinct buffers share a frame table while they fit
+   next to each other in the same memory block. Starting a new table leaves the
+   previous copies in place. The frame owns the copies and retains its resources.
 2. `ConsumeSprites` in `comp_sprite_render.cpp` resolves geometry and material
    settings once per record. Each sprite still gets its own render item. The
    renderer reuses cached visibility while the frustum, transform and bounds
