@@ -1640,7 +1640,10 @@ namespace dmGameSystem
      *
      * With Box2D, collision, contact point and trigger events require a Defold collision object on both sides.
      * With Box2D 3, both this listener and `on_message` report solid contacts using Box2D's begin and end touch events.
-     * Defold enables contact events by default. At least one shape must have them enabled when Box2D creates the contact.
+     * Defold enables contact events by default for shapes defined in collision components.
+     * Shapes created with `b2d.body.create_shape()` have contact events disabled by default.
+     * At least one shape must have contact events enabled when Box2D creates the contact.
+     * To enable them on a shape, call `b2d.shape.enable_contact_events(shape_id, true)` before the shapes touch.
      *
      * @name physics.set_event_listener
      *
