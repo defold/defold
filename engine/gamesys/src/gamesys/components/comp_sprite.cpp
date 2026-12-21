@@ -665,12 +665,6 @@ namespace dmGameSystem
         return index == INVALID_DYNAMIC_ATTRIBUTE_INDEX ? 0 : &world->m_DynamicVertexAttributePool.Get(index);
     }
 
-    static dmRender::HNamedConstantBuffer GetSpriteConstants(const SpriteComponent* component)
-    {
-        HComponentRenderConstants constants = GetRenderConstants(component);
-        return constants && GetRenderConstantCount(constants) ? UpdateRenderConstantsNamedBuffer(constants) : 0;
-    }
-
     static Matrix4 GetSpriteWorldTransform(const SpriteComponent* component, bool sub_pixels)
     {
         Matrix4 world = *component->m_GameObjectWorld;
@@ -884,8 +878,81 @@ namespace dmGameSystem
         return dmRender::RENDER_FRAME_OK;
     }
 
+    // Keep a small cache on the game thread for one capture. A batch hash is
+    // only a lookup hint: the frame must own an exact copy of every value.
+    struct SpriteConstantEntry
+    {
+        uint32_t                       m_Hash;
+        dmRender::HNamedConstantBuffer m_Buffer;
+    };
+
+    static bool MatchesSpriteConstants(HComponentRenderConstants constants, uint32_t count, dmRender::HNamedConstantBuffer buffer)
+    {
+        if (count != dmRender::GetNamedConstantCount(buffer))
+        {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            dmRender::HConstant constant = GetRenderConstant(constants, i);
+            uint32_t num_values, num_copied;
+            Vector4* values = dmRender::GetConstantValues(constant, &num_values);
+            Vector4* copied;
+            dmRenderDDF::MaterialDesc::ConstantType type;
+            if (!dmRender::GetNamedConstant(buffer, dmRender::GetConstantName(constant), &copied, &num_copied, &type) ||
+                type != dmRender::GetConstantType(constant) || num_values != num_copied ||
+                memcmp(values, copied, num_values * sizeof(Vector4)) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static dmRender::RenderFrameResult CaptureSpriteConstants(dmRender::HRenderFrameStorage frame, const SpriteComponent* component,
+                                                              SpriteConstantEntry* cache, uint32_t capacity, dmRender::HNamedConstantBuffer* buffer)
+    {
+        HComponentRenderConstants constants = GetRenderConstants(component);
+        uint32_t count = GetRenderConstantCount(constants);
+        if (!count)
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        // Bound the search even if every sprite has different constants. On
+        // eviction the old buffer remains valid for draws already captured.
+        uint32_t hash = component->m_MixedHash;
+        SpriteConstantEntry* slot = &cache[hash % capacity];
+        for (uint32_t i = 0; i < 8; ++i)
+        {
+            SpriteConstantEntry* entry = &cache[(hash + i) % capacity];
+            if (!entry->m_Buffer)
+            {
+                slot = entry;
+                break;
+            }
+
+            if (entry->m_Hash == hash && MatchesSpriteConstants(constants, count, entry->m_Buffer))
+            {
+                *buffer = entry->m_Buffer;
+                return dmRender::RENDER_FRAME_OK;
+            }
+        }
+
+        dmRender::RenderFrameResult result = dmRender::CopyRenderCommandConstants(frame, UpdateRenderConstantsNamedBuffer(constants), buffer);
+        if (result == dmRender::RENDER_FRAME_OK)
+        {
+            slot->m_Hash = hash;
+            slot->m_Buffer = *buffer;
+        }
+
+        return result;
+    }
+
     static dmRender::RenderFrameResult CaptureSpriteDraw(const ComponentRenderCaptureParams& params, SpriteWorld* world,
-                                                         const SpriteComponent* component, SpriteRenderData* input)
+                                                         const SpriteComponent* component, dmRender::HNamedConstantBuffer constants, SpriteRenderData* input)
     {
         input->m_Count = 1;
         input->m_Slice9 = component->m_Slice9;
@@ -894,14 +961,9 @@ namespace dmGameSystem
         input->m_MixedHash = component->m_MixedHash;
         input->m_AnimationDataHash = component->m_AnimationDataHash;
         input->m_UseSlice9 = component->m_UseSlice9;
+        input->m_Constants = constants;
 
         dmRender::RenderFrameResult result = CaptureSpriteBindings(params, component, input);
-        if (result != dmRender::RENDER_FRAME_OK)
-        {
-            return result;
-        }
-
-        result = dmRender::CopyRenderCommandConstants(params.m_Frame, GetSpriteConstants(component), &input->m_Constants);
         if (result != dmRender::RENDER_FRAME_OK)
         {
             return result;
@@ -927,16 +989,43 @@ namespace dmGameSystem
         return dmRender::RENDER_FRAME_OK;
     }
 
-    // Only share default bindings. Overrides and per-instance data must be
-    // copied independently, even when two sprites have the same batch key.
-    static bool CanShareSpriteDraw(const SpriteComponent* component, const SpriteRenderData* draw)
+    // Material overrides also carry the sampler layout. Check every binding
+    // before sharing, even for sprites with the same batch key.
+    static bool MatchesSpriteBindings(const SpriteResourceOverrides* overrides, const SpriteRenderData* draw)
+    {
+        if (!overrides)
+        {
+            return !draw->m_MaterialOverride && !draw->m_NumTextureOverrides;
+        }
+
+        if (draw->m_MaterialOverride != overrides->m_Material || draw->m_NumTextureOverrides != overrides->m_Textures.Size())
+        {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < draw->m_NumTextureOverrides; ++i)
+        {
+            const SpriteTexture& texture = overrides->m_Textures[i];
+            if (texture.m_SamplerNameHash != draw->m_TextureOverrides[i].m_SamplerNameHash ||
+                texture.m_TextureSet != draw->m_TextureOverrides[i].m_TextureSet)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static bool CanShareSpriteDraw(const SpriteComponent* component, dmRender::HNamedConstantBuffer constants, const SpriteRenderData* draw)
     {
         return draw->m_Resource == component->m_Resource &&
                draw->m_CurrentAnimation == component->m_CurrentAnimation &&
                draw->m_CurrentAnimationFrame == component->m_CurrentAnimationFrame &&
                draw->m_MixedHash == component->m_MixedHash &&
+               draw->m_Constants == constants &&
                draw->m_UseSlice9 == component->m_UseSlice9 &&
-               (!draw->m_UseSlice9 || memcmp(&draw->m_Slice9, &component->m_Slice9, sizeof(Vector4)) == 0);
+               (!draw->m_UseSlice9 || memcmp(&draw->m_Slice9, &component->m_Slice9, sizeof(Vector4)) == 0) &&
+               MatchesSpriteBindings(component->m_Overrides, draw);
     }
 
     static dmRender::RenderFrameResult CaptureSprites(const ComponentRenderCaptureParams& params)
@@ -958,6 +1047,7 @@ namespace dmGameSystem
         }
 
         SpriteRenderTransform* transforms = (SpriteRenderTransform*)data;
+        SpriteConstantEntry constant_cache[64] = {};
         SpriteRenderData* draws = 0;
         SpriteRenderData* previous = 0;
         uint32_t draw_table = 0;
@@ -981,9 +1071,18 @@ namespace dmGameSystem
             transform.m_FlipHorizontal = component->m_FlipHorizontal;
             transform.m_FlipVertical = component->m_FlipVertical;
 
-            bool share = !component->m_Overrides && !component->m_RenderConstants &&
-                         component->m_DynamicVertexAttributeIndex == INVALID_DYNAMIC_ATTRIBUTE_INDEX;
-            if (share && previous && CanShareSpriteDraw(component, previous))
+            dmRender::HNamedConstantBuffer constants = 0;
+            if (component->m_RenderConstants)
+            {
+                result = CaptureSpriteConstants(params.m_Frame, component, constant_cache, DM_ARRAY_SIZE(constant_cache), &constants);
+                if (result != dmRender::RENDER_FRAME_OK)
+                {
+                    return result;
+                }
+            }
+
+            bool share = component->m_DynamicVertexAttributeIndex == INVALID_DYNAMIC_ATTRIBUTE_INDEX;
+            if (share && previous && CanShareSpriteDraw(component, constants, previous))
             {
                 ++previous->m_Count;
                 continue;
@@ -1006,7 +1105,7 @@ namespace dmGameSystem
             }
 
             SpriteRenderData* draw = &draws[used++];
-            result = CaptureSpriteDraw(params, world, component, draw);
+            result = CaptureSpriteDraw(params, world, component, constants, draw);
             if (result != dmRender::RENDER_FRAME_OK)
             {
                 return result;

@@ -70,9 +70,12 @@ Use `RetainComponentRenderResource(params, resource)` to
 
 1. `CompSpriteUpdate` advances animation and sends messages. After the final
    transforms, `CaptureSprites` saves each sprite's world matrix, size and flips.
-   Consecutive sprites with matching animation, bindings and slice settings
-   share a `SpriteRenderData` record. Sprites with overrides, constants or dynamic
-   attributes get individual records. The frame retains the resources it uses.
+   Consecutive sprites with matching animation, bindings, constants and slice
+   settings share a `SpriteRenderData` record, including matching material
+   overrides. Dynamic vertex attributes still require individual records.
+   A small cache local to the capture lets nonadjacent sprites reuse a constant
+   buffer. A batch hash selects candidates. Names, types, lengths and values
+   must match before reuse. The frame owns the copies and retains its resources.
 2. `ConsumeSprites` in `comp_sprite_render.cpp` resolves geometry and material
    settings once per record. Each sprite still gets its own render item. The
    renderer reuses cached visibility while the frustum, transform and bounds

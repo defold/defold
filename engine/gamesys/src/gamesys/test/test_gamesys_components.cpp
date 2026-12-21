@@ -649,6 +649,11 @@ class CapturedSpriteTest : public SpriteTest
         return submitted && retired;
     }
 
+    dmRender::RenderFrameUsage CaptureUsage()
+    {
+        return dmRender::GetRenderFrameUsage(dmGameSystem::GetComponentRenderFrame(m_GameSystem->m_ComponentRenderContext));
+    }
+
     void GetBuffers(dmRender::HBufferedRenderBuffer* vertices, dmRender::HBufferedRenderBuffer* indices)
     {
         const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, 0);
@@ -1158,6 +1163,90 @@ TEST_F(CapturedSpriteTest, RepeatedCollectionCapture)
     ASSERT_TRUE(Draw());
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
     ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Enabled);
+}
+
+// Matching material overrides should need only one draw record, just like
+// default bindings. A single override must still split the draw.
+TEST_F(CapturedSpriteTest, ShareMaterialOverride)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first"));
+    dmGameObject::HInstance second = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second"));
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+    ASSERT_NE((dmGameObject::HInstance)0, second);
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage shared = CaptureUsage();
+    ASSERT_TRUE(Draw());
+
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t property = dmHashString64("material");
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(first, sprite, property, dmHashString64(path)));
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage split = CaptureUsage();
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(second, sprite, property, dmHashString64(path)));
+    uint32_t refs = dmResource::GetRefCount(m_Factory, material);
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage matched = CaptureUsage();
+    EXPECT_EQ(refs + 1, dmResource::GetRefCount(m_Factory, material));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(refs, dmResource::GetRefCount(m_Factory, material));
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_GT(split.m_PayloadBytes, matched.m_PayloadBytes);
+    ASSERT_EQ(shared.m_PayloadBytes, matched.m_PayloadBytes);
+}
+
+// Interleaved A/B/A constants must copy only two values. Editing the live B
+// after capture must not affect this frame or keep stale copies in the next.
+TEST_F(CapturedSpriteTest, ShareCapturedConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyVar a(Vector4(0.25f));
+    dmGameObject::PropertyVar b(Vector4(0.25f, 0.25f, 0.25f, 0.75f));
+    dmGameObject::HInstance sprites[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        sprites[i] = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(sprites[i], sprite, dmHashString64("material"), dmHashString64(path)));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[i], sprite, name, options, i == 1 ? b : a));
+    }
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage alternating = CaptureUsage();
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[1], sprite, name, options, a));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage identical = CaptureUsage();
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[0], sprite, name, options, b));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(material->m_Material);
+    dmGraphics::HUniformLocation location = dmRender::GetMaterialConstantLocation(material->m_Material, name);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
+    const char* data = (const char*)dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location);
+    ASSERT_NE((const char*)0, data);
+    ASSERT_EQ(0.25f, ReadUnalignedFloat(data + 3 * sizeof(float)));
+    dmResource::Release(m_Factory, material);
+    ASSERT_GT(identical.m_CopiedBytes, 0u);
+    ASSERT_EQ(2 * identical.m_CopiedBytes, alternating.m_CopiedBytes);
+    ASSERT_GT(alternating.m_PayloadBytes, identical.m_PayloadBytes);
 }
 
 // A constant changed after capture must first reach the shader on the next frame.
