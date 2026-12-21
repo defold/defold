@@ -20,7 +20,9 @@ struct WorkerUpload
 {
     HWindow   m_Window;
     GLuint    m_Texture;
-    uintptr_t m_ProcBeforeAcquire, m_ProcWhileCurrent, m_ProcAfterRelease;
+    uintptr_t m_ProcBeforeAcquire;
+    uintptr_t m_ProcWhileCurrent;
+    uintptr_t m_ProcAfterRelease;
 };
 
 static DWORD WINAPI Upload(void* data)

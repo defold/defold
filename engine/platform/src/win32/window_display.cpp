@@ -137,7 +137,11 @@ namespace dmPlatform
 
     static dmWindowState::Rect ToRect(const RECT& rect)
     {
-        dmWindowState::Rect out = { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
+        dmWindowState::Rect out;
+        out.m_X = rect.left;
+        out.m_Y = rect.top;
+        out.m_Width = rect.right - rect.left;
+        out.m_Height = rect.bottom - rect.top;
         return out;
     }
 
@@ -192,7 +196,11 @@ namespace dmPlatform
 
     bool Win32GetMonitor(const dmWindowState::Rect& client, dmWindowState::Monitor* out)
     {
-        RECT rect = { client.m_X, client.m_Y, client.m_X + client.m_Width, client.m_Y + client.m_Height };
+        RECT rect;
+        rect.left = client.m_X;
+        rect.top = client.m_Y;
+        rect.right = client.m_X + client.m_Width;
+        rect.bottom = client.m_Y + client.m_Height;
         bool primary;
         return ReadMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY), out, &primary);
     }
@@ -240,8 +248,11 @@ namespace dmPlatform
         RECT frame = {};
         GetWindowRect(window->m_Window, &frame);
         dmWindowState::Rect client = Win32ClientRect(window);
-        Win32Frame insets = { client.m_X - frame.left, client.m_Y - frame.top,
-                              frame.right - client.m_X - client.m_Width, frame.bottom - client.m_Y - client.m_Height };
+        Win32Frame insets;
+        insets.m_Left = client.m_X - frame.left;
+        insets.m_Top = client.m_Y - frame.top;
+        insets.m_Right = frame.right - client.m_X - client.m_Width;
+        insets.m_Bottom = frame.bottom - client.m_Y - client.m_Height;
         return insets;
     }
 
