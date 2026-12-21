@@ -107,7 +107,7 @@ if(TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$" AND "engine" IN_LIST DEFOLD_
     if(NOT _gpu_symbol IN_LIST _render_gpu_graphics_symbols)
       continue()
     endif()
-    defold_create_exported_symbols_file("${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_${_gpu_target}.cpp" "${_gpu_symbol}")
+    defold_create_exported_symbols_file("${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_${_gpu_target}.cpp" "${_gpu_symbol};ResourceProviderFile")
     defold_add_executable(${_gpu_target}
       "${RENDER_TEST_ROOT}/test_render_gpu.mm"
       "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_${_gpu_target}.cpp")

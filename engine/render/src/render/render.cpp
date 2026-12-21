@@ -2815,6 +2815,7 @@ namespace dmRender
         // BEFORE any resource is recreated.
         dmGraphics::RecreateGraphicsHandles(context->m_GraphicsContext);
         RestoreDebugRenderer(context);
+        RestoreGpuIndirect(context);
 
         // A reload without a loss, or another one after the restore, restores nothing that was lost
         if (!context->m_ContextLostNotified)

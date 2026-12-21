@@ -610,6 +610,7 @@ namespace dmRender
 
     // Persistent GPU inputs used only by eligible model draws.
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params);
+    void RestoreGpuIndirect(HRenderContext context);
     void FinalizeGpuIndirect(HRenderContext context);
     void TrimGpuRenderBatches(HRenderContext context, uint32_t count);
     void MarkGpuWorldDirty(HRenderContext context, uint32_t slot);

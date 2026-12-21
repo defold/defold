@@ -34,6 +34,7 @@
 #include <graphics/graphics.h>
 #include "../../../graphics/src/graphics_private.h"
 #include <platform/window.hpp>
+#include <resource/resource.h>
 #include <script/script.h>
 #include "render/render.h"
 #include "render/render_private.h"
@@ -2995,6 +2996,83 @@ TEST_F(GpuIndirectTest, VisibleInstanceIdsAndPixels)
         dmGraphics::DeleteRenderTarget(m_Graphics, targets[i]);
     }
 }
+
+#if defined(DM_TEST_GPU_WEBGPU)
+// Verifies that culling runs again after a lost device is restored, although the view and the items haven't changed.
+// Guards against a stale culling program and against reusing outputs that were lost with the device, which would
+// leave every instanced model invisible, and against polling forever for a snapshot that was never submitted.
+TEST_F(GpuIndirectTest, DeviceLossRecomputesBatches)
+{
+    dmResource::NewFactoryParams factory_params;
+    dmResource::HFactory factory = dmResource::NewFactory(&factory_params, ".");
+    ASSERT_NE((dmResource::HFactory)0, factory);
+    dmScript::ContextParams script_params = {};
+    script_params.m_Factory = factory;
+    dmScript::HContext script = dmScript::NewContext(script_params);
+    m_Render->m_Recording.m_ScriptContext = script;
+
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Render, NoopDispatch, 0, 0);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Render, dispatch, 0);
+    Matrix4 world = Matrix4::translation(Vector3(0.25f, 0, 0));
+    dmRender::SetBoundingSphere(m_Render, item, Point3(0), 0.1f);
+    dmRender::SetWorldTransform(m_Render, item, world);
+    dmRender::SetRenderItemGpuDriven(m_Render, item, true);
+    dmRender::Enable(m_Render, item, true);
+
+    dmRender::GpuCullingContext& gpu = m_Render->m_GpuCullingContext;
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::orthographic(-1, 1, -1, 1, -1, 1);
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    dmRender::RenderObject object;
+    object.m_VertexCount = 3;
+    uint32_t slot = (uint32_t)item;
+    for (uint32_t loss = 0; loss < 3; ++loss)
+    {
+        if (loss)
+        {
+            CompleteFrame();
+            dmGraphics::HAsyncBufferReadback snapshot = dmGraphics::RequestStorageBufferReadback(m_Graphics, gpu.m_WorldBuffer, 0, sizeof(uint32_t));
+            wgpuDeviceDestroy(dmGraphics::WebGPUGetDevice(m_Graphics));
+            dmRender::UpdateContextEvents(m_Render);
+            ASSERT_EQ(1, m_Render->m_IsContextLost);
+            dmRender::UpdateContextEvents(m_Render);
+            ASSERT_EQ(0, m_Render->m_IsContextLost);
+            uint32_t unused;
+            ASSERT_EQ(dmGraphics::BUFFER_READBACK_FAILED, dmGraphics::PollStorageBufferReadback(snapshot, &unused));
+            dmGraphics::DeleteStorageBufferReadback(snapshot);
+
+            ASSERT_TRUE(dmRender::StartResourceReload(m_Render, 0, 0));
+            while (m_Render->m_ResourceReload)
+            {
+                dmRender::UpdateResourceReload(m_Render, 0);
+            }
+
+            dmGraphics::BeginFrame(m_Graphics);
+        }
+
+        BeginPreparedFrame(m_Render, dispatch, 0);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Render, 0, 0, &options, dmRender::SORT_NONE));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Render, &object, &slot, 1, WORLD_LAYOUT));
+        dmRender::HGpuRenderBatch batch = gpu.GetRenderBatch(0);
+        ASSERT_NE((dmRender::HGpuRenderBatch)0, batch);
+
+        uint32_t arguments[5];
+        ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_ArgumentBuffer, 0, sizeof(arguments), arguments));
+        ASSERT_EQ(3u, arguments[0]);
+        ASSERT_EQ(1u, arguments[1]);
+        Matrix4 instance;
+        ASSERT_TRUE(ReadBuffer(m_Graphics, batch->m_InstanceBuffer, 0, sizeof(instance), &instance));
+        ASSERT_EQ(0, memcmp(&world, &instance, sizeof(world)));
+        dmRender::ClearRenderObjects(m_Render);
+    }
+
+    dmRender::DeleteRenderItem(m_Render, item);
+    dmRender::UnregisterRenderListDispatch(m_Render, dispatch);
+    m_Render->m_Recording.m_ScriptContext = m_Script;
+    dmScript::DeleteContext(script);
+    dmResource::DeleteFactory(factory);
+}
+#endif
 
 extern "C" void dmExportedSymbols();
 int main(int argc, char** argv)

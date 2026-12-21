@@ -3717,7 +3717,10 @@ static inline bool IsNativeContextLost()
             DM_PROFILE(__FUNCTION__);
             DM_PROPERTY_ADD_U32(rmtp_DispatchCalls, 1);
 
-            DrawSetup(context);
+            if (!DrawSetup(context))
+            {
+                return;
+            }
 
             glDispatchCompute(group_count_x, group_count_y, group_count_z);
             CHECK_GL_ERROR;

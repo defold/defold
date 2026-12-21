@@ -6511,6 +6511,7 @@ static void WebGPURestoreDevice(WebGPUContext* context, WebGPUDeviceRequest* req
         context->m_CommandEncoder = NULL;
     }
 
+    WebGPUFinishPendingReadbacks(context, false);
     context->m_LastSubmittedRenderPass = context->m_RenderPasses;
 
     WebGPUDetachStencilClearPipelineRequest(context);
