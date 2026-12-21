@@ -165,7 +165,8 @@ class EditorOnlyTests(unittest.TestCase):
 
     # An expired launcher, Bob JAR or SDK must invalidate the archive before editor jobs start.
     def test_archive_check(self):
-        for missing in ('', 'bob/bob.jar', 'engine/defoldsdk.zip', 'engine/x86_64-win32/launcher.exe'):
+        for missing in ('', 'bob/bob.jar', 'engine/defoldsdk.zip', 'engine/x86_64-win32/launcher.exe',
+                        'engine/x86_64-win32/launcher_console.exe'):
             def open_url(request, timeout):
                 if request.full_url.endswith('/' + missing):
                     raise editor_only.HTTPError(request.full_url, 404, 'Not found', {}, None)

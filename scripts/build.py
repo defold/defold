@@ -1680,9 +1680,13 @@ class Configuration(object):
 
         # upload editor launcher
         if self.target_platform in ['x86_64-linux', 'arm64-linux', 'x86_64-macos', 'arm64-macos', 'x86_64-win32']:
-            launcher_name = format_exes("launcher", self.target_platform)[0]
-            launcherbin = join(bin_dir, launcher_name)
-            self.upload_to_archive(launcherbin, '%s/%s' % (full_archive_path, launcher_name))
+            launcher_names = ["launcher"]
+            if self.target_platform == 'x86_64-win32':
+                launcher_names.append("launcher_console")
+            for launcher_name in launcher_names:
+                launcher_exe = format_exes(launcher_name, self.target_platform)[0]
+                launcherbin = join(bin_dir, launcher_exe)
+                self.upload_to_archive(launcherbin, '%s/%s' % (full_archive_path, launcher_exe))
 
         # upload gdc tool on desktop platforms
         if self.is_desktop_target():

@@ -375,6 +375,9 @@ public class ShaderCompilers {
                     compileResult.reflectors.add(pipeline.getReflectionData(type));
                 }
 
+                ShaderProgramBuilder.buildVisibleInstanceProgram(resourceOutputPath, shaderModules, opts,
+                        pipeline, shaderLanguages, shaderTypes, compileResult);
+
                 compileResult.hlslRootSignature = hlslRootSignature != null ? hlslRootSignature.hLSLRootSignature : null;
 
                 return compileResult;

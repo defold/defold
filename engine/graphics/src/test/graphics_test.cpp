@@ -57,6 +57,11 @@ namespace dmGraphics
         context->m_ContextFeatureSupport = features;
     }
 
+    void TestSetContextLimits(HContext context, const GraphicsContextLimits& limits)
+    {
+        context->m_Limits = limits;
+    }
+
     uint64_t TestGetTextureFormats(HContext context)
     {
         return context->m_TextureFormatSupport;

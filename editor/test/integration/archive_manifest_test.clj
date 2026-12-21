@@ -42,8 +42,7 @@
             [integration.test-util :as test-util]
             [internal.java :as java]
             [support.test-support :as test-support]
-            [util.coll :as coll]
-            [util.defonce :as defonce])
+            [util.coll :as coll])
   (:import [com.dynamo.bob ClassLoaderResourceScanner CompileExceptionError Platform Progress Project TaskResult]
            [com.dynamo.bob.archive.packages PackageArtifacts PackageBuilder PackageResolver$Diagnostic PackageResolver$Package PackageResolver$Plan PackageResolver$Problem$MissingDependency PackageResolver$Severity]
            [com.dynamo.bob.fs DefaultFileSystem]
@@ -188,14 +187,6 @@
   (coll/into-> [(.getRoot table)] []
     (coll/tree-xf (constantly true) #(.getChildren ^TreeItem %))
     (keep #(.getValue ^TreeItem %))))
-
-(defonce/record OutlineIterator [root-node path]
-  outline/ItemIterator
-  (value [_]
-    (reduce #(nth (:children %1) %2) (g/node-value root-node :node-outline) path))
-  (parent [_]
-    (when (coll/not-empty path)
-      (OutlineIterator. root-node (pop path)))))
 
 (defn- with-manifest-view! [project app-view path f]
   (ui/run-now
@@ -1041,17 +1032,16 @@
             dest (project/get-resource-node project "/destination.archivemanifest")
             original (g/node-value dest :save-value)
             rules [(assoc cycle-rule :package "") shared-rule]
-            copied-rules (outline/copy project [(OutlineIterator. source [3 0])
-                                                (OutlineIterator. source [3 1])])
-            copied-package (outline/copy project [(OutlineIterator. source [3])])]
-        (outline/paste! project (OutlineIterator. dest [3]) copied-rules nil)
+            copied-rules (test-util/outline-copy project source [3 0] [3 1])
+            copied-package (test-util/outline-copy project source [3])]
+        (outline/paste! project (test-util/outline-entry dest [3]) copied-rules nil)
         (is (= (assoc-in original [:packages 1 :rules] rules)
                (g/node-value dest :save-value)))
         (g/undo! :undo/global)
         (is (= original (g/node-value dest :save-value)))
 
         (g/transact (g/delete-node (get-in (g/node-value dest :packages) [1 :node-id])))
-        (outline/paste! project (OutlineIterator. dest []) copied-package nil)
+        (outline/paste! project (test-util/outline-entry dest []) copied-package nil)
         (is (= [{:name "first" :rules [{:name "Second" :package "second"}]}
                 {:name "shared"}
                 {:name "second" :rules rules}]
@@ -1069,10 +1059,10 @@
           node (project/get-resource-node project "/rename.archivemanifest")
           [unnamed levels] (g/node-value node :packages)
           rule (:node-id (first (:rules levels)))
-          clipboard (outline/copy project [(OutlineIterator. source [3 0])])]
+          clipboard (test-util/outline-copy project source [3 0])]
       (test-util/prop! rule :target :package)
       (is (g/error-fatal? (test-util/prop-error rule :package)))
-      (outline/paste! project (OutlineIterator. node [2]) clipboard nil)
+      (outline/paste! project (test-util/outline-entry node [2]) clipboard nil)
       (is (= "levels" (get-in (g/node-value node :save-value) [:packages 0 :rules 0 :package])))
       (test-util/prop! (:node-id unnamed) :id "repaired")
       (is (= "repaired" (get-in (g/node-value node :save-value) [:packages 0 :name])))
@@ -1746,8 +1736,8 @@
           (await-ui! #(= "Package: levels" (.getText ^Label (.lookup ^Pane parent "#liveupdate-package-heading"))))
           (let [previous (:result @state)
                 original (g/node-value node :save-value)
-                data (outline/cut! project [(OutlineIterator. node [2 1])])]
-            (outline/paste! project (OutlineIterator. node [2]) data nil)
+                data (test-util/outline-cut! project node [2 1])]
+            (outline/paste! project (test-util/outline-entry node [2]) data nil)
             (is (= original (g/node-value node :save-value)))
             (let [rule (get-in (g/node-value node :packages) [0 :rules 1 :node-id])
                   compiled (await-preview! state previous)]
@@ -2160,9 +2150,9 @@
           (let [editable (project/get-resource-node project "/packages.archivemanifest")
                 original (g/node-value node :save-value)]
             (doseq [[source-path target-path] [[[2] []] [[2 0] [2]] [[1 0 0] [1 0]] [[1 1 0] [1 1]]]]
-              (let [data (outline/copy project [(OutlineIterator. node source-path)])
-                    target (OutlineIterator. node target-path)]
-                (is (outline/paste? project (OutlineIterator. editable target-path) data))
+              (let [data (test-util/outline-copy project node source-path)
+                    target (test-util/outline-entry node target-path)]
+                (is (outline/paste? project (test-util/outline-entry editable target-path) data))
                 (is (false? (outline/paste? project target data)))
                 (outline/paste! project target data nil)
                 (is (= original (g/node-value node :save-value)))))))))))
