@@ -1198,6 +1198,9 @@ namespace dmPlatform
                 {
                     if (users[j].m_FallbackProduct == product)
                     {
+                        // We kept the XInput slot, but its controller may have changed since the last poll.
+                        users[j].m_Deferred = false;
+                        PublishXInput(j, users[j]);
                         DirectInputAlias& alias = g_Joysticks.m_Aliases[j];
                         alias.m_Product = product;
                         alias.m_PendingInterfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);

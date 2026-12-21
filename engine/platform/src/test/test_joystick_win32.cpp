@@ -1395,6 +1395,42 @@ TEST_F(Win32JoystickHandoff, FailedDirectInputFallbackRead)
     CheckFailedDirectInputFallback(false);
 }
 
+// A failed DirectInput handover must still publish the new controller in a reused XInput slot.
+TEST_F(Win32JoystickHandoff, ReplacementDuringFailedFallback)
+{
+    g_DirectDeviceCount = 0;
+    g_Connected[0] = true;
+    g_XInputProduct[0] = 0x02fd;
+    Open();
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    ASSERT_TRUE(packet && packet->m_IsXInput);
+    EXPECT_STREQ("030000005e040000fd02000000000000", packet->m_Guid);
+
+    g_DirectDeviceCount = 2;
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 3;
+    g_XInputProduct[0] = g_DirectProducts[0];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_FailCreateAttempt = g_CreateAttempts + 2;
+    dmPlatform::Win32JoysticksChanged();
+    dmPlatform::Win32PollJoysticks(true, 200);
+    packet = dmPlatform::GetWin32JoystickPacket(0);
+    ASSERT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[0]);
+    EXPECT_STREQ("030000005e0400008e02000000000000", packet->m_Guid);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(2U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    // The timer must recognize both interfaces as the replacement's model.
+    dmPlatform::Win32PollJoysticks(true, 3200);
+    CheckIdenticalPadInputs(false);
+    g_Connected[3] = true;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    dmPlatform::Win32PollJoysticks(true, 6200);
+    CheckIdenticalPadInputs(true);
+}
+
 // If XInput recovers before the retry, a missing Raw Input list must not expose a third slot.
 TEST_F(Win32JoystickHandoff, XInputReturnsDuringFailedFallback)
 {
