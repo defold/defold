@@ -540,9 +540,6 @@ namespace dmGraphics
             VulkanTexture*               resolveTexture,
             PFN_vkWaitForPresentKHR      wait_for_present);
 
-        VkResult Present(LogicalDevice* device);
-        void     RetireLastPresent(VkDevice device);
-
         dmArray<VkImage>      m_Images;
         dmArray<VkImageView>  m_ImageViews;
         dmArray<VkSemaphore>  m_RenderFinishedSemaphores;
@@ -558,6 +555,8 @@ namespace dmGraphics
         uint8_t               m_ImageIndex;
 
         VkResult Advance(VkDevice vk_device, VkSemaphore);
+        VkResult Present(LogicalDevice* device);
+        void     RetireLastPresent(VkDevice device);
         bool     HasMultiSampling();
 
         VkImage     Image()     { return m_Images[m_ImageIndex]; }
