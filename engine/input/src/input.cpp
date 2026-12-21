@@ -1844,6 +1844,22 @@ namespace dmInput
         MOUSE_BUTTON_MAP[dmInputDDF::MOUSE_BUTTON_8] = dmHID::MOUSE_BUTTON_8;
     }
 
+    static void CollectGamepadReleases(CollectInputContext* data, const dmhash_t* id, Action* action)
+    {
+        if (action->m_Dirty && !action->m_GamepadDisconnected)
+        {
+            CollectInputAction(*id, action, data);
+        }
+    }
+
+    static void CollectGamepadDisconnects(CollectInputContext* data, const dmhash_t* id, Action* action)
+    {
+        if (action->m_GamepadDisconnected)
+        {
+            CollectInputAction(*id, action, data);
+        }
+    }
+
     static void QueueGamepadDisconnect(Binding* binding, GamepadBinding* gamepad)
     {
         // The replacement can hold the same button. Save the old releases and name before resetting the binding.
@@ -1867,8 +1883,9 @@ namespace dmInput
         CollectInputContext data = {};
         data.m_Binding = binding;
         data.m_Actions = &binding->m_PendingGamepadActions;
-        CallbackData callback = { CollectInputAction, &data, false };
-        gamepad->m_Actions.Iterate<CallbackData>(ForEachActiveCallback, &callback);
+        // A game may drop its player on disconnect. Deliver all control resets first.
+        gamepad->m_Actions.Iterate<CollectInputContext>(CollectGamepadReleases, &data);
+        gamepad->m_Actions.Iterate<CollectInputContext>(CollectGamepadDisconnects, &data);
         gamepad->m_Connected = 0;
     }
 

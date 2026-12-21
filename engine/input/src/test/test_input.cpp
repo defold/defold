@@ -39,6 +39,8 @@
 class InputTest : public jc_test_base_class
 {
 protected:
+    void CheckGamepadReplacement(const char* disconnect_action);
+
     void SetUp() override
     {
         m_HidContext = dmHID::NewContext(dmHID::NewContextParams());
@@ -785,14 +787,13 @@ TEST_F(InputTest, GamepadLostTriggerSample)
     dmInput::DeleteBinding(binding);
 }
 
-// Replacing a controller between updates must deliver its releases and disconnect before the new pad's first sample.
-TEST_F(InputTest, GamepadReplacementBetweenUpdates)
+void InputTest::CheckGamepadReplacement(const char* disconnect_action)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
         { dmInputDDF::GAMEPAD_LSTICK_UP, "axis" },
         { dmInputDDF::GAMEPAD_CONNECTED, "connected" },
-        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnected" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, disconnect_action },
     };
     dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
     dmInput::GamepadInput& button = map->m_Inputs[dmInputDDF::GAMEPAD_RPAD_DOWN];
@@ -832,10 +833,16 @@ TEST_F(InputTest, GamepadReplacementBetweenUpdates)
             EXPECT_FALSE(connected || pressed);
             released += action->m_ActionId == dmHashString64("button") && action->m_Released;
             centered += action->m_ActionId == dmHashString64("axis") && action->m_Value == 0.0f;
-            disconnected += action->m_GamepadDisconnected;
+            if (action->m_GamepadDisconnected)
+            {
+                EXPECT_EQ(1U, released);
+                EXPECT_EQ(1U, centered);
+                ++disconnected;
+            }
         }
         else
         {
+            EXPECT_EQ(1U, disconnected);
             EXPECT_EQ(dmHashString64("null_device"), action->m_GamepadNameHash);
             pressed += action->m_ActionId == dmHashString64("button") && action->m_Pressed;
             connected += action->m_GamepadConnected;
@@ -856,6 +863,18 @@ TEST_F(InputTest, GamepadReplacementBetweenUpdates)
     EXPECT_EQ(dmHashString64("null_device"), dmInput::ActionGetGamepadNameHash(&iterator));
     EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
     dmInput::DeleteBinding(binding);
+}
+
+// Replacing a controller between updates must deliver its releases and disconnect before the new pad's first sample.
+TEST_F(InputTest, GamepadReplacementBetweenUpdates)
+{
+    CheckGamepadReplacement("disconnected");
+}
+
+// Changing the action's hash bucket must not move the disconnect ahead of either release.
+TEST_F(InputTest, GamepadReplacementDisconnectOrder)
+{
+    CheckGamepadReplacement("disconnect");
 }
 
 // Reusing a slot must update the unknown flag on both connection and raw actions, even without a callback.
