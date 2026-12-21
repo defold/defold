@@ -55,6 +55,7 @@ namespace dmPlatform
         GUID     m_Instance;
         DWORD    m_Product;
         uint32_t m_PendingInterfaces;
+        uint32_t m_PendingUsers;
     };
 
     static struct
@@ -409,6 +410,11 @@ namespace dmPlatform
         }
     }
 
+    static bool IsPending(const DirectInputAlias& alias)
+    {
+        return alias.m_PendingInterfaces || alias.m_PendingUsers;
+    }
+
     static RawInputProduct GetRawInputProduct(const dmArray<RawInputDevice>& products, DWORD product)
     {
         RawInputProduct result = RAW_INPUT_UNKNOWN;
@@ -432,7 +438,7 @@ namespace dmPlatform
             for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
             {
                 const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
-                if (alias.m_PendingInterfaces && alias.m_Product == product)
+                if (IsPending(alias) && alias.m_Product == product)
                 {
                     return RAW_INPUT_XINPUT;
                 }
@@ -451,6 +457,7 @@ namespace dmPlatform
         uint32_t                 m_HardwareId;
         uint32_t                 m_FallbackProduct;
         uint32_t                 m_PendingInterfaces;
+        uint32_t                 m_PendingUsers;
         int32_t                  m_Slot;
         int32_t                  m_DirectSlot;
         uint8_t                  m_SubType;
@@ -671,19 +678,38 @@ namespace dmPlatform
         alias.m_Instance = device.guidInstance;
         alias.m_Product = product;
         uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
-        // Enumeration skipped open devices. Include those retired by PublishXInput during this scan.
+        uint32_t live = 0;
+        uint32_t assigned = 0;
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
+            // Enumeration skipped open devices. Include those retired by PublishXInput during this scan.
             if (users[i].m_DirectSlot >= 0 && g_Joysticks.m_Aliases[i].m_Product == product)
             {
                 ++interfaces;
             }
+
+            if (users[i].m_Slot >= 0)
+            {
+                ++live;
+                if (users[i].m_DirectSlot >= 0 || users[i].m_Filtered || KnownProduct(users[i]))
+                {
+                    ++assigned;
+                }
+            }
         }
 
         uint32_t expected = dmMath::Max(users[user].m_PendingInterfaces, ExpectedInterfaces(users, products, product));
+        if (!users[user].m_ConfirmedAlias)
+        {
+            alias.m_PendingInterfaces = interfaces < expected ? expected : 0;
+            // A missing user cannot confirm a guess between unidentified pads. Count users
+            // separately because a late interface can belong to a different model.
+            uint32_t candidates = dmMath::Max(live, users[user].m_PendingUsers);
+            alias.m_PendingUsers = !KnownProduct(users[user]) && assigned < candidates ? candidates : 0;
+        }
+
         // Retry missing interfaces without turning an established pairing back into a guess.
-        alias.m_PendingInterfaces = interfaces < expected && !users[user].m_ConfirmedAlias ? expected : 0;
-        g_Joysticks.m_RetryDirect |= interfaces < expected;
+        g_Joysticks.m_RetryDirect |= interfaces < expected || alias.m_PendingUsers != 0;
     }
 
     static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
@@ -742,11 +768,13 @@ namespace dmPlatform
             // An XInput slot can predate the first successful enumeration.
             // Only confirmed pairs can exclude new interfaces from their group.
             const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
-            bool paired = input.m_Slot >= 0 && alias.m_Product == product && !alias.m_PendingInterfaces;
+            bool same_product = input.m_Slot >= 0 && alias.m_Product == product;
+            bool paired = same_product && !IsPending(alias);
             input.m_ConfirmedAlias = paired && IsEqualGUID(alias.m_Instance, input.m_Filtered->guidInstance);
             uint32_t count = CountInterfaces(devices, product, paired);
             if (!paired)
             {
+                input.m_PendingUsers = same_product ? alias.m_PendingUsers : 0;
                 uint32_t expected = ExpectedInterfaces(users, products, product);
                 if (input.m_Slot >= 0 && count < expected && CountActiveDirectInput(product) == 0)
                 {
@@ -1170,7 +1198,7 @@ namespace dmPlatform
                 DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
                 // An empty enumeration provides no evidence about a pending user.
                 bool same_user = users[i].m_Slot >= 0 && (!users[i].m_HardwareId || users[i].m_HardwareId == alias.m_Product);
-                if (alias.m_PendingInterfaces && same_user && !users[i].m_Deferred && CountInterfaces(devices, alias.m_Product, false) == 0)
+                if (IsPending(alias) && same_user && !users[i].m_Deferred && CountInterfaces(devices, alias.m_Product, false) == 0)
                 {
                     g_Joysticks.m_RetryDirect = true;
                 }

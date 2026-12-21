@@ -759,6 +759,48 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(0U, m_Events.m_Connected[2]);
     }
 
+    void OpenUnidentifiedUsers(bool extended_available)
+    {
+        // Only A has a visible path and interface, but either XInput user could own it.
+        g_ExtendedAvailable = extended_available;
+        g_DirectButtonCount = 2;
+        g_DirectStates[1].rgbButtons[1] = 0x80;
+        g_RawInputDeviceCount = 2;
+        g_Connected[0] = g_Connected[3] = true;
+        g_XInputProduct[3] = 0;
+        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        Open();
+        CheckIdenticalPadInputs(true);
+    }
+
+    void CheckUnidentifiedUsersAtStartup(bool extended_available, bool delayed_interface)
+    {
+        OpenUnidentifiedUsers(extended_available);
+        // A loses XInput. B must not occupy both slots when its interface appears.
+        g_Connected[0] = false;
+        dmPlatform::Win32JoysticksChanged();
+        if (delayed_interface)
+        {
+            dmPlatform::Win32PollJoysticks(true, 150);
+            EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
+            EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        }
+
+        g_DirectDeviceCount = 2;
+        g_RawInputDeviceCount = 3;
+        const DWORD now = delayed_interface ? 3150 : 200;
+        dmPlatform::Win32PollJoysticks(true, now);
+        CheckIdenticalPadInputs(false);
+        dmPlatform::Win32PollJoysticks(true, now + 3000);
+        CheckIdenticalPadInputs(false);
+
+        g_Connected[0] = true;
+        dmPlatform::Win32PollJoysticks(true, now + 6000);
+        dmPlatform::Win32PollJoysticks(true, now + 9000);
+        CheckIdenticalPadInputs(true);
+    }
+
     void CheckFailedDirectInputFallback(bool fail_open)
     {
         g_DirectDeviceCount = 2;
@@ -1523,6 +1565,38 @@ TEST_F(Win32JoystickHandoff, XInputReturnsDuringFailedFallback)
     dmPlatform::Win32PollJoysticks(true, 6100);
     CheckIdenticalPadInputs(true);
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
+// Without the optional ID query, a single startup path cannot identify either of two users.
+TEST_F(Win32JoystickHandoff, PartialStartupWithoutExtendedCapabilities)
+{
+    CheckUnidentifiedUsersAtStartup(false, false);
+}
+
+// Some drivers export the ID query but report ERROR_NOT_SUPPORTED for both users.
+TEST_F(Win32JoystickHandoff, PartialStartupWithUnsupportedIdentities)
+{
+    CheckUnidentifiedUsersAtStartup(true, false);
+}
+
+// Losing one XInput user a scan earlier cannot confirm the other user's provisional match.
+TEST_F(Win32JoystickHandoff, UnidentifiedUserBeforeLateInterface)
+{
+    CheckUnidentifiedUsersAtStartup(false, true);
+}
+
+// A late interface of another model completes the pair without any more timer scans.
+TEST_F(Win32JoystickHandoff, UnidentifiedUsersWithDifferentModels)
+{
+    OpenUnidentifiedUsers(false);
+    g_DirectProducts[1] = 0x02fd;
+    g_DirectDeviceCount = 2;
+    g_RawInputDeviceCount = 3;
+    const uint32_t scans = g_DirectEnumerations;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(true);
+    EXPECT_EQ(scans + 1, g_DirectEnumerations);
 }
 
 // A single interface cannot identify the XInput user when both identical paths are already visible.
