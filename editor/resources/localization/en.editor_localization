@@ -393,6 +393,21 @@ dialog.fetch-libraries.host-unreachable.content = Unreachable host: {host}\n\nPl
 
 notification.more = + {count} more
 
+# Migrations
+
+notification.failed-migrations = Some references could not be migrated. See "{report}" in the editor logs for details.
+notification.failed-migrations.no-report = Some references could not be migrated. The editor could not write the migration report.
+migration.report.header = ### Failed Resource Migrations ###
+migration.report.summary = The following resources were migrated, but some files referencing them could not be updated. These files may require manual migration.
+migration.non-editable = Non-editable
+migration.read-only = Read-only
+migration.load-error = Could not load
+migration.save-error = Could not save
+
+# Migration descriptions
+
+migration.description.label.scale = Legacy scale: {scale}
+
 # Fetch libraries notification
 
 notification.fetch-libraries.changed = Project dependencies have changed. Do you want to fetch the libraries now?

@@ -14,15 +14,19 @@
 
 (ns integration.label-test
   (:require [cljfx.api :as fx]
+            [clojure.java.io :as io]
             [clojure.string :as string]
             [clojure.test :refer :all]
             [clojure.walk :as walk]
             [dynamo.graph :as g]
+            [editor.asset-browser :as asset-browser]
             [editor.buffers :as buffers]
             [editor.build :as build]
             [editor.camera :as camera]
             [editor.colors :as colors]
             [editor.defold-project :as project]
+            [editor.disk :as disk]
+            [editor.fs :as fs]
             [editor.game-object :as game-object]
             [editor.geom :as geom]
             [editor.gl :as gl]
@@ -30,18 +34,27 @@
             [editor.gl.shader :as shader]
             [editor.gl.vertex2 :as vtx]
             [editor.label :as label]
+            [editor.localization :as localization]
+            [editor.lsp :as lsp]
             [editor.math :as math]
+            [editor.progress :as progress]
             [editor.properties :as properties]
             [editor.properties-view :as properties-view]
+            [editor.protobuf :as protobuf]
             [editor.resource :as resource]
+            [editor.resource-node :as resource-node]
             [editor.scene :as scene]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
+            [service.log :as log]
+            [support.test-support :refer [with-clean-system]]
             [util.coll :as coll]
             [util.fn :as fn]
             [util.murmur :as murmur])
-  (:import [com.dynamo.gamesys.proto Label$LabelDesc]
+  (:import [com.dynamo.gameobject.proto GameObject$PrototypeDesc]
+           [com.dynamo.gamesys.proto Label$LabelDesc]
            [editor.types Region]
+           [java.io File]
            [javafx.scene.control TextField]
            [javax.vecmath Matrix4d Point3d Vector3d]))
 
@@ -378,6 +391,321 @@
           (verify-referenced-component "/scale_migration/referenced_unscaled_label.go" [0] [2.0 3.0 4.0] false)
           (verify-referenced-component "/scale_migration/referenced_unscaled_label.collection" [0 0] [2.0 3.0 4.0] false)
           (verify-referenced-component "/scale_migration/referenced_unscaled_label_child.collection" [0 0 0] [2.0 3.0 4.0] false))))))
+
+(defn- save-resources! [project save-data-fn]
+  (let [result (promise)]
+    (test-util/run-event-loop!
+      (fn start-save! [exit-event-loop!]
+        (disk/async-save!
+          progress/null-render-progress! progress/null-render-progress! save-data-fn project nil
+          (fn save-completed! [success]
+            (deliver result success)
+            (exit-event-loop!)))))
+    @result))
+
+(def ^:private scaled-label
+  {:font "/builtins/fonts/default.font"
+   :material "/builtins/fonts/label.material"
+   :size [128.0 32.0 0.0 0.0]
+   :text "A"
+   :scale [2.0 3.0 4.0 0.0]})
+
+;; Saving one user of a shared label or editing the label itself must migrate
+;; every user, including embedded game objects and newly discovered migrations.
+(deftest save-shared-label-migration-test
+  (doseq [operation [:open-game-object :edit-label]]
+    (testing (name operation)
+      (let [shared {:id "shared" :component "/shared.label"}
+            second-label {:id "second" :component "/second.label"}]
+        (test-util/with-temp-project-content
+          {"/shared.label" scaled-label
+           "/second.label" (assoc scaled-label :scale [3.0 4.0 5.0 0.0])
+           "/a.go" {:components [shared]}
+           "/b.go" {:components [shared second-label]}
+           "/c.go" {:components [second-label]}
+           "/explicit.go" {:components [(assoc shared :scale [6.0 7.0 8.0])]}
+           "/embedded.collection" {:name "embedded"
+                                   :embedded-instances [{:id "holder" :data {:components [shared]}}]}
+           "/root.collection" {:name "root"
+                               :instances [{:id "a" :prototype "/a.go"}
+                                           {:id "b" :prototype "/b.go"}]}}
+          (let [nodes (g/node-value project :nodes-by-resource-path)]
+            (case operation
+              :open-game-object
+              (g/materialize-node! (nodes "/a.go"))
+
+              :edit-label
+              (test-util/prop! (nodes "/shared.label") :text "Edited"))
+
+            (is (= (case operation
+                     :open-game-object #{"/shared.label" "/a.go"}
+                     :edit-label #{"/shared.label"})
+                   (test-util/dirty-proj-paths project)))
+            (doseq [proj-path ["/b.go" "/c.go" "/second.label" "/embedded.collection"]]
+              (is (not (resource-node/loaded? (nodes proj-path))) proj-path))
+            (is (save-resources! project project/dirty-save-data))
+            (is (coll/empty? (test-util/dirty-proj-paths project)))
+            (is (not (resource-node/loaded? (nodes "/root.collection"))))
+            (doseq [proj-path ["/shared.label" "/second.label"]]
+              (let [label-resource (test-util/resource workspace proj-path)
+
+                    label
+                    (protobuf/read-map-without-defaults Label$LabelDesc label-resource)]
+                (is (not (contains? label :scale)) proj-path)))
+
+            ;; New components must no longer inherit the old scale.
+            (test-util/write-file-resource! workspace "/new.go" {:components [shared]})
+            (workspace/resource-sync! workspace)
+            (let [new-component
+                  (test-util/resource-outline-node-id project "/new.go" "shared")]
+              (is (= [1.0 1.0 1.0] (g/node-value new-component :scale)))))
+
+          ;; Check the saved component scales in a fresh graph.
+          (test-util/with-scratch-project project-path
+            (let [scale
+                  (fn scale [proj-path id]
+                    (g/node-value (test-util/resource-outline-node-id project proj-path id) :scale))
+
+                  collection-node-id
+                  (test-util/resource-node project "/embedded.collection")
+
+                  embedded-component
+                  (:node-id (test-util/outline collection-node-id [0 0]))]
+              (is (= [2.0 3.0 4.0] (scale "/a.go" "shared")))
+              (is (= [2.0 3.0 4.0] (scale "/b.go" "shared")))
+              (is (= [2.0 3.0 4.0] (g/node-value embedded-component :scale)))
+              (is (= [3.0 4.0 5.0] (scale "/b.go" "second")))
+              (is (= [3.0 4.0 5.0] (scale "/c.go" "second")))
+              (is (= [6.0 7.0 8.0] (scale "/explicit.go" "shared")))
+              (when (= :edit-label operation)
+                (is (= "Edited" (g/node-value (test-util/resource-node project "/shared.label") :text)))))))))))
+
+(defn- check-migration-project [other-directory contents-by-proj-path check!]
+  (let [project-path
+        (test-util/make-temp-project-copy! "test/resources/empty_project")]
+    (with-open [_ (test-util/make-directory-deleter project-path)]
+      ;; These settings must be in place before creating the workspace.
+      (case other-directory
+        :excluded (test-util/write-defunload-patterns! project-path ["/other"])
+        :non-editable (test-util/set-non-editable-directories! project-path ["/other"])
+        :editable nil)
+      (with-clean-system
+        (let [workspace (test-util/setup-workspace! project-path)]
+          (doseq [[proj-path content] contents-by-proj-path]
+            (test-util/write-file-resource! workspace proj-path content))
+          (workspace/resource-sync! workspace)
+          (check! workspace (test-util/setup-project! workspace))
+          (lsp/await (lsp/get-lsp)))))))
+
+(defn- migration-notification [workspace]
+  (let [notifications
+        (g/node-value (workspace/notifications workspace) :notifications)]
+    (get-in notifications [:id->notification ::disk/failed-migrations])))
+
+(defn- save-with-log-directory! [project ^File log-directory]
+  (let [previous (System/getProperty "defold.log.dir")]
+    (try
+      (System/setProperty "defold.log.dir" (.getAbsolutePath log-directory))
+      ;; These fixtures include invalid files and an unwritable log directory.
+      (log/without-logging
+        (save-resources! project project/dirty-save-data))
+      (finally
+        (if previous
+          (System/setProperty "defold.log.dir" previous)
+          (System/clearProperty "defold.log.dir"))))))
+
+;; A migration can load defunloaded placeholders and discover new migrations.
+;; These loads must be silent and must not opt the files into future saves.
+(deftest save-defunloaded-label-referencers-test
+  (let [shared {:id "shared" :component "/shared.label"}
+        second-label {:id "second" :component "/second.label"}]
+    (check-migration-project
+      :excluded
+      {"/shared.label" scaled-label
+       "/second.label" (assoc scaled-label :scale [3.0 4.0 5.0 0.0])
+       "/other/b.go" {:components [shared second-label]}
+       "/other/embedded.collection" {:name "embedded"
+                                     :embedded-instances [{:id "holder" :data {:components [shared]}}]}
+       "/other/explicit.go" {:components [(assoc shared :scale [6.0 7.0 8.0])]}
+       "/other/unrelated.go" {}
+       "/other/unreadable.go" "components {"
+       "/c.go" {:components [second-label]}}
+      (fn check-forced-load! [workspace project]
+        (let [nodes (g/node-value project :nodes-by-resource-path)
+              forced ["/other/b.go" "/other/embedded.collection"]]
+          (test-util/prop! (nodes "/shared.label") :text "Edited")
+          (doseq [proj-path forced]
+            (is (not (resource-node/loaded? (nodes proj-path)))))
+          ;; The issues file is shared for the editor session, so it may
+          ;; already point outside this test's temporary log directory.
+          (binding [project/report-defunload-issues! (fn/make-call-logger)]
+            (test-util/with-temp-dir! logs
+              (is (save-with-log-directory! project logs))
+              (is (coll/empty? (.listFiles logs))))
+            (is (coll/empty? (fn/call-logger-calls project/report-defunload-issues!))))
+          (is (nil? (migration-notification workspace)))
+          (is (coll/empty? (test-util/dirty-proj-paths project)))
+          (doseq [proj-path forced]
+            (let [node-id (nodes proj-path)]
+              (is (resource-node/loaded? node-id))
+              (is (not (resource/loaded? (test-util/resource workspace proj-path))))
+              (is (not (g/connected? (g/now) node-id :save-data project :save-data)))))
+          (doseq [proj-path ["/other/unrelated.go" "/other/unreadable.go" "/other/explicit.go"]]
+            (is (not (resource-node/loaded? (nodes proj-path))) proj-path))
+          (let [read-opts (workspace/make-read-opts (g/now) workspace)
+
+                read-value
+                (fn read-value [proj-path]
+                  (:source-value (project/read-node-load-info read-opts (nodes proj-path) (test-util/resource workspace proj-path))))]
+            (is (= "Edited" (:text (read-value "/shared.label"))))
+            (is (nil? (:scale (read-value "/shared.label"))))
+            (is (nil? (:scale (read-value "/second.label"))))
+            (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]]
+                   (mapv :scale (:components (read-value "/other/b.go")))))
+            (is (= [2.0 3.0 4.0]
+                   (get-in (read-value "/other/embedded.collection") [:embedded-instances 0 :data :components 0 :scale])))
+            (is (= [3.0 4.0 5.0] (get-in (read-value "/c.go") [:components 0 :scale])))))))))
+
+;; An unavailable referencer must not prevent unrelated edits or other
+;; migrations from reaching disk. Report every affected label and old scale.
+(deftest save-failed-label-migrations-test
+  (doseq [[directory reason] [[:non-editable "Non-editable"]
+                              [:editable "Could not load"]
+                              [:excluded "Could not load"]]]
+    (testing (name directory)
+      (let [shared {:id "shared" :component "/shared.label"}
+            second-label {:id "second" :component "/second.label"}
+
+            missing
+            (when-not (= :non-editable directory)
+              {:id "script" :component "/missing.script"})
+
+            both
+            {:components (cond-> [shared second-label] missing (conj missing))}
+
+            one
+            {:components (cond-> [shared] missing (conj missing))}]
+        (check-migration-project
+          directory
+          {"/shared.label" scaled-label
+           "/second.label" (assoc scaled-label :scale [3.0 4.0 5.0 0.0])
+           "/a.go" {:components [shared second-label]}
+           "/other/z.go" both
+           "/other/b.go" one
+           "/other/explicit.go" {:components [(assoc shared :scale [8.0 7.0 6.0])]}
+           "/other/unrelated.go" {}
+           "/other/unreadable.go" "components {"
+           "/main.script" ""}
+          (fn check-report! [workspace project]
+            (let [script (test-util/resource workspace "/main.script")
+                  unavailable (test-util/resource workspace "/other/z.go")
+                  original (slurp unavailable)]
+              (g/materialize-node! (test-util/resource-node project "/a.go"))
+              (test-util/set-code-editor-source! (test-util/resource-node project script) "print(42)")
+              (test-util/with-temp-dir! logs
+                (is (save-with-log-directory! project logs))
+                (is (= "print(42)" (string/trim (slurp script))))
+                (is (= original (slurp unavailable)))
+                (is (coll/empty? (test-util/dirty-proj-paths project)))
+                (let [game-object (test-util/resource workspace "/a.go")
+
+                      saved
+                      (protobuf/read-map-without-defaults GameObject$PrototypeDesc game-object)]
+                  (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]] (mapv :scale (:components saved)))))
+                (doseq [proj-path ["/second.label" "/shared.label"]]
+                  (let [label (test-util/resource workspace proj-path)]
+                    (is (nil? (:scale (protobuf/read-map-without-defaults Label$LabelDesc label))))))
+                (let [files (vec (.listFiles logs))
+                      notification (migration-notification workspace)
+                      action (first (:actions notification))]
+                  (is (= 1 (count files)))
+                  (is (= :warning (:type notification)))
+                  (is (= "Show Logs" (test-util/localization (:message action))))
+                  (is (ifn? (:on-action action)))
+                  (when-let [^File report (first files)]
+                    (is (re-matches #"failed-migrations-[0-9-]+\.txt" (.getName report)))
+                    (is (string/includes? (test-util/localization (:message notification)) (.getName report)))
+                    (is (= ["/second.label"
+                            "  Legacy scale: [3.0 4.0 5.0]"
+                            (str "  * /other/z.go (" reason ")")
+                            ""
+                            "/shared.label"
+                            "  Legacy scale: [2.0 3.0 4.0]"
+                            (str "  * /other/b.go (" reason ")")
+                            (str "  * /other/z.go (" reason ")")]
+                           (coll/into-> (string/split-lines (slurp report)) []
+                             (drop-while #(not (string/starts-with? % "/")))))))
+                  ;; An unrelated save must not erase the only recovery hint.
+                  (is (save-with-log-directory! project logs))
+                  (is (= notification (migration-notification workspace)))
+                  (is (= files (vec (.listFiles logs)))))))))))))
+
+;; A failed report write must leave the successful save intact.
+(deftest migration-report-write-failure-test
+  (let [host {:components [{:id "shared" :component "/shared.label"}]}]
+    (check-migration-project
+      :non-editable
+      {"/shared.label" scaled-label "/a.go" host "/other/b.go" host}
+      (fn check-report-write-failure! [workspace project]
+        (g/materialize-node! (test-util/resource-node project "/a.go"))
+        (test-util/with-temp-dir! logs
+          (let [file (fs/create-file! (io/file logs "file"))]
+            (is (save-with-log-directory! project file))
+            (is (coll/empty? (test-util/dirty-proj-paths project)))
+            (is (= (localization/message "notification.failed-migrations.no-report")
+                   (:message (migration-notification workspace))))))))))
+
+;; Upgrade All Files can remove a scale from a non-editable label whose
+;; source-value was released. Its unopened editable users must migrate too.
+(deftest upgrade-non-editable-label-migration-test
+  (check-migration-project
+    :non-editable
+    {"/other/shared.label" scaled-label
+     "/host.go" {:components [{:id "shared" :component "/other/shared.label"}]}}
+    (fn check-upgrade! [workspace project]
+      (let [label (test-util/resource workspace "/other/shared.label")
+            game-object (test-util/resource workspace "/host.go")]
+        (g/materialize-node! (test-util/resource-node project label))
+        (project/clear-cached-save-data! project)
+        (is (save-resources! project (partial project/upgraded-file-formats-save-data true)))
+        (is (nil? (:scale (protobuf/read-map-without-defaults Label$LabelDesc label))))
+        (is (= [2.0 3.0 4.0]
+               (get-in (protobuf/read-map-without-defaults GameObject$PrototypeDesc game-object)
+                       [:components 0 :scale])))))))
+
+;; Saving a normal label must not scan possible referencers for migrations.
+(deftest save-label-without-migration-test
+  (test-util/with-temp-project-content
+    {"/plain.label" (dissoc scaled-label :scale)
+     "/host.go" {:components [{:id "plain" :component "/plain.label"}]}}
+    (let [host (test-util/resource-node project "/host.go")]
+      (test-util/prop! (test-util/resource-node project "/plain.label") :text "Edited")
+      (is (save-resources! project project/dirty-save-data))
+      (is (not (resource-node/loaded? host)))
+      (is (nil? (g/raw-property-value (g/now) host :source-value+disk-sha256))))))
+
+;; Renaming a font only loads its label. Saving must then migrate the legacy
+;; scale to the game object even when it was unopened during the rename.
+(deftest save-migrated-label-scale-after-font-rename
+  (test-util/with-temp-project-content
+    {"/legacy.font" {:font "/builtins/fonts/vera_mo_bd.ttf"
+                     :material "/builtins/fonts/font.material"
+                     :size 24
+                     :antialias 0
+                     :characters "A"}
+     "/scaled.label" (assoc scaled-label :font "/legacy.font")
+     "/parent.go" {:components [{:id "scaled" :component "/scaled.label"}]}}
+    (asset-browser/rename [(test-util/resource workspace "/legacy.font")] "renamed" test-util/localization)
+    (is (not (resource-node/loaded? (test-util/resource-node project "/parent.go"))))
+    (test-util/save-project! project)
+    (let [label
+          (protobuf/read-map-without-defaults Label$LabelDesc (test-util/resource workspace "/scaled.label"))
+
+          game-object
+          (protobuf/read-map-without-defaults GameObject$PrototypeDesc (test-util/resource workspace "/parent.go"))]
+      (is (= "/renamed.font" (:font label)))
+      (is (not (contains? label :scale)))
+      (is (= [2.0 3.0 4.0] (get-in game-object [:components 0 :scale]))))))
 
 ;; Label effect controls reflect the outline and shadow support of the selected
 ;; font.

@@ -37,7 +37,7 @@
             [util.digest :as digest]
             [util.text-util :as text-util])
   (:import [com.dynamo.gameobject.proto GameObject$PrototypeDesc]
-           [com.dynamo.gamesys.proto CollectionProxy$CollectionProxyDesc Label$LabelDesc]
+           [com.dynamo.gamesys.proto CollectionProxy$CollectionProxyDesc]
            [internal.node ShellNode]
            [java.io File]
            [org.apache.commons.io FileUtils]
@@ -73,32 +73,6 @@
           atlas-id (test-util/resource-node project "/switcher/switcher.atlas")]
       (asset-browser/rename [(g/node-value atlas-id :resource)] "switcher2" test-util/localization)
       (is (not (g/error? (project/all-save-data project)))))))
-
-;; Renaming a font loads its label, which migrates its legacy scale to the
-;; referencing game object. Saving must preserve that scale in the game object.
-(deftest save-migrated-label-scale-after-font-rename
-  (test-util/with-temp-project-content
-    {"/legacy.font" {:font "/builtins/fonts/vera_mo_bd.ttf"
-                     :material "/builtins/fonts/font.material"
-                     :size 24
-                     :antialias 0
-                     :characters "A"}
-     "/scaled.label" {:font "/legacy.font"
-                      :material "/builtins/fonts/label.material"
-                      :size [128.0 32.0 0.0 0.0]
-                      :text "A"
-                      :scale [2.0 3.0 4.0 0.0]}
-     "/parent.go" {:components [{:id "scaled" :component "/scaled.label"}]}}
-    (asset-browser/rename [(test-util/resource workspace "/legacy.font")] "renamed" test-util/localization)
-    (test-util/save-project! project)
-    (let [label
-          (protobuf/read-map-without-defaults Label$LabelDesc (test-util/resource workspace "/scaled.label"))
-
-          game-object
-          (protobuf/read-map-without-defaults GameObject$PrototypeDesc (test-util/resource workspace "/parent.go"))]
-      (is (= "/renamed.font" (:font label)))
-      (is (not (contains? label :scale)))
-      (is (= [2.0 3.0 4.0] (get-in game-object [:components 0 :scale]))))))
 
 ;; A folder move must update unopened collection proxies, including one whose
 ;; own file moves with the collection it references.

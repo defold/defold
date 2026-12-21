@@ -116,6 +116,14 @@ Unless explicitly prevented from doing so, all resource nodes that correspond to
 
 The resource nodes are not supposed to implement the `:save-data` output themselves. Instead, they implement the `:save-value` output. The base `ResourceNode` `:save-data` output takes the `:save-value` and compares it against the value that was loaded using the `resource-types` `:read-fn`, and returns a populated save data entry with the `:dirty` flag set accordingly.
 
+A resource type can declare a `:migration-info-fn` if saving it can move data into other files. During save preparation the editor passes the resource's `:source-value` and proposed `:save-value` to this function. It returns `nil` if no cross-resource migration is needed. Otherwise it returns a `migration-info` map. Checking for unsaved changes alone does not trigger a scan.
+
+An empty `migration-info` map selects all direct referencers that classify the resource as an `:editor-prerequisite`. The map can include a `:referencer-needs-migration?` predicate to narrow the selection. The editor calls it with `read-opts`, the referencer resource, the referencer's `:source-value` and the referenced proj-path. A localized `:description` can supply recovery information for the failure report.
+
+For example, before removing a legacy scale from a label, the editor loads game objects and collections that use the label as an `:editor-prerequisite` and still need its scale. It repeats the check for any further migrations discovered while loading these files. A matching editable file excluded by `.defunload` can be loaded for this save without connecting it to subsequent saves or adding it to `defunload-issues.txt`.
+
+If a known referencer cannot be migrated, the editor continues saving and lists the source, original migration data and affected proj-paths in `failed-migrations-<timestamp>.txt` in the editor log directory. A warning offers to open that directory. Unreadable candidates whose references cannot be determined are skipped.
+
 ## Build targets
 
 In order to run the game, the project resources must be compiled into a binary format for the engine runtime. In the graph, the "recipe" for such a binary output file is called a build target.

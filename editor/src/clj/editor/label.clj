@@ -267,8 +267,15 @@
 (g/defnode LabelNode
   (inherits resource-node/ResourceNode)
 
-  ;; Ignored, except data during migration. See details below.
+  ;; Stop applying the old scale to new components after a successful save.
   (property legacy-scale types/Vec3 ; Nil is valid default.
+            (value (g/fnk [legacy-scale source-value]
+                     ;; Non-editable nodes release their source-value after a
+                     ;; successful load. Keep the legacy scale available to
+                     ;; components loaded later until a saved source-value
+                     ;; confirms that the scale has been removed.
+                     (when (or (nil? source-value) (:scale source-value))
+                       legacy-scale)))
             (dynamic visible (g/constantly false)))
 
   (property text g/Str (default (protobuf/default Label$LabelDesc :text))
@@ -467,7 +474,30 @@
     (pair sanitized-embedded-component-desc
           sanitized-label-desc)))
 
-(def ^:private add-to-set (fnil conj #{}))
+(defn- migrate-legacy-scale-to-component?
+  [{:keys [resolve-proj-path-fn]} referencer-resource referencer-source-value label-proj-path]
+  ;; A file can use the same label more than once. Only components without
+  ;; their own significant scale need the legacy value.
+  (let [needs-scale?
+        (fn needs-scale? [{:keys [component scale]}]
+          (and (not (scene/significant-scale? scale))
+               (not (coll/empty? component))
+               (= label-proj-path (resolve-proj-path-fn referencer-resource component))))]
+    (case (resource/type-ext referencer-resource)
+      "go" (coll/any? needs-scale? (:components referencer-source-value))
+      "collection" (coll/any? #(coll/any? needs-scale? (get-in % [:data :components]))
+                              (:embedded-instances referencer-source-value))
+      true)))
+
+(defn- label-migration-info [source-value save-value]
+  ;; After sanitation, we only retain significant legacy scale values. If the
+  ;; source-value had a significant scale value and the save-value hasn't, the
+  ;; scale needs to move from our LabelDesc into referencing ComponentDescs.
+  (when (and (:scale source-value)
+             (nil? (:scale save-value)))
+    {:referencer-needs-migration? migrate-legacy-scale-to-component?
+     :description (localization/message "migration.description.label.scale"
+                                        {"scale" (str (protobuf/vector4->vector3 (:scale source-value)))})}))
 
 (defn- replace-default-scale-with-label-legacy-scale [evaluation-context referenced-component-scale referenced-component-node-id label-node-id]
   ;; The scale used to be stored in the LabelDesc before we had scale on the
@@ -491,11 +521,10 @@
   ;; We still retain the legacy scale value in the legacy-scale property of the
   ;; LabelNode so that it can be transferred to the ReferencedComponent node as
   ;; it references a `.label` resource at load time, but we don't include the
-  ;; legacy scale value in the LabelNode save-data. This means that both the
-  ;; `.label` file that contained a legacy scale value and any `.go` or
-  ;; `.collection` files that refers to the `.label` will have unsaved changes
-  ;; immediately after the project has been loaded. This ensures both files will
-  ;; be saved.
+  ;; legacy scale value in the LabelNode save-data. Each transfer marks both
+  ;; files as migrated. Before saving, the editor uses label-migration-info
+  ;; to find the other .go and .collection files that need the scale and
+  ;; load them even if they have never been opened.
   ;;
   ;; You might think we should use the established sanitation-mechanism to
   ;; perform the migration - and we do for embedded components where all the
@@ -518,6 +547,7 @@
     :ddf-type Label$LabelDesc
     :load-fn load-label
     :sanitize-fn sanitize-label
+    :migration-info-fn label-migration-info
     :icon label-icon
     :icon-class :design
     :category (localization/message "resource.category.components")

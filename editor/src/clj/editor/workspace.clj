@@ -312,6 +312,17 @@ ordinary paths."
                         querying the graph. See make-read-opts for details.
     :write-fn           a fn from a data representation of the resource
                         (a save-value) to string
+    :migration-info-fn  called during save preparation with the resource's
+                        source-value and proposed save-value. Returns nil if
+                        no cross-resource migration is needed. Otherwise it
+                        returns a migration-info map. By default, all direct
+                        referencers that classify this resource as an
+                        :editor-prerequisite participate in the migration.
+                        The map may include a localized :description for the
+                        failure report and a :referencer-needs-migration?
+                        predicate to select which referencers participate.
+                        The predicate receives read-opts, referencer-resource,
+                        referencer-source-value and the referenced proj-path.
     :export-name-fn     a fn from a resource to a filename to use when exporting
                         an embedded resource for copy or drag-and-drop; defaults
                         to resource/resource-name.
@@ -369,10 +380,11 @@ ordinary paths."
     :auto-connect-save-data?    whether changes to the resource are saved
                                 to disc (this can also be enabled in load-fn)
                                 when there is a :write-fn, default true"
-  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn potential-dependencies embedded-resource-types editor-dependencies search-fn read-fn write-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]
+  [workspace & {:keys [textual? language editable ext build-ext node-type connect-fn load-fn dependencies-fn potential-dependencies embedded-resource-types editor-dependencies search-fn read-fn write-fn migration-info-fn export-name-fn icon icon-class category view-types view-opts tags tag-opts template test-info label stateless? allow-unloaded-use auto-connect-save-data?]
                 :or {potential-dependencies {}}}]
   {:pre [(or (nil? icon-class) (resource/icon-class->style-class icon-class))
          (potential-dependencies/potential-dependencies? potential-dependencies)
+         (or (nil? migration-info-fn) (ifn? migration-info-fn))
          (or (nil? embedded-resource-types)
              (potential-dependencies/exts? embedded-resource-types))
          (or (nil? editor-dependencies)
@@ -410,6 +422,7 @@ ordinary paths."
                        :potential-dependencies potential-dependencies
                        :embedded-resource-types embedded-resource-types
                        :write-fn write-fn
+                       :migration-info-fn migration-info-fn
                        :read-fn read-fn
                        :export-name-fn (or export-name-fn resource/resource-name)
                        :search-fn search-fn

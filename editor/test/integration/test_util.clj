@@ -1716,8 +1716,10 @@
 
 (defn save-project! [project]
   (let [workspace (project/workspace project)
-        save-data (project/dirty-save-data project)
-        post-save-actions (disk/write-save-data-to-disk! save-data nil localization nil)]
+
+        {:keys [evaluation-context post-save-actions]}
+        (disk/save-project-to-disk! project project/dirty-save-data progress/null-render-progress! localization)]
+    (project/update-system-cache-save-data! evaluation-context)
     (disk/process-post-save-actions! workspace post-save-actions)))
 
 (defn dirty-proj-paths [project]

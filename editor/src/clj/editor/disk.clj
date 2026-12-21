@@ -22,8 +22,10 @@
             [editor.editor-extensions :as extensions]
             [editor.engine.build-errors :as engine-build-errors]
             [editor.error-reporting :as error-reporting]
+            [editor.fs :as fs]
             [editor.localization :as localization]
             [editor.lsp :as lsp]
+            [editor.notifications :as notifications]
             [editor.pipeline.bob :as bob]
             [editor.progress :as progress]
             [editor.resource :as resource]
@@ -32,9 +34,13 @@
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [internal.invalidate-counters :as ic]
+            [service.log :as log]
             [util.coll :as coll :refer [pair]]
             [util.digest :as digest]
-            [util.text-util :as text-util]))
+            [util.text-util :as text-util])
+  (:import [com.defold.editor Editor]
+           [java.time LocalDateTime]
+           [java.time.format DateTimeFormatter]))
 
 (set! *warn-on-reflection* true)
 
@@ -153,7 +159,9 @@
         {:keys [basis outputs-modified]}
         (g/transact
           {:undoable false}
-          [(g/update-property workspace :resource-snapshot resource-watch/update-snapshot-status (:written-file-resource-status-map-entries post-save-actions))
+          [(when-let [notification (:migration-notification post-save-actions)]
+             (notifications/show (workspace/notifications workspace) notification))
+           (g/update-property workspace :resource-snapshot resource-watch/update-snapshot-status (:written-file-resource-status-map-entries post-save-actions))
            (coll/into-> written-disk-states-by-node-id :eduction
              (mapcat (fn [[node-id read-result]]
                        (g/set-property node-id :source-value+disk-sha256 read-result))))])
@@ -234,6 +242,83 @@
             write-message-fn)]
       (make-post-save-actions written-save-datas written-disk-sha256s snapshot-invalidate-counters))))
 
+(def ^:private migration-report-timestamp-formatter
+  (DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS"))
+
+(defn- failed-migrations-report [localization failures]
+  (with-out-str
+    (println (localization (localization/message "migration.report.header")))
+    (println)
+    (println (localization (localization/message "migration.report.summary")))
+    (doseq [[proj-path {:keys [description referencers]}] (sort-by key failures)]
+      (println)
+      (println proj-path)
+      (when description
+        (println (str "  " (localization description))))
+      (doseq [[referencer-proj-path reason] (sort-by key referencers)]
+        (let [reason-message
+              (localization (localization/message (str "migration." (name reason))))]
+          (println (str "  * " referencer-proj-path " (" reason-message ")")))))))
+
+(defn- report-failed-migrations! [localization failures]
+  (try
+    (let [log-directory (.getAbsoluteFile (.toFile (Editor/getLogDirectory)))
+
+          timestamp
+          (.format (LocalDateTime/now) migration-report-timestamp-formatter)
+
+          filename (str "failed-migrations-" timestamp ".txt")]
+      (fs/create-file! (io/file log-directory filename)
+                       (failed-migrations-report localization failures))
+      {:id ::failed-migrations
+       :type :warning
+       :message (localization/message "notification.failed-migrations" {"report" filename})
+       :actions [{:message (localization/message "command.help.open-logs")
+                  :on-action (fn show-logs! [] (ui/open-file log-directory))}]})
+    (catch Exception error
+      ;; The project files are already written. Preserve the recovery data in
+      ;; the log if we cannot create the separate report.
+      (log/warn :message "Could not write migration report." :migrations failures :exception error)
+      {:id ::failed-migrations
+       :type :warning
+       :message (localization/message "notification.failed-migrations.no-report")})))
+
+(defn save-project-to-disk!
+  "Prepares and writes a project save.
+
+  Commit the returned evaluation-context and process the post-save-actions
+  on the system thread."
+  [project save-data-fn render-progress! localization]
+  (loop []
+    (let [evaluation-context (g/make-evaluation-context)
+
+          result
+          (try
+            (let [snapshot-invalidate-counters
+                  (g/evaluation-context-invalidate-counters evaluation-context)
+
+                  {:keys [force-loaded-node-load-infos save-datas failed-migrations]}
+                  (project/prepare-save-data! project evaluation-context save-data-fn render-progress!)]
+              (if force-loaded-node-load-infos
+                (ui/run-now
+                  ;; The bulk loader commits a live transaction. Start a fresh
+                  ;; snapshot afterwards, including any newly dirty resources.
+                  (project/update-system-cache-save-data! evaluation-context)
+                  (project/load-migration-referencers! project force-loaded-node-load-infos)
+                  nil)
+                (let [post-save-actions
+                      (write-save-data-to-disk! save-datas snapshot-invalidate-counters localization
+                                                {:render-progress! render-progress!})]
+                  {:evaluation-context evaluation-context
+                   :post-save-actions
+                   (cond-> post-save-actions
+                     (coll/not-empty failed-migrations)
+                     (assoc :migration-notification (report-failed-migrations! localization failed-migrations)))})))
+            (catch Throwable error
+              (g/close-evaluation-context! evaluation-context)
+              (throw error)))]
+      (or result (recur)))))
+
 (defn- start-save-job! [render-reload-progress! render-save-progress! save-data-fn project changes-view]
   {:pre [(ifn? render-reload-progress!)
          (ifn? render-save-progress!)
@@ -249,23 +334,29 @@
                       (render-save-progress! progress/done)
                       (reset! save-job-atom nil)
                       (deliver success-promise successful?))
-          fail! (fn [error]
-                  (error-reporting/report-exception! error)
-                  (complete! false))]
+
+          fail!
+          (fn fail! [error]
+            (error-reporting/report-exception! error)
+            (complete! false))]
       (future
-        (let [evaluation-context (g/make-evaluation-context)]
+        ;; It is safe to save any dirty save-datas without performing a
+        ;; reload first, because files are only considered dirty if their
+        ;; save-value differs from the value we last loaded or saved
+        ;; ourselves. If instead, we considered a file dirty when its
+        ;; save-value differs from the value on disk at the time of saving,
+        ;; we'd have to first perform a reload to ensure we do not overwrite
+        ;; any external changes with our un-edited save-values.
+        (when-let [{:keys [evaluation-context post-save-actions]}
+                   (try
+                     (save-project-to-disk! project save-data-fn render-save-progress! localization)
+                     (catch Throwable error
+                       (fail! error)
+                       nil))]
           (try
-            ;; It is safe to save any dirty save-datas without performing a
-            ;; reload first, because files are only considered dirty if their
-            ;; save-value differs from the value we last loaded or saved
-            ;; ourselves. If instead, we considered a file dirty when its
-            ;; save-value differs from the value on disk at the time of saving,
-            ;; we'd have to first perform a reload to ensure we do not overwrite
-            ;; any external changes with our un-edited save-values.
-            (let [snapshot-invalidate-counters (g/evaluation-context-invalidate-counters evaluation-context)
-                  save-data (project/save-data-with-progress project evaluation-context save-data-fn render-save-progress!)
-                  post-save-actions (write-save-data-to-disk! save-data snapshot-invalidate-counters localization {:render-progress! render-save-progress!})
-                  written-resources (into #{} (map :resource) save-data)
+            (let [written-resources
+                  (coll/into-> (:written-save-datas post-save-actions) #{} (map :resource))
+
                   new-defignore-patterns (resource/project-defignore-patterns project-directory)
                   reload-required (not= old-defignore-patterns new-defignore-patterns)]
               (render-save-progress! (progress/make-indeterminate (localization/message "progress.caching-save-results")))

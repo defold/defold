@@ -313,8 +313,11 @@
     (when-not (g/error? dependency-classifications)
       (dependency-classifications/select dependency-classifications selected-classifications))))
 
-(defn- reduce-referencers
-  "Calls rf with the result, node-id and selected proj-paths of each candidate."
+(defn reduce-referencer-candidates
+  "Reduces over potential referencers, including excluded resources.
+
+  Calls rf with the result, node-id, resource and read-opts so migrations
+  can check excluded files without materializing them."
   [referencer-exts-fn selected-classifications project resources evaluation-context init rf]
   (let [workspace (some-> resources first resource/workspace)
 
@@ -327,7 +330,7 @@
             (coll/into-> resources #{} (map resource/type-ext))))]
     (if (coll/empty? referencer-exts)
       init
-      (let [{:keys [proj-path->resource]}
+      (let [{:keys [proj-path->resource] :as read-opts}
             (workspace/evaluation-context-read-opts! workspace evaluation-context :tx-cache/reuse)
 
             proj-path->resource-node-id
@@ -335,13 +338,20 @@
         (coll/reduce-kv-> proj-path->resource-node-id init
           (fn [result proj-path node-id]
             (let [resource (proj-path->resource proj-path)]
-              (if (or (nil? resource)
-                      (not (resource/loaded? resource))
-                      (not (contains? referencer-exts (resource/type-ext resource))))
-                result
-                (rf result
-                    node-id
-                    (referenced-proj-paths selected-classifications node-id resource evaluation-context))))))))))
+              (if (and resource (contains? referencer-exts (resource/type-ext resource)))
+                (rf result node-id resource read-opts)
+                result))))))))
+
+(defn- reduce-referencers
+  [referencer-exts-fn selected-classifications project resources evaluation-context init rf]
+  (reduce-referencer-candidates
+    referencer-exts-fn selected-classifications project resources evaluation-context init
+    (fn [result node-id resource _read-opts]
+      (if-not (resource/loaded? resource)
+        result
+        (rf result
+            node-id
+            (referenced-proj-paths selected-classifications node-id resource evaluation-context))))))
 
 (defn materialize-resource-referencers!
   "Materializes direct referencers of the supplied resources.

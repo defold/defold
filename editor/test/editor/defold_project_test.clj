@@ -243,6 +243,47 @@
           (is (coll/any? #(= "/game.project" (resource/proj-path (:resource %))) save-data))
           (is (identical? save-data (::save-data @(:tx-data-context-atom evaluation-context)))))))))
 
+;; An empty migration-info map selects all direct editor-prerequisite
+;; referencers. Other dependencies and transitive referencers stay unloaded.
+(deftest migration-info-selects-direct-prerequisite-referencers-test
+  (test-util/with-temp-project-content {}
+    (g/transact
+      (workspace/register-resource-type workspace
+        :ext "migration"
+        :node-type BNode
+        :read-fn (fn read-resource [_read-opts _resource readable]
+                   (slurp readable))
+        :write-fn identity
+        :load-fn (fn load-resource [_load-opts {:keys [node-id source-value]}]
+                   (g/set-property node-id :value source-value))
+        :potential-dependencies {:editor-prerequisite #{"migration"}
+                                 :dependency #{"migration"}
+                                 :editor-dependency #{"migration"}}
+        :dependencies-fn
+        (fn dependencies [_read-opts _resource source-value]
+          (case source-value
+            "direct" {"/target.migration" #{:editor-prerequisite}}
+            "both" {"/target.migration" #{:dependency :editor-prerequisite}}
+            "indirect" {"/direct.migration" #{:editor-prerequisite}}
+            "dependency" {"/target.migration" #{:dependency}}
+            "editor-dependency" {"/target.migration" #{:editor-dependency}}
+            {}))
+        :migration-info-fn
+        (fn migration-info [source-value save-value]
+          (when (and (= "legacy" source-value) (= "updated" save-value))
+            {}))))
+    (test-util/write-file-resource! workspace "/target.migration" "legacy")
+    (doseq [name ["direct" "both" "indirect" "dependency" "editor-dependency"]]
+      (test-util/write-file-resource! workspace (str "/" name ".migration") name))
+    (workspace/resource-sync! workspace)
+    (let [nodes (g/node-value project :nodes-by-resource-path)]
+      (test-util/prop! (nodes "/target.migration") :value "updated")
+      (test-util/save-project! project)
+      (doseq [proj-path ["/direct.migration" "/both.migration"]]
+        (is (resource-node/loaded? (nodes proj-path)) proj-path))
+      (doseq [proj-path ["/indirect.migration" "/dependency.migration" "/editor-dependency.migration"]]
+        (is (not (resource-node/loaded? (nodes proj-path))) proj-path)))))
+
 (g/defnode CachedSaveValueNode
   (inherits resource-node/ResourceNode)
   (output save-value g/Any :cached (g/constantly nil)))
