@@ -167,14 +167,12 @@ namespace dmGameSystem
         dmResource::Result result = dmResource::Get(factory, resource->m_MeshDDF->m_Material, (void**) &resource->m_Material);
         if (result != dmResource::RESULT_OK)
         {
-            dmLogError("Failed to load mesh material '%s': %s", resource->m_MeshDDF->m_Material, dmResource::ResultToString(result));
             return result;
         }
 
         result = dmResource::Get(factory, resource->m_MeshDDF->m_Vertices, (void**) &resource->m_BufferResource);
         if (result != dmResource::RESULT_OK)
         {
-            dmLogError("Failed to load mesh vertices '%s': %s", resource->m_MeshDDF->m_Vertices, dmResource::ResultToString(result));
             return result;
         }
 
@@ -187,7 +185,6 @@ namespace dmGameSystem
                 result = dmResource::Get(factory, texture_path, (void**) &texture);
                 if (result != dmResource::RESULT_OK)
                 {
-                    dmLogError("Failed to load mesh texture '%s': %s", texture_path, dmResource::ResultToString(result));
                     return result;
                 }
 
@@ -204,7 +201,6 @@ namespace dmGameSystem
                 result = dmResource::GetPath(factory, resource->m_Textures[i], &resource->m_TexturePaths[i]);
                 if (result != dmResource::RESULT_OK)
                 {
-                    dmLogError("Failed to get mesh texture path '%s': %s", texture_path, dmResource::ResultToString(result));
                     return result;
                 }
             }
@@ -351,7 +347,7 @@ namespace dmGameSystem
 
         MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, mesh_resource);
-        replacement.m_BufferVersion = replacement.m_BufferResource->m_Version;
+        replacement.m_BufferVersion = mesh_resource->m_BufferVersion;
         *mesh_resource = replacement;
         return dmResource::RESULT_OK;
     }

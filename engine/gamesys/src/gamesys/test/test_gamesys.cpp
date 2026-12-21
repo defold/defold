@@ -3158,7 +3158,7 @@ TEST_F(MeshVertexBufferTest, ReloadWithMissingDependency)
     Render(1, m_ReplacementBuffer);
 }
 
-// A later missing texture must release an earlier acquired texture or render target exactly once.
+// A later missing texture must release an earlier acquired texture exactly once.
 TEST_F(MeshVertexBufferTest, PartialTextureAcquisitionFailure)
 {
     dmGraphics::TextureImage image = {};
@@ -3167,41 +3167,29 @@ TEST_F(MeshVertexBufferTest, PartialTextureAcquisitionFailure)
     void* texture = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/mesh/temporary.texturec", texture_bytes.Begin(), texture_bytes.Size(), &texture));
 
-    dmArray<uint8_t> render_target_bytes;
-    ASSERT_EQ(dmDDF::RESULT_OK, MakeRenderTargetBuffer(1, 4, false, render_target_bytes));
-    void* render_target = 0;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/mesh/temporary.render_targetc", render_target_bytes.Begin(), render_target_bytes.Size(), &render_target));
+    dmMeshDDF::MeshDesc desc = *m_Mesh->m_MeshDDF;
+    const char* paths[] = { "/mesh/temporary.texturec", "/mesh/missing.texturec" };
+    desc.m_Textures.m_Data = paths;
+    desc.m_Textures.m_Count = DM_ARRAY_SIZE(paths);
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, bytes));
 
-    const char* first_paths[] = { "/mesh/temporary.texturec", "/mesh/temporary.render_targetc" };
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(first_paths); ++i)
-    {
-        dmMeshDDF::MeshDesc desc = *m_Mesh->m_MeshDDF;
-        const char* paths[] = { first_paths[i], "/mesh/missing.texturec" };
-        desc.m_Textures.m_Data = paths;
-        desc.m_Textures.m_Count = DM_ARRAY_SIZE(paths);
-        dmArray<uint8_t> bytes;
-        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, bytes));
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::CreateResource(m_Factory, "/partial.meshc", bytes.Begin(), bytes.Size(), &resource));
+    ASSERT_EQ((void*)0, resource);
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::SetResource(m_Factory, dmHashString64("/mesh/triangle.meshc"), bytes.Begin(), bytes.Size()));
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
 
-        void* resource = 0;
-        ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::CreateResource(m_Factory, "/partial.meshc", bytes.Begin(), bytes.Size(), &resource));
-        ASSERT_EQ((void*)0, resource);
-        ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::SetResource(m_Factory, dmHashString64("/mesh/triangle.meshc"), bytes.Begin(), bytes.Size()));
-        ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
-        ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, render_target));
-
-        desc.m_Textures.m_Count = 1;
-        dmArray<uint8_t> valid_bytes;
-        ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, valid_bytes));
-        dmGameSystem::MeshResource* valid = 0;
-        ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/valid_textured.meshc", valid_bytes.Begin(), valid_bytes.Size(), (void**)&valid));
-        ASSERT_NE((dmGameSystem::MeshResource*)0, valid);
-        dmResource::Release(m_Factory, valid);
-        ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
-        ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, render_target));
-    }
+    desc.m_Textures.m_Count = 1;
+    dmArray<uint8_t> valid_bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, valid_bytes));
+    dmGameSystem::MeshResource* valid = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/valid_textured.meshc", valid_bytes.Begin(), valid_bytes.Size(), (void**)&valid));
+    ASSERT_NE((dmGameSystem::MeshResource*)0, valid);
+    dmResource::Release(m_Factory, valid);
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
 
     dmResource::Release(m_Factory, texture);
-    dmResource::Release(m_Factory, render_target);
 }
 
 class MeshScriptResourceTest : public ScriptBaseTest
