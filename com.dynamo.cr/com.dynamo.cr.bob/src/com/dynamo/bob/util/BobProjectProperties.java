@@ -88,7 +88,7 @@ public class BobProjectProperties {
             if (key == null || key.isEmpty() || value == null) {
                 return;
             }
-            switch(key) {
+            switch (key) {
                 case "value":
                     this.value = value;
                     break;
@@ -115,7 +115,7 @@ public class BobProjectProperties {
                 if (val == null) {
                     return null;
                 }
-                switch(type) {
+                switch (type) {
                     case STRING:
                     case RESOURCE:
                         result = val;
@@ -137,7 +137,6 @@ public class BobProjectProperties {
                         break;
                 }
                 return result;
-
             } catch (Exception e) {
                 throw new RuntimeException("Failed to get typed value for property", e);
             }
@@ -151,7 +150,7 @@ public class BobProjectProperties {
             this.defaultValues.addAll(prop.defaultValues);
             try {
                 Field[] fields = ProjectProperty.class.getDeclaredFields();
-                for(Field f : fields) {
+                for (Field f : fields) {
                     Class t = f.getType();
                     Object v = f.get(prop);
                     if ((v != null) && (t.isEnum() || t.equals(String.class) || t.equals(Boolean.class))) {
@@ -162,11 +161,9 @@ public class BobProjectProperties {
                         }
                     }
                 }
-            }
-            catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException e) {
                 throw new RuntimeException("Can't override field ", e);
-            }
-            catch (IllegalAccessException e) {
+            } catch (IllegalAccessException e) {
                 throw new RuntimeException("Can't access field ", e);
             }
         }
@@ -174,7 +171,7 @@ public class BobProjectProperties {
         public String getValue() {
             return this.value != null ? this.value : this.defaultValue;
         }
-        
+
         public PropertyType getType() {
             return this.type;
         }
@@ -190,11 +187,9 @@ public class BobProjectProperties {
                 int indexNum = Integer.parseInt(index);
                 this.valuesArray.put(indexNum, value);
                 this.value = String.join(",", this.valuesArray.values());
-            }
-            catch (Exception e) {
+            } catch (Exception e) {
                 throw new RuntimeException("Can't add element from array property", e);
             }
-
         }
 
         public boolean isDefault() {
@@ -219,7 +214,6 @@ public class BobProjectProperties {
             }
             this.valuesArray = outValues;
         }
-
     }
 
     private Map<String, Map<String, ProjectProperty>> properties;
@@ -241,11 +235,9 @@ public class BobProjectProperties {
                 ProjectProperty prop = category.get(key);
                 if (ArrayUtils.contains(types, prop.getType())) {
                     resultCategory.put(key, prop.getTypedValue());
-                }
-                else {
+                } else {
                     resultCategory.put(key, prop.getValue());
                 }
-                
             }
         }
         return result;
@@ -287,7 +279,7 @@ public class BobProjectProperties {
      * @throws IOException
      * @throws ParseException
      */
-    public void loadDefaultMetaFile()  throws IOException, ParseException {
+    public void loadDefaultMetaFile() throws IOException, ParseException {
         InputStream is = Bob.class.getResourceAsStream(PROPERTIES_INTERNAL_FILE);
         try {
             load(is, true);
@@ -411,7 +403,7 @@ public class BobProjectProperties {
     public Boolean getBooleanValue(String category, String key) {
         ProjectProperty val = getValue(category, key);
         if (val != null) {
-            return (Boolean)val.getTypedValue(BobProjectProperties.PropertyType.BOOL);
+            return (Boolean) val.getTypedValue(BobProjectProperties.PropertyType.BOOL);
         }
         return null;
     }
@@ -425,7 +417,7 @@ public class BobProjectProperties {
     public Boolean getBooleanValue(String category, String key, Boolean defaultValue) {
         ProjectProperty val = getValue(category, key);
         if (val != null) {
-            Boolean result = (Boolean)val.getTypedValue(BobProjectProperties.PropertyType.BOOL);
+            Boolean result = (Boolean) val.getTypedValue(BobProjectProperties.PropertyType.BOOL);
             if (result != null) {
                 return result;
             }
@@ -442,7 +434,7 @@ public class BobProjectProperties {
     public Integer getIntValue(String category, String key) {
         ProjectProperty val = getValue(category, key);
         if (val != null) {
-            return (Integer)val.getTypedValue(BobProjectProperties.PropertyType.INTEGER);
+            return (Integer) val.getTypedValue(BobProjectProperties.PropertyType.INTEGER);
         }
         return null;
     }
@@ -455,9 +447,9 @@ public class BobProjectProperties {
      * @return property value as integer. defaultValue if not set or on number format errors
      */
     public Integer getIntValue(String category, String key, Integer defaultValue) {
-       ProjectProperty val = getValue(category, key);
+        ProjectProperty val = getValue(category, key);
         if (val != null) {
-            Integer result = (Integer)val.getTypedValue(BobProjectProperties.PropertyType.INTEGER);
+            Integer result = (Integer) val.getTypedValue(BobProjectProperties.PropertyType.INTEGER);
             if (result != null) {
                 return result;
             }
@@ -569,8 +561,7 @@ public class BobProjectProperties {
             for (String key : propGroupB.keySet()) {
                 if (!propGroupA.containsKey(key)) {
                     propGroupA.put(key, propGroupB.get(key));
-                }
-                else {
+                } else {
                     propGroupA.get(key).overrideBy(propGroupB.get(key));
                 }
             }
@@ -605,7 +596,7 @@ public class BobProjectProperties {
                     try {
                         String fullKey = line.substring(0, sep).trim();
                         String value = line.substring(sep + 1).trim();
-                        if(fullKey.contains(".")) {
+                        if (fullKey.contains(".")) {
                             String[] keyAndAttr = fullKey.split("\\.");
                             String key = keyAndAttr[0];
                             ProjectProperty prop = propGroup.get(key);
@@ -614,8 +605,7 @@ public class BobProjectProperties {
                             }
                             prop.setAttribute(keyAndAttr[1], value);
                             propGroup.put(key, prop);
-                        }
-                        else if (!isMeta && fullKey.contains("#")) {
+                        } else if (!isMeta && fullKey.contains("#")) {
                             String[] keyAndIndex = fullKey.split("#");
                             String key = keyAndIndex[0];
                             ProjectProperty prop = propGroup.get(key);
@@ -624,16 +614,14 @@ public class BobProjectProperties {
                             }
                             prop.addArrayValue(keyAndIndex[1], value);
                             propGroup.put(key, prop);
-                        }
-                        else if (!isMeta)
-                        {
+                        } else if (!isMeta) {
                             String key = fullKey;
                             ProjectProperty prop = propGroup.get(key);
                             if (prop == null) {
                                 prop = new ProjectProperty();
                             }
                             prop.setAttribute("value", value);
-                            propGroup.put(key, prop); 
+                            propGroup.put(key, prop);
                         }
                     } catch (IndexOutOfBoundsException e) {
                         valid = false;
@@ -716,5 +704,4 @@ public class BobProjectProperties {
         save(pw);
         return sw.toString();
     }
-
 }

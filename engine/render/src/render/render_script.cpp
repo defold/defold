@@ -138,7 +138,6 @@ namespace dmRender
      * @member constants? [type:constant_buffer] Constants used by the compute program. The values are copied when `render.dispatch_compute()` is called.
      */
 
-    #define RENDER_SCRIPT_INSTANCE "RenderScriptInstance"
     #define RENDER_SCRIPT "RenderScript"
 
     #define RENDER_SCRIPT_CONSTANTBUFFER "RenderScriptConstantBuffer"
@@ -160,7 +159,6 @@ namespace dmRender
     #define RENDER_SCRIPT_TEXTURE_TYPE_NAME "type"
 
     static uint32_t RENDER_SCRIPT_TYPE_HASH = 0;
-    static uint32_t RENDER_SCRIPT_INSTANCE_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_CONSTANTBUFFER_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_PREDICATE_TYPE_HASH = 0;
     static uint32_t RENDER_SCRIPT_CONSTANTBUFFER_ARRAY_TYPE_HASH = 0;
@@ -667,9 +665,17 @@ namespace dmRender
         {0, 0}
     };
 
-    static RenderScriptInstance* RenderScriptInstance_Check(lua_State *L, int index)
+    static RenderScriptInstance* AsRenderScriptInstance(void* userdata)
     {
-        return (RenderScriptInstance*)dmScript::CheckUserType(L, index, RENDER_SCRIPT_INSTANCE_TYPE_HASH, "You can only access render.* functions and values from a render script instance (.render_script file)");
+        RenderScriptInstance* instance = (RenderScriptInstance*)userdata;
+        assert(instance && instance->m_ScriptInstance.m_Type == dmScript::SCRIPT_INSTANCE_TYPE_RENDER);
+        return instance;
+    }
+
+    static RenderScriptInstance* RenderScriptInstance_Check(lua_State* L, int index)
+    {
+        void* userdata = dmScript::CheckUserType(L, index, dmScript::SCRIPT_INSTANCE_TYPE_RENDER, "You can only access render.* functions and values from a render script instance (.render_script file)");
+        return AsRenderScriptInstance(userdata);
     }
 
     static RenderScriptInstance* RenderScriptInstance_Check(lua_State *L)
@@ -728,16 +734,6 @@ namespace dmRender
         return 0;
     }
 
-    static int RenderScriptInstanceGetURL(lua_State* L)
-    {
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
-        dmMessage::URL url;
-        dmMessage::ResetURL(&url);
-        url.m_Socket = i->m_RenderContext->m_Socket;
-        dmScript::PushURL(L, url);
-        return 1;
-    }
-
     static int RenderScriptInstanceResolvePath(lua_State* L)
     {
         dmScript::PushHash(L, dmHashString64(luaL_checkstring(L, 2)));
@@ -746,7 +742,7 @@ namespace dmRender
 
     static int RenderScriptInstanceIsValid(lua_State* L)
     {
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushboolean(L, i != 0x0 && i->m_RenderContext != 0x0);
         return 1;
     }
@@ -757,7 +753,7 @@ namespace dmRender
 
         const int self_index = 1;
 
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, self_index);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, self_index));
         lua_pushnumber(L, i ? i->m_ContextTableReference : LUA_NOREF);
 
         return 1;
@@ -767,7 +763,7 @@ namespace dmRender
     {
         DM_LUA_STACK_CHECK(L, 1);
 
-        RenderScriptInstance* i = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* i = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushnumber(L, i ? i->m_RenderScriptDataReference : LUA_NOREF);
 
         return 1;
@@ -775,7 +771,7 @@ namespace dmRender
 
     static int RenderScriptGetUniqueScriptId(lua_State* L)
     {
-        RenderScriptInstance* inst = (RenderScriptInstance*)lua_touserdata(L, 1);
+        RenderScriptInstance* inst = AsRenderScriptInstance(lua_touserdata(L, 1));
         lua_pushinteger(L, (lua_Integer)inst->m_UniqueScriptId);
         return 1;
     }
@@ -790,7 +786,6 @@ namespace dmRender
         {"__tostring",                                  RenderScriptInstance_tostring},
         {"__index",                                     RenderScriptInstance_index},
         {"__newindex",                                  RenderScriptInstance_newindex},
-        {dmScript::META_TABLE_GET_URL,                  RenderScriptInstanceGetURL},
         {dmScript::META_TABLE_RESOLVE_PATH,             RenderScriptInstanceResolvePath},
         {dmScript::META_TABLE_IS_VALID,                 RenderScriptInstanceIsValid},
         {dmScript::META_GET_INSTANCE_CONTEXT_TABLE_REF, RenderScriptGetInstanceContextTableRef},
@@ -979,7 +974,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1028,7 +1023,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1061,7 +1056,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1412,7 +1407,7 @@ namespace dmRender
                 return luaL_error(L, "Render resource is not a render target");
             }
 
-            return render_resource->m_Resource;
+            return render_resource->GetHandle();
         }
         return luaL_error(L, "Invalid render target.");
     }
@@ -1561,7 +1556,7 @@ namespace dmRender
         }
         else
         {
-            return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+            return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1700,7 +1695,7 @@ namespace dmRender
                 return DM_LUA_ERROR("Render resource is not a render target");
             }
 
-            asset_handle = (dmGraphics::HRenderTarget) render_resource->m_Resource;
+            asset_handle = render_resource->GetHandle();
             asset_type   = dmGraphics::ASSET_TYPE_RENDER_TARGET;
         }
         else
@@ -1747,7 +1742,7 @@ namespace dmRender
             }
             else
             {
-                return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+                return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
 
@@ -1795,7 +1790,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -1877,8 +1872,8 @@ namespace dmRender
     }
 
     /*# clears the active render target
-     * Clear buffers in the currently enabled render target with specified value. If the render target has been created with multiple
-     * color attachments, all buffers will be cleared with the same value.
+     * Clear the specified buffers in the current render target. The color supplied for
+     * `graphics.BUFFER_TYPE_COLOR0_BIT` applies to all color attachments.
      *
      * @name render.clear
      * @param buffers [type:table<graphics.BUFFER_TYPE, number|vector4>] table with keys specifying which buffers to clear and values set to clear values. Available keys are:
@@ -1917,6 +1912,8 @@ namespace dmRender
 
             if (buffer_type == dmGraphics::BUFFER_TYPE_COLOR0_BIT)
             {
+                // Lua supplies one clear color for all attachments. Native clears use one bit per attachment.
+                flags |= dmGraphics::BUFFER_TYPE_COLOR1_BIT | dmGraphics::BUFFER_TYPE_COLOR2_BIT | dmGraphics::BUFFER_TYPE_COLOR3_BIT;
                 color = *dmScript::CheckVector4(L, -1);
             }
             else if (buffer_type == dmGraphics::BUFFER_TYPE_DEPTH_BIT)
@@ -1952,7 +1949,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2077,7 +2074,7 @@ namespace dmRender
         {
             lua_pop(L, 2);
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# draws all 3d debug graphics
@@ -2130,7 +2127,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# sets the view matrix
@@ -2173,7 +2170,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# sets the projection matrix
@@ -2198,7 +2195,7 @@ namespace dmRender
         {
             return 0;
         }
-        return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+        return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
 
@@ -2302,7 +2299,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2375,7 +2372,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2424,7 +2421,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2458,7 +2455,7 @@ namespace dmRender
             bool alpha = lua_toboolean(L, 4) != 0;
             if (!InsertCommand(i, Command(COMMAND_TYPE_SET_COLOR_MASK, (uint64_t)red, (uint64_t)green, (uint64_t)blue, (uint64_t)alpha)))
             {
-                return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+                return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -2494,7 +2491,7 @@ namespace dmRender
             bool mask = lua_toboolean(L, 1) != 0;
             if (!InsertCommand(i, Command(COMMAND_TYPE_SET_DEPTH_MASK, (uint64_t)mask)))
             {
-                return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+                return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -2537,7 +2534,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2583,7 +2580,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2644,7 +2641,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2708,7 +2705,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2748,7 +2745,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2799,7 +2796,7 @@ namespace dmRender
         }
         else
         {
-            return luaL_error(L, "Command buffer is full (%d).", i->m_CommandCapacity);
+            return luaL_error(L, "Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -2994,7 +2991,7 @@ namespace dmRender
             }
             else
             {
-                return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+                return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
             }
         }
         else
@@ -3030,7 +3027,7 @@ namespace dmRender
         }
         else
         {
-            return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+            return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
         }
     }
 
@@ -3099,7 +3096,7 @@ namespace dmRender
         {
             return 0;
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
 #define CHECK_COMPUTE_SUPPORT(render_script_instance) \
@@ -3155,7 +3152,7 @@ namespace dmRender
         {
             return 0;
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 
     /*# dispatches the currently enabled compute program
@@ -3236,7 +3233,7 @@ namespace dmRender
         {
             lua_pop(L, 2);
         }
-        return DM_LUA_ERROR("Command buffer is full (%d).", i->m_CommandCapacity);
+        return DM_LUA_ERROR("Command buffer is full (%d). Increase the capacity with graphics.max_render_commands", i->m_CommandCapacity);
     }
 #undef CHECK_COMPUTE_SUPPORT
 
@@ -3355,7 +3352,7 @@ namespace dmRender
 
         RENDER_SCRIPT_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT, RenderScript_methods, RenderScript_meta);
 
-        RENDER_SCRIPT_INSTANCE_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT_INSTANCE, RenderScriptInstance_methods, RenderScriptInstance_meta);
+        dmScript::RegisterUserType(L, dmScript::SCRIPT_INSTANCE_NAME_RENDER, RenderScriptInstance_methods, RenderScriptInstance_meta);
 
         RENDER_SCRIPT_CONSTANTBUFFER_TYPE_HASH = dmScript::RegisterUserType(L, RENDER_SCRIPT_CONSTANTBUFFER, RenderScriptConstantBuffer_methods, RenderScriptConstantBuffer_meta);
 
@@ -3536,6 +3533,7 @@ bail:
     static void ResetRenderScriptInstance(HRenderScriptInstance render_script_instance)
     {
         memset(render_script_instance, 0, sizeof(RenderScriptInstance));
+        render_script_instance->m_ScriptInstance.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_RENDER;
         render_script_instance->m_InstanceReference = LUA_NOREF;
         render_script_instance->m_RenderScriptDataReference = LUA_NOREF;
         render_script_instance->m_ContextTableReference = LUA_NOREF;
@@ -3555,6 +3553,9 @@ bail:
         i->m_RenderScript = render_script;
         i->m_ScriptWorld = render_context->m_Recording.m_ScriptWorld;
         i->m_RenderContext = render_context;
+        dmMessage::URL url;
+        url.m_Socket = render_context->m_Socket;
+        dmScript::SetURL(&i->m_ScriptInstance, url);
         i->m_CommandCapacity = render_context->m_Recording.m_RenderScriptContext.m_CommandBufferSize;
         i->m_RenderResources.SetCapacity(16, 8);
 
@@ -3567,7 +3568,7 @@ bail:
         lua_newtable(L);
         i->m_ContextTableReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
 
-        luaL_getmetatable(L, RENDER_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_RENDER);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);
@@ -3614,7 +3615,7 @@ bail:
         render_script_instance->m_RenderScript = render_script;
     }
 
-    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance render_script_instance, const char* name, uint64_t resource, RenderResourceType type)
+    static void AddRenderScriptBinding(HRenderScriptInstance render_script_instance, const char* name, const RenderResource& binding)
     {
         if (render_script_instance->m_RenderResources.Full())
         {
@@ -3622,15 +3623,74 @@ bail:
             render_script_instance->m_RenderResources.SetCapacity(2 * new_capacity, new_capacity);
         }
 
-        RenderResource res = {};
-        res.m_Resource     = resource;
-        res.m_Type         = type;
-        render_script_instance->m_RenderResources.Put(dmHashString64(name), res);
+        render_script_instance->m_RenderResources.Put(dmHashString64(name), binding);
+    }
+
+    void AddRenderScriptInstanceRenderResource(HRenderScriptInstance instance, const char* name, uint64_t resource, RenderResourceType type)
+    {
+        RenderResource binding = {};
+        binding.m_Resource = resource;
+        binding.m_Type = type;
+        AddRenderScriptBinding(instance, name, binding);
+    }
+
+    void AddRenderScriptInstanceRenderTarget(HRenderScriptInstance instance, const char* name, const dmGraphics::HRenderTarget* target)
+    {
+        RenderResource binding = {};
+        binding.m_RenderTarget = target;
+        binding.m_Type = RENDER_RESOURCE_TYPE_RENDER_TARGET;
+        AddRenderScriptBinding(instance, name, binding);
     }
 
     void ClearRenderScriptInstanceRenderResources(HRenderScriptInstance render_script_instance)
     {
         render_script_instance->m_RenderResources.Clear();
+    }
+
+    static void RefreshRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t previous_resource,
+                                              const dmGraphics::HTexture* previous_textures, const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        // Reload currently updates renderer bindings directly on the game thread.
+        // This is only safe inline, where that thread owns both game and rendering.
+        // Threaded reloads must route these updates to the render owner first.
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_GAME));
+        assert(IsRenderExecutionOwner(context->m_Execution, EXECUTION_OWNER_RENDER));
+        if (type == RENDER_RESOURCE_TYPE_MATERIAL && (uint64_t)context->m_Material == previous_resource)
+        {
+            context->m_Material = 0;
+        }
+        else if (type == RENDER_RESOURCE_TYPE_COMPUTE && (uint64_t)context->m_ComputeProgram == previous_resource)
+        {
+            context->m_ComputeProgram = 0;
+        }
+
+        for (uint32_t i = 0; i < context->m_TextureBindTable.Size(); ++i)
+        {
+            TextureBinding& texture_binding = context->m_TextureBindTable[i];
+            for (uint32_t j = 0; j < texture_count; ++j)
+            {
+                if (previous_textures[j] && texture_binding.m_Texture == previous_textures[j])
+                {
+                    texture_binding.m_Texture = textures ? textures[j] : 0;
+                    if (!texture_binding.m_Texture)
+                    {
+                        texture_binding.m_Samplerhash = 0;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    void RefreshRenderTargetTextureBindings(HRenderContext context, const dmGraphics::HTexture* previous, const dmGraphics::HTexture* textures, uint32_t count)
+    {
+        RefreshRenderResourceBindings(context, RENDER_RESOURCE_TYPE_RENDER_TARGET, 0, previous, textures, count);
+    }
+
+    void ClearRenderResourceBindings(HRenderContext context, RenderResourceType type, uint64_t resource,
+                                     const dmGraphics::HTexture* textures, uint32_t texture_count)
+    {
+        RefreshRenderResourceBindings(context, type, resource, textures, 0, texture_count);
     }
 
     RenderScriptResult RunScript(HRenderScriptInstance script_instance, RenderScriptFunction script_function, void* args)
@@ -3796,7 +3856,32 @@ bail:
         context.m_Instance = instance;
         context.m_Result = RENDER_SCRIPT_RESULT_OK;
         dmMessage::Dispatch(instance->m_RenderContext->m_Socket, DispatchCallback, (void*)&context);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            // No update follows while the surface is unavailable, so release message command storage here.
+            ClearRenderScriptCommands(instance);
+            if (instance->m_ScratchFrame)
+            {
+                ResetRenderFrame(instance->m_ScratchFrame);
+            }
+        }
+
         return context.m_Result;
+    }
+
+    void UpdateRenderScriptTimers(HRenderScriptInstance instance, float dt)
+    {
+        const HRenderCamera previous_camera = instance->m_SelectedRenderCamera;
+        const bool previous_use_frustum = instance->m_SelectedCameraUseFrustum;
+        dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
+        instance->m_SelectedRenderCamera = previous_camera;
+        instance->m_SelectedCameraUseFrustum = previous_use_frustum;
+        ClearRenderScriptCommands(instance);
+        if (instance->m_ScratchFrame)
+        {
+            ResetRenderFrame(instance->m_ScratchFrame);
+        }
     }
 
     RenderScriptResult UpdateRenderScriptInstance(HRenderScriptInstance instance, float dt)
@@ -3817,6 +3902,13 @@ bail:
             return RENDER_SCRIPT_RESULT_FAILED;
         }
 
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        if (dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
+        {
+            ResetRenderFrame(frame);
+            return RENDER_SCRIPT_RESULT_OK;
+        }
+
         const RenderFrameView& view = *GetRenderFrameView(frame);
         ConsumeRenderCommands(instance->m_RenderContext, view);
         // Keep a borrowed diagnostic view until the next recording/discard boundary.
@@ -3833,6 +3925,13 @@ bail:
         return RENDER_SCRIPT_RESULT_OK;
     }
 
+    void SetRenderScriptInstanceResourceCapture(HRenderScriptInstance instance, FRenderScriptResourceCapture capture, void* context, void* resource)
+    {
+        instance->m_CaptureResources = capture;
+        instance->m_ResourceCaptureContext = context;
+        instance->m_ResourceOwner = resource;
+    }
+
     RenderFrameResult RecordRenderScriptInstance(HRenderScriptInstance instance, float dt, HRenderFrameStorage frame)
     {
         DM_PROFILE("RecordRSI");
@@ -3845,8 +3944,29 @@ bail:
         }
         instance->m_RecordingFrame = frame;
 
+        // Retain the complete declared resource set, including bindings inherited
+        // from earlier updates and render-target attachment aliases. Scratch is
+        // consumed synchronously by its owner; retaining that owner in its own
+        // scratch storage would create a self-reference cycle.
+        if (instance->m_CaptureResources && frame != instance->m_ScratchFrame)
+        {
+            RenderFrameResult result = instance->m_CaptureResources(instance->m_ResourceCaptureContext, instance->m_ResourceOwner, frame);
+            if (result != RENDER_FRAME_OK)
+            {
+                ClearRenderScriptCommands(instance);
+                return FailRenderFrame(frame, result);
+            }
+        }
+
         dmScript::UpdateScriptWorld(instance->m_ScriptWorld, dt);
-        RenderScriptResult script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        dmGraphics::HContext graphics_context = instance->m_RenderContext->m_GraphicsContext;
+        RenderScriptResult script_result = RENDER_SCRIPT_RESULT_OK;
+        // A render timer can invalidate the surface before the update callback runs.
+        if (dmGraphics::GetWindowWidth(graphics_context) != 0 && dmGraphics::GetWindowHeight(graphics_context) != 0)
+        {
+            script_result = RunScript(instance, RENDER_SCRIPT_FUNCTION_UPDATE, (void*)&dt);
+        }
+
         RenderFrameResult result = instance->m_RecordingResult;
         if (script_result == RENDER_SCRIPT_RESULT_FAILED)
         {
@@ -3856,7 +3976,8 @@ bail:
         {
             result = TrimRenderFrameTable(frame, instance->m_CommandTable, instance->m_CommandBuffer.Size());
         }
-        if (result != RENDER_FRAME_OK)
+
+        if (result != RENDER_FRAME_OK || dmGraphics::GetWindowWidth(graphics_context) == 0 || dmGraphics::GetWindowHeight(graphics_context) == 0)
         {
             // A rejected snapshot cannot change selection inherited by the next frame.
             instance->m_SelectedRenderCamera = previous_camera;

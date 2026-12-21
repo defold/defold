@@ -107,8 +107,8 @@ public class BobTempDirectoryTest {
                 System.getProperty("java.class.path"),
                 UnclosedDirectoryProcess.class.getName(),
                 rootPathFile.getAbsolutePath())
-                .redirectErrorStream(true)
-                .start();
+                    .redirectErrorStream(true)
+                    .start();
 
         String processOutput = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         int exitCode = process.waitFor();

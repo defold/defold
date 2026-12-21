@@ -41,7 +41,7 @@ import java.io.OutputStream;
 public class ComputeBuilder extends ProtoBuilder<ComputeDesc.Builder> {
 
     private static void buildSamplers(ComputeDesc.Builder computeBuilder) throws CompileExceptionError {
-        for (int i=0; i < computeBuilder.getSamplersCount(); i++) {
+        for (int i = 0; i < computeBuilder.getSamplersCount(); i++) {
             MaterialDesc.Sampler sampler = computeBuilder.getSamplers(i);
             computeBuilder.setSamplers(i, GraphicsUtil.buildSampler(sampler));
         }
@@ -66,9 +66,9 @@ public class ComputeBuilder extends ProtoBuilder<ComputeDesc.Builder> {
         shaderResourceOut.setContent(modules.toByteArray());
 
         Task.TaskBuilder computeTaskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
         createSubTask(shaderResourceOut, computeTaskBuilder);
 
@@ -102,7 +102,8 @@ public class ComputeBuilder extends ProtoBuilder<ComputeDesc.Builder> {
         String nameSpc = args[1];
         String pathOut = args[2];
 
-        try (Reader reader = new BufferedReader(new FileReader(pathIn)); OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
+        try (Reader reader = new BufferedReader(new FileReader(pathIn));
+        OutputStream output = new BufferedOutputStream(new FileOutputStream(pathOut))) {
             ComputeDesc.Builder computeBuilder = ComputeDesc.newBuilder();
             TextFormat.merge(reader, computeBuilder);
 

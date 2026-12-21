@@ -76,10 +76,10 @@ public class AtlasBuilder extends ProtoBuilder<Atlas.Builder> {
         Atlas atlas = builder.build();
 
         TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()))
-                .addOutput(input.changeExt(".texturec"));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()))
+                    .addOutput(input.changeExt(".texturec"));
 
         AtlasUtil.PathTransformer transformer = AtlasUtil.createPathTransformer(project, atlas.getRenamePatterns());
         for (AtlasImage image : AtlasUtil.collectImages(input, atlas, transformer)) {
@@ -94,22 +94,21 @@ public class AtlasBuilder extends ProtoBuilder<Atlas.Builder> {
     @Override
     public void build(Task task) throws CompileExceptionError, IOException {
         Atlas.Builder builder = getSrcBuilder(task.firstInput());
-        TextureSetResult result            = AtlasUtil.generateTextureSet(this.project, task.firstInput(), builder);
+        TextureSetResult result = AtlasUtil.generateTextureSet(this.project, task.firstInput(), builder);
         TextureImage.Type textureImageType = getTexureType(builder);
 
-        String texturePath      = BuilderUtil.getRelativePath(project, task.output(1));
-        TextureSet textureSet   = result.builder.setPageCount(getPageCount(result.images, textureImageType))
-                                                .setTexture(texturePath)
-                                                .build();
+        String texturePath = BuilderUtil.getRelativePath(project, task.output(1));
+        TextureSet textureSet = result.builder.setPageCount(getPageCount(result.images, textureImageType))
+                    .setTexture(texturePath)
+                    .build();
 
         TextureProfile texProfile = TextureUtil.getTextureProfileByPath(task.lastInput(), task.input(0).getPath());
-        logger.fine("Compiling %s using profile %s", task.input(0).getPath(), texProfile!=null?texProfile.getName():"<none>");
+        logger.fine("Compiling %s using profile %s", task.input(0).getPath(), texProfile != null ? texProfile.getName() : "<none>");
 
         boolean compress = project.option("texture-compression", "false").equals("true");
         TextureGenerator.GenerateResult generateResult = null;
         try {
             generateResult = TextureUtil.createMultiPageTexture(result.images, textureImageType, texProfile, compress);
-
         } catch (TextureGeneratorException e) {
             throw new CompileExceptionError(task.input(0), -1, e.getMessage(), e);
         }
@@ -129,14 +128,14 @@ public class AtlasBuilder extends ProtoBuilder<Atlas.Builder> {
         TextureCompression.registerCompressor(new TextureCompressorBasisU());
         TextureCompression.registerCompressor(new TextureCompressorASTC());
 
-        String atlasInPath       = args[0];
+        String atlasInPath = args[0];
         String textureSetOutPath = args[1];
-        String textureOutPath    = args[2];
-        String baseDir           = args[3];
+        String textureOutPath = args[2];
+        String baseDir = args[3];
 
-        final File inFile           = new File(atlasInPath);
+        final File inFile = new File(atlasInPath);
         FileInputStream inputStream = new FileInputStream(inFile);
-        InputStreamReader reader    = new InputStreamReader(inputStream);
+        InputStreamReader reader = new InputStreamReader(inputStream);
 
         Atlas.Builder builder = Atlas.newBuilder();
         TextFormat.merge(reader, builder);
@@ -148,13 +147,13 @@ public class AtlasBuilder extends ProtoBuilder<Atlas.Builder> {
         TextureSetResult result = AtlasUtil.generateTextureSet(atlas, path -> baseDir + path);
 
         Path basedirAbsolutePath = Paths.get(baseDir).toAbsolutePath();
-        Path textureProjectPath  = Paths.get(inFile.getAbsolutePath().replace(".atlas", ".texturec"));
+        Path textureProjectPath = Paths.get(inFile.getAbsolutePath().replace(".atlas", ".texturec"));
         Path textureRelativePath = basedirAbsolutePath.relativize(textureProjectPath);
-        String textureProjectStr = "/" + textureRelativePath.toString().replace("\\","/");
+        String textureProjectStr = "/" + textureRelativePath.toString().replace("\\", "/");
 
         TextureSet textureSet = result.builder.setPageCount(getPageCount(result.images, textureImageType))
-                                        .setTexture(textureProjectStr)
-                                        .build();
+                    .setTexture(textureProjectStr)
+                    .build();
         TextureGenerator.GenerateResult generateResult = TextureUtil.createMultiPageTexture(result.images, textureImageType, null, false);
 
         FileOutputStream textureSetOutStream = new FileOutputStream(textureSetOutPath);

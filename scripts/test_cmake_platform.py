@@ -534,12 +534,14 @@ endforeach()
         cli = 'run_test_font_images_python'
         viewer = 'run_test_fontviewer_color'
         images = 'generate_font_test_images'
+        effects = 'run_test_font_effects'
         cases = (
-            ('x86_64-win32', '0', set(), set()),
+            ('x86_64-win32', '0', generators | {'fontviewer'}, {cli, viewer, images, effects}),
+            ('x86_64-win32', '1', {generator, 'fontviewer'}, {cli, viewer, effects}),
             ('arm64-macos', '0', set(), set()),
-            ('x86_64-linux', '1', {generator, 'fontviewer'}, {cli, viewer}),
-            ('arm64-linux', '0', generators, {cli, images}),
-            ('x86_64-linux', '0', generators | {'fontviewer'}, {cli, viewer, images}),
+            ('x86_64-linux', '1', {generator, 'fontviewer'}, {cli, viewer, effects}),
+            ('arm64-linux', '0', generators, {cli, images, effects}),
+            ('x86_64-linux', '0', generators | {'fontviewer'}, {cli, viewer, images, effects}),
         )
         for platform, skip_images, expected_tools, expected_checks in cases:
             with self.subTest(platform=platform, skip_images=skip_images), tempfile.TemporaryDirectory() as directory:
@@ -563,6 +565,9 @@ file(WRITE "${CMAKE_BINARY_DIR}/fontc.cpp" "")
 add_library(fontc_shared SHARED "${CMAKE_BINARY_DIR}/fontc.cpp")
 add_library(basis_transcoder INTERFACE)
 add_library(defold_sdk INTERFACE)
+if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+  add_library(graphics_dx12_warp OBJECT "${CMAKE_BINARY_DIR}/fontc.cpp")
+endif()
 add_custom_target(build_tests)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
@@ -581,14 +586,23 @@ add_subdirectory("${DEFOLD_HOME}/engine/font/src/test" font-tests)
                 self.assertEqual(expected_tools, built_tools('run_tests'))
                 manifest = json.loads(next(build.glob('defold_run_tests_*.json')).read_text())
                 scheduled_checks = {test['name'] for test in manifest}
-                self.assertEqual(expected_checks, scheduled_checks & {cli, viewer, images})
+                self.assertEqual(expected_checks, scheduled_checks & {cli, viewer, images, effects})
                 self.assertIn('run_test_font', scheduled_checks)
 
+                commands = subprocess.check_output(['ninja', '-t', 'commands', images], cwd=build, text=True)
+                exports = (build / 'font-tests/font_image_generated/exports.cpp').read_text()
                 if platform == 'x86_64-win32':
+                    self.assertIn('GraphicsAdapterDX12', exports)
+                    self.assertIn('--language HLSL_60', commands)
+                    self.assertIn('graphics_dx12_warp.dir', commands)
                     self.assertEqual({generator}, built_tools(cli))
                     self.assertEqual(generators, built_tools(images))
                     self.assertEqual({'fontviewer'}, built_tools(viewer))
                     self.assertEqual(benchmarks, built_tools(*sorted(benchmarks)))
+                else:
+                    self.assertIn('--language GLSL_SM330', commands)
+                    self.assertIn('GraphicsAdapterOpenGL', exports)
+                    self.assertNotIn('graphics_dx12_warp.dir', commands)
 
     # Host tools must compile and link for their own macOS minimum, even when the engine targets a newer OS.
     def test_macos_deployment_target_override(self):

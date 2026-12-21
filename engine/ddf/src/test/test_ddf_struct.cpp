@@ -105,6 +105,30 @@ void TestStructNested(const char* msg, uint32_t msg_size)
     dmStructDDF::Struct::FieldsEntry* field_name_2 = FindEntry(&user2->m_Value->m_Kind.m_Struct, "name");
     ASSERT_STREQ("Mr.X", field_name_2->m_Value->m_Kind.m_String);
 
+    // A pointer-backed map value must remain valid after moving an offset-loaded message.
+    dmStructDDF::Struct* offset_message = 0;
+    uint32_t loaded_size = 0;
+    e = dmDDF::LoadMessage(msg, msg_size, &dmStructDDF_Struct_DESCRIPTOR,
+                           (void**)&offset_message, dmDDF::OPTION_OFFSET_POINTERS, &loaded_size);
+    ASSERT_EQ(dmDDF::RESULT_OK, e);
+    ASSERT_LE(loaded_size, 1024u);
+    char DM_ALIGNED(16) moved[1024];
+    const dmStructDDF::Struct::FieldsEntry* offset_entries =
+        (const dmStructDDF::Struct::FieldsEntry*)((char*)offset_message + (uintptr_t)offset_message->m_Fields.m_Data);
+    ASSERT_EQ(1u, offset_message->m_Fields.m_Count);
+    ASSERT_LT((uintptr_t)offset_entries[0].m_Value, loaded_size);
+    memcpy(moved, offset_message, loaded_size);
+    dmDDF::FreeMessage(offset_message);
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::ResolvePointers(&dmStructDDF_Struct_DESCRIPTOR, moved));
+    dmStructDDF::Struct::FieldsEntry* moved_user = FindEntry((dmStructDDF::Struct*)moved, "user");
+    ASSERT_NE((void*)0, moved_user);
+    dmStructDDF::Struct::FieldsEntry* moved_id = FindEntry(&moved_user->m_Value->m_Kind.m_Struct, "id");
+    ASSERT_NE((void*)0, moved_id);
+    ASSERT_NEAR(123.0, moved_id->m_Value->m_Kind.m_Number, 0.001);
+    dmStructDDF::Struct::FieldsEntry* moved_name = FindEntry(&moved_user->m_Value->m_Kind.m_Struct, "name");
+    ASSERT_NE((void*)0, moved_name);
+    ASSERT_STREQ("Mr.X", moved_name->m_Value->m_Kind.m_String);
+
     dmDDF::FreeMessage(message);
     dmDDF::FreeMessage(saved_message);
 }

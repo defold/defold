@@ -79,25 +79,24 @@ public class ZipMountPointTest {
 
     @Test
     public void testWalkerWithSubdir() throws Exception {
-    	
-    	// Mount a library zip that "incorrectly" has a subdir before its game.project
+
+        // Mount a library zip that "incorrectly" has a subdir before its game.project
         ZipMountPoint mp = new ZipMountPoint(null, Library.readArchive(Paths.get(testLibs.getServerLocation(), "test_lib3.zip")));
-    	mp.mount();
+        mp.mount();
         FileSystemWalker walker = new FileSystemWalker();
         Collection<String> results = new ArrayList<String>();
         mp.walk(".", walker, results);
         mp.unmount();
-        
+
         // Should result in paths without subdir
         assertEquals(1, results.size());
         assertTrue(results.contains("test_lib3/file3.in"));
-        
     }
 
     @Test
     public void testWalkerWithSubdir2() throws Exception {
         ZipMountPoint mp = new ZipMountPoint(null, Library.readArchive(Paths.get(testLibs.getServerLocation(), "test_lib4.zip")));
-    	mp.mount();
+        mp.mount();
         FileSystemWalker walker = new FileSystemWalker();
         Collection<String> results = new ArrayList<String>();
         mp.walk(".", walker, results);

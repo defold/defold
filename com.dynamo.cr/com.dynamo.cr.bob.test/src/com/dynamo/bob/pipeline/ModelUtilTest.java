@@ -94,13 +94,12 @@ public class ModelUtilTest {
     }
 
     private void assertV(Tuple3d expected, Tuple3d actual) {
-        if ((expected.x - actual.x) > EPSILON ||
-            (expected.y - actual.y) > EPSILON ||
-            (expected.z - actual.z) > EPSILON )
-        {
+        if ((expected.x - actual.x) > EPSILON
+                || (expected.y - actual.y) > EPSILON
+                || (expected.z - actual.z) > EPSILON) {
             System.err.printf("Expected: %f, %f, %f  but got %f, %f, %f\n",
-                expected.x, expected.y, expected.z,
-                actual.x, actual.y, actual.z);
+                    expected.x, expected.y, expected.z,
+                    actual.x, actual.y, actual.z);
         }
         assertEquals(expected.x, actual.x, EPSILON);
         assertEquals(expected.y, actual.y, EPSILON);
@@ -108,14 +107,13 @@ public class ModelUtilTest {
     }
 
     private void assertV(Tuple4d expected, Tuple4d actual) {
-        if ((expected.x - actual.x) > EPSILON ||
-            (expected.y - actual.y) > EPSILON ||
-            (expected.z - actual.z) > EPSILON ||
-            (expected.w - actual.w) > EPSILON )
-        {
+        if ((expected.x - actual.x) > EPSILON
+                || (expected.y - actual.y) > EPSILON
+                || (expected.z - actual.z) > EPSILON
+                || (expected.w - actual.w) > EPSILON) {
             System.err.printf("Expected: %f, %f, %f, %f  but got %f, %f, %f, %f\n",
-                expected.x, expected.y, expected.z, expected.w,
-                actual.x, actual.y, actual.z, actual.w);
+                    expected.x, expected.y, expected.z, expected.w,
+                    actual.x, actual.y, actual.z, actual.w);
         }
 
         assertEquals(expected.x, actual.x, EPSILON);
@@ -142,11 +140,11 @@ public class ModelUtilTest {
         Modelimporter.Mesh mesh = new Modelimporter.Mesh();
         mesh.name = "morph_texture_test";
         mesh.positions = new float[] {
-                0.0f, 0.0f, 0.0f,
-                1.0f, 0.0f, 0.0f,
-                0.0f, 1.0f, 0.0f,
-                1.0f, 1.0f, 0.0f,
-                2.0f, 1.0f, 0.0f,
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f,
+            1.0f, 1.0f, 0.0f,
+            2.0f, 1.0f, 0.0f,
         };
         mesh.vertexCount = 5;
         mesh.indices = new int[] { 0, 1, 2, 2, 1, 3 };
@@ -188,7 +186,7 @@ public class ModelUtilTest {
      */
     private void assertAnimationRotation(Rig.AnimationTrack track, int keyframe, Quat4d expectedRotation) {
         int i = keyframe * 4;
-        Quat4d actualRotation = new Quat4d(track.getRotations(i), track.getRotations(i+1), track.getRotations(i+2), track.getRotations(i+3));
+        Quat4d actualRotation = new Quat4d(track.getRotations(i), track.getRotations(i + 1), track.getRotations(i + 2), track.getRotations(i + 3));
         assertV(expectedRotation, actualRotation);
     }
 
@@ -197,7 +195,7 @@ public class ModelUtilTest {
      */
     private void assertAnimationPosition(Rig.AnimationTrack track, int keyframe, Vector3d expectedPosition) {
         int i = keyframe * 3;
-        Vector3d actualPosition = new Vector3d(track.getPositions(i), track.getPositions(i+1), track.getPositions(i+2));
+        Vector3d actualPosition = new Vector3d(track.getPositions(i), track.getPositions(i + 1), track.getPositions(i + 2));
         assertV(expectedPosition, actualPosition);
     }
 
@@ -206,7 +204,7 @@ public class ModelUtilTest {
      */
     private void assertAnimationScale(Rig.AnimationTrack track, int keyframe, Vector3d expectedScale) {
         int i = keyframe * 3;
-        Vector3d actualScale = new Vector3d(track.getScale(i), track.getScale(i+1), track.getScale(i+2));
+        Vector3d actualScale = new Vector3d(track.getScale(i), track.getScale(i + 1), track.getScale(i + 2));
         assertV(expectedScale, actualScale);
     }
 
@@ -220,9 +218,9 @@ public class ModelUtilTest {
             float y = track.getPositions(1);
             float z = track.getPositions(2);
             for (int i = 3; i < posCount; i += 3) {
-                assertEquals(x, track.getPositions(i+0), EPSILON);
-                assertEquals(y, track.getPositions(i+1), EPSILON);
-                assertEquals(z, track.getPositions(i+2), EPSILON);
+                assertEquals(x, track.getPositions(i + 0), EPSILON);
+                assertEquals(y, track.getPositions(i + 1), EPSILON);
+                assertEquals(z, track.getPositions(i + 2), EPSILON);
             }
         } else {
             assertEquals(0, track.getPositionsCount());
@@ -234,9 +232,9 @@ public class ModelUtilTest {
             float z = track.getScale(2);
             int scaleCount = track.getScaleCount();
             for (int i = 3; i < scaleCount; i += 3) {
-                assertEquals(x, track.getScale(i+0), EPSILON);
-                assertEquals(y, track.getScale(i+1), EPSILON);
-                assertEquals(z, track.getScale(i+2), EPSILON);
+                assertEquals(x, track.getScale(i + 0), EPSILON);
+                assertEquals(y, track.getScale(i + 1), EPSILON);
+                assertEquals(z, track.getScale(i + 2), EPSILON);
             }
         } else {
             assertEquals(0, track.getScaleCount());
@@ -258,7 +256,7 @@ public class ModelUtilTest {
         for (int axis = 0; axis < 3; ++axis) {
             double lastVal = track.getRotations(axis);
             for (int i = 1; i < keyframeCount; i++) {
-                double val = track.getRotations(i*4+axis);
+                double val = track.getRotations(i * 4 + axis);
                 double diff = val - lastVal;
                 double diffNrm = diff;
                 if ((Math.abs(diff) - EPSILON) > 0.0) {
@@ -275,7 +273,7 @@ public class ModelUtilTest {
         return ModelUtil.loadScene(getClass().getResourceAsStream(path), path, new Modelimporter.Options(), new ModelImporterJni.FileDataResolver(cwd));
     }
 
-   Modelimporter.Scene loadSceneNoException(String path) {
+    Modelimporter.Scene loadSceneNoException(String path) {
         try {
             return loadScene(path);
         } catch (IOException e) {
@@ -550,12 +548,11 @@ public class ModelUtilTest {
     }
 
     private Modelimporter.Scene loadBuiltScene(String path,
-                                         Rig.MeshSet.Builder meshSetBuilder,
-                                         Rig.AnimationSet.Builder animSetBuilder,
-                                         Rig.Skeleton.Builder skeletonBuilder) throws LoaderException {
+            Rig.MeshSet.Builder meshSetBuilder,
+            Rig.AnimationSet.Builder animSetBuilder,
+            Rig.Skeleton.Builder skeletonBuilder) throws LoaderException {
         Modelimporter.Scene scene = loadSceneNoException(path);
-        if (scene != null)
-        {
+        if (scene != null) {
             ModelUtil.loadModels(scene, meshSetBuilder, 0, 0, null);
             ModelUtil.loadSkeleton(scene, skeletonBuilder);
 
@@ -566,14 +563,14 @@ public class ModelUtilTest {
     }
 
     private Modelimporter.Scene loadBuiltScene(String path,
-                                         Rig.MeshSet.Builder meshSetBuilder) throws LoaderException {
+            Rig.MeshSet.Builder meshSetBuilder) throws LoaderException {
         Modelimporter.Scene scene = loadSceneNoException(path);
         ModelUtil.loadModels(scene, meshSetBuilder, 0, 0, null);
         return scene;
     }
 
     private Modelimporter.Scene loadBuiltScene(String path,
-                                         Rig.Skeleton.Builder skeletonBuilder) {
+            Rig.Skeleton.Builder skeletonBuilder) {
         Modelimporter.Scene scene = loadSceneNoException(path);
         ModelUtil.loadSkeleton(scene, skeletonBuilder);
         return scene;
@@ -604,10 +601,10 @@ public class ModelUtilTest {
         assertEquals(8, mesh.getTexcoord0Count());
         assertEquals(2, mesh.getNumTexcoord0Components());
 
-        assertVtx(mesh.getPositionsList(), 0, -1.0, 0.0,  1.0);
-        assertVtx(mesh.getPositionsList(), 1,  1.0, 0.0,  1.0);
+        assertVtx(mesh.getPositionsList(), 0, -1.0, 0.0, 1.0);
+        assertVtx(mesh.getPositionsList(), 1, 1.0, 0.0, 1.0);
         assertVtx(mesh.getPositionsList(), 2, -1.0, 0.0, -1.0);
-        assertVtx(mesh.getPositionsList(), 3,  1.0, 0.0, -1.0);
+        assertVtx(mesh.getPositionsList(), 3, 1.0, 0.0, -1.0);
 
         for (int i = 0; i < 4; ++i) {
             assertNrm(mesh.getNormalsList(), i, 0.0, 1.0, 0.0f);
@@ -689,8 +686,8 @@ public class ModelUtilTest {
 
         // Should have exactly 4 influences per vertex
         int vertCount = mesh.getPositionsCount() / 3;
-        assertEquals(vertCount*4, mesh.getBoneIndicesCount());
-        assertEquals(vertCount*4, mesh.getWeightsCount());
+        assertEquals(vertCount * 4, mesh.getBoneIndicesCount());
+        assertEquals(vertCount * 4, mesh.getWeightsCount());
 
         List<Integer> boneIndices = mesh.getBoneIndicesList();
         List<Float> boneWeights = mesh.getWeightsList();
@@ -701,33 +698,33 @@ public class ModelUtilTest {
         assertBone(skeletonBuilder.getBones(2), new Vector3d(0.0, 2.0, 0.0), new Quat4d(0.0, 0.0, 0.0, 1.0));
 
         // Test the max bone count is correct, should be 4 for this mesh, which is the highest indexed bone + 1 in any of the meshes in the mesh set
-        assertEquals(Collections.max(boneIndices).longValue(), meshSetBuilder.getMaxBoneCount()-1);
+        assertEquals(Collections.max(boneIndices).longValue(), meshSetBuilder.getMaxBoneCount() - 1);
 
         int v = 0;
-        assertVertBone(new Point4i(2, 1, 0, 0), boneIndices.subList(v*4, v*4+4));
-        assertVertWeight(new Vector4f(0.980107f, 0.019893f, 0.0f, 0.0f), boneWeights.subList(v*4, v*4+4));
+        assertVertBone(new Point4i(2, 1, 0, 0), boneIndices.subList(v * 4, v * 4 + 4));
+        assertVertWeight(new Vector4f(0.980107f, 0.019893f, 0.0f, 0.0f), boneWeights.subList(v * 4, v * 4 + 4));
 
         v = 38;
-        assertVertBone(new Point4i(1, 0, 2, 0), boneIndices.subList(v*4, v*4+4));
-        assertVertWeight(new Vector4f(0.637669f, 0.355733f, 0.006598f, 0.0f), boneWeights.subList(v*4, v*4+4));
+        assertVertBone(new Point4i(1, 0, 2, 0), boneIndices.subList(v * 4, v * 4 + 4));
+        assertVertWeight(new Vector4f(0.637669f, 0.355733f, 0.006598f, 0.0f), boneWeights.subList(v * 4, v * 4 + 4));
 
         v = 72;
-        assertVertBone(new Point4i(1, 2, 0, 0), boneIndices.subList(v*4, v*4+4));
-        assertVertWeight(new Vector4f(0.761502f, 0.185560f, 0.052938f, 0.0f), boneWeights.subList(v*4, v*4+4));
+        assertVertBone(new Point4i(1, 2, 0, 0), boneIndices.subList(v * 4, v * 4 + 4));
+        assertVertWeight(new Vector4f(0.761502f, 0.185560f, 0.052938f, 0.0f), boneWeights.subList(v * 4, v * 4 + 4));
     }
 
     @Test
     public void testSkeleton() {
 
-        String[] boneIds   = {"root", "Middle", "Top"};
-        String[] parentIds = {null,   "root", "Middle"};
+        String[] boneIds = {"root", "Middle", "Top"};
+        String[] parentIds = {null, "root", "Middle"};
 
         Rig.Skeleton.Builder skeletonBuilder = Rig.Skeleton.newBuilder();
         Modelimporter.Scene scene = loadBuiltScene("bend2bones.gltf", skeletonBuilder);
 
         List<Rig.Bone> bones = skeletonBuilder.getBonesList();
         assertEquals(boneIds.length, bones.size());
-        HashMap<String,Integer> idToIndex = new HashMap<String,Integer>();
+        HashMap<String, Integer> idToIndex = new HashMap<String, Integer>();
         for (int index = 0; index < boneIds.length; ++index) {
             idToIndex.put(boneIds[index], index);
         }
@@ -789,24 +786,21 @@ public class ModelUtilTest {
             // There should be no position or scale animation.
             assertAnimationSamePosScale(track);
 
-            int rotKeyframeCount = track.getRotationsCount()/4;
+            int rotKeyframeCount = track.getRotationsCount() / 4;
 
             if (track.getRotationsCount() > 0) {
                 if (boneId == boneId0) {
                     // The root bone isn't animated so it only has one key
                     assertEquals(4, track.getRotationsCount());
                     assertAnimationRotation(track, 0, rotIdentity);
-
                 } else if (boneId == boneId1) {
                     assertAnimationRotation(track, 0, rotIdentity);
-                    assertAnimationRotation(track, rotKeyframeCount/2, new Quat4d(0.0, 0.0, -0.706773, 0.707440));
-                    assertAnimationRotation(track, rotKeyframeCount-1, new Quat4d(0.0, 0.0, -0.706773, 0.707440));
-
+                    assertAnimationRotation(track, rotKeyframeCount / 2, new Quat4d(0.0, 0.0, -0.706773, 0.707440));
+                    assertAnimationRotation(track, rotKeyframeCount - 1, new Quat4d(0.0, 0.0, -0.706773, 0.707440));
                 } else if (boneId == boneId2) {
                     assertAnimationRotation(track, 0, rotIdentity);
                     assertAnimationRotation(track, 28, rotIdentity);
-                    assertAnimationRotation(track, rotKeyframeCount-1, new Quat4d(0.684243, -0.000646, -0.000000, 0.729254));
-
+                    assertAnimationRotation(track, rotKeyframeCount - 1, new Quat4d(0.684243, -0.000646, -0.000000, 0.729254));
                 } else {
                     fail("Animations on invalid bone index: " + boneId);
                 }
@@ -846,11 +840,10 @@ public class ModelUtilTest {
         float maxX = -1000000.0f;
         float maxY = -1000000.0f;
         float maxZ = -1000000.0f;
-        for (int i = 0; i < mesh.getPositionsCount()/3; ++i)
-        {
-            float x = mesh.getPositions(i*3+0);
-            float y = mesh.getPositions(i*3+1);
-            float z = mesh.getPositions(i*3+2);
+        for (int i = 0; i < mesh.getPositionsCount() / 3; ++i) {
+            float x = mesh.getPositions(i * 3 + 0);
+            float y = mesh.getPositions(i * 3 + 1);
+            float z = mesh.getPositions(i * 3 + 2);
 
             maxX = Math.max(maxX, x);
             maxY = Math.max(maxY, y);
@@ -861,11 +854,11 @@ public class ModelUtilTest {
         }
 
         assertTrue(minX >= -1.0f);
-        assertTrue(minY >=  0.0f);
+        assertTrue(minY >= 0.0f);
         assertTrue(minZ >= -1.0f);
-        assertTrue(maxX <=  1.0f);
-        assertTrue(maxY <=  7.5f);
-        assertTrue(maxZ <=  1.0f);
+        assertTrue(maxX <= 1.0f);
+        assertTrue(maxY <= 7.5f);
+        assertTrue(maxZ <= 1.0f);
     }
 
     /*
@@ -912,12 +905,12 @@ public class ModelUtilTest {
             String name = "Model_" + id; // Since we hash the node name
 
             assertFalse("Model ID " + id + " should be unique (no duplicates)",
-                       modelIds.contains(id));
+                    modelIds.contains(id));
             modelIds.add(id);
 
             // Validate model has meshes
             assertTrue("Model should have at least one mesh",
-                      model.getMeshesCount() > 0);
+                    model.getMeshesCount() > 0);
         }
 
         // Validate we have a reasonable number of models (not duplicated)

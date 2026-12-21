@@ -142,7 +142,7 @@ public class TimeProfiler {
         if (scope.children != null) {
             generator.writeFieldName("children");
             generator.writeStartArray();
-            for(ProfilingScope childScope : scope.children) {
+            for (ProfilingScope childScope : scope.children) {
                 generateJsonRecursively(generator, childScope);
             }
             generator.writeEndArray();
@@ -169,7 +169,7 @@ public class TimeProfiler {
                 generateJsonRecursively(generator, mainScope);
                 sortedScopes.remove(mainScope);
             }
-            Collections.sort(sortedScopes, Comparator.comparing((ProfilingScope scope) -> (String)scope.data.get("name")));
+            Collections.sort(sortedScopes, Comparator.comparing((ProfilingScope scope) -> (String) scope.data.get("name")));
             for (ProfilingScope scope : sortedScopes) {
                 generateJsonRecursively(generator, scope);
             }
@@ -177,7 +177,7 @@ public class TimeProfiler {
             generator.writeEndArray();
             generator.writeFieldName("marks");
             generator.writeStartArray();
-            for(ProfilingMark mark : marks) {
+            for (ProfilingMark mark : marks) {
                 generator.writeStartObject();
                 generator.writeFieldName("shortName");
                 generator.writeString(mark.shortName);
@@ -213,7 +213,7 @@ public class TimeProfiler {
             }
             String beforeToken = templateString.substring(0, tokenIndex);
             String afterToken = templateString.substring(tokenIndex + token.length());
-            return new String[]{beforeToken, afterToken};
+            return new String[] {beforeToken, afterToken};
         }
     }
 
@@ -264,7 +264,7 @@ public class TimeProfiler {
         }
 
         long reportEndTime = time();
-        System.out.printf("Time profiler report creation took %.2f seconds\n", (reportEndTime - reportStartTime)/1000.0f);
+        System.out.printf("Time profiler report creation took %.2f seconds\n", (reportEndTime - reportStartTime) / 1000.0f);
     }
 
     private static long getCurrentThreadId() {
@@ -384,5 +384,4 @@ public class TimeProfiler {
     public static void addMark(String shortName, String fullName) {
         addMark(shortName, shortName, "#EADDCA");
     }
-
 }

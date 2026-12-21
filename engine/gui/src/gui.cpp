@@ -311,17 +311,18 @@ namespace dmGui
         context->m_GetTextMetricsCallback = params->m_GetTextMetricsCallback;
         context->m_DefaultProjectWidth = params->m_DefaultProjectWidth;
         context->m_DefaultProjectHeight = params->m_DefaultProjectHeight;
-        context->m_PhysicalWidth = params->m_PhysicalWidth;
-        context->m_PhysicalHeight = params->m_PhysicalHeight;
-        context->m_AdjustWidth = params->m_PhysicalWidth;
-        context->m_AdjustHeight = params->m_PhysicalHeight;
+        bool valid_size = params->m_PhysicalWidth != 0 && params->m_PhysicalHeight != 0;
+        context->m_PhysicalWidth = valid_size ? params->m_PhysicalWidth : dmMath::Max(1u, params->m_DefaultProjectWidth);
+        context->m_PhysicalHeight = valid_size ? params->m_PhysicalHeight : dmMath::Max(1u, params->m_DefaultProjectHeight);
+        context->m_AdjustWidth = context->m_PhysicalWidth;
+        context->m_AdjustHeight = context->m_PhysicalHeight;
         context->m_Dpi = params->m_Dpi;
         context->m_AdjustOffsetX = 0.0f;
         context->m_AdjustOffsetY = 0.0f;
         context->m_UseSafeAreaAdjust = false;
         context->m_SafeAreaMode = SAFE_AREA_NONE;
-        context->m_WindowWidth = params->m_PhysicalWidth;
-        context->m_WindowHeight = params->m_PhysicalHeight;
+        context->m_WindowWidth = context->m_PhysicalWidth;
+        context->m_WindowHeight = context->m_PhysicalHeight;
         context->m_WindowInsetLeft = 0;
         context->m_WindowInsetTop = 0;
         context->m_WindowInsetRight = 0;
@@ -388,6 +389,11 @@ namespace dmGui
 
     void SetPhysicalResolution(HContext context, uint32_t width, uint32_t height)
     {
+        if (width == 0 || height == 0)
+        {
+            return;
+        }
+
         context->m_PhysicalWidth = width;
         context->m_PhysicalHeight = height;
         if (!context->m_UseSafeAreaAdjust)
@@ -529,7 +535,7 @@ namespace dmGui
     void UpdateSafeAreaAdjust(HContext context, SafeAreaMode mode, uint32_t window_width, uint32_t window_height,
                               int32_t inset_left, int32_t inset_top, int32_t inset_right, int32_t inset_bottom)
     {
-        if (!context)
+        if (!context || window_width == 0 || window_height == 0)
         {
             return;
         }
@@ -650,11 +656,13 @@ namespace dmGui
         params->m_ScriptWorld        = 0x0;
     }
 
-    static void ResetScene(HScene scene) {
+    static void ResetScene(HScene scene)
+    {
         memset(scene, 0, sizeof(Scene));
-        scene->m_InstanceReference = LUA_NOREF;
-        scene->m_DataReference = LUA_NOREF;
-        scene->m_ContextTableReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_Base.m_Type = dmScript::SCRIPT_INSTANCE_TYPE_GUI;
+        scene->m_ScriptInstance.m_InstanceReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_DataReference = LUA_NOREF;
+        scene->m_ScriptInstance.m_ContextTableReference = LUA_NOREF;
     }
 
     HScene NewScene(HContext context, const NewSceneParams* params)
@@ -674,16 +682,16 @@ namespace dmGui
         scenes.Push(scene);
 
         lua_pushvalue(L, -1);
-        scene->m_InstanceReference = dmScript::Ref( L, LUA_REGISTRYINDEX );
+        scene->m_ScriptInstance.m_InstanceReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         // Here we create a custom table to hold the references created by this gui scene
         // It is also the "Instance Context Table" used to by META_TABLE_SET_CONTEXT_VALUE
         // and META_TABLE_GET_CONTEXT_VALUE implementaion
         lua_newtable(L);
-        scene->m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_ContextTableReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         lua_newtable(L);
-        scene->m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
+        scene->m_ScriptInstance.m_DataReference = dmScript::Ref(L, LUA_REGISTRYINDEX);
 
         scene->m_Context = context;
         scene->m_Script = 0x0;
@@ -747,7 +755,7 @@ namespace dmGui
 
         ClearLayouts(scene);
 
-        luaL_getmetatable(L, GUI_SCRIPT_INSTANCE);
+        luaL_getmetatable(L, dmScript::SCRIPT_INSTANCE_NAME_GUI);
         lua_setmetatable(L, -2);
 
         dmScript::SetInstance(L);
@@ -793,7 +801,7 @@ namespace dmGui
     {
         lua_State*L = scene->m_Context->m_LuaState;
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
         dmScript::SetInstance(L);
         dmScript::FinalizeInstance(scene->m_ScriptWorld);
         lua_pushnil(L);
@@ -806,9 +814,9 @@ namespace dmGui
             FreeNodeMemory(scene, &nodes[i]);
         }
 
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_DataReference);
-        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ContextTableReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_DataReference);
+        dmScript::Unref(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_ContextTableReference);
 
         dmArray<HScene>& scenes = scene->m_Context->m_Scenes;
         uint32_t scene_count = scenes.Size();
@@ -834,6 +842,11 @@ namespace dmGui
     void* GetSceneUserData(HScene scene)
     {
         return scene->m_UserData;
+    }
+
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene)
+    {
+        return &scene->m_ScriptInstance.m_Base;
     }
 
     static void UpdateTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type)
@@ -1941,12 +1954,12 @@ namespace dmGui
         params.m_RenderNodes(scene, c->m_RenderNodes.Begin(), c->m_RenderTransforms.Begin(), c->m_RenderOpacities.Begin(), (const StencilScope**)c->m_StencilScopes.Begin(), c->m_RenderNodes.Size(), context);
     }
 
-    static bool IsNodeEnabledRecursive(HScene scene, uint16_t node_index)
+    static bool GetNodeEnabledRecursive(HScene scene, uint16_t node_index)
     {
         InternalNode* node = &scene->m_Nodes[node_index];
         if (node->m_Node.m_Enabled && node->m_ParentIndex != INVALID_INDEX)
         {
-            return IsNodeEnabledRecursive(scene, node->m_ParentIndex);
+            return GetNodeEnabledRecursive(scene, node->m_ParentIndex);
         }
         else
         {
@@ -2043,7 +2056,7 @@ namespace dmGui
             {
                 continue;
             }
-            if (!IsNodeEnabledRecursive(scene, anim->m_Node & 0xffff))
+            if (!GetNodeEnabledRecursive(scene, anim->m_Node & 0xffff))
             {
                 continue;
             }
@@ -2164,7 +2177,7 @@ namespace dmGui
 
         if (lua_ref != LUA_NOREF)
         {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
             dmScript::SetInstance(L);
 
             if (custom_ref != LUA_NOREF) {
@@ -2187,7 +2200,7 @@ namespace dmGui
 
             assert(lua_isfunction(L, -1));
 
-            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_InstanceReference);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, scene->m_ScriptInstance.m_InstanceReference);
 
             uint32_t arg_count = 1;
             uint32_t ret_count = 0;
@@ -2493,10 +2506,13 @@ namespace dmGui
     Result DispatchMessage(HScene scene, dmMessage::Message* message)
     {
         int custom_ref = LUA_NOREF;
-        if (message->m_UserData2) {
-            // NOTE: By convention m_FunctionRef is offset by LUA_NOREF, see message.h in dlib
-            custom_ref = message->m_UserData2 + LUA_NOREF;
-            // RunScript method will DeRef the custom_ref if it is not LUA_NOREF
+        if (message->m_UserData2)
+        {
+            custom_ref = dmScript::TakeMessageCallback(message, scene->m_ScriptInstance.m_UniqueScriptId);
+            if (custom_ref == LUA_NOREF)
+            {
+                return RESULT_OK;
+            }
         }
 
         Result r = RunScript(scene, SCRIPT_FUNCTION_ONMESSAGE, custom_ref, (void*)message);
@@ -2533,7 +2549,7 @@ namespace dmGui
     Result SetSceneScript(HScene scene, HScript script)
     {
         scene->m_Script = script;
-        scene->m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
+        scene->m_ScriptInstance.m_UniqueScriptId = dmScript::GenerateUniqueScriptId();
         return RESULT_OK;
     }
 
@@ -4473,12 +4489,12 @@ namespace dmGui
         return true;
     }
 
-    bool IsNodeEnabled(HScene scene, HNode node, bool recursive)
+    bool GetNodeEnabled(HScene scene, HNode node, bool recursive)
     {
         InternalNode* n = GetNode(scene, node);
         if (recursive)
         {
-            return IsNodeEnabledRecursive(scene, n->m_Index);
+            return GetNodeEnabledRecursive(scene, n->m_Index);
         }
         return n->m_Node.m_Enabled;
     }
@@ -5064,7 +5080,7 @@ bail:
 
     int GetContextTableRef(HScene scene)
     {
-        return scene->m_ContextTableReference;
+        return scene->m_ScriptInstance.m_ContextTableReference;
     }
 
 }  // namespace dmGui

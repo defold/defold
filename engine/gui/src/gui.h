@@ -523,6 +523,12 @@ namespace dmGui
 
     void* GetSceneUserData(HScene scene);
 
+    // Returns the native script instance owned by this scene.
+    dmScript::ScriptInstance* GetSceneScriptInstance(HScene scene);
+
+    // Returns the scene that owns the GUI script instance.
+    HScene GetSceneFromScriptInstance(dmScript::ScriptInstance* instance);
+
     void SetSceneResolution(HScene, uint32_t width, uint32_t height);
 
     void GetSceneResolution(HScene, uint32_t &width, uint32_t &height);
@@ -1160,44 +1166,6 @@ namespace dmGui
     // Maps local rendered positions to project-space input coordinates. Used
     // to pick curved text after its glyphs move away from the node plane.
     dmVMath::Matrix4 GetNodeScreenTransform(HScene scene, HNode node);
-
-    /** retrieves if a node is enabled or not
-     * Only enabled nodes are animated and rendered.
-     *
-     * @param scene the scene the node exists in
-     * @param node the node to be enabled/disabled
-     * @param recursive check hierarchy recursively
-     * @return whether the node is enabled or not
-     */
-    bool IsNodeEnabled(HScene scene, HNode node, bool recursive);
-
-    /** enables/disables a node
-     * Set if a node should be enabled or not. Only enabled nodes are animated and rendered.
-     *
-     * @note This function updates every animation acting on the node and has a complexity of O(n) over the total animation count in the scene.
-     * @param scene the scene the node exists in
-     * @param node the node to be enabled/disabled
-     * @param enabled whether the node should be enabled
-     */
-    void SetNodeEnabled(HScene scene, HNode node, bool enabled);
-
-    /** retrieves if a node is visible or not
-     * Only visible nodes are rendered.
-     *
-     * @param scene the scene the node exists in
-     * @param node the node to be visible or not
-     * @return whether the node is visible or not
-     */
-    bool GetNodeVisible(HScene scene, HNode node);
-
-    /** turn-on/turn-off rendering for a node
-     * Set if a node should be visible or not. Only visible nodes are rendered.
-     *
-     * @param scene the scene the node exists in
-     * @param node the node to be visible/hidden
-     * @param visible whether the node should be rendered
-     */
-    void SetNodeVisible(HScene scene, HNode node, bool visible);
 
     void SetScreenPosition(HScene scene, HNode node, const dmVMath::Point3& screen_position);
 

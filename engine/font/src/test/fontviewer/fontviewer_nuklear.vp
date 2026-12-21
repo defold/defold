@@ -1,0 +1,12 @@
+#version 140
+in vec4 position;
+in vec2 texcoord0;
+in vec4 color;
+out vec2 var_texcoord0;
+out vec4 var_color;
+void main()
+{
+    gl_Position = vec4(position.x / 640.0 - 1.0, 1.0 - position.y / 450.0, 0.0, 1.0);
+    var_texcoord0 = texcoord0;
+    var_color = color;
+}

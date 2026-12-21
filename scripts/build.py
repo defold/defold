@@ -1686,9 +1686,13 @@ class Configuration(object):
 
         # upload editor launcher
         if self.target_platform in ['x86_64-linux', 'arm64-linux', 'x86_64-macos', 'arm64-macos', 'x86_64-win32']:
-            launcher_name = format_exes("launcher", self.target_platform)[0]
-            launcherbin = join(bin_dir, launcher_name)
-            self.upload_to_archive(launcherbin, '%s/%s' % (full_archive_path, launcher_name))
+            launcher_names = ["launcher"]
+            if self.target_platform == 'x86_64-win32':
+                launcher_names.append("launcher_console")
+            for launcher_name in launcher_names:
+                launcher_exe = format_exes(launcher_name, self.target_platform)[0]
+                launcherbin = join(bin_dir, launcher_exe)
+                self.upload_to_archive(launcherbin, '%s/%s' % (full_archive_path, launcher_exe))
 
         # upload gdc tool on desktop platforms
         if self.is_desktop_target():
@@ -3607,19 +3611,25 @@ class Configuration(object):
 
             # strip first / character to make key like dir1/dir2/filename.ext
             p = p.lstrip('/')
+            # Archive URLs can be overwritten by another build of the same SHA.
+            # Identify the producing attempt on the object returned after the redirect.
+            upload_args = {}
+            run_id = os.environ.get('GITHUB_RUN_ID')
+            attempt = os.environ.get('GITHUB_RUN_ATTEMPT')
+            if run_id and attempt:
+                upload_args['Metadata'] = {'github-run': f'{run_id}/{attempt}'}
+
             def upload_singlefile():
-                bucket.upload_file(path, p)
+                bucket.upload_file(path, p, ExtraArgs=upload_args)
                 self._log('Uploaded %s -> %s' % (path, url))
                 self._log("Create redirection %s -> %s : %s" % (url, redirect_key, redirect_url))
                 bucket.put_object(Key=redirect_key, Body='0', WebsiteRedirectLocation=redirect_url)
 
             def upload_multipart():
                 contenttype, _ = mimetypes.guess_type(path)
-                mp = None
                 if contenttype is not None:
-                    mp = bucket.Object(p).initiate_multipart_upload(ContentType=contenttype)
-                else:
-                    mp = bucket.Object(p).initiate_multipart_upload()
+                    upload_args['ContentType'] = contenttype
+                mp = bucket.Object(p).initiate_multipart_upload(**upload_args)
 
                 source_size = os.stat(path).st_size
                 chunksize = 64 * 1024 * 1024 # 64 MiB

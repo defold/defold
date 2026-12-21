@@ -80,6 +80,7 @@ namespace dmPhysics
     , m_IgnoredUserData((void*)~0) // unlikely user data to ignore
     , m_UserData(0x0)
     , m_Mask(~0)
+    , m_ReturnAllResults(0)
     , m_UserId(0)
     {
 

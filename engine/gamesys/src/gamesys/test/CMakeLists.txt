@@ -216,8 +216,13 @@ set(_GS_TEST_INCLUDES
   "${CMAKE_CURRENT_BINARY_DIR}")
 
 function(gamesys_configure_common_test target)
-  cmake_parse_arguments(GS_TEST "BENCHMARK;PROFILE" "" "" ${ARGN})
+  cmake_parse_arguments(GS_TEST "BENCHMARK;PROFILE;METAL" "" "" ${ARGN})
   set(_test_libs ${_DEFOLD_TEST_LIBS})
+  if(GS_TEST_METAL)
+    list(REMOVE_ITEM _test_libs platform_null)
+    target_compile_definitions(${target} PRIVATE DM_TEST_GAMESYS_METAL=1)
+    defold_target_link_graphics(${target} ${TARGET_PLATFORM} SCOPE PRIVATE)
+  endif()
   if(GS_TEST_BENCHMARK OR GS_TEST_PROFILE)
     list(REMOVE_ITEM _test_libs profile_null)
     list(APPEND _test_libs profile)
@@ -258,7 +263,7 @@ endfunction()
 # of the large gamesys content build so lifecycle/concurrency checks stay focused.
 set(_COMPONENT_RENDER_EXPORTS "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_component_render.cpp")
 defold_create_exported_symbols_file("${_COMPONENT_RENDER_EXPORTS}" "GraphicsAdapterNull;ResourceProviderFile")
-foreach(_component_render_test IN ITEMS test_component_render test_component_render_state)
+foreach(_component_render_test IN ITEMS test_component_render test_component_render_state test_component_render_resource)
   defold_add_executable(${_component_render_test}
     "${GS_TEST_ROOT}/${_component_render_test}.cpp" "${_COMPONENT_RENDER_EXPORTS}")
   target_include_directories(${_component_render_test} PRIVATE "${GS_SRC_ROOT}" "${GS_GENERATED_INCLUDE_DIR}")
@@ -307,6 +312,36 @@ defold_add_executable(test_gamesys_profile
   "${GS_TEST_ROOT}/test_gamesys_profile.cpp"
   ${_TEST1_EXPORTED_CPP} ${_EMBED_HEADERS} ${_EMBED_CPP})
 gamesys_configure_common_test(test_gamesys_profile PROFILE)
+
+if(TARGET graphics_metal AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS AND TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$")
+  cmake_path(CONVERT "${_GS_BOB_CLASSPATH_LIST};${DEFOLD_HOME}/engine/engine/content"
+    TO_NATIVE_PATH_LIST _model_gpu_bob_classpath)
+  set(_model_gpu_shaders)
+  foreach(_shader IN ITEMS gpu_culling gpu_normal gpu_animation)
+    set(_model_gpu_shader "${CMAKE_CURRENT_BINARY_DIR}/${_shader}.spc")
+    add_custom_command(
+      OUTPUT "${_model_gpu_shader}"
+      COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_model_gpu_bob_classpath}"
+        com.dynamo.bob.pipeline.ShaderProgramBuilder
+        "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
+        "${_model_gpu_shader}" "${TARGET_PLATFORM}" "${GS_TEST_ROOT}"
+      DEPENDS "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
+        "${DEFOLD_HOME}/engine/engine/content/builtins/materials/instance_transforms.glsl"
+        "${_GS_BOB_LIGHT}" ${_GS_BOB_PLUGIN_JARS}
+      VERBATIM)
+    list(APPEND _model_gpu_shaders "${_model_gpu_shader}")
+  endforeach()
+  add_custom_target(gamesys_model_gpu_shader DEPENDS ${_model_gpu_shaders})
+  defold_create_exported_symbols_file("${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_model_gpu.cpp"
+    "${_TEST1_SYMBOLS};GraphicsAdapterMetal")
+  defold_add_executable(test_gamesys_model_gpu
+    "${GS_TEST_ROOT}/test_gamesys_model_gpu.cpp"
+    "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_model_gpu.cpp" ${_EMBED_HEADERS} ${_EMBED_CPP})
+  gamesys_configure_common_test(test_gamesys_model_gpu METAL)
+  target_compile_definitions(test_gamesys_model_gpu PRIVATE
+    MODEL_GPU_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  add_dependencies(test_gamesys_model_gpu gamesys_model_gpu_shader gamesys_test_data_model)
+endif()
 
 # Opt-in CPU benchmark using real model/rig code, null devices, and profiler counters.
 defold_feature_enabled(performance_tests GAMESYS_BUILD_PERFORMANCE_TESTS)

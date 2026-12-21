@@ -16,6 +16,7 @@
 #include <string.h>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include "dlib/condition_variable.h"
 #include "dlib/dstrings.h"
 #include "dlib/hash.h"
 #include "dlib/log.h"
@@ -38,6 +39,363 @@ TEST(dmProfile, SmallTest)
 static void* FailToCreateProfiler()
 {
     return 0;
+}
+
+struct ScopeListenerCounts
+{
+    uint32_t m_Begins;
+    uint32_t m_Ends;
+};
+
+static ScopeListenerCounts g_FirstScopeListenerCounts;
+static ScopeListenerCounts g_SecondScopeListenerCounts;
+
+static void* CreateFirstScopeListener()
+{
+    return &g_FirstScopeListenerCounts;
+}
+
+static void* CreateSecondScopeListener()
+{
+    return &g_SecondScopeListenerCounts;
+}
+
+static ProfileResult CountScopeBegin(void* ctx, const char*, uint64_t)
+{
+    ++((ScopeListenerCounts*)ctx)->m_Begins;
+    return PROFILE_RESULT_OK;
+}
+
+static ProfileResult CountScopeEnd(void* ctx, const char*, uint64_t)
+{
+    ++((ScopeListenerCounts*)ctx)->m_Ends;
+    return PROFILE_RESULT_OK;
+}
+
+static uint64_t g_PropertyReplayScopeHash;
+static ProfileResult g_PropertyReplayScopeBeginResult;
+
+static void BeginScopeDuringPropertyReplay(void*, const char*, const char*, ProfileIdx idx, ProfileIdx)
+{
+    if (idx == 0)
+    {
+        g_PropertyReplayScopeBeginResult = ProfileScopeBegin("setup", &g_PropertyReplayScopeHash);
+    }
+}
+
+static uint32_t g_SelfUnregisterPropertyCount;
+
+static void UnregisterDuringPropertyReplay(void*, const char*, const char*, ProfileIdx idx, ProfileIdx)
+{
+    ++g_SelfUnregisterPropertyCount;
+    if (idx == 0)
+    {
+        ProfileUnregisterProfiler("SelfScope");
+    }
+}
+
+struct ReinitializeScopeContext
+{
+    dmMutex::HMutex                         m_Mutex;
+    dmConditionVariable::HConditionVariable m_Changed;
+    bool                                    m_Begun;
+    bool                                    m_Continue;
+    uint64_t                                m_NameHash;
+    ProfileResult                           m_BeginResult;
+    ProfileResult                           m_EndResult;
+};
+
+static void ReinitializeScopeThread(void* arg)
+{
+    ReinitializeScopeContext* context = (ReinitializeScopeContext*)arg;
+    context->m_BeginResult = ProfileScopeBegin("old", &context->m_NameHash);
+    {
+        DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
+        context->m_Begun = true;
+        dmConditionVariable::Signal(context->m_Changed);
+        while (!context->m_Continue)
+        {
+            dmConditionVariable::Wait(context->m_Changed, context->m_Mutex);
+        }
+    }
+    context->m_EndResult = ProfileScopeEnd("old", context->m_NameHash);
+}
+
+// Verifies that a listener registered during an open scope receives only
+// scope ends for later begins, guarding against the log-thread startup crash.
+TEST(dmProfile, RegisterListenerDuringScope)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    memset(&g_SecondScopeListenerCounts, 0, sizeof(g_SecondScopeListenerCounts));
+
+    ProfileListener first = {};
+    first.m_Create = CreateFirstScopeListener;
+    first.m_ScopeBegin = CountScopeBegin;
+    first.m_ScopeEnd = CountScopeEnd;
+    ProfileListener second = {};
+    second.m_Create = CreateSecondScopeListener;
+    second.m_ScopeBegin = CountScopeBegin;
+    second.m_ScopeEnd = CountScopeEnd;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("FirstScope", &first);
+    uint64_t outer_hash = 0;
+    ProfileResult outer_begin = ProfileScopeBegin("outer", &outer_hash);
+    ProfileRegisterProfiler("SecondScope", &second);
+    uint64_t inner_hash = 0;
+    ProfileResult inner_begin = ProfileScopeBegin("inner", &inner_hash);
+    ProfileResult inner_end = ProfileScopeEnd("inner", inner_hash);
+    ProfileResult outer_end = ProfileScopeEnd("outer", outer_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("SecondScope");
+    ProfileUnregisterProfiler("FirstScope");
+
+    ASSERT_EQ(PROFILE_RESULT_OK, outer_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, inner_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, inner_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, outer_end);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Ends);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Ends);
+}
+
+// Verifies that a scope begun during property replay does not end on the
+// listener that was still disabled when the scope began.
+TEST(dmProfile, RegisterListenerDuringPropertyReplayScope)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    memset(&g_SecondScopeListenerCounts, 0, sizeof(g_SecondScopeListenerCounts));
+    g_PropertyReplayScopeHash = 0;
+    g_PropertyReplayScopeBeginResult = PROFILE_RESULT_NOT_INITIALIZED;
+
+    ProfileListener first = {};
+    first.m_Create = CreateFirstScopeListener;
+    first.m_ScopeBegin = CountScopeBegin;
+    first.m_ScopeEnd = CountScopeEnd;
+    ProfileListener second = {};
+    second.m_Create = CreateSecondScopeListener;
+    second.m_ScopeBegin = CountScopeBegin;
+    second.m_ScopeEnd = CountScopeEnd;
+    second.m_CreatePropertyGroup = BeginScopeDuringPropertyReplay;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("FirstScope", &first);
+    ProfileRegisterProfiler("SecondScope", &second);
+    ProfileResult setup_end = ProfileScopeEnd("setup", g_PropertyReplayScopeHash);
+    uint64_t later_hash = 0;
+    ProfileResult later_begin = ProfileScopeBegin("later", &later_hash);
+    ProfileResult later_end = ProfileScopeEnd("later", later_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("SecondScope");
+    ProfileUnregisterProfiler("FirstScope");
+
+    ASSERT_EQ(PROFILE_RESULT_OK, g_PropertyReplayScopeBeginResult);
+    ASSERT_EQ(PROFILE_RESULT_OK, setup_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, later_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, later_end);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Ends);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_SecondScopeListenerCounts.m_Ends);
+}
+
+// Verifies that self-unregistration during property replay stops callbacks and
+// activation, guarding against a use-after-free of the registration record.
+TEST(dmProfile, UnregisterListenerDuringPropertyReplay)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    memset(&g_SecondScopeListenerCounts, 0, sizeof(g_SecondScopeListenerCounts));
+    g_SelfUnregisterPropertyCount = 0;
+
+    ProfileListener first = {};
+    first.m_Create = CreateFirstScopeListener;
+    first.m_ScopeBegin = CountScopeBegin;
+    first.m_ScopeEnd = CountScopeEnd;
+    ProfileListener self = {};
+    self.m_Create = CreateSecondScopeListener;
+    self.m_ScopeBegin = CountScopeBegin;
+    self.m_ScopeEnd = CountScopeEnd;
+    self.m_CreatePropertyGroup = UnregisterDuringPropertyReplay;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("FirstScope", &first);
+    ProfileRegisterProfiler("SelfScope", &self);
+    bool self_disabled = self.m_Disabled;
+    uint64_t name_hash = 0;
+    ProfileResult begin = ProfileScopeBegin("after", &name_hash);
+    ProfileResult end = ProfileScopeEnd("after", name_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("SelfScope");
+    ProfileUnregisterProfiler("FirstScope");
+
+    ASSERT_TRUE(self_disabled);
+    ASSERT_EQ(1u, g_SelfUnregisterPropertyCount);
+    ASSERT_EQ(PROFILE_RESULT_OK, begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, end);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+    ASSERT_EQ(0u, g_SecondScopeListenerCounts.m_Begins);
+    ASSERT_EQ(0u, g_SecondScopeListenerCounts.m_Ends);
+}
+
+// Verifies that re-registering the same listener does not end a scope opened
+// by its previous registration.
+TEST(dmProfile, ReregisterListenerDuringScope)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    ProfileListener listener = {};
+    listener.m_Create = CreateFirstScopeListener;
+    listener.m_ScopeBegin = CountScopeBegin;
+    listener.m_ScopeEnd = CountScopeEnd;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("ScopeListener", &listener);
+    uint64_t old_hash = 0;
+    ProfileResult old_begin = ProfileScopeBegin("old", &old_hash);
+    ProfileUnregisterProfiler("ScopeListener");
+    ProfileRegisterProfiler("ScopeListener", &listener);
+    ProfileResult old_end = ProfileScopeEnd("old", old_hash);
+    uint64_t new_hash = 0;
+    ProfileResult new_begin = ProfileScopeBegin("new", &new_hash);
+    ProfileResult new_end = ProfileScopeEnd("new", new_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("ScopeListener");
+
+    ASSERT_EQ(PROFILE_RESULT_OK, old_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, old_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_end);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+}
+
+// Verifies that an end-only listener registered during a scope still receives
+// its end, preserving the independent callback behavior of the public API.
+TEST(dmProfile, EndOnlyListenerReceivesScopeEnd)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    ProfileListener listener = {};
+    listener.m_Create = CreateFirstScopeListener;
+    listener.m_ScopeEnd = CountScopeEnd;
+
+    ProfileInitialize();
+    uint64_t name_hash = 0;
+    ProfileResult begin = ProfileScopeBegin("scope", &name_hash);
+    ProfileRegisterProfiler("EndOnlyScope", &listener);
+    ProfileResult end = ProfileScopeEnd("scope", name_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("EndOnlyScope");
+
+    ASSERT_EQ(PROFILE_RESULT_OK, begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, end);
+    ASSERT_EQ(0u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+}
+
+// Verifies that a worker scope spanning profiler reinitialization does not
+// end on the new listener context, guarding against reboot races.
+TEST(dmProfile, ReinitializeListenerDuringScope)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    ProfileListener listener = {};
+    listener.m_Create = CreateFirstScopeListener;
+    listener.m_ScopeBegin = CountScopeBegin;
+    listener.m_ScopeEnd = CountScopeEnd;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("ScopeListener", &listener);
+
+    ReinitializeScopeContext context = {};
+    context.m_Mutex = dmMutex::New();
+    context.m_Changed = dmConditionVariable::New();
+    dmThread::Thread thread = dmThread::New(ReinitializeScopeThread, 0x80000, &context, "OpenScope");
+    {
+        DM_MUTEX_SCOPED_LOCK(context.m_Mutex);
+        while (!context.m_Begun)
+        {
+            dmConditionVariable::Wait(context.m_Changed, context.m_Mutex);
+        }
+    }
+
+    ProfileFinalize();
+    ProfileInitialize();
+    {
+        DM_MUTEX_SCOPED_LOCK(context.m_Mutex);
+        context.m_Continue = true;
+        dmConditionVariable::Signal(context.m_Changed);
+    }
+    dmThread::Join(thread);
+
+    uint64_t new_hash = 0;
+    ProfileResult new_begin = ProfileScopeBegin("new", &new_hash);
+    ProfileResult new_end = ProfileScopeEnd("new", new_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("ScopeListener");
+    dmConditionVariable::Delete(context.m_Changed);
+    dmMutex::Delete(context.m_Mutex);
+
+    ASSERT_EQ(PROFILE_RESULT_OK, context.m_BeginResult);
+    ASSERT_EQ(PROFILE_RESULT_OK, context.m_EndResult);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_end);
+    ASSERT_EQ(2u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+}
+
+// Verifies that a scope begun before profiling starts cannot end on a listener
+// registered after initialization.
+TEST(dmProfile, ScopeBegunBeforeInitialize)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    ProfileListener listener = {};
+    listener.m_Create = CreateFirstScopeListener;
+    listener.m_ScopeBegin = CountScopeBegin;
+    listener.m_ScopeEnd = CountScopeEnd;
+
+    uint64_t old_hash = 0;
+    ProfileResult old_begin = ProfileScopeBegin("old", &old_hash);
+    ProfileInitialize();
+    ProfileRegisterProfiler("ScopeListener", &listener);
+    ProfileResult old_end = ProfileScopeEnd("old", old_hash);
+    uint64_t new_hash = 0;
+    ProfileResult new_begin = ProfileScopeBegin("new", &new_hash);
+    ProfileResult new_end = ProfileScopeEnd("new", new_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("ScopeListener");
+
+    ASSERT_EQ(PROFILE_RESULT_NOT_INITIALIZED, old_begin);
+    ASSERT_EQ(PROFILE_RESULT_NOT_INITIALIZED, old_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, new_end);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
+}
+
+// Verifies that an end without a recorded begin reports an error and does not
+// reach a listener, guarding against silently hidden scope mismatches.
+TEST(dmProfile, UnmatchedScopeEndReturnsError)
+{
+    memset(&g_FirstScopeListenerCounts, 0, sizeof(g_FirstScopeListenerCounts));
+    ProfileListener listener = {};
+    listener.m_Create = CreateFirstScopeListener;
+    listener.m_ScopeBegin = CountScopeBegin;
+    listener.m_ScopeEnd = CountScopeEnd;
+
+    ProfileInitialize();
+    ProfileRegisterProfiler("ScopeListener", &listener);
+    ProfileResult unmatched_end = ProfileScopeEnd("unmatched", 0);
+    uint64_t name_hash = 0;
+    ProfileResult begin = ProfileScopeBegin("scope", &name_hash);
+    ProfileResult end = ProfileScopeEnd("scope", name_hash);
+    ProfileFinalize();
+    ProfileUnregisterProfiler("ScopeListener");
+
+    ASSERT_EQ(PROFILE_RESULT_NOT_INITIALIZED, unmatched_end);
+    ASSERT_EQ(PROFILE_RESULT_OK, begin);
+    ASSERT_EQ(PROFILE_RESULT_OK, end);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Begins);
+    ASSERT_EQ(1u, g_FirstScopeListenerCounts.m_Ends);
 }
 
 // Verifies that registering a failed profiler twice preserves the listener list,

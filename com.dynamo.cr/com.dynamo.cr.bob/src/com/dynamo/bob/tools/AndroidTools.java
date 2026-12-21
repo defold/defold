@@ -64,8 +64,7 @@ public class AndroidTools {
         String stdout = new String(res.stdOutErr, StandardCharsets.UTF_8);
         if (res.ret != 0) {
             throw new IOException(stdout);
-        }
-        else {
+        } else {
             logger.info("result: %s", stdout);
         }
         return res;
@@ -114,8 +113,7 @@ public class AndroidTools {
 
     public static synchronized void init() {
         TimeProfiler.start("Init Android");
-        if (!initialized)
-        {
+        if (!initialized) {
             Bob.init();
             File rootFolder = Bob.getRootFolder();
             try {
@@ -133,7 +131,6 @@ public class AndroidTools {
                 extractOptionalResource(rootFolder, "libexec/armv7-android/libvkquality.so", false);
                 extractOptionalResource(rootFolder, "libexec/arm64-android/libvkquality.so", false);
                 extractOptionalResource(rootFolder, "libexec/x86_64-android/libvkquality.so", false);
-
             } catch (Exception e) {
                 throw new RuntimeException("Failed to initialize Android tools for host platform " + Platform.getHostPlatform().getPair(), e);
             }

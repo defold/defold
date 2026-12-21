@@ -76,6 +76,7 @@ public class AndroidBundler implements IBundler {
         dir.mkdirs();
         return dir;
     }
+
     private File createDir(String parent, String child) throws IOException {
         return createDir(new File(parent), child);
     }
@@ -90,10 +91,10 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Get keystore. If none is provided a debug keystore will be generated in the project root and used
-    * when bundling.
-    * https://stackoverflow.com/a/4055893/1266551
-    */
+     * Get keystore. If none is provided a debug keystore will be generated in the project root and used
+     * when bundling.
+     * https://stackoverflow.com/a/4055893/1266551
+     */
     private String getKeystore(Project project) throws IOException {
         String keystore = project.option("keystore", "");
         if (keystore.length() == 0) {
@@ -104,15 +105,15 @@ public class AndroidBundler implements IBundler {
             String keystorePasswordFile = new File(project.getRootDirectory(), "debug.keystore.pass.txt").getAbsolutePath();
             if (!keystoreFile.exists()) {
                 AndroidTools.exec(ToolsHelper.getJavaBinFile("keytool"),
-                    "-genkey",
-                    "-v",
-                    "-noprompt",
-                    "-dname", "CN=Android, OU=Debug, O=Android, L=Unknown, ST=Unknown, C=US",
-                    "-keystore", keystore,
-                    "-storepass", keystorePassword,
-                    "-alias", keystoreAlias,
-                    "-keyalg", "RSA",
-                    "-validity", "14000");
+                        "-genkey",
+                        "-v",
+                        "-noprompt",
+                        "-dname", "CN=Android, OU=Debug, O=Android, L=Unknown, ST=Unknown, C=US",
+                        "-keystore", keystore,
+                        "-storepass", keystorePassword,
+                        "-alias", keystoreAlias,
+                        "-keyalg", "RSA",
+                        "-validity", "14000");
                 createFile(keystorePasswordFile, keystorePassword);
             }
 
@@ -157,8 +158,7 @@ public class AndroidBundler implements IBundler {
                 keystore.load(is, keystorePassword.toCharArray());
                 Enumeration<String> enumeration = keystore.aliases();
                 alias = enumeration.nextElement();
-            }
-            catch(Exception e) {
+            } catch (Exception e) {
                 throw new CompileExceptionError("Unable to find keystore alias", e);
             }
         }
@@ -204,8 +204,7 @@ public class AndroidBundler implements IBundler {
         return getArchitectures(project).get(0);
     }
 
-    private void stripBinary(Project project, File binary, ICanceled canceled) throws IOException, CompileExceptionError
-    {
+    private void stripBinary(Project project, File binary, ICanceled canceled) throws IOException, CompileExceptionError {
         final boolean strip_executable = project.hasOption("strip-executable");
         if (strip_executable) {
             // llvm-strip reads every Android ABI, so a single tool covers armv7/arm64/x86_64
@@ -217,8 +216,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Copy an engine binary to a destination file
-    */
+     * Copy an engine binary to a destination file
+     */
     private void copyEngineBinary(Project project, Platform architecture, File dest, ICanceled canceled) throws IOException, CompileExceptionError {
         // vanilla or extender exe?
         List<File> bundleExe = ExtenderUtil.getNativeExtensionEngineBinaries(project, architecture);
@@ -243,7 +242,7 @@ public class AndroidBundler implements IBundler {
         for (Platform architecture : getArchitectures(project)) {
             File assetsDir = new File(FilenameUtils.concat(extenderExeDir, FilenameUtils.concat(architecture.getExtenderPair(), "assets")));
             if (assetsDir.exists()) {
-                for(String file : assetsDir.list()) {
+                for (String file : assetsDir.list()) {
                     assets.add(new File(assetsDir, file));
                 }
             }
@@ -252,8 +251,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Get a list of dex files to include in the aab
-    */
+     * Get a list of dex files to include in the aab
+     */
     private ArrayList<File> getClassesDex(Project project) throws IOException {
         ArrayList<File> classesDex = new ArrayList<>();
         boolean hasExtensions = ExtenderUtil.hasNativeExtensions(project, getFirstPlatform(project));
@@ -264,12 +263,11 @@ public class AndroidBundler implements IBundler {
                 if (classesDex.isEmpty()) {
                     classesDex.add(new File(Bob.getPath("lib/classes.dex")));
                 }
-            }
-            else {
+            } else {
                 logger.info("Using extender binary for architecture: " + architecture.toString());
                 if (classesDex.isEmpty()) {
                     int i = 1;
-                    while(true) {
+                    while (true) {
                         String name = i == 1 ? "classes.dex" : String.format("classes%d.dex", i);
                         ++i;
 
@@ -367,8 +365,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Copy local Android resources such as icons and bundle resources
-    */
+     * Copy local Android resources such as icons and bundle resources
+     */
     private File copyLocalResources(Project project, File outDir, BundleHelper helper, ICanceled canceled) throws IOException, CompileExceptionError {
         File androidResDir = createDir(outDir, "res");
 
@@ -386,9 +384,9 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Compile android resources into "flat" files
-    * https://developer.android.com/studio/build/building-cmdline#compile_and_link_your_apps_resources
-    */
+     * Compile android resources into "flat" files
+     * https://developer.android.com/studio/build/building-cmdline#compile_and_link_your_apps_resources
+     */
     private File compileResources(Project project, File androidResDir, ICanceled canceled) throws CompileExceptionError {
         logger.info("Compiling resources from " + androidResDir.getAbsolutePath());
         try {
@@ -401,8 +399,10 @@ public class AndroidBundler implements IBundler {
 
                 List<String> args = new ArrayList<String>();
                 args.add("compile");
-                args.add("-o"); args.add(compiledResourceDir.getAbsolutePath());
-                args.add("--dir"); args.add(packageDir.getAbsolutePath());
+                args.add("-o");
+                args.add(compiledResourceDir.getAbsolutePath());
+                args.add("--dir");
+                args.add(packageDir.getAbsolutePath());
 
                 logger.info("Compiling " + packageDir.getAbsolutePath() + " to " + compiledResourceDir.getAbsolutePath());
                 AndroidTools.aapt2(args);
@@ -417,9 +417,9 @@ public class AndroidBundler implements IBundler {
 
 
     /**
-    * Create apk from compiled resources and manifest file.
-    * https://developer.android.com/studio/build/building-cmdline#compile_and_link_your_apps_resources
-    */
+     * Create apk from compiled resources and manifest file.
+     * https://developer.android.com/studio/build/building-cmdline#compile_and_link_your_apps_resources
+     */
     private File linkResources(Project project, File outDir, File compiledResourcesDir, File manifestFile, ICanceled canceled) throws CompileExceptionError {
         logger.info("Linking resources from " + compiledResourcesDir.getAbsolutePath());
         try {
@@ -430,9 +430,12 @@ public class AndroidBundler implements IBundler {
             List<String> args = new ArrayList<String>();
             args.add("link");
             args.add("--proto-format");
-            args.add("-o"); args.add(outApk.getAbsolutePath());
-            args.add("-I"); args.add(Bob.getPath("lib/android.jar"));
-            args.add("--manifest"); args.add(manifestFile.getAbsolutePath());
+            args.add("-o");
+            args.add(outApk.getAbsolutePath());
+            args.add("-I");
+            args.add(Bob.getPath("lib/android.jar"));
+            args.add("--manifest");
+            args.add(manifestFile.getAbsolutePath());
             args.add("--auto-add-overlay");
 
             // write compiled resource list to a txt file
@@ -448,7 +451,8 @@ public class AndroidBundler implements IBundler {
             try (BufferedWriter writer = new BufferedWriter(new FileWriter(resourceList))) {
                 writer.write(sb.toString());
             }
-            args.add("-R"); args.add("@" + resourceList.getAbsolutePath());
+            args.add("-R");
+            args.add("@" + resourceList.getAbsolutePath());
 
             AndroidTools.aapt2(args);
 
@@ -461,9 +465,9 @@ public class AndroidBundler implements IBundler {
 
 
     /**
-    * Package pre-compiled code and resources
-    * https://developer.android.com/studio/build/building-cmdline#package_pre-compiled_code_and_resources
-    */
+     * Package pre-compiled code and resources
+     * https://developer.android.com/studio/build/building-cmdline#package_pre-compiled_code_and_resources
+     */
     private File createAppBundleBaseZip(Project project, File outDir, File apk, ICanceled canceled) throws CompileExceptionError {
         logger.info("Creating AAB base.zip");
         try {
@@ -518,8 +522,7 @@ public class AndroidBundler implements IBundler {
                 File file = null;
                 if (filename.startsWith(assetsPath) || filename.startsWith(libPath)) {
                     file = new File(baseDir, filename);
-                }
-                else  {
+                } else {
                     file = new File(rootDir, filename);
                 }
                 logger.info("Copying resource '" + filename + "' to " + file);
@@ -527,7 +530,7 @@ public class AndroidBundler implements IBundler {
                 BundleHelper.throwIfCanceled(canceled);
             }
             if (BundleHelper.isArchiveIncluded(project)) {
-            // copy Defold archive files to the assets/ dir
+                // copy Defold archive files to the assets/ dir
                 File buildDir = new File(project.getRootDirectory(), project.getBuildDirectory());
                 for (String name : BundleHelper.getArchiveFilenames(buildDir)) {
                     File source = new File(buildDir, name);
@@ -538,13 +541,12 @@ public class AndroidBundler implements IBundler {
                 }
             }
             // copy assets from extender (from resolved gradle dependencies)
-            for(File asset : getExtenderAssets(project)) {
+            for (File asset : getExtenderAssets(project)) {
                 File dest = new File(assetsDir, asset.getName());
                 logger.info("Copying asset " + asset + " to " + dest);
                 if (asset.isDirectory()) {
                     FileUtils.copyDirectory(asset, dest);
-                }
-                else {
+                } else {
                     FileUtils.copyFile(asset, dest);
                 }
                 BundleHelper.throwIfCanceled(canceled);
@@ -565,14 +567,11 @@ public class AndroidBundler implements IBundler {
                 logger.info("Copying engine to " + dest);
                 copyEngineBinary(project, architecture, dest, canceled);
                 stripBinary(project, dest, canceled);
-                
-                if (vkQualityEnabled)
-                {
+
+                if (vkQualityEnabled) {
                     File libdest = copyVkQualityLibrary(project, architecture, libDir, canceled);
                     stripBinary(project, libdest, canceled);
-                }
-                else
-                {
+                } else {
                     logger.info("Skipping VkQuality library for " + architecture + " because Vulkan does not need runtime backend selection");
                 }
             }
@@ -580,7 +579,7 @@ public class AndroidBundler implements IBundler {
             // copy shared libraries (from dependency.aar/jni/<arch>/<name>.so)
             if (ExtenderUtil.hasNativeExtensions(project, getFirstPlatform(project))) {
                 final Platform platform = getFirstPlatform(project);
-                File jniDir = new File(project.getRootDirectory(), "build/"+platform.getExtenderPair()+"/jni");
+                File jniDir = new File(project.getRootDirectory(), "build/" + platform.getExtenderPair() + "/jni");
                 if (jniDir.exists()) {
                     // the jni folder may include the following sub-folders:
                     // - arm64-v8a
@@ -661,10 +660,10 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Build the app bundle using bundletool
-    * https://developer.android.com/studio/build/building-cmdline#build_your_app_bundle_using_bundletool
-    * https://github.com/google/bundletool/blob/master/src/main/proto/config.proto
-    */
+     * Build the app bundle using bundletool
+     * https://developer.android.com/studio/build/building-cmdline#build_your_app_bundle_using_bundletool
+     * https://github.com/google/bundletool/blob/master/src/main/proto/config.proto
+     */
     private File createBundle(Project project, File outDir, File baseZip, ICanceled canceled) throws CompileExceptionError {
         logger.info("Creating Android Application Bundle");
         try {
@@ -686,9 +685,12 @@ public class AndroidBundler implements IBundler {
 
             List<String> args = new ArrayList<String>();
             args.add("build-bundle");
-            args.add("--modules"); args.add(baseZip.getAbsolutePath());
-            args.add("--output"); args.add(baseAab.getAbsolutePath());
-            args.add("--config"); args.add(baseConfig.getAbsolutePath());
+            args.add("--modules");
+            args.add(baseZip.getAbsolutePath());
+            args.add("--output");
+            args.add(baseAab.getAbsolutePath());
+            args.add("--config");
+            args.add(baseConfig.getAbsolutePath());
 
             AndroidTools.bundletool(args);
 
@@ -700,8 +702,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Sign file using jarsigner and keystore
-    */
+     * Sign file using jarsigner and keystore
+     */
     private void signFile(Project project, File signFile, ICanceled canceled) throws IOException, CompileExceptionError {
         logger.info("Sign " + signFile);
         BundleHelper.throwIfCanceled(canceled);
@@ -713,9 +715,12 @@ public class AndroidBundler implements IBundler {
 
         List<String> args = new ArrayList<String>();
         args.add("-verbose");
-        args.add("-keystore"); args.add(keystore);
-        args.add("-storepass"); args.add(keystorePassword);
-        args.add("-keypass"); args.add(keyPassword);
+        args.add("-keystore");
+        args.add(keystore);
+        args.add("-storepass");
+        args.add(keystorePassword);
+        args.add("-keypass");
+        args.add(keyPassword);
         args.add(signFile.getAbsolutePath());
         args.add(keystoreAlias);
 
@@ -723,8 +728,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Copy debug symbols
-    */
+     * Copy debug symbols
+     */
     static void copyR8Mapping(File extenderExeDir, Platform architecture, File symbolsDir) throws IOException {
         File r8Mapping = Path.of(extenderExeDir.getPath(), architecture.getExtenderPair(), "mapping.txt").toFile();
         if (r8Mapping.exists()) {
@@ -751,8 +756,7 @@ public class AndroidBundler implements IBundler {
             copyEngineBinary(project, architecture, symbolExe, canceled);
 
             boolean vkQualityEnabled = usesVkQuality(project);
-            if (vkQualityEnabled)
-            {
+            if (vkQualityEnabled) {
                 copyVkQualityLibrary(project, architecture, symbolsLibDir, canceled);
             }
         }
@@ -761,8 +765,8 @@ public class AndroidBundler implements IBundler {
     }
 
     /**
-    * Cleanup bundle folder from intermediate folders and artifacts.
-    */
+     * Cleanup bundle folder from intermediate folders and artifacts.
+     */
     private void cleanupBundleFolder(Project project, File outDir, ICanceled canceled) throws IOException, CompileExceptionError {
         logger.info("Cleanup bundle folder");
         BundleHelper.throwIfCanceled(canceled);
@@ -783,9 +787,8 @@ public class AndroidBundler implements IBundler {
 
         File apk;
         if (ExtenderUtil.hasNativeExtensions(project, platform)) {
-            apk = new File(project.getRootDirectory(), "build/"+platform.getExtenderPair()+"/compiledresources.apk");
-        }
-        else {
+            apk = new File(project.getRootDirectory(), "build/" + platform.getExtenderPair() + "/compiledresources.apk");
+        } else {
             // STEP 1. copy android resources (icons, extension resources and manifest)
             // if bundling for both arm64 and armv7 we copy resources from one of the
             // architectures (it doesn't matter which one)
@@ -820,10 +823,14 @@ public class AndroidBundler implements IBundler {
 
 
     private void addApkSigningArgs(Project project, List<String> args) throws IOException, CompileExceptionError {
-        args.add("--ks"); args.add(getKeystore(project));
-        args.add("--ks-pass"); args.add("file:" + getKeystorePasswordFile(project));
-        args.add("--ks-key-alias"); args.add(getKeystoreAlias(project));
-        args.add("--key-pass"); args.add("file:" + getKeyPasswordFile(project));
+        args.add("--ks");
+        args.add(getKeystore(project));
+        args.add("--ks-pass");
+        args.add("file:" + getKeystorePasswordFile(project));
+        args.add("--ks-key-alias");
+        args.add(getKeystoreAlias(project));
+        args.add("--key-pass");
+        args.add("file:" + getKeyPasswordFile(project));
     }
 
     /**
@@ -839,9 +846,12 @@ public class AndroidBundler implements IBundler {
 
         List<String> args = new ArrayList<String>();
         args.add("build-apks");
-        args.add("--mode"); args.add("UNIVERSAL");
-        args.add("--bundle"); args.add(aabPath);
-        args.add("--output"); args.add(apksPath);
+        args.add("--mode");
+        args.add("UNIVERSAL");
+        args.add("--bundle");
+        args.add(aabPath);
+        args.add("--output");
+        args.add(apksPath);
         addApkSigningArgs(project, args);
 
         try {
@@ -850,8 +860,7 @@ public class AndroidBundler implements IBundler {
             String msg = e.getMessage();
             if (msg.contains("java.lang.ArithmeticException: integer overflow")) {
                 throw new CompileExceptionError("Failed creating universal APK. APK is too large. " + msg);
-            }
-            else {
+            } else {
                 throw new CompileExceptionError("Failed creating universal APK. " + msg);
             }
         }
@@ -907,8 +916,10 @@ public class AndroidBundler implements IBundler {
             Files.deleteIfExists(reportFile.toPath());
             List<String> args = new ArrayList<String>();
             args.add("build-apks");
-            args.add("--bundle"); args.add(aab.getAbsolutePath());
-            args.add("--output"); args.add(apks.getAbsolutePath());
+            args.add("--bundle");
+            args.add(aab.getAbsolutePath());
+            args.add("--output");
+            args.add(apks.getAbsolutePath());
             addApkSigningArgs(project, args);
             AndroidTools.bundletool(args);
 
@@ -943,19 +954,19 @@ public class AndroidBundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
 
         // We copy and resize the default icon in builtins if no other icons are set.
         // This means that the app will always have icons from now on.
         properties.put("has-icons?", true);
         boolean debugEngine = Bob.VARIANT_DEBUG.equals(project.option("variant", Bob.VARIANT_RELEASE));
         properties.put("debug-local-network", debugEngine && projectProperties.getIntValue("android", "target_sdk_version", 0) >= 37);
-        if(projectProperties.getBooleanValue("display", "dynamic_orientation", false) == false) {
+        if (projectProperties.getBooleanValue("display", "dynamic_orientation", false) == false) {
             Integer displayWidth = projectProperties.getIntValue("display", "width", 960);
             Integer displayHeight = projectProperties.getIntValue("display", "height", 640);
-            if((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
+            if ((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
                 properties.put("orientation-support", "userLandscape");
             } else {
                 properties.put("orientation-support", "userPortrait");

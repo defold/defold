@@ -3,6 +3,12 @@ function on_message(self, message_id, message)
     elseif message_id == hash("test_message") then
         assert(message.test_uint32 == 2, "wrong ddf data")
     elseif message_id == hash("test_data_message") then
+    elseif message_id == hash("post_defaults") then
+        local ok, err = pcall(msg.post, "#", "test_double_default")
+        assert(not ok and err:find("Unsupported type", 1, true))
+        msg.post("#", "test_nested_defaults")
+    elseif message_id == hash("test_nested_defaults") then
+        msg.post("@system:", "test_message", { test_uint32 = message.child.settings.priority })
     else
         assert(false, "unknown message")
     end

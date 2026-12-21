@@ -18,8 +18,137 @@
             [cljfx.mutator :as fx.mutator]
             [clojure.test :refer :all]
             [editor.fxui :as fxui]
-            [editor.ui :as ui])
-  (:import [javafx.beans.property SimpleStringProperty]))
+            [editor.ui :as ui]
+            [util.coll :as coll])
+  (:import [com.sun.javafx.stage WindowHelper]
+           [javafx.beans.property SimpleStringProperty]
+           [javafx.scene Scene]
+           [javafx.scene.control TextField]
+           [javafx.scene.layout Pane]
+           [javafx.stage Stage]))
+
+;; Hiding Properties with F8 must discard the draft. Moving a focused field
+;; between parents must preserve it until ordinary focus loss commits it.
+(deftest value-field-focus-loss-test
+  (ui/run-now
+    (let [commits (atom [])
+          root (Pane.)
+          parent (Pane.)
+          stage (Stage.)
+
+          desc
+          {:fx/type fxui/value-field
+           :value "original"
+           :on-value-changed #(swap! commits conj %)}
+
+          component (volatile! (fx/create-component desc))
+          ^TextField field (fx/instance @component)]
+      (try
+        (.setScene stage (Scene. root))
+        ;; Exercise JavaFX focus changes without taking desktop focus.
+        (WindowHelper/setFocused stage true)
+        (.add (.getChildren root) parent)
+        (doseq [rendering [true false]]
+          (.add (.getChildren root) field)
+          (.requestFocus field)
+          (is (.isFocused field))
+          (.setText field "discard")
+          (vswap! component fx/advance-component desc)
+          (binding [fx.lifecycle/*in-progress?* rendering]
+            (.remove (.getChildren root) field)
+            (.requestFocus root))
+          (vswap! component fx/advance-component desc)
+          (is (= "original" (.getText field)))
+          (is (coll/empty? @commits)))
+        (.add (.getChildren root) field)
+        (.requestFocus field)
+        (.setText field "keep")
+        (vswap! component fx/advance-component desc)
+        (.remove (.getChildren root) field)
+        (.add (.getChildren parent) field)
+        (vswap! component fx/advance-component desc)
+        (is (.isFocused field))
+        (is (= "keep" (.getText field)))
+        (.requestFocus root)
+        (is (= ["keep"] @commits))
+        (finally
+          (WindowHelper/setFocused stage false)
+          (fx/delete-component @component))))))
+
+;; Inputs reconcile by key and remain mounted independently of the dependent
+;; description, which receives nil and false instances without filtering.
+(deftest with-instances-test
+  (let [events (atom [])
+
+        input
+        (fn input [value]
+          {:fx/type fx/ext-effect
+           :fn (fn mount-input []
+                 (swap! events conj [:created value])
+                 (fn dispose-input [] (swap! events conj [:deleted value])))
+           :desc {:fx/type ui/ext-value :value value}})
+
+        child
+        (fn child [{:keys [instances]}]
+          {:fx/type ui/ext-value :value instances})
+
+        desc
+        {:fx/type fxui/ext-with-instances
+         :inputs {:a (input :a) :b nil :c (input false)}
+         :desc {:fx/type child}}
+
+        component (volatile! (fx/create-component desc))]
+    (try
+      (testing "The complete map includes nil and false instances"
+        (is (= {:a :a :b nil :c false} (fx/instance @component))))
+      (testing "Equal descriptions preserve input resources"
+        (vswap! component fx/advance-component desc)
+        (is (= {[:created :a] 1 [:created false] 1} (frequencies @events))))
+      (testing "An absent dependent description preserves input resources"
+        (vswap! component fx/advance-component (assoc desc :desc nil))
+        (is (nil? (fx/instance @component)))
+        (is (= {[:created :a] 1 [:created false] 1} (frequencies @events)))
+        (vswap! component fx/advance-component desc)
+        (is (= {:a :a :b nil :c false} (fx/instance @component))))
+      (testing "Input replacement, removal and addition precede the child"
+        (let [inputs
+              (-> (:inputs desc)
+                  (dissoc :b)
+                  (assoc :a (input :replacement) :d (input :d)))]
+          (vswap! component fx/advance-component (assoc desc :inputs inputs)))
+        (is (= {:a :replacement :c false :d :d} (fx/instance @component)))
+        (let [counts (frequencies @events)]
+          (is (= 1 (get counts [:deleted :a])))
+          (is (= 1 (get counts [:created false])))
+          (is (not (contains? counts [:deleted false])))))
+      (testing "The injected prop name is configurable"
+        (vswap! component fx/advance-component
+                (assoc desc
+                  :key :values
+                  :desc {:fx/type (fn describe-values [{:keys [values]}]
+                                    {:fx/type ui/ext-value :value values})}))
+        (is (= {:a :a :b nil :c false} (fx/instance @component))))
+      (finally
+        (fx/delete-component @component)))
+    (is (= (frequencies (coll/into-> @events [] (keep (fn [[event value]] (when (= :created event) value)))))
+           (frequencies (coll/into-> @events [] (keep (fn [[event value]] (when (= :deleted event) value))))))))
+  (testing "The dependent child is deleted before its inputs"
+    (let [events (atom [])
+
+          effect
+          (fn effect [id desc]
+            {:fx/type fx/ext-effect
+             :fn (fn mount []
+                   (fn dispose [] (swap! events conj id)))
+             :desc desc})
+
+          component
+          (fx/create-component
+            {:fx/type fxui/ext-with-instances
+             :inputs {:a (effect :input {:fx/type ui/ext-value :value :a})}
+             :desc (effect :child nil)})]
+      (fx/delete-component component)
+      (is (= [:child :input] @events)))))
 
 (defn- recording-prop [calls k]
   (fx/make-prop

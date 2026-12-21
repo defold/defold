@@ -28,13 +28,13 @@ public class MockRotationBuilder extends RotationBuilder {
     public int GetRotationsCount() {
         return builder.getRotationsCount();
     }
-    
+
     public Quat4d GetRotations(int index) {
         Quat4d rot = new Quat4d(
                 builder.getRotations(index),
-                builder.getRotations(index+1),
-                builder.getRotations(index+2),
-                builder.getRotations(index+3));
+                builder.getRotations(index + 1),
+                builder.getRotations(index + 2),
+                builder.getRotations(index + 3));
         return rot;
     }
 }

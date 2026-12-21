@@ -30,7 +30,8 @@
             [editor.web-server :as web-server]
             [util.coll :as coll]
             [util.http-server :as http-server])
-  (:import [com.dynamo.bob.util Library$Result]))
+  (:import [com.dynamo.bob.util Library$Result]
+           [java.util.concurrent CompletableFuture CompletionException]))
 
 (set! *warn-on-reflection* true)
 
@@ -80,7 +81,14 @@
                      (conj {:message (localization-state (localization/message "error.engine.url-not-reported-in-time"))
                             :severity :warning})))]
     (http-server/json-response
-      (cond-> {:success success :issues issues} (string? target-url-result) (assoc :target {:url target-url-result}))
+      (cond-> {:success success :issues issues}
+        (string? target-url-result)
+        (assoc
+          :target
+          (-> target
+              targets/latest
+              (assoc :url target-url-result)
+              web-server/target-info)))
       (if success 200 422))))
 
 (defn- fetch-libraries-response [[lib-results reload-succeeded] localization-state]
@@ -114,7 +122,13 @@
       handler)))
 
 (defn- execute-handler! [handler]
-  (future/unwrap @(fx/on-fx-thread (ui/execute-handler-ctx handler))))
+  (let [result @(fx/on-fx-thread (ui/execute-handler-ctx handler))]
+    (if-not (instance? CompletableFuture result)
+      result
+      (try
+        (.join ^CompletableFuture result)
+        (catch CompletionException e
+          (throw (.getCause e)))))))
 
 (defn- execute-command! [ui-node command user-data]
   (execute-handler! (resolve-command-handler! ui-node command user-data)))

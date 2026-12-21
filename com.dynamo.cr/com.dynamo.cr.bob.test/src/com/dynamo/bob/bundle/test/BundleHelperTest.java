@@ -64,7 +64,7 @@ public class BundleHelperTest {
     }
 
     static protected boolean checkIssue(List<ResourceInfo> issues, String resource, int lineNumber, String severity, String message) {
-        for ( ResourceInfo info : issues) {
+        for (ResourceInfo info : issues) {
             if (compareStr(info.resource, resource) && info.lineNumber == lineNumber && info.severity.equals(severity) && info.message.equals(message)) {
                 return true;
             }
@@ -83,7 +83,7 @@ public class BundleHelperTest {
             printIssue(resource, lineNumber, severity, message);
             return false;
         }
-        for ( ResourceInfo i : issues) {
+        for (ResourceInfo i : issues) {
             if (compareStr(i.resource, resource)) {
                 info = i;
                 break;
@@ -221,13 +221,13 @@ public class BundleHelperTest {
     public void testReadYaml() throws IOException {
         IResource resource = this.mp.get("com/dynamo/bob/bundle/test/test.yml");
         Map<String, Object> main = ExtenderUtil.readYaml(resource);
-        Map<String, Object> platforms = (Map<String, Object>)main.getOrDefault("platforms", null);
+        Map<String, Object> platforms = (Map<String, Object>) main.getOrDefault("platforms", null);
         assertNotNull(platforms);
-        Map<String, Object> platform = (Map<String, Object>)platforms.getOrDefault("android", null);
+        Map<String, Object> platform = (Map<String, Object>) platforms.getOrDefault("android", null);
         assertNotNull(platform);
-        Map<String, Object> bundle = (Map<String, Object>)platform.getOrDefault("bundle", null);
+        Map<String, Object> bundle = (Map<String, Object>) platform.getOrDefault("bundle", null);
         assertNotNull(bundle);
-        List<String> packages = (List<String>)bundle.getOrDefault("aaptExtraPackages", new ArrayList<String>());
+        List<String> packages = (List<String>) bundle.getOrDefault("aaptExtraPackages", new ArrayList<String>());
         String[] expectedPackages = {"com.facebook"};
         assertEquals(Arrays.asList(expectedPackages), packages);
     }
@@ -245,14 +245,14 @@ public class BundleHelperTest {
         Map<String, Object> merged = ExtenderUtil.mergeManifestContext(manifestA, manifestB);
         assertNotNull(merged);
 
-        Map<String, Object> platforms = (Map<String, Object>)merged.getOrDefault("platforms", null);
+        Map<String, Object> platforms = (Map<String, Object>) merged.getOrDefault("platforms", null);
         assertNotNull(platforms);
-        Map<String, Object> platform = (Map<String, Object>)platforms.getOrDefault("android", null);
+        Map<String, Object> platform = (Map<String, Object>) platforms.getOrDefault("android", null);
         assertNotNull(platform);
-        Map<String, Object> bundle = (Map<String, Object>)platform.getOrDefault("bundle", null);
+        Map<String, Object> bundle = (Map<String, Object>) platform.getOrDefault("bundle", null);
         assertNotNull(bundle);
 
-        List<String> packages = (List<String>)bundle.getOrDefault("aaptExtraPackages", new ArrayList<String>());
+        List<String> packages = (List<String>) bundle.getOrDefault("aaptExtraPackages", new ArrayList<String>());
         String[] expectedPackages = {"com.facebook", "com.other.package"};
         assertEquals(Arrays.asList(expectedPackages), packages);
     }
@@ -283,7 +283,7 @@ public class BundleHelperTest {
         assertFalse(BundleHelper.isValidAndroidPackageName("1com.foo"));
         assertFalse(BundleHelper.isValidAndroidPackageName("com.1foo"));
         assertFalse(BundleHelper.isValidAndroidPackageName("123.456"));
-        
+
         // underscore
         assertTrue(BundleHelper.isValidAndroidPackageName("com_.foo"));
         assertTrue(BundleHelper.isValidAndroidPackageName("com.foo_"));
@@ -316,7 +316,7 @@ public class BundleHelperTest {
         assertFalse(BundleHelper.isValidAppleBundleIdentifier("1com.foo"));
         assertFalse(BundleHelper.isValidAppleBundleIdentifier("com.1foo"));
         assertFalse(BundleHelper.isValidAppleBundleIdentifier("123.456"));
-        
+
         // underscore
         assertTrue(BundleHelper.isValidAppleBundleIdentifier("com_.foo"));
         assertTrue(BundleHelper.isValidAppleBundleIdentifier("com.foo_"));
@@ -354,8 +354,8 @@ public class BundleHelperTest {
             createMockFile(tempDir, "libtest.a");
 
             Set<String> result = BundleHelper.collectSharedLibraries(Platform.X86_64Linux, tempDir)
-                    .map(path -> path.getFileName().toString())
-                    .collect(Collectors.toSet());
+                        .map(path -> path.getFileName().toString())
+                        .collect(Collectors.toSet());
 
             assertEquals(2, result.size());
             assertTrue(result.contains("libfoo.so"));
@@ -377,8 +377,8 @@ public class BundleHelperTest {
             createMockFile(tempDir, "test.exe");
 
             Set<String> result = BundleHelper.collectSharedLibraries(Platform.X86_64Win32, tempDir)
-                    .map(path -> path.getFileName().toString())
-                    .collect(Collectors.toSet());
+                        .map(path -> path.getFileName().toString())
+                        .collect(Collectors.toSet());
 
             assertEquals(3, result.size());
             assertTrue(result.contains("foo.dll"));
@@ -400,8 +400,8 @@ public class BundleHelperTest {
             createMockFile(tempDir, "libtest.a");
 
             Set<String> result = BundleHelper.collectSharedLibraries(Platform.X86_64MacOS, tempDir)
-                    .map(path -> path.getFileName().toString())
-                    .collect(Collectors.toSet());
+                        .map(path -> path.getFileName().toString())
+                        .collect(Collectors.toSet());
 
             assertEquals(2, result.size());
             assertTrue(result.contains("libfoo.dylib"));
@@ -418,8 +418,8 @@ public class BundleHelperTest {
         File emptyDir = Files.createTempDirectory("test_collection").toFile();
         try {
             Set<String> result = BundleHelper.collectSharedLibraries(Platform.X86_64Linux, emptyDir)
-                    .map(path -> path.getFileName().toString())
-                    .collect(Collectors.toSet());
+                        .map(path -> path.getFileName().toString())
+                        .collect(Collectors.toSet());
             assertEquals(0, result.size());
         } finally {
             FileUtils.deleteDirectory(emptyDir);
@@ -427,8 +427,8 @@ public class BundleHelperTest {
 
         File nonExistent = new File("/non_existent_dir" + System.currentTimeMillis());
         Set<String> result = BundleHelper.collectSharedLibraries(Platform.X86_64Linux, nonExistent)
-                .map(path -> path.getFileName().toString())
-                .collect(Collectors.toSet());
+                    .map(path -> path.getFileName().toString())
+                    .collect(Collectors.toSet());
         assertEquals(0, result.size());
     }
 

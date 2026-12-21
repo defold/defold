@@ -82,20 +82,18 @@ public class ArchiveTest {
         return tmp.getAbsolutePath();
     }
 
-    private int bitwiseCompare(byte b1, byte b2)
-    {
+    private int bitwiseCompare(byte b1, byte b2) {
         // Need to compare bit by bit since the byte value is unsigned, but Java has
         // no unsigned types. We use masking to filter out sign extension when shifting
         // (https://en.wikipedia.org/wiki/Sign_extension).
         int ones = 0xFF;
-        for(int i=7; i>=0; i--)
-        {
+        for (int i = 7; i >= 0; i--) {
             int mask = ones >> i;
             byte b1Shift = (byte) ((b1 >> i) & mask);
             byte b2Shift = (byte) ((b2 >> i) & mask);
-            if(b1Shift > b2Shift)
+            if (b1Shift > b2Shift)
                 return 1;
-            else if(b1Shift < b2Shift)
+            else if (b1Shift < b2Shift)
                 return -1;
         }
 
@@ -107,6 +105,7 @@ public class ArchiveTest {
         archiveBuilder.add(filepath, true, false);
         return resourceGraph.add(filename, parent);
     }
+
     private ResourceNode addExcludedEntry(String filename, String content, ArchiveBuilder archiveBuilder, ResourceNode parent) throws IOException {
         ResourceNode current = addEntry(filename, content, archiveBuilder, parent);
         current.setType(ResourceNode.Type.ExcludedCollectionProxy);
@@ -141,8 +140,7 @@ public class ArchiveTest {
     }
 
     @Test
-    public void testBuilderAndReader() throws IOException, CompileExceptionError
-    {
+    public void testBuilderAndReader() throws IOException, CompileExceptionError {
         // Create
         ArchiveBuilder ab = new ArchiveBuilder(contentRoot, manifestBuilder, 4, project);
         ab.add(createDummyFile(contentRoot, "a.txt", "abc123".getBytes()));
@@ -186,7 +184,7 @@ public class ArchiveTest {
             Files.write(Paths.get(path), content);
         }
         try (var index = new RandomAccessFile(outputIndex, "rw");
-             var data = new RandomAccessFile(outputData, "rw")) {
+        var data = new RandomAccessFile(outputData, "rw")) {
             archive.write(index, data, Set.of());
         }
         for (ArchiveEntry entry : archive.getIncludedEntries()) {
@@ -221,14 +219,14 @@ public class ArchiveTest {
                 assertNull(content);
                 throw rejected;
             });
-            String path = createDummyFile(contentRoot, "data", new byte[]{1});
+            String path = createDummyFile(contentRoot, "data", new byte[] {1});
             archive.add(path);
             Files.delete(Paths.get(path));
             if (directory) {
                 Files.createDirectory(Paths.get(path));
             }
             try (var index = new RandomAccessFile(outputIndex, "rw");
-                 var data = new RandomAccessFile(outputData, "rw")) {
+            var data = new RandomAccessFile(outputData, "rw")) {
                 archive.write(index, data, Set.of());
                 fail("Expected missing compiled output to fail validation");
             } catch (CompileExceptionError e) {
@@ -257,10 +255,10 @@ public class ArchiveTest {
                 }
             };
             archive.setPreparedResourceConsumer((entry, payload) -> canceled.set(true));
-            archive.add(createDummyFile(contentRoot, "a", new byte[]{1}));
-            archive.add(createDummyFile(contentRoot, "b", new byte[]{2}));
+            archive.add(createDummyFile(contentRoot, "a", new byte[] {1}));
+            archive.add(createDummyFile(contentRoot, "b", new byte[] {2}));
             try (var index = new RandomAccessFile(outputIndex, "rw");
-                 var data = new RandomAccessFile(outputData, "rw")) {
+            var data = new RandomAccessFile(outputData, "rw")) {
                 archive.write(index, data, Set.of());
                 fail("Expected archive cancellation");
             } catch (CompileExceptionError e) {
@@ -295,10 +293,10 @@ public class ArchiveTest {
         });
         // Archive entries are submitted in descending path order.
         for (String name : List.of("c", "b", "a")) {
-            archive.add(createDummyFile(contentRoot, name, new byte[]{1}));
+            archive.add(createDummyFile(contentRoot, name, new byte[] {1}));
         }
         try (var index = new RandomAccessFile(outputIndex, "rw");
-             var data = new RandomAccessFile(outputData, "rw")) {
+        var data = new RandomAccessFile(outputData, "rw")) {
             archive.write(index, data, Set.of());
             fail("Expected archive validation to fail");
         } catch (CompileExceptionError e) {
@@ -315,7 +313,7 @@ public class ArchiveTest {
     @Test
     public void testReaderRejectsVersion5Archive() throws IOException {
         try (RandomAccessFile index = new RandomAccessFile(outputIndex, "rw");
-             RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
+        RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
             index.setLength(0);
             index.writeInt(5);
             data.setLength(0);
@@ -350,7 +348,7 @@ public class ArchiveTest {
         byte[] payload = new byte[] { 0x41, 0x52, 0x43, 0x36, 0x55, 0x66, 0x77, 0x01 };
 
         try (RandomAccessFile index = new RandomAccessFile(outputIndex, "rw");
-             RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
+        RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
             index.setLength(0);
             index.writeInt(ArchiveReader.VERSION_6);
             index.writeInt(0); // Pad
@@ -393,7 +391,7 @@ public class ArchiveTest {
         ab.add(createDummyFile(contentRoot, "large-offset.bin", payload));
 
         try (RandomAccessFile index = new RandomAccessFile(outputIndex, "rw");
-             RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
+        RandomAccessFile data = new RandomAccessFile(outputData, "rw")) {
             index.setLength(0);
             data.setLength(0);
             data.seek(resourceOffset);
@@ -441,14 +439,14 @@ public class ArchiveTest {
         List<ArchiveEntry> entries = ar.getEntries();
 
         boolean correctOrder = false;
-        for(int i=1; i<entries.size(); i++) {
-            ArchiveEntry ePrev = entries.get(i-1);
+        for (int i = 1; i < entries.size(); i++) {
+            ArchiveEntry ePrev = entries.get(i - 1);
             ArchiveEntry eCurr = entries.get(i);
             correctOrder = false;
             for (int j = 0; j < eCurr.getHash().length; j++) {
                 correctOrder = bitwiseCompare(eCurr.getHash()[j], ePrev.getHash()[j]) == 1;
 
-                if(correctOrder)
+                if (correctOrder)
                     break;
             }
             assertTrue(correctOrder);
@@ -462,7 +460,7 @@ public class ArchiveTest {
         ArchiveBuilder instance = new ArchiveBuilder(FilenameUtils.separatorsToSystem(contentRoot), manifestBuilder, 4, project);
         for (int i = 1; i < 50; ++i) {
             String filename = "dummy" + Integer.toString(i);
-            String content  = "dummy" + Integer.toString(i);
+            String content = "dummy" + Integer.toString(i);
             byte[] archiveIndexMD5 = new byte[16];
             instance.add(FilenameUtils.separatorsToSystem(createDummyFile(contentRoot, filename, content.getBytes())));
 
@@ -479,9 +477,9 @@ public class ArchiveTest {
             archiveIndex.readInt();                     // Version
             archiveIndex.readInt();                     // Padding
             archiveIndex.readLong();                    // UserData
-            int entrySize   = archiveIndex.readInt();   // EntrySize
+            int entrySize = archiveIndex.readInt();     // EntrySize
             int entryOffset = archiveIndex.readInt();   // EntryOffset
-            int hashOffset  = archiveIndex.readInt();   // HashOffset
+            int hashOffset = archiveIndex.readInt();    // HashOffset
             archiveIndex.readInt();                     // HashSize
             archiveIndex.read(archiveIndexMD5);         // Archive index MD5 identifier
             archiveIndex.close();
@@ -562,7 +560,7 @@ public class ArchiveTest {
         compressed = new byte[] { 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10 };
         assertTrue(instance.shouldUseCompressedResourceData(original, compressed));     // 0.95
 
-        original= new byte[] { 10, 10, 10, 10, 10, 10, 10, 10 };
+        original = new byte[] { 10, 10, 10, 10, 10, 10, 10, 10 };
         compressed = new byte[] { 10, 10, 10, 10, 10, 10, 10, 10, 10, 10 };
         assertFalse(instance.shouldUseCompressedResourceData(original, compressed));    // 1.25
     }
@@ -710,7 +708,6 @@ public class ArchiveTest {
         assertEquals("/main.collectionc", archiveEntries.get(1).getRelativeFilename());         // b32b3904944e63ed5a269caa47904645
         assertEquals("/level2.collectionproxyc", archiveEntries.get(2).getRelativeFilename());  // bc05302047f95ca60709254556402710
         assertEquals("/level1.goc", archiveEntries.get(3).getRelativeFilename());               // d25298c59a872b5bfd5473de7b36a4a4
-
     }
 
     @SuppressWarnings("unused")
@@ -771,6 +768,4 @@ public class ArchiveTest {
         assertEquals("/level1.collectionproxyc", archiveEntries.get(0).getRelativeFilename());  // 617905b1d0e858ca35230357710cf5f2
         assertEquals("/main.collectionc", archiveEntries.get(1).getRelativeFilename());         // b32b3904944e63ed5a269caa47904645
     }
-
-
 }

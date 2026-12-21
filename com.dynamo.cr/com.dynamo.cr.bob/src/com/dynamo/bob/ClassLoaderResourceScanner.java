@@ -70,12 +70,12 @@ public class ClassLoaderResourceScanner implements IResourceScanner {
 
         // resPath is URL-encoded, e.g. space characters represented as %20, so decode before deriving file paths from it
         String jarPath = URLDecoder.decode(resPath.replaceFirst("[.]jar[!].*", ".jar"), "UTF-8").replaceFirst("file:", "");
-        try (JarFile jarFile = new JarFile(jarPath)){
+        try (JarFile jarFile = new JarFile(jarPath)) {
             Enumeration<JarEntry> entries = jarFile.entries();
-            while(entries.hasMoreElements()) {
+            while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
                 String entryName = entry.getName();
-                if(!entry.isDirectory() && PathUtil.wildcardMatch(entryName, filter)) {
+                if (!entry.isDirectory() && PathUtil.wildcardMatch(entryName, filter)) {
                     results.add(entryName);
                 }
             }
@@ -107,5 +107,4 @@ public class ClassLoaderResourceScanner implements IResourceScanner {
 
         return results;
     }
-
 }

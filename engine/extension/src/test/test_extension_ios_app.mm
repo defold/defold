@@ -16,6 +16,7 @@
 #include <jc_test/jc_test.h>
 #include <platform/platform_app.h>
 #include <platform/platform_window_ios.h>
+#import <OpenGLES/EAGLDrawable.h>
 #import <objc/runtime.h>
 #import "AppDelegate.h"
 #import "EAGLView.h"
@@ -275,6 +276,139 @@ TEST_F(iOSSceneApplication, BundlePolicyDuringFullscreenPresentation)
     CheckOrientationRequests(m_Scene, mask);
     CheckFullscreenOrientationPolicy(m_Scene, m_Controller, mask);
 }
+
+#if defined(DM_TEST_IOS_ORIENTATION_LANDSCAPE)
+@interface PortraitOverlay : UIViewController
+@end
+
+@implementation PortraitOverlay
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+    return UIInterfaceOrientationMaskPortrait;
+}
+
+- (BOOL)shouldAutorotate
+{
+    return NO;
+}
+
+@end
+
+static BOOL PresentOverlay(UIViewController* presenter, UIViewController* overlay)
+{
+    overlay.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    __block BOOL presented = NO;
+    [presenter presentViewController:overlay animated:YES completion:^{ presented = YES; }];
+    return WaitUntil(^BOOL { return presented; });
+}
+
+static BOOL DismissOverlay(UIViewController* overlay)
+{
+    __block BOOL dismissed = NO;
+    [overlay dismissViewControllerAnimated:YES completion:^{ dismissed = YES; }];
+    return WaitUntil(^BOOL { return dismissed; });
+}
+
+static BOOL PresentAndDismissPortraitOverlay(UIViewController* presenter)
+{
+    PortraitOverlay* overlay = [[[PortraitOverlay alloc] init] autorelease];
+    return PresentOverlay(presenter, overlay) && DismissOverlay(overlay);
+}
+
+static BOOL HasLandscapeSafeArea(ViewController* controller, UIWindow* window)
+{
+    BaseView* view = controller.baseView;
+    return view.window == window && UIInterfaceOrientationIsLandscape(window.windowScene.interfaceOrientation) &&
+           !controller.presentedViewController && !controller.transitionCoordinator &&
+           UIEdgeInsetsEqualToEdgeInsets(controller.view.safeAreaInsets, window.safeAreaInsets) &&
+           UIEdgeInsetsEqualToEdgeInsets(view.safeAreaInsets, window.safeAreaInsets);
+}
+
+static BOOL WaitForRestoredSafeArea(ViewController* controller, UIWindow* window, UIEdgeInsets expected)
+{
+    return WaitUntil(^BOOL {
+        return HasLandscapeSafeArea(controller, window) && UIEdgeInsetsEqualToEdgeInsets(window.safeAreaInsets, expected);
+    });
+}
+
+// A portrait overlay can leave UIKit's views in portrait even after the
+// landscape window recovers. Check the actual insets, including a second dismissal.
+TEST_F(iOSSceneApplication, SafeAreaAfterPortraitDismissal)
+{
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return HasLandscapeSafeArea(m_Controller, window); }));
+    UIEdgeInsets expected = window.safeAreaInsets;
+    for (int i = 0; i < 2; ++i)
+    {
+        ASSERT_TRUE(PresentAndDismissPortraitOverlay(m_Controller));
+        ASSERT_TRUE(WaitForRestoredSafeArea(m_Controller, window, expected));
+        EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(m_Controller.additionalSafeAreaInsets, UIEdgeInsetsZero));
+        EXPECT_TRUE(window.isKeyWindow);
+    }
+}
+
+// An ad can stay onscreen after its portrait store page closes. The game must
+// recover its landscape safe area when the ad itself is dismissed.
+TEST_F(iOSSceneApplication, SafeAreaAfterNestedPortraitDismissal)
+{
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return HasLandscapeSafeArea(m_Controller, window); }));
+    UIEdgeInsets expected = window.safeAreaInsets;
+
+    UIViewController* host = [[[UIViewController alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, host));
+    ASSERT_TRUE(PresentAndDismissPortraitOverlay(host));
+
+    // Give the display link a frame to process the inner dismissal while the ad is still up.
+    unsigned int before = g_UpdateCount;
+    ASSERT_TRUE(WaitUntil(^BOOL {
+        return !host.transitionCoordinator && !host.presentedViewController && g_UpdateCount > before;
+    }));
+    ASSERT_TRUE(m_Controller.presentedViewController == host);
+
+    ASSERT_TRUE(DismissOverlay(host));
+    ASSERT_TRUE(WaitForRestoredSafeArea(m_Controller, window, expected));
+    EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(m_Controller.additionalSafeAreaInsets, UIEdgeInsetsZero));
+    EXPECT_TRUE(window.isKeyWindow);
+}
+
+// A renderer replacement in the dismissal completion must keep the inset
+// check scheduled for the next frame, even though the overlay is already gone.
+TEST_F(iOSSceneApplication, SafeAreaAfterViewReplacementOnDismissal)
+{
+    UIWindow* window = m_Delegate.window;
+    ASSERT_TRUE(WaitUntil(^BOOL { return HasLandscapeSafeArea(m_Controller, window); }));
+    UIEdgeInsets expected = window.safeAreaInsets;
+    PortraitOverlay* overlay = [[[PortraitOverlay alloc] init] autorelease];
+    ASSERT_TRUE(PresentOverlay(m_Controller, overlay));
+
+    ViewController* controller = m_Controller;
+    BaseView* previous = [[controller.baseView retain] autorelease];
+    __block BOOL dismissed = NO;
+    [overlay dismissViewControllerAnimated:YES completion:^{
+        [controller createView:YES];
+        dismissed = YES;
+    }];
+    ASSERT_TRUE(WaitUntil(^BOOL { return dismissed; }));
+    ASSERT_NE((void*)previous, (void*)controller.baseView);
+    ASSERT_TRUE(WaitForRestoredSafeArea(controller, window, expected));
+}
+
+// A banner can reserve part of the screen through the root controller.
+// Dismissing an overlay must leave those extension-owned margins alone.
+TEST_F(iOSSceneApplication, PreserveAdditionalInsetsAfterDismissal)
+{
+    UIEdgeInsets banner = UIEdgeInsetsMake(0, 0, 50, 0);
+    m_Controller.additionalSafeAreaInsets = banner;
+    [m_Controller.view layoutIfNeeded];
+    EXPECT_TRUE(PresentAndDismissPortraitOverlay(m_Controller));
+    unsigned int before = g_UpdateCount;
+    EXPECT_TRUE(WaitUntil(^BOOL { return !m_Controller.transitionCoordinator && g_UpdateCount > before; }));
+    EXPECT_TRUE(UIEdgeInsetsEqualToEdgeInsets(m_Controller.additionalSafeAreaInsets, banner));
+    m_Controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    [m_Controller.view layoutIfNeeded];
+}
+#endif
 
 // The last valid legacy result must override the bundle on iOS 27 and earlier;
 // invalid masks and recursive queries must fall back without combining masks.
@@ -600,6 +734,135 @@ TEST_F(iOSSceneApplication, DisconnectStopsUpdates)
     ASSERT_EQ((void*)view, (void*)m_Controller.baseView);
     ASSERT_NE((void*)nil, (void*)view->displayLink);
     ASSERT_TRUE(WaitUntil(^BOOL { return g_UpdateCount > before + 2; }));
+}
+
+@interface CountingEAGLView : EAGLView
+@property (nonatomic) unsigned int swapCount;
+@end
+
+@implementation CountingEAGLView
+- (void)swapBuffers
+{
+    ++_swapCount;
+    [super swapBuffers];
+}
+@end
+
+static CountingEAGLView* CreateTestOpenGLView(UIView* parent)
+{
+    CountingEAGLView* view = [[CountingEAGLView alloc] initWithFrame:CGRectMake(0, 0, 32, 34)];
+    EAGLContext* context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    view.context = context;
+    [context release];
+    [parent addSubview:view];
+    [view invalidateDisplayLink];
+    [view layoutIfNeeded];
+    return view;
+}
+
+static void ReleaseTestOpenGLView(CountingEAGLView* view, EAGLContext* previous)
+{
+    [view removeFromSuperview];
+    [view release];
+    [EAGLContext setCurrentContext:previous];
+    [previous release];
+}
+
+static void CheckFrameOnInsetLayout(ViewController* controller, CountingEAGLView* view)
+{
+    unsigned int swaps = view.swapCount;
+    glClearColor(1, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    controller.additionalSafeAreaInsets = UIEdgeInsetsMake(1, 0, 0, 0);
+    controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(swaps, view.swapCount);
+    GLubyte pixel[4] = {};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    EXPECT_EQ(255, (int)pixel[0]);
+    EXPECT_EQ(0, (int)pixel[1]);
+    EXPECT_EQ(255, (int)pixel[2]);
+    EXPECT_EQ(255, (int)pixel[3]);
+}
+
+// Inset-only layout must preserve the frame even at fractional pixel sizes.
+// Changes to bounds or scale must still resize the framebuffer.
+TEST_F(iOSSceneApplication, OpenGLPreservesFrameOnInsetLayout)
+{
+    EAGLContext* previous = [[EAGLContext currentContext] retain];
+    CountingEAGLView* view = CreateTestOpenGLView(m_Controller.view);
+    int width = [view getWindowWidth];
+    EXPECT_GT(width, 0);
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    view.frame = CGRectMake(0, 0, 64, 34);
+    [view layoutIfNeeded];
+    EXPECT_EQ(width * 2, [view getWindowWidth]);
+
+    // At 2.25x the height is 76.5 pixels. EAGL decides how to round it.
+    view.contentScaleFactor = 2.25;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(144, [view getWindowWidth]);
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    // At 3x, shrinking from 64 to 63.875 points leaves the rounded width at 192.
+    view.layer.contentsScale = 3.0;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_EQ(192, [view getWindowWidth]);
+    unsigned int swaps = view.swapCount;
+    view.bounds = CGRectMake(0, 0, 63.875, 34);
+    [view layoutIfNeeded];
+    EXPECT_GT(view.swapCount, swaps);
+    int resizedWidth = [view getWindowWidth];
+
+    // Compare with a fresh allocation at the same bounds and scale.
+    swaps = view.swapCount;
+    [view removeFromSuperview];
+    [m_Controller.view addSubview:view];
+    [view invalidateDisplayLink];
+    view.layer.contentsScale = 3.0;
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    EXPECT_GT(view.swapCount, swaps);
+    EXPECT_EQ(resizedWidth, [view getWindowWidth]);
+
+    ReleaseTestOpenGLView(view, previous);
+}
+
+static GLint LayoutAndGetColorEncoding(CountingEAGLView* view)
+{
+    [view setNeedsLayout];
+    [view layoutIfNeeded];
+    GLint encoding = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT, &encoding);
+    return encoding;
+}
+
+// A native extension can change the color format without resizing the view.
+// Equivalent drawable properties must still preserve the rendered frame.
+TEST_F(iOSSceneApplication, OpenGLUpdatesDrawableProperties)
+{
+    EAGLContext* previous = [[EAGLContext currentContext] retain];
+    CountingEAGLView* view = CreateTestOpenGLView(m_Controller.view);
+    CAEAGLLayer* layer = (CAEAGLLayer*)view.layer;
+    EXPECT_EQ(GL_LINEAR, LayoutAndGetColorEncoding(view));
+
+    NSMutableDictionary* properties = [NSMutableDictionary dictionaryWithDictionary:layer.drawableProperties];
+    properties[kEAGLDrawablePropertyColorFormat] = kEAGLColorFormatSRGBA8;
+    layer.drawableProperties = properties;
+    EXPECT_EQ(GL_SRGB_EXT, LayoutAndGetColorEncoding(view));
+
+    layer.drawableProperties = properties;
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    layer.drawableProperties = nil;
+    EXPECT_EQ(GL_LINEAR, LayoutAndGetColorEncoding(view));
+    CheckFrameOnInsetLayout(m_Controller, view);
+
+    ReleaseTestOpenGLView(view, previous);
 }
 
 // Releasing an OpenGL view must run BaseView's cleanup and release both contexts;

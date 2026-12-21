@@ -51,22 +51,22 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testProps() throws Exception {
         addFile("/test.go", "");
-        String src = "name: \"main\"\n" +
-                "instances {\n" +
-                "  id: \"test\"\n" +
-                "  prototype: \"/test.go\"\n" +
-                "  component_properties {\n" +
-                "    id: \"test\"\n" +
-                "    properties { id: \"number\" value: \"1\" type: PROPERTY_TYPE_NUMBER }\n" +
-                "    properties { id: \"hash\" value: \"hash\" type: PROPERTY_TYPE_HASH }\n" +
-                "    properties { id: \"url\" value: \"url\" type: PROPERTY_TYPE_URL }\n" +
-                "    properties { id: \"vec3\" value: \"1, 2, 3\" type: PROPERTY_TYPE_VECTOR3 }\n" +
-                "    properties { id: \"vec4\" value: \"4, 5, 6, 7\" type: PROPERTY_TYPE_VECTOR4 }\n" +
-                "    properties { id: \"quat\" value: \"8, 9, 10, 11\" type: PROPERTY_TYPE_QUAT }\n" +
-                "    properties { id: \"bool\" value: \"true\" type: PROPERTY_TYPE_BOOLEAN }\n" +
-                "    properties { id: \"text\" value: \"hello\" type: PROPERTY_TYPE_TEXT }\n" +
-                "  }\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "instances {\n"
+                + "  id: \"test\"\n"
+                + "  prototype: \"/test.go\"\n"
+                + "  component_properties {\n"
+                + "    id: \"test\"\n"
+                + "    properties { id: \"number\" value: \"1\" type: PROPERTY_TYPE_NUMBER }\n"
+                + "    properties { id: \"hash\" value: \"hash\" type: PROPERTY_TYPE_HASH }\n"
+                + "    properties { id: \"url\" value: \"url\" type: PROPERTY_TYPE_URL }\n"
+                + "    properties { id: \"vec3\" value: \"1, 2, 3\" type: PROPERTY_TYPE_VECTOR3 }\n"
+                + "    properties { id: \"vec4\" value: \"4, 5, 6, 7\" type: PROPERTY_TYPE_VECTOR4 }\n"
+                + "    properties { id: \"quat\" value: \"8, 9, 10, 11\" type: PROPERTY_TYPE_QUAT }\n"
+                + "    properties { id: \"bool\" value: \"true\" type: PROPERTY_TYPE_BOOLEAN }\n"
+                + "    properties { id: \"text\" value: \"hello\" type: PROPERTY_TYPE_TEXT }\n"
+                + "  }\n"
+                + "}\n";
         CollectionDesc collection = getMessage(build("/test.collection", src), CollectionDesc.class);
         for (InstanceDesc instance : collection.getInstancesList()) {
             for (ComponentPropertyDesc compProp : instance.getComponentPropertiesList()) {
@@ -86,17 +86,17 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
     @Test(expected = CompileExceptionError.class)
     public void testPropInvalidValue() throws Exception {
         addFile("/test.go", "");
-        String src = "name: \"main\"\n" +
-                "instances {\n" +
-                "  id: \"test\"\n" +
-                "  prototype: \"/test.go\"\n" +
-                "  component_properties {\n" +
-                "    id: \"test\"\n" +
-                "    properties { id: \"number\" value: \"a\" type: PROPERTY_TYPE_NUMBER }\n" +
-                "  }\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "instances {\n"
+                + "  id: \"test\"\n"
+                + "  prototype: \"/test.go\"\n"
+                + "  component_properties {\n"
+                + "    id: \"test\"\n"
+                + "    properties { id: \"number\" value: \"a\" type: PROPERTY_TYPE_NUMBER }\n"
+                + "  }\n"
+                + "}\n";
         @SuppressWarnings("unused")
-        CollectionDesc collection = (CollectionDesc)build("/test.collection", src).get(0);
+        CollectionDesc collection = (CollectionDesc) build("/test.collection", src).get(0);
     }
 
     private void addInstance(StringBuilder src, String id, String prototype, Point3d p, Quat4d r, double s, String ... childIds) {
@@ -255,7 +255,6 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         Assert.assertEquals(0.5, inst.getScale3().getX(), epsilon);
         Assert.assertEquals(0.5, inst.getScale3().getY(), epsilon);
         Assert.assertEquals(0.5, inst.getScale3().getZ(), epsilon);
-
     }
 
     /**
@@ -474,21 +473,21 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> messages = build("/test.collection", src);
         Assert.assertEquals(5, messages.size());
@@ -526,22 +525,22 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         spriteSrc.append("default_animation: \"\"\n");
         spriteSrc.append("material: \"\"\n");
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc.toString()) + "\"\n" +
-                "}\n" +
-                "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc.toString()) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc.toString()) + "\"\n"
+                + "}\n"
+                + "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc.toString()) + "\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> messages = build("/test.collection", src);
         Assert.assertEquals(5, messages.size());
@@ -549,11 +548,10 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         CollectionDesc collection = getMessage(messages, CollectionDesc.class);
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(2, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("spritec")) {
                 Assert.assertEquals(2, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
                 Assert.assertEquals(1, type.getMaxCount());
             }
         }
@@ -574,53 +572,51 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
-        String srcTest = "name: \"factory_col\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n" +
-                "}\n";
+        String srcTest = "name: \"factory_col\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n"
+                + "}\n";
 
         addFile("/factory.collection", srcTest);
 
-        String collectionfactorySrc = "prototype: \"/factory.collection\"\n" +
-                "\"\"\n";
+        String collectionfactorySrc = "prototype: \"/factory.collection\"\n"
+                + "\"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"collectionfactory\"\n" +
-                "  type: \"collectionfactory\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(collectionfactorySrc) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"collectionfactory\"\n"
+                + "  type: \"collectionfactory\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(collectionfactorySrc) + "\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> mainColmsg = build("/mainf.collection", src);
 
         CollectionDesc collection = getMessage(mainColmsg, CollectionDesc.class);
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(3, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("collectionfactoryc")) {
                 Assert.assertEquals(1, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
             }
         }
     }
@@ -639,47 +635,45 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
         addFile("/go.go", goTestSrc);
 
-        String goFactorySrc = "prototype: \"/go.go\"\n" +
-                "\"\"\n";
+        String goFactorySrc = "prototype: \"/go.go\"\n"
+                + "\"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"factory\"\n" +
-                "  type: \"factory\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"factory\"\n"
+                + "  type: \"factory\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> mainColmsg = build("/mainf.collection", src);
 
         CollectionDesc collection = getMessage(mainColmsg, CollectionDesc.class);
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(3, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("factoryc")) {
                 Assert.assertEquals(1, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
             }
         }
     }
@@ -691,7 +685,7 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
      *   - factory
      *      - collection
      *          - sprite
-    * - go [Instance tets1.go]
+     * - go [Instance tets1.go]
      *   - factory
      *      - collection
      *          - sprite
@@ -702,56 +696,54 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
         addFile("/go.go", goTestSrc);
 
-        String goFactorySrc = "prototype: \"/go.go\"\n" +
-                "\"\"\n";
+        String goFactorySrc = "prototype: \"/go.go\"\n"
+                + "\"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"factory\"\n" +
-                "  type: \"factory\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"factory\"\n"
+                + "  type: \"factory\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n"
+                + "}\n";
 
         addFile("/test1.go", goSrc);
         ComponentsCounter.Storage compStorage = ComponentsCounter.createStorage();
         compStorage.add("factoryc", 1);
         compStorage.add("sprite", ComponentsCounter.DYNAMIC_VALUE);
 
-        String src = "name: \"main\"\n" +
-                "instances {\n" +
-                "  id: \"go\"\n" +
-                "  prototype: \"/test1.go\"\n" +
-                "}\n" +
-                "instances {\n" +
-                "  id: \"go\"\n" +
-                "  prototype: \"/test1.go\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "instances {\n"
+                + "  id: \"go\"\n"
+                + "  prototype: \"/test1.go\"\n"
+                + "}\n"
+                + "instances {\n"
+                + "  id: \"go\"\n"
+                + "  prototype: \"/test1.go\"\n"
+                + "}\n";
 
         List<Message> mainColmsg = build("/mainf.collection", src);
 
         CollectionDesc collection = getMessage(mainColmsg, CollectionDesc.class);
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(3, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("factoryc")) {
                 Assert.assertEquals(2, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
             }
         }
     }
@@ -770,33 +762,33 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
         addFile("/go.go", goTestSrc);
 
-        String goFactorySrc = "prototype: \"/go.go\"\n" +
-                "\"\"\n";
+        String goFactorySrc = "prototype: \"/go.go\"\n"
+                + "\"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"factory\"\n" +
-                "  type: \"factory\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n" +
-                "\"dynamic_prototype: true\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"factory\"\n"
+                + "  type: \"factory\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goFactorySrc) + "\"\n"
+                + "\"dynamic_prototype: true\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> mainColmsg = build("/mainf.collection", src);
 
@@ -821,21 +813,21 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
-        String subCol = "name: \"factory_sub_col\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n" +
-                "}\n";
+        String subCol = "name: \"factory_sub_col\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n"
+                + "}\n";
 
         addFile("/subCol.collection", subCol);
 
@@ -850,35 +842,33 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
 
         addFile("/factory.collection", col.toString());
 
-        String collectionfactorySrc = "prototype: \"/factory.collection\"\n" +
-                "\"\"\n";
+        String collectionfactorySrc = "prototype: \"/factory.collection\"\n"
+                + "\"\"\n";
 
-        String goSrc = "embedded_components {\n" +
-                "  id: \"collectionfactory\"\n" +
-                "  type: \"collectionfactory\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(collectionfactorySrc) + "\"\n" +
-                "}\n";
+        String goSrc = "embedded_components {\n"
+                + "  id: \"collectionfactory\"\n"
+                + "  type: \"collectionfactory\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(collectionfactorySrc) + "\"\n"
+                + "}\n";
 
-        String src = "name: \"main\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n" +
-                "}\n";
+        String src = "name: \"main\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goSrc) + "\"\n"
+                + "}\n";
 
         List<Message> mainColmsg = build("/mainf.collection", src);
 
         CollectionDesc collection = getMessage(mainColmsg, CollectionDesc.class);
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(3, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("collectionfactoryc")) {
                 Assert.assertEquals(1, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
-                Assert.assertEquals((int)ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("spritec")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+                Assert.assertEquals((int) ComponentsCounter.DYNAMIC_VALUE, type.getMaxCount());
             }
         }
     }
@@ -904,21 +894,21 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test.atlas", "");
         addFile("build/test.a.texturesetc", "DUMMY_DATA");
 
-        String spriteSrc = "tile_set: \"/test.atlas\"\n" +
-                "default_animation: \"\"\n" +
-                "material: \"\"\n";
+        String spriteSrc = "tile_set: \"/test.atlas\"\n"
+                + "default_animation: \"\"\n"
+                + "material: \"\"\n";
 
-        String goTestSrc = "embedded_components {\n" +
-                "  id: \"sprite\"\n" +
-                "  type: \"sprite\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n" +
-                "}\n";
+        String goTestSrc = "embedded_components {\n"
+                + "  id: \"sprite\"\n"
+                + "  type: \"sprite\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(spriteSrc) + "\"\n"
+                + "}\n";
 
-        String subCol = "name: \"sub_col\"\n" +
-                "embedded_instances {\n" +
-                "  id: \"go\"\n" +
-                "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n" +
-                "}\n";
+        String subCol = "name: \"sub_col\"\n"
+                + "embedded_instances {\n"
+                + "  id: \"go\"\n"
+                + "  data: \"" + StringEscapeUtils.escapeJava(goTestSrc) + "\"\n"
+                + "}\n";
 
         addFile("/subCol.collection", subCol);
 
@@ -945,11 +935,10 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
 
         List<ComponenTypeDesc> types = collection.getComponentTypesList();
         Assert.assertEquals(2, types.size());
-        for (ComponenTypeDesc type: types) {
+        for (ComponenTypeDesc type : types) {
             if (type.getNameHash() == MurmurHash.hash64("spritec")) {
                 Assert.assertEquals(2, type.getMaxCount());
-            }
-            else if (type.getNameHash() == MurmurHash.hash64("goc")) {
+            } else if (type.getNameHash() == MurmurHash.hash64("goc")) {
                 Assert.assertEquals(2, type.getMaxCount());
             }
         }
@@ -966,27 +955,27 @@ public class CollectionBuilderTest extends AbstractProtoBuilderTest {
      */
     @Test
     public void testEmbeddedInstancesOrder() throws Exception {
-        String src = "name: \"Example\"\n" +
-                "scale_along_z: 0\n" +
-                "embedded_instances {\n" +
-                "  id: \"3\"\n" + // Create the last object in hierarhy the first in the source file
-                "  data: \"\"\n" +
-                "}\n" +
-                "embedded_instances {\n" +
-                "  id: \"0\"\n" +
-                "  children: \"1\"\n" +
-                "  data: \"\"\n" +
-                "}\n" +
-                "embedded_instances {\n" +
-                "  id: \"1\"\n" +
-                "  children: \"2\"\n" +
-                "  data: \"\"\n" +
-                "}\n" +
-                "embedded_instances {\n" +
-                "  id: \"2\"\n" +
-                "  children: \"3\"\n" +
-                "  data: \"\"\n" +
-                "}\n";
+        String src = "name: \"Example\"\n"
+                + "scale_along_z: 0\n"
+                + "embedded_instances {\n"
+                + "  id: \"3\"\n" // Create the last object in hierarhy the first in the source file
+                + "  data: \"\"\n"
+                + "}\n"
+                + "embedded_instances {\n"
+                + "  id: \"0\"\n"
+                + "  children: \"1\"\n"
+                + "  data: \"\"\n"
+                + "}\n"
+                + "embedded_instances {\n"
+                + "  id: \"1\"\n"
+                + "  children: \"2\"\n"
+                + "  data: \"\"\n"
+                + "}\n"
+                + "embedded_instances {\n"
+                + "  id: \"2\"\n"
+                + "  children: \"3\"\n"
+                + "  data: \"\"\n"
+                + "}\n";
 
         CollectionDesc collection = getMessage(build("/test.collection", src), CollectionDesc.class);
         List<GameObject.InstanceDesc> instances = collection.getInstancesList();

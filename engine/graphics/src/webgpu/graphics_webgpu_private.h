@@ -20,6 +20,7 @@
 
 #include <dlib/hashtable.h>
 #include <dlib/object_pool.h>
+#include <dmsdk/dlib/atomic.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/opaque_handle_container.h>
 
@@ -73,10 +74,18 @@ namespace dmGraphics
 
     struct WebGPUStorageBuffer
     {
+        WebGPUStorageBuffer()
+        : m_VertexBuffer(WGPUBufferUsage_Vertex)
+        , m_LastRenderPass(0)
+        , m_RenderPassAccess(0)
+        {
+        }
+
         StorageBuffer m_Base;
         WGPUBuffer    m_Buffer;
-        uint64_t      m_LastRenderPass = 0;
-        uint8_t       m_RenderPassAccess = 0;
+        WebGPUBuffer  m_VertexBuffer;
+        uint64_t      m_LastRenderPass;
+        uint8_t       m_RenderPassAccess;
     };
 
     struct WebGPUShaderModule
@@ -227,6 +236,18 @@ namespace dmGraphics
 
     struct WebGPUContext;
 
+    struct WebGPUAsyncBufferReadback
+    {
+        WebGPUContext*             m_Context;
+        WebGPUAsyncBufferReadback* m_Next;
+        WGPUBuffer                 m_Buffer;
+        uint32_t                   m_Size;
+        int32_atomic_t             m_References;
+        int32_atomic_t             m_Status;
+        bool                       m_Submitted;
+        bool                       m_MapStarted;
+    };
+
     struct WebGPUStencilClearPipelineRequest
     {
         WebGPUContext* m_Context;
@@ -281,9 +302,11 @@ namespace dmGraphics
         WGPUTextureFormat                  m_Format;
         WGPUPresentMode                    m_PresentMode;
         WGPUCommandEncoder                 m_CommandEncoder;
+        WebGPUAsyncBufferReadback*         m_PendingReadbacks;
         WebGPUStencilClearPipelineRequest* m_StencilClearPipelineRequest;
         uint32_t                           m_RenderPasses;
         uint32_t                           m_LastSubmittedRenderPass;
+        uint32_t                           m_WindowResizeGeneration;
 
         // Current state
         PipelineState                      m_CurrentPipelineState;
@@ -293,8 +316,6 @@ namespace dmGraphics
         WebGPUProgram*                     m_CurrentProgram;
         WebGPURenderTarget*                m_CurrentRenderTarget;
 
-        uint32_t            m_OriginalWidth;
-        uint32_t            m_OriginalHeight;
 
         uint32_t            m_ViewportChanged : 1;
         uint32_t            m_ApplyRenderTargetLoadOps : 1;
@@ -303,7 +324,8 @@ namespace dmGraphics
         uint32_t            m_OpaqueSurface : 1;
         uint32_t            m_InitializeOpaqueSurface : 1;
         uint32_t            m_ImmediatePresentModeSupported : 1;
-        uint32_t            m_SwapIntervalChanged : 1;
+        uint32_t            m_SurfaceNeedsConfigure : 1;
+        uint32_t            m_FrameBegun : 1;
         uint32_t            m_Float32Filterable : 1;
 
         // StorageBufferBinding             m_CurrentStorageBuffers[MAX_STORAGE_BUFFERS];
