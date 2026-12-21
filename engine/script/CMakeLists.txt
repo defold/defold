@@ -72,12 +72,9 @@ else()
   list(FILTER SCRIPT_SOURCES EXCLUDE REGEX "/http_service_null\\.cpp$")
 endif()
 
-file(GLOB SCRIPT_BITOP_SOURCES CONFIGURE_DEPENDS "${SCRIPT_SRC_DIR}/bitop/*.c")
 file(GLOB SCRIPT_LUASOCKET_SOURCES CONFIGURE_DEPENDS "${SCRIPT_SRC_DIR}/luasocket/*.c")
 
 if(TARGET_PLATFORM MATCHES "x86_64-ps[45]$")
-  # The PlayStation LuaJIT package already contains the bit module.
-  set(SCRIPT_BITOP_SOURCES)
   set(SCRIPT_LUASOCKET_SOURCES)
 else()
   list(FILTER SCRIPT_LUASOCKET_SOURCES EXCLUDE REGEX "/mime\\.c$")
@@ -99,9 +96,7 @@ else()
   endif()
 endif()
 
-list(APPEND SCRIPT_SOURCES
-  ${SCRIPT_BITOP_SOURCES}
-  ${SCRIPT_LUASOCKET_SOURCES})
+list(APPEND SCRIPT_SOURCES ${SCRIPT_LUASOCKET_SOURCES})
 
 defold_add_library(script STATIC ${SCRIPT_SOURCES})
 target_include_directories(script PUBLIC
@@ -129,6 +124,12 @@ defold_target_link_libraries(script "${TARGET_PLATFORM}" SCOPE PUBLIC
   ${SCRIPT_DEPENDENCIES})
 defold_target_link_lua(script "${TARGET_PLATFORM}" SCOPE PUBLIC)
 defold_target_link_socket(script "${TARGET_PLATFORM}" PUBLIC)
+
+# Only vanilla Lua needs standalone BitOp. LuaJIT provides its own luaopen_bit.
+get_target_property(_script_libraries script LINK_LIBRARIES)
+if("lua" IN_LIST _script_libraries)
+  target_sources(script PRIVATE "${SCRIPT_SRC_DIR}/bitop/bitop.c")
+endif()
 
 defold_install_targets(TARGETS script
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
