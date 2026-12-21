@@ -113,7 +113,8 @@ set(ENGINE_TEST_CONTENT_SETTINGS
   "camera_acquire_input_focus.ini"
   "input_observer.ini"
   "service/runtime.ini"
-  "text_input.ini")
+  "text_input.ini"
+  "text_input/script_only.ini")
 
 # Keep the batching helper out of the shipped Bob JAR and the staged project.
 set(ENGINE_TEST_BOB_BATCH_SOURCE "${ENGINE_TEST_ENGINE_ROOT}/scripts/BobTestContent.java")
