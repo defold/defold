@@ -793,6 +793,40 @@ struct Win32JoystickHandoff : public jc_test_base_class
         EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
     }
 
+    void CheckDirectInputOnlyNeighbor(bool delayed_path)
+    {
+        g_DirectButtonCount = 2;
+        g_DirectStates[1].rgbButtons[1] = 0x80;
+        g_RawInputDeviceCount = 2;
+        g_Connected[0] = true;
+        g_XInputProduct[0] = g_DirectProducts[0];
+        g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        Open();
+
+        // A pending XInput path disappears and a legacy pad arrives in its place.
+        g_RawInputDeviceCount = 3;
+        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32PollJoysticks(true, 200);
+        g_SecondDeviceIsXInput = false;
+        g_DirectDeviceCount = 2;
+        g_RawInputDeviceCount = delayed_path ? 2 : 3;
+        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32PollJoysticks(true, 300);
+        if (delayed_path)
+        {
+            EXPECT_EQ(0U, m_Events.m_Connected[1]);
+            g_RawInputDeviceCount = 3;
+            dmPlatform::Win32PollJoysticks(true, 3300);
+        }
+
+        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+        EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(1U, m_Events.m_Connected[1]);
+    }
+
     void CheckNewPathBeforeInterface(UINT raw_count, uint32_t direct_count, bool pending_user)
     {
         g_DirectButtonCount = 2;
@@ -1525,20 +1559,26 @@ TEST_F(Win32JoystickHandoff, NewPathBeforePendingUser)
 TEST_F(Win32JoystickHandoff, CrossedControllerInterfacesAtStartup)
 {
     OpenCrossedControllers();
-    g_DirectDeviceCount = 2;
     g_DirectProducts[2] = g_DirectProducts[0];
 
-    // A third path and incomplete lists must not release B's interface.
-    const UINT raw_counts[] = { 3, 4, 2, 0 };
-    for (unsigned i = 0; i < DM_ARRAY_SIZE(raw_counts); ++i)
+    // A third interface arrives before its path, then the Raw Input list shrinks.
+    // None of these scans can identify which interface belongs to B.
+    struct Scan
     {
-        g_RawInputDeviceCount = raw_counts[i];
+        uint32_t m_DirectCount;
+        UINT     m_RawCount;
+    };
+    const Scan scans[] = { { 2, 3 }, { 3, 3 }, { 3, 4 }, { 2, 2 }, { 2, 0 } };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(scans); ++i)
+    {
+        g_DirectDeviceCount = scans[i].m_DirectCount;
+        g_RawInputDeviceCount = scans[i].m_RawCount;
         dmPlatform::Win32JoysticksChanged();
         dmPlatform::Win32PollJoysticks(true, 200 + i * 100);
         CheckOnlyBConnected();
     }
 
-    ConnectCrossedControllerA(3500);
+    ConnectCrossedControllerA(3600);
 }
 
 // Raw Input may identify both controllers before the timer sees the second interface.
@@ -1559,28 +1599,13 @@ TEST_F(Win32JoystickHandoff, CrossedInterfacesAfterPartialRawInput)
 // A DirectInput-only pad can share the paired controller's vendor and product IDs.
 TEST_F(Win32JoystickHandoff, DirectInputOnlyNeighborWithSameProduct)
 {
-    g_DirectButtonCount = 2;
-    g_DirectStates[1].rgbButtons[1] = 0x80;
-    g_RawInputDeviceCount = 2;
-    g_Connected[0] = true;
-    g_XInputProduct[0] = g_DirectProducts[0];
-    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
-    Open();
+    CheckDirectInputOnlyNeighbor(false);
+}
 
-    // A pending XInput path disappears and a legacy pad arrives in its place.
-    g_RawInputDeviceCount = 3;
-    dmPlatform::Win32JoysticksChanged();
-    dmPlatform::Win32PollJoysticks(true, 200);
-    g_SecondDeviceIsXInput = false;
-    g_DirectDeviceCount = 2;
-    dmPlatform::Win32JoysticksChanged();
-    dmPlatform::Win32PollJoysticks(true, 300);
-    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
-    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
-    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
-    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
-    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
-    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+// A late Raw Input path can identify a DirectInput-only replacement without another notification.
+TEST_F(Win32JoystickHandoff, DirectInputOnlyNeighborWithLatePath)
+{
+    CheckDirectInputOnlyNeighbor(true);
 }
 
 // A's old alias must not claim B's sample if A stops reporting through XInput.

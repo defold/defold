@@ -731,10 +731,13 @@ namespace dmPlatform
         // controllers. A shorter Raw Input list cannot settle that ambiguity.
         if (users[user].m_ConfirmedAlias && paired == 1 && !active)
         {
-            uint32_t paths = dmMath::Max(users[user].m_PendingUsers, CountRawInputPaths(products, product, RAW_INPUT_XINPUT));
-            if (paths > 1 && paths >= interfaces && !CountRawInputPaths(products, product, RAW_INPUT_DIRECT))
+            uint32_t paths = CountRawInputPaths(products, product, RAW_INPUT_XINPUT);
+            uint32_t pending = dmMath::Max(users[user].m_PendingUsers, paths);
+            if (pending > 1 && !CountRawInputPaths(products, product, RAW_INPUT_DIRECT))
             {
-                alias.m_PendingUsers = paths;
+                alias.m_PendingUsers = pending;
+                // A missing path may still identify a DirectInput-only pad.
+                g_Joysticks.m_RetryDirect |= interfaces > 1 && paths < interfaces;
             }
         }
 
