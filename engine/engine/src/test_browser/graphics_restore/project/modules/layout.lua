@@ -1,5 +1,6 @@
 -- Grid of 160x160 cells over the 1120x640 window. Each cell shows one restored resource type,
--- except gui_box (atlas and GUI white texture) and label_bitmap (glyphs and font effect texture);
+-- except gui_box (atlas and GUI white texture), label_bitmap (glyphs and font effect texture) and
+-- runtime_texture_reupload (a texture and, except on WebGL 1, the pages of a texture array);
 -- the skinned model's bent arm reaches into the next cell.
 -- The harness reads the rects (top-left window pixels) with the "layout" command.
 

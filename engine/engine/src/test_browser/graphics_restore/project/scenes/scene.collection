@@ -445,7 +445,7 @@ instances {
   prototype: "/scenes/go/tex_quad.go"
   position {
     x: 560.0
-    y: 240.0
+    y: 274.0
     z: 0.0
   }
   rotation {
@@ -455,8 +455,48 @@ instances {
     w: 1.0
   }
   scale3 {
-    x: 128
-    y: 128
+    x: 60
+    y: 60
+    z: 1
+  }
+}
+instances {
+  id: "rt_array_0"
+  prototype: "/scenes/go/array_page.go"
+  position {
+    x: 526.0
+    y: 206.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 60
+    y: 60
+    z: 1
+  }
+}
+instances {
+  id: "rt_array_1"
+  prototype: "/scenes/go/array_page.go"
+  position {
+    x: 594.0
+    y: 206.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 60
+    y: 60
     z: 1
   }
 }

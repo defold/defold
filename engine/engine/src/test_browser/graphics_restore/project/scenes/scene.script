@@ -1,11 +1,13 @@
 -- Drives the per-cell runtime state of the scene collection: constants and attributes set from
 -- script, a frozen skinned pose, edited and runtime-created buffers, runtime textures and dynamic
--- font glyphs. Re-uploads one runtime texture after each finished reload and leaves its twin alone.
+-- font glyphs. Re-uploads a runtime texture and a texture array after each finished reload and leaves the twin
+-- of the texture alone.
 
 local telemetry = require "modules.telemetry"
 
 local RT_A = "/restore_test/runtime_a.texturec"
 local RT_B = "/restore_test/runtime_b.texturec"
+local RT_ARRAY = "/restore_test/runtime_array.texturec"
 local HEX = "/restore_test/hex.bufferc"
 local TEX_SIZE = 64
 
@@ -48,6 +50,28 @@ local function texture_params()
         height = TEX_SIZE,
         format = graphics.TEXTURE_FORMAT_RGBA,
     }
+end
+
+local ARRAY_PAGES = 2
+-- WebGL 1 has no texture arrays
+local HAS_TEXTURE_ARRAYS = sys.get_config_int("graphics.webgl_version_hint", 2) ~= 1
+
+local function array_params(page)
+    local params = texture_params()
+    params.type = graphics.TEXTURE_TYPE_2D_ARRAY
+    params.page = page
+    params.page_count = not page and ARRAY_PAGES or nil
+    return params
+end
+
+-- The pages of the array one below the other
+local function array_buffer()
+    return rgba_buffer(TEX_SIZE, TEX_SIZE * ARRAY_PAGES, function(x, y)
+        if y < TEX_SIZE then
+            return pattern_a(x, y)
+        end
+        return pattern_b(x, y - TEX_SIZE)
+    end)
 end
 
 local function hex_buffer()
@@ -104,7 +128,13 @@ local function publish(self)
 end
 
 local function reupload_runtime_texture(self, generation)
-    local ok, err = pcall(resource.set_texture, RT_A, texture_params(), self.tex_a_buffer)
+    local ok, err = pcall(function()
+        resource.set_texture(RT_A, texture_params(), self.tex_a_buffer)
+        if HAS_TEXTURE_ARRAYS then
+            resource.set_texture(RT_ARRAY, array_params(0), self.tex_a_buffer)
+            resource.set_texture(RT_ARRAY, array_params(1), self.tex_b_buffer)
+        end
+    end)
     if ok then
         self.reuploads = self.reuploads + 1
         self.last_reupload_generation = generation
@@ -187,15 +217,29 @@ function init(self)
     step(self, "runtime_textures", function()
         self.tex_a_buffer = rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_a)
         local a = resource.create_texture(RT_A, texture_params(), self.tex_a_buffer)
-        local b = resource.create_texture(RT_B, texture_params(), rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_b))
+        self.tex_b_buffer = rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_b)
+        local b = resource.create_texture(RT_B, texture_params(), self.tex_b_buffer)
         go.set("/rt_texture_a#model", "texture0", a)
         go.set("/rt_texture_b#model", "texture0", b)
         -- Another filter on the same texture, so every frame changes its sampler
         go.set("/rt_texture_b_linear#model", "texture0", b)
     end)
 
-    -- The finish callback of render.reload_resources runs these hooks: re-upload the texture right
-    -- there, as an application would. The control texture B is never re-uploaded.
+    step(self, "runtime_texture_array", function()
+        local array = HAS_TEXTURE_ARRAYS and resource.create_texture(RT_ARRAY, array_params(), array_buffer())
+        for page = 0, ARRAY_PAGES - 1 do
+            local quad = "/rt_array_" .. page .. "#model"
+            if array then
+                go.set(quad, "texture0", array)
+                go.set(quad, "page", vmath.vector4(page, 0, 0, 0))
+            else
+                msg.post(quad, "disable")
+            end
+        end
+    end)
+
+    -- The finish callback of render.reload_resources runs these hooks: re-upload the textures right
+    -- there, as an application would, the array page by page. The control texture B is never re-uploaded.
     telemetry.reload_hooks = telemetry.reload_hooks or {}
     telemetry.reload_hooks.scene_texture = function(generation)
         reupload_runtime_texture(self, generation)
