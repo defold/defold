@@ -1350,6 +1350,36 @@ TEST_F(Win32JoystickHandoff, PartialStartupEnumeration)
     CheckIdenticalPadInputs(false);
 }
 
+// A partial scan sees only A's interface, but the first XInput user is B.
+TEST_F(Win32JoystickHandoff, PartialStartupEnumerationReversedUsers)
+{
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 3;
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[0] = g_DirectProducts[1];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    Open();
+    CheckIdenticalPadInputs(true);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    CheckIdenticalPadInputs(true);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+
+    // B's interface arrives as A's user disappears, without another notification.
+    g_DirectDeviceCount = 2;
+    g_Connected[3] = false;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    CheckIdenticalPadInputs(false);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    CheckIdenticalPadInputs(false);
+
+    g_Connected[3] = true;
+    dmPlatform::Win32PollJoysticks(true, 12100);
+    CheckIdenticalPadInputs(true);
+}
+
 // A DirectInput-only pad can enumerate before CreateDevice succeeds. Retry on the timer, then stop.
 TEST_F(Win32JoystickHandoff, RetryDirectInputOpen)
 {

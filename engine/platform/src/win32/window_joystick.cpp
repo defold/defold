@@ -54,6 +54,7 @@ namespace dmPlatform
     {
         GUID  m_Instance;
         DWORD m_Product;
+        bool  m_Provisional;
     };
 
     static struct
@@ -658,11 +659,20 @@ namespace dmPlatform
 
             // An XInput slot can predate the first successful enumeration.
             // Only confirmed pairs can exclude new interfaces from their group.
-            bool paired = input.m_Slot >= 0 && g_Joysticks.m_Aliases[i].m_Product == product;
+            const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+            bool paired = input.m_Slot >= 0 && alias.m_Product == product && !alias.m_Provisional;
             uint32_t count = CountInterfaces(devices, product, paired);
             if (!paired)
             {
-                count = dmMath::Max(count, CountXInputPaths(products, product));
+                uint32_t paths = CountXInputPaths(products, product);
+                if (input.m_Slot >= 0 && count < paths && CountActiveDirectInput(product) == 0)
+                {
+                    // Keep the live users while the remaining interfaces are still arriving.
+                    input.m_Filtered = 0;
+                    continue;
+                }
+
+                count = dmMath::Max(count, paths);
             }
 
             input.m_Deferred = input.m_Filtered && count > 1 && ready < count;
@@ -1023,6 +1033,10 @@ namespace dmPlatform
                     DirectInputAlias& alias = g_Joysticks.m_Aliases[owner - users];
                     alias.m_Instance = device.guidInstance;
                     alias.m_Product = product;
+                    // This filters the duplicate for now, but does not identify its owner.
+                    uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
+                    alias.m_Provisional = interfaces < CountXInputPaths(products, product);
+                    g_Joysticks.m_RetryDirect |= alias.m_Provisional;
                 }
                 else if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) > 1 || CountXInputPaths(products, product) > 1)
                 {
