@@ -1720,7 +1720,9 @@
         {:keys [evaluation-context post-save-actions]}
         (disk/save-project-to-disk! project project/dirty-save-data progress/null-render-progress! localization)]
     (project/update-system-cache-save-data! evaluation-context)
-    (disk/process-post-save-actions! workspace post-save-actions)))
+    (disk/process-post-save-actions! workspace post-save-actions)
+    (when-let [save-error (first (:save-errors post-save-actions))]
+      (throw (:exception save-error)))))
 
 (defn dirty-proj-paths [project]
   (into (sorted-set)

@@ -32,6 +32,7 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [internal.graph.types :as gt]
+            [service.log :as log]
             [support.test-support :refer [spit-until-new-mtime touch-until-new-mtime with-clean-system]]
             [util.coll :as coll]
             [util.digest :as digest]
@@ -403,6 +404,49 @@
                                   (is (= external-markdown-text (slurp-file workspace "/added_externally.md")))))
 
                               (exit-event-loop!))))))))
+
+;; A filesystem error in the middle of a save must leave only that file
+;; dirty and retain its old disk state while committing both successful writes.
+(deftest partial-save-disk-error-test
+  (test-util/with-temp-project-content
+    {"/a.script" "" "/b.script" "" "/c.script" ""}
+    (let [proj-paths ["/a.script" "/b.script" "/c.script"]
+          nodes (g/node-value project :nodes-by-resource-path)
+          failed-node-id (nodes "/b.script")
+          file (workspace-file workspace "/b.script")]
+      (doseq [proj-path proj-paths]
+        (test-util/set-code-editor-source! (nodes proj-path) "print(42)"))
+      (let [disk-state (g/node-value failed-node-id :source-value+disk-sha256)
+
+            save-datas
+            (vec (sort-by (comp resource/proj-path :resource) (project/dirty-save-data project)))]
+        ;; A directory is unwritable as a file even on systems where the
+        ;; current user can bypass file permissions.
+        (fs/delete-file! file)
+        (fs/create-directory! file)
+        (let [post-save-actions
+              (log/without-logging
+                (disk/write-save-data-to-disk! save-datas nil test-util/localization nil))]
+          (is (= ["/a.script" "/c.script"]
+                 (mapv (comp resource/proj-path :resource) (:written-save-datas post-save-actions))))
+          (is (= ["/a.script" "/c.script"]
+                 (mapv key (:written-file-resource-status-map-entries post-save-actions))))
+          (is (= [failed-node-id] (mapv :node-id (:save-errors post-save-actions))))
+          (disk/process-post-save-actions! workspace post-save-actions))
+        (is (= disk-state (g/node-value failed-node-id :source-value+disk-sha256)))
+        (is (= #{"/b.script"} (test-util/dirty-proj-paths project)))
+        (test-util/clear-cached-save-data! project)
+        (is (= #{"/b.script"} (test-util/dirty-proj-paths project)))
+        (doseq [proj-path ["/a.script" "/c.script"]]
+          (let [resource (test-util/resource workspace proj-path)]
+            (is (= (resource/resource->sha256-hex resource)
+                   (g/node-value (nodes proj-path) :disk-sha256)))
+            (is (= ["print(42)"] (code.util/split-lines (slurp resource))))))
+        (fs/delete-directory! file)
+        (spit file "")
+        (test-util/save-project! project)
+        (is (= ["print(42)"] (code.util/split-lines (slurp file))))
+        (is (coll/empty? (test-util/dirty-proj-paths project)))))))
 
 (deftest save-data-remains-in-cache-test
   (let [cache-size 50

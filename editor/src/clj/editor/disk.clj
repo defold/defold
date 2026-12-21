@@ -40,7 +40,8 @@
             [util.text-util :as text-util])
   (:import [com.defold.editor Editor]
            [java.time LocalDateTime]
-           [java.time.format DateTimeFormatter]))
+           [java.time.format DateTimeFormatter]
+           [java.util.concurrent CancellationException]))
 
 (set! *warn-on-reflection* true)
 
@@ -149,7 +150,18 @@
      (map-indexed (fn [index {:keys [node-id save-value]}]
                     (pair node-id (pair save-value (written-disk-sha256s index))))))})
 
-(defn process-post-save-actions! [workspace post-save-actions]
+(defn- save-error-notification [save-errors]
+  (let [details
+        (coll/into-> (sort-by (comp resource/proj-path :resource) save-errors) :eduction
+          (map (fn [{:keys [resource exception]}]
+                 (let [reason
+                       (or (ex-message exception) (.getName (class exception)))]
+                   (str (resource/proj-path resource) " (" reason ")")))))]
+    {:id ::save-errors
+     :type :error
+     :message (localization/message "notification.save-errors" {"errors" (coll/join-to-string "\n" details)})}))
+
+(defn process-post-save-actions! [workspace {:keys [save-errors written-save-datas] :as post-save-actions}]
   ;; Capture edits made during the save before updating disk baselines, which
   ;; also invalidate save-data through their ordinary graph dependencies.
   (let [endpoint-invalidated-since-snapshot? (g/endpoint-invalidated-pred (:snapshot-invalidate-counters post-save-actions))
@@ -159,7 +171,13 @@
         {:keys [basis outputs-modified]}
         (g/transact
           {:undoable false}
-          [(when-let [notification (:migration-notification post-save-actions)]
+          [(cond
+             (coll/not-empty save-errors)
+             (notifications/show (workspace/notifications workspace) (save-error-notification save-errors))
+
+             (coll/not-empty written-save-datas)
+             (notifications/close (workspace/notifications workspace) ::save-errors))
+           (when-let [notification (:migration-notification post-save-actions)]
              (notifications/show (workspace/notifications workspace) notification))
            (g/update-property workspace :resource-snapshot resource-watch/update-snapshot-status (:written-file-resource-status-map-entries post-save-actions))
            (coll/into-> written-disk-states-by-node-id :eduction
@@ -193,64 +211,89 @@
                       (when-not (endpoint-invalidated-since-snapshot? save-data-endpoint)
                         (pair save-data-endpoint
                               (assoc save-data :dirty false))))))
-            (:written-save-datas post-save-actions)))
+            written-save-datas))
     (project/log-cache-info! (g/cache) "Cached written save data in system cache.")))
 
 (defn- write-message-fn [save-data]
   (when-let [resource (:resource save-data)]
     (localization/message "progress.writing" {"resource" (resource/resource->proj-path resource)})))
 
+(defn- write-save-data! [{:keys [resource] :as save-data}]
+  (let [content (resource-node/save-data-content save-data)
+
+        ;; If the file is non-binary, convert line endings to the type used by
+        ;; the existing file.
+        ;; TODO(save-value-cleanup): Could a FilterOutputStream avoid
+        ;; allocating new strings here?
+        ^String written-content
+        (if (and (resource/exists? resource)
+                 (resource/textual? resource)
+                 (= :crlf (text-util/guess-line-endings (io/make-reader resource nil))))
+          (text-util/lf->crlf content)
+          content)
+
+        digest-output-stream
+        (-> resource
+            (io/output-stream)
+            (digest/make-digest-output-stream "SHA-256"))]
+    (spit digest-output-stream written-content) ; This will flush and close the stream.
+    (digest/completed-stream->hex digest-output-stream)))
+
 (defn write-save-data-to-disk!
+  "Attempts each writable file independently.
+
+  Returns post-save-actions for process-post-save-actions! on the main thread.
+  Only successful writes update disk state. Each entry in :save-errors has a
+  :node-id, :resource and :exception."
   [save-datas snapshot-invalidate-counters localization {:keys [render-progress!]
                                                          :or {render-progress! progress/null-render-progress!}
                                                          :as _opts}]
-  "Write the supplied sequence of save-datas to disk. Returns post-save-actions
-  that must later be supplied to the process-post-save-actions! function, called
-  from the main thread."
   (render-progress! (progress/make (localization/message "progress.writing-files")))
   (if (g/error? save-datas)
     (throw (Exception. ^String (localization (g/error-message save-datas))))
-    (let [written-save-datas
+    (let [writable-save-datas
           (filterv (fn [{:keys [resource]}]
                      (not (resource/read-only? resource)))
                    save-datas)
 
-          written-disk-sha256s
+          results
           (progress/progress-mapv
-            (fn [save-data _progress]
-              (let [resource (:resource save-data)
-                    content (resource-node/save-data-content save-data)
-
-                    ;; If the file is non-binary, convert line endings to the
-                    ;; type used by the existing file.
-                    ;; TODO(save-value-cleanup): Could we achieve this using a FilterOutputStream and avoid allocating new strings?
-                    ^String written-content
-                    (if (and (resource/exists? resource)
-                             (resource/textual? resource)
-                             (= :crlf (text-util/guess-line-endings (io/make-reader resource nil))))
-                      (text-util/lf->crlf content)
-                      content)
-
-                    digest-output-stream
-                    (-> resource
-                        (io/output-stream)
-                        (digest/make-digest-output-stream "SHA-256"))]
-                (spit digest-output-stream written-content) ; This will flush and close the stream.
-                (digest/completed-stream->hex digest-output-stream)))
-            written-save-datas
+            (fn [{:keys [node-id resource] :as save-data} _progress]
+              (try
+                {:save-data save-data
+                 :disk-sha256 (write-save-data! save-data)}
+                (catch InterruptedException error
+                  (throw error))
+                (catch CancellationException error
+                  (throw error))
+                (catch Exception error
+                  (log/warn :message "Could not save resource."
+                            :proj-path (resource/proj-path resource)
+                            :exception error)
+                  {:node-id node-id
+                   :resource resource
+                   :exception error})))
+            writable-save-datas
             render-progress!
-            write-message-fn)]
-      (make-post-save-actions written-save-datas written-disk-sha256s snapshot-invalidate-counters))))
+            write-message-fn)
+
+          [save-errors written]
+          (coll/separate-by :exception results)]
+      (assoc (make-post-save-actions
+               (mapv :save-data written)
+               (mapv :disk-sha256 written)
+               snapshot-invalidate-counters)
+        :save-errors save-errors))))
 
 (def ^:private migration-report-timestamp-formatter
   (DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS"))
 
-(defn- failed-migrations-report [localization failures]
+(defn- failed-migrations-report [localization failed-migrations]
   (with-out-str
     (println (localization (localization/message "migration.report.header")))
     (println)
     (println (localization (localization/message "migration.report.summary")))
-    (doseq [[proj-path {:keys [description referencers]}] (sort-by key failures)]
+    (doseq [[proj-path {:keys [description referencers]}] (sort-by key failed-migrations)]
       (println)
       (println proj-path)
       (when description
@@ -260,7 +303,7 @@
               (localization (localization/message (str "migration." (name reason))))]
           (println (str "  * " referencer-proj-path " (" reason-message ")")))))))
 
-(defn- report-failed-migrations! [localization failures]
+(defn- report-failed-migrations! [localization failed-migrations]
   (try
     (let [log-directory (.getAbsoluteFile (.toFile (Editor/getLogDirectory)))
 
@@ -269,7 +312,7 @@
 
           filename (str "failed-migrations-" timestamp ".txt")]
       (fs/create-file! (io/file log-directory filename)
-                       (failed-migrations-report localization failures))
+                       (failed-migrations-report localization failed-migrations))
       {:id ::failed-migrations
        :type :warning
        :message (localization/message "notification.failed-migrations" {"report" filename})
@@ -278,7 +321,9 @@
     (catch Exception error
       ;; The project files are already written. Preserve the recovery data in
       ;; the log if we cannot create the separate report.
-      (log/warn :message "Could not write migration report." :migrations failures :exception error)
+      (log/warn :message "Could not write migration report."
+                :failed-migrations failed-migrations
+                :exception error)
       {:id ::failed-migrations
        :type :warning
        :message (localization/message "notification.failed-migrations.no-report")})))
@@ -297,7 +342,7 @@
             (let [snapshot-invalidate-counters
                   (g/evaluation-context-invalidate-counters evaluation-context)
 
-                  {:keys [force-loaded-node-load-infos save-datas failed-migrations]}
+                  {:keys [force-loaded-node-load-infos save-datas] :as prepared-save-data}
                   (project/prepare-save-data! project evaluation-context save-data-fn render-progress!)]
               (if force-loaded-node-load-infos
                 (ui/run-now
@@ -308,7 +353,10 @@
                   nil)
                 (let [post-save-actions
                       (write-save-data-to-disk! save-datas snapshot-invalidate-counters localization
-                                                {:render-progress! render-progress!})]
+                                                {:render-progress! render-progress!})
+
+                      failed-migrations
+                      (project/failed-migrations prepared-save-data post-save-actions)]
                   {:evaluation-context evaluation-context
                    :post-save-actions
                    (cond-> post-save-actions
@@ -354,7 +402,9 @@
                        (fail! error)
                        nil))]
           (try
-            (let [written-resources
+            (let [successful (coll/empty? (:save-errors post-save-actions))
+
+                  written-resources
                   (coll/into-> (:written-save-datas post-save-actions) #{} (map :resource))
 
                   new-defignore-patterns (resource/project-defignore-patterns project-directory)
@@ -370,18 +420,14 @@
                       (ui/run-now
                         (project/reload-plugins! project written-resources))
                       (lsp/touch-resources! (lsp/get-lsp) written-resources)
-                      (cond
-                        reload-required
-                        (complete! (blocking-reload! render-reload-progress! workspace [] changes-view))
-
-                        (and changes-view (coll/not-empty written-resources))
+                      (if reload-required
+                        (complete! (and (blocking-reload! render-reload-progress! workspace [] changes-view)
+                                        successful))
                         (do
-                          (ui/run-now
-                            (changes-view/refresh! changes-view))
-                          (complete! true))
-
-                        :else
-                        (complete! true))
+                          (when (and changes-view (coll/not-empty written-resources))
+                            (ui/run-now
+                              (changes-view/refresh! changes-view)))
+                          (complete! successful)))
                       (catch Throwable error
                         (fail! error))))
                   (catch Throwable error

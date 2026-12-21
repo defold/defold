@@ -25,6 +25,7 @@
             [editor.camera :as camera]
             [editor.colors :as colors]
             [editor.defold-project :as project]
+            [editor.defold-project-search :as project-search]
             [editor.disk :as disk]
             [editor.fs :as fs]
             [editor.game-object :as game-object]
@@ -502,13 +503,13 @@
         (g/node-value (workspace/notifications workspace) :notifications)]
     (get-in notifications [:id->notification ::disk/failed-migrations])))
 
-(defn- save-with-log-directory! [project ^File log-directory]
+(defn- save-with-log-directory! [project save-data-fn ^File log-directory]
   (let [previous (System/getProperty "defold.log.dir")]
     (try
       (System/setProperty "defold.log.dir" (.getAbsolutePath log-directory))
       ;; These fixtures include invalid files and an unwritable log directory.
       (log/without-logging
-        (save-resources! project project/dirty-save-data))
+        (save-resources! project save-data-fn))
       (finally
         (if previous
           (System/setProperty "defold.log.dir" previous)
@@ -540,7 +541,7 @@
           ;; already point outside this test's temporary log directory.
           (binding [project/report-defunload-issues! (fn/make-call-logger)]
             (test-util/with-temp-dir! logs
-              (is (save-with-log-directory! project logs))
+              (is (save-with-log-directory! project project/dirty-save-data logs))
               (is (coll/empty? (.listFiles logs))))
             (is (coll/empty? (fn/call-logger-calls project/report-defunload-issues!))))
           (is (nil? (migration-notification workspace)))
@@ -565,6 +566,77 @@
             (is (= [2.0 3.0 4.0]
                    (get-in (read-value "/other/embedded.collection") [:embedded-instances 0 :data :components 0 :scale])))
             (is (= [3.0 4.0 5.0] (get-in (read-value "/c.go") [:components 0 :scale])))))))))
+
+;; Saving a migrated embedded game object must preserve script property
+;; overrides on instances of defunloaded .go files in the same collection.
+(deftest save-defunloaded-collection-preserves-overrides-test
+  (let [overrides
+        [{:id "script" :properties [{:id "speed" :value "42.0" :type :property-type-number}]}]
+
+        embedded
+        {:id "holder" :data {:components [{:id "shared" :component "/shared.label"}]}}]
+    (check-migration-project
+      :excluded
+      {"/shared.label" scaled-label
+       "/other/component.script" "go.property(\"speed\", 1)\n"
+       "/other/prototype.go" {:components [{:id "script" :component "/other/component.script"}]}
+       "/other/main.collection" {:name "main"
+                                 :instances [{:id "instance" :prototype "/other/prototype.go" :component-properties overrides}]
+                                 :embedded-instances [embedded]}}
+      (fn check-overrides! [workspace project]
+        (let [nodes (g/node-value project :nodes-by-resource-path)
+              collection (test-util/resource workspace "/other/main.collection")]
+          (test-util/prop! (nodes "/shared.label") :text "Edited")
+          (binding [project/report-defunload-issues! (fn/make-call-logger)]
+            (test-util/with-temp-dir! logs
+              (is (save-with-log-directory! project project/dirty-save-data logs))
+              (is (coll/empty? (.listFiles logs))))
+            (is (coll/empty? (fn/call-logger-calls project/report-defunload-issues!))))
+          (let [prototype-node-id (nodes "/other/prototype.go")]
+            (is (resource-node/loaded? prototype-node-id))
+            (is (not (g/connected? (g/now) prototype-node-id :save-data project :save-data))))
+          (let [saved
+                (:source-value (project/read-node-load-info
+                                 (workspace/make-read-opts (g/now) workspace)
+                                 (nodes "/other/main.collection")
+                                 collection))]
+            (is (= overrides (get-in saved [:instances 0 :component-properties])))
+            (is (= [2.0 3.0 4.0] (get-in saved [:embedded-instances 0 :data :components 0 :scale])))))))))
+
+;; A search may have cached an unopened game object before an external edit.
+;; Save must migrate the current references and preserve the external changes.
+(deftest save-label-migration-after-external-edit-test
+  (let [original {:components [{:id "original" :component "/shared.label"}]}
+        edited {:components [{:id "external" :component "/shared.label"}]}]
+    (test-util/with-temp-project-content
+      {"/shared.label" scaled-label
+       "/changed.go" original
+       "/added.go" {}
+       "/removed.go" original}
+      (let [nodes (g/node-value project :nodes-by-resource-path)]
+        (g/with-auto-evaluation-context evaluation-context
+          (doseq [proj-path ["/changed.go" "/added.go" "/removed.go"]]
+            (project-search/search-value (nodes proj-path) (test-util/resource workspace proj-path) evaluation-context)
+            (g/node-value (nodes proj-path) :dependency-classifications evaluation-context)))
+        (doseq [[proj-path content] {"/changed.go" edited "/added.go" edited "/removed.go" {}}]
+          (let [node-id (nodes proj-path)]
+            (is (some? (resource-node/cached-disk-sha256 (g/now) node-id)))
+            (is (not (resource-node/loaded? node-id)))
+            (test-util/write-file-resource! workspace proj-path content)))
+        (test-util/prop! (nodes "/shared.label") :text "Edited")
+        (test-util/with-temp-dir! logs
+          (is (save-with-log-directory! project project/dirty-save-data logs))
+          (is (coll/empty? (.listFiles logs))))
+        (doseq [proj-path ["/changed.go" "/added.go"]]
+          (let [game-object (test-util/resource workspace proj-path)
+
+                saved
+                (protobuf/read-map-without-defaults GameObject$PrototypeDesc game-object)]
+            (is (= "external" (get-in saved [:components 0 :id])) proj-path)
+            (is (= [2.0 3.0 4.0] (get-in saved [:components 0 :scale])) proj-path)))
+        (is (not (resource-node/loaded? (nodes "/removed.go"))))
+        (is (= {} (protobuf/read-map-without-defaults GameObject$PrototypeDesc (test-util/resource workspace "/removed.go"))))
+        (is (coll/empty? (test-util/dirty-proj-paths project)))))))
 
 ;; An unavailable referencer must not prevent unrelated edits or other
 ;; migrations from reaching disk. Report every affected label and old scale.
@@ -603,7 +675,7 @@
               (g/materialize-node! (test-util/resource-node project "/a.go"))
               (test-util/set-code-editor-source! (test-util/resource-node project script) "print(42)")
               (test-util/with-temp-dir! logs
-                (is (save-with-log-directory! project logs))
+                (is (save-with-log-directory! project project/dirty-save-data logs))
                 (is (= "print(42)" (string/trim (slurp script))))
                 (is (= original (slurp unavailable)))
                 (is (coll/empty? (test-util/dirty-proj-paths project)))
@@ -636,9 +708,77 @@
                            (coll/into-> (string/split-lines (slurp report)) []
                              (drop-while #(not (string/starts-with? % "/")))))))
                   ;; An unrelated save must not erase the only recovery hint.
-                  (is (save-with-log-directory! project logs))
+                  (is (save-with-log-directory! project project/dirty-save-data logs))
                   (is (= notification (migration-notification workspace)))
                   (is (= files (vec (.listFiles logs)))))))))))))
+
+(defn- invalid-migration-save-data [project evaluation-context]
+  ;; Fail serialization of one receiver and one source. Keep their in-memory
+  ;; values intact so the user can retry the same edits.
+  (coll/into-> (project/dirty-save-data project evaluation-context) []
+    (map (fn [{:keys [resource] :as save-data}]
+           (case (resource/proj-path resource)
+             "/broken.go" (assoc-in save-data [:save-value :components 0 :scale] ["invalid"])
+             "/retry.label" (assoc-in save-data [:save-value :size] ["invalid"])
+             save-data)))))
+
+;; Partial saves must report the original scale only for labels that were
+;; written, including failures discovered while serializing their referencers.
+(deftest save-partial-label-migration-test
+  (let [host
+        {:components [{:id "shared" :component "/shared.label"}
+                      {:id "retry" :component "/retry.label"}]}]
+    (check-migration-project
+      :non-editable
+      {"/shared.label" scaled-label
+       "/retry.label" (assoc scaled-label :scale [3.0 4.0 5.0 0.0])
+       "/broken.go" host
+       "/saved.go" host
+       "/other/host.go" host}
+      (fn check-partial-save! [workspace project]
+        (let [broken (test-util/resource workspace "/broken.go")
+              retry (test-util/resource workspace "/retry.label")
+              original-game-object (slurp broken)
+              original-label (slurp retry)]
+          (g/materialize-node! (test-util/resource-node project broken))
+          (test-util/with-temp-dir! logs
+            (is (false? (save-with-log-directory! project invalid-migration-save-data logs)))
+            (is (= #{"/broken.go" "/retry.label"} (test-util/dirty-proj-paths project)))
+            (is (= original-game-object (slurp broken)))
+            (is (= original-label (slurp retry)))
+            (let [shared (test-util/resource workspace "/shared.label")
+                  saved (test-util/resource workspace "/saved.go")]
+              (is (nil? (:scale (protobuf/read-map-without-defaults Label$LabelDesc shared))))
+              (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]]
+                     (mapv :scale (:components (protobuf/read-map-without-defaults GameObject$PrototypeDesc saved))))))
+            (let [notifications
+                  (g/node-value (workspace/notifications workspace) :notifications)
+
+                  notification
+                  (get-in notifications [:id->notification ::disk/save-errors])]
+              (is (= :error (:type notification)))
+              (when notification
+                (let [message (test-util/localization (:message notification))]
+                  (is (string/includes? message "/broken.go"))
+                  (is (string/includes? message "/retry.label"))
+                  (is (string/includes? message ":components"))
+                  (is (string/includes? message ":size"))
+                  (is (not (string/includes? message "/saved.go"))))))
+            (is (= :warning (:type (migration-notification workspace))))
+            (is (= 1 (count (.listFiles logs))))
+            (when-let [report (first (.listFiles logs))]
+              (is (= ["/shared.label"
+                      "  Legacy scale: [2.0 3.0 4.0]"
+                      "  * /broken.go (Could not save)"
+                      "  * /other/host.go (Non-editable)"]
+                     (coll/into-> (string/split-lines (slurp report)) []
+                       (drop-while #(not (string/starts-with? % "/")))))))
+            (is (save-with-log-directory! project project/dirty-save-data logs))
+            (is (coll/empty? (test-util/dirty-proj-paths project)))
+            (is (nil? (get-in (g/node-value (workspace/notifications workspace) :notifications)
+                              [:id->notification ::disk/save-errors])))
+            (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]]
+                   (mapv :scale (:components (protobuf/read-map-without-defaults GameObject$PrototypeDesc broken)))))))))))
 
 ;; A failed report write must leave the successful save intact.
 (deftest migration-report-write-failure-test
@@ -650,7 +790,7 @@
         (g/materialize-node! (test-util/resource-node project "/a.go"))
         (test-util/with-temp-dir! logs
           (let [file (fs/create-file! (io/file logs "file"))]
-            (is (save-with-log-directory! project file))
+            (is (save-with-log-directory! project project/dirty-save-data file))
             (is (coll/empty? (test-util/dirty-proj-paths project)))
             (is (= (localization/message "notification.failed-migrations.no-report")
                    (:message (migration-notification workspace))))))))))

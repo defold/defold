@@ -392,6 +392,7 @@ dialog.fetch-libraries.host-unreachable.content = Unreachable host: {host}\n\nPl
 # Notification view
 
 notification.more = + {count} more
+notification.save-errors = Could not save the following files.\n{errors}
 
 # Migrations
 
