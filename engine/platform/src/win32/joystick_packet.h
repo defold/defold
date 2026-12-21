@@ -24,7 +24,9 @@ namespace dmPlatform
 {
     struct Win32DirectControls
     {
-        uint8_t m_AxisMask, m_ButtonCount, m_HatCount;
+        uint8_t m_AxisMask;
+        uint8_t m_ButtonCount;
+        uint8_t m_HatCount;
     };
 
     void DecodeWin32XInput(const XINPUT_GAMEPAD& state, Win32JoystickPacket* packet);

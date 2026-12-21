@@ -22,7 +22,10 @@ namespace dmPlatform
     struct Win32XInputCapabilities
     {
         XINPUT_CAPABILITIES m_Capabilities;
-        WORD                m_Vendor, m_Product, m_Version, m_Reserved;
+        WORD                m_Vendor;
+        WORD                m_Product;
+        WORD                m_Version;
+        WORD                m_Reserved;
         DWORD               m_Reserved2;
     };
 

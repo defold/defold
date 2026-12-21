@@ -33,10 +33,12 @@ namespace dmPlatform
         float       m_Axes[8];
         uint8_t     m_Hats[4];
         uint8_t     m_Buttons[128 + 4 * 4];
-        uint8_t     m_AxisCount, m_HatCount, m_ButtonCount;
-        bool        m_IsXInput;
-        bool        m_HasCombinedTriggerAxis;
-        bool        m_InputLost;
+        uint8_t     m_AxisCount;
+        uint8_t     m_HatCount;
+        uint8_t     m_ButtonCount;
+        uint8_t     m_IsXInput : 1;
+        uint8_t     m_HasCombinedTriggerAxis : 1;
+        uint8_t     m_InputLost : 1;
     };
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.

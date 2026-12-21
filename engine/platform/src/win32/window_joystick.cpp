@@ -46,8 +46,8 @@ namespace dmPlatform
         Win32JoystickPacket   m_Packet;
         char                  m_Name[MAX_PATH * 3 + 1];
         char                  m_Guid[33];
-        bool                  m_Connected;
-        bool                  m_RetryIdentity;
+        uint8_t               m_Connected : 1;
+        uint8_t               m_RetryIdentity : 1;
     };
 
     struct DirectInputAlias
@@ -65,7 +65,9 @@ namespace dmPlatform
         HWND                 m_Listener;
         HDEVNOTIFY           m_Notification;
         DWORD                m_LastXInputScan;
-        bool                 m_Initialized, m_Rescan, m_RetryDirect;
+        uint8_t              m_Initialized : 1;
+        uint8_t              m_Rescan : 1;
+        uint8_t              m_RetryDirect : 1;
     } g_Joysticks;
 
     DM_STATIC_ASSERT(DM_ARRAY_SIZE(g_Joysticks.m_Devices) <= sizeof(uint16_t) * 8, gamepad_slots_must_fit_pending_event_masks);
@@ -229,7 +231,7 @@ namespace dmPlatform
         if (object->dwType & DIDFT_AXIS)
         {
             static const GUID* axes[] = { &GUID_XAxis, &GUID_YAxis, &GUID_ZAxis, &GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis, &GUID_Slider, &GUID_Slider };
-            for (unsigned i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i)
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(axes); ++i)
             {
                 if (!(controls.m_AxisMask & (1 << i)) && IsEqualGUID(*axes[i], object->guidType))
                 {
@@ -445,15 +447,15 @@ namespace dmPlatform
         const DIDEVICEINSTANCEW* m_Filtered;
         const char*              m_Name;
         XINPUT_STATE             m_State;
-        DWORD                    m_StateResult;
-        DWORD                    m_HardwareId;
-        DWORD                    m_FallbackProduct;
+        uint32_t                 m_StateResult;
+        uint32_t                 m_HardwareId;
+        uint32_t                 m_FallbackProduct;
         uint32_t                 m_PendingInterfaces;
-        int                      m_Slot;
-        int                      m_DirectSlot;
-        BYTE                     m_SubType;
-        bool                     m_Deferred;
-        bool                     m_IdentityUnsupported;
+        int32_t                  m_Slot;
+        int32_t                  m_DirectSlot;
+        uint8_t                  m_SubType;
+        uint8_t                  m_Deferred : 1;
+        uint8_t                  m_IdentityUnsupported : 1;
     };
 
     static void QueryXInput(DWORD user, bool rescan, XInputUser& input)
