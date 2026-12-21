@@ -1318,6 +1318,39 @@ TEST_F(Win32JoystickHandoff, InitiallyFilteredController)
     EXPECT_TRUE(second && second->m_Buttons[1]);
 }
 
+// A second Raw Input path can precede its DirectInput interface. The first player must stay connected.
+TEST_F(Win32JoystickHandoff, NewPathBeforeInterface)
+{
+    g_DirectButtonCount = 2;
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_RawInputDeviceCount = 2;
+    g_Connected[0] = true;
+    g_XInputProduct[0] = g_DirectProducts[0];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    Open();
+
+    g_RawInputDeviceCount = 3;
+    dmPlatform::Win32JoysticksChanged();
+    dmPlatform::Win32PollJoysticks(true, 200);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+
+    // The timer should find B even without another device notification.
+    g_DirectDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 3200);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+
+    g_Connected[3] = true;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    dmPlatform::Win32PollJoysticks(true, 6200);
+    CheckIdenticalPadInputs(true);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
 // A's old alias must not claim B's sample if A stops reporting through XInput.
 TEST_F(Win32JoystickHandoff, DisconnectedUserWithIdenticalPad)
 {

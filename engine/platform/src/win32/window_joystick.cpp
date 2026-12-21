@@ -456,6 +456,7 @@ namespace dmPlatform
         uint8_t                  m_SubType;
         uint8_t                  m_Deferred : 1;
         uint8_t                  m_IdentityUnsupported : 1;
+        uint8_t                  m_ConfirmedAlias : 1;
     };
 
     static void QueryXInput(DWORD user, bool rescan, XInputUser& input)
@@ -680,8 +681,9 @@ namespace dmPlatform
         }
 
         uint32_t expected = dmMath::Max(users[user].m_PendingInterfaces, ExpectedInterfaces(users, products, product));
-        alias.m_PendingInterfaces = interfaces < expected ? expected : 0;
-        g_Joysticks.m_RetryDirect |= alias.m_PendingInterfaces != 0;
+        // Retry missing interfaces without turning an established pairing back into a guess.
+        alias.m_PendingInterfaces = interfaces < expected && !users[user].m_ConfirmedAlias ? expected : 0;
+        g_Joysticks.m_RetryDirect |= interfaces < expected;
     }
 
     static void MatchFilteredDevices(XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products)
@@ -741,6 +743,7 @@ namespace dmPlatform
             // Only confirmed pairs can exclude new interfaces from their group.
             const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
             bool paired = input.m_Slot >= 0 && alias.m_Product == product && !alias.m_PendingInterfaces;
+            input.m_ConfirmedAlias = paired && IsEqualGUID(alias.m_Instance, input.m_Filtered->guidInstance);
             uint32_t count = CountInterfaces(devices, product, paired);
             if (!paired)
             {
