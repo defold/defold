@@ -670,6 +670,15 @@ namespace dmPlatform
         alias.m_Instance = device.guidInstance;
         alias.m_Product = product;
         uint32_t interfaces = CountInterfaces(devices, product, false) + CountActiveDirectInput(product);
+        // Enumeration skipped open devices. Include those retired by PublishXInput during this scan.
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            if (users[i].m_DirectSlot >= 0 && g_Joysticks.m_Aliases[i].m_Product == product)
+            {
+                ++interfaces;
+            }
+        }
+
         uint32_t expected = dmMath::Max(users[user].m_PendingInterfaces, ExpectedInterfaces(users, products, product));
         alias.m_PendingInterfaces = interfaces < expected ? expected : 0;
         g_Joysticks.m_RetryDirect |= alias.m_PendingInterfaces != 0;

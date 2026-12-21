@@ -1358,6 +1358,44 @@ TEST_F(Win32JoystickHandoff, NewInterfaceBeforePairedController)
     EXPECT_EQ(0U, m_Events.m_Connected[3]);
 }
 
+// A third identical pad must not displace a player just handed over from DirectInput to XInput.
+TEST_F(Win32JoystickHandoff, ThirdPadAfterHandoff)
+{
+    g_DirectButtonCount = 3;
+    g_DirectProducts[2] = g_DirectProducts[0];
+    g_DirectStates[1].rgbButtons[1] = 0x80;
+    g_DirectStates[2].rgbButtons[2] = 0x80;
+    Open();
+
+    // A is already open through DirectInput. XInput reports B first, then A.
+    g_DirectDeviceCount = 2;
+    g_RawInputDeviceCount = 3;
+    g_Connected[0] = g_Connected[3] = true;
+    g_XInputProduct[0] = g_DirectProducts[0];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    dmPlatform::Win32JoysticksChanged();
+    dmPlatform::Win32PollJoysticks(true, 200);
+    CheckIdenticalPadInputs(true);
+
+    g_DirectDeviceCount = 3;
+    g_RawInputDeviceCount = 4;
+    dmPlatform::Win32JoysticksChanged();
+    for (DWORD now = 300; now <= 3300; now += 3000)
+    {
+        dmPlatform::Win32PollJoysticks(true, now);
+        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+        EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[1]);
+        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
+        EXPECT_TRUE(third && !third->m_IsXInput && third->m_Buttons[2]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    }
+}
+
 // Both DirectInput interfaces can be present at startup before the first pad reports XInput.
 TEST_F(Win32JoystickHandoff, IdenticalPadsAtStartup)
 {
