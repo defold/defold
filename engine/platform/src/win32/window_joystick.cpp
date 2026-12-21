@@ -635,12 +635,12 @@ namespace dmPlatform
     }
 
     // Raw Input can see a second pad before its DirectInput interface is enumerated.
-    static uint32_t CountXInputPaths(const dmArray<RawInputDevice>& products, DWORD product)
+    static uint32_t CountRawInputPaths(const dmArray<RawInputDevice>& products, DWORD product, RawInputProduct type)
     {
         uint32_t count = 0;
         for (unsigned i = 0; i < products.Size(); ++i)
         {
-            if (products[i].m_Product == product && products[i].m_Type == RAW_INPUT_XINPUT)
+            if (products[i].m_Product == product && products[i].m_Type == type)
             {
                 ++count;
             }
@@ -649,11 +649,41 @@ namespace dmPlatform
         return count;
     }
 
+    // The first XInput user and DirectInput interface can belong to opposite
+    // controllers. Wait for a second XInput user when both paths support it.
+    static bool WaitForSecondXInputUser(const XInputUser* users, const dmArray<DIDEVICEINSTANCEW>& devices, const dmArray<RawInputDevice>& products, DWORD product)
+    {
+        for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
+        {
+            DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
+            if (!users[i].m_ConfirmedAlias || alias.m_Product != product)
+            {
+                continue;
+            }
+
+            if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) != 2 ||
+                CountRawInputPaths(products, product, RAW_INPUT_DIRECT))
+            {
+                return false;
+            }
+
+            // A shorter Raw Input list cannot settle a previously ambiguous match.
+            uint32_t paths = CountRawInputPaths(products, product, RAW_INPUT_XINPUT);
+            if (paths == 2 || (paths < 2 && users[i].m_PendingUsers == 2))
+            {
+                alias.m_PendingUsers = 2;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // A temporarily shorter Raw Input list cannot confirm a guess made between identical users.
     static uint32_t ExpectedInterfaces(const XInputUser* users, const dmArray<RawInputDevice>& products, DWORD product)
     {
         uint32_t live = 0;
-        uint32_t expected = CountXInputPaths(products, product);
+        uint32_t expected = CountRawInputPaths(products, product, RAW_INPUT_XINPUT);
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
         {
             const DirectInputAlias& alias = g_Joysticks.m_Aliases[i];
@@ -760,7 +790,7 @@ namespace dmPlatform
                     owner->m_PendingUsers = previous->m_PendingUsers;
                     owner->m_ConfirmedAlias = owner->m_Slot >= 0 && alias.m_Product == product && alias.m_Confirmed && previous->m_Confirmed;
                     // A missing Raw Input list cannot cancel a retry for an additional interface.
-                    if (owner->m_ConfirmedAlias && previous->m_PendingInterfaces && !CountXInputPaths(products, product))
+                    if (owner->m_ConfirmedAlias && previous->m_PendingInterfaces && !CountRawInputPaths(products, product, RAW_INPUT_XINPUT))
                     {
                         owner->m_PendingInterfaces = previous->m_PendingInterfaces;
                     }
@@ -1288,6 +1318,11 @@ namespace dmPlatform
                 continue;
             }
 
+            if (WaitForSecondXInputUser(users, devices, products, product))
+            {
+                continue;
+            }
+
             if (GetRawInputProduct(products, product) == RAW_INPUT_XINPUT)
             {
                 // A handover can resolve ambiguous ownership after the first pass.
@@ -1297,7 +1332,7 @@ namespace dmPlatform
                     owner->m_Filtered = &device;
                     SaveFilteredAlias(users, (DWORD)(owner - users), devices, products);
                 }
-                else if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) > 1 || CountXInputPaths(products, product) > 1)
+                else if (CountActiveDirectInput(product) || CountInterfaces(devices, product, false) > 1 || CountRawInputPaths(products, product, RAW_INPUT_XINPUT) > 1)
                 {
                     // Keep the new pad usable until the group can switch together.
                     OpenDirectInput(device);
