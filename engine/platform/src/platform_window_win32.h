@@ -43,8 +43,14 @@ namespace dmPlatform
         uint8_t     m_InputLost : 1;
     };
 
-    // Use the same interface test for DirectInput discovery and Raw Input device names.
-    bool Win32IsXInputDevicePath(const wchar_t* path);
+    struct Win32JoystickIdentity
+    {
+        char     m_Manufacturer[128];
+        char     m_ProductName[128];
+        uint16_t m_Version;
+    };
+
+    bool Win32GetRawInputIdentity(uint16_t vendor, uint16_t product, Win32JoystickIdentity* identity);
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index);

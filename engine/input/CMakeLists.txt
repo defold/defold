@@ -37,6 +37,22 @@ add_library(input STATIC
 )
 target_compile_definitions(input PRIVATE "DLIB_LOG_DOMAIN=\"INPUT\"")
 
+if(TARGET_PLATFORM_OS STREQUAL "win32")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_gamepad_database "${CMAKE_CURRENT_SOURCE_DIR}/../engine/content/builtins/input/gamecontrollerdb.txt")
+    set(_gamepad_index "${CMAKE_CURRENT_BINARY_DIR}/input/win32_gamepad_mappings.inc")
+    set(_gamepad_generator "${INPUT_SRC_DIR}/win32/gamepad_mappings.py")
+    set(_dlib_python "${CMAKE_CURRENT_SOURCE_DIR}/../dlib/src/python")
+    add_custom_command(
+        OUTPUT "${_gamepad_index}"
+        COMMAND "${CMAKE_COMMAND}" -E env "PYTHONPATH=${_dlib_python}"
+                "${Python3_EXECUTABLE}" -B "${_gamepad_generator}" "${_gamepad_database}" "${_gamepad_index}"
+        DEPENDS "${_gamepad_database}" "${_gamepad_generator}" "${_dlib_python}/dlib/__init__.py"
+        VERBATIM)
+    target_sources(input PRIVATE "${_gamepad_index}")
+    target_compile_definitions(input PRIVATE DM_INPUT_WIN32_GAMEPAD_LAYOUT)
+endif()
+
 target_include_directories(input PUBLIC ${INPUT_SRC_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 defold_target_link_libraries(input "${TARGET_PLATFORM}" SCOPE PUBLIC ${INPUT_DEPENDENCIES})
 add_dependencies(input input_proto_headers input_proto_py)

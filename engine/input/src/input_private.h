@@ -66,7 +66,9 @@ namespace dmInput
         uint32_t m_DeviceId;
         uint8_t m_Index;
         uint8_t m_Connected : 1;
+        uint8_t m_MappingPrepared : 1;
         uint8_t m_NoMapWarning : 1;
+        uint8_t m_UseXInputButtonMap : 1;
     };
 
     struct TouchTrigger
@@ -136,6 +138,8 @@ namespace dmInput
         float m_DeadZone; // Deprecated
         uint32_t m_DeviceId; // hash of device id
         uint8_t m_Legacy : 1;
+        uint8_t m_Layout : 2;
+        uint8_t m_DirectInputOnly : 1;
     };
 }
 

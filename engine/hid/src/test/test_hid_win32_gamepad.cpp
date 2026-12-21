@@ -202,7 +202,7 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     EXPECT_EQ(-1.0f, packet.m_Axis[0]);
 }
 
-// The same XInput sample has three button orders. A matching compiled GUID row must retain Bob's indices.
+// Selecting a GUID row must leave raw XInput buttons in automatic order and legacy bits intact.
 TEST_F(Win32GamepadTest, XInputButtonLayouts)
 {
     const char* mapping = "030000005e0400008e02000000000000,Xbox 360 Controller,a:b0,b:b1,back:b6,dpup:h0.1,guide:b10,leftshoulder:b4,"
@@ -226,7 +226,7 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
         dmHID::SetGamepadMapping(m_Context, m_Gamepad, mapping);
         dmHID::Update(m_Context);
         ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
-        EXPECT_EQ(1U << (4 + i), packet.m_Buttons[0]);
+        EXPECT_EQ(1U << automatic[i], packet.m_Buttons[0]);
 
         dmHID::SetGamepadMapping(m_Context, m_Gamepad, 0);
         dmHID::Update(m_Context);
@@ -246,11 +246,42 @@ TEST_F(Win32GamepadTest, XInputButtonLayouts)
     dmHID::Update(m_Context);
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
-    EXPECT_EQ(10U, dmHID::GetGamepadButtonCount(m_Gamepad));
+    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPED_BUTTON_COUNT, dmHID::GetGamepadButtonCount(m_Gamepad));
     EXPECT_EQ(1U, packet.m_Hat[0]);
     EXPECT_FALSE(dmHID::GetGamepadButton(&packet, 10));
 
     g_XInputProduct[0] = 0;
+}
+
+static bool SelectRecordingLayout(uint32_t index, bool connected, void* data)
+{
+    if (connected)
+    {
+        dmHID::SetGamepadLayoutLegacy(dmHID::GetGamepad((dmHID::HContext)data, index), false);
+    }
+
+    return true;
+}
+
+// GDC selects the recording layout on each connection, including the first sample after a replug.
+TEST_F(Win32GamepadTest, RecordingLayoutOnReconnect)
+{
+    dmHID::SetGamepadConnectivityCallback(m_Context, SelectRecordingLayout, m_Context);
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_A;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        g_Connected[0] = true;
+        SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+        dmHID::Update(m_Context);
+        ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+        dmHID::GamepadPacket packet;
+        ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+        EXPECT_EQ((1U << dmHID::GAMEPAD_MAPPED_BUTTON_BACK) | 1U, packet.m_Buttons[0]);
+
+        g_Connected[0] = false;
+        dmHID::Update(m_Context);
+        ASSERT_FALSE(dmHID::IsGamepadConnected(m_Gamepad));
+    }
 }
 
 // The automatic button layout is shorter. It must not expose the old legacy face buttons in raw packets.
@@ -321,7 +352,7 @@ TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     dmHID::Update(m_Context);
     ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
-    EXPECT_EQ((uint32_t)(dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | dmHID::GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER), m_MappingSupport);
+    EXPECT_EQ((uint32_t)(dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | dmHID::GAMEPAD_MAPPING_SUPPORT_XINPUT), m_MappingSupport);
     EXPECT_STREQ("Xbox Controller", m_Name);
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));

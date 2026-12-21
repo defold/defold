@@ -18,6 +18,7 @@ import com.dynamo.bob.Project;
 import com.dynamo.bob.Task;
 import com.dynamo.input.proto.Input.Gamepad;
 import com.dynamo.input.proto.Input.GamepadMapEntry;
+import com.dynamo.input.proto.Input.GamepadMapLayout;
 import com.dynamo.input.proto.Input.GamepadMapRuntime;
 import com.dynamo.input.proto.Input.GamepadMapsRuntime;
 import com.dynamo.input.proto.Input.GamepadModifier;
@@ -27,7 +28,9 @@ import org.junit.Test;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
@@ -93,6 +96,7 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
 
         assertEquals("XInput Controller", driver.getDevice());
         assertMappingGuid(driver, "78696e70757401000000000000000000");
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, driver.getLayout());
         assertEquals(0, find(driver, Gamepad.GAMEPAD_RPAD_DOWN).getIndex());
         assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_LEFT).getIndex());
         assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_UP).getIndex());
@@ -110,6 +114,7 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
 
         assertEquals("Xbox Wireless Controller", driver.getDevice());
         assertMappingGuid(driver, "030000005e040000ff02000000000000");
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, driver.getLayout());
         assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_LEFT).getIndex());
         assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_UP).getIndex());
         assertEquals(4, find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex());
@@ -140,6 +145,96 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(5, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex());
         assertHasModifier(find(driver, Gamepad.GAMEPAD_LTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_SCALE);
         assertHasModifier(find(driver, Gamepad.GAMEPAD_RTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+    }
+
+    // Old and explicitly tagged gdc recordings keep a Back/Start swap, even for the generic XInput GUID.
+    @Test
+    public void testRecordedWindowsButtonAssignments() throws Exception {
+        String buttons = "back:b5,start:b4,leftstick:b6,rightstick:b7,leftshoulder:b8,rightshoulder:b9,";
+        String sdl = "030000005e0400008e02000000000000,Old recording," + buttons + "platform:Windows,\n"
+                + "78696e70757401000000000000000000,Generic recording," + buttons + "platform:Windows,\n"
+                + "030000005e040000d102000000000000,Recording," + buttons
+                + "a:b0,b:b1,leftx:a0,lefty:a1,rightx:a3,righty:a4,defold:hid,platform:Windows,\n";
+        GamepadMapsRuntime maps = parse(GamepadConverter.convertToRuntimeFormat(sdl, "x86_64-win32"));
+        assertEquals(3, maps.getMappingsCount());
+        for (GamepadMapRuntime driver : maps.getMappingsList()) {
+            assertNotEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, driver.getLayout());
+            assertEquals(5, find(driver, Gamepad.GAMEPAD_BACK).getIndex());
+            assertEquals(4, find(driver, Gamepad.GAMEPAD_START).getIndex());
+            assertEquals(8, find(driver, Gamepad.GAMEPAD_LSHOULDER).getIndex());
+        }
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_HID, maps.getMappings(2).getLayout());
+        assertEquals(3, find(maps.getMappings(2), Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+    }
+
+    // Converting an SDL XInput row normalizes its axes and retains user-selected physical button indices.
+    @Test
+    public void testCustomNativeXInputButtons() throws Exception {
+        String sdl = "xinput,XInput Controller,back:b7,start:b6,leftshoulder:b4,rightx:a3,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "x86_64-win32")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, driver.getLayout());
+        assertEquals(7, find(driver, Gamepad.GAMEPAD_BACK).getIndex());
+        assertEquals(6, find(driver, Gamepad.GAMEPAD_START).getIndex());
+        assertEquals(4, find(driver, Gamepad.GAMEPAD_LSHOULDER).getIndex());
+        assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+    }
+
+    // A recorded DirectInput Z axis is neutral at its midpoint and has one trigger on each side.
+    @Test
+    public void testRecordedWindowsCombinedTriggers() throws Exception {
+        String sdl = "030000005e0400008e02000000000000,Recorded Xbox,lefttrigger:+a2,righttrigger:-a2,"
+                + "rightx:a3,righty:a4,defold:hid,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "x86_64-win32")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_HID, driver.getLayout());
+        for (Gamepad trigger : new Gamepad[] { Gamepad.GAMEPAD_LTRIGGER, Gamepad.GAMEPAD_RTRIGGER }) {
+            GamepadMapEntry entry = find(driver, trigger);
+            assertEquals(2, entry.getIndex());
+            assertHasModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_CLAMP);
+            assertMissingModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+        }
+        assertHasModifier(find(driver, Gamepad.GAMEPAD_RTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        assertMissingModifier(find(driver, Gamepad.GAMEPAD_LTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+        assertEquals(4, find(driver, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+    }
+
+    // The Windows SDL database uses the same signed Z binding for the Steam Virtual Gamepad.
+    @Test
+    public void testSteamVirtualGamepadTriggers() throws Exception {
+        byte[] source;
+        try (InputStream stream = GamepadConverterTest.class.getResourceAsStream("/builtins/input/gamecontrollerdb.txt")) {
+            source = stream.readAllBytes();
+        }
+
+        byte[] binary = GamepadBuilder.compile(null, null, "/builtins/input/gamecontrollerdb.txt", source, "x86_64-win32");
+        GamepadMapRuntime driver = findByGuid(GamepadMapsRuntime.parseFrom(binary), "03000000de280000ff11000000000000");
+        for (Gamepad trigger : new Gamepad[] { Gamepad.GAMEPAD_LTRIGGER, Gamepad.GAMEPAD_RTRIGGER }) {
+            GamepadMapEntry entry = find(driver, trigger);
+            assertEquals(2, entry.getIndex());
+            assertHasModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_CLAMP);
+            assertMissingModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+        }
+        assertHasModifier(find(driver, Gamepad.GAMEPAD_RTRIGGER), GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+    }
+
+    // A project copy compiles identically to the built-in database, regardless of the path.
+    @Test
+    public void testPhysicalDatabaseLayout() throws Exception {
+        byte[] source;
+        try (InputStream stream = GamepadConverterTest.class.getResourceAsStream("/builtins/input/gamecontrollerdb.txt")) {
+            source = stream.readAllBytes();
+        }
+
+        byte[] builtin = GamepadBuilder.compile(null, null, "/builtins/input/gamecontrollerdb.txt", source, "x86_64-win32");
+        byte[] project = GamepadBuilder.compile(null, null, "/copy.txt", source, "x86_64-win32");
+        assertArrayEquals(builtin, project);
+        GamepadMapsRuntime maps = GamepadMapsRuntime.parseFrom(builtin);
+        GamepadMapRuntime driver = findByGuid(maps, "030000006d0400001dc2000000000000");
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_PHYSICAL, driver.getLayout());
+        assertEquals(2, find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex());
+        assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+        assertEquals(4, find(driver, Gamepad.GAMEPAD_LSHOULDER).getIndex());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, findByGuid(maps, "030000005e0400008e02000000000000").getLayout());
     }
 
     // Exercise both Stratus Duo XInput GUIDs from the shipped database and the separate DirectInput model.

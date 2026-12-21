@@ -40,18 +40,26 @@ namespace dmPlatform
         IDirectInputDevice8W* m_Direct;
         GUID                  m_Instance;
         DWORD                 m_User;
+        DWORD                 m_HidProduct;
         Win32DirectControls   m_Controls;
         Win32JoystickPacket   m_Packet;
         char                  m_Name[MAX_PATH * 3 + 1];
         char                  m_Guid[33];
         uint8_t               m_Connected : 1;
         uint8_t               m_RetryIdentity : 1;
+        uint8_t               m_IsHid : 1;
+        uint8_t               m_InterfaceRetries : 2;
     };
 
-    struct DirectInputFailures
+    // Spend retries on timer ticks only. A device may be absent from an otherwise successful scan.
+    const uint8_t ENUMERATION_RETRIES = 2;
+    const uint8_t OPEN_RETRIES = 3;
+
+    struct DirectInputRetry
     {
-        GUID     m_Instance;
-        uint32_t m_Count;
+        GUID    m_Instance;
+        uint8_t m_Attempts;
+        uint8_t m_Limit;
     };
 
     static struct
@@ -61,15 +69,16 @@ namespace dmPlatform
         HWND                 m_Listener;
         HDEVNOTIFY           m_Notification;
         DWORD                m_LastScan;
-        DirectInputFailures  m_DirectFailures;
-        uint8_t              m_DirectRetries;
+        DirectInputRetry     m_DirectRetries[16];
+        uint8_t              m_RetryCount;
+        uint8_t              m_EnumerationRetries;
         uint8_t              m_Initialized : 1;
         uint8_t              m_Rescan : 1;
     } g_Joysticks;
 
     DM_STATIC_ASSERT(DM_ARRAY_SIZE(g_Joysticks.m_Devices) <= sizeof(uint16_t) * 8, gamepad_slots_must_fit_pending_event_masks);
 
-    static int FreeIndex()
+    static int32_t FreeIndex()
     {
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
@@ -93,7 +102,7 @@ namespace dmPlatform
         device = Joystick();
     }
 
-    static void Disconnect(int slot, bool notify)
+    static void Disconnect(int32_t slot, bool notify)
     {
         ReleaseJoystick(g_Joysticks.m_Devices[slot]);
         if (notify)
@@ -187,7 +196,7 @@ namespace dmPlatform
         return true;
     }
 
-    static void PollDevice(int slot)
+    static void PollDevice(int32_t slot)
     {
         Joystick& device = g_Joysticks.m_Devices[slot];
         if (device.m_Direct)
@@ -212,7 +221,7 @@ namespace dmPlatform
         }
     }
 
-    static void Connect(int slot)
+    static void Connect(int32_t slot)
     {
         Joystick& device = g_Joysticks.m_Devices[slot];
         device.m_Packet.m_Name = device.m_Name;
@@ -260,7 +269,7 @@ namespace dmPlatform
         return DIENUM_CONTINUE;
     }
 
-    bool Win32IsXInputDevicePath(const wchar_t* path)
+    bool Win32IsXInputHardwarePath(const wchar_t* path)
     {
         // In HID#VID_...&PID_...&IG_00#serial, only the hardware ID identifies
         // the interface. A serial number can contain the same text.
@@ -273,16 +282,26 @@ namespace dmPlatform
             }
         }
 
+        return false;
+    }
+
+    Win32JoystickInterface Win32GetJoystickInterfaceType(const wchar_t* path)
+    {
+        if (Win32IsXInputHardwarePath(path))
+        {
+            return JOYSTICK_INTERFACE_XINPUT;
+        }
+
         // Bluetooth XInputHID devices can have an ordinary HID path without IG_.
-        return Win32HasXInputHidFilter(path);
+        return Win32GetHidInterfaceType(path);
     }
 
     // A vendor/product pair describes a model. Filter XInput interfaces on this instance only.
-    static bool UseDirectInput(IDirectInputDevice8W* device, DWORD device_type, bool& retry)
+    static Win32JoystickInterface GetJoystickInterface(IDirectInputDevice8W* device, DWORD device_type)
     {
         if (!g_Joysticks.m_Drivers.m_State)
         {
-            return true;
+            return JOYSTICK_INTERFACE_DIRECTINPUT;
         }
 
         DIPROPGUIDANDPATH path = {};
@@ -293,24 +312,28 @@ namespace dmPlatform
         static const GUID xusb = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
         if (SUCCEEDED(result) && IsEqualGUID(path.guidClass, xusb))
         {
-            return false;
+            return JOYSTICK_INTERFACE_XINPUT;
         }
 
         if (FAILED(result) || !path.wszPath[0])
         {
-            // Legacy devices and drivers without path support still work through DirectInput.
-            if (!(device_type & DIDEVTYPE_HID) || result == DIERR_UNSUPPORTED || result == DIERR_OBJECTNOTFOUND || result == DIERR_INVALIDPARAM)
+            if (!(device_type & DIDEVTYPE_HID))
             {
-                return true;
+                return JOYSTICK_INTERFACE_DIRECTINPUT;
+            }
+
+            // Some HID drivers reject this property. Keep their classification provisional.
+            if (result == DIERR_UNSUPPORTED || result == DIERR_OBJECTNOTFOUND || result == DIERR_INVALIDPARAM)
+            {
+                return JOYSTICK_INTERFACE_PATHLESS;
             }
 
             // The interface may still be starting. Retry before publishing a possible duplicate.
-            retry = true;
-            return false;
+            return JOYSTICK_INTERFACE_STARTING;
         }
 
         path.wszPath[DM_ARRAY_SIZE(path.wszPath) - 1] = 0;
-        return !Win32IsXInputDevicePath(path.wszPath);
+        return Win32GetJoystickInterfaceType(path.wszPath);
     }
 
     static bool PrepareDirectInput(const DIDEVICEINSTANCEW& instance, Joystick& device)
@@ -325,7 +348,8 @@ namespace dmPlatform
 
         if (memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) == 0)
         {
-            HardwareGuid(device.m_Guid, LOWORD(instance.guidProduct.Data1), HIWORD(instance.guidProduct.Data1));
+            device.m_HidProduct = instance.guidProduct.Data1;
+            HardwareGuid(device.m_Guid, LOWORD(device.m_HidProduct), HIWORD(device.m_HidProduct));
             // The DirectInput view of an XUSB gamepad exposes X, Y, Z, Rx and Ry.
             device.m_Packet.m_HasCombinedTriggerAxis = device.m_Controls.m_AxisMask == 0x1f;
         }
@@ -342,41 +366,166 @@ namespace dmPlatform
         }
 
         device.m_Instance = instance.guidInstance;
+        device.m_IsHid = (instance.dwDevType & DIDEVTYPE_HID) != 0;
+        device.m_InterfaceRetries = ENUMERATION_RETRIES;
         device.m_Direct->Acquire();
         // The device can disappear between enumeration and its first sample.
         return PollDirectInput(device);
     }
 
-    // Both an opened controller and a confirmed XInput interface resolve this instance.
-    static bool ResolveDirectInput(const DIDEVICEINSTANCEW& instance, int slot)
+    struct PendingDirectInput
     {
-        IDirectInputDevice8W* direct;
-        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &direct, 0)))
+        IDirectInputDevice8W* m_Direct;
+        DIDEVICEINSTANCEW     m_Instance;
+    };
+
+    struct DirectInputModel
+    {
+        DWORD    m_Product;
+        uint32_t m_Total;
+        uint32_t m_XInput;
+        uint16_t m_Provisional;
+        uint8_t  m_HasPathless : 1;
+        uint8_t  m_Incomplete : 1;
+        uint8_t  m_CanOpen : 1;
+    };
+
+    struct DirectInputScan
+    {
+        dmArray<DirectInputModel>   m_Models;
+        dmArray<PendingDirectInput> m_Pathless;
+        uint8_t                     m_Overflow : 1;
+        uint8_t                     m_DeviceChange : 1;
+        uint8_t                     m_RetryDue : 1;
+        uint8_t                     m_Complete : 1;
+        uint8_t                     m_Scanned : 1;
+        uint8_t                     m_InterfacesChecked : 1;
+    };
+
+    static DirectInputModel& GetDirectInputModel(DirectInputScan& scan, DWORD product)
+    {
+        for (unsigned i = 0; i < scan.m_Models.Size(); ++i)
         {
-            return false;
+            if (scan.m_Models[i].m_Product == product)
+            {
+                return scan.m_Models[i];
+            }
         }
 
-        bool retry = false;
-        if (!UseDirectInput(direct, instance.dwDevType, retry))
+        DirectInputModel model = {};
+        model.m_Product = product;
+        if (scan.m_Models.Full())
         {
-            direct->Release();
-            return !retry;
+            scan.m_Models.OffsetCapacity(4);
         }
 
+        scan.m_Models.Push(model);
+        return scan.m_Models.Back();
+    }
+
+    static uint8_t ConnectDirectInput(const DIDEVICEINSTANCEW& instance, IDirectInputDevice8W* direct, int32_t slot)
+    {
         Joystick& device = g_Joysticks.m_Devices[slot];
         device.m_Direct = direct;
         if (!PrepareDirectInput(instance, device))
         {
             ReleaseJoystick(device);
-            return false;
+            return OPEN_RETRIES;
         }
 
         Connect(slot);
-        return true;
+        return 0;
+    }
+
+    // When the HID path is unavailable, wait until we know which aliases have already been filtered.
+    static uint8_t ResolveDirectInput(DirectInputScan& scan, DirectInputModel& model, const DIDEVICEINSTANCEW& instance, int32_t slot)
+    {
+        IDirectInputDevice8W* direct;
+        if (FAILED(g_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &direct, 0)))
+        {
+            model.m_Incomplete = true;
+            return OPEN_RETRIES;
+        }
+
+        Win32JoystickInterface type = GetJoystickInterface(direct, instance.dwDevType);
+        if (type == JOYSTICK_INTERFACE_DIRECTINPUT ||
+            (type == JOYSTICK_INTERFACE_PATHLESS && memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) != 0))
+        {
+            return ConnectDirectInput(instance, direct, slot);
+        }
+
+        if (type == JOYSTICK_INTERFACE_PATHLESS)
+        {
+            if (scan.m_Pathless.Full())
+            {
+                scan.m_Pathless.OffsetCapacity(1);
+            }
+
+            PendingDirectInput pending;
+            pending.m_Direct = direct;
+            pending.m_Instance = instance;
+            scan.m_Pathless.Push(pending);
+            model.m_HasPathless = true;
+            return ENUMERATION_RETRIES;
+        }
+
+        direct->Release();
+        if (type == JOYSTICK_INTERFACE_XINPUT)
+        {
+            ++model.m_XInput;
+            return 0;
+        }
+
+        model.m_Incomplete = true;
+        return type == JOYSTICK_INTERFACE_STARTING ? OPEN_RETRIES : ENUMERATION_RETRIES;
+    }
+
+    static void SetDirectInputRetry(DirectInputScan& scan, const GUID& instance, uint8_t limit)
+    {
+        for (unsigned i = 0; i < g_Joysticks.m_RetryCount; ++i)
+        {
+            DirectInputRetry& retry = g_Joysticks.m_DirectRetries[i];
+            if (IsEqualGUID(retry.m_Instance, instance))
+            {
+                if (limit)
+                {
+                    // A device can return with the same instance GUID on its last scheduled retry.
+                    if (scan.m_DeviceChange)
+                    {
+                        retry.m_Attempts = 0;
+                    }
+
+                    retry.m_Limit = limit;
+                }
+                else
+                {
+                    retry = g_Joysticks.m_DirectRetries[--g_Joysticks.m_RetryCount];
+                }
+
+                return;
+            }
+        }
+
+        if (limit)
+        {
+            if (g_Joysticks.m_RetryCount == DM_ARRAY_SIZE(g_Joysticks.m_DirectRetries))
+            {
+                scan.m_Overflow = true;
+                return;
+            }
+
+            DirectInputRetry& retry = g_Joysticks.m_DirectRetries[g_Joysticks.m_RetryCount++];
+            retry.m_Instance = instance;
+            retry.m_Attempts = 0;
+            retry.m_Limit = limit;
+        }
     }
 
     static BOOL CALLBACK OpenDirectInput(const DIDEVICEINSTANCEW* instance, void* data)
     {
+        DirectInputScan& scan = *(DirectInputScan*)data;
+        DirectInputModel& model = GetDirectInputModel(scan, instance->guidProduct.Data1);
+        ++model.m_Total;
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
             const Joystick& device = g_Joysticks.m_Devices[i];
@@ -386,25 +535,151 @@ namespace dmPlatform
             }
         }
 
-        int slot = FreeIndex();
-        DirectInputFailures& failed = *(DirectInputFailures*)data;
-        if (slot < 0 || !ResolveDirectInput(*instance, slot))
+        int32_t slot = FreeIndex();
+        if (slot < 0)
         {
-            failed.m_Instance = instance->guidInstance;
-            ++failed.m_Count;
-            return slot < 0 ? DIENUM_STOP : DIENUM_CONTINUE;
+            scan.m_Complete = false;
+            // Reserve a scan for the next free slot even during a burst of device changes.
+            if (!g_Joysticks.m_EnumerationRetries)
+            {
+                g_Joysticks.m_EnumerationRetries = 1;
+            }
+
+            return DIENUM_STOP;
         }
 
-        // Only finish early when the sole failed instance is resolved, or a failed
-        // enumeration (no instance) has now opened a controller.
-        const DirectInputFailures& pending = g_Joysticks.m_DirectFailures;
-        if ((pending.m_Count == 1 && IsEqualGUID(pending.m_Instance, instance->guidInstance)) ||
-            (pending.m_Count == 0 && g_Joysticks.m_Devices[slot].m_Direct))
-        {
-            g_Joysticks.m_DirectRetries = 0;
-        }
-
+        uint8_t limit = ResolveDirectInput(scan, model, *instance, slot);
+        SetDirectInputRetry(scan, instance->guidInstance, limit);
         return DIENUM_CONTINUE;
+    }
+
+    static void CheckRawInterfaces(DirectInputModel& model, bool complete)
+    {
+        Win32RawInputInterfaces raw;
+        if (!Win32GetRawInputInterfaces(model.m_Product, &raw))
+        {
+            return;
+        }
+
+        // A confirmed XUSB interface may have no Raw Input counterpart. Never assign
+        // an unaccounted XInput interface to a particular DirectInput instance.
+        uint32_t users = 0;
+        bool unknown_user = false;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+        {
+            const Joystick& device = g_Joysticks.m_Devices[i];
+            if (device.m_Connected && !device.m_Direct)
+            {
+                users += device.m_Packet.m_XInputHardwareId == model.m_Product;
+                unknown_user |= device.m_Packet.m_XInputHardwareId == 0;
+            }
+        }
+
+        // Some legacy HID drivers do not expose a Raw Input collection at all.
+        const bool legacy = !users && !unknown_user && !raw.m_XInput && !raw.m_DirectInput;
+        model.m_CanOpen = legacy || (users <= model.m_XInput && raw.m_XInput <= model.m_XInput &&
+                                     raw.m_DirectInput >= model.m_Total - model.m_XInput);
+
+        // An earlier partial list may have exposed only another controller's Raw Input handle.
+        // Reconsider open devices with the same evidence as new ones, never by handle or order.
+        if (complete && !model.m_Incomplete && !model.m_CanOpen && raw.m_XInput &&
+            model.m_Total >= raw.m_XInput + raw.m_DirectInput)
+        {
+            for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
+            {
+                if (model.m_Provisional & (1U << i))
+                {
+                    Disconnect(i, true);
+                }
+            }
+        }
+    }
+
+    static void OpenPathlessDevices(DirectInputScan& scan)
+    {
+        for (unsigned i = 0; i < scan.m_Models.Size(); ++i)
+        {
+            DirectInputModel& model = scan.m_Models[i];
+            if (model.m_Provisional || model.m_HasPathless)
+            {
+                CheckRawInterfaces(model, scan.m_Complete);
+            }
+        }
+
+        for (unsigned i = 0; i < scan.m_Pathless.Size(); ++i)
+        {
+            const PendingDirectInput& pending = scan.m_Pathless[i];
+            DirectInputModel& model = GetDirectInputModel(scan, pending.m_Instance.guidProduct.Data1);
+
+            int32_t slot = FreeIndex();
+            if (slot < 0 || !model.m_CanOpen)
+            {
+                pending.m_Direct->Release();
+                continue;
+            }
+
+            uint8_t limit = ConnectDirectInput(pending.m_Instance, pending.m_Direct, slot);
+            SetDirectInputRetry(scan, pending.m_Instance.guidInstance, limit);
+        }
+    }
+
+    static bool DirectInputPending()
+    {
+        return g_Joysticks.m_EnumerationRetries || g_Joysticks.m_RetryCount;
+    }
+
+    static void ScanDirectInput(DirectInputScan& scan)
+    {
+        scan.m_Scanned = true;
+        if (scan.m_RetryDue)
+        {
+            if (g_Joysticks.m_EnumerationRetries)
+            {
+                --g_Joysticks.m_EnumerationRetries;
+            }
+
+            for (unsigned i = 0; i < g_Joysticks.m_RetryCount; ++i)
+            {
+                DirectInputRetry& retry = g_Joysticks.m_DirectRetries[i];
+                // Allow an extra open attempt only while the device is still enumerated.
+                retry.m_Limit = 0;
+                ++retry.m_Attempts;
+            }
+        }
+
+        scan.m_Complete = true;
+        if (FAILED(g_Joysticks.m_Drivers.m_Direct->EnumDevices(DI8DEVCLASS_GAMECTRL, OpenDirectInput, &scan, DIEDFL_ATTACHEDONLY)))
+        {
+            scan.m_Complete = false;
+            // Recovering one instance cannot prove that the entire list is available.
+            g_Joysticks.m_EnumerationRetries = ENUMERATION_RETRIES;
+        }
+
+        OpenPathlessDevices(scan);
+        // Keep expired, still-present entries until the last retry so two failures cannot restart one another.
+        bool pending = false;
+        for (unsigned i = g_Joysticks.m_RetryCount; i > 0; --i)
+        {
+            DirectInputRetry& retry = g_Joysticks.m_DirectRetries[i - 1];
+            if (retry.m_Attempts < (retry.m_Limit ? retry.m_Limit : ENUMERATION_RETRIES))
+            {
+                pending = true;
+            }
+            else if (!retry.m_Limit)
+            {
+                retry = g_Joysticks.m_DirectRetries[--g_Joysticks.m_RetryCount];
+            }
+        }
+
+        if (scan.m_Overflow && g_Joysticks.m_RetryCount < DM_ARRAY_SIZE(g_Joysticks.m_DirectRetries))
+        {
+            g_Joysticks.m_EnumerationRetries = ENUMERATION_RETRIES;
+        }
+
+        if (!pending)
+        {
+            g_Joysticks.m_RetryCount = 0;
+        }
     }
 
     void Win32JoysticksChanged()
@@ -432,7 +707,7 @@ namespace dmPlatform
         Win32JoysticksChanged();
     }
 
-    static int FindXInputSlot(DWORD user)
+    static int32_t FindXInputSlot(DWORD user)
     {
         for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
@@ -443,19 +718,47 @@ namespace dmPlatform
             }
         }
 
-        return FreeIndex();
+        return -1;
     }
 
-    static void DiscoverXInput(DWORD user, bool rescan)
+    // A Bluetooth filter may load after the first successful path query. Only a
+    // confirmed alias can retire an active slot. Retry failed lookups on the timer.
+    static void RecheckHidInterfaces(DirectInputScan& scan, bool all)
     {
-        int slot = FindXInputSlot(user);
-        if (slot < 0)
+        scan.m_InterfacesChecked = true;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(g_Joysticks.m_Devices); ++i)
         {
-            return;
+            Joystick& device = g_Joysticks.m_Devices[i];
+            if (!device.m_IsHid || (!all && !device.m_InterfaceRetries))
+            {
+                continue;
+            }
+
+            Win32JoystickInterface type = GetJoystickInterface(device.m_Direct, DIDEVTYPE_HID);
+            if (type == JOYSTICK_INTERFACE_PATHLESS && device.m_HidProduct)
+            {
+                GetDirectInputModel(scan, device.m_HidProduct).m_Provisional |= 1U << i;
+            }
+
+            device.m_InterfaceRetries = all ? ENUMERATION_RETRIES : device.m_InterfaceRetries - 1;
+            if (type == JOYSTICK_INTERFACE_XINPUT)
+            {
+                Disconnect(i, true);
+            }
         }
 
-        Joystick& device = g_Joysticks.m_Devices[slot];
-        if (device.m_Connected && !rescan && !device.m_RetryIdentity)
+        // Resolve provisional slots before assigning player indices to newly ready users.
+        if (scan.m_Models.Size())
+        {
+            ScanDirectInput(scan);
+        }
+    }
+
+    static void DiscoverXInput(DWORD user, DirectInputScan& scan)
+    {
+        const bool rescan = scan.m_DeviceChange;
+        int32_t slot = FindXInputSlot(user);
+        if (slot >= 0 && !rescan && !g_Joysticks.m_Devices[slot].m_RetryIdentity)
         {
             return;
         }
@@ -464,12 +767,16 @@ namespace dmPlatform
         XINPUT_CAPABILITIES caps = {};
         if (drivers.m_Capabilities(user, 0, &caps) != ERROR_SUCCESS)
         {
-            device.m_RetryIdentity = device.m_Connected;
+            if (slot >= 0)
+            {
+                g_Joysticks.m_Devices[slot].m_RetryIdentity = true;
+            }
+
             return;
         }
 
         // PollDevice already sampled connected users this frame.
-        if (!device.m_Connected)
+        if (slot < 0)
         {
             XINPUT_STATE state;
             DWORD result = drivers.m_State(user, &state);
@@ -478,9 +785,23 @@ namespace dmPlatform
                 return;
             }
 
-            SetXInputSample(device, result, state);
+            if (!scan.m_InterfacesChecked)
+            {
+                // A user can become ready without a new WM_DEVICECHANGE. Retire a confirmed
+                // alias before choosing a slot so that player index can be reused.
+                RecheckHidInterfaces(scan, true);
+            }
+
+            slot = FreeIndex();
+            if (slot < 0 || g_Joysticks.m_Rescan)
+            {
+                return;
+            }
+
+            SetXInputSample(g_Joysticks.m_Devices[slot], result, state);
         }
 
+        Joystick& device = g_Joysticks.m_Devices[slot];
         DWORD hardware_id = 0;
         if (drivers.m_Extended)
         {
@@ -528,8 +849,11 @@ namespace dmPlatform
         Connect(slot);
     }
 
-    static void DiscoverJoysticks(bool rescan)
+    static void DiscoverJoysticks(bool rescan, bool retry_due)
     {
+        DirectInputScan scan = {};
+        scan.m_RetryDue = retry_due;
+        scan.m_DeviceChange = rescan;
         if (g_Joysticks.m_Drivers.m_State)
         {
             for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
@@ -541,25 +865,18 @@ namespace dmPlatform
                     return;
                 }
 
-                DiscoverXInput(i, rescan);
+                DiscoverXInput(i, scan);
+            }
+
+            if (!scan.m_InterfacesChecked)
+            {
+                RecheckHidInterfaces(scan, rescan);
             }
         }
 
-        IDirectInput8W* direct = g_Joysticks.m_Drivers.m_Direct;
-        if (direct && (rescan || (g_Joysticks.m_DirectRetries && FreeIndex() >= 0)))
+        if (!scan.m_Scanned && g_Joysticks.m_Drivers.m_Direct && (rescan || (DirectInputPending() && FreeIndex() >= 0)))
         {
-            DirectInputFailures failed = {};
-            HRESULT result = direct->EnumDevices(DI8DEVCLASS_GAMECTRL, OpenDirectInput, &failed, DIEDFL_ATTACHEDONLY);
-            if (FAILED(result) || failed.m_Count)
-            {
-                // A partial list can omit a starting controller. Keep one more scan in reserve.
-                g_Joysticks.m_DirectFailures = failed;
-                g_Joysticks.m_DirectRetries = 2;
-            }
-            else if (g_Joysticks.m_DirectRetries)
-            {
-                --g_Joysticks.m_DirectRetries;
-            }
+            ScanDirectInput(scan);
         }
     }
 
@@ -594,11 +911,17 @@ namespace dmPlatform
 
         // A device notification can arrive before XInput has a sample or a hardware ID.
         const DWORD retry_ms = 3000;
-        bool retry = g_Joysticks.m_Drivers.m_State || g_Joysticks.m_DirectRetries;
-        if (rescan || (retry && now_ms - g_Joysticks.m_LastScan >= retry_ms))
+        const bool pending = DirectInputPending();
+        const bool elapsed = now_ms - g_Joysticks.m_LastScan >= retry_ms;
+        if (rescan || (elapsed && (g_Joysticks.m_Drivers.m_State || pending)))
         {
-            g_Joysticks.m_LastScan = now_ms;
-            DiscoverJoysticks(rescan);
+            // A burst of device changes must neither spend nor postpone timed retries.
+            if (!pending || elapsed)
+            {
+                g_Joysticks.m_LastScan = now_ms;
+            }
+
+            DiscoverJoysticks(rescan, pending && elapsed);
         }
     }
 

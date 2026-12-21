@@ -21,6 +21,7 @@
 static bool g_Connected[XUSER_MAX_COUNT];
 static XINPUT_STATE g_State[XUSER_MAX_COUNT];
 static DWORD g_StateResult[XUSER_MAX_COUNT];
+static WORD g_XInputVendor = 0x045e;
 static WORD g_XInputProduct[XUSER_MAX_COUNT] = { 0, 0, 0, 0x028e };
 static DWORD g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
 static bool g_XInputAvailable = true;
@@ -49,10 +50,21 @@ static uint32_t g_DirectHatCount;
 static DIJOYSTATE2 g_DirectStates[DM_ARRAY_SIZE(g_DirectDevices)];
 static const wchar_t* g_DirectPaths[DM_ARRAY_SIZE(g_DirectDevices)];
 static HRESULT g_DirectPathResult;
+static HRESULT g_PathResults[DM_ARRAY_SIZE(g_DirectDevices)];
+static WORD g_InstanceGeneration[DM_ARRAY_SIZE(g_DirectDevices)];
 static DWORD g_DirectDeviceTypes[DM_ARRAY_SIZE(g_DirectDevices)];
 static DWORD g_DirectProducts[DM_ARRAY_SIZE(g_DirectDevices)];
 static GUID g_DirectClasses[DM_ARRAY_SIZE(g_DirectDevices)];
 static const wchar_t* g_XInputHidPath;
+static DWORD g_RawXInputOnlyProduct;
+static bool g_RawQueryFailed;
+static bool g_RawListEmpty;
+static uint16_t g_RawDeviceMask;
+static uint32_t g_RawQueryCount;
+static bool g_FilterLookupFailed;
+static const char* g_RawIdentityName;
+static uint32_t g_RawIdentityQueries;
+static uint32_t g_RawIdentityAvailableAt;
 
 static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 {
@@ -75,7 +87,7 @@ static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCa
         return g_MissingIdentityResult;
     }
 
-    caps->m_Vendor = 0x045e;
+    caps->m_Vendor = g_XInputVendor;
     caps->m_Product = g_XInputProduct[user];
     return ERROR_SUCCESS;
 }
@@ -93,9 +105,77 @@ static DWORD MockDirectProductId()
 // Replace the OS drivers at link time. Window notifications, slot allocation and polling are real.
 namespace dmPlatform
 {
-    bool Win32HasXInputHidFilter(const wchar_t* path)
+    Win32JoystickInterface Win32GetHidInterfaceType(const wchar_t* path)
     {
-        return g_XInputHidPath && wcscmp(g_XInputHidPath, path) == 0;
+        if (g_FilterLookupFailed)
+        {
+            return JOYSTICK_INTERFACE_UNKNOWN;
+        }
+
+        return g_XInputHidPath && wcscmp(g_XInputHidPath, path) == 0 ? JOYSTICK_INTERFACE_XINPUT : JOYSTICK_INTERFACE_DIRECTINPUT;
+    }
+
+    bool Win32GetRawInputInterfaces(DWORD product, Win32RawInputInterfaces* interfaces)
+    {
+        ++g_RawQueryCount;
+        *interfaces = Win32RawInputInterfaces();
+        if (g_RawQueryFailed)
+        {
+            return false;
+        }
+
+        if (g_RawListEmpty)
+        {
+            return true;
+        }
+
+        if (g_RawXInputOnlyProduct == product)
+        {
+            interfaces->m_XInput = 1;
+            return true;
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(g_DirectDevices); ++i)
+        {
+            // A partial Raw Input list may contain a different set of devices than DirectInput.
+            if (g_RawDeviceMask ? !(g_RawDeviceMask & (1U << i)) : i >= g_DirectDeviceCount)
+            {
+                continue;
+            }
+
+            if ((g_DirectProducts[i] ? g_DirectProducts[i] : MockDirectProductId()) == product)
+            {
+                Win32JoystickInterface type = Win32GetJoystickInterfaceType(g_DirectPaths[i]);
+                if (type == JOYSTICK_INTERFACE_UNKNOWN)
+                {
+                    return false;
+                }
+
+                if (type == JOYSTICK_INTERFACE_XINPUT)
+                {
+                    ++interfaces->m_XInput;
+                }
+                else
+                {
+                    ++interfaces->m_DirectInput;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    bool Win32GetRawInputIdentity(uint16_t, uint16_t, Win32JoystickIdentity* identity)
+    {
+        ++g_RawIdentityQueries;
+        if (!g_RawIdentityAvailableAt || g_RawIdentityQueries < g_RawIdentityAvailableAt)
+        {
+            return false;
+        }
+
+        memcpy(identity->m_ProductName, g_RawIdentityName, strlen(g_RawIdentityName) + 1);
+        identity->m_Version = 0x0114;
+        return true;
     }
 
     void Win32OpenJoystickDrivers(HINSTANCE, Win32JoystickDrivers* drivers)
@@ -163,6 +243,12 @@ static HRESULT STDMETHODCALLTYPE MockGetProperty(IDirectInputDevice8W* device, R
         header->dwHeaderSize != sizeof(*header) || header->dwHow != DIPH_DEVICE || header->dwObj)
     {
         return DIERR_INVALIDPARAM;
+    }
+
+    HRESULT result = g_PathResults[device - g_DirectDevices];
+    if (FAILED(result))
+    {
+        return result;
     }
 
     if (FAILED(g_DirectPathResult))
@@ -247,6 +333,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
             instance.dwDevType = g_DirectDeviceTypes[index];
             instance.guidProduct.Data1 = g_DirectProducts[index] ? g_DirectProducts[index] : MockDirectProductId();
             instance.guidInstance.Data1 = index + 1;
+            instance.guidInstance.Data2 = g_InstanceGeneration[index];
             if (callback(&instance, data) == DIENUM_STOP)
             {
                 break;
@@ -285,6 +372,8 @@ static void InitMockDirectInput()
         g_DirectDevices[i].lpVtbl = &device;
         g_DirectStates[i] = DIJOYSTATE2();
         g_DirectProducts[i] = 0;
+        g_InstanceGeneration[i] = 0;
+        g_PathResults[i] = DI_OK;
         g_DirectDeviceTypes[i] = DIDEVTYPE_HID;
         g_DirectClasses[i] = GUID();
         g_DirectPaths[i] = L"\\\\?\\HID#VID_045E&PID_028E&MI_00#device";
@@ -308,6 +397,16 @@ static void InitMockDirectInput()
     g_DirectReleases = 0;
     g_DirectPathResult = DI_OK;
     g_XInputHidPath = 0;
+    g_RawXInputOnlyProduct = 0;
+    g_RawQueryFailed = false;
+    g_RawListEmpty = false;
+    g_RawDeviceMask = 0;
+    g_RawQueryCount = 0;
+    g_FilterLookupFailed = false;
+    g_RawIdentityName = "Mock Xbox";
+    g_RawIdentityQueries = 0;
+    g_XInputVendor = 0x045e;
+    g_RawIdentityAvailableAt = 0;
     g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
     g_XInputAvailable = true;
     g_DirectButtonCount = 1;

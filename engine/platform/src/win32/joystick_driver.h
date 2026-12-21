@@ -16,6 +16,7 @@
 #define DM_WIN32_JOYSTICK_DRIVER_H
 
 #include "joystick_packet.h"
+#include <dlib/array.h>
 
 namespace dmPlatform
 {
@@ -38,7 +39,53 @@ namespace dmPlatform
         DWORD(WINAPI * m_Extended)(DWORD, DWORD, DWORD, Win32XInputCapabilities*);
     };
 
-    bool Win32HasXInputHidFilter(const wchar_t* path);
+    enum Win32JoystickInterface
+    {
+        JOYSTICK_INTERFACE_DIRECTINPUT,
+        JOYSTICK_INTERFACE_XINPUT,
+        JOYSTICK_INTERFACE_UNKNOWN,
+        JOYSTICK_INTERFACE_STARTING,
+        JOYSTICK_INTERFACE_PATHLESS,
+    };
+
+    struct Win32RawInputInterfaces
+    {
+        uint32_t m_XInput;
+        uint32_t m_DirectInput;
+    };
+
+    typedef UINT (WINAPI* Win32GetRawInputListFn)(RAWINPUTDEVICELIST*, UINT*, UINT);
+
+    static inline bool Win32GetRawInputDevices(dmArray<RAWINPUTDEVICELIST>& devices, Win32GetRawInputListFn get_list)
+    {
+        devices.SetSize(0);
+        UINT capacity = 0;
+        if (get_list(0, &capacity, sizeof(RAWINPUTDEVICELIST)) == (UINT) -1)
+        {
+            return false;
+        }
+
+        if (!capacity)
+        {
+            return true;
+        }
+
+        devices.SetCapacity(capacity);
+        // The list can shrink between calls. Only the return value gives the number written.
+        UINT count = get_list(devices.Begin(), &capacity, sizeof(RAWINPUTDEVICELIST));
+        if (count == (UINT) -1)
+        {
+            return false;
+        }
+
+        devices.SetSize(count);
+        return true;
+    }
+
+    Win32JoystickInterface Win32GetJoystickInterfaceType(const wchar_t* path);
+    Win32JoystickInterface Win32GetHidInterfaceType(const wchar_t* path);
+    bool Win32GetRawInputInterfaces(DWORD product, Win32RawInputInterfaces* interfaces);
+    bool Win32IsXInputHardwarePath(const wchar_t* path);
     void Win32OpenJoystickDrivers(HINSTANCE instance, Win32JoystickDrivers* drivers);
 }
 #endif

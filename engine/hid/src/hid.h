@@ -184,14 +184,21 @@ namespace dmHID
         GAMEPAD_MAPPED_BUTTON_COUNT,
     };
 
+    // Convert a button index from the Windows XInput packet to the stable HID packet.
+    static const uint8_t XINPUT_BUTTON_MAP[] = {
+        GAMEPAD_MAPPED_BUTTON_A, GAMEPAD_MAPPED_BUTTON_B, GAMEPAD_MAPPED_BUTTON_X, GAMEPAD_MAPPED_BUTTON_Y,
+        GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER, GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER,
+        GAMEPAD_MAPPED_BUTTON_BACK, GAMEPAD_MAPPED_BUTTON_START,
+        GAMEPAD_MAPPED_BUTTON_LEFT_THUMB, GAMEPAD_MAPPED_BUTTON_RIGHT_THUMB,
+    };
+
     enum GamepadMappingSupport
     {
-        GAMEPAD_MAPPING_SUPPORT_NONE                    = 0,
-        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC               = 1 << 0,
-        GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE       = 1 << 1,
-        GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS       = 1 << 2,
-        // A mapping selects native button indices. A null mapping selects GamepadMappedButton order.
-        GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER = 1 << 3,
+        GAMEPAD_MAPPING_SUPPORT_NONE              = 0,
+        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC         = 1 << 0,
+        GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE = 1 << 1,
+        GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS = 1 << 2,
+        GAMEPAD_MAPPING_SUPPORT_XINPUT            = 1 << 3,
     };
 
     /**

@@ -23,15 +23,6 @@
 
 namespace dmHID
 {
-    typedef BOOLEAN (WINAPI* HidDGetStringFn)(HANDLE device, PVOID buffer, ULONG buffer_length);
-
-    static struct Win32GamepadDriverContext
-    {
-        HidDGetStringFn m_HidDGetManufacturerString;
-        HidDGetStringFn m_HidDGetProductString;
-        uint8_t         m_HidFunctionsResolved : 1;
-    } g_Win32GamepadDriverContext;
-
     static uint16_t CRC16ForByte(uint8_t value)
     {
         uint16_t crc = value;
@@ -70,114 +61,6 @@ namespace dmHID
         dmStrlCpy(name, product_name, MAX_GAMEPAD_NAME_LENGTH);
     }
 
-    static bool ConvertWideStringToUTF8(const wchar_t* source, char* destination, uint32_t destination_size)
-    {
-        if (!source || !source[0] || destination_size == 0)
-        {
-            return false;
-        }
-
-        return WideCharToMultiByte(CP_UTF8, 0, source, -1, destination, destination_size, 0, 0) > 0;
-    }
-
-    static void ResolveHidFunctions()
-    {
-        Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
-        if (driver.m_HidFunctionsResolved)
-        {
-            return;
-        }
-
-        driver.m_HidFunctionsResolved = true;
-        HMODULE hid_module = LoadLibraryW(L"hid.dll");
-        if (!hid_module)
-        {
-            return;
-        }
-
-        driver.m_HidDGetManufacturerString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetManufacturerString");
-        driver.m_HidDGetProductString = (HidDGetStringFn) GetProcAddress(hid_module, "HidD_GetProductString");
-    }
-
-    static bool GetRawInputDeviceIdentity(uint16_t vendor, uint16_t product, uint16_t* version,
-                                          char manufacturer[128], char product_name[MAX_GAMEPAD_NAME_LENGTH])
-    {
-        ResolveHidFunctions();
-        const Win32GamepadDriverContext& driver = g_Win32GamepadDriverContext;
-        if (!driver.m_HidDGetManufacturerString || !driver.m_HidDGetProductString)
-        {
-            return false;
-        }
-
-        UINT device_count = 0;
-        if (GetRawInputDeviceList(0, &device_count, sizeof(RAWINPUTDEVICELIST)) == (UINT) -1 || device_count == 0)
-        {
-            return false;
-        }
-
-        RAWINPUTDEVICELIST* devices = new RAWINPUTDEVICELIST[device_count];
-        // The list can shrink between calls. device_count is the capacity on success.
-        UINT count = GetRawInputDeviceList(devices, &device_count, sizeof(RAWINPUTDEVICELIST));
-        if (count == (UINT) -1)
-        {
-            delete[] devices;
-            return false;
-        }
-
-        bool found = false;
-        for (UINT i = 0; i < count && !found; ++i)
-        {
-            if (devices[i].dwType != RIM_TYPEHID)
-            {
-                continue;
-            }
-
-            RID_DEVICE_INFO device_info = {};
-            device_info.cbSize = sizeof(device_info);
-            UINT info_size = sizeof(device_info);
-            if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICEINFO, &device_info, &info_size) == (UINT) -1 ||
-                device_info.hid.dwVendorId != vendor || device_info.hid.dwProductId != product ||
-                device_info.hid.usUsagePage != 0x01 || device_info.hid.usUsage != 0x05)
-            {
-                continue;
-            }
-
-            wchar_t device_path[1024];
-            UINT path_size = sizeof(device_path) / sizeof(device_path[0]);
-            if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICENAME, device_path, &path_size) == (UINT) -1 ||
-                !dmPlatform::Win32IsXInputDevicePath(device_path))
-            {
-                continue;
-            }
-
-            HANDLE device = CreateFileW(device_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                        0, OPEN_EXISTING, 0, 0);
-            if (device == INVALID_HANDLE_VALUE)
-            {
-                continue;
-            }
-
-            wchar_t wide_string[128] = {};
-            if (driver.m_HidDGetManufacturerString(device, wide_string, sizeof(wide_string)))
-            {
-                ConvertWideStringToUTF8(wide_string, manufacturer, 128);
-            }
-
-            wide_string[0] = 0;
-            if (driver.m_HidDGetProductString(device, wide_string, sizeof(wide_string)))
-            {
-                ConvertWideStringToUTF8(wide_string, product_name, MAX_GAMEPAD_NAME_LENGTH);
-            }
-
-            CloseHandle(device);
-            *version = (uint16_t) device_info.hid.dwVersionNumber;
-            found = product_name[0] != 0;
-        }
-
-        delete[] devices;
-        return found;
-    }
-
     static bool GetPacketGuid(PlatformGamepadDevice* device, GamepadGuid* guid)
     {
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
@@ -213,29 +96,27 @@ namespace dmHID
             return false;
         }
 
-        char manufacturer[128] = {};
-        char product_name[MAX_GAMEPAD_NAME_LENGTH] = {};
-        uint16_t version = guid.m_Version;
-        if (!GetRawInputDeviceIdentity(guid.m_Vendor, guid.m_Product, &version, manufacturer, product_name))
+        dmPlatform::Win32JoystickIdentity identity = {};
+        if (!dmPlatform::Win32GetRawInputIdentity(guid.m_Vendor, guid.m_Product, &identity))
         {
             return false;
         }
 
         uint16_t crc = 0;
-        if (manufacturer[0])
+        if (identity.m_Manufacturer[0])
         {
-            crc = UpdateCRC16(crc, manufacturer);
+            crc = UpdateCRC16(crc, identity.m_Manufacturer);
             crc = UpdateCRC16(crc, " ");
         }
 
-        crc = UpdateCRC16(crc, product_name);
+        crc = UpdateCRC16(crc, identity.m_ProductName);
 
         device->m_AutomaticGuid = guid;
         device->m_AutomaticGuid.m_CRC16 = crc;
-        device->m_AutomaticGuid.m_Version = version;
+        device->m_AutomaticGuid.m_Version = identity.m_Version;
         device->m_AutomaticGuid.m_DriverSignature = 'r';
         device->m_AutomaticGuid.m_DriverData = 0;
-        CopyAutomaticGamepadName(product_name, device->m_AutomaticName);
+        CopyAutomaticGamepadName(identity.m_ProductName, device->m_AutomaticName);
         device->m_HasAutomaticIdentity = true;
         return true;
     }
@@ -266,7 +147,6 @@ namespace dmHID
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
         device->m_IsXInput = sample && sample->m_IsXInput;
         device->m_HasAutomaticIdentity = false;
-        device->m_UseNativeButtons = false;
         device->m_Gamepad->m_LayoutLegacy = true;
         ClearWin32GamepadControls(device);
     }
@@ -277,32 +157,19 @@ namespace dmHID
         uint32_t hats_button_count = gamepad->m_HatCount * 4;
         if (!gamepad->m_LayoutLegacy)
         {
-            if (device->m_IsXInput && !device->m_UseNativeButtons)
+            if (device->m_IsXInput)
             {
-                // The Windows backend reports face buttons, shoulders, back, start, then stick clicks.
-                // Automatic mappings use the SDL order declared by GamepadMappedButton.
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_A]              = buttons[0];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_B]              = buttons[1];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_X]              = buttons[2];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_Y]              = buttons[3];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_BACK]           = buttons[6];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_START]          = buttons[7];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_LEFT_THUMB]     = buttons[8];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_RIGHT_THUMB]    = buttons[9];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER]  = buttons[4];
-                buttons_remapped[GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER] = buttons[5];
+                // Both gdc and GAMEPAD_RAW always see the same order, independent of the selected mapping.
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(XINPUT_BUTTON_MAP); ++i)
+                {
+                    buttons_remapped[XINPUT_BUTTON_MAP[i]] = buttons[i];
+                }
 
-                // The ten XInput buttons are followed by hat directions. Leave Guide and Capture clear.
+                // The appended hat directions must not overlap Guide and Capture.
                 gamepad->m_ButtonCount = GAMEPAD_MAPPED_BUTTON_COUNT;
             }
             else
             {
-                if (device->m_IsXInput)
-                {
-                    // Database mappings read the D-pad from the hat. Appended directions overlap Guide at b10.
-                    gamepad->m_ButtonCount -= hats_button_count;
-                }
-
                 memcpy(buttons_remapped, buttons, gamepad->m_ButtonCount);
             }
 
@@ -428,17 +295,15 @@ namespace dmHID
     {
         if (device->m_IsXInput)
         {
-            return GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER;
+            return GAMEPAD_MAPPING_SUPPORT_AUTOMATIC | GAMEPAD_MAPPING_SUPPORT_XINPUT;
         }
 
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
         return sample && sample->m_HasCombinedTriggerAxis ? GAMEPAD_MAPPING_SUPPORT_COMBINED_TRIGGERS : GAMEPAD_MAPPING_SUPPORT_NONE;
     }
 
-    void SetPlatformGamepadMapping(HContext, PlatformGamepadDevice* device, const char* mapping)
+    void SetPlatformGamepadMapping(HContext, PlatformGamepadDevice*, const char*)
     {
-        // Input requests the automatic order for gdc recordings, even when they have a hardware GUID.
-        device->m_UseNativeButtons = mapping && mapping[0];
     }
 
 }

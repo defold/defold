@@ -25,6 +25,9 @@
 
 #include "input.h"
 #include "input_private.h"
+#if defined(DM_INPUT_WIN32_GAMEPAD_LAYOUT)
+#include "win32/gamepad_layout.h"
+#endif
 
 namespace dmInput
 {
@@ -284,70 +287,59 @@ namespace dmInput
         return 0x0;
     }
 
-    static bool UsesAutomaticButtonOrder(HBinding binding, const GamepadConfig* config)
-    {
-        // gdc records the automatic packet. Compare only the buttons whose positions differ
-        // in XInput, since a recording can skip controls and Bob can rewrite the original row.
-        const GamepadConfig* automatic = GetGamepadConfigFromId(binding, AUTOMATIC_GAMEPAD_CONFIG_ID);
-        bool matched = false;
-        for (uint32_t i = 0; i < DM_ARRAY_SIZE(config->m_Inputs); ++i)
-        {
-            const GamepadInput& input = config->m_Inputs[i];
-            if (input.m_Type != dmInputDDF::GAMEPAD_TYPE_BUTTON || input.m_Index < dmHID::GAMEPAD_MAPPED_BUTTON_BACK ||
-                input.m_Index > dmHID::GAMEPAD_MAPPED_BUTTON_RIGHT_SHOULDER)
-            {
-                continue;
-            }
-
-            const GamepadInput& expected = automatic->m_Inputs[i];
-            if (input.m_Type != expected.m_Type || input.m_Index != expected.m_Index)
-            {
-                return false;
-            }
-
-            matched = true;
-        }
-
-        return matched;
-    }
-
-    static void ConfigureGamepadPacketLayout(HBinding binding, dmHID::HGamepad gamepad, const GamepadConfig* config)
+    static void ConfigureGamepadPacketLayout(HBinding binding, GamepadBinding* gamepad_binding, const GamepadConfig* config)
     {
         dmHID::HContext hid = binding->m_Context->m_HidContext;
+        dmHID::HGamepad gamepad = gamepad_binding->m_Gamepad;
         const uint32_t support = dmHID::GetGamepadMappingSupport(hid, gamepad);
-        const char* mapping = config->m_RawMapping;
-        const bool legacy = config->m_Legacy || (mapping && (support & dmHID::GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE));
-        if (mapping && (support & dmHID::GAMEPAD_MAPPING_SUPPORT_SELECTABLE_BUTTON_ORDER) && UsesAutomaticButtonOrder(binding, config))
-        {
-            mapping = 0;
-        }
-
+        // Only named XInput actions need translation. DirectInput can share the GUID and uses the native indices.
+        const bool xinput = (support & dmHID::GAMEPAD_MAPPING_SUPPORT_XINPUT) != 0;
+        gamepad_binding->m_UseXInputButtonMap = xinput && config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT;
+        const bool legacy = config->m_Legacy || (config->m_RawMapping && (support & dmHID::GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE));
         dmHID::SetGamepadLayoutLegacy(gamepad, legacy);
-        dmHID::SetGamepadMapping(hid, gamepad, mapping);
+        dmHID::SetGamepadMapping(hid, gamepad, config->m_RawMapping);
     }
 
     static bool MapCombinedTriggerAxis(const GamepadConfig* config, const dmHID::GamepadPacket& physical, dmHID::GamepadPacket* packet)
     {
-        // Only adapt rows compiled for separate triggers. Physical bindings already use Z, Rx and Ry.
         const GamepadInput& left = config->m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
         const GamepadInput& right = config->m_Inputs[dmInputDDF::GAMEPAD_RTRIGGER];
-        if (left.m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS || right.m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS ||
-            !left.m_Scale || !right.m_Scale || left.m_Index != dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER ||
-            right.m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER ||
-            config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_RIGHT].m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X ||
-            config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_DOWN].m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y)
+        if (left.m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS || right.m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS)
+        {
+            return false;
+        }
+
+        // Both integer midpoints of the signed 16-bit Z range represent released triggers.
+        float z = physical.m_Axis[2];
+        if (dmMath::Abs(z) <= 1.0f / 65535.0f)
+        {
+            z = 0.0f;
+        }
+
+        if (left.m_Index == 2 && right.m_Index == 2 && left.m_Clamp && right.m_Clamp)
+        {
+            *packet = physical;
+            packet->m_Axis[2] = z;
+            return true;
+        }
+
+        // XInput uses RX, RY, LT. An unconverted SDL row uses LT, RX, RY.
+        const uint16_t rx = config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_RIGHT].m_Index;
+        const uint16_t ry = config->m_Inputs[dmInputDDF::GAMEPAD_RSTICK_DOWN].m_Index;
+        const bool native = left.m_Index == dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER &&
+                            rx == dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X && ry == dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y;
+        const bool sdl = left.m_Index == 2 && rx == 3 && ry == 4;
+        if (!left.m_Scale || !right.m_Scale || right.m_Index != dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER || (!native && !sdl))
         {
             return false;
         }
 
         // Keep the original packet for GAMEPAD_RAW.
         *packet = physical;
-        // Both integer midpoints of the signed 16-bit Z range represent released triggers.
-        float z = physical.m_Axis[2];
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X] = physical.m_Axis[3];
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y] = physical.m_Axis[4];
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = z > 1.0f / 65535.0f ? 2.0f * z - 1.0f : -1.0f;
-        packet->m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER] = z < -1.0f / 65535.0f ? -2.0f * z - 1.0f : -1.0f;
+        packet->m_Axis[rx] = physical.m_Axis[3];
+        packet->m_Axis[ry] = physical.m_Axis[4];
+        packet->m_Axis[left.m_Index] = z > 0.0f ? 2.0f * z - 1.0f : -1.0f;
+        packet->m_Axis[right.m_Index] = z < 0.0f ? -2.0f * z - 1.0f : -1.0f;
         return true;
     }
 
@@ -430,12 +422,13 @@ namespace dmInput
          */
         dmHID::GamepadGuid guid = {};
         bool has_guid = dmHID::GetGamepadDeviceGuid(binding->m_Context->m_HidContext, gamepad, &guid);
+        const uint32_t mapping_support = dmHID::GetGamepadMappingSupport(binding->m_Context->m_HidContext, gamepad);
         if (has_guid)
         {
             GamepadConfig* config = GetGamepadConfigFromGuid(binding, guid);
-            if (config)
+            // The same hardware can expose different controls through DirectInput and XInput.
+            if (config && !(config->m_DirectInputOnly && (mapping_support & dmHID::GAMEPAD_MAPPING_SUPPORT_XINPUT)))
             {
-                ConfigureGamepadPacketLayout(binding, gamepad, config);
                 dmStrlCpy(device_name_out, config->m_DeviceName, dmHID::MAX_GAMEPAD_NAME_LENGTH);
                 return config;
             }
@@ -479,13 +472,28 @@ namespace dmInput
             return best_config;
         }
 
-        const uint32_t mapping_support = dmHID::GetGamepadMappingSupport(binding->m_Context->m_HidContext, gamepad);
+        // A hardware row is less specific than either the Raw Input GUID or an explicit project name.
+        // Fall back only to a known packet layout. Other physical rows may describe a different driver.
+        if (guid.m_DriverSignature == 'r' && (mapping_support & dmHID::GAMEPAD_MAPPING_SUPPORT_XINPUT))
+        {
+            dmHID::GamepadGuid hardware = {};
+            hardware.m_Bus = guid.m_Bus;
+            hardware.m_Vendor = guid.m_Vendor;
+            hardware.m_Product = guid.m_Product;
+            GamepadConfig* config = GetGamepadConfigFromGuidMatch(binding, hardware);
+            if (config && (config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT || config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_HID))
+            {
+                dmStrlCpy(device_name_out, config->m_DeviceName, dmHID::MAX_GAMEPAD_NAME_LENGTH);
+                return config;
+            }
+        }
+
         if ((mapping_support & dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC) != 0)
         {
             GamepadConfig* config = GetGamepadConfigFromId(binding, AUTOMATIC_GAMEPAD_CONFIG_ID);
             if (config)
             {
-                ConfigureGamepadPacketLayout(binding, gamepad, config);
+                dmHID::SetGamepadLayoutLegacy(gamepad, false);
                 dmHID::GetGamepadDeviceName(binding->m_Context->m_HidContext, gamepad, device_name_out);
                 return config;
             }
@@ -495,7 +503,7 @@ namespace dmInput
         return GetGamepadConfigFromId(binding, UNKNOWN_GAMEPAD_CONFIG_ID);
     }
 
-    static GamepadBinding* NewGamepadBinding(HBinding binding, uint32_t gamepad_index)
+    static GamepadBinding* NewGamepadBinding(HBinding binding, uint32_t gamepad_index, bool connecting)
     {
         if (binding->m_Context->m_GamepadMaps.Size() == 0)
         {
@@ -504,24 +512,17 @@ namespace dmInput
 
         dmHID::HGamepad gamepad = dmHID::GetGamepad(binding->m_Context->m_HidContext, gamepad_index);
 
-        GamepadConfig* selected_config = 0;
-        char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH];
-        device_name_out[0] = 0;
-
-        if (!selected_config)
-        {
-            selected_config = GetGamepadConfig(binding, gamepad, device_name_out);
-        }
-
+        char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH] = {};
+        GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad, device_name_out);
         if (selected_config)
         {
             GamepadBinding* gamepad_binding = new GamepadBinding();
             memset(gamepad_binding, 0, sizeof(*gamepad_binding));
             gamepad_binding->m_Gamepad = gamepad;
             gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
-            gamepad_binding->m_Connected = dmHID::IsGamepadConnected(gamepad);
+            gamepad_binding->m_MappingPrepared = connecting || dmHID::IsGamepadConnected(gamepad);
 
-            ConfigureGamepadPacketLayout(binding, gamepad, selected_config);
+            ConfigureGamepadPacketLayout(binding, gamepad_binding, selected_config);
 
             if (selected_config->m_DeviceId == UNKNOWN_GAMEPAD_CONFIG_ID)
             {
@@ -529,7 +530,8 @@ namespace dmInput
                 dmHID::GetGamepadDeviceName(binding->m_Context->m_HidContext, gamepad, device_name);
                 dmLogWarning("No gamepad map found for gamepad %d (%s). The raw gamepad map will be used.", gamepad_index, device_name);
             }
-            if (gamepad_binding->m_Connected)
+
+            if (gamepad_binding->m_MappingPrepared)
             {
                 gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
                 LogGamepadMapping(binding, gamepad_index, gamepad, selected_config, device_name_out);
@@ -559,7 +561,7 @@ namespace dmInput
         binding->m_GamepadBindings.SetSize(0);
         for (uint32_t gamepad_index = 0; gamepad_index < dmHID::MAX_GAMEPAD_COUNT; ++gamepad_index)
         {
-            GamepadBinding* gamepad_binding = NewGamepadBinding(binding, gamepad_index);
+            GamepadBinding* gamepad_binding = NewGamepadBinding(binding, gamepad_index, false);
             if (gamepad_binding)
             {
                 binding->m_GamepadBindings.Push(gamepad_binding);
@@ -973,6 +975,10 @@ namespace dmInput
             if (has_guid)
             {
                 gamepad_config.m_Guid = mapping_guid;
+                gamepad_config.m_Layout = gamepad_map.m_Layout;
+#if defined(DM_INPUT_WIN32_GAMEPAD_LAYOUT)
+                SetWindowsGamepadLayout(&gamepad_config, gamepad_map.m_RawMapping);
+#endif
             }
 
             uint32_t* existing_config_index = context->m_GamepadMaps.Get(device_id);
@@ -996,7 +1002,7 @@ namespace dmInput
         }
     }
 
-    float ApplyGamepadModifiers(dmHID::GamepadPacket* packet, const GamepadInput& input);
+    static float ApplyGamepadModifiers(dmHID::GamepadPacket* packet, const GamepadInput& input, bool native_buttons);
 
     void ClearAction(void*, const dmhash_t* id, Action* action)
     {
@@ -1219,32 +1225,31 @@ namespace dmInput
                 gamepad_binding->m_Actions.Iterate<void>(ClearAction, 0x0);
 
                 dmHID::Gamepad* gamepad = gamepad_binding->m_Gamepad;
-                bool connected = dmHID::IsGamepadConnected(gamepad);
-                if (!gamepad_binding->m_Connected)
+                const bool connected = dmHID::IsGamepadConnected(gamepad);
+                const bool prev_connected = gamepad_binding->m_Connected;
+                if (connected && !prev_connected && !gamepad_binding->m_MappingPrepared)
                 {
-                    if (connected)
+                    // Polling can discover a new mapping without a connection callback.
+                    char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH] = {};
+                    GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad, device_name_out);
+                    gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
+                    if (selected_config)
                     {
-                        char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH];
-                        GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad, device_name_out);
-                        gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
-                        if (selected_config)
+                        if (gamepad_binding->m_DeviceId != selected_config->m_DeviceId)
                         {
-                            // Polling can discover a new mapping without a connection callback.
-                            if (gamepad_binding->m_DeviceId != selected_config->m_DeviceId)
-                            {
-                                gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
-                                ResetGamepadBindings(binding, gamepad_binding, gamepad_binding->m_Index);
-                            }
-
-                            ConfigureGamepadPacketLayout(binding, gamepad, selected_config);
-                            LogGamepadMapping(binding, gamepad_binding->m_Index, gamepad, selected_config, device_name_out);
+                            gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
+                            ResetGamepadBindings(binding, gamepad_binding, gamepad_binding->m_Index);
                         }
-                        gamepad_binding->m_Connected = 1;
-                        gamepad_binding->m_NoMapWarning = 0;
+
+                        ConfigureGamepadPacketLayout(binding, gamepad_binding, selected_config);
+                        LogGamepadMapping(binding, gamepad_binding->m_Index, gamepad, selected_config, device_name_out);
                     }
+
+                    gamepad_binding->m_NoMapWarning = 0;
                 }
 
-                bool prev_connected = gamepad_binding->m_Connected;
+                // HID can connect and disconnect while minimized, before the game observes either event.
+                gamepad_binding->m_MappingPrepared = false;
                 gamepad_binding->m_Connected = connected;
 
                 // Need to check if it was previously connected to be able
@@ -1320,17 +1325,21 @@ namespace dmInput
 
                                     if (action->m_GamepadConnected)
                                     {
-                                        char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH];
-                                        GetGamepadConfig(binding, gamepad, device_name_out);
-                                        gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
+                                        // Reporting the connection must not reconfigure a packet that HID already sampled.
+                                        char device_name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+                                        const char* name = config->m_DeviceName;
+                                        if (config->m_DeviceId == AUTOMATIC_GAMEPAD_CONFIG_ID || config->m_DeviceId == UNKNOWN_GAMEPAD_CONFIG_ID)
+                                        {
+                                            dmHID::GetGamepadDeviceName(binding->m_Context->m_HidContext, gamepad, device_name);
+                                            name = device_name;
+                                        }
 
-                                        // TODO: Check if it's a legacy mapping or not, and choose the old or new controller name
-
+                                        gamepad_binding->m_DeviceNameHash = name[0] ? dmHashString64(name) : 0;
                                         dmHID::GamepadGuid gamepad_guid = {};
                                         dmHID::GetGamepadDeviceGuid(binding->m_Context->m_HidContext, gamepad, &gamepad_guid);
                                         action->m_GamepadGuid = gamepad_guid;
 
-                                        action->m_Count = (int16_t) dmStrlCpy(action->m_Text, device_name_out, sizeof(action->m_Text));
+                                        action->m_Count = (int16_t) dmStrlCpy(action->m_Text, name, sizeof(action->m_Text));
                                         action->m_HasText = action->m_Count > 0;
                                         uint32_t user_id32 = 0;
                                         dmHID::GetGamepadUserId(binding->m_Context->m_HidContext, gamepad_binding->m_Gamepad, &user_id32);
@@ -1352,7 +1361,7 @@ namespace dmInput
                             {
                                 if (input.m_Index != INVALID_INDEX)
                                 {
-                                    float v = controls_available ? ApplyGamepadModifiers(packet, input) : 0.0f;
+                                    float v = controls_available ? ApplyGamepadModifiers(packet, input, gamepad_binding->m_UseXInputButtonMap) : 0.0f;
                                     Action* action = gamepad_binding->m_Actions.Get(trigger.m_ActionId);
                                     if (action != 0x0)
                                     {
@@ -1727,7 +1736,7 @@ namespace dmInput
         ForEachActive(binding, CollectInputAction, &data);
     }
 
-    float ApplyGamepadModifiers(dmHID::GamepadPacket* packet, const GamepadInput& input)
+    static float ApplyGamepadModifiers(dmHID::GamepadPacket* packet, const GamepadInput& input, bool native_buttons)
     {
         float v = 0.0f;
         switch (input.m_Type)
@@ -1742,8 +1751,16 @@ namespace dmInput
                 v = dmMath::Clamp(v, 0.0f, 1.0f);
             break;
         case dmInputDDF::GAMEPAD_TYPE_BUTTON:
-            v = dmHID::GetGamepadButton(packet, input.m_Index) ? 1.0f : 0.0f;
-            break;
+            {
+                uint32_t index = input.m_Index;
+                if (native_buttons && index < DM_ARRAY_SIZE(dmHID::XINPUT_BUTTON_MAP))
+                {
+                    index = dmHID::XINPUT_BUTTON_MAP[index];
+                }
+
+                v = dmHID::GetGamepadButton(packet, index) ? 1.0f : 0.0f;
+                break;
+            }
         case dmInputDDF::GAMEPAD_TYPE_HAT:
             {
                 uint8_t t = 0;
@@ -1972,17 +1989,21 @@ namespace dmInput
                 }
 
                 // Apply the mapping before HID captures the first reconnect packet.
-                char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+                char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH] = {};
                 GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad_binding->m_Gamepad, device_name_out);
                 gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
                 if (selected_config)
                 {
                     gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
-                    ConfigureGamepadPacketLayout(binding, gamepad_binding->m_Gamepad, selected_config);
+                    ConfigureGamepadPacketLayout(binding, gamepad_binding, selected_config);
+                    // Preserve the layout for the first sample. UpdateBinding records the observed connection.
+                    gamepad_binding->m_MappingPrepared = true;
+                    gamepad_binding->m_NoMapWarning = 0;
+                    LogGamepadMapping(binding, gamepad_index, gamepad_binding->m_Gamepad, selected_config, device_name_out);
                 }
                 ResetGamepadBindings(binding, gamepad_binding, gamepad_index);
             } else {
-                gamepad_binding = NewGamepadBinding(binding, gamepad_index);
+                gamepad_binding = NewGamepadBinding(binding, gamepad_index, true);
                 if (gamepad_binding)
                 {
                     binding->m_GamepadBindings.Push(gamepad_binding);

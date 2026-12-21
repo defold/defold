@@ -16,7 +16,7 @@
 
 namespace dmPlatform
 {
-    bool Win32IsXInputDevicePath(const wchar_t*)
+    bool Win32GetRawInputIdentity(uint16_t, uint16_t, Win32JoystickIdentity*)
     {
         return false;
     }

@@ -50,11 +50,16 @@ the XUSB interface class, or the `xinputhid` [filter driver](joystick_driver.cpp
 These interfaces wait for an XInput user even when its first sample is late.
 DirectInput handles other devices by instance GUID, including legacy devices
 without HID paths. When XInput cannot load, DirectInput handles all devices.
-Two controllers can share vendor and product IDs, so discovery never pairs
-devices by those IDs.
+Two controllers can share vendor and product IDs. If a HID driver rejects
+the path query, discovery checks the Raw Input interfaces for that model
+after the scan. It opens a DirectInput device only when the XInput aliases
+are accounted for. It never pairs individual users and devices by model,
+input samples or arrival order.
 
 Device changes trigger discovery. A three-second timer checks vacant XInput
-users and retries missing identities or failed DirectInput opens and scans.
+users and retries missing identities. Failed DirectInput opens have separate
+retry counts by instance GUID, so one controller cannot cancel another's
+retry. An incomplete list and a full set of player slots are retried separately.
 A late hardware ID updates HID diagnostics while the active mapping stays
 in place. Connected devices keep their slots as other devices come and go.
 The [joystick tests](../test/test_joystick_win32.cpp) simulate both drivers.
