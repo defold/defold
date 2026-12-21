@@ -319,10 +319,15 @@ if(TARGET graphics_metal AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS AND TA
   set(_model_gpu_shaders)
   foreach(_shader IN ITEMS gpu_culling gpu_normal gpu_animation)
     set(_model_gpu_shader "${CMAKE_CURRENT_BINARY_DIR}/${_shader}.spc")
+    set(_model_gpu_shader_args)
+    if(_shader STREQUAL "gpu_culling")
+      # Only the culling test reads gl_InstanceIndex to verify the draw order.
+      set(_model_gpu_shader_args --exclude-gles-sm100)
+    endif()
     add_custom_command(
       OUTPUT "${_model_gpu_shader}"
       COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_model_gpu_bob_classpath}"
-        com.dynamo.bob.pipeline.ShaderProgramBuilder
+        com.dynamo.bob.pipeline.ShaderProgramBuilder ${_model_gpu_shader_args}
         "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"
         "${_model_gpu_shader}" "${TARGET_PLATFORM}" "${GS_TEST_ROOT}"
       DEPENDS "${GS_TEST_ROOT}/model/${_shader}.vp" "${GS_TEST_ROOT}/model/gpu_culling.fp"

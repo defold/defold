@@ -105,6 +105,38 @@ public class ShaderProgramBuilderStandaloneTest {
         }
     }
 
+    // Web builds request GLES100 through both platform defaults and the standalone language list.
+    @Test
+    public void testStandaloneExcludesOnlyGles100() throws Exception {
+        String[] program = createProgram("exclude gles100", "1.0, 0.0, 0.0, 1.0");
+        program[3] = Platform.WasmWeb.getPair();
+        Path output = Path.of(program[2]);
+        compile(program);
+        var expected = new ArrayList<>(ShaderDesc.parseFrom(Files.readAllBytes(output)).getShadersList());
+        assertTrue(expected.removeIf(shader -> shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100));
+
+        compile(new String[] {"--exclude-gles-sm100", program[0], program[1], program[2], program[3], program[4]});
+        assertEquals(expected, ShaderDesc.parseFrom(Files.readAllBytes(output)).getShadersList());
+    }
+
+    // GPU tests use gl_InstanceIndex, so the exclusion must take effect before compiling a batch.
+    @Test
+    public void testBatchExcludesGles100ForInstanceIndex() throws Exception {
+        String[] program = createProgram("instance index", "1.0, 0.0, 0.0, 1.0");
+        Files.writeString(Path.of(program[0]), """
+                #version 430
+                in vec4 position;
+                void main() { gl_Position = position + vec4(float(gl_InstanceIndex & 1)); }
+                """);
+        compile(new String[] {"--exclude-gles-sm100", "--batch",
+                              program[0], program[1], program[2], program[3], program[4]});
+        ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(Path.of(program[2])));
+        assertTrue(desc.getShadersCount() > 0);
+        for (ShaderDesc.Shader shader : desc.getShadersList()) {
+            assertFalse(shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100);
+        }
+    }
+
     // The original four-argument interface must still compile a single shader stage.
     @Test
     public void testSingleStageStandalone() throws Exception {
