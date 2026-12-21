@@ -724,11 +724,8 @@ namespace dmEngine
             DataStoreDestroy(engine->m_DataStore);
         }
 
-        // TODO: Job-system shutdown on native threaded builds was disabled because it hung.
         // Keep the shared job context alive through graphics and extension shutdown.
-#if defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)
         JobSystemDestroy(engine->m_JobThreadContext);
-#endif
 
         ContextRegistryDestroy(engine->m_ContextRegistry);
         engine->m_ContextRegistry = 0;
