@@ -47,7 +47,10 @@
  * Copy the Box2D 3 or Box3D ID from the supplied pointer. Native headers and libraries must
  * match the backend bundled with this SDK.
  *
- * The payload and native world access are borrowed only during the callback.
+ * Defold reserves Box2D body and shape (fixture) user data for collision components.
+ * Leave user data null on bodies and shapes created independently in a Defold Box2D world.
+ *
+ * The payload and read-only native world access are borrowed only during the callback.
  * Read native event buffers and perform queries using that backend's own API.
  * Do not step or destroy the world, destroy Defold-managed bodies, replace reserved
  * user data or callbacks, or invalidate event buffers for other listeners. Defer

@@ -12,7 +12,7 @@ permissions:
 jobs:
   approved-review:
     if: ${{ !github.event.pull_request.draft && github.event.review.state == 'approved' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Save pull request number
         env:

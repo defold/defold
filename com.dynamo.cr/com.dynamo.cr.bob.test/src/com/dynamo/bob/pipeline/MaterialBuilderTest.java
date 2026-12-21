@@ -69,7 +69,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 assertTrue("GLES2 incompatibility must require an explicit setting", exclude);
                 assertNotNull(shader);
                 assertFalse(shader.getShadersList().stream().anyMatch(
-                    variant -> variant.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100));
+                        variant -> variant.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100));
             } catch (CompileExceptionError error) {
                 assertFalse(error.getMessage(), exclude);
                 assertTrue(error.getMessage(), error.getMessage().contains("shader.exclude_gles_sm100"));
@@ -109,7 +109,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         getProject().getProjectProperties().putStringValue("graphics", "default_texture_min_filter", "nearest");
         getProject().getProjectProperties().putStringValue("graphics", "default_texture_mag_filter", "nearest");
 
-        for (String name : new String[]{"font-df.material", "label-df.material"}) {
+        for (String name : new String[] {"font-df.material", "label-df.material"}) {
             String path = "/builtins/fonts/" + name;
             String source = new String(getProject().getResource(path).getContent(), StandardCharsets.UTF_8);
             MaterialDesc material = getMessage(build("/" + name, source), MaterialDesc.class);
@@ -147,8 +147,8 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 void main() {}
                 """;
         Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(
-                new String[]{"/test_combined.vp", "/test_combined.fp"},
-                new String[]{srcShaderStr, srcShaderStr},
+                new String[] {"/test_combined.vp", "/test_combined.fp"},
+                new String[] {srcShaderStr, srcShaderStr},
                 "/test_combined.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
@@ -234,7 +234,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String srcShaderStr = """
                 void main() {}
                 """;
-        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_migrate_vx_attributes.vp", "/test_migrate_vx_attributes.fp"}, new String[]{srcShaderStr,srcShaderStr}, "/test_migrate_vx_attributes.shbundle");
+        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[] {"/test_migrate_vx_attributes.vp", "/test_migrate_vx_attributes.fp"}, new String[] {srcShaderStr, srcShaderStr}, "/test_migrate_vx_attributes.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
         StringBuilder src = new StringBuilder();
@@ -271,8 +271,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String vsShaderLegacy = """
                 void main() {}
                 """;
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 varying mediump vec2 var_texcoord0;
                 varying lowp vec4 var_color;
                 varying lowp float var_page_index;
@@ -286,8 +285,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test_vp.vp", vsShaderLegacy);
         addFile("/test_fp.fp", fsShaderLegacy);
 
-        String materialSrc =
-                """
+        String materialSrc = """
                 name: "test_material"
                 vertex_program: "/test_vp.vp"
                 fragment_program: "/test_fp.fp"
@@ -321,35 +319,35 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String srcShaderStr = """
                 void main() {}
                 """;
-        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[]{"/test_vp.vp", "/test_fp.fp"}, new String[]{srcShaderStr,srcShaderStr}, "/test.shbundle");
+        Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(new String[] {"/test_vp.vp", "/test_fp.fp"}, new String[] {srcShaderStr, srcShaderStr}, "/test.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
-        String src = "name: \"test_material\"\n" +
-                "vertex_program: \"/test_vp.vp\"\n" +
-                "fragment_program: \"/test_fp.fp\"\n" +
+        String src = "name: \"test_material\"\n"
+                + "vertex_program: \"/test_vp.vp\"\n"
+                + "fragment_program: \"/test_fp.fp\"\n" +
 
                 // these should be migrated
-                "textures: \"tex0\"\n" +
-                "textures: \"tex1\"\n" +
-                "textures: \"tex2\"\n" +
+                "textures: \"tex0\"\n"
+                + "textures: \"tex1\"\n"
+                + "textures: \"tex2\"\n" +
 
                 // these should not be migrated
-                "textures: \"tex0_sampler\"\n" +
-                "textures: \"tex_already_exist_in_samplers\"\n" +
-                "samplers: {\n" +
-                "    name: \"tex0_sampler\"\n" +
-                "    wrap_u: WRAP_MODE_CLAMP_TO_EDGE\n" +
-                "    wrap_v: WRAP_MODE_CLAMP_TO_EDGE\n" +
-                "    filter_min: FILTER_MODE_MIN_LINEAR\n" +
-                "    filter_mag: FILTER_MODE_MAG_LINEAR\n" +
-                "}\n" +
-                "samplers: {\n" +
-                "    name: \"tex_already_exist_in_samplers\"\n" +
-                "    wrap_u: WRAP_MODE_CLAMP_TO_EDGE\n" +
-                "    wrap_v: WRAP_MODE_CLAMP_TO_EDGE\n" +
-                "    filter_min: FILTER_MODE_MIN_LINEAR\n" +
-                "    filter_mag: FILTER_MODE_MAG_LINEAR\n" +
-                "}\n";
+                "textures: \"tex0_sampler\"\n"
+                + "textures: \"tex_already_exist_in_samplers\"\n"
+                + "samplers: {\n"
+                + "    name: \"tex0_sampler\"\n"
+                + "    wrap_u: WRAP_MODE_CLAMP_TO_EDGE\n"
+                + "    wrap_v: WRAP_MODE_CLAMP_TO_EDGE\n"
+                + "    filter_min: FILTER_MODE_MIN_LINEAR\n"
+                + "    filter_mag: FILTER_MODE_MAG_LINEAR\n"
+                + "}\n"
+                + "samplers: {\n"
+                + "    name: \"tex_already_exist_in_samplers\"\n"
+                + "    wrap_u: WRAP_MODE_CLAMP_TO_EDGE\n"
+                + "    wrap_v: WRAP_MODE_CLAMP_TO_EDGE\n"
+                + "    filter_min: FILTER_MODE_MIN_LINEAR\n"
+                + "    filter_mag: FILTER_MODE_MAG_LINEAR\n"
+                + "}\n";
 
         addFile("/test.material", "");
         MaterialDesc material = getMessage(build("/test.material", src), MaterialDesc.class);
@@ -357,16 +355,15 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(5, material.getSamplersCount());
 
         List<MaterialDesc.Sampler> samplers = material.getSamplersList();
-        assertEquals("tex0_sampler",                  samplers.get(0).getName());
+        assertEquals("tex0_sampler", samplers.get(0).getName());
         assertEquals("tex_already_exist_in_samplers", samplers.get(1).getName());
-        assertEquals("tex0",                          samplers.get(2).getName());
-        assertEquals("tex1",                          samplers.get(3).getName());
-        assertEquals("tex2",                          samplers.get(4).getName());
+        assertEquals("tex0", samplers.get(2).getName());
+        assertEquals("tex1", samplers.get(3).getName());
+        assertEquals("tex2", samplers.get(4).getName());
     }
 
     private String makeMaterial(int[] tintRgb) {
-        String materialFormat =
-                """
+        String materialFormat = """
                 name: "sprite"
                 tags: "tile"
                 vertex_program: "/test_vp.vp"
@@ -390,8 +387,7 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         String vsShaderLegacy = """
                 void main() {}
                 """;
-        String fsShaderLegacy =
-                """
+        String fsShaderLegacy = """
                 uniform vec4 tint;
                 void main() {
                     gl_FragColor = tint;
@@ -401,9 +397,9 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
         addFile("/test_vp.vp", vsShaderLegacy);
         addFile("/test_fp.fp", fsShaderLegacy);
 
-        String materialRedStr = makeMaterial(new int[]{1, 0, 0});
-        String materialGreenStr = makeMaterial(new int[]{0, 1, 0});
-        String materialBlueStr = makeMaterial(new int[]{0, 0, 1});
+        String materialRedStr = makeMaterial(new int[] {1, 0, 0});
+        String materialGreenStr = makeMaterial(new int[] {0, 1, 0});
+        String materialBlueStr = makeMaterial(new int[] {0, 0, 1});
 
         addFile("/red.material", "");
         addFile("/green.material", "");
@@ -508,8 +504,8 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 """;
 
         Graphics.ShaderDesc shaderDesc = addAndBuildShaderDescs(
-                new String[]{"/test_pbr_parameters.vp", "/test_pbr_parameters.fp"},
-                new String[]{vsShaderStr, fsShaderStr},
+                new String[] {"/test_pbr_parameters.vp", "/test_pbr_parameters.fp"},
+                new String[] {vsShaderStr, fsShaderStr},
                 "/test_pbr_parameters_bundle.shbundle");
         assertVertexAndFragmentShaders(shaderDesc);
 
@@ -599,8 +595,8 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                 };
                 """;
         for (int mask = 0; mask < 4; ++mask) {
-            String defines = ((mask & 1) != 0 ? "#define PBR_METALLIC_ROUGHNESS\n" : "") +
-                    ((mask & 2) != 0 ? "#define PBR_CLEARCOAT\n" : "");
+            String defines = ((mask & 1) != 0 ? "#define PBR_METALLIC_ROUGHNESS\n" : "")
+                    + ((mask & 2) != 0 ? "#define PBR_CLEARCOAT\n" : "");
             String channels = """
                     #ifdef PBR_CLEARCOAT
                     PbrClearCoat pbrClearCoat;

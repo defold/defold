@@ -25,24 +25,15 @@ import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.apache.commons.configuration2.io.FileLocator;
-import org.apache.commons.configuration2.io.FileLocator.FileLocatorBuilder;
-import org.apache.commons.configuration2.io.FileLocatorUtils;
 import org.apache.commons.configuration2.plist.XMLPropertyListConfiguration;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -50,7 +41,6 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -89,8 +79,7 @@ public class IOSBundler implements IBundler {
             List<File> bins = ExtenderUtil.getNativeExtensionEngineBinaries(project, architecture);
             if (bins == null) {
                 bins = Bob.getDefaultDmengineFiles(architecture, variant);
-            }
-            else {
+            } else {
                 logger.info("Using extender binary for " + architecture.getPair());
             }
 
@@ -109,7 +98,7 @@ public class IOSBundler implements IBundler {
         for (Platform architecture : architectures) {
 
             File platformDir = new File(buildDir, architecture.getExtenderPair());
-            for (String prefix: prefixes) {
+            for (String prefix : prefixes) {
                 File symbolsDir = new File(platformDir, prefix + "dmengine.dSYM");
                 if (symbolsDir.exists()) {
                     File symbols = new File(symbolsDir, SYMBOL_EXE_RELATIVE_PATH);
@@ -172,9 +161,9 @@ public class IOSBundler implements IBundler {
 
     @Override
     public void updateManifestProperties(Project project, Platform platform,
-                                BobProjectProperties projectProperties,
-                                Map<String, Map<String, Object>> propertiesMap,
-                                Map<String, Object> properties) throws IOException {
+            BobProjectProperties projectProperties,
+            Map<String, Map<String, Object>> propertiesMap,
+            Map<String, Object> properties) throws IOException {
 
 
         List<String> applicationQueriesSchemes = new ArrayList<String>();
@@ -190,17 +179,17 @@ public class IOSBundler implements IBundler {
         properties.put("application-queries-schemes", applicationQueriesSchemes);
         properties.put("bundle-name", projectProperties.getStringValue("ios", "bundle_name", derivedBundleName(title)));
         properties.put("bundle-version", projectProperties.getStringValue("ios", "bundle_version",
-            projectProperties.getStringValue("project", "version", "1.0")
+                projectProperties.getStringValue("project", "version", "1.0")
         ));
 
         String launchScreen = projectProperties.getStringValue("ios", "launch_screen", "LaunchScreen");
         properties.put("launch-screen", FilenameUtils.getBaseName(launchScreen));
 
         List<String> orientationSupport = new ArrayList<String>();
-        if(projectProperties.getBooleanValue("display", "dynamic_orientation", false)==false) {
+        if (projectProperties.getBooleanValue("display", "dynamic_orientation", false) == false) {
             Integer displayWidth = projectProperties.getIntValue("display", "width", 960);
             Integer displayHeight = projectProperties.getIntValue("display", "height", 640);
-            if((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
+            if ((displayWidth != null & displayHeight != null) && (displayWidth > displayHeight)) {
                 orientationSupport.add("LandscapeRight");
                 orientationSupport.add("LandscapeLeft");
             } else {
@@ -218,7 +207,6 @@ public class IOSBundler implements IBundler {
         String applicationLocalizationsStr = projectProperties.getStringValue("ios", "localizations", null);
         List<String> applicationLocalizations = BundleHelper.createArrayFromString(applicationLocalizationsStr);
         properties.put("application-localizations", applicationLocalizations);
-
     }
 
     public static void validateSceneManifest(String manifest) throws IOException {
@@ -299,8 +287,7 @@ public class IOSBundler implements IBundler {
 
                 codesign(file, identity);
             }
-        }
-        else {
+        } else {
             System.out.print("No ./Framework folder to sign\n");
         }
 
@@ -318,9 +305,32 @@ public class IOSBundler implements IBundler {
                 // -f discards the previous signature, so carry the entitlements over
                 codesign(file, identity, "--preserve-metadata=entitlements");
             }
-        }
-        else {
+        } else {
             System.out.print("No ./PlugIns folder to sign\n");
+        }
+    }
+
+    static File createEntitlementsFile(Project project, File decodedProfile) throws IOException {
+        IResource custom = project.getResource("ios", "entitlements", false);
+        if (project.getProjectProperties().getBooleanValue("ios", "override_entitlements", false)) {
+            if (custom == null) {
+                throw new IOException("Override Entitlements was enabled in game.project but no custom entitlements file was provided.");
+            }
+            byte[] content = AppleEntitlements.readCustom(custom);
+            if (content == null) {
+                throw new IOException("Missing ios.entitlements file '" + custom.getPath() + "'.");
+            }
+            File output = project.createTempFile("entitlements", ".xcent");
+            Files.write(output.toPath(), content);
+            return output;
+        }
+
+        try (InputStream input = Files.newInputStream(decodedProfile.toPath())) {
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.PROVISIONING_PROFILE, custom);
+        } catch (ConfigurationException e) {
+            String profile = project.option("mobileprovisioning", decodedProfile.getPath());
+            String context = custom != null && custom.exists() ? " with ios.entitlements file '" + custom.getPath() + "'" : "";
+            throw new IOException("Unable to process provisioning profile '" + profile + "'" + context + ". " + e.getMessage(), e);
         }
     }
 
@@ -393,16 +403,14 @@ public class IOSBundler implements IBundler {
         if (shouldSign) {
             if (provisioningProfile == null) {
                 throw new IOException("Cannot sign application without a provisioning profile, missing --mobileprovisioning argument.");
-            }
-            else if (identity == null) {
+            } else if (identity == null) {
                 throw new IOException("Cannot sign application without a signing identity, missing --identity argument.");
             }
         }
 
         if (shouldSign) {
             logger.info("Code signing enabled.");
-        }
-        else {
+        } else {
             logger.info("Code signing disabled.");
         }
 
@@ -457,14 +465,12 @@ public class IOSBundler implements IBundler {
                     }
 
                     FileUtils.writeByteArrayToFile(target, r.getContent());
-                }
-                catch (IOException e) {
+                } catch (IOException e) {
                     logger.severe("Failed copying %s to %s\n", r.getPath(), target);
                     throw e;
                 }
             }
-        } else
-        {
+        } else {
             logger.warning("ios.launch_screen is not set");
         }
 
@@ -481,13 +487,11 @@ public class IOSBundler implements IBundler {
 
             try {
                 FileUtils.writeByteArrayToFile(target, source.getContent());
-            }
-            catch (IOException e) {
+            } catch (IOException e) {
                 logger.severe("Failed copying %s to %s\n", source.getPath(), target);
                 throw e;
             }
-        }
-        else {
+        } else {
             logger.warning("ios.icons_asset is not set");
         }
 
@@ -526,7 +530,7 @@ public class IOSBundler implements IBundler {
         BundleHelper.lipoBinaries(exe, binaries);
 
         BundleHelper.throwIfCanceled(canceled);
-        if( strip_executable ) {
+        if (strip_executable) {
             BundleHelper.stripExecutable(exe);
         }
 
@@ -583,8 +587,7 @@ public class IOSBundler implements IBundler {
         // Create list of dSYM binaries
         File extenderBuildDir = new File(project.getRootDirectory(), "build");
         List<File> symbolDirectories = getSymbolDirsFromArchitectures(extenderBuildDir, architectures);
-        if (symbolDirectories.size() > 0)
-        {
+        if (symbolDirectories.size() > 0) {
             File bundleSymbolsDir = new File(bundleDir, String.format("%s.dSYM", title));
             generateSymbols(bundleSymbolsDir, exeName, symbolDirectories);
         }
@@ -648,83 +651,8 @@ public class IOSBundler implements IBundler {
                 logger.severe("Error executing security command:\n" + new String(securityResult.stdOutErr));
             }
 
-            File entitlementOut = project.createTempFile("entitlement", ".xcent");
-            String customEntitlementsProperty = projectProperties.getStringValue("ios", "entitlements");
-            Boolean overrideEntitlementsProperty = projectProperties.getBooleanValue("ios", "override_entitlements", false);
-
             BundleHelper.throwIfCanceled(canceled);
-
-            // If an override entitlements has been set, use that custom entitlements file directly instead of trying to merge it.
-            if (overrideEntitlementsProperty) {
-                try {
-                    if (customEntitlementsProperty == null || customEntitlementsProperty.length() == 0) {
-                        throw new IOException("Override Entitlements option was set in game.project but no custom entitlements file were provided.");
-                    }
-                    IResource customEntitlementsResource = project.getResource(customEntitlementsProperty);
-                    InputStream is = new ByteArrayInputStream(customEntitlementsResource.getContent());
-                    OutputStream outStream = new FileOutputStream(entitlementOut);
-                    byte[] buffer = new byte[is.available()];
-                    is.read(buffer);
-                    outStream.write(buffer);
-                }
-                catch (Exception e) {
-                    logger.severe("Error when loading custom entitlements from file '" + customEntitlementsProperty + "'.");
-                    throw new RuntimeException(e);
-                }
-            }
-            else {
-                try {
-                    XMLPropertyListConfiguration customEntitlements = new XMLPropertyListConfiguration();
-                    XMLPropertyListConfiguration decodedProvision = new XMLPropertyListConfiguration();
-
-                    decodedProvision.read(new FileReader(textProvisionFile));
-                    XMLPropertyListConfiguration entitlements = new XMLPropertyListConfiguration();
-                    entitlements.append(decodedProvision.configurationAt("Entitlements"));
-                    if (customEntitlementsProperty != null && customEntitlementsProperty.length() > 0) {
-                        IResource customEntitlementsResource = project.getResource(customEntitlementsProperty);
-                        if (customEntitlementsResource.exists()) {
-                            InputStream is = new ByteArrayInputStream(customEntitlementsResource.getContent());
-                            customEntitlements.read(new InputStreamReader(is));
-
-                            // the custom entitlements file is expected to have the entitlements
-                            // in the root <plist><dict>. To offer a bit of flexibility we
-                            // also support custom entitlements with an <Entitlements><dict>
-                            // property which we extract and put in the root:
-                            if (customEntitlements.getKeys("Entitlements").hasNext()) {
-                                XMLPropertyListConfiguration tmp = new XMLPropertyListConfiguration();
-                                tmp.append(customEntitlements.configurationAt("Entitlements"));
-                                customEntitlements = tmp;
-                            }
-
-                            Iterator<String> keys = customEntitlements.getKeys();
-                            while (keys.hasNext()) {
-                                String key = keys.next();
-
-                                if (entitlements.getProperty(key) == null) {
-                                    logger.severe("No such key found in provisions profile entitlements '" + key + "'.");
-                                    throw new IOException("Invalid custom iOS entitlements key '" + key + "'.");
-                                }
-                                entitlements.clearProperty(key);
-                            }
-                            entitlements.append(customEntitlements);
-                        }
-                    }
-                    FileWriter writer = new FileWriter(entitlementOut);
-                    FileLocatorBuilder builder = FileLocatorUtils.fileLocator();
-                    FileLocator locator = new FileLocator(builder);
-                    entitlements.initFileLocator(locator);
-                    entitlements.write(writer);
-                    writer.close();
-                }
-                catch (ConfigurationException e) {
-                    logger.severe("Error reading provisioning profile '" + provisioningProfile + "'. Make sure this is a valid provisioning profile file." );
-                    throw new RuntimeException(e);
-                }
-                catch (IOException e) {
-                    logger.severe("Error merging custom entitlements '" + customEntitlementsProperty +"' with entitlements in provisioning profile. Make sure that custom entitlements has corresponding wildcard entries in the provisioning profile.");
-                    throw new RuntimeException(e);
-                }
-            }
+            File entitlementOut = createEntitlementsFile(project, textProvisionFile);
 
             signNestedCode(appDir, frameworksDir, identity, canceled);
 
@@ -760,8 +688,7 @@ public class IOSBundler implements IBundler {
         // to import the resulting zip files.
         if (swiftSupportDir.exists()) {
             processBuilder = new ProcessBuilder("zip", "-qr", zipFileTmp.getAbsolutePath(), payloadDir.getName(), swiftSupportDir.getName());
-        }
-        else {
+        } else {
             processBuilder = new ProcessBuilder("zip", "-qr", zipFileTmp.getAbsolutePath(), payloadDir.getName());
         }
 
@@ -772,10 +699,9 @@ public class IOSBundler implements IBundler {
         logProcess(process);
 
         BundleHelper.throwIfCanceled(canceled);
-        Files.move( Paths.get(zipFileTmp.getAbsolutePath()), Paths.get(zipFile.getAbsolutePath()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(Paths.get(zipFileTmp.getAbsolutePath()), Paths.get(zipFile.getAbsolutePath()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         logger.info("Finished ipa: " + BundleHelper.getFileDescription(zipFile));
 
         BundleHelper.moveBundleIfNeed(project, bundleDir);
     }
-
 }

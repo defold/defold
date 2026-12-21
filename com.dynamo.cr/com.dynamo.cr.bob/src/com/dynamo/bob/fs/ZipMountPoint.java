@@ -52,7 +52,7 @@ public class ZipMountPoint implements IMountPoint {
         public byte[] getContent() throws IOException {
             InputStream is = null;
             try {
-                ByteArrayOutputStream os = new ByteArrayOutputStream((int)this.entry.getSize());
+                ByteArrayOutputStream os = new ByteArrayOutputStream((int) this.entry.getSize());
                 is = file.getInputStream(this.entry);
                 IOUtils.copy(is, os);
                 return os.toByteArray();

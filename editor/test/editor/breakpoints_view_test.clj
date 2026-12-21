@@ -111,12 +111,9 @@
                              {:proj-path script-proj-path
                               :row line-count
                               :enabled true}]]
-      (try
-        (prefs/set! test-prefs [:code :breakpoints] (into [valid-breakpoint] stale-breakpoints))
-        (breakpoints-view/restore-breakpoints! project test-prefs)
-        (let [breakpoints (g/node-value project :breakpoints)]
-          (is (= [script-resource] (mapv :resource breakpoints)))
-          (is (= [(dissoc valid-breakpoint :proj-path)]
-                 (mapv #(select-keys % [:row :condition :enabled]) breakpoints))))
-        (finally
-          (prefs/reset-path! test-prefs [:code :breakpoints]))))))
+      (prefs/set! test-prefs [:code :breakpoints] (into [valid-breakpoint] stale-breakpoints))
+      (breakpoints-view/restore-breakpoints! project test-prefs)
+      (let [breakpoints (g/node-value project :breakpoints)]
+        (is (= [script-resource] (mapv :resource breakpoints)))
+        (is (= [(dissoc valid-breakpoint :proj-path)]
+               (mapv #(select-keys % [:row :condition :enabled]) breakpoints)))))))

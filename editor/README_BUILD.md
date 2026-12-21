@@ -113,8 +113,10 @@ Linux ZIP/tar.gz and Windows ZIP files are written to `target/editor/`. Linux's
 outer ZIP and tar.gz are compressed concurrently by two workers after signing;
 both must finish before the next platform reuses the staging directory. Windows
 signing can run on Linux with `--codesign` and the existing Google Cloud signing
-options. Signature detection requires `osslsigncode` on the build host
-(`sudo apt-get install osslsigncode` on Ubuntu or `brew install osslsigncode` on macOS).
+options. Signature detection requires `osslsigncode` on the build host.
+On Ubuntu 24.04 the packaged version (2.8) crashes on unsigned files. Use the
+[2.16 Linux binary](https://github.com/mtrojnar/osslsigncode/releases/tag/2.16)
+on your `PATH` as in CI. On macOS, use `brew install osslsigncode`.
 Windows signing also signs unsigned DLLs and executables inside packaged
 JARs, including nested JARs, while preserving existing embedded signatures.
 Presence checks use `osslsigncode extract-signature`; they do not validate signature
@@ -163,6 +165,23 @@ lein test
 
 If you are using a repl, you can also run the tests by calling `(suite/suite)`.
 
+## Running without a display
+
+To run the editor without any windows, pass `--headless` and a project:
+
+```sh
+lein run --headless /path/to/game.project
+```
+
+The HTTP API is served on the port given with `--port PORT`, or on a free port when that port is unavailable or `--port` is omitted. The port in use and the auth token are written to `.internal/editor.port` and `.internal/editor.token` in the project directory.
+
+`/openapi.json` lists the available endpoints. Some editor features, such as scene previews and interactive dialogs, are unavailable in headless mode.
+
+To run a bundled editor headless on Windows, use `Defold-console.exe`:
+
+```sh
+Defold-console.exe --headless C:\path\to\game.project
+```
 
 ## Running Benchmarks
 Run the benchmarks:

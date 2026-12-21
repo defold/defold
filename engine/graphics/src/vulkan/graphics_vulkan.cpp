@@ -64,6 +64,19 @@ namespace dmGraphics
 
     VulkanContext* g_VulkanContext = 0;
 
+    struct VulkanAsyncBufferReadback
+    {
+        VulkanAsyncBufferReadback()
+        : m_Buffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+        {
+        }
+
+        VulkanContext* m_Context;
+        DeviceBuffer   m_Buffer;
+        uint64_t       m_FrameSerial;
+        uint32_t       m_Size;
+    };
+
     static VulkanTexture* VulkanNewTextureInternal(const TextureCreationParams& params);
     static void           VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params);
     static void           VulkanSetTextureParamsInternal(VulkanContext* context, VulkanTexture* texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy);
@@ -647,11 +660,50 @@ namespace dmGraphics
         }
     }
 
+    static const VkPipelineStageFlags INDIRECT_READ_STAGES = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                                                             VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+                                                             STORAGE_BUFFER_GRAPHICS_STAGES;
+
+    // All batches have been compacted by the time the first indirect draw
+    // reads its arguments. Make their counts, vertex streams and visible IDs
+    // available together so each subsequent draw can stay in the same pass.
+    static void PrepareIndirectDraws(VulkanContext* context, VkCommandBuffer command_buffer)
+    {
+        if (!context->m_ComputeWritesPending)
+        {
+            return;
+        }
+
+        SuspendRenderPass(context);
+        VkMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, INDIRECT_READ_STAGES, 0, 1, &barrier, 0, 0, 0, 0);
+        context->m_ComputeWritesPending = 0;
+    }
+
     static void PrepareStorageBufferAccess(VulkanContext* context, VkCommandBuffer command_buffer,
         DeviceBuffer* buffer, VkAccessFlags access, VkPipelineStageFlags stages)
     {
         const VkAccessFlags writes = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        if (buffer->m_StorageAccess && ((buffer->m_StorageAccess | access) & writes))
+        // Each read stage here has one access type (shader, vertex input, transfer
+        // or indirect). A barrier to one reader does not cover the others.
+        const bool writing = (access & writes) != 0;
+        VkPipelineStageFlags sources = buffer->m_StorageStages;
+        if (writing)
+        {
+            sources |= buffer->m_StorageReadStages;
+        }
+        else if (sources == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && !context->m_ComputeWritesPending &&
+                 (stages & ~INDIRECT_READ_STAGES) == 0)
+        {
+            // PrepareIndirectDraws covered this read. Still track the reader
+            // below so later writes wait for it, including across frames.
+            sources = 0;
+        }
+
+        if (sources && (writing || (stages & ~buffer->m_StorageReadStages)))
         {
             SuspendRenderPass(context);
             VkBufferMemoryBarrier barrier = {};
@@ -663,12 +715,24 @@ namespace dmGraphics
             barrier.buffer = buffer->m_Allocation.m_Handle.m_Buffer;
             barrier.size = VK_WHOLE_SIZE;
             // The execution dependency also orders earlier reads before a write.
-            vkCmdPipelineBarrier(command_buffer, buffer->m_StorageStages, stages, 0, 0, 0, 1, &barrier, 0, 0);
-            buffer->m_StorageAccess = 0;
-            buffer->m_StorageStages = 0;
+            vkCmdPipelineBarrier(command_buffer, sources, stages, 0, 0, 0, 1, &barrier, 0, 0);
         }
-        buffer->m_StorageAccess |= access;
-        buffer->m_StorageStages |= stages;
+
+        if (writing)
+        {
+            if (stages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+            {
+                context->m_ComputeWritesPending = 1;
+            }
+
+            buffer->m_StorageAccess = access & writes;
+            buffer->m_StorageStages = stages;
+            buffer->m_StorageReadStages = 0;
+        }
+        else
+        {
+            buffer->m_StorageReadStages |= stages;
+        }
     }
 
     static void PrepareProgramStorageBuffers(VulkanContext* context, VkCommandBuffer command_buffer, VkPipelineStageFlags stages)
@@ -3029,8 +3093,8 @@ namespace dmGraphics
             VkResult res = CreateComputePipeline(vk_device, vk_pipeline_cache, program, &new_pipeline);
             if (res != VK_SUCCESS || new_pipeline == VK_NULL_HANDLE)
             {
-                dmLogError("Failed to create Vulkan compute pipeline (result: %d, pipeline hash: %llu, program hash: %llu)",
-                    (int) res, (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
+                dmLogWarning("Failed to create Vulkan compute pipeline (%s, pipeline hash: %llu, program hash: %llu)",
+                             VkResultToStr(res), (unsigned long long) pipeline_hash, (unsigned long long) program->m_Hash);
                 if (new_pipeline != VK_NULL_HANDLE)
                 {
                     vkDestroyPipeline(vk_device, new_pipeline, 0);
@@ -3050,6 +3114,12 @@ namespace dmGraphics
         }
 
         return cached_pipeline;
+    }
+
+    static bool VulkanPrepareComputePipeline(HContext _context, HProgram program)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        return GetOrCreateComputePipeline(context->m_LogicalDevice.m_Device, context->m_VkPipelineCache, context->m_PipelineCache, (VulkanProgram*) program) != 0;
     }
 
     static Pipeline* GetOrCreatePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, VkSampleCountFlagBits vk_sample_count,
@@ -3162,10 +3232,19 @@ namespace dmGraphics
         VulkanContext* context = (VulkanContext*)_context;
         VulkanUniformBuffer* ubo = (VulkanUniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
+    }
+
+    static HUniformBuffer VulkanGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        VulkanContext* context = (VulkanContext*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
     }
 
     static void VulkanDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -3188,14 +3267,15 @@ namespace dmGraphics
     static HStorageBuffer VulkanNewStorageBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        DeviceBuffer* buffer = new DeviceBuffer(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        DeviceBuffer* buffer = new DeviceBuffer(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
         // Storage buffers can be written and repeatedly read by shaders without CPU
         // involvement. Keep them in device-local memory, regardless of CPU usage hints.
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
                                              size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buffer);
-        CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
+            dmLogOnceError("Failed to allocate a %u-byte Vulkan storage buffer: %s", size, VkResultToStr(result));
             delete buffer;
             return 0;
         }
@@ -3238,9 +3318,9 @@ namespace dmGraphics
         DeviceBuffer replacement(buffer->m_Usage);
         VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
                                              size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &replacement);
-        CHECK_VK_ERROR(result);
         if (result != VK_SUCCESS)
         {
+            dmLogOnceError("Failed to resize a %u-byte Vulkan storage buffer: %s", size, VkResultToStr(result));
             return;
         }
 
@@ -3318,17 +3398,18 @@ namespace dmGraphics
                 pool->m_Blocks.Push(new_block);
                 block = &pool->m_Blocks.Back();
             }
+
             VkResult result = CreateUploadStagingBuffer(context, capacity, &block->m_Allocation);
-            CHECK_VK_ERROR(result);
             if (result != VK_SUCCESS)
             {
+                dmLogError("Failed to allocate Vulkan buffer upload storage: %s", VkResultToStr(result));
                 return 0;
             }
 
             result = block->m_Allocation.MapMemory(device);
-            CHECK_VK_ERROR(result);
             if (result != VK_SUCCESS)
             {
+                dmLogError("Failed to map Vulkan buffer upload storage: %s", VkResultToStr(result));
                 DestroyDeviceBufferAllocation(device, &block->m_Allocation);
                 return 0;
             }
@@ -3389,6 +3470,7 @@ namespace dmGraphics
             : BeginSingleTimeCommands(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPool);
         const VkAccessFlags previous_access = buffer->m_StorageAccess;
         const VkPipelineStageFlags previous_stages = buffer->m_StorageStages;
+        const VkPipelineStageFlags previous_read_stages = buffer->m_StorageReadStages;
         PrepareStorageBufferAccess(context, command_buffer, buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
         VkBufferCopy copy = { staging_offset, offset, size };
         vkCmdCopyBuffer(command_buffer, staging->m_Handle.m_Buffer, buffer->m_Allocation.m_Handle.m_Buffer, 1, &copy);
@@ -3401,6 +3483,7 @@ namespace dmGraphics
             {
                 buffer->m_StorageAccess = previous_access;
                 buffer->m_StorageStages = previous_stages;
+                buffer->m_StorageReadStages = previous_read_stages;
                 dmLogError("Failed to upload Vulkan storage buffer: %s", VkResultToStr(result));
                 return false;
             }
@@ -3410,14 +3493,28 @@ namespace dmGraphics
         return true;
     }
 
+    static bool VulkanTrySetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        return UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
+    }
+
     static void VulkanSetStorageBufferSubData(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        UploadStorageBuffer((VulkanContext*) _context, (DeviceBuffer*) storage_buffer, offset, size, data);
+        if (!VulkanTrySetStorageBufferSubData(_context, storage_buffer, offset, size, data))
+        {
+            dmLogWarning("Failed to upload Vulkan storage buffer range.");
+        }
     }
 
     static uint32_t VulkanGetStorageBufferSize(HContext _context, HStorageBuffer storage_buffer)
     {
         return ((DeviceBuffer*) storage_buffer)->m_Base.m_Size;
+    }
+
+    static HStorageBuffer VulkanGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        VulkanContext* context = (VulkanContext*)_context;
+        return context->m_CurrentStorageBuffers[set][binding].m_Buffer;
     }
 
     static void VulkanEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
@@ -4438,6 +4535,15 @@ namespace dmGraphics
         }
 
         PrepareProgramStorageBuffers(context, vk_command_buffer, STORAGE_BUFFER_GRAPHICS_STAGES);
+        for (uint32_t i = 0; i < num_vx_buffers; ++i)
+        {
+            DeviceBuffer* buffer = vertex_buffers[i];
+            if (buffer->m_Usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            {
+                PrepareStorageBufferAccess(context, vk_command_buffer, buffer, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT);
+            }
+        }
+
         VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
         BeginRenderPass(context, context->m_CurrentRenderTarget);
 
@@ -4590,6 +4696,114 @@ namespace dmGraphics
 
         const uint32_t index_offset = first / index_stride;
         vkCmdDrawIndexed(vk_command_buffer, count, dmMath::Max((uint32_t) 1, instance_count), index_offset, 0, 0);
+    }
+
+    static HAsyncBufferReadback VulkanRequestStorageBufferReadback(HContext _context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size)
+    {
+        VulkanContext* context = (VulkanContext*)_context;
+        if (!context->m_FrameBegun)
+        {
+            return 0;
+        }
+
+        VulkanAsyncBufferReadback* request = new VulkanAsyncBufferReadback;
+        request->m_Context = context;
+        request->m_Size = size;
+        VkDevice device = context->m_LogicalDevice.m_Device;
+        VkResult result = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, device, size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &request->m_Buffer);
+        if (result == VK_SUCCESS)
+        {
+            result = request->m_Buffer.m_Allocation.MapMemory(device);
+        }
+
+        if (result != VK_SUCCESS)
+        {
+            DestroyDeviceBufferAllocation(device, &request->m_Buffer.m_Allocation);
+            delete request;
+            return 0;
+        }
+
+        SuspendRenderPass(context);
+        request->m_FrameSerial = context->m_FrameSerial;
+        TouchResource(context, &request->m_Buffer);
+        DeviceBuffer* source = (DeviceBuffer*)storage_buffer;
+        TouchResource(context, source);
+        VkCommandBuffer commands = context->m_MainCommandBuffers[context->m_CurrentFrameInFlight];
+        PrepareStorageBufferAccess(context, commands, source, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferCopy copy = { offset, 0, size };
+        vkCmdCopyBuffer(commands, source->m_Allocation.m_Handle.m_Buffer, request->m_Buffer.m_Allocation.m_Handle.m_Buffer, 1, &copy);
+        VkBufferMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = request->m_Buffer.m_Allocation.m_Handle.m_Buffer;
+        barrier.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, 0, 1, &barrier, 0, 0);
+        return (HAsyncBufferReadback)request;
+    }
+
+    static BufferReadbackStatus VulkanPollStorageBufferReadback(HAsyncBufferReadback handle, void* data)
+    {
+        VulkanAsyncBufferReadback* request = (VulkanAsyncBufferReadback*)handle;
+        VulkanContext* context = request->m_Context;
+        const DeviceBufferAllocation::VulkanHandle& allocation = request->m_Buffer.m_Allocation.m_Handle;
+        // A reused slot has a new fence cycle. The completed serial still covers
+        // the earlier copy, so only query the fence for an outstanding frame.
+        if (request->m_FrameSerial > context->m_CompletedFrameSerial)
+        {
+            uint8_t slot = allocation.m_LastUsedFrameSlot;
+            if (context->m_SubmittedFrameSerial[slot] != request->m_FrameSerial)
+            {
+                return BUFFER_READBACK_PENDING;
+            }
+
+            VkResult result = vkGetFenceStatus(context->m_LogicalDevice.m_Device, context->m_FrameResources[slot].m_SubmitFence);
+            if (result != VK_SUCCESS)
+            {
+                return result == VK_NOT_READY ? BUFFER_READBACK_PENDING : BUFFER_READBACK_FAILED;
+            }
+        }
+
+        memcpy(data, request->m_Buffer.m_Allocation.m_MappedDataPtr, request->m_Size);
+        return BUFFER_READBACK_READY;
+    }
+
+    static void VulkanDeleteStorageBufferReadback(HAsyncBufferReadback handle)
+    {
+        VulkanAsyncBufferReadback* request = (VulkanAsyncBufferReadback*)handle;
+        DestroyDeviceBufferDeferred(request->m_Context, &request->m_Buffer);
+        delete request;
+    }
+
+    static HVertexBuffer VulkanGetStorageBufferVertexView(HContext context, HStorageBuffer buffer)
+    {
+        return (HVertexBuffer)buffer;
+    }
+
+    static void VulkanDrawElementsIndirect(HContext _context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+    {
+        DM_PROFILE(__FUNCTION__);
+        DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
+        VulkanContext* context = (VulkanContext*)_context;
+        if (!context->m_FrameBegun || !indices)
+        {
+            return;
+        }
+
+        uint8_t         frame = context->m_CurrentFrameInFlight;
+        VkCommandBuffer commands = context->m_MainCommandBuffers[frame];
+        DeviceBuffer*   buffer = (DeviceBuffer*)arguments;
+        PrepareIndirectDraws(context, commands);
+        PrepareStorageBufferAccess(context, commands, buffer, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+        context->m_PipelineState.m_PrimtiveType = primitive;
+        if (!DrawSetup(context, commands, &context->m_MainScratchBuffers[frame], (DeviceBuffer*)indices, index_type))
+        {
+            return;
+        }
+
+        TouchResource(context, buffer);
+        vkCmdDrawIndexedIndirect(commands, buffer->m_Allocation.m_Handle.m_Buffer, offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     }
 
     static void VulkanDraw(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
@@ -5071,6 +5285,8 @@ namespace dmGraphics
             CreateGraphicsProgram(context, program, program->m_VertexModule, program->m_FragmentModule);
         }
 
+        // The reused program now owns a new layout after its old one was queued for deletion.
+        program->m_Destroyed = 0;
         return true;
     }
 
@@ -7600,6 +7816,8 @@ namespace dmGraphics
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, Vulkan);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Vulkan, SetSwapInterval);
+        DM_REGISTER_INDIRECT_DRAW_FUNCTIONS(fn_table, Vulkan);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, Vulkan, TrySetStorageBufferSubData);
         return fn_table;
     }
 }

@@ -43,7 +43,7 @@ public class PublisherSettings {
     private boolean validInput(String val) {
         return val != null && val.length() > 0;
     }
-    
+
     protected void setValue(String group, String key, String value) {
         if (group != null && group.length() > 0) {
             if (key != null && key.length() > 0) {
@@ -51,7 +51,7 @@ public class PublisherSettings {
                     if (!this.properties.containsKey(group)) {
                         this.properties.put(group, new LinkedHashMap<String, String>());
                     }
-                    
+
                     this.properties.get(group).put(key.toLowerCase(Locale.ROOT), value.trim());
                 } else {
                     if (this.properties.containsKey(group)) {
@@ -80,7 +80,7 @@ public class PublisherSettings {
     public void setMode(PublishMode value) {
         this.setValue("liveupdate", "mode", value.toString());
     }
-    
+
     public PublishMode getMode() throws CompileExceptionError {
         String value = this.getValue("liveupdate", "mode");
         try {
@@ -215,10 +215,9 @@ public class PublisherSettings {
             }
             writer.close();
         } catch (IOException e) {
-           // Nothing we can do here..
+            // Nothing we can do here..
         } finally {
             IOUtils.closeQuietly(writer);
         }
     }
-
 }

@@ -18,6 +18,7 @@
 #include "shaderc.h"
 
 #include <spirv/spirv_cross_c.h>
+#include <stdio.h>
 
 namespace dmShaderc
 {
@@ -110,6 +111,9 @@ namespace dmShaderc
     };
 
     void GetCombinedSamplerMapSPIRV(HShaderContext context, ShaderCompilerSPVC* compiler, dmArray<CombinedSampler>& samplers);
+
+    // The caller must close the returned file with fclose.
+    FILE* OpenHLSLTempFile(const char* path, bool write);
 
     ShaderCompileResult* CompileRawHLSLToBinary(HShaderContext context, HShaderCompiler compiler, const ShaderCompilerOptions* options, ShaderCompileResult* raw_hlsl);
     bool RootSignatureBlobToText(const void* blob_data, uint32_t blob_size, dmArray<char>& out_text);

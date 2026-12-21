@@ -104,12 +104,12 @@ public class AnimationSetBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testAnimationSet() throws Exception {
         addTestFile("bend2bones.gltf", "testanim.gltf");
-        String src = "animations { animation : \"/testanim.gltf\" }" +
-                "skeleton: \"/testanim.gltf\"";
+        String src = "animations { animation : \"/testanim.gltf\" }"
+                + "skeleton: \"/testanim.gltf\"";
         List<Message> outputs = build("/test.animationset", src);
 
         Map<Long, RigAnimation> anims = getAnims(getMessage(outputs, AnimationSet.class));
-        assertEquals(1,anims.size());
+        assertEquals(1, anims.size());
         assertNotNull(getAnim(anims, "testanim"));
     }
 
@@ -161,31 +161,31 @@ public class AnimationSetBuilderTest extends AbstractProtoBuilderTest {
         List<Message> outputs = build("/test.animationset", src.toString());
 
         Map<Long, RigAnimation> anims = getAnims(getMessage(outputs, AnimationSet.class));
-        assertEquals(4,anims.size());
+        assertEquals(4, anims.size());
         assertNotNull(getAnim(anims, "testanim1"));
         assertNotNull(getAnim(anims, "testanim2"));
         assertNotNull(getAnim(anims, "testset1/testanim3"));
         assertNotNull(getAnim(anims, "testset2/testanim3"));
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testAnimationSetMultipleAnimationReference() throws Exception {
         addTestFile("bend2bones.gltf", "testanim.gltf");
-        String src = "animations { animation : \"/testanim.gltf\" }" +
-                "animations { animation : \"/testanim.gltf\" }";
+        String src = "animations { animation : \"/testanim.gltf\" }"
+                + "animations { animation : \"/testanim.gltf\" }";
         build("/test.animationset", src);
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testAnimationSetMultipleAnimationId() throws Exception {
         addTestFile("bend2bones.gltf", "1/testanim.gltf");
         addTestFile("bend2bones.gltf", "2/testanim.gltf");
-        String src = "animations { animation : \"/1/testanim.gltf\" }" +
-                "animations { animation : \"/2/testanim.gltf\" }";
+        String src = "animations { animation : \"/1/testanim.gltf\" }"
+                + "animations { animation : \"/2/testanim.gltf\" }";
         build("/test.animationset", src);
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testAnimationSetMultipleAnimationReferenceHierarchy() throws Exception {
         addTestFile("bend2bones.gltf", "testanim.gltf");
         StringBuilder src = new StringBuilder();
@@ -197,17 +197,16 @@ public class AnimationSetBuilderTest extends AbstractProtoBuilderTest {
         build("/test.animationset", src.toString());
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testAnimationSetDaeUnsupported() throws Exception {
         addFile("testanim.dae", "unsupported");
-        String src = "animations { animation : \"/testanim.dae\" }" +
-                "skeleton: \"/testanim.dae\"";
+        String src = "animations { animation : \"/testanim.dae\" }"
+                + "skeleton: \"/testanim.dae\"";
         build("/test.animationset", src);
     }
 
-    @Test(expected=CompileExceptionError.class)
+    @Test(expected = CompileExceptionError.class)
     public void testAnimationSetCircularReference() throws Exception {
         build("/test.animationset", "animations { animation : \"/test.animationset\" }");
     }
-
 }

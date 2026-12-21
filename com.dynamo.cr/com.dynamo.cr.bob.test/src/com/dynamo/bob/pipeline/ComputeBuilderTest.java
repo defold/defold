@@ -66,23 +66,23 @@ public class ComputeBuilderTest extends AbstractProtoBuilderTest {
         src.append("compute_program: \"/test.cp\"\n");
 
         MaterialDesc.ConstantType[] constantTypes = {
-                MaterialDesc.ConstantType.CONSTANT_TYPE_USER,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_VIEWPROJ,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLD,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_TEXTURE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_VIEW,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_PROJECTION,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_NORMAL,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEW,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEWPROJ,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_USER_MATRIX4,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_TIME,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLD_INVERSE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_VIEW_INVERSE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_PROJECTION_INVERSE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_VIEWPROJ_INVERSE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEW_INVERSE,
-                MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEWPROJ_INVERSE
+            MaterialDesc.ConstantType.CONSTANT_TYPE_USER,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_VIEWPROJ,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLD,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_TEXTURE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_VIEW,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_PROJECTION,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_NORMAL,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEW,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEWPROJ,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_USER_MATRIX4,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_TIME,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLD_INVERSE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_VIEW_INVERSE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_PROJECTION_INVERSE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_VIEWPROJ_INVERSE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEW_INVERSE,
+            MaterialDesc.ConstantType.CONSTANT_TYPE_WORLDVIEWPROJ_INVERSE
         };
 
         for (int i = 0; i < constantTypes.length; ++i) {

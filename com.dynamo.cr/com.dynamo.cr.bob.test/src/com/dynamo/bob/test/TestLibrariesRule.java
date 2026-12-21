@@ -116,6 +116,4 @@ public class TestLibrariesRule extends ExternalResource {
     public String getServerLocation() {
         return serverLocation.getAbsolutePath();
     }
-
-
 }

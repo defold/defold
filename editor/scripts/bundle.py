@@ -242,16 +242,19 @@ def rmtree(path):
     if os.path.exists(path):
         shutil.rmtree(path, onerror=remove_readonly_retry)
 
-def launcher_path(options, platform, exe_suffix):
+def launcher_path(options, platform, launcher_name):
+    file_name = launcher_name + get_exe_suffix(platform)
     if options.launcher:
-        return options.launcher
+        if launcher_name == "launcher":
+            return options.launcher
+        return path.join(path.dirname(options.launcher), file_name)
     elif options.engine_sha1:
         launcher_version = options.engine_sha1
-        launcher_url = 'https://%s/archive/%s/engine/%s/launcher%s' % (options.archive_domain, launcher_version, platform, exe_suffix)
+        launcher_url = 'https://%s/archive/%s/engine/%s/%s' % (options.archive_domain, launcher_version, platform, file_name)
         launcher = download("Launcher", launcher_url)
         return launcher
     else:
-        return path.join(os.environ['DYNAMO_HOME'], "bin", platform, "launcher%s" % exe_suffix)
+        return path.join(os.environ['DYNAMO_HOME'], "bin", platform, file_name)
 
 def jdk_archive_url(platform, image_type):
     jdk_platform = platform_to_java.get(platform)
@@ -539,11 +542,15 @@ def prepare_bundle(jdk, platform, options, project_jar, tmp_dir):
     validate_android_vkquality_files(defold_jar)
 
     # copy editor executable (the launcher)
-    launcher = launcher_path(options, platform, get_exe_suffix(platform))
+    launcher = launcher_path(options, platform, "launcher")
     defold_exe = '%s/Defold%s' % (exe_dir, get_exe_suffix(platform))
     shutil.copy(launcher, defold_exe)
     if not platform_is_windows(platform):
         run.command(['chmod', '+x', defold_exe])
+
+    if platform_is_windows(platform):
+        console_launcher = launcher_path(options, platform, "launcher_console")
+        shutil.copy(console_launcher, '%s/Defold-console.exe' % exe_dir)
 
     # use jlink to generate a custom Java runtime to bundle with the editor
     packages_jdk = '%s/jdk-%s' % (packages_dir, java_version)
@@ -677,6 +684,7 @@ def sign(bundle_dir, platform, options):
         for jar in find_files(os.path.join(bundle_dir, "packages"), "*.jar"):
             codesigning.sign_windows_jar(options, jar)
         codesigning.sign_file(platform, options, os.path.join(bundle_dir, "Defold.exe"))
+        codesigning.sign_file(platform, options, os.path.join(bundle_dir, "Defold-console.exe"))
 
 def find_files(root_dir, file_pattern):
     matches = []

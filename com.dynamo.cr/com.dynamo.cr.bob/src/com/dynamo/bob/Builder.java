@@ -30,7 +30,7 @@ import com.dynamo.bob.pipeline.BuilderUtil;
  */
 public abstract class Builder {
 
-    private static Map<Class<?>,  byte[]> classToParamsDigest = new HashMap<Class<?>,  byte[]>();
+    private static Map<Class<?>, byte[]> classToParamsDigest = new HashMap<Class<?>, byte[]>();
 
     public static void addParamsDigest(Class<?> klass, Map<String, String> options, BuilderParams builderParams) throws NoSuchAlgorithmException {
         String[] params = builderParams.paramsForSignature();
@@ -39,7 +39,7 @@ public abstract class Builder {
         }
         MessageDigest digest = MessageDigest.getInstance("SHA1");
         Arrays.sort(params);
-        for (String param: params) {
+        for (String param : params) {
             if (options.containsKey(param)) {
                 digest.update(param.getBytes());
                 String value = options.get(param);

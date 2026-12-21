@@ -95,7 +95,6 @@ public class ConvexHull2D {
             if (obj instanceof Point) {
                 Point p = (Point) obj;
                 return x == p.x && y == p.y;
-
             }
             return super.equals(obj);
         }
@@ -141,7 +140,6 @@ public class ConvexHull2D {
             if (obj instanceof PointF) {
                 PointF p = (PointF) obj;
                 return x == p.x && y == p.y;
-
             }
             return super.equals(obj);
         }
@@ -178,7 +176,7 @@ public class ConvexHull2D {
                 return false; // parallel lines
             }
 
-            double t = perp(l1.vector.x, l1.vector.y, l0.p.x-l1.p.x, l0.p.y-l1.p.y) / d;
+            double t = perp(l1.vector.x, l1.vector.y, l0.p.x - l1.p.x, l0.p.y - l1.p.y) / d;
 
             if (t < 0.5) { // wrong side
                 return false;
@@ -194,7 +192,7 @@ public class ConvexHull2D {
     static double supportCenter(int width, int height, int[] mask, Vector2d dir) {
         double maxValue = -Double.MAX_VALUE;
         Vector2d p = new Vector2d();
-        for (int y = height-1; y >= 0; --y) {
+        for (int y = height - 1; y >= 0; --y) {
             for (int x = 0; x < width; ++x) {
                 if (mask[x + (height - y - 1) * width] != 0) {
                     p.x = x - (width - 1.0) / 2.0;
@@ -212,7 +210,7 @@ public class ConvexHull2D {
         double centerX = width / 2.0;
         double centerY = height / 2.0;
         Vector2d p = new Vector2d();
-        for (int y = height-1; y >= 0; --y) {
+        for (int y = height - 1; y >= 0; --y) {
             for (int x = 0; x < width; ++x) {
                 if (mask[x + (height - y - 1) * width] != 0) {
                     p.x = x + 0 - centerX;
@@ -240,13 +238,13 @@ public class ConvexHull2D {
     static boolean validHull(Point[] points, int[] mask, int width, int height) {
         int n = points.length;
         for (int i = 0; i < n; ++i) {
-            Point p0 = points[(i+1) % n];
+            Point p0 = points[(i + 1) % n];
             Point p1 = points[i];
             Vector2d normal = new Vector2d(-(p1.y - p0.y), p1.x - p0.x);
             normal.normalize();
             Vector2d p = new Vector2d();
 
-            for (int y = height-1; y >= 0; --y) {
+            for (int y = height - 1; y >= 0; --y) {
                 for (int x = 0; x < width; ++x) {
                     if (mask[x + (height - y - 1) * width] != 0) {
                         p.x = p0.x - x;
@@ -269,7 +267,7 @@ public class ConvexHull2D {
         do {
             wasRefined = false;
             for (int i = 0; i < n; ++i) {
-                Point[] refined = new Point[n-1];
+                Point[] refined = new Point[n - 1];
                 System.arraycopy(points, 0, refined, 0, i);
                 System.arraycopy(points, i + 1, refined, i, n - i - 1);
                 if (validHull(refined, mask, width, height)) {
@@ -290,13 +288,13 @@ public class ConvexHull2D {
     static private boolean validHullF(PointF[] points, int[] mask, int width, int height) {
         int n = points.length;
         for (int i = 0; i < n; ++i) {
-            PointF p0 = points[(i+1) % n];
+            PointF p0 = points[(i + 1) % n];
             PointF p1 = points[i];
             Vector2d normal = new Vector2d(-(p1.y - p0.y), p1.x - p0.x);
             normal.normalize();
             Vector2d p = new Vector2d();
 
-            for (int y = height-1; y >= 0; --y) {
+            for (int y = height - 1; y >= 0; --y) {
                 for (int x = 0; x < width; ++x) {
                     if (mask[x + (height - y - 1) * width] != 0) {
                         p.x = p0.x - x;
@@ -382,13 +380,13 @@ public class ConvexHull2D {
         double v0y = p1.y - p0.y;
         double v1x = p2.x - p0.x;
         double v1y = p2.y - p0.y;
-        return (v0x*v1y) - (v0y*v1x); // a 3D cross product
+        return (v0x * v1y) - (v0y * v1x); // a 3D cross product
     }
 
     public static double area(PointF[] points) {
         double a = 0;
-        for (int i = 1; i < points.length-1; ++i) {
-            a += ConvexHull2D.areaX2(points[0], points[i], points[i+1]);
+        for (int i = 1; i < points.length - 1; ++i) {
+            a += ConvexHull2D.areaX2(points[0], points[i], points[i + 1]);
         }
         return a * 0.5;
     }
@@ -404,14 +402,14 @@ public class ConvexHull2D {
             boolean duplicateFound = false;
 
             for (int i = 0; i < points.length; ++i) {
-                PointF p0 = points[(i-1+points.length)%points.length];
+                PointF p0 = points[(i - 1 + points.length) % points.length];
                 PointF p1 = points[i];
-                PointF p2 = points[(i+1)%points.length];
-                PointF p3 = points[(i+2)%points.length];
+                PointF p2 = points[(i + 1) % points.length];
+                PointF p3 = points[(i + 2) % points.length];
 
                 double diffX = p2.x - p1.x;
                 double diffY = p2.y - p1.y;
-                double distSquared = diffX*diffX + diffY*diffY;
+                double distSquared = diffX * diffX + diffY * diffY;
                 boolean pointsEqual = distSquared < 0.00001f;
 
                 if (pointsEqual) {
@@ -449,10 +447,10 @@ public class ConvexHull2D {
 
             // We have chosen an edge to remove
             if (!duplicateFound) {
-                points[(indexOfLeastSignificance+1)%points.length] = intersectionPoint;
+                points[(indexOfLeastSignificance + 1) % points.length] = intersectionPoint;
             }
 
-            PointF[] refined = new PointF[points.length-1];
+            PointF[] refined = new PointF[points.length - 1];
             System.arraycopy(points, 0, refined, 0, indexOfLeastSignificance);
             System.arraycopy(points, indexOfLeastSignificance + 1, refined, indexOfLeastSignificance, points.length - indexOfLeastSignificance - 1);
 
@@ -524,8 +522,8 @@ public class ConvexHull2D {
             // We need it to be in the space(s) of the (1/width, 1/height)
             double x = inter.x * max_dim;
             double y = inter.y * max_dim;
-            x = x / (double)width;
-            y = y / (double)height;
+            x = x / (double) width;
+            y = y / (double) height;
 
             x = roundEdgeValue(x);
             y = roundEdgeValue(y);
@@ -535,15 +533,14 @@ public class ConvexHull2D {
         // Reverse the list to make it CW
         PointF[] tmp = new PointF[npoints];
         for (int i = 0; i < npoints; ++i) {
-            tmp[i] = result[npoints-i-1];
+            tmp[i] = result[npoints - i - 1];
         }
         result = tmp;
 
         return simplifyHull(result, targetCount);
     }
 
-    private static int nonzeroValue(int[] mask, int width, int height, int x, int y, int kernelSize)
-    {
+    private static int nonzeroValue(int[] mask, int width, int height, int x, int y, int kernelSize) {
         int kernelHalfSize = kernelSize / 2;
         for (int ky = -kernelHalfSize; ky <= kernelHalfSize; ++ky) {
             int yy = y + ky;
@@ -561,7 +558,7 @@ public class ConvexHull2D {
     }
 
     private static int[] dilate(int[] mask, int width, int height, int kernelSize) {
-        int[] tmp = new int[width*height];
+        int[] tmp = new int[width * height];
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 tmp[y * width + x] = nonzeroValue(mask, width, height, x, y, kernelSize);
@@ -612,11 +609,11 @@ public class ConvexHull2D {
 
         int maxX = -1;
         int maxY = -1;
-        int minX = width+1;
-        int minY = height+1;
+        int minX = width + 1;
+        int minY = height + 1;
 
         int any_zero_alpha = 0;
-        int mask[] = new int[width*height];
+        int mask[] = new int[width * height];
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 int color = img.getRGB(x, y); // bgra
@@ -642,7 +639,7 @@ public class ConvexHull2D {
         System.out.printf("numTargetVertices: %d%n", numTargetVertices);
 
         if (dilateCount > 0) {
-            mask = dilate(mask, width, height, dilateCount*2 + 1);
+            mask = dilate(mask, width, height, dilateCount * 2 + 1);
         }
 
         PointF[] points = imageConvexHullCorners(mask, width, height, numTargetVertices);
@@ -662,21 +659,21 @@ public class ConvexHull2D {
         System.out.printf("Points: %d%n", points.length);
         for (int i = 0; i < points.length; ++i) {
             PointF point = points[i];
-            PointF pointNext = points[(i+1)%points.length];
+            PointF pointNext = points[(i + 1) % points.length];
 
-            Point ipoint = new Point((int)((point.getX() + 0.5) * width), (int)((point.getY() + 0.5) * height));
-            Point ipointNext = new Point((int)((pointNext.getX() + 0.5) * width), (int)((pointNext.getY() + 0.5) * height));
+            Point ipoint = new Point((int) ((point.getX() + 0.5) * width), (int) ((point.getY() + 0.5) * height));
+            Point ipointNext = new Point((int) ((pointNext.getX() + 0.5) * width), (int) ((pointNext.getY() + 0.5) * height));
 
             System.out.printf("  %2d: %f x %f  %d x %d%n", i, point.getX(), point.getY(), ipoint.getX(), ipoint.getY());
 
-            g2d.drawLine(ipoint.getX(), height-ipoint.getY(), ipointNext.getX(), height-ipointNext.getY());
+            g2d.drawLine(ipoint.getX(), height - ipoint.getY(), ipointNext.getX(), height - ipointNext.getY());
         }
 
         if (args.length >= 2) {
             // Write output
             try {
                 File outputfile = new File(args[1]);
-                String ext = args[1].substring(args[1].lastIndexOf(".")+1);
+                String ext = args[1].substring(args[1].lastIndexOf(".") + 1);
                 ImageIO.write(img, ext, outputfile);
                 System.out.println("Wrote " + args[1]);
             } catch (IOException e) {
