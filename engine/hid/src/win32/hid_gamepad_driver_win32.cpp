@@ -116,14 +116,16 @@ namespace dmHID
         }
 
         RAWINPUTDEVICELIST* devices = new RAWINPUTDEVICELIST[device_count];
-        if (GetRawInputDeviceList(devices, &device_count, sizeof(RAWINPUTDEVICELIST)) == (UINT) -1)
+        // The list can shrink between calls. device_count is the capacity on success.
+        UINT count = GetRawInputDeviceList(devices, &device_count, sizeof(RAWINPUTDEVICELIST));
+        if (count == (UINT) -1)
         {
             delete[] devices;
             return false;
         }
 
         bool found = false;
-        for (UINT i = 0; i < device_count && !found; ++i)
+        for (UINT i = 0; i < count && !found; ++i)
         {
             if (devices[i].dwType != RIM_TYPEHID)
             {
@@ -143,7 +145,7 @@ namespace dmHID
             wchar_t device_path[1024];
             UINT path_size = sizeof(device_path) / sizeof(device_path[0]);
             if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICENAME, device_path, &path_size) == (UINT) -1 ||
-                wcsstr(device_path, L"IG_") == 0)
+                !dmPlatform::Win32IsXInputDevicePath(device_path))
             {
                 continue;
             }
@@ -179,6 +181,16 @@ namespace dmHID
     static bool GetPacketGuid(PlatformGamepadDevice* device, GamepadGuid* guid)
     {
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
+        if (sample && sample->m_XInputHardwareId)
+        {
+            // Report late hardware IDs to HID without changing the active binding.
+            *guid = GamepadGuid();
+            guid->m_Bus = 0x0003; // SDL USB bus, matching the native hardware GUID.
+            guid->m_Vendor = LOWORD(sample->m_XInputHardwareId);
+            guid->m_Product = HIWORD(sample->m_XInputHardwareId);
+            return true;
+        }
+
         return sample && ParseGamepadGuid(sample->m_Guid, guid);
     }
 

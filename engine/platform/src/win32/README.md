@@ -41,9 +41,23 @@ placement. [Window metrics](window_win32.cpp) · [Display queries](window_displa
 The input handler decodes scan codes, text, and mouse messages. A modal dialog can
 take mouse capture before Windows delivers `WM_KILLFOCUS`. The backend defers the
 button reset so the focus-loss callback can still read the buttons held when the
-window lost focus. Gamepad discovery combines XInput and DirectInput and filters
-devices exposed by both. [Message handling](window_input.cpp) ·
-[Focus dispatch](window_win32.cpp) · [Joystick discovery](window_joystick.cpp)
+window lost focus. [Message handling](window_input.cpp) ·
+[Focus dispatch](window_win32.cpp)
+
+[Joystick discovery](window_joystick.cpp) checks XInput users first. It
+recognizes their DirectInput interfaces by the `&IG_` hardware ID marker,
+the XUSB interface class, or the `xinputhid` [filter driver](joystick_driver.cpp).
+These interfaces wait for an XInput user even when its first sample is late.
+DirectInput handles other devices by instance GUID, including legacy devices
+without HID paths. When XInput cannot load, DirectInput handles all devices.
+Two controllers can share vendor and product IDs, so discovery never pairs
+devices by those IDs.
+
+Device changes trigger discovery. A three-second timer checks vacant XInput
+users and retries missing identities or failed DirectInput opens and scans.
+A late hardware ID updates HID diagnostics while the active mapping stays
+in place. Connected devices keep their slots as other devices come and go.
+The [joystick tests](../test/test_joystick_win32.cpp) simulate both drivers.
 
 The [Win32 suite](../test/test_platform_win32.cpp) checks focus, mouse capture,
 and event polling with multiple windows. It also checks [DirectX 12 with WARP](../test/test_window_directx12_win32.cpp),

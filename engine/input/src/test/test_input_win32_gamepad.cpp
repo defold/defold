@@ -32,10 +32,6 @@ class Win32GamepadInput : public jc_test_base_class
     {
         InitMockDirectInput();
         g_DirectLayout = MOCK_DIRECT_XBOX;
-        g_DirectDeviceCount = 2;
-        g_RawInputDeviceCount = 3;
-        g_XInputProduct[0] = g_DirectProducts[0];
-        g_Connected[0] = true;
         g_DirectStates[0] = DIJOYSTATE2();
         OpenInput();
     }
@@ -111,7 +107,6 @@ class Win32GamepadInput : public jc_test_base_class
         g_Connected[0] = g_Connected[3] = false;
         g_State[0] = XINPUT_STATE();
         g_XInputProduct[0] = 0;
-        g_RawInputDeviceCount = 0;
         g_DirectInput = 0;
     }
 
@@ -189,6 +184,91 @@ TEST_F(Win32GamepadHotplug, ReplaceXInputBetweenPolls)
     EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 }
 
+// A late hardware ID must be visible to HID while the active mapping and held action stay unchanged.
+TEST_F(Win32GamepadHotplug, LateXInputHardwareId)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
+        { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Connected[0] = true;
+    g_XInputProduct[0] = 0;
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    DeviceChanged();
+    const dmhash_t button = dmHashString64("button");
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    ASSERT_TRUE(pad && dmInput::Pressed(pad, button));
+    const uint32_t mapping = pad->m_DeviceId;
+
+    g_XInputProduct[0] = 0x028e;
+    DeviceChanged();
+    dmHID::GamepadGuid guid;
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Hid, pad->m_Gamepad, &guid));
+    EXPECT_EQ(0x045eU, guid.m_Vendor);
+    EXPECT_EQ(0x028eU, guid.m_Product);
+    EXPECT_EQ(mapping, pad->m_DeviceId);
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, button));
+    dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
+    while (dmInput::ActionIterateNext(&it))
+    {
+        const dmInput::InputAction* action = dmInput::GetInputAction(&it);
+        EXPECT_FALSE(action->m_GamepadConnected);
+        EXPECT_FALSE(action->m_GamepadDisconnected);
+        EXPECT_FALSE(action->m_Pressed);
+        EXPECT_FALSE(action->m_Released);
+    }
+}
+
+// A late interface and a second identical controller must leave the first player's held button alone.
+TEST_F(Win32GamepadHotplug, IdenticalControllersKeepPlayerActions)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
+        { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_XInputProduct[0] = g_XInputProduct[3];
+    g_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Connected[0] = true;
+    DeviceChanged();
+    const dmhash_t button = dmHashString64("button");
+    ASSERT_TRUE(dmInput::Pressed(m_Binding->m_GamepadBindings[0], button));
+
+    g_DirectDeviceCount = 2;
+    g_DirectLayout = MOCK_DIRECT_XBOX;
+    g_DirectPaths[0] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#A";
+    g_DirectPaths[1] = L"\\\\?\\HID#VID_045E&PID_028E&IG_00#B";
+    g_ReverseDirectOrder = true;
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        g_Connected[3] = i == 1;
+        DeviceChanged();
+        uint32_t connections = 0;
+        dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
+        while (dmInput::ActionIterateNext(&it))
+        {
+            const dmInput::InputAction* action = dmInput::GetInputAction(&it);
+            EXPECT_FALSE(action->m_GamepadDisconnected);
+            EXPECT_FALSE(action->m_Pressed);
+            EXPECT_FALSE(action->m_Released);
+            if (action->m_GamepadConnected)
+            {
+                EXPECT_EQ(1U, action->m_GamepadIndex);
+                ++connections;
+            }
+        }
+
+        EXPECT_EQ(i, connections);
+        EXPECT_EQ(1.0f, dmInput::GetValue(m_Binding->m_GamepadBindings[0], button));
+    }
+
+    ASSERT_TRUE(dmHID::IsGamepadConnected(dmHID::GetGamepad(m_Hid, 1)));
+    EXPECT_EQ(0.0f, dmInput::GetValue(m_Binding->m_GamepadBindings[1], button));
+}
+
 // A failed DirectInput read or unplug must not turn idle PS5 triggers into half presses.
 TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
 {
@@ -250,7 +330,7 @@ TEST_F(Win32GamepadHotplug, IdlePS5TriggersOnLossAndDisconnect)
 }
 
 // The same Xbox 360 database row must work on five combined axes and six independent axes.
-TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
+TEST_F(Win32GamepadInput, XboxAxesAcrossDrivers)
 {
     BindXboxAxes();
     CheckAxes(false, 0, 0, 0, 0);
@@ -268,7 +348,11 @@ TEST_F(Win32GamepadInput, XboxAxesAcrossHandoff)
     g_DirectStates[0].lRy = 32767;
     CheckAxes(false, 0, 0, 1, 1);
 
-    g_Connected[3] = true;
+    // Switch the controller from DirectInput to XInput mode between polls.
+    g_DirectRead = DIERR_INPUTLOST;
+    g_DirectStatus = DI_NOTATTACHED;
+    g_XInputProduct[0] = HIWORD(MockDirectProductId());
+    g_Connected[0] = true;
     SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
     CheckAxes(true, 0, 0, 0, 0);
     g_State[0].Gamepad.bLeftTrigger = 255;

@@ -30,6 +30,8 @@ namespace dmPlatform
     {
         const char* m_Name;
         const char* m_Guid;
+        // May arrive after the initial mapping GUID has been selected.
+        uint32_t    m_XInputHardwareId;
         float       m_Axes[8];
         uint8_t     m_Hats[4];
         uint8_t     m_Buttons[128 + 4 * 4];
@@ -40,6 +42,9 @@ namespace dmPlatform
         uint8_t     m_HasCombinedTriggerAxis : 1;
         uint8_t     m_InputLost : 1;
     };
+
+    // Use the same interface test for DirectInput discovery and Raw Input device names.
+    bool Win32IsXInputDevicePath(const wchar_t* path);
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index);

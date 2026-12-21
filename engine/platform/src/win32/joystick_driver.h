@@ -36,10 +36,9 @@ namespace dmPlatform
         DWORD(WINAPI * m_State)(DWORD, XINPUT_STATE*);
         DWORD(WINAPI * m_Capabilities)(DWORD, DWORD, XINPUT_CAPABILITIES*);
         DWORD(WINAPI * m_Extended)(DWORD, DWORD, DWORD, Win32XInputCapabilities*);
-        UINT(WINAPI * m_GetRawInputDeviceList)(PRAWINPUTDEVICELIST, PUINT, UINT);
-        UINT(WINAPI * m_GetRawInputDeviceInfo)(HANDLE, UINT, LPVOID, PUINT);
     };
 
+    bool Win32HasXInputHidFilter(const wchar_t* path);
     void Win32OpenJoystickDrivers(HINSTANCE instance, Win32JoystickDrivers* drivers);
 }
 #endif

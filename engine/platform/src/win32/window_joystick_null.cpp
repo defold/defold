@@ -16,6 +16,11 @@
 
 namespace dmPlatform
 {
+    bool Win32IsXInputDevicePath(const wchar_t*)
+    {
+        return false;
+    }
+
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t)
     {
         return 0;

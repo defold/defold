@@ -22,13 +22,13 @@ static bool g_Connected[XUSER_MAX_COUNT];
 static XINPUT_STATE g_State[XUSER_MAX_COUNT];
 static DWORD g_StateResult[XUSER_MAX_COUNT];
 static WORD g_XInputProduct[XUSER_MAX_COUNT] = { 0, 0, 0, 0x028e };
-static bool g_ExtendedAvailable = true;
 static DWORD g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
+static bool g_XInputAvailable = true;
+static bool g_ExtendedAvailable = true;
 static uint32_t g_XInputReads[XUSER_MAX_COUNT];
 static uint32_t g_XInputIdentityReads[XUSER_MAX_COUNT];
 static IDirectInput8W* g_DirectInput;
 static IDirectInputDevice8W g_DirectDevices[16];
-static WORD g_DirectProducts[16] = { 0x028e, 0x028e };
 static uint32_t g_DirectDeviceCount;
 static bool g_ReverseDirectOrder;
 enum MockDirectLayout
@@ -43,13 +43,16 @@ static uint32_t g_DirectReads;
 static uint32_t g_DirectEnumerations;
 static uint32_t g_CreateAttempts;
 static uint32_t g_FailCreateAttempt;
+static uint32_t g_DirectReleases;
 static uint32_t g_DirectButtonCount;
 static uint32_t g_DirectHatCount;
 static DIJOYSTATE2 g_DirectStates[DM_ARRAY_SIZE(g_DirectDevices)];
-static UINT g_RawInputDeviceCount;
-static UINT g_FirstRawInputDevice;
-static UINT g_RawInputListReads;
-static bool g_SecondDeviceIsXInput;
+static const wchar_t* g_DirectPaths[DM_ARRAY_SIZE(g_DirectDevices)];
+static HRESULT g_DirectPathResult;
+static DWORD g_DirectDeviceTypes[DM_ARRAY_SIZE(g_DirectDevices)];
+static DWORD g_DirectProducts[DM_ARRAY_SIZE(g_DirectDevices)];
+static GUID g_DirectClasses[DM_ARRAY_SIZE(g_DirectDevices)];
+static const wchar_t* g_XInputHidPath;
 
 static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 {
@@ -77,85 +80,33 @@ static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCa
     return ERROR_SUCCESS;
 }
 
-static UINT WINAPI MockGetRawInputDeviceList(PRAWINPUTDEVICELIST devices, PUINT count, UINT)
-{
-    if (!devices)
-    {
-        *count = g_RawInputDeviceCount;
-        return 0;
-    }
-
-    // The XInput device arrives after the caller counted only the mouse.
-    ++g_RawInputListReads;
-    if (*count < 2)
-    {
-        *count = g_RawInputDeviceCount = 2;
-        SetLastError(ERROR_INSUFFICIENT_BUFFER);
-        return (UINT)-1;
-    }
-
-    devices[0].dwType = RIM_TYPEMOUSE;
-    for (UINT i = 1; i < g_RawInputDeviceCount; ++i)
-    {
-        devices[i].dwType = RIM_TYPEHID;
-        devices[i].hDevice = &g_DirectDevices[g_FirstRawInputDevice + i - 1];
-    }
-
-    return g_RawInputDeviceCount;
-}
-
-static DWORD MockDirectProductId(uint32_t index)
+static DWORD MockDirectProductId()
 {
     if (g_DirectLayout == MOCK_DIRECT_PS5)
     {
         return MAKELONG(0x054c, 0x0ce6);
     }
 
-    return MAKELONG(0x045e, g_DirectProducts[index]);
-}
-
-static UINT WINAPI MockGetRawInputDeviceInfo(HANDLE device, UINT command, LPVOID data, PUINT size)
-{
-    if (command == RIDI_DEVICEINFO && *size >= sizeof(RID_DEVICE_INFO))
-    {
-        RID_DEVICE_INFO* info = (RID_DEVICE_INFO*)data;
-        DWORD product = MockDirectProductId((uint32_t)((IDirectInputDevice8W*)device - g_DirectDevices));
-        info->hid.dwVendorId = LOWORD(product);
-        info->hid.dwProductId = HIWORD(product);
-        return sizeof(*info);
-    }
-
-    wchar_t path[] = L"IG_00";
-    if (device == &g_DirectDevices[1])
-    {
-        path[4] = L'1';
-        if (!g_SecondDeviceIsXInput)
-        {
-            path[0] = L'M';
-            path[1] = L'I';
-        }
-    }
-
-    if (command == RIDI_DEVICENAME && *size >= sizeof(path) / sizeof(path[0]))
-    {
-        memcpy(data, path, sizeof(path));
-        return sizeof(path) / sizeof(path[0]) - 1;
-    }
-
-    return (UINT)-1;
+    return MAKELONG(0x045e, 0x028e);
 }
 
 // Replace the OS drivers at link time. Window notifications, slot allocation and polling are real.
 namespace dmPlatform
 {
+    bool Win32HasXInputHidFilter(const wchar_t* path)
+    {
+        return g_XInputHidPath && wcscmp(g_XInputHidPath, path) == 0;
+    }
+
     void Win32OpenJoystickDrivers(HINSTANCE, Win32JoystickDrivers* drivers)
     {
         drivers->m_Direct = g_DirectInput;
-        drivers->m_State = State;
-        drivers->m_Capabilities = Capabilities;
-        drivers->m_Extended = g_ExtendedAvailable ? Extended : 0;
-        drivers->m_GetRawInputDeviceList = MockGetRawInputDeviceList;
-        drivers->m_GetRawInputDeviceInfo = MockGetRawInputDeviceInfo;
+        if (g_XInputAvailable)
+        {
+            drivers->m_State = State;
+            drivers->m_Capabilities = Capabilities;
+            drivers->m_Extended = g_ExtendedAvailable ? Extended : 0;
+        }
     }
 
 }
@@ -206,6 +157,32 @@ static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUM
     return DI_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE MockGetProperty(IDirectInputDevice8W* device, REFGUID property, LPDIPROPHEADER header)
+{
+    if (&property != &DIPROP_GUIDANDPATH || header->dwSize != sizeof(DIPROPGUIDANDPATH) ||
+        header->dwHeaderSize != sizeof(*header) || header->dwHow != DIPH_DEVICE || header->dwObj)
+    {
+        return DIERR_INVALIDPARAM;
+    }
+
+    if (FAILED(g_DirectPathResult))
+    {
+        return g_DirectPathResult;
+    }
+
+    DIPROPGUIDANDPATH* path = (DIPROPGUIDANDPATH*)header;
+    path->guidClass = g_DirectClasses[device - g_DirectDevices];
+    const wchar_t* name = g_DirectPaths[device - g_DirectDevices];
+    size_t length = wcslen(name) + 1;
+    if (length > DM_ARRAY_SIZE(path->wszPath))
+    {
+        return DIERR_INVALIDPARAM;
+    }
+
+    memcpy(path->wszPath, name, length * sizeof(wchar_t));
+    return DI_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE MockSetProperty(IDirectInputDevice8W*, REFGUID, LPCDIPROPHEADER)
 {
     return DI_OK;
@@ -218,6 +195,7 @@ static HRESULT STDMETHODCALLTYPE MockDeviceReady(IDirectInputDevice8W*)
 
 static ULONG STDMETHODCALLTYPE MockReleaseDevice(IDirectInputDevice8W*)
 {
+    ++g_DirectReleases;
     return 0;
 }
 
@@ -266,7 +244,8 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         for (uint32_t i = 0; i < g_DirectDeviceCount; ++i)
         {
             uint32_t index = g_ReverseDirectOrder ? g_DirectDeviceCount - 1 - i : i;
-            instance.guidProduct.Data1 = MockDirectProductId(index);
+            instance.dwDevType = g_DirectDeviceTypes[index];
+            instance.guidProduct.Data1 = g_DirectProducts[index] ? g_DirectProducts[index] : MockDirectProductId();
             instance.guidInstance.Data1 = index + 1;
             if (callback(&instance, data) == DIENUM_STOP)
             {
@@ -294,6 +273,7 @@ static void InitMockDirectInput()
     device.SetDataFormat = MockSetDataFormat;
     device.SetCooperativeLevel = MockSetCooperativeLevel;
     device.EnumObjects = MockEnumObjects;
+    device.GetProperty = MockGetProperty;
     device.SetProperty = MockSetProperty;
     device.Acquire = MockDeviceReady;
     device.Unacquire = MockDeviceReady;
@@ -304,6 +284,10 @@ static void InitMockDirectInput()
     {
         g_DirectDevices[i].lpVtbl = &device;
         g_DirectStates[i] = DIJOYSTATE2();
+        g_DirectProducts[i] = 0;
+        g_DirectDeviceTypes[i] = DIDEVTYPE_HID;
+        g_DirectClasses[i] = GUID();
+        g_DirectPaths[i] = L"\\\\?\\HID#VID_045E&PID_028E&MI_00#device";
     }
 
     g_DirectDeviceCount = 1;
@@ -321,9 +305,11 @@ static void InitMockDirectInput()
     g_DirectEnumerations = 0;
     g_CreateAttempts = 0;
     g_FailCreateAttempt = 0;
-    g_FirstRawInputDevice = 0;
-    g_RawInputListReads = 0;
-    g_SecondDeviceIsXInput = true;
+    g_DirectReleases = 0;
+    g_DirectPathResult = DI_OK;
+    g_XInputHidPath = 0;
+    g_MissingIdentityResult = ERROR_NOT_SUPPORTED;
+    g_XInputAvailable = true;
     g_DirectButtonCount = 1;
     g_DirectHatCount = 1;
     g_DirectStates[0].lX = 32767;
