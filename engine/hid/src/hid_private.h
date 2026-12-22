@@ -36,15 +36,20 @@ namespace dmHID
         uint8_t                         : 3;
     };
 
+    typedef bool (*ResolveGamepadMappingFn)(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result);
+    typedef bool (*GetGamepadFallbackGuidFn)(const GamepadGuid& guid, GamepadGuid* fallback);
+
     struct Gamepad
     {
-        GamepadPacket  m_Packet;
-        HGamepadDriver m_Driver;
-        uint8_t        m_AxisCount:7;
-        uint8_t        m_LayoutLegacy:1;     // If true, use the legacy layout scheme
-        uint8_t        m_ButtonCount;
-        uint8_t        m_HatCount    : 7;
-        uint8_t        m_Connected   : 1;
+        ResolveGamepadMappingFn  m_ResolveMapping;
+        GetGamepadFallbackGuidFn m_GetFallbackGuid;
+        GamepadPacket            m_Packet;
+        HGamepadDriver           m_Driver;
+        uint8_t                  m_AxisCount : 7;
+        uint8_t                  m_LayoutLegacy : 1; // If true, use the legacy layout scheme
+        uint8_t                  m_ButtonCount;
+        uint8_t                  m_HatCount : 7;
+        uint8_t                  m_Connected : 1;
     };
 
     struct Keyboard

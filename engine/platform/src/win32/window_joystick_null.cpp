@@ -16,6 +16,11 @@
 
 namespace dmPlatform
 {
+    bool Win32GetRawInputIdentity(uint16_t, uint16_t, Win32JoystickIdentity*)
+    {
+        return false;
+    }
+
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t)
     {
         return 0;

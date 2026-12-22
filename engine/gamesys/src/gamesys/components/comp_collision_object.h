@@ -47,10 +47,9 @@ namespace dmGameSystem
     void BroadcastPhysicsPostStepEvent(HContextRegistry registry, const void* world, float dt);
 
     dmScript::LuaCallbackInfo* GetCollisionWorldCallback(CollisionWorld* world);
-    void SetCollisionWorldCallback(CollisionWorld* world, dmScript::LuaCallbackInfo* callback_info, bool use_batching);
+    void                       SetCollisionWorldCallback(CollisionWorld* world, dmScript::LuaCallbackInfo* callback_info);
 
     // script_physics.cpp
-    void RunCollisionWorldCallback(dmScript::LuaCallbackInfo* callback, const dmDDF::Descriptor* desc, const char* data);
     void RunBatchedEventCallback(dmScript::LuaCallbackInfo* callback, uint32_t count, PhysicsMessage* infos, const uint8_t* data);
 
     // For script_physics.cpp

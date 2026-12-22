@@ -196,11 +196,9 @@
          :node-outline-key id
          :label id
          :icon (or (coll/not-empty (:icon source-outline)) game-object-common/game-object-icon)
-         :children (localization/annotate-as-sorted
-                     (fn sort-go-outline-children [localization-state _]
-                       (into (localization/natural-sort-by-label localization-state child-outlines)
-                             (localization/sort-if-annotated localization-state (:children source-outline))))
-                     (into child-outlines (:children source-outline)))
+         :children (localization/concat-sort-groups
+                     (localization/annotate-as-sorted localization/natural-sort-by child-outlines)
+                     (:children source-outline))
          :child-reqs [{:node-type ReferencedGOInstanceNode
                        :tx-attach-fn tx-attach-go-referenced-go}
                       {:node-type EmbeddedGOInstanceNode
@@ -491,16 +489,16 @@
 
 (g/defnk produce-coll-outline [^:unsafe _evaluation-context _node-id child-outlines]
   (let [basis (:basis _evaluation-context)
-        {go-outlines false coll-outlines true} (group-by #(g/node-instance? basis CollectionInstanceNode (:node-id %)) child-outlines)]
+
+        {go-outlines false coll-outlines true :or {go-outlines [] coll-outlines []}}
+        (group-by #(g/node-instance? basis CollectionInstanceNode (:node-id %)) child-outlines)]
     {:node-id _node-id
      :node-outline-key "Collection"
      :label (localization/message "outline.collection")
      :icon collection-common/collection-icon
-     :children (localization/annotate-as-sorted
-                 (fn [localization-state _]
-                   (into (localization/natural-sort-by-label localization-state coll-outlines)
-                         (localization/natural-sort-by-label localization-state go-outlines)))
-                 (into (or coll-outlines []) go-outlines))
+     :children (localization/concat-sort-groups
+                 (localization/annotate-as-sorted localization/natural-sort-by coll-outlines)
+                 (localization/annotate-as-sorted localization/natural-sort-by go-outlines))
      :child-reqs [{:node-type ReferencedGOInstanceNode
                    :tx-attach-fn outline-tx-attach-coll-referenced-go}
                   {:node-type EmbeddedGOInstanceNode

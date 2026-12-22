@@ -119,20 +119,6 @@ public final class GamepadConverter {
 
     private static final Map<String, String> WINDOWS_XINPUT_PACKET_BINDINGS = new HashMap<>();
     static {
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("a", "b0");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("b", "b1");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("x", "b2");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("y", "b3");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("leftshoulder", "b4");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("rightshoulder", "b5");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("back", "b6");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("start", "b7");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("leftstick", "b8");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("rightstick", "b9");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("dpup", "h0.1");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("dpright", "h0.2");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("dpdown", "h0.4");
-        WINDOWS_XINPUT_PACKET_BINDINGS.put("dpleft", "h0.8");
         WINDOWS_XINPUT_PACKET_BINDINGS.put("leftx", "a0");
         WINDOWS_XINPUT_PACKET_BINDINGS.put("+leftx", "+a0");
         WINDOWS_XINPUT_PACKET_BINDINGS.put("-leftx", "-a0");
@@ -162,12 +148,14 @@ public final class GamepadConverter {
         final String name;
         final String mappings;
         final String platform;
+        final boolean nativeXInput;
 
         SdlMapping(String guid, String name, String mappings, String platform) {
             this.guid = guid;
             this.name = name;
             this.mappings = mappings;
             this.platform = platform;
+            this.nativeXInput = usesWindowsXInputPacketLayout(this, normalizePlatform(platform));
         }
     }
 
@@ -255,6 +243,15 @@ public final class GamepadConverter {
                 sb.append("    raw_mapping: \"").append(escapeDefoldString(rawMapping)).append("\"\n");
             }
 
+            if ("windows".equals(defoldPlatform)) {
+                if (mapping.nativeXInput) {
+                    sb.append("    layout: GAMEPAD_LAYOUT_XINPUT\n");
+                } else if (hasSdlPhysicalBinding(mapping.mappings, "defold", "hid")) {
+                    sb.append("    layout: GAMEPAD_LAYOUT_HID\n");
+                } else {
+                    sb.append("    layout: GAMEPAD_LAYOUT_PHYSICAL\n");
+                }
+            }
             List<String> mapEntries = convertSdlMappingToDefoldMap(mapping, defoldPlatform);
             for (String mapEntry : mapEntries) {
                 sb.append("    ").append(mapEntry).append("\n");
@@ -413,10 +410,10 @@ public final class GamepadConverter {
     }
 
     private static List<String> convertSdlMappingToDefoldMap(SdlMapping mapping, String platform) {
-        if (usesWindowsXInputPacketLayout(mapping, platform)) {
-            return convertSdlMappingToFixedPacketDefoldMap(mapping.mappings, WINDOWS_XINPUT_PACKET_BINDINGS);
+        if (mapping.nativeXInput) {
+            return convertWindowsXInputMapping(mapping.mappings);
         }
-        return convertSdlMappingToDefoldMap(mapping.mappings, usesCanonicalSdlPacketLayout(platform));
+        return convertSdlMappingToDefoldMap(mapping.mappings, usesCanonicalSdlPacketLayout(platform), platform.equals("windows"));
     }
 
     // iOS exposes a canonical GameController packet. On macOS the HID layer
@@ -429,7 +426,8 @@ public final class GamepadConverter {
     // SDL orders XInput axes as lx, ly, lt, rx, ry, rt.
     // Defold's Windows backend reports lx, ly, rx, ry, lt, rt.
     private static boolean usesWindowsXInputPacketLayout(SdlMapping mapping, String platform) {
-        if (!platform.equals("windows")) {
+        // gdc captures the HID packet directly. Its button assignments and axes are user choices.
+        if (!platform.equals("windows") || hasSdlPhysicalBinding(mapping.mappings, "defold", "hid")) {
             return false;
         }
 
@@ -438,8 +436,10 @@ public final class GamepadConverter {
             return false;
         }
 
-        if ("78696e70757401000000000000000000".equalsIgnoreCase(guid)) {
-            return true;
+        // Bob historically accepted the numeric XInput alias even for partial SDL rows.
+        // Old gdc recordings share that GUID and predate the explicit defold:hid marker.
+        if (guid.equalsIgnoreCase(SDL_GUID_ALIASES.get("xinput"))) {
+            return "xinput".equalsIgnoreCase(mapping.guid) || !isRecordedXInputLayout(mapping.mappings);
         }
 
         // The two Stratus Duo XInput rows use the Xbox layout. The DirectInput
@@ -452,12 +452,53 @@ public final class GamepadConverter {
             return false;
         }
 
-        return hasSdlPhysicalBinding(mapping.mappings, "a", "b0")
-            && hasSdlPhysicalBinding(mapping.mappings, "b", "b1")
+        // The signed Z pair in the Xbox 360 row still needs two XInput axes after
+        // a face button or D-pad edit. A marked gdc recording was handled above.
+        String[] parts = mapping.mappings.split(",");
+        Binding left = getXInputTriggerHalf(parts, "lefttrigger");
+        Binding right = getXInputTriggerHalf(parts, "righttrigger");
+        boolean sharedZ = left != null && right != null && left.negative != right.negative;
+        boolean standardButtons = hasSdlPhysicalBinding(mapping.mappings, "a", "b0")
+                && hasSdlPhysicalBinding(mapping.mappings, "b", "b1");
+        return (sharedZ || standardButtons || stratusDuoXInput)
             && hasSdlPhysicalBinding(mapping.mappings, "leftx", "a0")
             && hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1")
             && hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3")
             && hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
+    }
+
+    private static boolean isRecordedXInputLayout(String mappings) {
+        boolean recordedButtons = false;
+        boolean sdlAxes = false;
+        for (String part : mappings.split(",")) {
+            String logical = getSdlLogicalName(part);
+            if (logical == null) {
+                continue;
+            }
+
+            Binding binding = parseBinding(part.substring(part.indexOf(':') + 1).trim());
+            if (binding == null) {
+                continue;
+            }
+
+            // In HID, axis 2 belongs to the right stick and axis 4 to a trigger.
+            // Check both stick directions so a recorded X/Y swap remains intact.
+            logical = stripAxisDirection(logical);
+            String source = binding.type + binding.index;
+            boolean stick = "rightx".equals(logical) || "righty".equals(logical);
+            if ((stick && "a2".equals(source)) || (isTrigger(logical) && "a4".equals(source))) {
+                return true;
+            }
+            sdlAxes |= (stick && "a4".equals(source)) || (isTrigger(logical) && "a2".equals(source));
+            // Button-only recordings can swap the two controls within each pair.
+            recordedButtons |= switch (logical) {
+                case "back", "start" -> "b4".equals(source) || "b5".equals(source);
+                case "leftstick", "rightstick" -> "b6".equals(source) || "b7".equals(source);
+                case "leftshoulder", "rightshoulder" -> "b8".equals(source) || "b9".equals(source);
+                default -> false;
+            };
+        }
+        return recordedButtons && !sdlAxes;
     }
 
     private static boolean hasSdlPhysicalBinding(String sdlMappings, String logical, String binding) {
@@ -489,7 +530,7 @@ public final class GamepadConverter {
         return binding;
     }
 
-    private static List<String> convertSdlMappingToDefoldMap(String sdlMappings, boolean canonicalSdlPacketLayout) {
+    private static List<String> convertSdlMappingToDefoldMap(String sdlMappings, boolean canonicalSdlPacketLayout, boolean windowsPhysical) {
         if (canonicalSdlPacketLayout) {
             return convertSdlMappingToCanonicalPacketDefoldMap(sdlMappings);
         }
@@ -507,13 +548,54 @@ public final class GamepadConverter {
                 continue;
             }
 
-            result.addAll(convertSdlMappingEntries(part));
+            result.addAll(convertSdlMappingEntries(part, windowsPhysical));
         }
 
         return result;
     }
 
-    private static List<String> convertSdlMappingToFixedPacketDefoldMap(String sdlMappings, Map<String, String> packetBindings) {
+    private static Binding getXInputTriggerHalf(String[] parts, String trigger) {
+        for (String part : parts) {
+            if (trigger.equals(getSdlLogicalName(part))) {
+                String source = part.substring(part.indexOf(':') + 1).trim();
+                Binding binding = parseBinding(source);
+                if (binding != null && "2".equals(binding.index) && hasExplicitAxisDirection(source, binding)) {
+                    return binding;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String formatWindowsXInputControl(String input, Binding binding, String[] parts) {
+        if (!SDL_TYPE_AXIS.equals(binding.type)) {
+            return formatMapEntry(input, binding, false, false);
+        }
+
+        // Some SDL rows put both triggers on opposite halves of axis 2. A button
+        // sharing either half must use the corresponding full-range XInput trigger.
+        if ("2".equals(binding.index)) {
+            Binding left = getXInputTriggerHalf(parts, "lefttrigger");
+            Binding right = getXInputTriggerHalf(parts, "righttrigger");
+            if (left != null && right != null && left.negative != right.negative) {
+                String trigger = binding.negative == left.negative ? "lefttrigger" : "righttrigger";
+                return formatMapEntry(input, parseBinding(WINDOWS_XINPUT_PACKET_BINDINGS.get(trigger)), false, true);
+            }
+        }
+
+        // A control can use any physical SDL axis. Keep the direction and inversion
+        // parsed from the binding when moving LT, RX and RY to Defold's packet order.
+        String index = switch (binding.index) {
+            case "2" -> "4";
+            case "3" -> "2";
+            case "4" -> "3";
+            default -> binding.index;
+        };
+        Binding axis = new Binding(SDL_TYPE_AXIS, index, binding.negative, binding.signedDirection);
+        return formatMapEntry(input, axis, axis.negative, false);
+    }
+
+    private static List<String> convertWindowsXInputMapping(String sdlMappings) {
         List<String> result = new ArrayList<>();
 
         String[] parts = sdlMappings.split(",");
@@ -523,7 +605,27 @@ public final class GamepadConverter {
                 continue;
             }
 
-            result.addAll(convertSdlMappingEntriesToCanonicalPacket(part, packetBindings));
+            String logical = getSdlLogicalName(part);
+            if (logical == null || "guide".equals(logical)) {
+                continue;
+            }
+
+            // Buttons, hat directions and individual stick directions can trade
+            // physical sources. Only complete axes need the canonical packet layout.
+            String input = getDefoldInput(logical);
+            Binding binding = parseBinding(part.substring(part.indexOf(':') + 1).trim());
+            if (input != null && binding != null) {
+                // Older Xbox rows describe the triggers as b10 and b11. XInput
+                // exposes only b0 through b9 and provides separate trigger axes.
+                boolean triggerAxis = isTrigger(logical) && (SDL_TYPE_AXIS.equals(binding.type)
+                        || (SDL_TYPE_BUTTON.equals(binding.type) && !binding.index.matches("[0-9]")));
+                if (!triggerAxis) {
+                    result.add(formatWindowsXInputControl(input, binding, parts));
+                    continue;
+                }
+            }
+
+            result.addAll(convertSdlMappingEntriesToCanonicalPacket(part, WINDOWS_XINPUT_PACKET_BINDINGS));
         }
 
         return result;
@@ -566,7 +668,7 @@ public final class GamepadConverter {
             return result;
         }
 
-        return convertSdlMappingEntries(logical + ":" + binding);
+        return convertSdlMappingEntries(logical + ":" + binding, false);
     }
 
     private static String getSdlLogicalName(String sdlEntry) {
@@ -579,7 +681,7 @@ public final class GamepadConverter {
         return logical;
     }
 
-    private static List<String> convertSdlMappingEntries(String sdlEntry) {
+    private static List<String> convertSdlMappingEntries(String sdlEntry, boolean windowsPhysical) {
         List<String> result = new ArrayList<>();
 
         int colonIdx = sdlEntry.indexOf(':');
@@ -614,7 +716,9 @@ public final class GamepadConverter {
             return result;
         }
 
-        result.add(formatMapEntry(input, parsedBinding, parsedBinding.negative, isTrigger(logical)));
+        // A trigger on one half of a shared axis rests at zero, unlike a full-range trigger.
+        boolean halfAxis = windowsPhysical && hasExplicitAxisDirection(binding, parsedBinding);
+        result.add(formatMapEntry(input, parsedBinding, parsedBinding.negative, isTrigger(logical) && !halfAxis));
         return result;
     }
 

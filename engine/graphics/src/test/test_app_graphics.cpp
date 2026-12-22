@@ -3381,21 +3381,6 @@ static dmGraphics::AdapterFamily GetDefaultAdapterFamily()
 #endif
 }
 
-static const char* GetAdapterName(dmGraphics::AdapterFamily family)
-{
-    switch (family)
-    {
-        case dmGraphics::ADAPTER_FAMILY_DIRECTX:  return "dx12";
-        case dmGraphics::ADAPTER_FAMILY_OPENGL:   return "opengl";
-        case dmGraphics::ADAPTER_FAMILY_OPENGLES: return "opengles";
-        case dmGraphics::ADAPTER_FAMILY_VULKAN:   return "vulkan";
-        case dmGraphics::ADAPTER_FAMILY_METAL:    return "metal";
-        case dmGraphics::ADAPTER_FAMILY_WEBGPU:   return "webgpu";
-        default: break;
-    }
-    return "unknown";
-}
-
 static bool InstallAdapter(int argc, char **argv)
 {
     dmGraphics::AdapterFamily family = GetDefaultAdapterFamily();
@@ -3430,13 +3415,14 @@ static bool InstallAdapter(int argc, char **argv)
 
     if (dmGraphics::InstallAdapter(family) != dmGraphics::RESULT_OK)
     {
-        dmLogError("Unable to install %s graphics adapter.", GetAdapterName(family));
+        dmLogError("Unable to install %s graphics adapter.", dmGraphics::GetAdapterFamilyLiteral(family));
         return false;
     }
     if (dmGraphics::GetInstalledAdapterFamily() != family)
     {
         dmLogError("Requested %s graphics adapter, but installed %s; refusing to test a fallback adapter.",
-            GetAdapterName(family), GetAdapterName(dmGraphics::GetInstalledAdapterFamily()));
+                   dmGraphics::GetAdapterFamilyLiteral(family),
+                   dmGraphics::GetAdapterFamilyLiteral(dmGraphics::GetInstalledAdapterFamily()));
         return false;
     }
     return true;

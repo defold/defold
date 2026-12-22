@@ -57,16 +57,17 @@ namespace dmInput
 
     struct GamepadBinding
     {
-        dmHID::HGamepad m_Gamepad;
-        dmHID::GamepadPacket m_PreviousPacket;
-        dmHID::GamepadPacket m_Packet;
+        dmHID::HGamepad         m_Gamepad;
+        dmHID::GamepadMapping   m_Mapping;
+        dmHID::GamepadPacket    m_Packet;
         dmArray<GamepadTrigger> m_Triggers;
-        dmHashTable64< Action > m_Actions;
+        dmHashTable64<Action>   m_Actions;
         dmhash_t                m_DeviceNameHash;
-        uint32_t m_DeviceId;
-        uint8_t m_Index;
-        uint8_t m_Connected : 1;
-        uint8_t m_NoMapWarning : 1;
+        uint32_t                m_DeviceId;
+        uint8_t                 m_Index;
+        uint8_t                 m_Connected : 1;
+        uint8_t                 m_MappingPrepared : 1;
+        uint8_t                 m_NoMapWarning : 1;
     };
 
     struct TouchTrigger
@@ -136,6 +137,7 @@ namespace dmInput
         float m_DeadZone; // Deprecated
         uint32_t m_DeviceId; // hash of device id
         uint8_t m_Legacy : 1;
+        uint8_t m_Layout : 2;
     };
 }
 

@@ -1,7 +1,7 @@
 defold_log("functions_platform.cmake:")
 
 set(DEFOLD_LINUX_WINDOW_LIBRARIES dl pthread)
-set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid shell32)
+set(DEFOLD_WIN32_WINDOW_LIBRARIES user32 gdi32 opengl32 imm32 dinput8 dxguid cfgmgr32 shell32)
 set(DEFOLD_COCOA_WINDOW_FRAMEWORKS "-framework AppKit" "-framework CoreGraphics" "-framework IOKit" "-framework QuartzCore")
 # The macOS window backend and graphics adapter must use the same Vulkan implementation.
 function(defold_get_macos_vulkan_libraries out)

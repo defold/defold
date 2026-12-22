@@ -109,6 +109,37 @@
           :type :typedef
           :types ["userdata"]
           :description "Localizable editor message"}
+         {:name "editor.pane"
+          :type :typedef
+          :types ["userdata"]
+          :description "A pane contributed by an editor script"}
+         {:name "editor.pane.location"
+          :type :typedef
+          :types ["\"left-top\"" "\"left-bottom\"" "\"right-top\"" "\"right-bottom\"" "\"bottom\""]
+          :description "A location where an editor pane can be placed"}
+         {:name "editor.pane.query"
+          :type :struct
+          :description "Match editor context and pass the requested values to the pane"
+          :members [{:name "selection?" :types ["editor.command.query.selection"] :doc "request a matching selection from the pane's enclosing editor contexts"}
+                    {:name "active_view?" :types ["editor.command.query.active_view"] :doc "request the active resource view"}]}
+         {:name "editor.pane.context"
+          :type :struct
+          :description "The values matched by the pane query"
+          :members [{:name "selection?" :types ["string" "userdata" "(string|userdata)[]"] :doc "the matched selection"}
+                    {:name "active_view?" :types ["userdata"] :doc "the matched active resource view"}]}
+         {:name "editor.pane.options"
+          :type :struct
+          :description "Options for an editor script pane"
+          :members [{:name "id" :types ["string"] :doc "stable, nonempty identifier such as <code>\"tools.inspector\"</code>, unique across all panes (including built-in panes) and containing only letters, digits, <code>.</code>, <code>-</code>, <code>_</code> and <code>+</code>"}
+                    {:name "title" :types ["string" "editor.message"] :doc "visible pane title"}
+                    {:name "location" :types ["editor.pane.location"] :doc "initial placement in the editor"}
+                    {:name "query?" :types ["editor.pane.query"] :doc "show the pane while the query matches"}
+                    {:name "render" :types ["fun(opts:editor.pane.context):editor.component|nil"] :doc "return an embeddable component such as <code>editor.ui.label</code> or <code>editor.ui.vertical</code> (excluding <code>editor.ui.tab</code> and <code>editor.ui.dialog</code>), or <code>nil</code> to remove the tab and unmount its content"}]}
+         {:name "editor.pane"
+          :type :function
+          :description "Create a pane. Return an array of panes from get_panes() in an editor script. Panes without a query receive an empty table in render. When a query stops matching, its tab disappears."
+          :parameters [{:name "options" :types ["editor.pane.options"] :doc "pane options"}]
+          :returnvalues [{:name "pane" :types ["editor.pane"] :doc "pane definition"}]}
          {:name "editor.command"
           :type :typedef
           :types ["userdata"]
@@ -137,7 +168,7 @@
                      :doc "selection type"}
                     {:name "cardinality"
                      :types ["\"one\"" "\"many\""]
-                     :doc "either the first selected item or all selected items"}]}
+                     :doc "\"one\" requires exactly one selected item; \"many\" returns all selected items"}]}
          {:name "editor.command.query.active_view"
           :type :struct
           :description "Active editor view requested by an editor command"
@@ -170,7 +201,7 @@
                      :doc "query that controls command availability and provides context to its handler functions"}
                     {:name "id?"
                      :types ["string"]
-                     :doc "keyword identifier that may be used for assigning a shortcut to a command; should be a dot-separated identifier string, e.g. <code>\"my-extension.do-stuff\"</code>"}
+                     :doc "use a dot-separated command identifier such as <code>\"my-extension.do-stuff\"</code> to let users assign a shortcut."}
                     {:name "active?"
                      :types ["fun(opts:editor.command.context):boolean"]
                      :doc "function that additionally checks if a command is active in the current context; should be fast to execute since the editor might invoke it in response to UI interactions"}

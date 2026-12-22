@@ -112,3 +112,42 @@ endfunction()
 
 input_configure_test(test_input)
 input_configure_test(test_input_api)
+
+# Exercise the compiled controller layout through native HID and the Windows driver mocks.
+if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+  defold_protoc_encode(
+    "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/win32.gamepads"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../proto/input/input_ddf.proto"
+    "dmInputDDF.GamepadMapsRuntime"
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../../proto"
+  )
+  # Compile the same database and legacy mappings that Bob packages for Windows games.
+  set(_builtin_input "${DEFOLD_HOME}/engine/engine/content/builtins/input")
+  set(_bob_light "${DEFOLD_SDK_ROOT}/share/java/bob-light.jar")
+  add_custom_command(
+    OUTPUT "${INPUT_TEST_BUILD_DIR}/default.gamepadsc"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INPUT_TEST_BUILD_DIR}"
+    COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_bob_light}"
+            com.dynamo.bob.pipeline.GamepadBuilder
+            "${_builtin_input}/gamecontrollerdb.txt" "${_builtin_input}/default.gamepads"
+            "${INPUT_TEST_BUILD_DIR}/default.gamepadsc" "${TARGET_PLATFORM}"
+    DEPENDS "${_bob_light}" "${_builtin_input}/gamecontrollerdb.txt" "${_builtin_input}/default.gamepads"
+    VERBATIM)
+  add_custom_target(input_win32_gamepad_data DEPENDS
+      "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc"
+      "${INPUT_TEST_BUILD_DIR}/default.gamepadsc")
+  if(TARGET bob_light)
+    add_dependencies(input_win32_gamepad_data bob_light)
+  endif()
+  defold_add_executable(test_input_win32_gamepad "${CMAKE_CURRENT_LIST_DIR}/test_input_win32_gamepad.cpp")
+  add_dependencies(test_input_win32_gamepad input_win32_gamepad_data)
+  target_include_directories(test_input_win32_gamepad PRIVATE
+      "${CMAKE_CURRENT_BINARY_DIR}/../../"
+      "${CMAKE_CURRENT_LIST_DIR}/../../../platform/src/test")
+  defold_target_link_libraries(test_input_win32_gamepad "${TARGET_PLATFORM}" input hid dlib mbedtls ddf profile_null testmain)
+  defold_target_link_platform(test_input_win32_gamepad "${TARGET_PLATFORM}")
+  defold_target_link_socket(test_input_win32_gamepad "${TARGET_PLATFORM}")
+  defold_register_test_target(test_input_win32_gamepad ON "${INPUT_TEST_RUNTIME_DIR}"
+      STAGE_FILES "build/src/test/build" "build/src/test/build")
+endif()

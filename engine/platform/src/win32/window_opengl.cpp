@@ -187,8 +187,13 @@ namespace dmPlatform
             return 0;
         }
 
-        const int required[] = { WGL_DRAW_TO_WINDOW_ARB, TRUE, WGL_SUPPORT_OPENGL_ARB, TRUE, WGL_DOUBLE_BUFFER_ARB, TRUE,
-                                 WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB, 0 };
+        const int required[] = {
+            WGL_DRAW_TO_WINDOW_ARB, TRUE,
+            WGL_SUPPORT_OPENGL_ARB, TRUE,
+            WGL_DOUBLE_BUFFER_ARB, TRUE,
+            WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
+            0
+        };
         dmArray<int> formats;
         formats.SetCapacity(format_count);
         UINT count = 0;
@@ -197,8 +202,14 @@ namespace dmPlatform
             return 0;
         }
 
-        const int attributes[] = { WGL_COLOR_BITS_ARB, WGL_ALPHA_BITS_ARB, WGL_DEPTH_BITS_ARB, WGL_STENCIL_BITS_ARB,
-                                   WGL_SAMPLE_BUFFERS_ARB, WGL_SAMPLES_ARB };
+        const int attributes[] = {
+            WGL_COLOR_BITS_ARB,
+            WGL_ALPHA_BITS_ARB,
+            WGL_DEPTH_BITS_ARB,
+            WGL_STENCIL_BITS_ARB,
+            WGL_SAMPLE_BUFFERS_ARB,
+            WGL_SAMPLES_ARB
+        };
         int best = 0;
         OpenGLFormatScore best_score = {};
         for (UINT i = 0; i < count; ++i)

@@ -184,10 +184,32 @@ namespace dmHID
         GAMEPAD_MAPPED_BUTTON_COUNT,
     };
 
+    // Source layout recorded by the content compiler. Keep these values in sync with GamepadMapLayout.
+    enum GamepadMappingLayout
+    {
+        GAMEPAD_LAYOUT_UNSPECIFIED = 0,
+        GAMEPAD_LAYOUT_XINPUT      = 1,
+        GAMEPAD_LAYOUT_HID         = 2,
+        GAMEPAD_LAYOUT_PHYSICAL    = 3,
+    };
+
+    // The mapping is shared across devices. A driver can translate a copy of the
+    // packet for named controls without changing the raw sample or the mapping.
+    typedef void (*GamepadPacketTransform)(GamepadPacket* packet);
+
+    struct GamepadMapping
+    {
+        GamepadPacketTransform m_Transform;
+        uint32_t               m_HalfAxisMask;
+    };
+
+    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result);
+    bool GetGamepadFallbackGuid(HGamepad gamepad, const GamepadGuid& guid, GamepadGuid* fallback);
+
     enum GamepadMappingSupport
     {
-        GAMEPAD_MAPPING_SUPPORT_NONE = 0,
-        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC = 1 << 0,
+        GAMEPAD_MAPPING_SUPPORT_NONE              = 0,
+        GAMEPAD_MAPPING_SUPPORT_AUTOMATIC         = 1 << 0,
         GAMEPAD_MAPPING_SUPPORT_PHYSICAL_DATABASE = 1 << 1,
     };
 

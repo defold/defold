@@ -216,8 +216,9 @@ or `install_ext` to also reinstall the packages.
 Its persistent CMake cache lives under `external/build/<platform>` and is
 separate from the engine build to keep normal rebuilds fast.
 
-The Windows, macOS, Linux, iOS, Android, and web window backends build directly
-into the engine's `platform` library during `build_engine`. Linux uses X11 or Wayland.
+The Windows (Win32), macOS (Cocoa), Linux (X11 or Wayland), iOS, Android, and web
+window backends build directly into the engine's `platform` library during
+`build_engine`.
 
 `scripts/build.py build_engine` configures from the top-level `CMakeLists.txt`,
 with one CMake cache under `engine/build/<platform>`. Each engine library still

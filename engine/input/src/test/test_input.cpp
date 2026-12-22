@@ -39,6 +39,8 @@
 class InputTest : public jc_test_base_class
 {
 protected:
+    void CheckGamepadReplacement(const char* disconnect_action);
+
     void SetUp() override
     {
         m_HidContext = dmHID::NewContext(dmHID::NewContextParams());
@@ -785,14 +787,13 @@ TEST_F(InputTest, GamepadLostTriggerSample)
     dmInput::DeleteBinding(binding);
 }
 
-// Replacing a controller between updates must deliver its releases and disconnect before the new pad's first sample.
-TEST_F(InputTest, GamepadReplacementBetweenUpdates)
+void InputTest::CheckGamepadReplacement(const char* disconnect_action)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
         { dmInputDDF::GAMEPAD_LSTICK_UP, "axis" },
         { dmInputDDF::GAMEPAD_CONNECTED, "connected" },
-        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnected" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, disconnect_action },
     };
     dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
     dmInput::GamepadInput& button = map->m_Inputs[dmInputDDF::GAMEPAD_RPAD_DOWN];
@@ -832,10 +833,16 @@ TEST_F(InputTest, GamepadReplacementBetweenUpdates)
             EXPECT_FALSE(connected || pressed);
             released += action->m_ActionId == dmHashString64("button") && action->m_Released;
             centered += action->m_ActionId == dmHashString64("axis") && action->m_Value == 0.0f;
-            disconnected += action->m_GamepadDisconnected;
+            if (action->m_GamepadDisconnected)
+            {
+                EXPECT_EQ(1U, released);
+                EXPECT_EQ(1U, centered);
+                ++disconnected;
+            }
         }
         else
         {
+            EXPECT_EQ(1U, disconnected);
             EXPECT_EQ(dmHashString64("null_device"), action->m_GamepadNameHash);
             pressed += action->m_ActionId == dmHashString64("button") && action->m_Pressed;
             connected += action->m_GamepadConnected;
@@ -856,6 +863,18 @@ TEST_F(InputTest, GamepadReplacementBetweenUpdates)
     EXPECT_EQ(dmHashString64("null_device"), dmInput::ActionGetGamepadNameHash(&iterator));
     EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
     dmInput::DeleteBinding(binding);
+}
+
+// Replacing a controller between updates must deliver its releases and disconnect before the new pad's first sample.
+TEST_F(InputTest, GamepadReplacementBetweenUpdates)
+{
+    CheckGamepadReplacement("disconnected");
+}
+
+// Changing the action's hash bucket must not move the disconnect ahead of either release.
+TEST_F(InputTest, GamepadReplacementDisconnectOrder)
+{
+    CheckGamepadReplacement("disconnect");
 }
 
 // Reusing a slot must update the unknown flag on both connection and raw actions, even without a callback.
@@ -1316,6 +1335,40 @@ TEST_F(InputTest, DeadZone)
 
     ASSERT_EQ(1.0f, dmInput::GetValue(binding->m_GamepadBindings[0], action_id));
 
+    dmInput::DeleteBinding(binding);
+}
+
+// A stick direction assigned to button 4 must not apply the stick dead zone to trigger axis 4.
+TEST_F(InputTest, StickButtonDoesNotFilterTrigger)
+{
+    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
+    ASSERT_TRUE(map);
+    dmInput::GamepadInput& left = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_LEFT];
+    left.m_Type = dmInputDDF::GAMEPAD_TYPE_BUTTON;
+    left.m_Index = 4;
+    const dmInput::GamepadInput& right = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_RIGHT];
+    dmInput::GamepadInput& trigger = map->m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
+    trigger.m_Type = dmInputDDF::GAMEPAD_TYPE_AXIS;
+    trigger.m_Index = 4;
+    trigger.m_Scale = 1;
+
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_LSTICK_RIGHT, "right" },
+        { dmInputDDF::GAMEPAD_LTRIGGER, "trigger" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_GamepadTrigger.m_Data = triggers;
+    ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmInput::GamepadBinding* gamepad = binding->m_GamepadBindings[0];
+    dmHID::Update(m_HidContext);
+    // The test pad uses negative X for right. Both samples are inside its 0.1 dead zone.
+    dmHID::SetGamepadAxis(gamepad->m_Gamepad, right.m_Index, -0.0625f);
+    dmHID::SetGamepadAxis(gamepad->m_Gamepad, trigger.m_Index, 0.0625f);
+    dmInput::UpdateBinding(binding, m_DT);
+    EXPECT_EQ(0.0f, dmInput::GetValue(gamepad, dmHashString64("right")));
+    EXPECT_EQ(0.53125f, dmInput::GetValue(gamepad, dmHashString64("trigger")));
     dmInput::DeleteBinding(binding);
 }
 

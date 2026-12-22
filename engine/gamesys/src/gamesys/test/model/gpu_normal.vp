@@ -1,0 +1,18 @@
+#version 430
+
+in highp vec4 position;
+in highp mat4 mtx_normal;
+
+uniform Constants
+{
+    highp mat4 view_proj;
+    lowp vec4 tint;
+};
+
+out lowp vec4 color;
+
+void main()
+{
+    gl_Position = view_proj * (mtx_normal * position);
+    color = tint;
+}
