@@ -40,6 +40,14 @@ DM_PROPERTY_U32(rmtp_DispatchCalls, 0, PROFILE_PROPERTY_FRAME_RESET, "# dispatch
 
 namespace dmGraphics
 {
+    struct VisibleInstanceProgram
+    {
+        HProgram m_Program;
+        dmhash_t m_Attribute;
+        uint8_t* m_Bytes;
+        uint32_t m_ByteCount;
+    };
+
     static GraphicsAdapter*             g_adapter_list = 0;
     static GraphicsAdapter*             g_adapter = 0;
     static GraphicsAdapterFunctionTable g_functions;
@@ -3271,6 +3279,118 @@ namespace dmGraphics
         g_functions.m_DispatchCompute(context, group_count_x, group_count_y, group_count_z);
     }
 
+    bool PrepareComputePipeline(HContext context, HProgram program)
+    {
+        // Adapters without a separate pipeline step are ready after NewProgram.
+        return !g_functions.m_PrepareComputePipeline || g_functions.m_PrepareComputePipeline(context, program);
+    }
+
+    static HProgram NewProgramWithStorageBufferLimits(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
+    {
+        GraphicsContextLimits limits;
+        GetGraphicsContextLimits(context, limits);
+        const uint32_t stages[] = { SHADER_STAGE_FLAG_VERTEX, SHADER_STAGE_FLAG_FRAGMENT, SHADER_STAGE_FLAG_COMPUTE };
+        const char* stage_names[] = { "vertex", "fragment", "compute" };
+        for (uint32_t stage = 0; stage < DM_ARRAY_SIZE(stages); ++stage)
+        {
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < ddf->m_Reflection.m_StorageBuffers.m_Count; ++i)
+            {
+                if (ddf->m_Reflection.m_StorageBuffers[i].m_StageFlags & stages[stage])
+                {
+                    ++count;
+                }
+            }
+
+            if (count > limits.m_MaxStorageBuffersPerStage)
+            {
+                if (error_buffer && error_buffer_size)
+                {
+                    dmSnPrintf(error_buffer, error_buffer_size, "%s shader requires %u storage buffers; device limit is %u.", stage_names[stage], count, limits.m_MaxStorageBuffersPerStage);
+                }
+
+                return 0;
+            }
+        }
+
+        return NewProgram(context, ddf, error_buffer, error_buffer_size);
+    }
+
+    static void CreateVisibleInstanceProgram(HProgram program, ShaderDesc* ddf)
+    {
+        Program* base = (Program*)program;
+        base->m_VisibleInstanceProgram = 0;
+        // DX12 uses compute culling and ExecuteIndirect with compacted matrices.
+        // Its visible-ID variant needs a separate HLSL root signature, so Bob
+        // emits the companion only for MSL, SPIR-V and WGSL.
+        AdapterFamily family = GetInstalledAdapterFamily();
+        if (!ddf->m_VisibleInstanceProgram.m_Count ||
+            (family != ADAPTER_FAMILY_METAL && family != ADAPTER_FAMILY_VULKAN && family != ADAPTER_FAMILY_WEBGPU))
+        {
+            return;
+        }
+
+        // The shader resource releases its ShaderDesc after loading. Keep a copy
+        // of the variant until a material requests it with a matching world matrix.
+        VisibleInstanceProgram* companion = new VisibleInstanceProgram;
+        companion->m_Program = 0;
+        companion->m_Attribute = ddf->m_VisibleInstanceAttribute;
+        companion->m_ByteCount = ddf->m_VisibleInstanceProgram.m_Count;
+        companion->m_Bytes = new uint8_t[companion->m_ByteCount];
+        memcpy(companion->m_Bytes, ddf->m_VisibleInstanceProgram.m_Data, companion->m_ByteCount);
+        base->m_VisibleInstanceProgram = companion;
+    }
+
+    static void DeleteVisibleInstanceProgram(HContext context, VisibleInstanceProgram* companion)
+    {
+        if (!companion)
+        {
+            return;
+        }
+
+        if (companion->m_Program)
+        {
+            DeleteProgram(context, companion->m_Program);
+        }
+
+        delete[] companion->m_Bytes;
+        delete companion;
+    }
+
+    void LoadVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute)
+    {
+        VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
+        // A shared shader's matrix may have a different semantic in this material.
+        if (!companion || companion->m_Attribute != world_attribute || !companion->m_Bytes)
+        {
+            return;
+        }
+
+        ShaderDesc* variant = 0;
+        if (dmDDF::LoadMessage(companion->m_Bytes, companion->m_ByteCount, &variant) == dmDDF::RESULT_OK)
+        {
+            char error[512] = {};
+            companion->m_Program = NewProgramWithStorageBufferLimits(context, variant, error, sizeof(error));
+            if (!companion->m_Program)
+            {
+                dmLogWarning("Visible-instance shader unavailable; using matrix compaction: %s", error);
+            }
+
+            dmDDF::FreeMessage(variant);
+        }
+
+        // Discard the bytes even on failure so loading is attempted once per shader load.
+        // A null program selects matrix compaction on subsequent draws.
+        delete[] companion->m_Bytes;
+        companion->m_Bytes = 0;
+    }
+
+    HProgram GetVisibleInstanceProgram(HProgram program, dmhash_t world_attribute)
+    {
+        VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
+        return companion && companion->m_Attribute == world_attribute ? companion->m_Program : 0;
+    }
+
     HProgram NewProgram(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         HProgram program = g_functions.m_NewProgram(context, ddf, error_buffer, error_buffer_size);
@@ -3278,13 +3398,16 @@ namespace dmGraphics
         {
             GraphicsContext* gc = (GraphicsContext*) context;
             ((Program*) program)->m_Version = ++gc->m_ProgramVersion;
+            CreateVisibleInstanceProgram(program, ddf);
         }
+
         return program;
     }
 
     void DeleteProgram(HContext context, HProgram program)
     {
-        DestroyProgram((Program*) program);
+        DeleteVisibleInstanceProgram(context, ((Program*)program)->m_VisibleInstanceProgram);
+        DestroyProgram((Program*)program);
         g_functions.m_DeleteProgram(context, program);
     }
 
@@ -3310,15 +3433,33 @@ namespace dmGraphics
 
     bool ReloadProgram(HContext context, HProgram program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
+        VisibleInstanceProgram* visible_program = ((Program*)program)->m_VisibleInstanceProgram;
+        bool companion_requested = visible_program && !visible_program->m_Bytes;
+        dmhash_t world_attribute = visible_program ? visible_program->m_Attribute : 0;
         // DX12 constructs a replacement first, preserving the active program on a failed reload.
         if (GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX)
         {
-            DestroyProgram((Program*) program);
+            DestroyProgram((Program*)program);
         }
 
         bool result = g_functions.m_ReloadProgram(context, program, ddf, error_buffer, error_buffer_size);
         GraphicsContext* gc = (GraphicsContext*) context;
         ((Program*) program)->m_Version = ++gc->m_ProgramVersion;
+        if (result)
+        {
+            DeleteVisibleInstanceProgram(context, visible_program);
+            CreateVisibleInstanceProgram(program, ddf);
+            // Recreate a previously requested companion during shader reload.
+            if (companion_requested)
+            {
+                LoadVisibleInstanceProgram(context, program, world_attribute);
+            }
+        }
+        else
+        {
+            ((Program*)program)->m_VisibleInstanceProgram = visible_program;
+        }
+
         return result;
     }
 
@@ -3718,6 +3859,16 @@ namespace dmGraphics
         g_functions.m_DisableUniformBuffer(context, uniform_buffer);
     }
 
+    HUniformBuffer GetBoundUniformBuffer(HContext context, uint32_t set, uint32_t binding)
+    {
+        if (!g_functions.m_GetBoundUniformBuffer || set >= MAX_SET_COUNT || binding >= MAX_BINDINGS_PER_SET_COUNT)
+        {
+            return 0;
+        }
+
+        return g_functions.m_GetBoundUniformBuffer(context, set, binding);
+    }
+
     HStorageBuffer NewStorageBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         // Some backends expose storage buffers as 32-bit raw buffer elements, so
@@ -3771,6 +3922,28 @@ namespace dmGraphics
         }
     }
 
+    bool TrySetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        if (!storage_buffer || !data || size == 0 || ((offset | size) & 3) != 0)
+        {
+            return false;
+        }
+
+        const uint32_t buffer_size = GetStorageBufferSize(context, storage_buffer);
+        if (offset > buffer_size || size > buffer_size - offset)
+        {
+            return false;
+        }
+
+        if (g_functions.m_TrySetStorageBufferSubData)
+        {
+            return g_functions.m_TrySetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        }
+
+        g_functions.m_SetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        return true;
+    }
+
     uint32_t GetStorageBufferSize(HContext context, HStorageBuffer storage_buffer)
     {
         return g_functions.m_GetStorageBufferSize(context, storage_buffer);
@@ -3789,6 +3962,57 @@ namespace dmGraphics
     void DisableStorageBuffer(HContext context, HStorageBuffer storage_buffer)
     {
         g_functions.m_DisableStorageBuffer(context, storage_buffer);
+    }
+
+    HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding)
+    {
+        if (!g_functions.m_GetBoundStorageBuffer || set >= MAX_SET_COUNT || binding >= MAX_BINDINGS_PER_SET_COUNT)
+        {
+            return 0;
+        }
+
+        return g_functions.m_GetBoundStorageBuffer(context, set, binding);
+    }
+
+    HVertexBuffer GetStorageBufferVertexView(HContext context, HStorageBuffer buffer)
+    {
+        return g_functions.m_GetStorageBufferVertexView ? g_functions.m_GetStorageBufferVertexView(context, buffer) : 0;
+    }
+
+    void DrawElementsIndirect(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+    {
+        g_functions.m_DrawElementsIndirect(context, primitive, index_type, indices, arguments, offset);
+    }
+
+    HAsyncBufferReadback RequestStorageBufferReadback(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size)
+    {
+        if (!g_functions.m_RequestStorageBufferReadback || size == 0 || ((offset | size) & 3) != 0)
+        {
+            return 0;
+        }
+
+        uint32_t buffer_size = GetStorageBufferSize(context, buffer);
+        if (offset > buffer_size || size > buffer_size - offset)
+        {
+            return 0;
+        }
+
+        return g_functions.m_RequestStorageBufferReadback(context, buffer, offset, size);
+    }
+
+    BufferReadbackStatus PollStorageBufferReadback(HAsyncBufferReadback request, void* data)
+    {
+        if (!request || !g_functions.m_PollStorageBufferReadback)
+        {
+            return BUFFER_READBACK_FAILED;
+        }
+
+        return g_functions.m_PollStorageBufferReadback(request, data);
+    }
+
+    void DeleteStorageBufferReadback(HAsyncBufferReadback request)
+    {
+        g_functions.m_DeleteStorageBufferReadback(request);
     }
 
 // TODO: Make graphics.cpp backend agnostic

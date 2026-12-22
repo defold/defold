@@ -46,9 +46,9 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
 
     //                                AABBGGRR
     private static int pixelWhite = 0xFF332211;
-    private static int pixelRed   = 0xFF000011;
+    private static int pixelRed = 0xFF000011;
     private static int pixelGreen = 0xFF002200;
-    private static int pixelBlue  = 0xFF330000;
+    private static int pixelBlue = 0xFF330000;
 
     @Before
     public void setUp() throws Exception {
@@ -64,8 +64,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
     // |G|B|  G= Green
     // +---+  B= Blue
     //
-    static BufferedImage createFlipTestImage()
-    {
+    static BufferedImage createFlipTestImage() {
         BufferedImage srcImage = new BufferedImage(2, 2, BufferedImage.TYPE_4BYTE_ABGR);
         srcImage.setRGB(0, 0, pixelWhite);
         srcImage.setRGB(1, 0, pixelRed);
@@ -74,8 +73,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         return srcImage;
     }
 
-    static TextureProfile createASTCTextureProfile(TextureFormat textureFormat, boolean mipmaps, int maxTextureSize)
-    {
+    static TextureProfile createASTCTextureProfile(TextureFormat textureFormat, boolean mipmaps, int maxTextureSize) {
         TextureFormatAlternative.Builder textureFormatAlt = TextureFormatAlternative.newBuilder();
         textureFormatAlt.setFormat(textureFormat);
         textureFormatAlt.setCompressionType(Graphics.TextureImage.CompressionType.COMPRESSION_TYPE_ASTC);
@@ -94,8 +92,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         return textureProfile.build();
     }
 
-    static TextureProfile createHDRTextureProfile(TextureFormat textureFormat, boolean mipmaps, int maxTextureSize)
-    {
+    static TextureProfile createHDRTextureProfile(TextureFormat textureFormat, boolean mipmaps, int maxTextureSize) {
         TextureFormatAlternative.Builder textureFormatAlt = TextureFormatAlternative.newBuilder();
         textureFormatAlt.setFormat(textureFormat);
         textureFormatAlt.setCompressionType(Graphics.TextureImage.CompressionType.COMPRESSION_TYPE_DEFAULT);
@@ -114,13 +111,11 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         return textureProfile.build();
     }
 
-    static float getFloat(byte[] data, int index)
-    {
+    static float getFloat(byte[] data, int index) {
         return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(index);
     }
 
-    static void assertASTCMip(Image image, TextureGenerator.GenerateResult result, TextureFormat textureFormat, int mipIndex, int offset, int width, int height)
-    {
+    static void assertASTCMip(Image image, TextureGenerator.GenerateResult result, TextureFormat textureFormat, int mipIndex, int offset, int width, int height) {
         int expectedSize = TextureCompressorASTC.getCompressedDataSize(textureFormat, width, height);
 
         assertEquals(offset, image.getMipMapOffset(mipIndex));
@@ -132,14 +127,13 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
     }
 
     // Asserts that the pixel at x and y is of a certain color.
-    static void assertPixel(Image image, byte[] data, int x, int y, int color)
-    {
+    static void assertPixel(Image image, byte[] data, int x, int y, int color) {
         int width = image.getWidth();
-        int offset = (width*y + x)*4;
-        assertEquals((byte) (color >> 16),  data[offset+0]); // B
-        assertEquals((byte) (color >> 8), data[offset+1]);  // G
-        assertEquals((byte) (color >> 0), data[offset+2]);  // R
-        assertEquals((byte) (color >> 24), data[offset+3]); // A
+        int offset = (width * y + x) * 4;
+        assertEquals((byte) (color >> 16), data[offset + 0]); // B
+        assertEquals((byte) (color >> 8), data[offset + 1]);  // G
+        assertEquals((byte) (color >> 0), data[offset + 2]);  // R
+        assertEquals((byte) (color >> 24), data[offset + 3]); // A
     }
 
     // Unreadable streams report a texture format error instead of dereferencing a null image.
@@ -168,12 +162,12 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
     @Test
     public void testMissingTextureCompressionSettings() throws IOException {
         for (String[] settings : new String[][] {
-                {"MISSING_COMPRESSOR", "BASISU_LOW", "Texture compressor 'MISSING_COMPRESSOR' not found."},
-                {"BasisU", "MISSING_PRESET", "Texture compressor preset 'MISSING_PRESET' not found."}}) {
+            {"MISSING_COMPRESSOR", "BASISU_LOW", "Texture compressor 'MISSING_COMPRESSOR' not found."},
+            {"BasisU", "MISSING_PRESET", "Texture compressor preset 'MISSING_PRESET' not found."}}) {
             TextureFormatAlternative.Builder format = TextureFormatAlternative.newBuilder()
-                    .setFormat(TextureFormat.TEXTURE_FORMAT_RGBA)
-                    .setCompressor(settings[0])
-                    .setCompressorPreset(settings[1]);
+                        .setFormat(TextureFormat.TEXTURE_FORMAT_RGBA)
+                        .setCompressor(settings[0])
+                        .setCompressorPreset(settings[1]);
             TextureProfile profile = TextureProfile.newBuilder()
                     .setName("Missing compression settings")
                     .addPlatforms(PlatformProfile.newBuilder()
@@ -193,14 +187,14 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
     @Test
     public void testRGBA() throws TextureGeneratorException, IOException {
         int[][] mipMaps = new int[][] {
-                { 128, 64 },
-                { 64,32 },
-                { 32,16 },
-                { 16,8 },
-                { 8,4 },
-                { 4,2 },
-                { 2,1 },
-                { 1,1 } };
+            { 128, 64 },
+            { 64, 32 },
+            { 32, 16 },
+            { 16, 8 },
+            { 8, 4 },
+            { 4, 2 },
+            { 2, 1 },
+            { 1, 1 } };
 
         TextureGenerator.GenerateResult result = TextureGenerator.generate(getClass().getResourceAsStream("128_64_rgba.png"));
 
@@ -324,15 +318,15 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
     @Test
     public void testMipMaps() throws TextureGeneratorException, IOException {
         int[][] mipMaps = new int[][] {
-                { 256, 256 },
-                { 128, 128 },
-                { 64, 64 },
-                { 32, 32 },
-                { 16, 16 },
-                { 8, 8 },
-                { 4, 4 },
-                { 2, 2 },
-                { 1, 1 } };
+            { 256, 256 },
+            { 128, 128 },
+            { 64, 64 },
+            { 32, 32 },
+            { 16, 16 },
+            { 8, 8 },
+            { 4, 4 },
+            { 2, 2 },
+            { 1, 1 } };
 
         TextureGenerator.GenerateResult result = TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"));
 
@@ -395,7 +389,6 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         assertEquals(8, TextureUtil.closestPOT(8));
         assertEquals(8, TextureUtil.closestPOT(9));
         assertEquals(8, TextureUtil.closestPOT(10));
-
     }
 
     @Test
@@ -461,14 +454,14 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         TextureGenerator.GenerateResult result = TextureGenerator.generate(srcImage, textureProfile.build(), true);
 
         assertEquals((byte) 32, result.imageDatas.get(0)[0]);
-        assertEquals((byte) 64,  result.imageDatas.get(0)[1]);
+        assertEquals((byte) 64, result.imageDatas.get(0)[1]);
         assertEquals((byte) 128, result.imageDatas.get(0)[2]);
         assertEquals((byte) 255, result.imageDatas.get(0)[3]);
     }
 
     @Test
     public void testNoPreMultipliedAlpha() throws TextureGeneratorException, IOException {
-    	BufferedImage srcImage = new BufferedImage(1, 1, BufferedImage.TYPE_4BYTE_ABGR);
+        BufferedImage srcImage = new BufferedImage(1, 1, BufferedImage.TYPE_4BYTE_ABGR);
         // full transparent white pixel
         int pixel = (0 << 24) | (255 << 16) | (255 << 8) | (255 << 0);
         srcImage.setRGB(0, 0, pixel);
@@ -495,11 +488,11 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         assertEquals((byte) 255, result.imageDatas.get(0)[0]);
         assertEquals((byte) 255, result.imageDatas.get(0)[1]);
         assertEquals((byte) 255, result.imageDatas.get(0)[2]);
-        assertEquals((byte) 0,   result.imageDatas.get(0)[3]);
+        assertEquals((byte) 0, result.imageDatas.get(0)[3]);
     }
 
     @Test
-        public void testTextureProfilesNoCompressionETC1() throws TextureGeneratorException, IOException {
+    public void testTextureProfilesNoCompressionETC1() throws TextureGeneratorException, IOException {
         // Create a texture profile with texture compression
         TextureProfile.Builder textureProfile = TextureProfile.newBuilder();
         PlatformProfile.Builder platformProfile = PlatformProfile.newBuilder();
@@ -874,8 +867,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
 
         // If input has less channels than target format (and is uncompressed) pick the format with equal components to not waste memory.
         assertEquals(TextureFormat.TEXTURE_FORMAT_LUMINANCE, result.textureImage.getAlternatives(0).getFormat());
-        assertEquals(128*64*1, result.imageDatas.get(0).length);
-
+        assertEquals(128 * 64 * 1, result.imageDatas.get(0).length);
     }
 
     @Test
@@ -901,8 +893,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
 
         // If input has more channels than target format (and is uncompressed) discard channels.
         assertEquals(TextureFormat.TEXTURE_FORMAT_LUMINANCE, result.textureImage.getAlternatives(0).getFormat());
-        assertEquals(128*64*1, result.imageDatas.get(0).length);
-
+        assertEquals(128 * 64 * 1, result.imageDatas.get(0).length);
     }
 
     @Test
@@ -931,10 +922,10 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
 
         // If input has more channels than target format (and is uncompressed) discard channels.
         assertEquals(TextureFormat.TEXTURE_FORMAT_RGB_16BPP, result.textureImage.getAlternatives(0).getFormat());
-        assertEquals(128*64*2, result.imageDatas.get(0).length);
+        assertEquals(128 * 64 * 2, result.imageDatas.get(0).length);
 
         assertEquals(TextureFormat.TEXTURE_FORMAT_RGBA_16BPP, result.textureImage.getAlternatives(1).getFormat());
-        assertEquals(128*64*2, result.imageDatas.get(1).length);
+        assertEquals(128 * 64 * 2, result.imageDatas.get(1).length);
     }
 
     @Test
@@ -966,8 +957,8 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         TextureGenerator.GenerateResult result = TextureGenerator.generate(getClass().getResourceAsStream("128_64_rgba.png"), textureProfile.build(), false);
 
         assertEquals(TextureFormat.TEXTURE_FORMAT_LUMINANCE, result.textureImage.getAlternatives(0).getFormat());
-        assertEquals(128*64, result.textureImage.getAlternatives(0).getDataSize());
+        assertEquals(128 * 64, result.textureImage.getAlternatives(0).getDataSize());
         assertEquals(TextureFormat.TEXTURE_FORMAT_RGB, result.textureImage.getAlternatives(1).getFormat());
-        assertEquals(128*64*3, result.textureImage.getAlternatives(1).getDataSize());
+        assertEquals(128 * 64 * 3, result.textureImage.getAlternatives(1).getDataSize());
     }
 }

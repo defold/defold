@@ -21,37 +21,36 @@ import com.dynamo.bob.plugin.PluginScanner;
 
 public class ResourceEncryption {
 
-	private static class DefaultResourceEncryption extends ResourceEncryptionPlugin {
-		private final byte[] KEY = "aQj8CScgNP4VsfXK".getBytes();
-	
-		@Override
-		public byte[] encrypt(byte[] resource) throws Exception {
-			return Crypt.encryptCTR(resource, KEY);
-		}
-	}
+    private static class DefaultResourceEncryption extends ResourceEncryptionPlugin {
+        private final byte[] KEY = "aQj8CScgNP4VsfXK".getBytes();
 
-	private static ResourceEncryptionPlugin encryptionPlugin;
+        @Override
+        public byte[] encrypt(byte[] resource) throws Exception {
+            return Crypt.encryptCTR(resource, KEY);
+        }
+    }
 
-	private static DefaultResourceEncryption defaultEncryption = new DefaultResourceEncryption();
+    private static ResourceEncryptionPlugin encryptionPlugin;
 
-	/**
-	 * Encrypt a resource
-	 * @param resource Bytes of resource data to encrypt
-	 * @return Bytes of encrypted resource data
-	 */
-	public static byte[] encrypt(byte[] resource) throws CompileExceptionError {
-		try {
-			ResourceEncryptionPlugin encryptionPlugin = PluginScanner.getOrCreatePlugin("com.dynamo.bob.archive", ResourceEncryptionPlugin.class);
-				
-			// default or custom encryption
-			encryptionPlugin = encryptionPlugin == null ? defaultEncryption : encryptionPlugin;
+    private static DefaultResourceEncryption defaultEncryption = new DefaultResourceEncryption();
 
-			// do the encryption
-			return encryptionPlugin.encrypt(resource);
-		}
-		catch (Exception e) {
-			e.printStackTrace();
-			throw new CompileExceptionError("Unable to encrypt resource", e);
-		}
-	}
+    /**
+     * Encrypt a resource
+     * @param resource Bytes of resource data to encrypt
+     * @return Bytes of encrypted resource data
+     */
+    public static byte[] encrypt(byte[] resource) throws CompileExceptionError {
+        try {
+            ResourceEncryptionPlugin encryptionPlugin = PluginScanner.getOrCreatePlugin("com.dynamo.bob.archive", ResourceEncryptionPlugin.class);
+
+            // default or custom encryption
+            encryptionPlugin = encryptionPlugin == null ? defaultEncryption : encryptionPlugin;
+
+            // do the encryption
+            return encryptionPlugin.encrypt(resource);
+        } catch (Exception e) {
+            e.printStackTrace();
+            throw new CompileExceptionError("Unable to encrypt resource", e);
+        }
+    }
 }

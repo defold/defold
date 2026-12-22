@@ -109,8 +109,7 @@ public abstract class LuaBuilder extends Builder {
             for (ILuaPreprocessor luaPreprocessor : luaPreprocessors) {
                 try {
                     script = luaPreprocessor.preprocess(script, path, variant);
-                }
-                catch (Exception e) {
+                } catch (Exception e) {
                     throw new CompileExceptionError(resource, 0, "Unable to run Lua preprocessor", e);
                 }
             }
@@ -179,6 +178,7 @@ public abstract class LuaBuilder extends Builder {
         BasicFileAttributes attr = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
         return attr.size();
     }
+
     private void writeToFile(File f, byte[] b) throws CompileExceptionError, IOException {
         InputStream in = new ByteArrayInputStream(b);
         FileUtils.copyInputStreamToFile(in, f);
@@ -191,8 +191,7 @@ public abstract class LuaBuilder extends Builder {
                     throw new CompileExceptionError(String.format("File '%s' is not of the expected size", f.getPath()));
                 }
             }
-        }
-        catch (java.lang.InterruptedException e) {
+        } catch (java.lang.InterruptedException e) {
             e.printStackTrace();
         }
     }
@@ -276,8 +275,7 @@ public abstract class LuaBuilder extends Builder {
             outputFile.delete();
             inputFile.delete();
             return tmp;
-        }
-        finally {
+        } finally {
             IOUtils.closeQuietly(fo);
             IOUtils.closeQuietly(rdr);
         }
@@ -293,7 +291,7 @@ public abstract class LuaBuilder extends Builder {
     }
 
     /* We currently prefer source code over plain lua byte code due to the smaller size
-    public byte[] constructLuaBytecode(Task task, String luacExe, String source) throws IOException, CompileExceptionError {
+       public byte[] constructLuaBytecode(Task task, String luacExe, String source) throws IOException, CompileExceptionError {
         File outputFile = project.createTempFile("script", ".raw");
         File inputFile = project.createTempFile("script", ".lua");
 
@@ -317,9 +315,9 @@ public abstract class LuaBuilder extends Builder {
 
         // read length of tmp chunkname
         final int tmpChunkNameLength = bytecode[LUAC_HEADERSIZE]
-            + (bytecode[LUAC_HEADERSIZE + 1] << 8)
-            + (bytecode[LUAC_HEADERSIZE + 2] << 16)
-            + (bytecode[LUAC_HEADERSIZE + 3] << 24);
+     + (bytecode[LUAC_HEADERSIZE + 1] << 8)
+     + (bytecode[LUAC_HEADERSIZE + 2] << 16)
+     + (bytecode[LUAC_HEADERSIZE + 3] << 24);
 
         // the new chunkname, created from the original filename
         final String chunkName = getChunkName(task);
@@ -345,8 +343,8 @@ public abstract class LuaBuilder extends Builder {
         bytecode = baos.toByteArray();
         baos.close();
         return bytecode;
-    }
-    */
+       }
+     */
 
     public byte[] constructLuaJITBytecode(Task task, String source, boolean gen32bit) throws IOException, CompileExceptionError {
 
@@ -354,11 +352,11 @@ public abstract class LuaBuilder extends Builder {
         File inputFile = project.createTempFile("script", ".lua");
 
         // -b = generate bytecode
-        // 
+        //
         // -W = Generate 32 bit (non-GC64) bytecode.
         // -X = Generate 64 bit (GC64) bytecode.
         // -d = Generate bytecode in deterministic manner.
-        // 
+        //
         // -F = supply the correct chunk name (the original source file)
         //      The chunk name is prefixed with @ so that the last 60
         //      characters of the name are shown. See implementation of
@@ -375,7 +373,8 @@ public abstract class LuaBuilder extends Builder {
         options.add("-d");
         options.add("-g");
         options.add(gen32bit ? "-W" : "-X");
-        options.add("-F"); options.add(task.input(0).getPath());
+        options.add("-F");
+        options.add(task.input(0).getPath());
         options.add(inputFile.getAbsolutePath());
         options.add(outputFile.getAbsolutePath());
 
@@ -385,14 +384,13 @@ public abstract class LuaBuilder extends Builder {
         return constructBytecode(task, source, inputFile, outputFile, options, env);
     }
 
-    public byte[] constructBytecodeDelta(byte[] bytecode64, byte[] bytecode32) throws CompileExceptionError
-    {
+    public byte[] constructBytecodeDelta(byte[] bytecode64, byte[] bytecode32) throws CompileExceptionError {
         // expect same length on 32 and 64 bit bytecode if storing a delta
         if (bytecode32.length != bytecode64.length) {
             throw new CompileExceptionError("Byte code length mismatch");
         }
 
-       /**
+        /**
          * Calculate the difference/delta between the 64-bit and 32-bit
          * bytecode.
          * The delta is stored together with the 64-bit bytecode and when
@@ -413,11 +411,11 @@ public abstract class LuaBuilder extends Builder {
          */
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         int i = 0;
-        while(i < bytecode32.length) {
+        while (i < bytecode32.length) {
             // find sequences of consecutive bytes that differ
             // max 255 at a time
             int count = 0;
-            while(count < 255 && (i + count) < bytecode32.length) {
+            while (count < 255 && (i + count) < bytecode32.length) {
                 if (bytecode32[i + count] == bytecode64[i + count]) {
                     break;
                 }
@@ -448,8 +446,7 @@ public abstract class LuaBuilder extends Builder {
                 // write consecutive bytes that differ
                 bos.write(bytecode32, i, count);
                 i += count;
-            }
-            else {
+            } else {
                 i += 1;
             }
         }
@@ -491,8 +488,7 @@ public abstract class LuaBuilder extends Builder {
         for (ILuaObfuscator luaObfuscator : luaObfuscators) {
             try {
                 script = luaObfuscator.obfuscate(script, sourcePath, variant);
-            }
-            catch (Exception e) {
+            } catch (Exception e) {
                 throw new CompileExceptionError(sourceResource, 0, "Unable to run Lua obfuscator", e);
             }
         }
@@ -517,16 +513,14 @@ public abstract class LuaBuilder extends Builder {
         else if (useUncompressedLuaSource) {
             constructLuaJITBytecode(task, script, false);
             srcBuilder.setScript(ByteString.copyFrom(script.getBytes()));
-        }
-        else {
+        } else {
             boolean useLuaBytecodeDelta = this.project.option("use-lua-bytecode-delta", "false").equals("true");
 
             // We may have multiple archs with same bitness
             boolean needs32bit = false;
             boolean needs64bit = false;
             List<Platform> architectures = project.getArchitectures();
-            for (Platform platform : architectures)
-            {
+            for (Platform platform : architectures) {
                 if (platform.is64bit())
                     needs64bit = true;
                 else
@@ -540,22 +534,19 @@ public abstract class LuaBuilder extends Builder {
             if (needs64bit)
                 bytecode64 = constructLuaJITBytecode(task, script, false);
 
-            if ( needs32bit ^ needs64bit ) { // if only one of them is set
+            if (needs32bit ^ needs64bit) {   // if only one of them is set
                 if (needs64bit) {
                     srcBuilder.setBytecode(ByteString.copyFrom(bytecode64));
                     logger.fine("Writing 64-bit bytecode without delta for %s", task.input(0).getPath());
-                }
-                else {
+                } else {
                     srcBuilder.setBytecode(ByteString.copyFrom(bytecode32));
                     logger.fine("Writing 32-bit bytecode without delta for %s", task.input(0).getPath());
                 }
-            }
-            else if (!useLuaBytecodeDelta) {
+            } else if (!useLuaBytecodeDelta) {
                 logger.fine("Writing 32 and 64-bit bytecode for %s", task.input(0).getPath());
                 srcBuilder.setBytecode32(ByteString.copyFrom(bytecode32));
                 srcBuilder.setBytecode64(ByteString.copyFrom(bytecode64));
-            }
-            else {
+            } else {
                 byte[] delta = constructBytecodeDelta(bytecode32, bytecode64);
                 srcBuilder.setDelta(ByteString.copyFrom(delta));
 
@@ -582,75 +573,75 @@ public abstract class LuaBuilder extends Builder {
                     entryBuilder.setKey(property.name());
                     entryBuilder.setId(MurmurHash.hash64(property.name()));
                     switch (property.type()) {
-                    case PROPERTY_TYPE_NUMBER:
-                        entryBuilder.setIndex(builder.getFloatValuesCount());
-                        builder.addFloatValues(((Double)property.value()).floatValue());
-                        builder.addNumberEntries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_HASH:
-                        String value = (String)property.value();
-                        if (PropertiesUtil.isResourceProperty(project, property.type(), value)) {
-                            value = PropertiesUtil.transformResourcePropertyValue(resource, value);
-                            propertyResources.add(value);
-                        }
-                        entryBuilder.setIndex(builder.getHashValuesCount());
-                        builder.addHashValues(MurmurHash.hash64(value));
-                        builder.addHashEntries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_URL:
-                        entryBuilder.setIndex(builder.getStringValuesCount());
-                        builder.addStringValues((String)property.value());
-                        builder.addUrlEntries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_TEXT:
-                        String text = (String)property.value();
-                        entryBuilder.setIndex(builder.getStringValuesCount());
-                        entryBuilder.setValueLength(text.getBytes(StandardCharsets.UTF_8).length);
-                        builder.addStringValues(text);
-                        builder.addTextEntries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_VECTOR3:
-                        entryBuilder.setIndex(builder.getFloatValuesCount());
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
-                        Vector3d v3 = (Vector3d)property.value();
-                        builder.addFloatValues((float)v3.getX());
-                        builder.addFloatValues((float)v3.getY());
-                        builder.addFloatValues((float)v3.getZ());
-                        builder.addVector3Entries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_VECTOR4:
-                        entryBuilder.setIndex(builder.getFloatValuesCount());
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".w"));
-                        Vector4d v4 = (Vector4d) property.value();
-                        builder.addFloatValues((float)v4.getX());
-                        builder.addFloatValues((float)v4.getY());
-                        builder.addFloatValues((float)v4.getZ());
-                        builder.addFloatValues((float)v4.getW());
-                        builder.addVector4Entries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_QUAT:
-                        entryBuilder.setIndex(builder.getFloatValuesCount());
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
-                        entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".w"));
-                        Quat4d q = (Quat4d) property.value();
-                        builder.addFloatValues((float)q.getX());
-                        builder.addFloatValues((float)q.getY());
-                        builder.addFloatValues((float)q.getZ());
-                        builder.addFloatValues((float)q.getW());
-                        builder.addQuatEntries(entryBuilder);
-                        break;
-                    case PROPERTY_TYPE_BOOLEAN:
-                        entryBuilder.setIndex(builder.getFloatValuesCount());
-                        builder.addFloatValues(((Boolean) property.value()) ? 1.0f : 0.0f);
-                        builder.addBoolEntries(entryBuilder);
-                        break;
+                        case PROPERTY_TYPE_NUMBER:
+                            entryBuilder.setIndex(builder.getFloatValuesCount());
+                            builder.addFloatValues(((Double) property.value()).floatValue());
+                            builder.addNumberEntries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_HASH:
+                            String value = (String) property.value();
+                            if (PropertiesUtil.isResourceProperty(project, property.type(), value)) {
+                                value = PropertiesUtil.transformResourcePropertyValue(resource, value);
+                                propertyResources.add(value);
+                            }
+                            entryBuilder.setIndex(builder.getHashValuesCount());
+                            builder.addHashValues(MurmurHash.hash64(value));
+                            builder.addHashEntries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_URL:
+                            entryBuilder.setIndex(builder.getStringValuesCount());
+                            builder.addStringValues((String) property.value());
+                            builder.addUrlEntries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_TEXT:
+                            String text = (String) property.value();
+                            entryBuilder.setIndex(builder.getStringValuesCount());
+                            entryBuilder.setValueLength(text.getBytes(StandardCharsets.UTF_8).length);
+                            builder.addStringValues(text);
+                            builder.addTextEntries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_VECTOR3:
+                            entryBuilder.setIndex(builder.getFloatValuesCount());
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
+                            Vector3d v3 = (Vector3d) property.value();
+                            builder.addFloatValues((float) v3.getX());
+                            builder.addFloatValues((float) v3.getY());
+                            builder.addFloatValues((float) v3.getZ());
+                            builder.addVector3Entries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_VECTOR4:
+                            entryBuilder.setIndex(builder.getFloatValuesCount());
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".w"));
+                            Vector4d v4 = (Vector4d) property.value();
+                            builder.addFloatValues((float) v4.getX());
+                            builder.addFloatValues((float) v4.getY());
+                            builder.addFloatValues((float) v4.getZ());
+                            builder.addFloatValues((float) v4.getW());
+                            builder.addVector4Entries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_QUAT:
+                            entryBuilder.setIndex(builder.getFloatValuesCount());
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".x"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".y"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".z"));
+                            entryBuilder.addElementIds(MurmurHash.hash64(property.name() + ".w"));
+                            Quat4d q = (Quat4d) property.value();
+                            builder.addFloatValues((float) q.getX());
+                            builder.addFloatValues((float) q.getY());
+                            builder.addFloatValues((float) q.getZ());
+                            builder.addFloatValues((float) q.getW());
+                            builder.addQuatEntries(entryBuilder);
+                            break;
+                        case PROPERTY_TYPE_BOOLEAN:
+                            entryBuilder.setIndex(builder.getFloatValuesCount());
+                            builder.addFloatValues(((Boolean) property.value()) ? 1.0f : 0.0f);
+                            builder.addBoolEntries(entryBuilder);
+                            break;
                     }
                 } else if (property.status() == Status.INVALID_ARGS) {
                     throw new CompileExceptionError(resource, property.startLine() + 1, "go.property takes a string and a value as arguments. The value must have the type number, boolean, hash, string, msg.url, vmath.vector3, vmath.vector4, vmath.quat, or resource.*.");

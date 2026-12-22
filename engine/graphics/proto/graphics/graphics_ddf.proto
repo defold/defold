@@ -514,4 +514,15 @@ message ShaderDesc
     optional string vertex_program       = 4;
     optional string fragment_program     = 5;
     optional string compute_program      = 6;
+    // Bob packages this optional compiled ShaderDesc with the shared shader
+    // resource, so materials using that resource do not each carry a copy.
+    // Both programs use the same material; the variant fetches world matrices
+    // by visible ID from a storage buffer. Compute can write 4-byte IDs
+    // instead of 64-byte matrices. Bytes defer decoding and GPU program creation
+    // until a compatible material is initialized or reloaded.
+    optional bytes visible_instance_program = 7;
+    // Hash of the original matrix input, including custom names. Only use the
+    // variant if this is the material's instanced world matrix. Otherwise
+    // compute writes matrices and the draw uses the original program.
+    optional uint64 visible_instance_attribute = 8;
 }

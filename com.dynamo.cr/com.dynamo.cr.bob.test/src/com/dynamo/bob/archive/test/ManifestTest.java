@@ -90,19 +90,19 @@ public class ManifestTest {
 
         private String[][] createResources() {
             String[][] resources = {
-                    { "/main/main.collectionc", "1" },
-                    { "/main/main.goc", "2" },
-                    { "/main/main.scriptc", "3" },
-                    { "/main/level1.collectionproxyc", "4" },
-                    { "/main/level1.collectionc", "5" },
-                    { "/main/level1.goc", "5" },
-                    { "/main/level1.scriptc", "6" },
-                    { "/main/level2.collectionproxyc", "7" },
-                    { "/main/level2.collectionc", "8" },
-                    { "/main/level2.goc", "9" },
-                    { "/main/level2.soundc", "10" },
-                    { "/main/shared_go.goc", "11" },
-                    { "/main/shared_go.scriptc", "12" }
+                { "/main/main.collectionc", "1" },
+                { "/main/main.goc", "2" },
+                { "/main/main.scriptc", "3" },
+                { "/main/level1.collectionproxyc", "4" },
+                { "/main/level1.collectionc", "5" },
+                { "/main/level1.goc", "5" },
+                { "/main/level1.scriptc", "6" },
+                { "/main/level2.collectionproxyc", "7" },
+                { "/main/level2.collectionc", "8" },
+                { "/main/level2.goc", "9" },
+                { "/main/level2.soundc", "10" },
+                { "/main/shared_go.goc", "11" },
+                { "/main/shared_go.scriptc", "12" }
             };
 
             return resources;

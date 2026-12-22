@@ -66,7 +66,8 @@ public class TileSetc {
 
     public void compile(File inFile, File outFile) throws IOException, CompileExceptionError {
 
-        try (Reader reader = new BufferedReader(new FileReader(inFile)); OutputStream output = new BufferedOutputStream(new FileOutputStream(outFile))) {
+        try (Reader reader = new BufferedReader(new FileReader(inFile));
+        OutputStream output = new BufferedOutputStream(new FileOutputStream(outFile))) {
             TileSet.Builder builder = TileSet.newBuilder();
             TextFormat.merge(reader, builder);
             TileSet tileSet = builder.build();
@@ -86,7 +87,7 @@ public class TileSetc {
             if (image != null
                     && collisionImage != null
                     && (image.getWidth() != collisionImage.getWidth() || image.getHeight() != collisionImage
-                    .getHeight())) {
+                        .getHeight())) {
                 throw new RuntimeException("Image dimensions differ");
             }
             String compiledImageName = imagePath;
@@ -95,8 +96,8 @@ public class TileSetc {
             TextureSetResult result = TileSetGenerator.generate(tileSet, image, collisionImage);
             TextureSet.Builder textureSetBuilder = result.builder;
             textureSetBuilder.setTexture(compiledImageName)
-                    .setTileWidth(tileSet.getTileWidth())
-                    .setTileHeight(tileSet.getTileHeight());
+                .setTileWidth(tileSet.getTileWidth())
+                .setTileHeight(tileSet.getTileHeight());
             textureSetBuilder.build().writeTo(output);
         }
     }
@@ -130,5 +131,4 @@ public class TileSetc {
         TileSetc tileSetC = new TileSetc(contentRoot);
         tileSetC.compile(inFile, outFile);
     }
-
 }

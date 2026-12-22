@@ -60,6 +60,7 @@ enum CaptureRectangle
     RECT_FACE_BACK,
     RECT_FACE_COMPARE_FRONT,
     RECT_FACE_COMPARE_BACK,
+    RECT_FULLSCREEN_WHITE,
     RECT_OP_FIRST,
 };
 
@@ -270,6 +271,7 @@ static const CaptureRectangleData CAPTURE_RECTANGLES[] = {
     { 144, 32, 224, 112, 0, 32, 191, 223, true },
     { 32, 144, 112, 224, 0, 223, 32, 191, false },
     { 144, 144, 224, 224, 0, 32, 191, 96, true },
+    { 0, 0, CAPTURE_SIZE, CAPTURE_SIZE, 0, 255, 255, 255, false },
     { 24, 24, 72, 72, 0, 32, 191, 96, false },
     { 96, 24, 144, 72, 0, 32, 191, 96, false },
     { 168, 24, 216, 72, 0, 32, 191, 96, false },
@@ -1382,12 +1384,48 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     return valid;
 }
 
+// Enabling scissoring before the first SetScissor() must leave the entire DX12 backbuffer drawable.
+static bool CheckDX12DefaultBackbufferScissor(HContext context, const CaptureResources& backbuffer)
+{
+    // Windows display scaling can make the backbuffer larger than the offscreen capture.
+    const uint32_t width = GetWindowWidth(context);
+    const uint32_t height = GetWindowHeight(context);
+    RenderCapture(context, backbuffer, "clear");
+    SetViewport(context, 0, 0, width, height);
+    EnableState(context, STATE_SCISSOR_TEST);
+    DrawRectangle(context, RECT_FULLSCREEN_WHITE);
+    DisableState(context, STATE_SCISSOR_TEST);
+
+    dmArray<uint8_t> pixels;
+    pixels.SetCapacity(width * height * 4);
+    pixels.SetSize(pixels.Capacity());
+    memset(pixels.Begin(), 0, pixels.Size());
+    ReadPixels(context, 0, 0, width, height, pixels.Begin(), pixels.Size());
+    for (uint32_t i = 0; i < pixels.Size(); i += 4)
+    {
+        const uint8_t* pixel = pixels.Begin() + i;
+        if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 || pixel[3] != 255)
+        {
+            dmLogError("Expected white at (%u, %u) with the default DX12 backbuffer scissor, got RGBA (%u, %u, %u, %u).",
+                       (i / 4) % width, (i / 4) / width, pixel[2], pixel[1], pixel[0], pixel[3]);
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // Verifies optional backbuffer readback, including unchanged output when the
 // surface lacks copy-source support.
 static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& resources)
 {
     CaptureResources backbuffer = resources;
     backbuffer.m_Target = 0;
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_DIRECTX && !CheckDX12DefaultBackbufferScissor(context, backbuffer))
+    {
+        return false;
+    }
+
     RenderCapture(context, backbuffer, "triangle");
     if (IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
         return CheckReadPixelsRegions(context, CAPTURE_SIZE, CAPTURE_SIZE, 0);

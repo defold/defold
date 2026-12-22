@@ -24,6 +24,10 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import com.dynamo.bob.*;
 import com.dynamo.bob.fs.DefaultFileSystem;
@@ -37,9 +41,10 @@ import com.dynamo.bob.pipeline.shader.ShaderCompilePipeline;
 import com.dynamo.bob.pipeline.shader.ShaderCompilePipelineLegacy;
 import com.dynamo.bob.pipeline.shader.SPIRVReflector;
 
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 
-@BuilderParams(name="ShaderProgram", inExts= {".shbundle", ".shbundlec"}, outExt=".spc",
+@BuilderParams(name = "ShaderProgram", inExts = {".shbundle", ".shbundlec"}, outExt = ".spc",
         // See configurePreBuildProjectOptions in Project.java
         paramsForSignature = {
             "platform", "architectures", ShaderCompilers.SHADER_ADAPTERS_OPTION,
@@ -48,6 +53,15 @@ import com.dynamo.graphics.proto.Graphics.ShaderDesc;
             "output-glsl430", "exclude-gles-sm100"
         })
 public class ShaderProgramBuilder extends Builder {
+
+    // The shader author defines DM_USE_INSTANCE_TRANSFORM_BUFFER to opt in to fetching
+    // world matrices by visible instance ID. Bob and the editor define
+    // DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER only when compiling that variant.
+    // See "GPU model culling" in engine/docs/RENDERER_FRAME.md for a GLSL example and fallback rules.
+    private static final Pattern VISIBLE_INSTANCE_DEFINE = Pattern.compile(
+            "(?m)^\\h*#\\h*define\\h+DM_USE_INSTANCE_TRANSFORM_BUFFER(?:\\h|$)");
+    private static final String VISIBLE_INSTANCE_VARIANT_DEFINE = "DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER=1";
+    private static final int VISIBLE_INSTANCE_DESCRIPTOR_SET = 3;
 
     static public class ShaderBuildResult {
         public ShaderDesc.Shader.Builder shaderBuilder;
@@ -67,13 +81,17 @@ public class ShaderProgramBuilder extends Builder {
         public String[]   buildWarnings;
     }
 
+    private record VisibleInstanceProgram(ShaderDesc shaderDesc, long attributeNameHash) {
+    }
+
     static public class ShaderCompileResult {
         public ArrayList<ShaderBuildResult> shaderBuildResults;
         public ArrayList<SPIRVReflector>    reflectors = new ArrayList<>();
         public byte[]                       hlslRootSignature;
-        public String                       vertexProgram;
-        public String                       fragmentProgram;
-        public String                       computeProgram;
+        public String vertexProgram;
+        public String fragmentProgram;
+        public String computeProgram;
+        private VisibleInstanceProgram visibleInstanceProgram;
 
         public void setShaderSourcePaths(ArrayList<ShaderCompilePipeline.ShaderModuleDesc> shaderModules) {
             for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
@@ -97,8 +115,8 @@ public class ShaderProgramBuilder extends Builder {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input);
+                    .setName(params.name())
+                    .addInput(input);
 
         ShaderProgramBuilderBundle.ModuleBundle modules = ShaderProgramBuilderBundle.ModuleBundle.load(input);
         for (String path : modules.getModules()) {
@@ -151,7 +169,7 @@ public class ShaderProgramBuilder extends Builder {
 
         String platform = this.project.getPlatformStrings()[0];
         Platform platformKey = Platform.get(platform);
-        if(platformKey == null) {
+        if (platformKey == null) {
             throw new CompileExceptionError("Unknown platform for shader program '" + resourceOutputPath + "'': " + platform);
         }
 
@@ -201,8 +219,8 @@ public class ShaderProgramBuilder extends Builder {
             addUniqueShaderLanguage(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
         }
 
-        IShaderCompiler shaderCompiler              = project.getShaderCompiler(platformKey);
-        ShaderCompileResult shaderCompilerResult    = shaderCompiler.compile(this.modulesDescs, resourceOutputPath, compileOptions);
+        IShaderCompiler shaderCompiler = project.getShaderCompiler(platformKey);
+        ShaderCompileResult shaderCompilerResult = shaderCompiler.compile(this.modulesDescs, resourceOutputPath, compileOptions);
         ShaderDescBuildResult shaderDescBuildResult = buildResultsToShaderDescBuildResults(shaderCompilerResult);
 
         handleShaderDescBuildResult(shaderDescBuildResult, resourceOutputPath);
@@ -216,12 +234,19 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     private boolean getOutputSpirvFlag() { return getOutputShaderFlag("output-spirv"); }
+
     private boolean getOutputHlslFlag() { return getOutputShaderFlag("output-hlsl"); }
+
     private boolean getOutputWGSLFlag() { return getOutputShaderFlag("output-wgsl"); }
+
     private boolean getOutputMSLFlag() { return getOutputShaderFlag("output-msl"); }
+
     private boolean getOutputGLSLFlag() { return getOutputShaderFlag("output-glsl"); }
+
     private boolean getOutputGLSLESFlag(int version) { return getOutputShaderFlag("output-glsles" + version); }
+
     private boolean getOutputGLSLFlag(int version) { return getOutputShaderFlag("output-glsl" + version); }
+
     private boolean getExcludeGlesSm100Flag() { return getOutputShaderFlag("exclude-gles-sm100"); }
 
     static public ShaderDescBuildResult buildResultsToShaderDescBuildResults(ShaderCompileResult shaderCompileresult) throws CompileExceptionError {
@@ -253,6 +278,14 @@ public class ShaderProgramBuilder extends Builder {
             shaderDescBuilder.setComputeProgram(shaderCompileresult.computeProgram);
         }
 
+        // The renderer switches programs without rebuilding the material. Check the
+        // bindings after merging the stages, since both can use the same resources.
+        VisibleInstanceProgram variant = shaderCompileresult.visibleInstanceProgram;
+        if (variant != null
+                && hasCompatibleBindings(shaderDescBuilder.getReflection(), variant.shaderDesc().getReflection())) {
+            shaderDescBuilder.setVisibleInstanceProgram(variant.shaderDesc().toByteString());
+            shaderDescBuilder.setVisibleInstanceAttribute(variant.attributeNameHash());
+        }
         shaderDescBuildResult.shaderDesc = shaderDescBuilder.build();
 
         return shaderDescBuildResult;
@@ -260,7 +293,7 @@ public class ShaderProgramBuilder extends Builder {
 
     static private void handleShaderDescBuildResult(ShaderDescBuildResult result, String resourceOutputPath) throws CompileExceptionError {
         if (result.buildWarnings != null) {
-            for(String warningStr : result.buildWarnings) {
+            for (String warningStr : result.buildWarnings) {
                 System.err.println(warningStr);
             }
             throw new CompileExceptionError("Errors when producing output " + resourceOutputPath);
@@ -326,7 +359,7 @@ public class ShaderProgramBuilder extends Builder {
         throw new CompileExceptionError("Unsupported shader type " + type);
     }
 
-    static private ShaderDesc.ShaderDataType DataTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError{
+    static private ShaderDesc.ShaderDataType DataTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError {
         if (type.baseType == Shaderc.BaseType.BASE_TYPE_FP32) {
             if (type.vectorSize == 1) {
                 return ShaderDesc.ShaderDataType.SHADER_TYPE_FLOAT;
@@ -349,7 +382,7 @@ public class ShaderProgramBuilder extends Builder {
                     return ShaderDesc.ShaderDataType.SHADER_TYPE_VEC4;
                 }
             }
-        }  else if (type.baseType == Shaderc.BaseType.BASE_TYPE_INT32) {
+        } else if (type.baseType == Shaderc.BaseType.BASE_TYPE_INT32) {
             if (type.columnCount == 1) {
                 return ShaderDesc.ShaderDataType.SHADER_TYPE_INT;
             }
@@ -368,14 +401,14 @@ public class ShaderProgramBuilder extends Builder {
         errorMsg += "BaseType: " + type.baseType + "\n";
         errorMsg += "Columncount: " + type.columnCount + "\n";
         errorMsg += "DimensionType: " + type.dimensionType + "\n";
-        errorMsg += "ArraySize: " +  type.arraySize + "\n";
+        errorMsg += "ArraySize: " + type.arraySize + "\n";
         throw new CompileExceptionError("Unsupported shader type:\n" + errorMsg);
     }
 
     public static ShaderDesc.ShaderDataType resourceTypeToShaderDataType(Shaderc.ResourceType type) throws CompileExceptionError {
-        if (type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLED_IMAGE ||
-            type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLER ||
-            type.baseType == Shaderc.BaseType.BASE_TYPE_IMAGE) {
+        if (type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLED_IMAGE
+                || type.baseType == Shaderc.BaseType.BASE_TYPE_SAMPLER
+                || type.baseType == Shaderc.BaseType.BASE_TYPE_IMAGE) {
             return TextureToShaderDataType(type);
         } else {
             return DataTypeToShaderDataType(type);
@@ -471,12 +504,12 @@ public class ShaderProgramBuilder extends Builder {
     }
 
     static private void fillShaderReflectionBuilder(ShaderDesc.ShaderReflection.Builder builder, SPIRVReflector reflector) throws CompileExceptionError {
-        ArrayList<Shaderc.ShaderResource> inputs    = reflector.getInputs();
-        ArrayList<Shaderc.ShaderResource> outputs   = reflector.getOutputs();
-        ArrayList<Shaderc.ShaderResource> ubos      = reflector.getUBOs();
-        ArrayList<Shaderc.ShaderResource> ssbos     = reflector.getSsbos();
-        ArrayList<Shaderc.ShaderResource> textures  = reflector.getTextures();
-        ArrayList<Shaderc.ResourceTypeInfo> types   = reflector.getTypes();
+        ArrayList<Shaderc.ShaderResource> inputs = reflector.getInputs();
+        ArrayList<Shaderc.ShaderResource> outputs = reflector.getOutputs();
+        ArrayList<Shaderc.ShaderResource> ubos = reflector.getUBOs();
+        ArrayList<Shaderc.ShaderResource> ssbos = reflector.getSsbos();
+        ArrayList<Shaderc.ShaderResource> textures = reflector.getTextures();
+        ArrayList<Shaderc.ResourceTypeInfo> types = reflector.getTypes();
 
         int typeMemberOffset = builder.getTypesCount();
 
@@ -527,6 +560,323 @@ public class ShaderProgramBuilder extends Builder {
             }
 
             builder.addTypes(resourceTypeInfoBuilder);
+        }
+    }
+
+    // Type indices and SPIR-V IDs are local to each program. Compare the actual
+    // layouts because the companion reuses the parent material's uniform locations.
+    private static boolean sameType(ShaderDesc.ShaderReflection parent, ShaderDesc.ResourceType a,
+            ShaderDesc.ShaderReflection variant, ShaderDesc.ResourceType b) {
+        if (!a.getUseTypeIndex() || !b.getUseTypeIndex()) {
+            return a.equals(b);
+        }
+
+        ShaderDesc.ResourceTypeInfo parentType = parent.getTypes(a.getTypeIndex());
+        ShaderDesc.ResourceTypeInfo variantType = variant.getTypes(b.getTypeIndex());
+        if (parentType.getMembersCount() != variantType.getMembersCount()) {
+            return false;
+        }
+
+        for (int i = 0; i < parentType.getMembersCount(); ++i) {
+            ShaderDesc.ResourceMember member = parentType.getMembers(i);
+            ShaderDesc.ResourceMember other = variantType.getMembers(i);
+            if (member.getNameHash() != other.getNameHash() || member.getOffset() != other.getOffset()
+                    || member.getElementCount() != other.getElementCount()
+                    || !sameType(parent, member.getType(), variant, other.getType())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameBindings(ShaderDesc.ShaderReflection parent,
+            List<ShaderDesc.ResourceBinding> original,
+            ShaderDesc.ShaderReflection variant, List<ShaderDesc.ResourceBinding> bindings) {
+        if (original.size() != bindings.size()) {
+            return false;
+        }
+
+        for (int i = 0; i < original.size(); ++i) {
+            ShaderDesc.ResourceBinding binding = original.get(i);
+            ShaderDesc.ResourceBinding other = bindings.get(i);
+            if (!sameType(parent, binding.getType(), variant, other.getType())) {
+                return false;
+            }
+
+            // Compare all remaining binding metadata with the program-local IDs removed.
+            ShaderDesc.ResourceBinding expected = binding.toBuilder().clearId().build();
+            ShaderDesc.ResourceBinding actual = other.toBuilder().clearId().setType(binding.getType()).build();
+            if (!expected.equals(actual)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasCompatibleBindings(ShaderDesc.ShaderReflection parent,
+            ShaderDesc.ShaderReflection variant) {
+        // The vertex stage's two instance buffers were checked before cross-compilation.
+        // All material buffers must keep their original bindings and order.
+        ArrayList<ShaderDesc.ResourceBinding> storage = new ArrayList<>();
+        for (ShaderDesc.ResourceBinding buffer : variant.getStorageBuffersList()) {
+            if (buffer.getSet() != VISIBLE_INSTANCE_DESCRIPTOR_SET
+                    || buffer.getStageFlags() != Shaderc.ShaderStage.SHADER_STAGE_VERTEX.getValue()) {
+                storage.add(buffer);
+            }
+        }
+        return sameBindings(parent, parent.getUniformBuffersList(), variant, variant.getUniformBuffersList())
+                && sameBindings(parent, parent.getTexturesList(), variant, variant.getTexturesList())
+                && sameBindings(parent, parent.getStorageBuffersList(), variant, storage);
+    }
+
+    // ShaderDesc omits matrix order and strides. Check those SPIR-V layout
+    // decorations before the companion shares the parent's material bindings.
+    private static boolean sameMemoryLayout(List<Shaderc.ResourceTypeInfo> parentTypes, Shaderc.ResourceType a,
+            List<Shaderc.ResourceTypeInfo> variantTypes, Shaderc.ResourceType b) {
+        if (a.useTypeIndex != b.useTypeIndex) {
+            return false;
+        }
+        if (!a.useTypeIndex) {
+            return true;
+        }
+
+        if (a.typeIndex >= parentTypes.size() || b.typeIndex >= variantTypes.size()) {
+            return false;
+        }
+        Shaderc.ResourceMember[] members = parentTypes.get(a.typeIndex).members;
+        Shaderc.ResourceMember[] otherMembers = variantTypes.get(b.typeIndex).members;
+        if (members.length != otherMembers.length) {
+            return false;
+        }
+        for (int i = 0; i < members.length; ++i) {
+            Shaderc.ResourceMember member = members[i];
+            Shaderc.ResourceMember other = otherMembers[i];
+            if (member.offset != other.offset || member.arrayStride != other.arrayStride
+                    || member.matrixStride != other.matrixStride
+                    || member.rowMajor != other.rowMajor
+                    || !sameMemoryLayout(parentTypes, member.type, variantTypes, other.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameMemoryLayouts(SPIRVReflector parent, List<Shaderc.ShaderResource> original,
+            SPIRVReflector variant, List<Shaderc.ShaderResource> bindings,
+            boolean ignoreInstanceBuffers) {
+        List<Shaderc.ResourceTypeInfo> parentTypes = parent.getTypes();
+        List<Shaderc.ResourceTypeInfo> variantTypes = variant.getTypes();
+        int expectedCount = original.size() + (ignoreInstanceBuffers ? 2 : 0);
+        if (bindings.size() != expectedCount) {
+            return false;
+        }
+        for (Shaderc.ShaderResource binding : original) {
+            Shaderc.ShaderResource match = null;
+            for (Shaderc.ShaderResource other : bindings) {
+                if (binding.nameHash == other.nameHash
+                        && binding.set == other.set && binding.binding == other.binding) {
+                    match = other;
+                    break;
+                }
+            }
+            if (match == null || binding.blockSize != match.blockSize
+                    || !sameMemoryLayout(parentTypes, binding.type, variantTypes, match.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasCompatibleMemoryLayouts(ShaderCompilePipeline parent, ShaderCompilePipeline variant,
+            Set<ShaderDesc.ShaderType> shaderTypes) {
+        for (ShaderDesc.ShaderType type : shaderTypes) {
+            SPIRVReflector original = parent.getReflectionData(type);
+            SPIRVReflector companion = variant.getReflectionData(type);
+            if (!sameMemoryLayouts(original, original.getUBOs(), companion, companion.getUBOs(), false)
+                    || !sameMemoryLayouts(original, original.getSsbos(), companion, companion.getSsbos(),
+                            type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Removing the matrix may renumber locations. The mesh still supplies the
+    // same vertex attributes, matched by name in the graphics backend.
+    private static boolean hasCompatibleVertexInputs(SPIRVReflector parent, SPIRVReflector variant,
+            long matrixNameHash) throws CompileExceptionError {
+        HashMap<Long, Shaderc.ShaderResource> expected = new HashMap<>();
+        for (Shaderc.ShaderResource input : parent.getInputs()) {
+            if (input.nameHash != matrixNameHash) {
+                expected.put(input.nameHash, input);
+            }
+        }
+        for (Shaderc.ShaderResource input : variant.getInputs()) {
+            Shaderc.ShaderResource original = expected.remove(input.nameHash);
+            if (original == null || !SPIRVReflector.AreResourceTypesEqual(parent, variant, original, input)) {
+                return false;
+            }
+        }
+        return expected.isEmpty();
+    }
+
+    // Validate the actual memory layout, including custom helpers. For example,
+    // a uint[] in std140 has a 16-byte stride, but the renderer writes 4-byte IDs.
+    private static boolean hasInstanceBuffers(SPIRVReflector vertex) {
+        boolean transforms = false;
+        boolean ids = false;
+        for (Shaderc.ShaderResource buffer : vertex.getSsbos()) {
+            if (buffer.set != VISIBLE_INSTANCE_DESCRIPTOR_SET) {
+                continue;
+            }
+            if (!buffer.type.useTypeIndex || buffer.type.arraySize != 1
+                    || buffer.accessFlags != Shaderc.ShaderResourceAccess.SHADER_RESOURCE_ACCESS_READ.getValue()) {
+                return false;
+            }
+            Shaderc.ResourceMember[] members = vertex.getTypes().get(buffer.type.typeIndex).members;
+            if (members.length != 1) {
+                return false;
+            }
+            Shaderc.ResourceMember member = members[0];
+            Shaderc.ResourceType type = member.type;
+            if (member.offset != 0 || type.useTypeIndex || type.arraySize != 0) {
+                return false;
+            }
+            if (buffer.binding == 0) {
+                if (transforms || type.baseType != Shaderc.BaseType.BASE_TYPE_FP32 || type.vectorSize != 4
+                        || type.columnCount != 4 || member.rowMajor || member.arrayStride != 64) {
+                    return false;
+                }
+                transforms = true;
+            } else if (buffer.binding == 1) {
+                if (ids || type.baseType != Shaderc.BaseType.BASE_TYPE_UINT32 || type.vectorSize != 1
+                        || type.columnCount != 1 || member.arrayStride != 4) {
+                    return false;
+                }
+                ids = true;
+            } else {
+                return false;
+            }
+        }
+        return transforms && ids;
+    }
+
+    private static Shaderc.ShaderResource getVisibleInstanceAttribute(
+            List<ShaderCompilePipeline.ShaderModuleDesc> modules,
+            ShaderCompilePipeline pipeline) {
+        // Scan the expanded source to skip a second compile for ordinary shaders.
+        // A match can be inside an inactive #if, so we also check the variant's inputs.
+        boolean declared = false;
+        for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
+            if (module.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
+                declared = VISIBLE_INSTANCE_DEFINE.matcher(Common.stripComments(module.source)).find();
+                break;
+            }
+        }
+        if (!declared) {
+            return null;
+        }
+
+        // Reflection gives us the input type and name. Only the material knows
+        // which input is the instanced world matrix. Require a single mat4 and
+        // save its name hash for the renderer to check against each material.
+        Shaderc.ShaderResource matrixInput = null;
+        for (Shaderc.ShaderResource input : pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)
+                .getInputs()) {
+            if (input.type.columnCount > 1) {
+                if (matrixInput != null || input.type.columnCount != 4
+                        || input.type.vectorSize != 4 || input.type.baseType != Shaderc.BaseType.BASE_TYPE_FP32) {
+                    return null;
+                }
+                matrixInput = input;
+            }
+        }
+        if (matrixInput == null) {
+            return null;
+        }
+        for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
+            SPIRVReflector reflector = pipeline.getReflectionData(module.type);
+            ArrayList<Shaderc.ShaderResource> resources = new ArrayList<>(reflector.getUBOs());
+            resources.addAll(reflector.getSsbos());
+            resources.addAll(reflector.getTextures());
+            for (Shaderc.ShaderResource resource : resources) {
+                // The renderer binds transforms and IDs in set 3. Keep the original
+                // program if the material already owns that descriptor set.
+                if (resource.set == VISIBLE_INSTANCE_DESCRIPTOR_SET) {
+                    return null;
+                }
+            }
+        }
+        return matrixInput;
+    }
+
+    // Bob and the editor keep the original program for draws where the culling
+    // pass writes visible matrices to the instance vertex buffer. On supported
+    // targets, DM_USE_INSTANCE_TRANSFORM_BUFFER requests a second build with
+    // DM_GPU_SUPPORT_INSTANCE_TRANSFORM_BUFFER. That vertex shader fetches each
+    // matrix by ID, so the culling pass writes just one uint per visible instance.
+    static void buildVisibleInstanceProgram(String resourcePath,
+            ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules,
+            ShaderCompilePipeline.Options options, ShaderCompilePipeline pipeline,
+            Iterable<ShaderDesc.Language> targets, Set<ShaderDesc.ShaderType> shaderTypes,
+            ShaderCompileResult result) throws IOException, CompileExceptionError {
+        if (!shaderTypes.contains(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX)) {
+            return;
+        }
+
+        ArrayList<ShaderDesc.Language> languages = new ArrayList<>();
+        for (ShaderDesc.Language language : targets) {
+            // HLSL needs a separate merged root signature. DX12 uses matrix compaction.
+            if (language == ShaderDesc.Language.LANGUAGE_MSL_22 || language == ShaderDesc.Language.LANGUAGE_SPIRV
+                    || language == ShaderDesc.Language.LANGUAGE_WGSL) {
+                languages.add(language);
+            }
+        }
+        if (languages.isEmpty()) {
+            return;
+        }
+
+        Shaderc.ShaderResource matrixInput = getVisibleInstanceAttribute(modules, pipeline);
+        if (matrixInput == null) {
+            return;
+        }
+
+        // The parent targets are already compiled. Restore the local options when the variant is complete.
+        int defineIndex = options.defines.size();
+        options.defines.add(VISIBLE_INSTANCE_VARIANT_DEFINE);
+        ShaderCompilePipeline variant = null;
+        try {
+            variant = newShaderPipeline(resourcePath + ".visible-instance", modules, options);
+            SPIRVReflector parentVertex = pipeline.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            SPIRVReflector variantVertex = variant.getReflectionData(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+            if (!hasCompatibleVertexInputs(parentVertex, variantVertex, matrixInput.nameHash)
+                    || !hasInstanceBuffers(variantVertex)
+                    || !hasCompatibleMemoryLayouts(pipeline, variant, shaderTypes)) {
+                return;
+            }
+
+            ShaderCompileResult variantResult = new ShaderCompileResult();
+            variantResult.shaderBuildResults = new ArrayList<>();
+            for (ShaderDesc.Language language : languages) {
+                for (ShaderCompilePipeline.ShaderModuleDesc module : modules) {
+                    Shaderc.ShaderCompileResult compiled = variant.crossCompile(module.type, language);
+                    ShaderDesc.Shader.Builder shader = makeShaderBuilder(compiled, language, module.type);
+                    variantResult.shaderBuildResults.add(new ShaderBuildResult(shader));
+                }
+            }
+            // Keep sampler units and reflection ordering aligned with the parent program.
+            for (ShaderDesc.ShaderType type : shaderTypes) {
+                variantResult.reflectors.add(variant.getReflectionData(type));
+            }
+            ShaderDesc variantDesc = buildResultsToShaderDescBuildResults(variantResult).shaderDesc;
+            if (variantDesc != null) {
+                result.visibleInstanceProgram = new VisibleInstanceProgram(variantDesc, matrixInput.nameHash);
+            }
+        } finally {
+            options.defines.remove(defineIndex);
+            if (variant != null) {
+                ShaderCompilePipeline.destroyShaderPipeline(variant);
+            }
         }
     }
 
@@ -618,9 +968,9 @@ public class ShaderProgramBuilder extends Builder {
                     default -> throw new IllegalArgumentException("Unsupported HLSL output type: " + output.type);
                 };
                 builder.addHlslShaderOutputs(ShaderDesc.HLSLShaderOutput.newBuilder()
-                    .setLocation(output.location)
-                    .setComponentType(componentType)
-                    .setComponentCount(output.componentCount));
+                            .setLocation(output.location)
+                            .setComponentType(componentType)
+                            .setComponentCount(output.componentCount));
             }
         }
 
@@ -673,14 +1023,14 @@ public class ShaderProgramBuilder extends Builder {
         String outputPath, platform, contentRoot;
 
         if (args.length == 4) {
-            outputPath   = args[1];
-            platform     = args[2];
-            contentRoot  = args[3];
+            outputPath = args[1];
+            platform = args[2];
+            contentRoot = args[3];
             modules.add(GetShaderDesc(project, args[0], contentRoot));
         } else {
-            outputPath   = args[2];
-            platform     = args[3];
-            contentRoot  = args[4];
+            outputPath = args[2];
+            platform = args[3];
+            contentRoot = args[4];
             modules.add(GetShaderDesc(project, args[0], contentRoot));
             modules.add(GetShaderDesc(project, args[1], contentRoot));
         }
@@ -700,10 +1050,19 @@ public class ShaderProgramBuilder extends Builder {
             compileOptions.shaderAdapters = "";
             compileOptions.forceIncludeShaderLanguages.add(language);
         } else {
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
-            compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+            // Compute shaders with storage buffers require a compute-capable target.
+            if (modules.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM430);
+                // The GLES 3 shader target emits ESSL 3.10 for embedded compute programs.
+                if (outputPlatform.matchesOS(OS.OS_ID_ANDROID) || outputPlatform == Platform.Arm64Linux) {
+                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+                }
+            } else {
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
+            }
             if (Platform.getHostPlatform().isWindows()) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_HLSL_60);
             }
@@ -711,8 +1070,7 @@ public class ShaderProgramBuilder extends Builder {
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_SPIRV);
             compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_WGSL);
 
-            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5))
-            {
+            if (platform.equals(Platform.X86_64PS4) || platform.equals(Platform.X86_64PS5)) {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_PSSL);
             }
         }
@@ -739,11 +1097,13 @@ public class ShaderProgramBuilder extends Builder {
         boolean validArguments = batch ? args.length > 1 && (args.length - 1) % 5 == 0
                 : args.length == 4 || args.length == 5;
         if (!validArguments) {
-            throw new IllegalArgumentException("Expected shader input(s), output, platform and content root; " +
-                    "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
+            throw new IllegalArgumentException("Expected shader input(s), output, platform and content root; "
+                    + "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
         }
 
         project.scanJavaClasses();
+        // Standalone engine builds also need to resolve includes from /builtins.
+        project.mount(new ClassLoaderResourceScanner());
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
                 compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);

@@ -32,6 +32,7 @@
             [editor.editor-extensions.http-server :as ext.http-server]
             [editor.editor-extensions.image :as ext.image]
             [editor.editor-extensions.localization :as ext.localization]
+            [editor.editor-extensions.panes :as ext.panes]
             [editor.editor-extensions.prefs-functions :as prefs-functions]
             [editor.editor-extensions.runtime :as rt]
             [editor.editor-extensions.tile-map :as tile-map]
@@ -458,6 +459,8 @@
       (fx/on-fx-thread
         (try
           (transact txs)
+          (when-let [scene (ui/main-scene)]
+            (ui/user-data! scene ::ui/refresh-requested? true))
           (future/complete! f (rt/and-refresh-context nil))
           (catch Throwable ex (future/fail! f ex))))
       f)))
@@ -831,13 +834,6 @@
                :label (str "Reloading commands in " path)
                :catch nil
                (coll/pair path (rt/->clj rt commands-coercer lua-ret)))))
-         (coll/sort-by
-           key
-           (util/comparator-chain
-             ;; Built-in first
-             (util/comparator-on #(not= bundle-editor-script-name %))
-             util/natural-order
-             compare))
          (e/mapcat
            (fn [[path commands]]
              (e/keep
@@ -849,6 +845,30 @@
                    (commands/command->dynamic-handler command path project state)))
                commands)))
          vec)))
+
+(defn- extension-panes [project workspace localization {:keys [rt] :as state} evaluation-context]
+  (coll/into-> (execute-all-top-level-functions state :get_panes {} evaluation-context) []
+    (mapcat (fn [[path ret]]
+              (error-handling/try-with-extension-exceptions
+                :rt rt :label (str "Reloading panes in " path) :catch []
+                (mapv #(vary-meta (ext.panes/compile-pane project workspace localization rt path %)
+                                  assoc :proj-path path)
+                      (rt/->clj rt ext.panes/definitions-coercer ret)))))))
+
+(defn- reload-panes! [{:keys [rt set-panes!]} definitions]
+  (run!
+    (fn [[id panes]]
+      (.println
+        (rt/stderr rt)
+        (str "Omitting conflicting editor pane " id " defined in "
+             (->> panes
+                  (keep (comp :proj-path meta))
+                  distinct
+                  sort
+                  (util/join-words ", " " and "))
+             (when (coll/any? #(not (:proj-path (meta %))) panes)
+               " (conflict with the editor's built-in panes)"))))
+    (coll/sort-by key (set-panes! definitions))))
 
 (defn- reload-commands! [command-handlers]
   (handler/register! ::commands :handlers command-handlers))
@@ -970,6 +990,7 @@
 
 (def module-coercer
   (coerce/hash-map :opt {:get_commands coerce/function
+                         :get_panes coerce/function
                          :get_language_servers coerce/function
                          :get_prefs_schema coerce/function
                          :get_http_server_routes coerce/function
@@ -995,32 +1016,44 @@
            [@bundle-editor-script-prototype]
            (:library-prototypes initial-state)
            (:project-prototypes initial-state))
-         (reduce
-           (fn [acc x]
+         (e/keep
+           (fn [x]
              (cond
                (instance? LuaError x)
-               (do
-                 (.println (rt/stderr rt) (str "Compilation failed" (some->> (ex-message x) (str ": "))))
-                 acc)
+               (let [reason (some->> (ex-message x) (str ": "))]
+                 (.println (rt/stderr rt) (str "Compilation failed" reason)))
 
                (instance? Prototype x)
                (let [proto-path (.tojstring (.-source ^Prototype x))]
-                 (if-let [module (error-handling/try-with-extension-exceptions
-                                   :rt rt
-                                   :label (str "Loading " proto-path)
-                                   :catch nil
-                                   (rt/->clj rt module-coercer (rt/invoke-immediate-1 rt {:evaluation-context evaluation-context} (rt/bind rt x))))]
-                   (-> acc
-                       (update :all add-all-entry proto-path module)
-                       (cond-> (= hooks-file-path proto-path)
-                         (assoc :hooks module)))
-                   acc))
+                 (error-handling/try-with-extension-exceptions
+                   :rt rt
+                   :label (str "Loading " proto-path)
+                   :catch nil
+                   (let [opts {:evaluation-context evaluation-context}
+                         result (rt/invoke-immediate-1 rt opts (rt/bind rt x))]
+                     (when-let [module (rt/->clj rt module-coercer result)]
+                       (coll/pair proto-path module)))))
 
                (nil? x)
-               acc
+               nil
 
                :else
-               (throw (ex-info (str "Unexpected prototype value: " x) {:prototype x}))))
+               (throw (ex-info (str "Unexpected prototype value: " x)
+                               {:prototype x})))))
+         ;; Sort after loading to preserve script initialization order.
+         (coll/sort-by
+           key
+           (util/comparator-chain
+             ;; Built-in first
+             (util/comparator-on #(not= bundle-editor-script-name %))
+             util/natural-order
+             compare))
+         (reduce
+           (fn [state [path module]]
+             (-> state
+                 (update :all add-all-entry path module)
+                 (cond-> (= hooks-file-path path)
+                   (assoc :hooks module))))
            initial-state))))
 
 (defn line-writer [f]
@@ -1080,6 +1113,12 @@
     :web-server           http server associated with the project
     :prefs                editor prefs
     :localization         the editor localization instance
+    :set-panes!           1-arg function taking all compiled extension pane
+                          definitions as a vector of maps with :id, :location,
+                          :title, and :content. Replaces the registered
+                          extension panes with the nonconflicting definitions
+                          and returns a map from rejected IDs to their
+                          conflicting definitions for error reporting
     :reload-resources!    0-arg function that asynchronously reloads the editor
                           resources, returns a CompletableFuture (that might
                           complete exceptionally if reload fails)
@@ -1106,8 +1145,8 @@
                                                   editor.pipeline.bob/invoke!
                             commands              bob commands, vector of
                                                   strings"
-  [project kind & {:keys [web-server prefs localization reload-resources! display-output! save! open-resource! fetch-libraries! invoke-bob!] :as opts}]
-  {:pre [web-server prefs localization reload-resources! display-output! save! open-resource! fetch-libraries! invoke-bob!]}
+  [project kind & {:keys [web-server prefs localization set-panes! reload-resources! display-output! save! open-resource! fetch-libraries! invoke-bob!] :as opts}]
+  {:pre [web-server prefs localization set-panes! reload-resources! display-output! save! open-resource! fetch-libraries! invoke-bob!]}
   (g/let-ec [basis (:basis evaluation-context)
              script-annotations (project/script-annotations project evaluation-context)
              extensions (g/node-value project :editor-extensions evaluation-context)
@@ -1132,6 +1171,7 @@
                                   "can_set" (make-ext-can-set-fn project)
                                   "properties" (make-ext-properties-fn project)
                                   "command" commands/ext-command-fn
+                                  "pane" ext.panes/ext-pane
                                   "create_directory" (make-ext-create-directory-fn project reload-resources!)
                                   "create_resources" (make-ext-create-resources-fn project reload-resources!)
                                   "delete_directory" (make-ext-delete-directory-fn project reload-resources!)
@@ -1196,11 +1236,16 @@
              prefs-schema (prefs-schema new-state evaluation-context)
              ext-language-servers (ext-language-servers new-state evaluation-context)
              command-handlers (command-handlers project new-state evaluation-context)
+
+             pane-definitions
+             (extension-panes project workspace localization new-state evaluation-context)
+
              dynamic-routes (dynamic-routes new-state evaluation-context)]
     (g/user-data-swap! extensions :state (constantly new-state))
     (reload-prefs! project-path prefs-schema)
     (reload-language-servers! project prefs script-annotations ext-language-servers)
     (reload-commands! command-handlers)
+    (reload-panes! new-state pane-definitions)
     (reload-server-routes! new-state dynamic-routes)
     nil))
 

@@ -89,25 +89,24 @@ public class BundlerTest {
         List<Platform[]> data = new ArrayList<>();
 
         String envSkipTest = System.getenv("DM_BOB_BUNDLERTEST_ONLY_HOST");
-        String skipTest =  envSkipTest != null ? envSkipTest : System.getProperty("DM_BOB_BUNDLERTEST_ONLY_HOST");
+        String skipTest = envSkipTest != null ? envSkipTest : System.getProperty("DM_BOB_BUNDLERTEST_ONLY_HOST");
         // By default property is `${DM_BOB_BUNDLERTEST_ONLY_HOST}`
         if (skipTest != null && !skipTest.isEmpty() && !skipTest.equals("0") && !skipTest.equals("${DM_BOB_BUNDLERTEST_ONLY_HOST}")) {
             System.out.println("Bundle test only for host");
-            data.add(new Platform[]{Platform.getHostPlatform()});
-        }
-        else {
-            data.add(new Platform[]{Platform.X86_64Win32});
-            data.add(new Platform[]{Platform.X86_64MacOS});
-            data.add(new Platform[]{Platform.Arm64MacOS});
-            data.add(new Platform[]{Platform.X86_64Linux});
-            data.add(new Platform[]{Platform.Armv7Android});
-            data.add(new Platform[]{Platform.WasmWeb});
-            data.add(new Platform[]{Platform.WasmPthreadWeb});
+            data.add(new Platform[] {Platform.getHostPlatform()});
+        } else {
+            data.add(new Platform[] {Platform.X86_64Win32});
+            data.add(new Platform[] {Platform.X86_64MacOS});
+            data.add(new Platform[] {Platform.Arm64MacOS});
+            data.add(new Platform[] {Platform.X86_64Linux});
+            data.add(new Platform[] {Platform.Armv7Android});
+            data.add(new Platform[] {Platform.WasmWeb});
+            data.add(new Platform[] {Platform.WasmPthreadWeb});
 
             // Can only do this on OSX machines currently
             if (Platform.getHostPlatform().isMacOS()) {
-                data.add(new Platform[]{Platform.Arm64Ios});
-                data.add(new Platform[]{Platform.Arm64IosSim});
+                data.add(new Platform[] {Platform.Arm64Ios});
+                data.add(new Platform[] {Platform.Arm64IosSim});
             }
         }
         return data;
@@ -115,38 +114,31 @@ public class BundlerTest {
 
     private File getOutputDirFile(String outputDir, String projectName) {
         String folderName = projectName;
-        if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS ||
-            platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim)
-        {
+        if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS
+                || platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
             folderName = projectName + ".app";
         }
         return new File(outputDir, folderName);
     }
 
     private String getBundleAppFolder(String projectName) {
-        if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim)
-        {
-                return String.format("Payload/%s.app/", projectName);
-        }
-        else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS)
-        {
-                return "Contents/Resources/";
+        if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
+            return String.format("Payload/%s.app/", projectName);
+        } else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
+            return "Contents/Resources/";
         }
         return "";
     }
 
-    private void listDir(File dir)
-    {
+    private void listDir(File dir) {
         for (File file : FileUtils.listFiles(dir, new RegexFileFilter(".*"), DirectoryFileFilter.DIRECTORY)) {
             String relative = dir.toURI().relativize(file.toURI()).getPath();
             System.out.printf("%s\n", file);
         }
     }
 
-    private void checkFileExist(File bundleDir, File file)
-    {
-        if (!file.exists())
-        {
+    private void checkFileExist(File bundleDir, File file) {
+        if (!file.exists()) {
             System.out.printf("A missing file %s\n", file);
             System.out.print("Directory contents:\n");
             listDir(bundleDir);
@@ -156,8 +148,7 @@ public class BundlerTest {
 
     // The simulator and the device declare different Apple platforms. simctl refuses to
     // install a bundle that claims iPhoneOS, so the values have to differ per platform.
-    private void checkIosManifestPlatform(File manifest) throws IOException
-    {
+    private void checkIosManifestPlatform(File manifest) throws IOException {
         String contents = FileUtils.readFileToString(manifest, StandardCharsets.UTF_8);
         boolean isSimulator = platform == Platform.Arm64IosSim;
         String expectedPlatform = isSimulator ? "iPhoneSimulator" : "iPhoneOS";
@@ -172,20 +163,16 @@ public class BundlerTest {
     }
 
     // Used to check if the built and bundled test projects all contain the correct engine binaries.
-    private void verifyEngineBinaries() throws IOException
-    {
+    private void verifyEngineBinaries() throws IOException {
         String projectName = "unnamed";
         String exeName = BundleHelper.projectNameToBinaryName(projectName);
         File outputDirFile = getOutputDirFile(outputDir, projectName);
         assertTrue(outputDirFile.exists());
 
-        if (platform == Platform.X86_64Win32)
-        {
+        if (platform == Platform.X86_64Win32) {
             File outputBinary = new File(outputDirFile, projectName + ".exe");
             checkFileExist(outputDirFile, outputBinary);
-        }
-        else if (platform == Platform.Armv7Android)
-        {
+        } else if (platform == Platform.Armv7Android) {
             File outputApk = new File(outputDirFile, projectName + ".apk");
             checkFileExist(outputDirFile, outputApk);
             FileSystem apkZip = FileSystems.newFileSystem(outputApk.toPath(), new HashMap<>());
@@ -193,9 +180,7 @@ public class BundlerTest {
             assertTrue(Files.isReadable(enginePathArmv7));
             Path classesDexPath = apkZip.getPath("classes.dex");
             assertTrue(Files.isReadable(classesDexPath));
-        }
-        else if (platform == Platform.Arm64Android)
-        {
+        } else if (platform == Platform.Arm64Android) {
             File outputApk = new File(outputDirFile, projectName + ".apk");
             checkFileExist(outputDirFile, outputApk);
             FileSystem apkZip = FileSystems.newFileSystem(outputApk.toPath(), new HashMap<>());
@@ -203,67 +188,53 @@ public class BundlerTest {
             assertTrue(Files.isReadable(enginePathArm64));
             Path classesDexPath = apkZip.getPath("classes.dex");
             assertTrue(Files.isReadable(classesDexPath));
-        }
-        else if (platform == Platform.WasmWeb)
-        {
+        } else if (platform == Platform.WasmWeb) {
             File wasmjsFile = new File(outputDirFile, exeName + "_wasm.js");
             checkFileExist(outputDirFile, wasmjsFile);
             File wasmFile = new File(outputDirFile, exeName + ".wasm");
             checkFileExist(outputDirFile, wasmFile);
-        }
-        else if (platform == Platform.WasmPthreadWeb)
-        {
+        } else if (platform == Platform.WasmPthreadWeb) {
             File wasmjsFile = new File(outputDirFile, exeName + "_pthread_wasm.js");
             checkFileExist(outputDirFile, wasmjsFile);
             File wasmFile = new File(outputDirFile, exeName + "_pthread.wasm");
             checkFileExist(outputDirFile, wasmFile);
-        }
-        else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim)
-        {
+        } else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
             List<String> names = Arrays.asList(
-                exeName,
-                "Info.plist",
-                "AppIcon60x60@2x.png",
-                "AppIcon60x60@3x.png",
-                "AppIcon76x76@2x~ipad.png",
-                "AppIcon83.5x83.5@2x~ipad.png",
-                "AppIcon76x76~ipad.png"
+                    exeName,
+                    "Info.plist",
+                    "AppIcon60x60@2x.png",
+                    "AppIcon60x60@3x.png",
+                    "AppIcon76x76@2x~ipad.png",
+                    "AppIcon83.5x83.5@2x~ipad.png",
+                    "AppIcon76x76~ipad.png"
             );
             for (String name : names) {
                 File file = new File(outputDirFile, name);
                 checkFileExist(outputDirFile, file);
             }
             checkIosManifestPlatform(new File(outputDirFile, "Info.plist"));
-        }
-        else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS)
-        {
+        } else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
             List<String> names = Arrays.asList(
-                String.format("Contents/MacOS/%s", exeName),
-                "Contents/Info.plist"
+                    String.format("Contents/MacOS/%s", exeName),
+                    "Contents/Info.plist"
             );
             for (String name : names) {
                 File file = new File(outputDirFile, name);
                 checkFileExist(outputDirFile, file);
             }
-        }
-        else if (platform == Platform.Arm64Linux || platform == Platform.X86_64Linux)
-        {
-        }
-        else
-        {
+        } else if (platform == Platform.Arm64Linux || platform == Platform.X86_64Linux) {
+        } else {
             throw new IOException("Verifying engine binaries not implemented for platform: " + platform.toString());
         }
     }
 
 
-    private void verifyArchive() throws IOException
-    {
+    private void verifyArchive() throws IOException {
         String projectName = "unnamed";
         File outputDirFile = getOutputDirFile(outputDir, projectName);
         assertTrue(outputDirFile.exists());
 
-        if (platform == Platform.Arm64Android || platform == Platform.Armv7Android)
-        {
+        if (platform == Platform.Arm64Android || platform == Platform.Armv7Android) {
             File outputApk = new File(outputDirFile, projectName + ".apk");
             assertTrue(outputApk.exists());
             ZipFile apkZip = new ZipFile(outputApk.getAbsolutePath());
@@ -298,19 +269,15 @@ public class BundlerTest {
 
         List<String> files = new ArrayList<String>();
 
-        if (platform == Platform.Armv7Android || platform == Platform.Arm64Android)
-        {
+        if (platform == Platform.Armv7Android || platform == Platform.Arm64Android) {
             File zip = new File(outputDirFile, projectName + ".apk");
             assertTrue(zip.exists());
             files = getZipFiles(zip);
-        }
-        else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim)
-        {
+        } else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
             File zip = new File(outputDirFile.getParentFile(), projectName + ".ipa");
             assertTrue(zip.exists());
             files = getZipFiles(zip);
-        }
-        else {
+        } else {
             for (File file : FileUtils.listFiles(outputDirFile, new RegexFileFilter(".*"), DirectoryFileFilter.DIRECTORY)) {
                 String relative = outputDirFile.toURI().relativize(file.toURI()).getPath();
                 files.add(relative);
@@ -391,17 +358,16 @@ public class BundlerTest {
     }
 
     @SuppressWarnings("unused")
-    Set<byte[]> readDarcEntries(String root) throws IOException
-    {
+    Set<byte[]> readDarcEntries(String root) throws IOException {
         // Read the path entries in the resulting archive
         RandomAccessFile archiveIndex = new RandomAccessFile(root + "/build/game.arci", "r");
         archiveIndex.readInt();  // Version
         archiveIndex.readInt();  // Pad
         archiveIndex.readLong(); // Userdata
-        int entryCount  = archiveIndex.readInt();
+        int entryCount = archiveIndex.readInt();
         int entryOffset = archiveIndex.readInt();
-        int hashOffset  = archiveIndex.readInt();
-        int hashLength  = archiveIndex.readInt();
+        int hashOffset = archiveIndex.readInt();
+        int hashLength = archiveIndex.readInt();
 
         long fileSize = archiveIndex.length();
 
@@ -680,45 +646,37 @@ public class BundlerTest {
         assertFalse(legacyBuildMetadataFile.exists());
     }
 
-    static HashSet<String> getExpectedFilesForPlatform(Platform platform, HashSet<String> actualFiles)
-    {
+    static HashSet<String> getExpectedFilesForPlatform(Platform platform, HashSet<String> actualFiles) {
         HashSet<String> expectedFiles = new HashSet<String>();
-        if (platform == Platform.X86_64Win32)
-        {
-                expectedFiles.add("unnamed.exe");
-                expectedFiles.add("game.dmanifest");
-                expectedFiles.add("game.arci");
-                expectedFiles.add("game.arcd");
-                expectedFiles.add("game.projectc");
-        }
-        else if (platform == Platform.WasmWeb)
-        {
-                expectedFiles.add("dmloader.js");
-                expectedFiles.add("index.html");
-                expectedFiles.add(".gitattributes");
-                expectedFiles.add("unnamed_wasm.js");
-                expectedFiles.add("unnamed.wasm");
-                expectedFiles.add("archive/game0.arcd");
-                expectedFiles.add("archive/game0.arci");
-                expectedFiles.add("archive/game0.dmanifest");
-                expectedFiles.add("archive/game0.projectc");
-                expectedFiles.add("archive/archive_files.json");
-        }
-        else if (platform == Platform.WasmPthreadWeb)
-        {
-                expectedFiles.add("dmloader.js");
-                expectedFiles.add("index.html");
-                expectedFiles.add(".gitattributes");
-                expectedFiles.add("unnamed_pthread_wasm.js");
-                expectedFiles.add("unnamed_pthread.wasm");
-                expectedFiles.add("archive/game0.arcd");
-                expectedFiles.add("archive/game0.arci");
-                expectedFiles.add("archive/game0.dmanifest");
-                expectedFiles.add("archive/game0.projectc");
-                expectedFiles.add("archive/archive_files.json");
-        }
-        else if (platform == Platform.Armv7Android || platform == Platform.Arm64Android)
-        {
+        if (platform == Platform.X86_64Win32) {
+            expectedFiles.add("unnamed.exe");
+            expectedFiles.add("game.dmanifest");
+            expectedFiles.add("game.arci");
+            expectedFiles.add("game.arcd");
+            expectedFiles.add("game.projectc");
+        } else if (platform == Platform.WasmWeb) {
+            expectedFiles.add("dmloader.js");
+            expectedFiles.add("index.html");
+            expectedFiles.add(".gitattributes");
+            expectedFiles.add("unnamed_wasm.js");
+            expectedFiles.add("unnamed.wasm");
+            expectedFiles.add("archive/game0.arcd");
+            expectedFiles.add("archive/game0.arci");
+            expectedFiles.add("archive/game0.dmanifest");
+            expectedFiles.add("archive/game0.projectc");
+            expectedFiles.add("archive/archive_files.json");
+        } else if (platform == Platform.WasmPthreadWeb) {
+            expectedFiles.add("dmloader.js");
+            expectedFiles.add("index.html");
+            expectedFiles.add(".gitattributes");
+            expectedFiles.add("unnamed_pthread_wasm.js");
+            expectedFiles.add("unnamed_pthread.wasm");
+            expectedFiles.add("archive/game0.arcd");
+            expectedFiles.add("archive/game0.arci");
+            expectedFiles.add("archive/game0.dmanifest");
+            expectedFiles.add("archive/game0.projectc");
+            expectedFiles.add("archive/archive_files.json");
+        } else if (platform == Platform.Armv7Android || platform == Platform.Arm64Android) {
             expectedFiles.add("classes.dex");
             expectedFiles.add("lib/armeabi-v7a/libunnamed.so");
             expectedFiles.add("AndroidManifest.xml");
@@ -752,9 +710,7 @@ public class BundlerTest {
             if (actualFiles.contains("lib/arm64-v8a/libvkquality.so")) {
                 expectedFiles.add("lib/arm64-v8a/libvkquality.so");
             }
-        }
-        else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim)
-        {
+        } else if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
             expectedFiles.add("Payload/unnamed.app/unnamed");
             expectedFiles.add("Payload/unnamed.app/Info.plist");
             expectedFiles.add("Payload/unnamed.app/LaunchScreen.storyboardc/Info.plist");
@@ -771,9 +727,7 @@ public class BundlerTest {
                 // Simulator bundles are always ad-hoc signed
                 expectedFiles.add("Payload/unnamed.app/_CodeSignature/CodeResources");
             }
-        }
-        else if (platform == Platform.X86_64MacOS || platform == Platform.Arm64MacOS)
-        {
+        } else if (platform == Platform.X86_64MacOS || platform == Platform.Arm64MacOS) {
             expectedFiles.add("Contents/MacOS/unnamed");
             expectedFiles.add("Contents/Info.plist");
             expectedFiles.add("Contents/Resources/game.arcd");
@@ -783,25 +737,19 @@ public class BundlerTest {
             if (BundleHelper.isMacOS(Platform.getHostPlatform())) {
                 expectedFiles.add("Contents/_CodeSignature/CodeResources");
             }
-        }
-        else if (platform == Platform.X86_64Linux)
-        {
+        } else if (platform == Platform.X86_64Linux) {
             expectedFiles.add("unnamed.x86_64");
             expectedFiles.add("game.arcd");
             expectedFiles.add("game.arci");
             expectedFiles.add("game.dmanifest");
             expectedFiles.add("game.projectc");
-        }
-        else if (platform == Platform.Arm64Linux)
-        {
+        } else if (platform == Platform.Arm64Linux) {
             expectedFiles.add("unnamed.arm64");
             expectedFiles.add("game.arcd");
             expectedFiles.add("game.arci");
             expectedFiles.add("game.dmanifest");
             expectedFiles.add("game.projectc");
-        }
-        else
-        {
+        } else {
             System.err.println("Expected file set is not implemented for this platform.");
         }
 
@@ -977,7 +925,7 @@ public class BundlerTest {
             if (expectedLibPath != null) {
                 assertTrue(
                         "Expected dynamic library " + expectedLibPath + " not found in bundle. Bundle files: "
-                                + bundleFiles,
+                        + bundleFiles,
                         bundleFiles.contains(expectedLibPath));
             }
         }

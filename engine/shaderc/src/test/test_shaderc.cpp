@@ -28,6 +28,7 @@
 #include <d3d12.h>
 #include <d3d12shader.h>
 #include <d3dcompiler.h>
+#include <io.h>
 #endif
 
 #ifndef DM_SHADERC_TEST_DATA_DIR
@@ -86,6 +87,50 @@ static void* ReadFile(const char* path, uint32_t* file_size)
 }
 
 #if defined(_WIN32)
+// Parallel compiler launches must not inherit handles to another shader's temporary files.
+TEST(Shaderc, HLSLTempFilesAreNotInheritable)
+{
+    const bool write_modes[] = { true, false };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(write_modes); ++i)
+    {
+        FILE* file = dmShaderc::OpenHLSLTempFile("NUL", write_modes[i]);
+        ASSERT_NE((FILE*)0, file);
+        DWORD flags = 0;
+        BOOL ok = GetHandleInformation((HANDLE)_get_osfhandle(_fileno(file)), &flags);
+        fclose(file);
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(0u, flags & HANDLE_FLAG_INHERIT);
+    }
+}
+
+// External compiler arguments must reach the executable literally, and its stderr must survive cleanup.
+TEST(Shaderc, HLSLExternalCompilerDiagnostic)
+{
+    char executable[MAX_PATH];
+    DWORD length = GetModuleFileNameA(0, executable, sizeof(executable));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, sizeof(executable));
+
+    uint32_t data_size;
+    void* data = ReadFile("./build/src/test/data/reflection.spv", &data_size);
+    ASSERT_NE((void*) 0, data);
+    dmShaderc::HShaderContext context = dmShaderc::NewShaderContext(dmShaderc::SHADER_STAGE_FRAGMENT, data, data_size);
+    dmShaderc::HShaderCompiler compiler = dmShaderc::NewShaderCompiler(context, dmShaderc::SHADER_LANGUAGE_HLSL);
+    dmShaderc::ShaderCompilerOptions options;
+    options.m_Version = 60;
+    options.m_ExternalCompilerPath = executable;
+    options.m_ExternalCompilerArgs = "--test-external-compiler \"%CD%\" {profile}";
+
+    dmShaderc::ShaderCompileResult* result = dmShaderc::Compile(context, compiler, options);
+    dmShaderc::DeleteShaderCompiler(compiler);
+    dmShaderc::DeleteShaderContext(context);
+    free(data);
+    ASSERT_NE((void*) 0, result);
+    ASSERT_EQ(0u, result->m_Data.Size());
+    ASSERT_STREQ("compiler error: %CD% ps_6_0", result->m_LastError);
+    dmShaderc::FreeShaderCompileResult(result);
+}
+
 static ID3DBlob* CreateTestRootSignatureBlobWin32(UINT register_space)
 {
     D3D12_DESCRIPTOR_RANGE1 range = {};
@@ -1572,6 +1617,18 @@ static int TestStandalone(const char* filename, const char* languageStr, const c
 
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+    if (argc > 1 && strcmp(argv[1], "--test-external-compiler") == 0)
+    {
+        if (argc == 4)
+        {
+            fprintf(stderr, "compiler error: %s %s", argv[2], argv[3]);
+        }
+
+        return 1;
+    }
+
+#endif
     if (argc > 1 && (strstr(argv[1], ".spv") != 0))
     {
         if (argc > 2)

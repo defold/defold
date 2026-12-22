@@ -48,7 +48,7 @@ public class JarTest {
     public void testWindowsLipoStarts() throws Exception {
         Assume.assumeTrue(Platform.getHostPlatform() == Platform.X86_64Win32);
         Process process = new ProcessBuilder(Bob.getExe(Platform.X86_64Win32, "lipo"), "-version")
-                .redirectErrorStream(true).start();
+                    .redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         assertEquals(output, 0, process.waitFor());
         assertFalse(output.trim().isEmpty());
@@ -128,8 +128,8 @@ public class JarTest {
         BobProjectProperties properties = new BobProjectProperties();
         properties.load(new FileInputStream(projectSettings));
 
-        assertEquals(1, (int)properties.getIntValue("test", "value", 0));
-        assertEquals(2, (int)properties.getIntValue("test", "absolute", 0));
+        assertEquals(1, (int) properties.getIntValue("test", "value", 0));
+        assertEquals(2, (int) properties.getIntValue("test", "absolute", 0));
     }
 
     /**

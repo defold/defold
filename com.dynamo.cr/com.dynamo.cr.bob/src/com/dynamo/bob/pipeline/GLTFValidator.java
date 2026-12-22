@@ -52,7 +52,7 @@ public class GLTFValidator {
             return false;
         }
         JsonNode primitive = source.path("meshes").path(Integer.parseInt(primitivePointer.group(1)))
-                .path("primitives").path(Integer.parseInt(primitivePointer.group(2)));
+                    .path("primitives").path(Integer.parseInt(primitivePointer.group(2)));
         JsonNode material = source.path("materials").path(primitive.path("material").asInt(-1));
         JsonNode normalTexture = material.path("extensions").path("KHR_materials_clearcoat").path("clearcoatNormalTexture");
         JsonNode transform = normalTexture.path("extensions").path("KHR_texture_transform");
@@ -60,9 +60,9 @@ public class GLTFValidator {
         int mode = primitive.has("mode") ? primitive.get("mode").asInt() : 4;
         JsonNode attributes = primitive.path("attributes");
         return normalTexture.has("index") && !material.has("normalTexture")
-                && (mode == 4 || mode == 5) && texcoord >= 0 && texcoord <= 1
-                && attributes.has("POSITION") && attributes.has("NORMAL")
-                && !attributes.has("TANGENT") && attributes.has("TEXCOORD_" + texcoord);
+            && (mode == 4 || mode == 5) && texcoord >= 0 && texcoord <= 1
+            && attributes.has("POSITION") && attributes.has("NORMAL")
+            && !attributes.has("TANGENT") && attributes.has("TEXCOORD_" + texcoord);
     }
 
     public static record ValidateError(String message, String pointer, String code) {}

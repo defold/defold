@@ -201,9 +201,42 @@ namespace dmRender
         /// Max debug vertex count
         /// NOTE: This is per debug-type and not the total sum
         uint32_t                        m_MaxDebugVertexCount;
+        /// Enable GPU culling and indirect draws for eligible model instances.
+        /// Unsupported contexts retain CPU culling and direct draws.
+        uint8_t                         m_GpuDrivenInstancingEnabled : 1;
         /// Request threaded rendering. Defaults to false; subject to renderer capabilities.
-        bool                            m_UseThread;
+        uint8_t                         m_UseThread : 1;
     };
+
+    // True when this context has initialized the GPU culling program.
+    bool IsGpuIndirectSupported(HRenderContext context);
+
+    // Components declare geometry/layout eligibility. The renderer additionally
+    // checks the current draw's material override and the item's bounds.
+    void SetRenderItemGpuDriven(HRenderContext context, HRenderItem item, bool eligible);
+
+    // True when the current pass can cull and draw this item on the GPU.
+    bool IsRenderItemGpuDriven(HRenderContext context, HRenderItem item);
+
+    // Byte stride and offsets in the instance stream. An absent matrix has offset -1.
+    struct InstanceTransformLayout
+    {
+        uint32_t m_Stride;
+        int32_t  m_WorldOffset;
+        int32_t  m_NormalOffset;
+        uint32_t m_NormalDimension; // 3 or 4 for a tightly packed normal matrix, 0 when absent.
+    };
+
+    // Resolve the packed instance stream for CPU and GPU draws. Only the CPU
+    // writer can supply animation data, indicated by a nonnegative offset.
+    bool GetMaterialInstanceTransformLayout(HMaterial material, InstanceTransformLayout* layout, int32_t* animation_offset);
+
+    // Submits compatible, GPU-eligible persistent instances at vertex binding 1.
+    // Slots are borrowed only during this call. Compaction buffers are reused per
+    // draw and released with the render context. Storage-buffer failures fall back
+    // to CPU culling and conventional instancing with the supplied layout.
+    Result AddToRender(HRenderContext context, RenderObject* object, const uint32_t* slots, uint32_t count,
+                       const InstanceTransformLayout& layout);
 
     struct RenderCameraData
     {
@@ -509,6 +542,9 @@ namespace dmRender
     bool                            GetMaterialHasSkinnedMatrixCache(HMaterial material);
     bool                            GetMaterialHasMorphTargetsSampler(HMaterial material);
     bool                            GetMaterialHasMorphTargetWeightsAttribute(HMaterial material);
+    // Checks the instance inputs and constants for both model materials and
+    // render-script overrides. The caller checks vertex data sharing separately.
+    bool                            CanUseGpuInstanceMaterial(HMaterial material);
 
     // Compute
     HComputeProgram                 NewComputeProgram(HRenderContext render_context, dmGraphics::HProgram program);

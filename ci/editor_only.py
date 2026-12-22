@@ -109,6 +109,8 @@ def has_verified_archive(sha):
         windows = extension == 'dll'
         root = f'engine/{platform}/'
         paths.append(root + ('launcher.exe' if windows else 'launcher'))
+        if windows:
+            paths.append(root + 'launcher_console.exe')
         paths.append(root + ('dmengine.pdb' if windows else 'dmengine'))
         for library in ('dmengine', 'particle', 'mouse_capture'):
             paths.append(root + ('' if windows else 'lib') + f'{library}_shared.{extension}')

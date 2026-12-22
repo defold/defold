@@ -187,7 +187,6 @@ namespace dmGameSystem
         // We use this array to store messages for later dispatch
         dmArray<uint8_t>             m_MessageData;
         dmArray<PhysicsMessage>      m_MessageInfos;
-        uint8_t                      m_CallbackInfoBatched:1;
     };
 
     struct CollisionComponent

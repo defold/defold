@@ -3115,6 +3115,149 @@ TEST_F(MeshVertexBufferTest, VerticesOverride)
     Render(1, m_Mesh->m_BufferResource);
 }
 
+enum MissingMeshDependency
+{
+    MISSING_MESH_MATERIAL,
+    MISSING_MESH_VERTICES,
+    MISSING_MESH_TEXTURE,
+    MISSING_MESH_RENDER_TARGET,
+};
+
+static dmDDF::Result SaveMeshWithMissingDependency(const dmMeshDDF::MeshDesc* source, MissingMeshDependency missing, dmArray<uint8_t>& bytes)
+{
+    dmMeshDDF::MeshDesc desc = *source;
+    const char* textures[] = { missing == MISSING_MESH_RENDER_TARGET ? "/mesh/missing.render_targetc" : "/mesh/missing.texturec" };
+    if (missing == MISSING_MESH_MATERIAL)
+    {
+        desc.m_Material = "/mesh/missing.materialc";
+    }
+    else if (missing == MISSING_MESH_VERTICES)
+    {
+        desc.m_Vertices = "/mesh/missing.bufferc";
+    }
+    else
+    {
+        desc.m_Textures.m_Data = textures;
+        desc.m_Textures.m_Count = DM_ARRAY_SIZE(textures);
+    }
+
+    return dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, bytes);
+}
+
+// Creation with a missing mesh dependency must return an error without retaining resources or callbacks.
+TEST_F(MeshVertexBufferTest, CreateWithMissingDependency)
+{
+    for (uint32_t i = MISSING_MESH_MATERIAL; i <= MISSING_MESH_RENDER_TARGET; ++i)
+    {
+        dmArray<uint8_t> bytes;
+        ASSERT_EQ(dmDDF::RESULT_OK, SaveMeshWithMissingDependency(m_Mesh->m_MeshDDF, (MissingMeshDependency)i, bytes));
+        uint32_t material_refs = dmResource::GetRefCount(m_Factory, m_Mesh->m_Material);
+        uint32_t buffer_refs = dmResource::GetRefCount(m_Factory, m_Mesh->m_BufferResource);
+        void* mesh = 0;
+        ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::CreateResource(m_Factory, "/missing.meshc", bytes.Begin(), bytes.Size(), &mesh));
+        ASSERT_EQ((void*)0, mesh);
+        ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64("/missing.meshc")));
+        ASSERT_EQ(material_refs, dmResource::GetRefCount(m_Factory, m_Mesh->m_Material));
+        ASSERT_EQ(buffer_refs, dmResource::GetRefCount(m_Factory, m_Mesh->m_BufferResource));
+    }
+
+    // A later reload invokes registered callbacks and exposes any callback left by a failed creation.
+    ReloadMesh(false);
+}
+
+// A failed mesh reload must preserve its material, vertices, graphics state, and ability to render.
+TEST_F(MeshVertexBufferTest, ReloadWithMissingDependency)
+{
+    dmMeshDDF::MeshDesc* original_desc = m_Mesh->m_MeshDDF;
+    dmGameSystem::MaterialResource* original_material = m_Mesh->m_Material;
+    dmGameSystem::BufferResource* original_buffer = m_Mesh->m_BufferResource;
+    dmGraphics::HVertexBuffer original_vertex_buffer = m_Mesh->m_VertexBuffer;
+    uint32_t material_refs = dmResource::GetRefCount(m_Factory, original_material);
+    uint32_t buffer_refs = dmResource::GetRefCount(m_Factory, original_buffer);
+
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/mesh/profile_counts.goc", dmHashString64("mesh")));
+    Update();
+    Render(1, original_buffer);
+
+    for (uint32_t i = MISSING_MESH_MATERIAL; i <= MISSING_MESH_RENDER_TARGET; ++i)
+    {
+        dmArray<uint8_t> bytes;
+        ASSERT_EQ(dmDDF::RESULT_OK, SaveMeshWithMissingDependency(original_desc, (MissingMeshDependency)i, bytes));
+        ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::SetResource(m_Factory, dmHashString64("/mesh/triangle.meshc"), bytes.Begin(), bytes.Size()));
+        ASSERT_EQ(original_desc, m_Mesh->m_MeshDDF);
+        ASSERT_EQ(original_material, m_Mesh->m_Material);
+        ASSERT_EQ(original_buffer, m_Mesh->m_BufferResource);
+        ASSERT_EQ(original_vertex_buffer, m_Mesh->m_VertexBuffer);
+        ASSERT_EQ(material_refs, dmResource::GetRefCount(m_Factory, original_material));
+        ASSERT_EQ(buffer_refs, dmResource::GetRefCount(m_Factory, original_buffer));
+        Render(1, original_buffer);
+        Update();
+        Render(1, original_buffer);
+    }
+
+    ReloadMesh(false);
+    Render(1, m_ReplacementBuffer);
+}
+
+// A later missing texture must release an earlier acquired texture exactly once.
+TEST_F(MeshVertexBufferTest, PartialTextureAcquisitionFailure)
+{
+    dmGraphics::TextureImage image = {};
+    dmArray<uint8_t> texture_bytes;
+    dmGameSystem::FillTextureResourceBuffer(&image, texture_bytes);
+    void* texture = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/mesh/temporary.texturec", texture_bytes.Begin(), texture_bytes.Size(), &texture));
+
+    dmMeshDDF::MeshDesc desc = *m_Mesh->m_MeshDDF;
+    const char* paths[] = { "/mesh/temporary.texturec", "/mesh/missing.texturec" };
+    desc.m_Textures.m_Data = paths;
+    desc.m_Textures.m_Count = DM_ARRAY_SIZE(paths);
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, bytes));
+
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::CreateResource(m_Factory, "/partial.meshc", bytes.Begin(), bytes.Size(), &resource));
+    ASSERT_EQ((void*)0, resource);
+    ASSERT_EQ(dmResource::RESULT_RESOURCE_NOT_FOUND, dmResource::SetResource(m_Factory, dmHashString64("/mesh/triangle.meshc"), bytes.Begin(), bytes.Size()));
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
+
+    desc.m_Textures.m_Count = 1;
+    dmArray<uint8_t> valid_bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&desc, dmMeshDDF::MeshDesc::m_DDFDescriptor, valid_bytes));
+    dmGameSystem::MeshResource* valid = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/valid_textured.meshc", valid_bytes.Begin(), valid_bytes.Size(), (void**)&valid));
+    ASSERT_NE((dmGameSystem::MeshResource*)0, valid);
+    dmResource::Release(m_Factory, valid);
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, texture));
+
+    dmResource::Release(m_Factory, texture);
+}
+
+class MeshScriptResourceTest : public ScriptBaseTest
+{
+    public:
+    MeshScriptResourceTest()
+    {
+        SetContentFolder("mesh");
+    }
+};
+
+// A user initiated resource.set of an invalid mesh must raise a catchable error and keep the loaded mesh releasable.
+TEST_F(MeshScriptResourceTest, FailedSetCanBeCaught)
+{
+    dmGameSystem::MeshResource* mesh = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/mesh/triangle.meshc", (void**)&mesh));
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, SaveMeshWithMissingDependency(mesh->m_MeshDDF, MISSING_MESH_MATERIAL, bytes));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::AddFile(m_Factory, "/mesh/bad.meshc", bytes.Size(), bytes.Begin()));
+    ASSERT_TRUE(RunString(dmScript::GetLuaState(m_ScriptContext),
+                          "local bytes = resource.load('/mesh/bad.meshc')\n"
+                          "local ok, err = pcall(resource.set, '/mesh/triangle.meshc', bytes)\n"
+                          "assert(not ok and err:find('The resource was not found', 1, true))\n"));
+    dmResource::Release(m_Factory, mesh);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RemoveFile(m_Factory, "/mesh/bad.meshc"));
+}
+
 const char* valid_buffer_resources[] = {"/mesh/no_data.bufferc", "/mesh/triangle.bufferc"};
 INSTANTIATE_TEST_CASE_P(Buffer, ResourceTest, jc_test_values_in(valid_buffer_resources));
 

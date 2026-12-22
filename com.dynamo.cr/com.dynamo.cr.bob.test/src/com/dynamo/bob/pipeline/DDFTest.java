@@ -28,36 +28,36 @@ public class DDFTest {
 
         // Simple string field
         DdfStruct.Value stringValue = DdfStruct.Value.newBuilder()
-                .setString("hello")
-                .build();
+                    .setString("hello")
+                    .build();
         rootBuilder.putFields("string", stringValue);
 
         // Nested struct field
         DdfStruct.Struct.Builder nestedBuilder = DdfStruct.Struct.newBuilder();
         DdfStruct.Value nestedNumber = DdfStruct.Value.newBuilder()
-                .setNumber(42.0)
-                .build();
+                    .setNumber(42.0)
+                    .build();
         nestedBuilder.putFields("answer", nestedNumber);
         DdfStruct.Value nestedStructValue = DdfStruct.Value.newBuilder()
-                .setStruct(nestedBuilder.build())
-                .build();
+                    .setStruct(nestedBuilder.build())
+                    .build();
         rootBuilder.putFields("nested", nestedStructValue);
 
         // List field with different kinds of values
         DdfStruct.ListValue list = DdfStruct.ListValue.newBuilder()
-                .addValues(DdfStruct.Value.newBuilder().setBool(true).build())
-                .addValues(DdfStruct.Value.newBuilder().setNumber(3.14).build())
-                .addValues(DdfStruct.Value.newBuilder().setString("world").build())
-                .build();
+                    .addValues(DdfStruct.Value.newBuilder().setBool(true).build())
+                    .addValues(DdfStruct.Value.newBuilder().setNumber(3.14).build())
+                    .addValues(DdfStruct.Value.newBuilder().setString("world").build())
+                    .build();
         DdfStruct.Value listValue = DdfStruct.Value.newBuilder()
-                .setList(list)
-                .build();
+                    .setList(list)
+                    .build();
         rootBuilder.putFields("list", listValue);
 
         // Explicit null field
         DdfStruct.Value nullValue = DdfStruct.Value.newBuilder()
-                .setNull(DdfStruct.NullValue.NULL_VALUE)
-                .build();
+                    .setNull(DdfStruct.NullValue.NULL_VALUE)
+                    .build();
         rootBuilder.putFields("null", nullValue);
 
         DdfStruct.Struct root = rootBuilder.build();

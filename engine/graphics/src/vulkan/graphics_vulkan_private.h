@@ -107,6 +107,7 @@ namespace dmGraphics
         , m_Usage(usage)
         , m_StorageAccess(0)
         , m_StorageStages(0)
+        , m_StorageReadStages(0)
         , m_Destroyed(0)
         , m_HasPendingUpload(0)
         {
@@ -120,6 +121,8 @@ namespace dmGraphics
         VkBufferUsageFlags     m_Usage;
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
+        // Readers synchronized with the last write, grouped by pipeline stage.
+        VkPipelineStageFlags   m_StorageReadStages;
         uint32_t               m_Destroyed : 1;
         uint32_t               m_HasPendingUpload : 1;
 
@@ -660,6 +663,7 @@ namespace dmGraphics
         uint32_t                        m_NumFramesInFlight    : 2;
         uint32_t                        m_MainRTBegunThisFrame : 1;
         uint32_t                        m_RenderTargetBound    : 1;
+        uint32_t                        m_ComputeWritesPending : 1;
         uint32_t                        m_ViewportChanged      : 1;
         uint32_t                        m_CullFaceChanged      : 1;
         uint32_t                        m_PolygonOffsetChanged : 1;

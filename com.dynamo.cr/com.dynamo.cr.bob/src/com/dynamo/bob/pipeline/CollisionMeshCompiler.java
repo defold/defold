@@ -50,9 +50,9 @@ public final class CollisionMeshCompiler {
     }
 
     private static boolean isSourceMeshShape(Shape.Builder shape) {
-        return shape.getShapeType() == Type.TYPE_MESH ||
-                shape.getShapeType() == Type.TYPE_HULL &&
-                (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
+        return shape.getShapeType() == Type.TYPE_MESH
+            || shape.getShapeType() == Type.TYPE_HULL
+            && (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
     }
 
     private static CompiledMesh compileMesh(Rig.Model model, String modelName, CollisionShape.Builder collisionShapeBuilder, String scenePath, boolean includeTriangles) throws CompileException {

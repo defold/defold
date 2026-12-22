@@ -78,23 +78,23 @@ public class TextureUtil {
         int type = image.getType();
         if (type == 0) {
             switch (image.getColorModel().getNumColorComponents()) {
-            case 3:
-                if(image.getColorModel().getComponentSize(0) < 8) {
-                    type = BufferedImage.TYPE_USHORT_565_RGB;
-                } else {
-                    if(image.getColorModel().hasAlpha()) {
-                        type = BufferedImage.TYPE_4BYTE_ABGR;
+                case 3:
+                    if (image.getColorModel().getComponentSize(0) < 8) {
+                        type = BufferedImage.TYPE_USHORT_565_RGB;
                     } else {
-                        type = BufferedImage.TYPE_3BYTE_BGR;
+                        if (image.getColorModel().hasAlpha()) {
+                            type = BufferedImage.TYPE_4BYTE_ABGR;
+                        } else {
+                            type = BufferedImage.TYPE_3BYTE_BGR;
+                        }
                     }
-                }
-                break;
-            case 1:
-                type = BufferedImage.TYPE_BYTE_GRAY;
-                break;
-            default:
-                type = BufferedImage.TYPE_4BYTE_ABGR;
-                break;
+                    break;
+                case 1:
+                    type = BufferedImage.TYPE_BYTE_GRAY;
+                    break;
+                default:
+                    type = BufferedImage.TYPE_4BYTE_ABGR;
+                    break;
             }
         }
         return type;
@@ -157,8 +157,8 @@ public class TextureUtil {
             for (int y = 0; y < newHeight; ++y) {
                 for (int x = 0; x < newWidth; ++x) {
                     int index = (x + y * newWidth) * numComponents;
-                    int sx = Math.min(Math.max(x - extrudeBorders, 0), origWidth-1);
-                    int sy = Math.min(Math.max(y - extrudeBorders, 0), origHeight-1);
+                    int sx = Math.min(Math.max(x - extrudeBorders, 0), origWidth - 1);
+                    int sy = Math.min(Math.max(y - extrudeBorders, 0), origHeight - 1);
                     int sindex = (sx + sy * origWidth) * numComponents;
                     if (numComponents >= 0)
                         System.arraycopy(srcPixels, sindex + 0, tgtPixels, index + 0, numComponents);
@@ -176,7 +176,7 @@ public class TextureUtil {
         if (BufferedImage.TYPE_BYTE_INDEXED == src.getType() || BufferedImage.TYPE_BYTE_BINARY == src.getType() || src.getColorModel().getNumColorComponents() < 3 || src.getColorModel().getComponentSize(0) > 8) {
             int width = src.getWidth();
             int height = src.getHeight();
-            Color clear = new Color(255,255,255,0);
+            Color clear = new Color(255, 255, 255, 0);
 
             result = new BufferedImage(width, height, BufferedImage.TYPE_4BYTE_ABGR);
 
@@ -226,6 +226,7 @@ public class TextureUtil {
 
         return null;
     }
+
     private static String textureProfilesExt = TextureProfilesBuilder.class.getAnnotation(BuilderParams.class).outExt();
 
     public static TextureProfile getTextureProfileByPath(IResource textureProfiles, String path) throws IOException {
@@ -247,7 +248,7 @@ public class TextureUtil {
 
     private static int getTextureGenerateResultImageDatasIndex(TextureImage textureImage, int alternative, int mipMap) throws TextureGeneratorException {
         int mipMapOffset = 0;
-        for (int i=0; i < textureImage.getAlternativesCount(); i++) {
+        for (int i = 0; i < textureImage.getAlternativesCount(); i++) {
             if (i == alternative) {
                 return mipMapOffset + mipMap;
             }
@@ -262,8 +263,7 @@ public class TextureUtil {
             return null;
         }
 
-        if (type == TextureImage.Type.TYPE_2D)
-        {
+        if (type == TextureImage.Type.TYPE_2D) {
             numTextures = 1;
         }
 
@@ -520,15 +520,13 @@ public class TextureUtil {
                 firstType = image.getType();
         }
 
-        for (int i = 0; i < images.size(); i++)
-        {
+        for (int i = 0; i < images.size(); i++) {
             try {
                 BufferedImage image = images.get(i);
                 // Make sure they're the same dimension and type!
-                if (image.getWidth() != maxWidth ||
-                    image.getHeight() != maxHeight ||
-                    image.getType() != firstType)
-                {
+                if (image.getWidth() != maxWidth
+                        || image.getHeight() != maxHeight
+                        || image.getType() != firstType) {
                     image = Resize(image, maxWidth, maxHeight, firstType);
                 }
 

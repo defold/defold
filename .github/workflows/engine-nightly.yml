@@ -70,7 +70,7 @@ jobs:
 
   bld-eng-linux-x64:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux-x64' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps: [
       { name: 'Checkout', uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 }, # v7.0.1
       { name: 'Install Python', uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0, with: { python-version: 3.12} }, # v7.1.0
@@ -151,7 +151,7 @@ jobs:
 
   bld-eng-linux-arm64:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux-arm64' }}
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-24.04-arm
     steps: [
       { name: 'Checkout', uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 }, # v7.0.1
       { name: 'Install Python', uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0, with: { python-version: 3.12} }, # v7.1.0
@@ -220,7 +220,7 @@ jobs:
 
   bld-eng-android-x64:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: 'Checkout'
@@ -295,7 +295,7 @@ jobs:
     strategy:
       matrix:
         platform: [wasm-web, wasm_pthread-web]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps: [
       { name: 'Checkout', uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1, with: { ref: '${{env.BUILD_BRANCH}}' } }, # v7.0.1
       { name: 'Install Python', uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0, with: { python-version: 3.12} }, # v7.1.0
@@ -359,7 +359,7 @@ jobs:
     name: Build Reports
     needs: [bld-eng-linux-x64, bld-eng-linux-arm64]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
