@@ -1537,4 +1537,9 @@ namespace dmGameSystem
         return ((SpriteRenderState*)dispatch_data)->m_Buffers->m_VertexMemorySize;
     }
 
+    uint32_t GetSpriteRenderAnimationIndex(void* dispatch_data, uint32_t item_index)
+    {
+        return ((SpriteRenderState*)dispatch_data)->m_Items[item_index].m_AnimationIndex;
+    }
+
 }

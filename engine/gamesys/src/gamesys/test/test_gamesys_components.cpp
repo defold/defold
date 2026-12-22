@@ -1235,6 +1235,42 @@ TEST_F(CapturedSpriteTest, ShareCapturedConstants)
     ASSERT_GT(alternating.m_PayloadBytes, identical.m_PayloadBytes);
 }
 
+// Different constants must keep separate draws while sharing the same atlas
+// frame, even when another texture set or frame appears between the sprites.
+TEST_F(CapturedSpriteTest, ShareAnimationAcrossConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    const dmhash_t sprite = dmHashString64("sprite");
+    const dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::HInstance sprites[4];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        const char* prototype = i == 1 ? "/sprite/valid_sprite.goc" : "/sprite/cursor.goc";
+        sprites[i] = Spawn(m_Factory, m_Collection, prototype, i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(sprites[i], sprite, dmHashString64("material"), dmHashString64(path)));
+        dmGameObject::PropertyVar value(Vector4((float)i));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[i], sprite, name, options, value));
+    }
+
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[2], sprite, dmHashString64("cursor"), options, dmGameObject::PropertyVar(0.5)));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(4u, dmGraphics::GetDrawCount());
+    void* state = GetSpriteRenderState(m_RenderContext);
+    ASSERT_NE((void*)0, state);
+    uint32_t first = dmGameSystem::GetSpriteRenderAnimationIndex(state, 0);
+    ASSERT_NE(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 1));
+    ASSERT_NE(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 2));
+    ASSERT_EQ(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 3));
+}
+
 // Distinct values must survive cache eviction and draw block boundaries
 // without allocating a separate frame table for every sprite.
 TEST_F(CapturedSpriteTest, PackDistinctSpriteConstants)

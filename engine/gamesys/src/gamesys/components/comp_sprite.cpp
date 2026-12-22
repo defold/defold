@@ -550,10 +550,16 @@ namespace dmGameSystem
 
     static void AnimationReHash(SpriteComponent* component)
     {
-        // component, component->m_MixedHash, component->m_CurrentAnimation, component->m_CurrentAnimationFrame
+        // Match SameAnimationFrame in the renderer. Different tints split draw
+        // batches but can still share the same atlas geometry and UVs.
         HashState32 state;
         dmHashInit32(&state, false);
-        dmHashUpdateBuffer32(&state, &component->m_MixedHash, sizeof(component->m_MixedHash));
+        for (uint32_t i = 0; i < component->m_Resource->m_NumTextures; ++i)
+        {
+            TextureSetResource* texture_set = GetTextureSetByIndex(component, i);
+            dmHashUpdateBuffer32(&state, &texture_set, sizeof(texture_set));
+        }
+
         dmHashUpdateBuffer32(&state, &component->m_CurrentAnimation, sizeof(component->m_CurrentAnimation));
         dmHashUpdateBuffer32(&state, &component->m_CurrentAnimationFrame, sizeof(component->m_CurrentAnimationFrame));
         component->m_AnimationDataHash = dmHashFinal32(&state);
