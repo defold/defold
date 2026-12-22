@@ -149,6 +149,7 @@ namespace dmSocket
      * @member RESULT_ADDRINUSE -30
      * @member RESULT_CONNABORTED -31
      * @member RESULT_INPROGRESS -32
+     * @member RESULT_NODEV -33
      * @member RESULT_HOST_NOT_FOUND -100
      * @member RESULT_TRY_AGAIN -101
      * @member RESULT_NO_RECOVERY -102
@@ -192,6 +193,7 @@ namespace dmSocket
         RESULT_ADDRINUSE      = -30,
         RESULT_CONNABORTED    = -31,
         RESULT_INPROGRESS     = -32,
+        RESULT_NODEV          = -33,
 
         // gethostbyname errors
         RESULT_HOST_NOT_FOUND = -100,
