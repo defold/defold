@@ -3037,25 +3037,6 @@ namespace dmGraphics
         }
     }
 
-    static void DeviceBufferUploadHelper(VulkanContext* context, const void* data, uint32_t size, uint32_t offset, DeviceBuffer* bufferOut)
-    {
-        VkResult res;
-
-        if (bufferOut->m_Allocation.m_Handle.m_Buffer == VK_NULL_HANDLE)
-        {
-            res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-                size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, bufferOut);
-            CHECK_VK_ERROR(res);
-        }
-
-        res = WriteToDeviceBuffer(context->m_LogicalDevice.m_Device, size, offset, data, &bufferOut->m_Allocation);
-        CHECK_VK_ERROR(res);
-        if (context->m_FrameBegun)
-        {
-            TouchResource(context, bufferOut);
-        }
-    }
-
     static Pipeline* GetOrCreateComputePipeline(VkDevice vk_device, VkPipelineCache vk_pipeline_cache, PipelineCache& pipelineCache, VulkanProgram* program)
     {
         HashState64 pipeline_hash_state;
@@ -3162,6 +3143,9 @@ namespace dmGraphics
         return cached_pipeline;
     }
 
+    static VkResult PrepareMappedBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size);
+    static VkResult SetMappedBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size, const void* data, uint32_t offset, bool partial);
+
     static HUniformBuffer VulkanNewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
     {
         VulkanContext* context      = (VulkanContext*) _context;
@@ -3171,10 +3155,15 @@ namespace dmGraphics
         ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
 
-        VkResult res = CreateDeviceBuffer(context->m_PhysicalDevice.m_Device, context->m_LogicalDevice.m_Device,
-            size, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &ubo->m_DeviceBuffer);
-        CHECK_VK_ERROR(res);
+        VkResult result = PrepareMappedBuffer(context, &ubo->m_DeviceBuffer, size);
+        if (result != VK_SUCCESS)
+        {
+            dmLogError("Failed to allocate Vulkan uniform buffer: %s", VkResultToStr(result));
+            delete ubo;
+            return 0;
+        }
 
+        ubo->m_DeviceBuffer.m_Base.m_Size = size;
         return (HUniformBuffer) ubo;
     }
 
@@ -3182,8 +3171,20 @@ namespace dmGraphics
     {
         VulkanContext* context   = (VulkanContext*)_context;
         VulkanUniformBuffer* ubo = (VulkanUniformBuffer*) uniform_buffer;
-        assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
-        DeviceBufferUploadHelper(context, data, size, offset, &ubo->m_DeviceBuffer);
+        const uint32_t capacity = ubo->m_BaseUniformBuffer.m_Size;
+        assert(offset <= capacity && size <= capacity - offset);
+        if (size == 0 || offset > capacity || size > capacity - offset)
+        {
+            return;
+        }
+
+        // Uniform updates share the mapped backing cache with streaming geometry.
+        // Partial writes carry forward the bytes outside the updated range.
+        VkResult result = SetMappedBuffer(context, &ubo->m_DeviceBuffer, size, data, offset, size != capacity);
+        if (result != VK_SUCCESS)
+        {
+            dmLogError("Failed to update Vulkan uniform buffer: %s", VkResultToStr(result));
+        }
     }
 
     static void VulkanDisableUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -3624,7 +3625,7 @@ namespace dmGraphics
         return true;
     }
 
-    static VkResult PrepareMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
+    static VkResult PrepareMappedBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size)
     {
         const DeviceBufferAllocation& active = buffer->m_Allocation;
         if (active.m_MappedDataPtr && active.m_Capacity >= size && active.m_LastDrawSerial <= context->m_CompletedFrameSerial)
@@ -3703,12 +3704,11 @@ namespace dmGraphics
         return VK_SUCCESS;
     }
 
-    static VkResult SetMappedVertexIndexBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size,
-                                               const void* data, uint32_t offset, bool partial)
+    static VkResult SetMappedBuffer(VulkanContext* context, DeviceBuffer* buffer, uint32_t size, const void* data, uint32_t offset, bool partial)
     {
         const uint32_t required_size = partial ? buffer->m_Base.m_Size : size;
         const void* previous = buffer->m_Allocation.m_MappedDataPtr;
-        VkResult result = PrepareMappedVertexIndexBuffer(context, buffer, required_size);
+        VkResult result = PrepareMappedBuffer(context, buffer, required_size);
         if (result != VK_SUCCESS)
         {
             return result;
@@ -3740,7 +3740,7 @@ namespace dmGraphics
         if (context->m_PhysicalDevice.m_Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
             (usage == BUFFER_USAGE_STREAM_DRAW || usage == BUFFER_USAGE_DYNAMIC_DRAW) &&
             !(buffer->m_Usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) &&
-            SetMappedVertexIndexBuffer(context, buffer, size, data, 0, false) == VK_SUCCESS)
+            SetMappedBuffer(context, buffer, size, data, 0, false) == VK_SUCCESS)
         {
             return true;
         }
@@ -3759,7 +3759,7 @@ namespace dmGraphics
 
         if (buffer->m_MappedBackings)
         {
-            VkResult result = SetMappedVertexIndexBuffer(context, buffer, size, data, offset, true);
+            VkResult result = SetMappedBuffer(context, buffer, size, data, offset, true);
             CHECK_VK_ERROR(result);
         }
         else
@@ -4213,7 +4213,7 @@ namespace dmGraphics
                                                       vk_write_desc_info,
                                                       0,
                                                       bound_ubo->m_BaseUniformBuffer.m_Size);
-                        TouchResource(context, &bound_ubo->m_DeviceBuffer);
+                        TouchDrawBuffer(context, &bound_ubo->m_DeviceBuffer);
 
                         dynamic_offsets[dynamic_offset_index] = 0;
                         dynamic_offset_index++;

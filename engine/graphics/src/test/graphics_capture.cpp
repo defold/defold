@@ -459,6 +459,7 @@ enum CaptureProgram
     CAPTURE_PROGRAM_CUBEMAP,
     CAPTURE_PROGRAM_TEXTURE_2D,
     CAPTURE_PROGRAM_MRT,
+    CAPTURE_PROGRAM_UNIFORM,
     CAPTURE_PROGRAM_COUNT,
 };
 
@@ -478,22 +479,22 @@ struct CaptureShaderSet
 #define CAPTURE_SOURCE(name) { name, name##_SIZE }
 static const CaptureShaderSet CAPTURE_SHADER_SETS[] = {
     { ShaderDesc::LANGUAGE_GLSL_SM330, CAPTURE_SOURCE(capture_vp),
-      { CAPTURE_SOURCE(capture_fp), CAPTURE_SOURCE(capture_cube_fp), CAPTURE_SOURCE(capture_texture_fp), CAPTURE_SOURCE(capture_mrt_fp) } },
+      { CAPTURE_SOURCE(capture_fp), CAPTURE_SOURCE(capture_cube_fp), CAPTURE_SOURCE(capture_texture_fp), CAPTURE_SOURCE(capture_mrt_fp), CAPTURE_SOURCE(capture_uniform_fp) } },
     { ShaderDesc::LANGUAGE_MSL_22, CAPTURE_SOURCE(capture_vp_msl),
-      { CAPTURE_SOURCE(capture_fp_msl), CAPTURE_SOURCE(capture_cube_fp_msl), CAPTURE_SOURCE(capture_texture_fp_msl), CAPTURE_SOURCE(capture_mrt_fp_msl) } },
+      { CAPTURE_SOURCE(capture_fp_msl), CAPTURE_SOURCE(capture_cube_fp_msl), CAPTURE_SOURCE(capture_texture_fp_msl), CAPTURE_SOURCE(capture_mrt_fp_msl), CAPTURE_SOURCE(capture_uniform_fp_msl) } },
     { ShaderDesc::LANGUAGE_WGSL, CAPTURE_SOURCE(capture_vp_wgsl),
-      { CAPTURE_SOURCE(capture_fp_wgsl), CAPTURE_SOURCE(capture_cube_fp_wgsl), CAPTURE_SOURCE(capture_texture_fp_wgsl), CAPTURE_SOURCE(capture_mrt_fp_wgsl) } },
+      { CAPTURE_SOURCE(capture_fp_wgsl), CAPTURE_SOURCE(capture_cube_fp_wgsl), CAPTURE_SOURCE(capture_texture_fp_wgsl), CAPTURE_SOURCE(capture_mrt_fp_wgsl), CAPTURE_SOURCE(capture_uniform_fp_wgsl) } },
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
     {
         ShaderDesc::LANGUAGE_SPIRV, CAPTURE_SOURCE(capture_vert_spv),
-        { CAPTURE_SOURCE(capture_frag_spv), CAPTURE_SOURCE(capture_cube_frag_spv), CAPTURE_SOURCE(capture_texture_frag_spv), CAPTURE_SOURCE(capture_mrt_frag_spv) }
+        { CAPTURE_SOURCE(capture_frag_spv), CAPTURE_SOURCE(capture_cube_frag_spv), CAPTURE_SOURCE(capture_texture_frag_spv), CAPTURE_SOURCE(capture_mrt_frag_spv), CAPTURE_SOURCE(capture_uniform_frag_spv) }
     },
 #endif
 };
 #if defined(DM_TEST_APP_GRAPHICS_HAS_DX12)
 static const CaptureShaderSource CAPTURE_DX12_PROGRAMS[CAPTURE_PROGRAM_COUNT] = {
     CAPTURE_SOURCE(capture_color_spc), CAPTURE_SOURCE(capture_cube_spc),
-    CAPTURE_SOURCE(capture_texture_spc), CAPTURE_SOURCE(capture_mrt_spc)
+    CAPTURE_SOURCE(capture_texture_spc), CAPTURE_SOURCE(capture_mrt_spc), CAPTURE_SOURCE(capture_uniform_spc)
 };
 #endif
 #undef CAPTURE_SOURCE
@@ -544,7 +545,15 @@ static HProgram NewCaptureProgram(HContext context, AdapterFamily family, Captur
     const bool texture_2d = type == CAPTURE_PROGRAM_TEXTURE_2D;
     // NewProgram copies these borrowed mappings before this function returns.
     ShaderDesc::MSLResourceMapping metal_bindings[2] = {};
-    if (cubemap || texture_2d)
+    if (type == CAPTURE_PROGRAM_UNIFORM)
+    {
+        ShaderDesc::ResourceTypeInfo* block = AddShaderType(&desc, "Tint");
+        AddShaderTypeMember(&desc, block, "tint", ShaderDesc::SHADER_TYPE_VEC4);
+        AddShaderResourceUniformBuffer(&desc, "Tint", 0, 0, 0, 4 * sizeof(float));
+        desc.m_Reflection.m_UniformBuffers[0].m_StageFlags = SHADER_STAGE_FLAG_FRAGMENT;
+        metal_bindings[0].m_NameHash = dmHashString64("Tint");
+    }
+    else if (cubemap || texture_2d)
     {
         const char*                texture_name = GetCaptureTextureName(family, cubemap);
         const char*                sampler_name = cubemap ? "cube_sampler" : "test_sampler";
@@ -553,6 +562,7 @@ static HProgram NewCaptureProgram(HContext context, AdapterFamily family, Captur
         {
             texture_type = cubemap ? ShaderDesc::SHADER_TYPE_SAMPLER_CUBE : ShaderDesc::SHADER_TYPE_SAMPLER2D;
         }
+
         AddShaderResource(&desc, texture_name, texture_type, 0, 0, BINDING_TYPE_TEXTURE, SHADER_STAGE_FLAG_FRAGMENT);
         if (family != ADAPTER_FAMILY_OPENGL)
         {
@@ -566,13 +576,17 @@ static HProgram NewCaptureProgram(HContext context, AdapterFamily family, Captur
             metal_bindings[i].m_Binding = i;
             metal_bindings[i].m_MslIndex = i;
         }
+    }
+
+    if (cubemap || texture_2d || type == CAPTURE_PROGRAM_UNIFORM)
+    {
         for (uint32_t i = 0; i < desc.m_Shaders.m_Count; ++i)
         {
             ShaderDesc::Shader& shader = desc.m_Shaders[i];
             if (shader.m_Language == ShaderDesc::LANGUAGE_MSL_22 && shader.m_ShaderType == ShaderDesc::SHADER_TYPE_FRAGMENT)
             {
                 shader.m_MslResourceMapping.m_Data = metal_bindings;
-                shader.m_MslResourceMapping.m_Count = 2;
+                shader.m_MslResourceMapping.m_Count = type == CAPTURE_PROGRAM_UNIFORM ? 1 : 2;
             }
         }
     }
@@ -1384,6 +1398,80 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
     return valid;
 }
 
+// Each draw must see the uniform data at recording time, including bytes left
+// untouched by partial updates. Read back only after all four draws are recorded.
+static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& resources)
+{
+    CaptureResources test = resources;
+    test.m_Program = NewCaptureProgram(context, GetInstalledAdapterFamily(), CAPTURE_PROGRAM_UNIFORM);
+    if (!test.m_Program)
+    {
+        return false;
+    }
+
+    const Program* program = (const Program*) test.m_Program;
+    if (program->m_UniformBufferLayouts.Size() != 1)
+    {
+        dmLogError("Expected a single uniform buffer in the tint program.");
+        DeleteProgram(context, test.m_Program);
+        return false;
+    }
+
+    const float colors[][4] = {
+        { 1, 0, 0, 1 },
+        { 1, 1, 0, 1 },
+        { 0, 1, 1, 1 },
+        { 1, 0, 1, 1 },
+    };
+    const uint32_t width = CAPTURE_SIZE / DM_ARRAY_SIZE(colors);
+    const ShaderResourceBinding& binding = program->m_ShaderMeta.m_UniformBuffers[0];
+    HUniformBuffer buffer = NewUniformBuffer(context, program->m_UniformBufferLayouts[0], sizeof(colors[0]));
+    EnableUniformBuffer(context, buffer, binding.m_Set, binding.m_Binding);
+    RenderCapture(context, test, "clear");
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(colors); ++i)
+    {
+        if (i == 1)
+        {
+            SetUniformBuffer(context, buffer, sizeof(float), sizeof(float), &colors[i][1]);
+        }
+        else if (i == 2)
+        {
+            SetUniformBuffer(context, buffer, 0, sizeof(float), &colors[i][0]);
+            SetUniformBuffer(context, buffer, 2 * sizeof(float), sizeof(float), &colors[i][2]);
+        }
+        else
+        {
+            SetUniformBuffer(context, buffer, 0, sizeof(colors[i]), colors[i]);
+        }
+
+        SetViewport(context, i * width, 0, width, CAPTURE_SIZE);
+        DrawRectangle(context, RECT_FULLSCREEN_WHITE);
+    }
+
+    DisableUniformBuffer(context, buffer);
+    DisableVertexDeclaration(context, test.m_Declaration);
+    DisableVertexBuffer(context, test.m_Vertices);
+    DisableProgram(context);
+
+    uint8_t row[CAPTURE_SIZE * 4] = {};
+    ReadPixels(context, 0, CAPTURE_SIZE / 2, CAPTURE_SIZE, 1, row, sizeof(row));
+    DeleteUniformBuffer(context, buffer);
+    DeleteProgram(context, test.m_Program);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(colors); ++i)
+    {
+        const uint8_t* pixel = row + (i * width + width / 2) * 4;
+        // ReadPixels returns BGRA.
+        if (pixel[2] != colors[i][0] * 255 || pixel[1] != colors[i][1] * 255 || pixel[0] != colors[i][2] * 255 || pixel[3] != 255)
+        {
+            dmLogError("Uniform buffer draw %u returned RGBA (%u, %u, %u, %u).", i, pixel[2], pixel[1], pixel[0], pixel[3]);
+            return false;
+        }
+    }
+
+    dmLogInfo("Uniform buffer updates preserved all four recorded draws.");
+    return true;
+}
+
 // Enabling scissoring before the first SetScissor() must leave the entire DX12 backbuffer drawable.
 static bool CheckDX12DefaultBackbufferScissor(HContext context, const CaptureResources& backbuffer)
 {
@@ -1664,6 +1752,10 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         valid &= CheckCaptureBackbuffer(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+        {
+            valid &= CheckUniformBufferUpdates(context, resources);
+        }
         if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_WEBGPU)
         {
             valid &= CheckMultisampledDepthAttachment(context, resources.m_Target);

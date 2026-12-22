@@ -105,8 +105,11 @@ namespace dmGraphics
 
     struct DX12UniformBuffer
     {
-        UniformBuffer    m_BaseUniformBuffer;
-        DX12DeviceBuffer m_DeviceBuffer;
+        UniformBuffer             m_BaseUniformBuffer;
+        uint8_t*                  m_Data;
+        D3D12_GPU_VIRTUAL_ADDRESS m_GpuAddress;
+        uint64_t                  m_FenceValue;
+        uint32_t                  m_FrameIndex;
     };
 
     struct DX12StorageBuffer
@@ -235,7 +238,8 @@ namespace dmGraphics
         void  Destroy();
         // Reserve the entire draw before binding tables: changing either heap invalidates them.
         bool  Prepare(DX12Context* context, uint32_t resource_count, uint32_t sampler_count);
-        void* AllocateConstantBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, uint32_t non_aligned_byte_size);
+        void* AllocateConstantBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, uint32_t non_aligned_byte_size, D3D12_GPU_VIRTUAL_ADDRESS* address = 0);
+        bool  BindUniformBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, DX12UniformBuffer* buffer);
         void  AllocateSampler(DX12Context* context, DX12PipelineType pipeline_type, const DX12TextureSampler& sampler, uint32_t sampler_index);
         bool  AllocateImage(DX12Context* context, DX12PipelineType pipeline_type, DX12Texture* texture, uint32_t index);
         void  AllocateTextureView(DX12Context* context, DX12PipelineType pipeline_type, ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC& view_desc, uint32_t texture_index);
