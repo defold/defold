@@ -971,6 +971,47 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    private static String drawBufferHelper(String directive, int firstOutput) {
+        return """
+                uniform vec4 tint;
+                #if defined(GL_ES) && __VERSION__ == 100
+                void store(vec4 c) { gl_FragData[%d] = c; }
+                #extension %s
+                void main() { store(tint); gl_FragData[1] = tint; }
+                #else
+                void main() { gl_FragColor = tint; }
+                #endif
+                """.formatted(firstOutput, directive);
+    }
+
+    // A later directive cannot enable output one in a helper defined before it.
+    @Test
+    public void testGles100RejectsDrawBufferUseBeforeDirective() throws Exception {
+        for (String directive : List.of("GL_EXT_draw_buffers : enable", "GL_EXT_draw_buffers : require",
+                "GL_EXT_draw_buffers : warn", "all : warn")) {
+            assertRejectedProgram(LEGACY_VERTEX, drawBufferHelper(directive, 1), "array index out of range");
+        }
+    }
+
+    // The helper may write output zero before a late directive and main may write output one afterward.
+    @Test
+    public void testGles100AllowsDrawBufferUseAfterDirective() throws Exception {
+        String fragment = compileLegacyFragment(drawBufferHelper("GL_EXT_draw_buffers : enable", 0));
+        assertTrue(fragment, fragment.contains("gl_FragData[0] = c"));
+        assertTrue(fragment, fragment.contains("gl_FragData[1] = tint"));
+        assertFalse(fragment, fragment.contains("dm_FragData"));
+    }
+
+    // A repeated directive must not invalidate an access covered by an earlier enable.
+    @Test
+    public void testGles100KeepsEarlierDrawBufferEnable() throws Exception {
+        compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                """ + drawBufferHelper("GL_EXT_draw_buffers : warn", 1));
+    }
+
     // Native ES 2.0 requires every extension directive to precede declarations.
     @Test
     public void testGles100RejectsLateNativeExtensions() throws Exception {

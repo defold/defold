@@ -49,6 +49,8 @@ final class Gles100Validator {
                     + FRAGMENT_HIGH_PRECISION + ")\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData(?=[\\s)]*\\[)");
+    private static final Pattern EXTENSION_OR_OUTPUT = Pattern.compile(
+            EXTENSION_DIRECTIVE.pattern() + "|" + FRAG_DATA.pattern(), Pattern.MULTILINE);
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
     private static final Pattern INVARIANT_FRONT_FACING = Pattern.compile("\\binvariant\\s+gl_FrontFacing\\b");
     private static final Pattern TREE_NODE = Pattern.compile("^\\d+:(\\d+|\\?)( +)(\\S.*)", Pattern.MULTILINE);
@@ -68,10 +70,23 @@ final class Gles100Validator {
 
     private record ValidationLimits(String withoutDrawBuffers, String withDrawBuffers) {}
 
-    private record OutputArray(String name, boolean multipleOutputs) {
+    // A WebGL shader may use gl_FragData both before and after a directive.
+    // The validation preamble applies to both stages, so reserve names in both.
+    private record OutputArrays(String single, String multiple) {
+        static OutputArrays create(String glsl, String vertexSource) {
+            String name = "dm_FragData";
+            while (glsl.contains(name) || (vertexSource != null && vertexSource.contains(name))) {
+                name += "0";
+            }
+            return new OutputArrays(name, name + "Multi");
+        }
+
         String preamble() {
-            String size = multipleOutputs ? "gl_MaxDrawBuffers" : "1";
-            return "mediump vec4 " + name + "[" + size + "];";
+            return "mediump vec4 " + single + "[1], " + multiple + "[gl_MaxDrawBuffers];";
+        }
+
+        boolean isRead(String node) {
+            return node.startsWith("'" + single + "'") || node.startsWith("'" + multiple + "'");
         }
     }
 
@@ -278,9 +293,19 @@ final class Gles100Validator {
             return Stage.failed(validationError(result));
         }
         String expanded = new String(result.stdOutErr, StandardCharsets.UTF_8);
-        Source source = applyExtensionDirectives(expanded, unavailable);
+        var data = FRAG_DATA.matcher(expanded);
+        OutputArrays outputs = checkOutputs && data.find() ? OutputArrays.create(expanded, vertexSource) : null;
+        Source source = applyExtensionDirectives(expanded, unavailable, outputs);
         if (source == null) return null;
         if (source.error != null) return Stage.failed(source.error);
+        if (outputs != null) {
+            var color = FRAG_COLOR.matcher(expanded);
+            if (color.find()) {
+                long line = expanded.substring(0, Math.max(color.end(), data.end())).lines().count();
+                return Stage.failed("ERROR: generated shader line " + line
+                        + ": Cannot use both gl_FragColor and gl_FragData.");
+            }
+        }
         if (checkNames) {
             String error = reservedWebGLNameError(expanded);
             if (error != null) return Stage.failed(error);
@@ -298,29 +323,34 @@ final class Gles100Validator {
         // Comments and directives can hide standalone updates until preprocessing.
         // Other uses of the same operator or macro may need its value.
         String code = checkLoopUpdates ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
-        if (checkOutputs) return validateDrawBuffers(code, vertexSource, source.multipleOutputs);
-        return compileStage(shader, code, null);
+        return compileStage(shader, code, outputs);
     }
 
-    private record Source(String glsl, boolean multipleOutputs, String error) {}
+    private record Source(String glsl, String error) {}
 
     // glslang does not implement GL_EXT_draw_buffers. Track it separately while
     // removing directives for extensions that are absent on this device.
-    private Source applyExtensionDirectives(String expanded, List<String> unavailable) {
+    private Source applyExtensionDirectives(String expanded, List<String> unavailable, OutputArrays outputs) {
         boolean multipleOutputs = false;
         String error = null;
         var code = CODE_LINE.matcher(expanded);
         int firstToken = code.find() ? code.start() : expanded.length();
-        var directives = EXTENSION_DIRECTIVE.matcher(expanded);
+        var tokens = (outputs == null ? EXTENSION_DIRECTIVE : EXTENSION_OR_OUTPUT).matcher(expanded);
         StringBuilder adjusted = new StringBuilder();
-        while (directives.find()) {
-            String name = directives.group(1);
-            String behavior = directives.group(2);
+        while (tokens.find()) {
+            String name = tokens.group(1);
+            if (name == null) {
+                // glslang rejects loop indices on the built-in array. Redirect each
+                // subscript to an ordinary array sized for the directive in effect here.
+                tokens.appendReplacement(adjusted, multipleOutputs ? outputs.multiple : outputs.single);
+                continue;
+            }
+            String behavior = tokens.group(2);
             if (unavailable.contains(name) && behavior.equals("require")) return null;
             // Check before stripping the directive. A later requirement may
             // still exclude this configuration, so defer reporting the error.
-            if (error == null && directives.start() > firstToken && (!webGL || behavior.equals("disable"))) {
-                long line = expanded.substring(0, directives.end()).lines().count();
+            if (error == null && tokens.start() > firstToken && (!webGL || behavior.equals("disable"))) {
+                long line = expanded.substring(0, tokens.end()).lines().count();
                 error = "ERROR: generated shader line " + line + ": #extension " + name
                         + " : " + behavior + " must precede all non-preprocessor tokens.";
             }
@@ -328,40 +358,22 @@ final class Gles100Validator {
                 multipleOutputs = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
             }
             if (name.equals(DRAW_BUFFERS) || unavailable.contains(name)) {
-                directives.appendReplacement(adjusted, "");
+                tokens.appendReplacement(adjusted, "");
             } else if (name.equals("all") && behavior.equals("warn") && !unavailable.isEmpty()) {
                 // Undo "all : warn" for unavailable extensions and restore diagnostic line numbers.
-                directives.appendReplacement(adjusted, "$0");
+                tokens.appendReplacement(adjusted, "$0");
                 for (String extension : unavailable) {
                     if (!extension.equals(DRAW_BUFFERS)) {
                         adjusted.append("\n#extension ").append(extension).append(" : disable");
                     }
                 }
-                adjusted.append("\n#line ").append(expanded.substring(0, directives.end()).lines().count() + 1);
+                adjusted.append("\n#line ").append(expanded.substring(0, tokens.end()).lines().count() + 1);
             }
         }
-        return new Source(directives.appendTail(adjusted).toString(), multipleOutputs, error);
+        return new Source(tokens.appendTail(adjusted).toString(), error);
     }
 
-    private Stage validateDrawBuffers(String glsl, String vertexSource, boolean multipleOutputs) throws IOException {
-        var color = FRAG_COLOR.matcher(glsl);
-        var data = FRAG_DATA.matcher(glsl);
-        if (!data.find()) return compileStage(fragment, glsl, null);
-        if (color.find()) {
-            long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
-            return Stage.failed("ERROR: generated shader line " + line
-                    + ": Cannot use both gl_FragColor and gl_FragData.");
-        }
-        // glslang rejects loop indices on the built-in array, even for one
-        // output. Redirect subscripts only, leaving invariant declarations intact.
-        String outputs = "dm_FragData";
-        while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
-            outputs += "0";
-        }
-        return compileStage(fragment, data.replaceAll(outputs), new OutputArray(outputs, multipleOutputs));
-    }
-
-    private Stage compileStage(File shader, String glsl, OutputArray outputs) throws IOException {
+    private Stage compileStage(File shader, String glsl, OutputArrays outputs) throws IOException {
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
         String preamble = outputs == null ? null : outputs.preamble();
         List<String> args = linkArguments(preamble);
@@ -414,7 +426,7 @@ final class Gles100Validator {
     // glslang indents each tree level by two spaces. Global declarations are
     // top-level Sequences of assignments. Inspect only their operands, skipping
     // function bodies and linker objects. glslang rejects user calls itself.
-    private static String webGLInitializerError(String tree, OutputArray outputs) {
+    private static String webGLInitializerError(String tree, OutputArrays outputs) {
         var nodes = TREE_NODE.matcher(tree);
         boolean declaration = false;
         while (nodes.find()) {
@@ -427,7 +439,7 @@ final class Gles100Validator {
             if (!declaration || depth <= 2) continue;
 
             boolean invalidRead = node.startsWith("'") && (node.startsWith("'gl_")
-                    || (outputs != null && node.startsWith("'" + outputs.name + "'"))
+                    || (outputs != null && outputs.isRead(node))
                     || !(node.contains("( uniform ") || node.contains("( global ") || node.contains("( const ")));
             boolean textureLookup = node.startsWith("texture") && !node.contains(": ");
             if (invalidRead || textureLookup || node.contains("first child")

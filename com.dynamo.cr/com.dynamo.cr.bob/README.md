@@ -145,8 +145,10 @@ Both shader stages see the same [context limit for `gl_MaxDrawBuffers`](https://
 When either stage references this constant, Bob checks both the single-buffer
 and multi-buffer configurations, even without an extension guard.
 When the context supports draw buffers, `require`, `enable` and `warn` allow
-multiple fragment outputs. The validation copy redirects `gl_FragData` subscripts
-to an ordinary array, with just one element when draw buffers are disabled.
+multiple fragment outputs from the directive onward. Bob checks each
+`gl_FragData` subscript against the directive in effect at that point in
+the preprocessed source. The validation copy uses a one-element array
+before draw buffers are enabled and a `gl_MaxDrawBuffers` array afterward.
 This lets glslang accept constant-bound loop indices on both paths and
 reject runtime indices. The packaged shader keeps the original directives
 and `gl_FragData`.
