@@ -445,14 +445,49 @@ int Launch(int argc, char **argv) {
     DWORD creation_flags = CREATE_NO_WINDOW;
 #endif
 
+    // Bind the JVM process to a job object so Windows terminates it if the
+    // launcher is killed (e.g. taskkill /F or Task Manager). Allow silent
+    // breakaway for grandchildren so editor restart/update can spawn a new
+    // launcher that outlives this one.
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job != NULL) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_info;
+        memset(&job_info, 0, sizeof(job_info));
+        job_info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &job_info, sizeof(job_info))) {
+            dmLogWarning("Failed to configure job object (%lu)", GetLastError());
+            CloseHandle(job);
+            job = NULL;
+        }
+    } else {
+        dmLogWarning("Failed to create job object (%lu)", GetLastError());
+    }
+
+    if (job != NULL) {
+        creation_flags |= CREATE_SUSPENDED;
+    }
+
     BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, (LPSTARTUPINFOA)&si, &pi);
     if (!ret) {
         char* msg;
         DWORD err = GetLastError();
+        if (job != NULL) {
+            CloseHandle(job);
+        }
         FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ARGUMENT_ARRAY, 0, err, LANG_NEUTRAL, (LPSTR) &msg, 0, 0);
         dmLogFatal("Failed to launch application: %s (%d)", msg, err);
         LocalFree((HLOCAL) msg);
         exit(5);
+    }
+
+    if (job != NULL) {
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            dmLogWarning("Failed to assign child process to job object (%lu)", GetLastError());
+            CloseHandle(job);
+            job = NULL;
+        }
+        ResumeThread(pi.hThread);
     }
 
     WaitForSingleObject( pi.hProcess, INFINITE);
@@ -462,6 +497,9 @@ int Launch(int argc, char **argv) {
 
     CloseHandle( pi.hProcess  );
     CloseHandle( pi.hThread  );
+    if (job != NULL) {
+        CloseHandle(job);
+    }
 
     delete[] buffer;
     delete[] args;
