@@ -51,11 +51,13 @@
             [support.test-support :refer [with-clean-system]]
             [util.coll :as coll]
             [util.fn :as fn]
-            [util.murmur :as murmur])
+            [util.murmur :as murmur]
+            [util.path :as path])
   (:import [com.dynamo.gameobject.proto GameObject$PrototypeDesc]
            [com.dynamo.gamesys.proto Label$LabelDesc]
            [editor.types Region]
            [java.io File]
+           [java.nio.file Files]
            [javafx.scene.control TextField]
            [javax.vecmath Matrix4d Point3d Vector3d]))
 
@@ -944,6 +946,41 @@
                               [:id->notification ::disk/save-errors])))
             (is (= [[2.0 3.0 4.0] [3.0 4.0 5.0]]
                    (mapv :scale (:components (protobuf/read-map-without-defaults GameObject$PrototypeDesc broken)))))))))))
+
+;; Refusing to replace a hard-linked label must preserve its original scale.
+;; A failed referencer only needs a report once the label is actually saved.
+(deftest save-hard-linked-label-migration-test
+  (let [host {:components [{:id "shared" :component "/shared.label"}]}]
+    (check-migration-project
+      :non-editable
+      {"/shared.label" scaled-label "/a.go" host "/other/b.go" host}
+      (fn check-label-save! [workspace project]
+        (let [label (test-util/resource workspace "/shared.label")
+              original (slurp label)
+              game-object (test-util/resource workspace "/a.go")]
+          (g/materialize-node! (test-util/resource-node project game-object))
+          (test-util/with-temp-dir! logs
+            (let [link
+                  (Files/createLink (path/of logs "copy.label") (path/of label))]
+              (is (false? (save-with-log-directory! project project/dirty-save-data logs)))
+              (is (path/same? link label))
+              (is (= original (slurp label)))
+              (is (= #{"/shared.label"} (test-util/dirty-proj-paths project)))
+              (is (= :error (get-in (g/node-value (workspace/notifications workspace) :notifications)
+                                    [:id->notification ::disk/save-errors :type])))
+              (is (nil? (migration-notification workspace)))
+              (is (= [2.0 3.0 4.0]
+                     (get-in (protobuf/read-map-without-defaults GameObject$PrototypeDesc game-object)
+                             [:components 0 :scale])))
+              (path/delete! link)
+              (is (coll/empty? (.listFiles logs))))
+            (is (save-with-log-directory! project project/dirty-save-data logs))
+            (is (coll/empty? (test-util/dirty-proj-paths project)))
+            (is (nil? (get-in (g/node-value (workspace/notifications workspace) :notifications)
+                              [:id->notification ::disk/save-errors])))
+            (is (nil? (:scale (protobuf/read-map-without-defaults Label$LabelDesc label))))
+            (is (= :warning (:type (migration-notification workspace))))
+            (is (= 1 (count (.listFiles logs))))))))))
 
 ;; A failed report write must leave the successful save intact.
 (deftest migration-report-write-failure-test

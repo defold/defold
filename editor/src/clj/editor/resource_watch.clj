@@ -97,9 +97,13 @@
       (resource/ignored-project-path? root path)))
 
 (defn- file-resource-filter [^File root ^File f]
-  (not (or (let [file-name (.getName f)]
-             (= file-name ".DS_Store"))
-           (reserved-proj-path? root (resource/file->proj-path root f)))))
+  (let [file-name (.getName f)]
+    (not (or (= file-name ".DS_Store")
+             ;; A sync can see the temporary sibling before an atomic save
+             ;; renames it. Only files are reserved, so keep matching folders.
+             (and (path/temp-sibling-file-name? file-name)
+                  (not (.isDirectory f)))
+             (reserved-proj-path? root (resource/file->proj-path root f))))))
 
 (defn- file-resource-status [resource]
   (assert (resource/file-resource? resource))

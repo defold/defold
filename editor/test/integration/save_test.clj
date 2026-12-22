@@ -28,6 +28,7 @@
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
+            [editor.resource-watch :as resource-watch]
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
@@ -36,11 +37,12 @@
             [support.test-support :refer [spit-until-new-mtime touch-until-new-mtime with-clean-system]]
             [util.coll :as coll]
             [util.digest :as digest]
+            [util.path :as path]
             [util.text-util :as text-util])
   (:import [com.dynamo.gameobject.proto GameObject$PrototypeDesc]
            [com.dynamo.gamesys.proto CollectionProxy$CollectionProxyDesc]
            [internal.node ShellNode]
-           [java.io File]
+           [java.io File IOException]
            [org.apache.commons.io FileUtils]
            [org.eclipse.jgit.api Git ResetCommand$ResetType]))
 
@@ -405,6 +407,28 @@
 
                               (exit-event-loop!))))))))
 
+;; Replacing a file during Save changes its parent directory's timestamp.
+;; The next resource sync must neither report a change nor notify listeners.
+(deftest save-in-subdirectory-test
+  (test-util/with-temp-project-content {"/scripts/player.script" "print(1)"}
+    (let [directory (path/of project-path "scripts")
+          notifications (atom [])]
+      ;; Establish a distinct timestamp even on coarse-grained filesystems.
+      (path/set-last-modified-ms! directory (- (path/last-modified-ms directory) 60000))
+      (workspace/resource-sync! workspace)
+      (test-util/set-code-editor-source!
+        (test-util/resource-node project "/scripts/player.script")
+        "print(2)")
+      (test-util/save-project! project)
+      (is (= "print(2)" (slurp-file workspace "/scripts/player.script")))
+      (workspace/add-resource-listener!
+        workspace 1
+        (reify resource/ResourceListener
+          (handle-changes [_this changes _render-progress!]
+            (swap! notifications conj changes))))
+      (is (resource-watch/empty-diff? (workspace/resource-sync! workspace)))
+      (is (coll/empty? @notifications)))))
+
 ;; A filesystem error in the middle of a save must leave only that file
 ;; dirty and retain its old disk state while committing both successful writes.
 (deftest partial-save-disk-error-test
@@ -447,6 +471,40 @@
         (test-util/save-project! project)
         (is (= ["print(42)"] (code.util/split-lines (slurp file))))
         (is (coll/empty? (test-util/dirty-proj-paths project)))))))
+
+;; A symlink can break after an edit and before Save. Report the failure
+;; alongside successful writes and retry the edit once the target returns.
+(deftest save-broken-symlink-test
+  (test-util/with-temp-dir! external-directory
+    (test-util/with-temp-project-content {"/other.script" ""}
+      (let [target (path/of external-directory "shared.script")
+            link (path/of project-path "player.script")]
+        (spit target "print(1)")
+        (path/create-symlink! link target)
+        (workspace/resource-sync! workspace)
+        (let [nodes (g/node-value project :nodes-by-resource-path)
+              node-id (nodes "/player.script")]
+          (test-util/set-code-editor-source! node-id "print(2)")
+          (test-util/set-code-editor-source! (nodes "/other.script") "print(3)")
+          (path/delete! target)
+          (let [save-errors
+                (fn save-errors []
+                  (let [notifications (workspace/notifications workspace)]
+                    (get-in (g/node-value notifications :notifications)
+                            [:id->notification ::disk/save-errors])))]
+            (log/without-logging
+              (is (thrown? IOException (test-util/save-project! project))))
+            (is (= :error (:type (save-errors))))
+            (is (= #{"/player.script"} (test-util/dirty-proj-paths project)))
+            (is (= "print(3)" (slurp (workspace-file workspace "/other.script"))))
+            (is (path/symlink? link))
+            (is (not (path/exists? target)))
+            (spit target "print(1)")
+            (test-util/save-project! project)
+            (is (nil? (save-errors)))
+            (is (= "print(2)" (slurp target)))
+            (is (path/symlink? link))
+            (is (coll/empty? (test-util/dirty-proj-paths project)))))))))
 
 (deftest save-data-remains-in-cache-test
   (let [cache-size 50

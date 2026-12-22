@@ -18,13 +18,16 @@
             [clojure.string :as string]
             [util.defonce :as defonce])
   (:import [clojure.lang IReduceInit]
+           [com.defold.util NativeFileAttributes]
            [java.io BufferedInputStream BufferedOutputStream File]
            [java.net URI URL]
+           [java.nio.channels Channels FileChannel]
            [java.nio.charset Charset StandardCharsets]
-           [java.nio.file AtomicMoveNotSupportedException CopyOption FileVisitResult FileVisitor Files LinkOption NoSuchFileException OpenOption Path StandardCopyOption StandardOpenOption]
-           [java.nio.file.attribute BasicFileAttributes FileAttribute FileTime]
+           [java.nio.file AccessDeniedException AtomicMoveNotSupportedException CopyOption FileSystemException FileVisitResult FileVisitor Files LinkOption NoSuchFileException OpenOption Path StandardCopyOption StandardOpenOption]
+           [java.nio.file.attribute AclFileAttributeView BasicFileAttributes DosFileAttributeView FileAttribute FileTime PosixFileAttributeView]
            [java.util Set]
-           [java.util.regex Pattern]))
+           [java.util.regex Pattern]
+           [org.apache.commons.io.output CloseShieldOutputStream]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -40,6 +43,7 @@
 
 (defonce ^:private ^OpenOption/1 append-open-options (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/CREATE StandardOpenOption/APPEND]))
 (defonce ^:private ^OpenOption/1 overwrite-open-options (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/CREATE StandardOpenOption/TRUNCATE_EXISTING]))
+(defonce ^:private ^OpenOption/1 write-temp-file-options (into-array OpenOption [StandardOpenOption/WRITE LinkOption/NOFOLLOW_LINKS]))
 
 (defonce ^:private ^Pattern unix-separator-pattern #"/")
 
@@ -417,6 +421,33 @@
       (create-directories! parent))
     path))
 
+(def ^:private ^:const temp-sibling-prefix ".defold-")
+(def ^:private ^:const temp-sibling-suffix ".tmp")
+
+(defn temp-sibling-file-name?
+  "Returns true for temporary file names reserved for atomic writes."
+  [^String file-name]
+  (and (.startsWith file-name temp-sibling-prefix)
+       (.endsWith file-name temp-sibling-suffix)))
+
+(defn- with-temp-sibling! [^Path target write-and-move!]
+  ;; The target's own name may already be near the filesystem limit.
+  (let [temp-path
+        (Files/createTempFile (parent target)
+                              temp-sibling-prefix
+                              temp-sibling-suffix
+                              empty-file-attribute-array)]
+    (try
+      (write-and-move! temp-path)
+      (catch Throwable error
+        ;; A successful move consumes the temporary file. Only clean up on
+        ;; failure, and keep the original error if cleanup also fails.
+        (try
+          (Files/deleteIfExists temp-path)
+          (catch Exception cleanup-error
+            (.addSuppressed error cleanup-error)))
+        (throw error)))))
+
 (defn atomic-replace!
   "Coerces the argument to a java.nio.file.Path, creates a temporary file in
   the same directory, passes the temp Path to write-temp-path-fn, then replaces
@@ -430,18 +461,115 @@
   the absolute target Path."
   ^Path
   [path write-temp-path-fn]
-  (let [path (absolute path)
-        path (create-parent-directories! path)
-        temp-path (Files/createTempFile (parent path) (str (leaf path) ".") ".tmp" empty-file-attribute-array)]
-    (try
-      (write-temp-path-fn temp-path)
-      (try
-        (Files/move temp-path path atomic-replace-copy-options)
-        (catch AtomicMoveNotSupportedException _
-          (Files/move temp-path path replace-existing-copy-options)))
-      (finally
-        (Files/deleteIfExists temp-path)))
-    path))
+  (let [target (create-parent-directories! (absolute path))]
+    (with-temp-sibling!
+      target
+      (fn replace! [temp-path]
+        (write-temp-path-fn temp-path)
+        (try
+          (Files/move temp-path target atomic-replace-copy-options)
+          (catch AtomicMoveNotSupportedException _
+            (Files/move temp-path target replace-existing-copy-options)))))))
+
+(defn- posix-view
+  ^PosixFileAttributeView [^Path path]
+  (Files/getFileAttributeView path PosixFileAttributeView no-follow-links-link-options))
+
+(defn- acl-view
+  ^AclFileAttributeView [^Path path]
+  (Files/getFileAttributeView path AclFileAttributeView no-follow-links-link-options))
+
+(defn- dos-view
+  ^DosFileAttributeView [^Path path]
+  (Files/getFileAttributeView path DosFileAttributeView no-follow-links-link-options))
+
+(defn- copy-posix-permissions! [^Path source-path ^PosixFileAttributeView source-view ^Path destination-path]
+  (let [source-attributes (.readAttributes source-view)
+        destination-view (posix-view destination-path)
+        destination-attributes (.readAttributes destination-view)]
+    (when-not (= (.group source-attributes) (.group destination-attributes))
+      (.setGroup destination-view (.group source-attributes)))
+    (when-not (= (.owner source-attributes) (.owner destination-attributes))
+      (.setOwner destination-view (.owner source-attributes)))
+    ;; Set the permissions explicitly since the umask may have stripped
+    ;; group or executable bits when the destination was created.
+    ;; On Linux the group bits of a file with an extended ACL represent its
+    ;; mask. Install the ACL first so those bits cannot grant the owning
+    ;; group permissions reserved for a named user or group.
+    (NativeFileAttributes/copyAccessAcl source-path destination-path)
+    (.setPermissions destination-view (.permissions source-attributes))))
+
+(defn- copy-windows-permissions! [^Path source-path ^Path destination-path]
+  (let [file-store (Files/getFileStore source-path)]
+    (when (.supportsFileAttributeView file-store AclFileAttributeView)
+      (let [source-view (acl-view source-path)
+            destination-view (acl-view destination-path)
+            owner (.getOwner source-view)
+            acl (.getAcl source-view)]
+        (when-not (= owner (.getOwner destination-view))
+          (.setOwner destination-view owner))
+        (when-not (= acl (.getAcl destination-view))
+          (.setAcl destination-view acl))))
+    (when (.supportsFileAttributeView file-store DosFileAttributeView)
+      (let [source-attributes (.readAttributes (dos-view source-path))
+            destination-view (dos-view destination-path)]
+        (.setHidden destination-view (.isHidden source-attributes))
+        (.setSystem destination-view (.isSystem source-attributes))))))
+
+(defn- check-write-target! [path ^Path target ^BasicFileAttributes original]
+  ;; A rename only needs permission to replace a directory entry. Check the
+  ;; file's own write permissions as well, and fail if the file was replaced
+  ;; or a symlink was redirected while we were writing.
+  (when-not (and (= target (real path))
+                 (= (.fileKey original) (.fileKey (attributes target))))
+    (throw (FileSystemException. (str target) nil "File changed during save")))
+  (when-not (Files/isWritable target)
+    (throw (AccessDeniedException. (str target))))
+  (when (NativeFileAttributes/hasMultipleLinks target)
+    (throw (FileSystemException. (str target) nil "Atomic replacement would break hard links"))))
+
+(defn atomic-write!
+  "Atomically updates an existing writable regular file, following symlinks.
+
+  Calls write-fn with an OutputStream for a temporary file beside the resolved
+  target. The writer may close the stream. Returns its result only after the
+  contents have been forced to disk and the target has been replaced.
+
+  Preserves access ACLs and the file owner, along with POSIX group and rwx
+  permissions or Windows hidden and system attributes where supported.
+  Other extended attributes are not copied. Throws if replacement would
+  split hard links or atomic replacement is unavailable."
+  [path write-fn]
+  (let [target (real path)
+        original (attributes target)
+        target-posix-view (posix-view target)]
+    (when-not (.isRegularFile original)
+      (throw (FileSystemException. (str target) nil "Expected a regular file")))
+    (with-temp-sibling!
+      target
+      (fn write-and-replace! [^Path temp-path]
+        (let [result
+              (with-open [channel (FileChannel/open temp-path write-temp-file-options)]
+                ;; The temporary file can inherit broader access than the
+                ;; target, even with mode 0600 on macOS. Before writing any
+                ;; contents, clear the inherited ACL on POSIX systems or
+                ;; apply the target's ACL on Windows.
+                (if target-posix-view
+                  (NativeFileAttributes/clearAccessAcl temp-path)
+                  (copy-windows-permissions! target temp-path))
+                ;; Writers such as spit close their stream. Keep the same
+                ;; channel open to surface delayed write errors before moving.
+                (let [output-stream
+                      (CloseShieldOutputStream. (Channels/newOutputStream channel))
+
+                      result (write-fn output-stream)]
+                  (.force channel false)
+                  result))]
+          (check-write-target! path target original)
+          (when target-posix-view
+            (copy-posix-permissions! target target-posix-view temp-path))
+          (Files/move temp-path target atomic-replace-copy-options)
+          result)))))
 
 (defn create-symlink!
   "Coerces both arguments to java.nio.file.Path and creates a symbolic link in

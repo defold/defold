@@ -1389,6 +1389,15 @@
   ([project evaluation-context]
    (g/node-value project :dirty-save-data evaluation-context)))
 
+(defn should-write-save-data?
+  "Skips read-only resources, but attempts saves for missing files."
+  [{:keys [resource]}]
+  ;; File.canWrite also returns false for a missing file or a broken symlink.
+  ;; Keep these edits dirty and report the failure through the save job.
+  (or (not (resource/read-only? resource))
+      (and (resource/file-resource? resource)
+           (not (.exists (io/file resource))))))
+
 (defn upgraded-file-formats-save-data
   ([include-non-editable-directories project]
    (g/with-auto-evaluation-context evaluation-context
@@ -2439,13 +2448,13 @@
           (g/fnk [save-data pending-migration-save-data]
             (coll/into-> pending-migration-save-data (filterv :save-value save-data)
               (filter :dirty))))
-  (output dirty-save-data g/Any :cached (g/fnk [save-data]
-                                          (filterv (fn [save-data]
-                                                     (and (:dirty save-data)
-                                                          (let [resource (:resource save-data)]
-                                                            (and (resource/editable? resource)
-                                                                 (not (resource/read-only? resource))))))
-                                                   save-data)))
+  (output dirty-save-data g/Any :cached
+          (g/fnk [save-data]
+            (filterv (fn [{:keys [dirty resource] :as save-data}]
+                       (and dirty
+                            (resource/editable? resource)
+                            (should-write-save-data? save-data)))
+                     save-data)))
   (output settings g/Any (g/fnk [settings] (or settings gpc/default-settings)))
   (output use-font-layout g/Bool (g/fnk [use-font-layout] (true? use-font-layout)))
   (output use-rich-text g/Bool (g/fnk [use-rich-text] (not (false? use-rich-text))))

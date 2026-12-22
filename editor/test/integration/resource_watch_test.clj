@@ -13,17 +13,20 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns integration.resource-watch-test
-  (:require [clojure.test :refer :all]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [clojure.set :as set]
-            [support.test-support :as test-support :refer [with-clean-system]]
+            [clojure.test :refer :all]
             [dynamo.graph :as g]
+            [editor.defold-project :as project]
             [editor.library :as library]
             [editor.resource :as resource]
-            [editor.defold-project :as project]
+            [editor.resource-watch :as resource-watch]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
-            [service.log :as log])
+            [service.log :as log]
+            [support.test-support :as test-support :refer [with-clean-system]]
+            [util.coll :as coll]
+            [util.path :as path])
   (:import [org.apache.commons.io IOUtils]))
 
 (def ^:dynamic *project-path* "test/resources/lib_resource_project")
@@ -127,6 +130,83 @@
           (is (empty? (:added update-il1-diff)))
           (is (empty? (:removed update-il1-diff)))
           (is (= (resource-paths (:changed update-il1-diff)) imagelib1-resources)))))))
+
+(defn- sync-proj-paths! [workspace]
+  (coll/update-vals (workspace/resource-sync! workspace)
+                    #(mapv resource/proj-path %)))
+
+;; A sync during an atomic save must ignore the temporary sibling. Otherwise
+;; the workspace retains a missing resource after the sibling is renamed.
+(deftest resource-sync-during-atomic-write-test
+  (test-util/with-temp-project-content
+    {"/custom/data.txt" "original"
+     "/custom/notes.tmp" "notes"
+     "/custom/.defold-settings" "settings"
+     "/custom/.defold-assets.tmp/asset.txt" "asset"}
+    (let [target (path/of project-path "custom" "data.txt")
+          earlier (- (path/last-modified-ms target) 60000)]
+      (path/atomic-write! target
+        (fn sync-during-write! [output-stream]
+          (spit output-stream "updated")
+          (is (= {:added [] :removed [] :changed []}
+                 (sync-proj-paths! workspace)))))
+      (path/set-last-modified-ms! target earlier)
+      (is (= {:added [] :removed [] :changed ["/custom/data.txt"]}
+             (sync-proj-paths! workspace)))
+      (doseq [proj-path ["/custom/notes.tmp"
+                         "/custom/.defold-settings"
+                         "/custom/.defold-assets.tmp/asset.txt"]]
+        (is (some? (workspace/find-resource workspace proj-path)) proj-path)))))
+
+;; Changing a directory's timestamp alone must leave the snapshot unchanged.
+;; A subsequent edit inside it should report only the modified file.
+(deftest directory-modification-time-test
+  (test-util/with-temp-project-content {"/scripts/player.script" "print(1)"}
+    (let [directory (path/of project-path "scripts")
+          script (path/of directory "player.script")
+          earlier (- (path/last-modified-ms directory) 60000)]
+      (path/set-last-modified-ms! directory earlier)
+      (is (resource-watch/empty-diff? (workspace/resource-sync! workspace)))
+      (spit script "print(2)")
+      (path/set-last-modified-ms! script earlier)
+      (path/set-last-modified-ms! directory (- earlier 60000))
+      (is (= {:added [] :removed [] :changed ["/scripts/player.script"]}
+             (sync-proj-paths! workspace))))))
+
+;; Empty directories have no children to signal their creation, rename or
+;; deletion. Each change must still appear in the workspace diff.
+(deftest empty-directory-changes-test
+  (test-util/with-temp-project-content {}
+    (let [original (path/of project-path "empty")
+          renamed (path/of project-path "renamed")]
+      (path/create-directory! original)
+      (is (= {:added ["/empty"] :removed [] :changed []}
+             (sync-proj-paths! workspace)))
+      (path/move! original renamed)
+      (is (= {:added ["/renamed"] :removed ["/empty"] :changed []}
+             (sync-proj-paths! workspace)))
+      (path/delete! renamed)
+      (is (= {:added [] :removed ["/renamed"] :changed []}
+             (sync-proj-paths! workspace))))))
+
+;; A file and a directory at the same proj-path must have distinct versions
+;; even when their filesystem modification times are identical.
+(deftest file-directory-replacement-test
+  (test-util/with-temp-project-content {"/player.script" "print(1)"}
+    (let [entry (path/of project-path "player.script")
+          timestamp (path/last-modified-ms entry)]
+      (path/delete! entry)
+      (path/create-directory! entry)
+      (path/set-last-modified-ms! entry timestamp)
+      (is (= {:added [] :removed ["/player.script"] :changed []}
+             (sync-proj-paths! workspace)))
+      (is (= :folder (resource/source-type (workspace/find-resource workspace "/player.script"))))
+      (path/delete! entry)
+      (spit entry "print(2)")
+      (path/set-last-modified-ms! entry timestamp)
+      (is (= {:added ["/player.script"] :removed [] :changed []}
+             (sync-proj-paths! workspace)))
+      (is (= :file (resource/source-type (workspace/find-resource workspace "/player.script")))))))
 
 (defn- read-bytes [resource]
   (with-open [is (io/input-stream resource)]

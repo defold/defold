@@ -451,6 +451,29 @@
       ;; prerequisite was broken before loading cannot safely create one.
       (is (= parent-load-blocked (boolean (g/error? (g/node-value main-collection :node-outline))))))))
 
+;; Saving through a symlink must update the external file while the editor
+;; retains the link's proj-path and the digest of the bytes actually written.
+(deftest save-through-file-symlink-test
+  (test-util/with-temp-dir! external-directory
+    (test-util/with-temp-project-content {}
+      (let [target (path/of external-directory "shared.script")
+            link (path/of project-path "player.script")]
+        (spit target "print(1)\r\nprint(2)\r\n")
+        (path/create-symlink! link target)
+        (workspace/resource-sync! workspace)
+        (let [resource (path->resource workspace link)
+              node-id (project/get-resource-node project resource)]
+          (test-util/set-code-editor-source! node-id "print(3)\nprint(4)\n")
+          (is (= #{"/player.script"} (test-util/dirty-proj-paths project)))
+          (test-util/save-project! project)
+          (is (path/symlink? link))
+          (is (path/same? link target))
+          (is (= "print(3)\r\nprint(4)\r\n" (slurp target)))
+          (is (= (resource/resource->sha256-hex resource) (g/node-value node-id :disk-sha256)))
+          (workspace/resource-sync! workspace)
+          (is (= node-id (project/get-resource-node project "/player.script")))
+          (is (coll/empty? (test-util/dirty-proj-paths project))))))))
+
 (deftest stateful-file-valid-symlink-test
   (let [referencing-project-path (test-util/make-temp-project-copy! "test/resources/empty_project")
         referenced-project-path (test-util/make-temp-project-copy! "test/resources/symlinks_referenced")]

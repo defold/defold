@@ -801,12 +801,17 @@
               (filterv file-filter (.listFiles file))))
           (fn file-tree-node [^File file child-results]
             (let [children (when child-results (mapv key child-results))
-                  resource (make-file-resource workspace root-path file children editable-proj-path? unloaded-proj-path?)
-                  version (str (.lastModified file))]
-              (if-not (.isDirectory file)
-                (expand-resource resource version)
+
+                  resource
+                  (make-file-resource workspace root-path file children editable-proj-path? unloaded-proj-path?)]
+              (if (= :file (source-type resource))
+                (expand-resource resource (str (.lastModified file)))
+                ;; Each child has its own entry. An atomic save can change the
+                ;; directory timestamp without changing any other resource.
+                ;; Use a version distinct from every file timestamp so we also
+                ;; detect a file replacing a directory at the same proj-path.
                 (pair resource
-                      (coll/into-> child-results {(proj-path resource) version}
+                      (coll/into-> child-results {(proj-path resource) :folder}
                         (mapcat val))))))
           root)]
 

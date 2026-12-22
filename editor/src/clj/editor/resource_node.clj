@@ -75,8 +75,12 @@
        (some? save-value)
        (not= source-value save-value)))
 
-(g/defnk produce-save-data [_node-id resource save-value source-value]
-  (make-save-data _node-id resource save-value (dirty-save-value? save-value source-value)))
+(g/defnk produce-save-data [_node-id resource save-value source-value+disk-sha256]
+  ;; Compare against the last successful read or save. The :source-value
+  ;; output reports a missing file if a symlink breaks after an edit, which
+  ;; would drop the edited resource from the project's save-data.
+  (let [source-value (some-> source-value+disk-sha256 key)]
+    (make-save-data _node-id resource save-value (dirty-save-value? save-value source-value))))
 
 (defn cached-disk-sha256 [basis node-id]
   ;; Reload needs the old digest even if the file has changed.

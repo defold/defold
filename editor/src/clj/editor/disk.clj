@@ -37,6 +37,7 @@
             [service.log :as log]
             [util.coll :as coll :refer [pair]]
             [util.digest :as digest]
+            [util.path :as path]
             [util.text-util :as text-util])
   (:import [com.defold.editor Editor]
            [java.time LocalDateTime]
@@ -231,14 +232,14 @@
                  (resource/textual? resource)
                  (= :crlf (text-util/guess-line-endings (io/make-reader resource nil))))
           (text-util/lf->crlf content)
-          content)
-
-        digest-output-stream
-        (-> resource
-            (io/output-stream)
-            (digest/make-digest-output-stream "SHA-256"))]
-    (spit digest-output-stream written-content) ; This will flush and close the stream.
-    (digest/completed-stream->hex digest-output-stream)))
+          content)]
+    (path/atomic-write!
+      resource
+      (fn write-content! [output-stream]
+        (let [digest-output-stream
+              (digest/make-digest-output-stream output-stream "SHA-256")]
+          (spit digest-output-stream written-content) ; Flushes and closes the stream.
+          (digest/completed-stream->hex digest-output-stream))))))
 
 (defn write-save-data-to-disk!
   "Attempts each writable file independently.
@@ -252,10 +253,8 @@
   (render-progress! (progress/make (localization/message "progress.writing-files")))
   (if (g/error? save-datas)
     (throw (Exception. ^String (localization (g/error-message save-datas))))
-    (let [writable-save-datas
-          (filterv (fn [{:keys [resource]}]
-                     (not (resource/read-only? resource)))
-                   save-datas)
+    (let [save-datas-to-write
+          (filterv project/should-write-save-data? save-datas)
 
           results
           (progress/progress-mapv
@@ -274,7 +273,7 @@
                   {:node-id node-id
                    :resource resource
                    :exception error})))
-            writable-save-datas
+            save-datas-to-write
             render-progress!
             write-message-fn)
 
