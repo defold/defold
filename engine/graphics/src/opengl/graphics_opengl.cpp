@@ -2079,7 +2079,10 @@ static void LogFrameBufferError(GLenum status)
         #endif
 
         #ifdef GL_MAX_UNIFORM_BLOCK_SIZE
-            limits.m_MaxUniformBufferRange = (uint64_t) OpenGLGetInteger(GL_MAX_UNIFORM_BLOCK_SIZE);
+            if (context->m_IsGles3Version)
+            {
+                limits.m_MaxUniformBufferRange = (uint64_t) OpenGLGetInteger(GL_MAX_UNIFORM_BLOCK_SIZE);
+            }
         #endif
 
         #ifdef GL_MAX_SHADER_STORAGE_BLOCK_SIZE
