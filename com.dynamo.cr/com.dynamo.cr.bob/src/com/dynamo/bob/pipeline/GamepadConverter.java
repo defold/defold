@@ -440,9 +440,10 @@ public final class GamepadConverter {
             return false;
         }
 
-        // Old gdc recordings use the numeric fallback GUID, while SDL uses the "xinput" alias.
-        if ("xinput".equalsIgnoreCase(mapping.guid)) {
-            return true;
+        // Bob historically accepted the numeric XInput alias even for partial SDL rows.
+        // Old gdc recordings share that GUID and predate the explicit defold:hid marker.
+        if (guid.equalsIgnoreCase(SDL_GUID_ALIASES.get("xinput"))) {
+            return "xinput".equalsIgnoreCase(mapping.guid) || !isRecordedXInputLayout(mapping.mappings);
         }
 
         // The two Stratus Duo XInput rows use the Xbox layout. The DirectInput
@@ -451,7 +452,7 @@ public final class GamepadConverter {
                                     "03000000381000003114000000000000".equalsIgnoreCase(guid)) &&
                                    hasSdlPhysicalBinding(mapping.mappings, "lefttrigger", "a2") &&
                                    hasSdlPhysicalBinding(mapping.mappings, "righttrigger", "a5");
-        if (!guid.regionMatches(true, 8, "5e04", 0, 4) && !stratusDuoXInput && !guid.equalsIgnoreCase(SDL_GUID_ALIASES.get("xinput"))) {
+        if (!guid.regionMatches(true, 8, "5e04", 0, 4) && !stratusDuoXInput) {
             return false;
         }
 
@@ -461,6 +462,40 @@ public final class GamepadConverter {
             && hasSdlPhysicalBinding(mapping.mappings, "lefty", "a1")
             && hasSdlPhysicalBinding(mapping.mappings, "rightx", "a3")
             && hasSdlPhysicalBinding(mapping.mappings, "righty", "a4");
+    }
+
+    private static boolean isRecordedXInputLayout(String mappings) {
+        boolean recordedButtons = false;
+        boolean sdlAxes = false;
+        for (String part : mappings.split(",")) {
+            String logical = getSdlLogicalName(part);
+            if (logical == null) {
+                continue;
+            }
+
+            Binding binding = parseBinding(part.substring(part.indexOf(':') + 1).trim());
+            if (binding == null) {
+                continue;
+            }
+
+            // In HID, axis 2 belongs to the right stick and axis 4 to a trigger.
+            // Check both stick directions so a recorded X/Y swap remains intact.
+            logical = stripAxisDirection(logical);
+            String source = binding.type + binding.index;
+            boolean stick = "rightx".equals(logical) || "righty".equals(logical);
+            if ((stick && "a2".equals(source)) || (isTrigger(logical) && "a4".equals(source))) {
+                return true;
+            }
+            sdlAxes |= (stick && "a4".equals(source)) || (isTrigger(logical) && "a2".equals(source));
+            // Button-only recordings can swap the two controls within each pair.
+            recordedButtons |= switch (logical) {
+                case "back", "start" -> "b4".equals(source) || "b5".equals(source);
+                case "leftstick", "rightstick" -> "b6".equals(source) || "b7".equals(source);
+                case "leftshoulder", "rightshoulder" -> "b8".equals(source) || "b9".equals(source);
+                default -> false;
+            };
+        }
+        return recordedButtons && !sdlAxes;
     }
 
     private static boolean hasSdlPhysicalBinding(String sdlMappings, String logical, String binding) {
@@ -516,6 +551,47 @@ public final class GamepadConverter {
         return result;
     }
 
+    private static Binding getXInputTriggerHalf(String[] parts, String trigger) {
+        for (String part : parts) {
+            if (trigger.equals(getSdlLogicalName(part))) {
+                String source = part.substring(part.indexOf(':') + 1).trim();
+                Binding binding = parseBinding(source);
+                if (binding != null && "2".equals(binding.index) && hasExplicitAxisDirection(source, binding)) {
+                    return binding;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String formatWindowsXInputButton(String button, Binding binding, String[] parts) {
+        if (!SDL_TYPE_AXIS.equals(binding.type)) {
+            return formatMapEntry(button, binding, false, false);
+        }
+
+        // Some SDL rows put both triggers on opposite halves of axis 2. A button
+        // sharing either half must use the corresponding full-range XInput trigger.
+        if ("2".equals(binding.index)) {
+            Binding left = getXInputTriggerHalf(parts, "lefttrigger");
+            Binding right = getXInputTriggerHalf(parts, "righttrigger");
+            if (left != null && right != null && left.negative != right.negative) {
+                String trigger = binding.negative == left.negative ? "lefttrigger" : "righttrigger";
+                return formatMapEntry(button, parseBinding(WINDOWS_XINPUT_PACKET_BINDINGS.get(trigger)), false, true);
+            }
+        }
+
+        // A button can use any physical SDL axis. Keep the direction and inversion
+        // parsed from the binding when moving LT, RX and RY to Defold's packet order.
+        String index = switch (binding.index) {
+            case "2" -> "4";
+            case "3" -> "2";
+            case "4" -> "3";
+            default -> binding.index;
+        };
+        Binding axis = new Binding(SDL_TYPE_AXIS, index, binding.negative, binding.signedDirection);
+        return formatMapEntry(button, axis, axis.negative, false);
+    }
+
     private static List<String> convertWindowsXInputMapping(String sdlMappings) {
         List<String> result = new ArrayList<>();
 
@@ -528,8 +604,12 @@ public final class GamepadConverter {
 
             // Preserve user button assignments. XInput exposes the D-pad as a hat and has no Guide button.
             String logical = getSdlLogicalName(part);
-            if (SDL_BUTTON_TO_INPUT.containsKey(logical) && !"guide".equals(logical)) {
-                result.addAll(convertSdlMappingEntries(part, false));
+            String button = SDL_BUTTON_TO_INPUT.get(logical);
+            if (button != null && !"guide".equals(logical)) {
+                Binding binding = parseBinding(part.substring(part.indexOf(':') + 1).trim());
+                if (binding != null) {
+                    result.add(formatWindowsXInputButton(button, binding, parts));
+                }
             } else {
                 result.addAll(convertSdlMappingEntriesToCanonicalPacket(part, WINDOWS_XINPUT_PACKET_BINDINGS));
             }

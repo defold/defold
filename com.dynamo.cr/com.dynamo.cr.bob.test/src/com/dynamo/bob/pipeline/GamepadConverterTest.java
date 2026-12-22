@@ -179,6 +179,114 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
     }
 
+    // Rebuilding a sparse SDL mapping with the numeric XInput GUID must not turn a resting trigger into stick input.
+    @Test
+    public void testNumericXInputAxes() throws Exception {
+        String controls = "back:b6,start:b7,leftshoulder:b4,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Windows,\n";
+        for (String buttons : new String[] { "", "a:b1,b:b0,leftx:a0,lefty:a1," }) {
+            String sdl = "78696e70757401000000000000000000,Pad," + buttons + controls
+                    + "xinput,Pad," + buttons + controls;
+            GamepadMapsRuntime maps = parse(GamepadConverter.convertToRuntimeFormat(sdl, "x86_64-win32"));
+            GamepadMapRuntime numeric = maps.getMappings(0);
+            assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, numeric.getLayout());
+            assertEquals(maps.getMappings(1), numeric);
+            assertXInputAxes(numeric, new float[] { 0, 0, 0, 0, -1, -1 }, 0, 0, 0);
+            assertXInputAxes(numeric, new float[] { 0, 0, 1, 0, -1, -1 }, 0, 1, 0);
+        }
+    }
+
+    // Older Bob treated the numeric fallback as XInput even if only buttons or signed stick directions were present.
+    @Test
+    public void testSparseNumericXInputAlias() throws Exception {
+        for (String controls : new String[] {
+            "back:b6,leftshoulder:b4",
+            "+rightx:+a3,-rightx:-a3,+righty:+a4,-righty:-a4",
+            "rightx:a3~,righty:a4~"
+        }) {
+            String sdl = "78696e70757401000000000000000000,Pad," + controls + ",platform:Windows,\n"
+                    + "xinput,Pad," + controls + ",platform:Windows,\n";
+            GamepadMapsRuntime maps = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows"));
+            assertEquals(controls, maps.getMappings(1), maps.getMappings(0));
+        }
+    }
+
+    // Untagged GDC recordings use the same GUID but already refer to the HID packet's stick and trigger axes.
+    @Test
+    public void testNumericXInputRecording() throws Exception {
+        String sdl = "78696e70757401000000000000000000,Pad,back:b5,start:b4,leftshoulder:b8,"
+                + "rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_PHYSICAL, driver.getLayout());
+        assertEquals(5, find(driver, Gamepad.GAMEPAD_BACK).getIndex());
+        assertEquals(8, find(driver, Gamepad.GAMEPAD_LSHOULDER).getIndex());
+        assertXInputAxes(driver, new float[] { 0, 0, 0, 0, -1, -1 }, 0, 0, 0);
+    }
+
+    // A user swapping the stick axes in GDC can put right X on SDL's usual axis without changing the button layout.
+    @Test
+    public void testNumericXInputRecordingSwappedAxes() throws Exception {
+        String sdl = "78696e70757401000000000000000000,Pad,back:b4,start:b5,leftstick:b6,rightstick:b7,"
+                + "leftshoulder:b8,rightshoulder:b9,rightx:a3,righty:a2,lefttrigger:a4,righttrigger:a5,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_PHYSICAL, driver.getLayout());
+        assertEquals(8, find(driver, Gamepad.GAMEPAD_LSHOULDER).getIndex());
+        assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+        assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_UP).getIndex());
+    }
+
+    // A partial GDC recording may contain just the two swapped menu buttons.
+    @Test
+    public void testNumericXInputRecordingSwappedButtons() throws Exception {
+        String sdl = "78696e70757401000000000000000000,Pad,back:b5,start:b4,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_PHYSICAL, driver.getLayout());
+        assertEquals(5, find(driver, Gamepad.GAMEPAD_BACK).getIndex());
+        assertEquals(4, find(driver, Gamepad.GAMEPAD_START).getIndex());
+    }
+
+    // A button bound to a half-axis must follow the same physical XInput axis as the stick, including inversion.
+    @Test
+    public void testXInputButtonsBoundToAxes() throws Exception {
+        String sdl = "xinput,Pad,leftshoulder:+a3,rightshoulder:-a4,back:+a2~,start:b6,"
+                + "rightx:a3,righty:a4,lefttrigger:a2,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        GamepadMapEntry left = find(driver, Gamepad.GAMEPAD_LSHOULDER);
+        assertEquals(GamepadType.GAMEPAD_TYPE_AXIS, left.getType());
+        assertEquals(find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex(), left.getIndex());
+        assertHasModifier(left, GamepadModifier.GAMEPAD_MODIFIER_CLAMP);
+        assertMissingModifier(left, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        GamepadMapEntry right = find(driver, Gamepad.GAMEPAD_RSHOULDER);
+        assertEquals(find(driver, Gamepad.GAMEPAD_RSTICK_UP).getIndex(), right.getIndex());
+        assertHasModifier(right, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        GamepadMapEntry back = find(driver, Gamepad.GAMEPAD_BACK);
+        assertEquals(find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex(), back.getIndex());
+        assertHasModifier(back, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        assertEquals(6, find(driver, Gamepad.GAMEPAD_START).getIndex());
+    }
+
+    // A button sharing a trigger half on the Xbox 360 must be released at rest and respond to that trigger only.
+    @Test
+    public void testXInputButtonsOnCombinedTriggers() throws Exception {
+        for (String triggers : new String[] {
+            "lefttrigger:+a2,righttrigger:-a2,leftshoulder:-a2,rightshoulder:+a2",
+            "lefttrigger:-a2,righttrigger:+a2,leftshoulder:+a2,rightshoulder:-a2",
+            "lefttrigger:+a2~,righttrigger:-a2~,leftshoulder:+a2,rightshoulder:-a2"
+        }) {
+            String sdl = "030000005e0400008e02000000000000,Pad,a:b0,b:b1,leftx:a0,lefty:a1,rightx:a3,righty:a4,"
+                    + triggers + ",platform:Windows,\n";
+            GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+            GamepadMapEntry left = find(driver, Gamepad.GAMEPAD_LSHOULDER);
+            GamepadMapEntry right = find(driver, Gamepad.GAMEPAD_RSHOULDER);
+            assertEquals(triggers, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex(), left.getIndex());
+            assertEquals(triggers, find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex(), right.getIndex());
+            for (GamepadMapEntry entry : new GamepadMapEntry[] { left, right }) {
+                assertHasModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+                assertMissingModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+                assertMissingModifier(entry, GamepadModifier.GAMEPAD_MODIFIER_CLAMP);
+            }
+        }
+    }
+
     // A recorded DirectInput Z axis is neutral at its midpoint and has one trigger on each side.
     @Test
     public void testRecordedWindowsCombinedTriggers() throws Exception {
@@ -253,10 +361,10 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
             assertEquals(5, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex());
 
             // DecodeWin32XInput emits LX, LY, RX, RY, LT, RT. Move one control at a time.
-            assertStratusAxes(driver, new float[] { 0, 0, 0,  0, -1, -1 }, 0, 0, 0);
-            assertStratusAxes(driver, new float[] { 0, 0, 0,  0,  1, -1 }, 1, 0, 0);
-            assertStratusAxes(driver, new float[] { 0, 0, 1,  0, -1, -1 }, 0, 1, 0);
-            assertStratusAxes(driver, new float[] { 0, 0, 0, -1, -1, -1 }, 0, 0, 1);
+            assertXInputAxes(driver, new float[] { 0, 0, 0, 0, -1, -1 }, 0, 0, 0);
+            assertXInputAxes(driver, new float[] { 0, 0, 0, 0, 1, -1 }, 1, 0, 0);
+            assertXInputAxes(driver, new float[] { 0, 0, 1, 0, -1, -1 }, 0, 1, 0);
+            assertXInputAxes(driver, new float[] { 0, 0, 0, -1, -1, -1 }, 0, 0, 1);
             assertMissingInput(driver, Gamepad.GAMEPAD_GUIDE);
         }
 
@@ -587,7 +695,7 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         return builder.build();
     }
 
-    private static void assertStratusAxes(GamepadMapRuntime driver, float[] axes, float trigger, float right, float up) {
+    private static void assertXInputAxes(GamepadMapRuntime driver, float[] axes, float trigger, float right, float up) {
         String mapping = driver.getRawMapping();
         assertEquals(mapping, trigger, (axes[find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex()] + 1) / 2, 0.0f);
         assertEquals(mapping, right, axes[find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex()], 0.0f);
