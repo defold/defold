@@ -2353,10 +2353,38 @@ namespace dmGraphics
         MetalUniformBuffer* ubo     = (MetalUniformBuffer*) uniform_buffer;
         assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
 
-        if (ubo->m_DeviceBuffer.m_Buffer == 0x0)
+        if (size == 0)
         {
-            ubo->m_DeviceBuffer.m_StorageMode = MTL::StorageModeShared;
-            DeviceBufferUploadHelper(context, 0, ubo->m_BaseUniformBuffer.m_Size, 0, &ubo->m_DeviceBuffer);
+            return;
+        }
+
+        // A draw or dispatch can still be reading the previous contents, even
+        // within this frame. Keep that allocation alive until the GPU is done.
+        if (ubo->m_Referenced || !ubo->m_DeviceBuffer.m_Buffer)
+        {
+            MetalDeviceBuffer replacement = {};
+            replacement.m_StorageMode = MTL::StorageModeShared;
+
+            const uint32_t capacity = ubo->m_BaseUniformBuffer.m_Size;
+            const void* contents = data;
+            if (size != capacity)
+            {
+                // A partial update (e.g. a light count followed by the lights) must
+                // preserve untouched bytes. Further writes can reuse the new buffer.
+                contents = ubo->m_DeviceBuffer.m_Buffer ? ubo->m_DeviceBuffer.m_Buffer->contents() : 0;
+            }
+            if (!DeviceBufferUploadHelper(context, contents, capacity, 0, &replacement))
+            {
+                dmLogError("Failed to update Metal uniform buffer (%u bytes).", capacity);
+                return;
+            }
+            DestroyResourceDeferred(context, &ubo->m_DeviceBuffer);
+            ubo->m_DeviceBuffer = replacement;
+            ubo->m_Referenced = false;
+            if (size == capacity)
+            {
+                return;
+            }
         }
 
         memcpy(reinterpret_cast<uint8_t*>(ubo->m_DeviceBuffer.m_Buffer->contents()) + offset, data, size);
@@ -3358,6 +3386,7 @@ namespace dmGraphics
 
                         if (bound_ubo)
                         {
+                            bound_ubo->m_Referenced = true;
                             arg_encoder->setBuffer(bound_ubo->m_DeviceBuffer.m_Buffer, 0, (NSUInteger) msl_index);
 
                             if (is_compute)

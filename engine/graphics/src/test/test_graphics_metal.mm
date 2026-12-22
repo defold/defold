@@ -189,13 +189,48 @@ class MetalRenderTargetTest : public jc_test_base_class
         m_Context->m_BaseContext.m_AssetHandleContainerMutex = dmMutex::New();
     }
 
+    void BeginComputeFrame()
+    {
+        dmGraphics::MetalFrameResource& frame = m_Context->m_FrameResources[0];
+        m_Context->m_CommandQueue = m_Context->m_Device->newCommandQueue();
+        frame.m_CommandBuffer = m_Context->m_CommandQueue->commandBuffer()->retain();
+        frame.m_ArgumentBufferPool.Initialize(m_Context, 4096);
+    }
+
+    void EndComputeFrame()
+    {
+        dmGraphics::PipelineCache::Iterator it = m_Context->m_PipelineCache.GetIterator();
+        while (it.Next())
+        {
+            it.GetValue().m_ComputePipelineState->release();
+        }
+        dmGraphics::MetalFrameResource& frame = m_Context->m_FrameResources[0];
+        if (frame.m_ConstantScratchBuffer.m_DeviceBuffer.m_Buffer)
+        {
+            frame.m_ConstantScratchBuffer.m_DeviceBuffer.m_Buffer->release();
+        }
+        for (uint32_t i = 0; i < frame.m_ArgumentBufferPool.m_ScratchBufferPool.Size(); ++i)
+        {
+            frame.m_ArgumentBufferPool.m_ScratchBufferPool[i].m_DeviceBuffer.m_Buffer->release();
+        }
+        frame.m_CommandBuffer->release();
+        m_Context->m_CommandQueue->release();
+    }
+
     void TearDown() override
     {
         dmGraphics::MetalResourcesToDestroyList resources;
         m_Context->m_ResourceRetirementQueue->TakePending(resources);
         for (uint32_t i = 0; i < resources.Size(); ++i)
         {
-            resources[i].m_Texture->release();
+            if (resources[i].m_ResourceType == dmGraphics::RESOURCE_TYPE_DEVICE_BUFFER)
+            {
+                resources[i].m_DeviceBuffer->release();
+            }
+            else
+            {
+                resources[i].m_Texture->release();
+            }
         }
         delete m_Context->m_ResourceRetirementQueue;
         dmMutex::Delete(m_Context->m_BaseContext.m_AssetHandleContainerMutex);
@@ -206,6 +241,86 @@ class MetalRenderTargetTest : public jc_test_base_class
         m_AutoreleasePool->release();
     }
 };
+
+// Each dispatch must see the uniforms it recorded, even if the CPU updates them before submission.
+TEST_F(MetalRenderTargetTest, UniformUpdatesPreserveRecordedDispatches)
+{
+    using namespace dmGraphics;
+    HContext context = (HContext) m_Context;
+    const char source[] =
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct Args { constant float4* value [[id(0)]]; texture2d<float, access::write> dst [[id(1)]]; };\n"
+        "kernel void main0(constant Args& args [[buffer(0)]]) {\n"
+        "    float4 v = *args.value;\n"
+        "    args.dst.write(float4(v.xyz, 1.0), uint2(uint(v.w), 0));\n"
+        "}\n";
+    ShaderDescBuilder builder;
+    builder.AddShader(ShaderDesc::SHADER_TYPE_COMPUTE, ShaderDesc::LANGUAGE_MSL_22, source, sizeof(source));
+    builder.AddTypeMember("value", ShaderDesc::SHADER_TYPE_VEC4);
+    builder.AddUniformBuffer("Params", 0, 0, 4 * sizeof(float));
+    builder.AddTexture("dst", 1, ShaderDesc::SHADER_TYPE_IMAGE2D);
+    ShaderDesc::MSLResourceMapping mappings[2] = {};
+    mappings[1].m_Binding = mappings[1].m_MslIndex = 1;
+    ShaderDesc::Shader& shader = builder.Get()->m_Shaders[0];
+    shader.m_MslResourceMapping.m_Data = mappings;
+    shader.m_MslResourceMapping.m_Count = DM_ARRAY_SIZE(mappings);
+    shader.m_WorkGroupSize.m_X = shader.m_WorkGroupSize.m_Y = shader.m_WorkGroupSize.m_Z = 1;
+    HProgram program = NewProgram(context, builder.Get(), 0, 0);
+    ASSERT_NE((HProgram) 0, program);
+
+    BeginComputeFrame();
+
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 3;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+    params.m_ColorBufferCreationParams[0].m_UsageHintBits |= TEXTURE_USAGE_FLAG_STORAGE;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget) 0, target);
+    HTexture dst = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1, 0);
+    EnableProgram(context, program);
+    EnableTexture(context, 0, 0, dst);
+
+    const float red[] = { 1, 0, 0, 0 };
+    const float yellow[] = { 1, 1, 0, 1 };
+    const float green[] = { 0, 1, 0, 2 };
+    UniformBufferLayout layout = ((MetalProgram*) program)->m_BaseProgram.m_UniformBufferLayouts[0];
+    SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
+    HUniformBuffer buffer = NewUniformBuffer(context, layout, sizeof(red));
+    ASSERT_NE((HUniformBuffer) 0, buffer);
+    EnableUniformBuffer(context, buffer, 0, 0);
+    SetUniformBuffer(context, buffer, 0, sizeof(red), red);
+    DispatchCompute(context, 1, 1, 1);
+
+    // Updating separate fields must keep the red channel and preserve the first dispatch.
+    SetUniformBuffer(context, buffer, sizeof(float), sizeof(float), yellow + 1);
+    SetUniformBuffer(context, buffer, 3 * sizeof(float), sizeof(float), yellow + 3);
+    DispatchCompute(context, 1, 1, 1);
+    SetUniformBuffer(context, buffer, 0, sizeof(green), green);
+    DispatchCompute(context, 1, 1, 1);
+
+    uint8_t bgra[3][4] = {};
+    ReadPixels(context, 0, 0, 3, 1, bgra, sizeof(bgra));
+    const uint8_t expected[3][4] = { { 0, 0, 255, 255 }, { 0, 255, 255, 255 }, { 0, 255, 0, 255 } };
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        for (uint32_t j = 0; j < 4; ++j)
+        {
+            EXPECT_EQ(expected[i][j], bgra[i][j]);
+        }
+    }
+
+    DisableUniformBuffer(context, buffer);
+    DisableTexture(context, 0, dst);
+    DisableProgram(context);
+    DeleteUniformBuffer(context, buffer);
+    DeleteRenderTarget(context, target);
+    DeleteProgram(context, program);
+    EndComputeFrame();
+}
 
 // Sparse attachments must retain their own load/store operations and clear values after packing.
 TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)
@@ -289,10 +404,7 @@ TEST_F(MetalRenderTargetTest, ComputeReadsPendingMRTClear)
     HProgram program = NewProgram(context, builder.Get(), 0, 0);
     ASSERT_NE((HProgram)0, program);
 
-    MetalFrameResource& frame = m_Context->m_FrameResources[0];
-    m_Context->m_CommandQueue = m_Context->m_Device->newCommandQueue();
-    frame.m_CommandBuffer = m_Context->m_CommandQueue->commandBuffer()->retain();
-    frame.m_ArgumentBufferPool.Initialize(m_Context, 512);
+    BeginComputeFrame();
 
     RenderTargetCreationParams params;
     for (uint32_t i = 0; i < 2; ++i)
@@ -343,15 +455,7 @@ TEST_F(MetalRenderTargetTest, ComputeReadsPendingMRTClear)
     DeleteRenderTarget(context, output);
     DeleteRenderTarget(context, target);
     DeleteProgram(context, program);
-    PipelineCache::Iterator it = m_Context->m_PipelineCache.GetIterator();
-    while (it.Next())
-    {
-        it.GetValue().m_ComputePipelineState->release();
-    }
-
-    frame.m_ArgumentBufferPool.Get()->m_DeviceBuffer.m_Buffer->release();
-    frame.m_CommandBuffer->release();
-    m_Context->m_CommandQueue->release();
+    EndComputeFrame();
 }
 
 static const char METAL_TEST_VERTEX_PROGRAM[] =

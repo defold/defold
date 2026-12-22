@@ -100,6 +100,7 @@ namespace dmGraphics
     struct MetalUniformBuffer
     {
         UniformBuffer     m_BaseUniformBuffer;
+        bool              m_Referenced;
         MetalDeviceBuffer m_DeviceBuffer;
     };
 
