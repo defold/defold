@@ -127,9 +127,11 @@ retry. This catches conflicting generated uniform names and mismatched
 precision. Each fragment varying read, even in an uncalled function, needs
 a declared vertex output with the same `invariant` qualifier. Unused fragment
 declarations need no matching output.
-When shaders test for `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
-`GL_EXT_shader_texture_lod` or `GL_EXT_frag_depth`, Bob checks both stages with
-each combination of those extensions present or absent. An active
+When shaders test for `GL_FRAGMENT_PRECISION_HIGH`, `GL_EXT_draw_buffers`,
+`GL_OES_standard_derivatives`, `GL_EXT_shader_texture_lod` or `GL_EXT_frag_depth`,
+Bob checks both stages with each combination of those capabilities present
+or absent. This includes the fallback to mediump on devices without highp
+fragment support. An active
 `#extension ... : require` excludes configurations that lack the required
 extension, even if a guard also reports `#error` for that configuration.
 `#extension all : warn` enables only the available extensions.

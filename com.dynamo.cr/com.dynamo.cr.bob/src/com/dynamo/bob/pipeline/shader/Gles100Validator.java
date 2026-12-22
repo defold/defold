@@ -38,13 +38,15 @@ final class Gles100Validator {
     private static final ShaderType VERTEX = ShaderType.SHADER_TYPE_VERTEX;
     private static final ShaderType FRAGMENT = ShaderType.SHADER_TYPE_FRAGMENT;
     private static final String DRAW_BUFFERS = "GL_EXT_draw_buffers";
+    private static final String FRAGMENT_HIGH_PRECISION = "GL_FRAGMENT_PRECISION_HIGH";
     private static final Pattern EXTENSION_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|warn|disable)\\b", Pattern.MULTILINE);
     private static final Pattern ERROR_DIRECTIVE = Pattern.compile("^\\h*#\\h*error\\b.*", Pattern.MULTILINE);
     private static final Pattern GUARD = Pattern.compile(
             "^\\h*#\\h*(?:if|ifdef|ifndef|elif|define)\\b.*", Pattern.MULTILINE);
-    private static final Pattern OPTIONAL_EXTENSION = Pattern.compile(
-            "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod|GL_EXT_frag_depth)\\b");
+    private static final Pattern OPTIONAL_CAPABILITY = Pattern.compile(
+            "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod|GL_EXT_frag_depth|"
+                    + FRAGMENT_HIGH_PRECISION + ")\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
@@ -119,7 +121,7 @@ final class Gles100Validator {
     }
 
     Validation validate(String vs, String fs) throws IOException {
-        // Both stages see the same capabilities. Only branch for extensions
+        // Both stages see the same capabilities. Only branch for macros
         // actually tested by this program, including mixed availability.
         List<String> guarded = new ArrayList<>();
         collectGuards(vs, guarded);
@@ -136,26 +138,26 @@ final class Gles100Validator {
     }
 
     private static void collectGuards(String source, List<String> guarded) {
-        if (source == null || !OPTIONAL_EXTENSION.matcher(source).find()) return;
+        if (source == null || !OPTIONAL_CAPABILITY.matcher(source).find()) return;
         var lines = GUARD.matcher(source);
         while (lines.find()) {
-            var extensions = OPTIONAL_EXTENSION.matcher(lines.group());
-            while (extensions.find()) {
-                if (!guarded.contains(extensions.group())) guarded.add(extensions.group());
+            var macros = OPTIONAL_CAPABILITY.matcher(lines.group());
+            while (macros.find()) {
+                if (!guarded.contains(macros.group())) guarded.add(macros.group());
             }
         }
     }
 
-    // glslang predefines extension macros and forbids undefining GL_ names.
+    // glslang predefines these macros and forbids undefining GL_ names.
     // Substitute an undefined identifier in guards only, keeping directives
     // intact for preprocessing and leaving the packaged source untouched.
     private static String maskGuards(String source, List<String> unavailable) {
         if (source == null || unavailable.isEmpty()) return source;
-        String unused = "dm_UnavailableExtension";
+        String unused = "dm_UnavailableCapability";
         while (source.contains(unused)) unused += "0";
         String undefined = unused;
         return GUARD.matcher(source).replaceAll(line -> Matcher.quoteReplacement(
-                OPTIONAL_EXTENSION.matcher(line.group()).replaceAll(
+                OPTIONAL_CAPABILITY.matcher(line.group()).replaceAll(
                         name -> unavailable.contains(name.group()) ? undefined : name.group())));
     }
 
@@ -175,8 +177,11 @@ final class Gles100Validator {
     // are retried. Link the same files after both stages pass their checks.
     private Validation validateProgram(String vs, String fs, List<String> unavailable) throws IOException {
         Map<ShaderType, String> failures = new EnumMap<>(ShaderType.class);
-        Stage vert = vs == null ? null : validateStage(vertex, vs, unavailable, null);
-        Stage frag = fs == null ? null : validateStage(fragment, fs, unavailable, vs);
+        // Precision support affects guards but must never generate an #extension directive.
+        List<String> missingExtensions = unavailable.stream()
+                .filter(name -> !name.equals(FRAGMENT_HIGH_PRECISION)).toList();
+        Stage vert = vs == null ? null : validateStage(vertex, vs, missingExtensions, null);
+        Stage frag = fs == null ? null : validateStage(fragment, fs, missingExtensions, vs);
         // An explicit extension requirement excludes this device configuration.
         if ((vs != null && vert == null) || (fs != null && frag == null)) {
             return new Validation(failures, null);

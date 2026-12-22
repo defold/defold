@@ -892,6 +892,68 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // glslang always defines GL_FRAGMENT_PRECISION_HIGH, hiding illegal loop indexing on mediump devices.
+    @Test
+    public void testGles100ValidatesFragmentPrecisionFallback() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                uniform vec4 taps[4];
+                void main() {
+                    gl_FragColor = vec4(0.0);
+                    for (int i = 0; i < 4; i++) {
+                        #ifdef GL_FRAGMENT_PRECISION_HIGH
+                        gl_FragColor += taps[i];
+                        #else
+                        int j = i;
+                        gl_FragColor += taps[j];
+                        #endif
+                    }
+                }
+                """, "Non-constant-index-expression");
+        assertTrue(message, message.contains("without GL_FRAGMENT_PRECISION_HIGH"));
+    }
+
+    // A vertex guard can remove a varying still read by the fragment shader on mediump devices.
+    @Test
+    public void testGles100LinksFragmentPrecisionFallback() throws Exception {
+        assertLinkError("""
+                attribute vec4 position;
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                varying vec4 tint;
+                #endif
+                void main() {
+                    gl_Position = position;
+                    #ifdef GL_FRAGMENT_PRECISION_HIGH
+                    tint = position;
+                    #endif
+                }
+                """, """
+                varying vec4 tint;
+                void main() { gl_FragColor = tint; }
+                """, "without GL_FRAGMENT_PRECISION_HIGH");
+    }
+
+    // Both stages must see the same precision support and keep the original guards in the packaged shader.
+    @Test
+    public void testGles100KeepsMatchingPrecisionFallback() throws Exception {
+        String precision = """
+                #if defined(GL_FRAGMENT_PRECISION_HIGH)
+                uniform highp vec4 tint;
+                #else
+                uniform mediump vec4 tint;
+                #endif
+                """;
+        ShaderDesc program = compileWebProgram(precision + """
+                attribute vec4 position;
+                void main() { gl_Position = position * tint; }
+                """, precision + """
+                void main() { gl_FragColor = tint; }
+                """);
+        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(fragment, fragment.contains("#if defined(GL_FRAGMENT_PRECISION_HIGH)"));
+        assertTrue(fragment, fragment.contains("uniform mediump vec4 tint;"));
+    }
+
     // glslang predefines these two extensions, hiding illegal indexing in their WebGL 1 fallbacks.
     @Test
     public void testGles100ValidatesOptionalExtensionFallbacks() throws Exception {
