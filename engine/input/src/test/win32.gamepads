@@ -104,6 +104,8 @@ mappings
 {
     device: "Logitech F310"
     raw_mapping: "030000006d0400001dc2000000000000,Logitech F310,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b4,leftstick:b8,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b9,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,platform:Windows,"
+    map { input: GAMEPAD_RPAD_DOWN type: GAMEPAD_TYPE_BUTTON index: 0 }
+    map { input: GAMEPAD_RPAD_RIGHT type: GAMEPAD_TYPE_BUTTON index: 1 }
     map { input: GAMEPAD_LSHOULDER type: GAMEPAD_TYPE_BUTTON index: 4 }
     map { input: GAMEPAD_LSTICK_CLICK type: GAMEPAD_TYPE_BUTTON index: 8 }
     map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
@@ -188,4 +190,116 @@ mappings
     raw_mapping: "03000000de280000ff11000000000000,Steam Virtual Gamepad,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b4,leftstick:b8,lefttrigger:+a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b9,righttrigger:-a2,rightx:a3,righty:a4,start:b7,x:b2,y:b3,platform:Windows,"
     map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
     map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_SCALE } }
+}
+
+# A recording of the independent triggers and buttons in the six-axis HID packet.
+mappings
+{
+    device: "Six axes"
+    layout: GAMEPAD_LAYOUT_HID
+    raw_mapping: "030000005e040000ff02000000000000,Six axes,back:b4,leftshoulder:b8,lefttrigger:a4,righttrigger:a5,rightx:a2,righty:a3,defold:hid,platform:Windows,"
+    map { input: GAMEPAD_BACK type: GAMEPAD_TYPE_BUTTON index: 4 }
+    map { input: GAMEPAD_LSHOULDER type: GAMEPAD_TYPE_BUTTON index: 8 }
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RSTICK_LEFT type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_RIGHT type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_DOWN type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+# The Afterglow database row assigns both triggers to the same unsigned axis.
+mappings
+{
+    device: "Afterglow Xbox Controller"
+    layout: GAMEPAD_LAYOUT_PHYSICAL
+    raw_mapping: "03000000ab1200000103000000000000,Afterglow Xbox Controller,lefttrigger:a2,righttrigger:a2,rightx:a3,righty:a4,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+}
+
+# A single Back/shoulder swap is independent of the F310-style SDL axes.
+mappings
+{
+    device: "Shoulder swap"
+    layout: GAMEPAD_LAYOUT_PHYSICAL
+    raw_mapping: "030000006d0400001ac2000000000000,Shoulder swap,back:b4,start:b7,leftshoulder:b6,lefttrigger:a2,righttrigger:a5,rightx:a3,righty:a4,platform:Windows,"
+    map { input: GAMEPAD_BACK type: GAMEPAD_TYPE_BUTTON index: 4 }
+    map { input: GAMEPAD_LSHOULDER type: GAMEPAD_TYPE_BUTTON index: 6 }
+}
+
+# A five-axis gdc recording with the right trigger skipped.
+mappings
+{
+    device: "Single half"
+    layout: GAMEPAD_LAYOUT_HID
+    raw_mapping: "030000005e0400001a07000000000000,Single half,lefttrigger:+a2,rightx:a3,righty:a4,defold:hid,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_RIGHT type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+# The BF One and Bigben rows conflict with the SDL trigger axes in opposite orders.
+mappings
+{
+    device: "BF One"
+    layout: GAMEPAD_LAYOUT_PHYSICAL
+    raw_mapping: "030000006f0e00006401000000000000,BF One,lefttrigger:a2,rightx:a2,righty:a5,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RSTICK_RIGHT type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+mappings
+{
+    device: "Bigben"
+    layout: GAMEPAD_LAYOUT_PHYSICAL
+    raw_mapping: "03000000300f00000202000000000000,Bigben,lefttrigger:a2,righttrigger:a5,rightx:a5,righty:a2,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RSTICK_RIGHT type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+# Previous Bob kept the original axis indices when a stick was inverted.
+mappings
+{
+    device: "Inverted stick"
+    raw_mapping: "030000005e0400009202000000000000,Inverted stick,a:b0,b:b1,leftx:a0,lefty:a1~,lefttrigger:a2,righttrigger:a5,rightx:a3,righty:a4,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 2 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RSTICK_LEFT type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_RIGHT type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_DOWN type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+# A directional gdc recording with both triggers skipped.
+mappings
+{
+    device: "Partial stick"
+    layout: GAMEPAD_LAYOUT_HID
+    raw_mapping: "030000005e0400001b07000000000000,Partial stick,-rightx:-a3,righty:a4,defold:hid,platform:Windows,"
+    map { input: GAMEPAD_RSTICK_LEFT type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_DOWN type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+}
+
+# This SDL row expects a button that XInput cannot report.
+mappings
+{
+    device: "Horipad One"
+    layout: GAMEPAD_LAYOUT_PHYSICAL
+    raw_mapping: "030000000d0f00006700000000000000,Horipad One,leftstick:b9,lefttrigger:a2,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,platform:Windows,"
+    map { input: GAMEPAD_LSTICK_CLICK type: GAMEPAD_TYPE_BUTTON index: 9 }
+    map { input: GAMEPAD_RSTICK_CLICK type: GAMEPAD_TYPE_BUTTON index: 10 }
+}
+
+# Before defold:hid, an independent trigger pair could be the entire recording.
+mappings
+{
+    device: "Recorded triggers"
+    raw_mapping: "030000006d0400001bc2000000000000,Recorded triggers,lefttrigger:a4,righttrigger:a5,platform:Windows,"
+    map { input: GAMEPAD_LTRIGGER type: GAMEPAD_TYPE_AXIS index: 4 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_SCALE } }
 }

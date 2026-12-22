@@ -179,6 +179,70 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(2, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
     }
 
+    // Swapping A and D-pad Up must keep the physical button and hat as independent sources.
+    @Test
+    public void testXInputDpadSwap() throws Exception {
+        String sdl = "xinput,XInput Controller,a:h0.1,dpup:b0,dpleft:-a3,dpright:h0.8,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "x86_64-win32")).getMappings(0);
+        GamepadMapEntry a = find(driver, Gamepad.GAMEPAD_RPAD_DOWN);
+        assertEquals(GamepadType.GAMEPAD_TYPE_HAT, a.getType());
+        assertEquals(0, a.getIndex());
+        assertEquals(1, a.getHatMask());
+        GamepadMapEntry up = find(driver, Gamepad.GAMEPAD_LPAD_UP);
+        assertEquals(GamepadType.GAMEPAD_TYPE_BUTTON, up.getType());
+        assertEquals(0, up.getIndex());
+        GamepadMapEntry left = find(driver, Gamepad.GAMEPAD_LPAD_LEFT);
+        assertEquals(GamepadType.GAMEPAD_TYPE_AXIS, left.getType());
+        assertEquals(2, left.getIndex());
+        assertHasModifier(left, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        assertEquals(8, find(driver, Gamepad.GAMEPAD_LPAD_RIGHT).getHatMask());
+    }
+
+    // A stick direction bound to a hat must not follow the D-pad action moved onto that stick.
+    @Test
+    public void testXInputStickDpadSwap() throws Exception {
+        String sdl = "xinput,Pad,-lefty:h0.1,dpup:-a1,+rightx:b3,y:+a3,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        GamepadMapEntry up = find(driver, Gamepad.GAMEPAD_LSTICK_UP);
+        assertEquals(GamepadType.GAMEPAD_TYPE_HAT, up.getType());
+        assertEquals(1, up.getHatMask());
+        GamepadMapEntry dpad = find(driver, Gamepad.GAMEPAD_LPAD_UP);
+        assertEquals(GamepadType.GAMEPAD_TYPE_AXIS, dpad.getType());
+        assertEquals(1, dpad.getIndex());
+        assertHasModifier(dpad, GamepadModifier.GAMEPAD_MODIFIER_NEGATE);
+        assertEquals(GamepadType.GAMEPAD_TYPE_BUTTON, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getType());
+        assertEquals(3, find(driver, Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
+        assertEquals(2, find(driver, Gamepad.GAMEPAD_RPAD_UP).getIndex());
+    }
+
+    // The original Xbox row uses b10 and b11, which XInput reports as independent axes.
+    @Test
+    public void testXInputTriggerButtonFallback() throws Exception {
+        String sdl = "xinput,Pad,lefttrigger:b10,righttrigger:b11,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        GamepadMapEntry left = find(driver, Gamepad.GAMEPAD_LTRIGGER);
+        GamepadMapEntry right = find(driver, Gamepad.GAMEPAD_RTRIGGER);
+        assertEquals(GamepadType.GAMEPAD_TYPE_AXIS, left.getType());
+        assertEquals(GamepadType.GAMEPAD_TYPE_AXIS, right.getType());
+        assertEquals(4, left.getIndex());
+        assertEquals(5, right.getIndex());
+        assertHasModifier(left, GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+        assertHasModifier(right, GamepadModifier.GAMEPAD_MODIFIER_SCALE);
+    }
+
+    // A D-pad swap in the signed Xbox 360 row must not switch the compiler to the five-axis layout.
+    @Test
+    public void testXbox360DpadSwap() throws Exception {
+        String sdl = "030000005e0400008e02000000000000,Xbox 360 Controller,a:h0.1,b:b1,dpup:b0,"
+                + "leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:+a2,righttrigger:-a2,platform:Windows,\n";
+        GamepadMapRuntime driver = parse(GamepadConverter.convertToRuntimeFormat(sdl, "windows")).getMappings(0);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, driver.getLayout());
+        assertEquals(GamepadType.GAMEPAD_TYPE_HAT, find(driver, Gamepad.GAMEPAD_RPAD_DOWN).getType());
+        assertEquals(GamepadType.GAMEPAD_TYPE_BUTTON, find(driver, Gamepad.GAMEPAD_LPAD_UP).getType());
+        assertEquals(4, find(driver, Gamepad.GAMEPAD_LTRIGGER).getIndex());
+        assertEquals(5, find(driver, Gamepad.GAMEPAD_RTRIGGER).getIndex());
+    }
+
     // Rebuilding a sparse SDL mapping with the numeric XInput GUID must not turn a resting trigger into stick input.
     @Test
     public void testNumericXInputAxes() throws Exception {

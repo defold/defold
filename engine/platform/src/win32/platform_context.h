@@ -41,19 +41,19 @@ namespace dmPlatform
 
     struct Win32Joystick
     {
-        IDirectInputDevice8W* m_Direct;
-        GUID                  m_Instance;
-        DWORD                 m_User;
-        DWORD                 m_HidProduct;
-        Win32DirectControls   m_Controls;
-        Win32JoystickPacket   m_Packet;
-        char                  m_Name[MAX_PATH * 3 + 1];
-        char                  m_Guid[33];
-        uint8_t               m_Connected : 1;
-        uint8_t               m_RetryIdentity : 1;
-        uint8_t               m_IsHid : 1;
-        uint8_t               m_InterfaceRetries : 2;
-        uint8_t               m_RetriedLookup : 1;
+        IDirectInputDevice8W*   m_Direct;
+        GUID                    m_Instance;
+        DWORD                   m_User;
+        DWORD                   m_HidProduct;
+        Win32DirectControls     m_Controls;
+        Win32JoystickPacket     m_Packet;
+        char                    m_Name[MAX_PATH * 3 + 1];
+        char                    m_Guid[33];
+        uint8_t                 m_Connected : 1;
+        uint8_t                 m_RetryIdentity : 1;
+        uint8_t                 m_IsHid : 1;
+        uint8_t                 m_InterfaceRetries : 2;
+        uint8_t                 m_RetriedLookup : 1;
     };
 
     struct Win32DirectInputRetry
@@ -61,6 +61,15 @@ namespace dmPlatform
         GUID    m_Instance;
         uint8_t m_Attempts;
         uint8_t m_Limit;
+    };
+
+    // A model can still be waiting for a Bluetooth filter with no open DirectInput slots.
+    struct Win32PathlessModel
+    {
+        DWORD                   m_Product;
+        Win32RawInputInterfaces m_Raw;
+        uint32_t                m_KnownAliases;
+        uint32_t                m_Total;
     };
 
     struct Win32JoystickContext
@@ -71,11 +80,14 @@ namespace dmPlatform
         HDEVNOTIFY                m_Notification;
         DWORD                     m_LastScan;
         Win32DirectInputRetry     m_DirectRetries[16];
+        Win32PathlessModel        m_PathlessModels[16];
+        uint8_t                   m_PathlessModelCount;
         uint8_t                   m_RetryCount;
         uint8_t                   m_EnumerationRetries;
         uint8_t                   m_Initialized : 1;
         uint8_t                   m_Rescan : 1;
         uint8_t                   m_Arrival : 1;
+        uint8_t                   m_DeferredPathless : 1;
     };
 
     // Window callbacks and the hidden device listener share the lifetime of the window list.

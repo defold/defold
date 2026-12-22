@@ -1338,6 +1338,40 @@ TEST_F(InputTest, DeadZone)
     dmInput::DeleteBinding(binding);
 }
 
+// A stick direction assigned to button 4 must not apply the stick dead zone to trigger axis 4.
+TEST_F(InputTest, StickButtonDoesNotFilterTrigger)
+{
+    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
+    ASSERT_TRUE(map);
+    dmInput::GamepadInput& left = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_LEFT];
+    left.m_Type = dmInputDDF::GAMEPAD_TYPE_BUTTON;
+    left.m_Index = 4;
+    const dmInput::GamepadInput& right = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_RIGHT];
+    dmInput::GamepadInput& trigger = map->m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
+    trigger.m_Type = dmInputDDF::GAMEPAD_TYPE_AXIS;
+    trigger.m_Index = 4;
+    trigger.m_Scale = 1;
+
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_LSTICK_RIGHT, "right" },
+        { dmInputDDF::GAMEPAD_LTRIGGER, "trigger" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_GamepadTrigger.m_Data = triggers;
+    ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmInput::GamepadBinding* gamepad = binding->m_GamepadBindings[0];
+    dmHID::Update(m_HidContext);
+    // The test pad uses negative X for right. Both samples are inside its 0.1 dead zone.
+    dmHID::SetGamepadAxis(gamepad->m_Gamepad, right.m_Index, -0.0625f);
+    dmHID::SetGamepadAxis(gamepad->m_Gamepad, trigger.m_Index, 0.0625f);
+    dmInput::UpdateBinding(binding, m_DT);
+    EXPECT_EQ(0.0f, dmInput::GetValue(gamepad, dmHashString64("right")));
+    EXPECT_EQ(0.53125f, dmInput::GetValue(gamepad, dmHashString64("trigger")));
+    dmInput::DeleteBinding(binding);
+}
+
 #if DM_HAVE_KEYBOARD_SUPPORT
 TEST_F(InputTest, TestRepeat)
 {
