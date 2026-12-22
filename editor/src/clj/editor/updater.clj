@@ -563,8 +563,11 @@
                  (long initial-update-delay)))))
 
 (defn start!
-  "Starts a timer that polls for updates periodically, returns updater which can be passed
-  to other public functions in this namespace"
+  "Start polling for updates and return the updater, or nil if disabled.
+
+  The updater can be passed to other public functions in this namespace.
+  restart-arguments is a vector of separate command-line arguments that the
+  launcher receives when the editor restarts after an update."
   [prefs restart-arguments]
   (let [channel (system/defold-channel)
         sha1 (system/defold-editor-sha1)
@@ -595,7 +598,9 @@
       (let [^File update-sha1-file (:update-sha1-file (channel-update-paths channel))
             downloaded-sha1 (when (.exists update-sha1-file)
                               (slurp update-sha1-file))
-            updater (-> (make-updater channel sha1 downloaded-sha1 prefs platform install-dir launcher-path protected-dirs)
-                        (assoc :restart-arguments restart-arguments))]
+
+            updater
+            (-> (make-updater channel sha1 downloaded-sha1 prefs platform install-dir launcher-path protected-dirs)
+                (assoc :restart-arguments restart-arguments))]
         (start-timer! updater initial-update-delay update-delay)
         updater))))

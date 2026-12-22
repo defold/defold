@@ -51,6 +51,7 @@ public class Splash {
     private StringProperty launchError = new SimpleStringProperty();
     private BooleanProperty errorShowing = new SimpleBooleanProperty(false);
     private BooleanProperty shown = new SimpleBooleanProperty(false);
+    private ListChangeListener<Window> otherWindowListener;
 
     public Splash() {
     }
@@ -167,23 +168,24 @@ public class Splash {
     }
 
     private void closeWhenAnotherWindowShows() {
-        Window.getWindows().addListener(new ListChangeListener<Window>() {
-            @Override
-            public void onChanged(Change<? extends Window> change) {
-                while (change.next()) {
-                    for (Window window : change.getAddedSubList()) {
-                        if (window != stage && !(window instanceof PopupWindow)) {
-                            Window.getWindows().removeListener(this);
-                            javafx.application.Platform.runLater(Splash.this::close);
-                            return;
-                        }
+        otherWindowListener = change -> {
+            while (change.next()) {
+                for (Window window : change.getAddedSubList()) {
+                    if (window != stage && !(window instanceof PopupWindow)) {
+                        javafx.application.Platform.runLater(this::close);
+                        return;
                     }
                 }
             }
-        });
+        };
+        Window.getWindows().addListener(otherWindowListener);
     }
 
     public void close() {
+        if (otherWindowListener != null) {
+            Window.getWindows().removeListener(otherWindowListener);
+            otherWindowListener = null;
+        }
         stage.close();
     }
 
