@@ -2631,9 +2631,43 @@ TEST_F(RigContextTest, PoseMatrixNonUniformParentScale)
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 1.0f));
     ASSERT_EQ(Vector3(0.0f, 3.0f, 2.0f), (cache->m_PoseMatrices[cache_offset + 1] * vertex).getXYZ());
     ASSERT_EQ(Vector3(0.0f, 1.0f, 0.0f), (cache->m_PoseMatrices[cache_offset] * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
+    // The same point, given in the child's space
+    ASSERT_EQ(Vector3(0.0f, 3.0f, 2.0f), (dmRig::GetBoneMatrix(instance, 1) * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
 
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, instance));
     DeleteRigData(mesh_set, skeleton, animation_set);
+}
+
+// Until the first pose update, a bone keeps the skeleton's world transform, which may include
+// nodes that are missing from the local transforms. Composing it would move unanimated meshes.
+TEST_F(RigInstanceTest, BoneMatrixBeforePoseUpdate)
+{
+    dmRig::BonePose& bone = (*dmRig::GetPose(m_Instance))[1];
+    ASSERT_NE(dmRig::INVALID_BONE_INDEX, bone.m_ParentIndex);
+    bone.m_World.SetTranslation(Vector3(0.0f, 10.0f, 0.0f));
+    ASSERT_EQ(Vector3(0.0f, 10.0f, 0.0f), dmRig::GetBoneMatrix(m_Instance, 1).getTranslation());
+
+    // CPU skinning uses the same matrices
+    dmRig::RigModelVertex vertices[4];
+    ASSERT_EQ(4 * 3u, m_FirstMesh->m_Positions.m_Count);
+    dmRig::GenerateVertexData(m_Context, m_Instance, m_FirstMesh, Matrix4::identity(), vertices);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        const float* position = &m_FirstMesh->m_Positions[i * 3];
+        Vector4 expected(0.0f);
+        for (uint32_t j = 0; j < 4; ++j)
+        {
+            const uint32_t bone_index = m_FirstMesh->m_BoneIndices[i * 4 + j];
+            const Matrix4 skin_matrix = dmRig::GetBoneMatrix(m_Instance, bone_index) * m_BindPose[bone_index].m_ModelToLocal;
+            expected += skin_matrix * Point3(position[0], position[1], position[2]) * m_FirstMesh->m_Weights[i * 4 + j];
+        }
+        ASSERT_EQ(expected.getXYZ(), Vector3(vertices[i].pos[0], vertices[i].pos[1], vertices[i].pos[2]));
+    }
+
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, dmHashString64("valid"), dmRig::PLAYBACK_LOOP_FORWARD, 0.0f, 0.0f, 1.0f));
+    dmRig::Update(m_Context, 0.0f);
+    ASSERT_EQ(bone.m_World.GetTranslation(), dmRig::GetBoneMatrix(m_Instance, 1).getTranslation());
+    ASSERT_NE(10.0f, bone.m_World.GetTranslation().getY());
 }
 
 static void CountPoseUpdate(void* user_data, void*)

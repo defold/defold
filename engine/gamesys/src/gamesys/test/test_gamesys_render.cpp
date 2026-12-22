@@ -2527,8 +2527,9 @@ TEST_F(ModelTest, RetainedTransformsWithDisabledIdentityMesh)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// A rigid attachment follows its parent bone. Applying the same pose to a
-// skinned mesh here would transform it twice when the shader applies skinning.
+// A rigid attachment follows its parent bone, including the shear from a non-uniformly
+// scaled ancestor, so that it stays on the skin. Applying the same pose to a skinned
+// mesh here would transform it twice when the shader applies skinning.
 TEST_F(ModelTest, RigidAndSkinnedMeshBoneTransforms)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2549,6 +2550,13 @@ TEST_F(ModelTest, RigidAndSkinnedMeshBoneTransforms)
     fox->m_Meshes.OffsetCapacity(1);
     fox->m_Meshes.Push(rigid);
 
+    dmRigDDF::Skeleton* skeleton = fox->m_RigScene->m_SkeletonRes->m_Skeleton;
+    const uint32_t parent_index = skeleton->m_Bones[*bone_index].m_Parent;
+    ASSERT_NE(dmRig::INVALID_BONE_INDEX, parent_index);
+    dmTransform::Transform& parent_local = skeleton->m_Bones[parent_index].m_Local;
+    const Vector3 saved_scale = parent_local.GetScale();
+    parent_local.SetScale(Vector3(1.0f, 2.0f, 1.0f));
+
     dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
     ASSERT_NE((dmGameObject::HInstance)0, instance);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
@@ -2567,7 +2575,6 @@ TEST_F(ModelTest, RigidAndSkinnedMeshBoneTransforms)
         const Matrix4 actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, i).m_WorldTransform;
         for (uint32_t column = 0; column < 4; ++column)
         {
-            // Bone game objects compose matrices while the rig composes transforms.
             EXPECT_NEAR(0.0f, length(expected[i].getCol(column) - actual.getCol(column)), 0.001f);
         }
     }
@@ -2575,6 +2582,7 @@ TEST_F(ModelTest, RigidAndSkinnedMeshBoneTransforms)
     dmGameObject::Delete(m_Collection, instance, false);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     fox->m_Meshes.Pop();
+    parent_local.SetScale(saved_scale);
     rigid.m_Model->m_BoneId = saved_bone_id;
     dmResource::Release(m_Factory, attachment);
     dmResource::Release(m_Factory, fox);

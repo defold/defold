@@ -2566,7 +2566,6 @@ namespace dmGameSystem
                     return;
             }
         }
-        dmArray<dmRig::BonePose>* pose = component->m_RigInstance ? dmRig::GetPose(component->m_RigInstance) : 0;
 
         for (uint32_t i = 0; i < component->m_RenderItems.Size(); ++i)
         {
@@ -2577,12 +2576,11 @@ namespace dmGameSystem
             dmRigDDF::Model* model = item.m_Model;
             // Hierarchy handling: See ModelUtil.java:loadModel() for how model->m_Local is set.
             // For skinned models: bone hierarchy is applied in the vertex shader, not via bone_pose here.
-            // For rigid meshes parented to a bone: apply bone_pose.m_World * node.local.
+            // For rigid meshes parented to a bone: apply the bone matrix * node.local.
             // For non-skinned models without bone parent: m_Local contains node.world (flattened hierarchy).
             if (item.m_BoneIndex != dmRig::INVALID_BONE_INDEX)
             {
-                dmRig::BonePose bone_pose = (*pose)[item.m_BoneIndex];
-                mesh_world = component_world * (dmTransform::ToMatrix4(bone_pose.m_World) * dmTransform::ToMatrix4(model->m_Local));
+                mesh_world = component_world * (dmRig::GetBoneMatrix(component->m_RigInstance, item.m_BoneIndex) * dmTransform::ToMatrix4(model->m_Local));
             }
             else if (item.m_LocalTransformIsIdentity)
             {
