@@ -138,6 +138,9 @@ fragment support. An active
 `#extension ... : require` excludes configurations that lack the required
 extension, even if a guard also reports `#error` for that configuration.
 `#extension all : warn` enables only the available extensions.
+Bob checks directive placement before removing extensions for validation.
+Native GLES 2.0 requires all active `#extension` directives to precede any
+non-preprocessor tokens. WebGL 1 applies this rule only to `disable`.
 When draw buffers are available, `require`, `enable` and `warn` all allow
 multiple outputs. The validation copy redirects `gl_FragData` to a single
 array even when the directive appears several times. This lets glslang

@@ -244,9 +244,11 @@ final class Gles100Validator {
         boolean checkFrontFacing = shader == fragment && glsl.contains("invariant") && glsl.contains("gl_FrontFacing");
         boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
                 && DEFINE.matcher(glsl).find();
-        // "all : warn" can enable draw buffers without naming the extension.
+        // Native ES restricts all directives. WebGL only restricts disable,
+        // but "all : warn" can enable draw buffers without naming them.
         boolean checkExtensions = glsl.contains(DRAW_BUFFERS)
-                || ((!unavailable.isEmpty() || glsl.contains("warn")) && EXTENSION_DIRECTIVE.matcher(glsl).find());
+                || ((!webGL || !unavailable.isEmpty() || glsl.contains("warn") || glsl.contains("disable"))
+                        && EXTENSION_DIRECTIVE.matcher(glsl).find());
         if (!checkNames && !checkFrontFacing && !checkLoopMacros && !checkExtensions) {
             return compileStage(shader, glsl, limits.singleOutput(), null);
         }
@@ -260,6 +262,7 @@ final class Gles100Validator {
         String expanded = new String(result.stdOutErr, StandardCharsets.UTF_8);
         Source source = applyExtensionDirectives(expanded, unavailable);
         if (source == null) return null;
+        if (source.error != null) return Stage.failed(source.error);
         if (checkNames) {
             String error = reservedWebGLNameError(expanded);
             if (error != null) return Stage.failed(error);
@@ -280,18 +283,28 @@ final class Gles100Validator {
         return compileStage(shader, code, source.drawBuffers ? limits.drawBuffers() : limits.singleOutput(), null);
     }
 
-    private record Source(String glsl, boolean drawBuffers) {}
+    private record Source(String glsl, boolean drawBuffers, String error) {}
 
     // glslang does not implement GL_EXT_draw_buffers. Track it separately while
     // removing directives for extensions that are absent on this device.
-    private static Source applyExtensionDirectives(String expanded, List<String> unavailable) {
+    private Source applyExtensionDirectives(String expanded, List<String> unavailable) {
         boolean drawBuffers = false;
+        String error = null;
+        var code = CODE_LINE.matcher(expanded);
+        int firstToken = code.find() ? code.start() : expanded.length();
         var directives = EXTENSION_DIRECTIVE.matcher(expanded);
         StringBuilder adjusted = new StringBuilder();
         while (directives.find()) {
             String name = directives.group(1);
             String behavior = directives.group(2);
             if (unavailable.contains(name) && behavior.equals("require")) return null;
+            // Check before stripping the directive. A later requirement may
+            // still exclude this configuration, so defer reporting the error.
+            if (error == null && directives.start() > firstToken && (!webGL || behavior.equals("disable"))) {
+                long line = expanded.substring(0, directives.end()).lines().count();
+                error = "ERROR: generated shader line " + line + ": #extension " + name
+                        + " : " + behavior + " must precede all non-preprocessor tokens.";
+            }
             if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
                 drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
             }
@@ -308,7 +321,7 @@ final class Gles100Validator {
                 adjusted.append("\n#line ").append(expanded.substring(0, directives.end()).lines().count() + 1);
             }
         }
-        return new Source(directives.appendTail(adjusted).toString(), drawBuffers);
+        return new Source(directives.appendTail(adjusted).toString(), drawBuffers, error);
     }
 
     private Stage validateDrawBuffers(String glsl, String vertexSource) throws IOException {

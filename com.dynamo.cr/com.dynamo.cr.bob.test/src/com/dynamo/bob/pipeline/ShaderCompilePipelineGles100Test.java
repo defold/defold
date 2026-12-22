@@ -93,6 +93,18 @@ public class ShaderCompilePipelineGles100Test {
         return message;
     }
 
+    private static void assertRejectedAndroidFragment(String fs, String reason) throws Exception {
+        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64Android);
+        var options = new IShaderCompiler.CompileOptions();
+        options.shaderAdapters = ShaderCompilers.SHADER_ADAPTER_OPENGLES;
+        try {
+            compiler.compile(toShaderDescs(LEGACY_VERTEX, fs), "test.spc", options);
+            throw new AssertionError("Expected ES 2.0 to reject the fragment shader with " + reason);
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains(reason));
+        }
+    }
+
     private void assertLinkError(String vs, String fs, String reason) throws Exception {
         String message = assertGles100Error(vs, fs, reason);
         assertTrue(message, message.contains("Failed to link"));
@@ -251,19 +263,11 @@ public class ShaderCompilePipelineGles100Test {
     // Native ES 2.0 still requires constant initializers even when WebGL accepts the same shader.
     @Test
     public void testGles100NativeGlobalInitializers() throws Exception {
-        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64Android);
-        var options = new IShaderCompiler.CompileOptions();
-        options.shaderAdapters = ShaderCompilers.SHADER_ADAPTER_OPENGLES;
-        try {
-            compiler.compile(toShaderDescs(LEGACY_VERTEX, """
-                    uniform vec4 tint;
-                    vec4 color = tint * tint.w;
-                    void main() { gl_FragColor = color; }
-                    """), "test.spc", options);
-            throw new AssertionError("Expected ES 2.0 to reject a non-constant global initializer");
-        } catch (CompileExceptionError e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("non-constant global initializer"));
-        }
+        assertRejectedAndroidFragment("""
+                uniform vec4 tint;
+                vec4 color = tint * tint.w;
+                void main() { gl_FragColor = color; }
+                """, "non-constant global initializer");
     }
 
     // Both stages compile separately, but WebGL 1 rejects different precisions on the same uniform.
@@ -859,6 +863,71 @@ public class ShaderCompilePipelineGles100Test {
                     gl_FragData[1] = vec4(0.0);
                 }
                 """);
+    }
+
+    private static String lateExtension(String extension, String behavior) {
+        return """
+                uniform vec4 tint;
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension %s : %s
+                #endif
+                void main() { gl_FragColor = tint; }
+                """.formatted(extension, behavior);
+    }
+
+    // Removing draw-buffer directives must not hide a disable following a declaration.
+    @Test
+    public void testGles100RejectsLateExtensionDisable() throws Exception {
+        for (String extension : List.of("GL_EXT_draw_buffers", "GL_OES_standard_derivatives", "all")) {
+            String message = assertRejectedProgram(LEGACY_VERTEX, lateExtension(extension, "disable"), "disable");
+            assertTrue(message, message.contains(extension));
+        }
+    }
+
+    // A late disable in the vertex stage also has to be caught in a precision fallback.
+    @Test
+    public void testGles100RejectsLateVertexExtensionDisable() throws Exception {
+        String message = assertRejectedProgram("""
+                attribute vec4 position;
+                #if defined(GL_ES) && __VERSION__ == 100 && !defined(GL_FRAGMENT_PRECISION_HIGH)
+                #extension GL_EXT_draw_buffers : disable
+                #endif
+                void main() { gl_Position = position; }
+                """, "void main() { gl_FragColor = vec4(1.0); }", "disable");
+        assertTrue(message, message.contains("without GL_FRAGMENT_PRECISION_HIGH"));
+    }
+
+    // Only active non-preprocessor tokens count when checking where a disable is allowed.
+    @Test
+    public void testGles100IgnoresInactiveExtensionDisable() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_EXT_draw_buffers : disable
+                #endif
+                uniform vec4 tint;
+                #if 0
+                #extension all : disable
+                #endif
+                void main() { gl_FragColor = tint; }
+                """);
+        assertTrue(fragment, fragment.contains("#extension GL_EXT_draw_buffers : disable"));
+    }
+
+    // The WebGL 1 placement restriction applies only to disable.
+    @Test
+    public void testGles100AllowsLateWebGLExtensions() throws Exception {
+        for (String behavior : List.of("enable", "warn", "require")) {
+            compileLegacyFragment(lateExtension("GL_EXT_draw_buffers", behavior));
+        }
+    }
+
+    // Native ES 2.0 requires every extension directive to precede declarations.
+    @Test
+    public void testGles100RejectsLateNativeExtensions() throws Exception {
+        for (String behavior : List.of("enable", "warn", "require", "disable")) {
+            assertRejectedAndroidFragment(lateExtension("GL_EXT_draw_buffers", behavior), "must precede");
+        }
+        assertRejectedAndroidFragment(lateExtension("GL_OES_standard_derivatives", "enable"), "must precede");
     }
 
     // Switching off draw buffers after warn restores the one-output restriction.
