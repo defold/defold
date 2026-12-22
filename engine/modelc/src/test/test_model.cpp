@@ -1395,6 +1395,46 @@ TEST(ModelGLTF, GeneratedBone01)
     dmModelImporter::DestroyScene(scene);
 }
 
+// #14142 A rigid mesh must keep its parent bone when the root bone is generated
+TEST(ModelGLTF, GeneratedBoneKeepsParentBone)
+{
+    const char* format =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"nodes\":["
+            "{\"name\":\"left\"},"
+            "{\"name\":\"right\",\"children\":[2,3]},"
+            "{\"name\":\"right_tip\"},"
+            "{\"name\":\"rigid\",\"mesh\":0}"
+        "],"
+        "\"skins\":[{\"joints\":[%s]}]"
+        "}";
+
+    // The second order needs sorting, which leaves no spare capacity for the generated bone
+    const char* joint_orders[] = { "0,1,2", "0,2,1" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(joint_orders); ++i)
+    {
+        char json[1024];
+        dmSnPrintf(json, sizeof(json), format, joint_orders[i]);
+        dmModelImporter::Scene* scene = LoadGltfJson(json);
+        ASSERT_NE((dmModelImporter::Scene*)0, scene);
+        ASSERT_EQ((char*)0, scene->m_LoadError);
+
+        dmModelImporter::Skin* skin = &scene->m_Skins[0];
+        ASSERT_EQ(4, skin->m_Bones.Size());
+        ASSERT_STREQ("_generated_root", skin->m_Bones[0].m_Name);
+        ASSERT_STREQ("left", skin->m_Bones[1].m_Name);
+        ASSERT_STREQ("right", skin->m_Bones[2].m_Name);
+        ASSERT_STREQ("right_tip", skin->m_Bones[3].m_Name);
+
+        ASSERT_EQ(&skin->m_Bones[2], scene->m_Models[0].m_ParentBone);
+
+        dmModelImporter::DestroyScene(scene);
+    }
+}
+
 // Some tests are simply loading the file to make sure it doesn't crash
 
 static dmModelImporter::Scene* TestLoading(const char* path)
