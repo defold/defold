@@ -1190,7 +1190,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/tools.txt"
 ''')
             result = self.configure_project(root)
             self.assertEqual(0, result.returncode, result.stdout)
-            imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'shell32'}
+            imports = {'user32', 'gdi32', 'opengl32', 'imm32', 'dinput8', 'dxguid', 'cfgmgr32', 'shell32'}
             for backend, library in [('opengl', 'platform'), ('vulkan', 'platform_vulkan'), ('headless', 'platform_null')]:
                 consumer = self.read_target(root, 'consumer_' + backend)
                 linked = ' '.join(item['fragment'] for item in consumer['link']['commandFragments']

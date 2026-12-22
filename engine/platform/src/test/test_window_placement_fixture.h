@@ -53,7 +53,9 @@ class WindowPlacementTest : public jc_test_base_class
     WindowCreateParams m_Params;
     struct ResizeEvents
     {
-        uint32_t m_Count, m_Width, m_Height;
+        uint32_t m_Count;
+        uint32_t m_Width;
+        uint32_t m_Height;
     } m_ResizeEvents;
 
     static void OnResize(void* data, uint32_t width, uint32_t height)

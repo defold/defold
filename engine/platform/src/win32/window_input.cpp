@@ -690,6 +690,7 @@ namespace dmPlatform
 
     void SetKeyboardDeviceChangedCallback(HWindow, FWindowDeviceChangedCallback, void*)
     {
+        // HID treats the keyboard as always connected on Windows. WM_DEVICECHANGE triggers gamepad discovery separately.
     }
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* data)

@@ -655,32 +655,63 @@
     (->Transform (cond-> message (not message-localizable) str) message-localizable f args)))
 
 (defn annotate-as-sorted
-  "Annotate a vector of items as sorted with localization-aware sorting function
+  "Annotate a vector of items with a localization-aware sorting function.
 
   Args:
-    f        localization-aware sorting function, receive localization state,
-             items, and the rest of the arguments; see [[natural-sort-by-label]]
+    f        localization-aware sorting function that receives the localization
+             state, a label function, and a vector of items. It must return
+             the sorted items as a vector (see [[natural-sort-by]]).
     items    vector of items to annotate"
   [f items]
   {:pre [(vector? items)]}
   (vary-meta items assoc ::sort f))
 
-(defn natural-sort-by-label
-  "Localization-aware function that sorts the items on their :label vals"
-  [localization-state items]
+(defn natural-sort-by
+  "Sort items by their localized labels."
+  [localization-state label-fn items]
   {:pre [(localization-state? localization-state)]}
   (->> items
-       (mapv #(coll/pair (localization-state (:label %)) %))
+       (mapv #(coll/pair (localization-state (label-fn %)) %))
        (sort-by key eutil/natural-order)
        (mapv val)))
 
-(defn sort-if-annotated
-  "Perform a localization-aware sorting of the items if they were annotated"
+(defn natural-sort-by-label
+  "Localization-aware function that sorts the items on their :label vals"
   [localization-state items]
-  {:pre [(localization-state? localization-state)]}
-  (if-let [f (::sort (meta items))]
-    (f localization-state items)
-    items))
+  (natural-sort-by localization-state :label items))
 
-;; TODO:
-;;  - extensions: resource types, properties, outlines...
+(defn- apply-sort [sort-fn localization-state label-fn items]
+  (if-not sort-fn
+    items
+    (let [ret (sort-fn localization-state label-fn items)]
+      (assert (vector? ret))
+      ret)))
+
+(defn sort-if-annotated-by
+  "Apply the sort rule from annotated-items to items using label-fn.
+
+  When annotated-items has a sort rule, items must be a vector corresponding
+  to annotated-items in source order. Returns the sorted vector or, if there
+  is no sort rule, items unchanged."
+  [localization-state label-fn annotated-items items]
+  {:pre [(localization-state? localization-state)]}
+  (apply-sort (::sort (meta annotated-items)) localization-state label-fn items))
+
+(defn sort-if-annotated
+  "Sort an annotated vector by localized label. Leave other items unchanged."
+  [localization-state items]
+  (sort-if-annotated-by localization-state :label items items))
+
+(defn concat-sort-groups
+  "Concatenate two groups, preserving their order and individual sort rules.
+
+  The first group must be a vector."
+  [first-group second-group]
+  (let [first-count (count first-group)
+        sort-first (::sort (meta first-group))
+        sort-second (::sort (meta second-group))]
+    (annotate-as-sorted
+      (fn sort-groups [localization-state label-fn items]
+        (into (apply-sort sort-first localization-state label-fn (subvec items 0 first-count))
+              (apply-sort sort-second localization-state label-fn (subvec items first-count))))
+      (into first-group second-group))))

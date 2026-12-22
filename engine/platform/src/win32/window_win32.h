@@ -52,26 +52,27 @@ struct Win32InputCallbacks
 
 struct dmWindow
 {
-    HWND       m_Window;
-    HWND       m_AuxWindow;
-    HDC        m_DC;
-    HDC        m_AuxDC;
-    HGLRC      m_Context;
-    HGLRC      m_AuxContext;
-    WindowEGL* m_EGL;
-    HCURSOR    m_ClientCursor;
-    HCURSOR    m_HiddenCursor;
-    BOOL(WINAPI * m_SwapInterval)(int);
-    dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
-    dmPlatform::WindowPlacement::Data*  m_Placement;
     WindowCreateParams                  m_Params;
     Win32InputCallbacks                 m_Callbacks;
     dmPlatform::WindowFocusState        m_Focus;
+    double                              m_Wheel;
+    HWND                                m_Window;
+    HWND                                m_AuxWindow;
+    HDC                                 m_DC;
+    HDC                                 m_AuxDC;
+    HGLRC                               m_Context;
+    HGLRC                               m_AuxContext;
+    WindowEGL*                          m_EGL;
+    HCURSOR                             m_ClientCursor;
+    HCURSOR                             m_HiddenCursor;
+    BOOL(WINAPI * m_SwapInterval)(int);
+    dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
+    dmPlatform::WindowPlacement::Data*  m_Placement;
     HWindow                             m_Next;
-    DWORD                               m_EventThread;
     POINT                               m_SavedCursor;
     POINT                               m_VirtualCursor;
     POINT                               m_LastCursor;
+    DWORD                               m_EventThread;
     uint32_t                            m_Width;
     uint32_t                            m_Height;
     uint32_t                            m_Samples;
@@ -79,7 +80,6 @@ struct dmWindow
     uint32_t                            m_ResizeGeneration;
     float                               m_Scale;
     float                               m_LastResizeScale;
-    double                              m_Wheel;
     uint16_t                            m_HighSurrogate;
     dmPlatform::WindowPressedInput      m_Input;
     uint8_t                             m_Ready : 1;
@@ -107,7 +107,6 @@ namespace dmPlatform
 
     extern const wchar_t* const WIN32_WINDOW_CLASS;
     float     Win32MonitorScale(HMONITOR monitor);
-    void      Win32InitDpi();
     bool      Win32UpdateDisplayLayout();
     void      Win32AdjustFrame(RECT* rect, DWORD style, DWORD ex_style, UINT dpi);
     bool      Win32HandleInput(HWindow window, UINT message, WPARAM wp, LPARAM lp, LRESULT* result);
@@ -115,9 +114,8 @@ namespace dmPlatform
     bool      Win32DispatchImeText(HWindow window, char* composition, char* committed);
     void      Win32UpdateCursor(HWindow window, bool focused);
     void      Win32CenterCursor(HWindow window);
-    void      Win32JoysticksChanged();
+    void      Win32JoysticksChanged(bool arrival);
     void      Win32PollJoysticks(bool initialize, DWORD now_ms);
-    void      Win32ShutdownJoysticks();
     void      Win32NotifyGamepad(int index, WindowGamepadEvent event);
     bool      Win32JoystickPresent(int index);
 

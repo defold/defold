@@ -13,46 +13,41 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_win32.h"
+#include "platform_context.h"
 
 #include <dlib/hash.h>
 #include <dlib/math.h>
 
 namespace dmPlatform
 {
-    typedef UINT    (WINAPI* WindowDpiFn)(HWND);
-    typedef HRESULT (WINAPI* MonitorDpiFn)(HMONITOR, int, UINT*, UINT*);
-    typedef BOOL    (WINAPI* AdjustFrameFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
-    static WindowDpiFn g_WindowDpi;
-    static MonitorDpiFn g_MonitorDpi;
-    static AdjustFrameFn g_AdjustFrame;
-
     void Win32InitDpi()
     {
-        static bool initialized = false;
-        if (initialized)
+        Win32DisplayContext& display = g_Win32.m_Display;
+        HMODULE user = GetModuleHandleW(L"user32.dll");
+        display.m_WindowDpi = (WindowDpiFn)::GetProcAddress(user, "GetDpiForWindow");
+        display.m_AdjustFrame = (AdjustFrameFn)::GetProcAddress(user, "AdjustWindowRectExForDpi");
+        display.m_Scaling = LoadLibraryW(L"shcore.dll");
+        if (display.m_Scaling)
+        {
+            display.m_MonitorDpi = (MonitorDpiFn)::GetProcAddress(display.m_Scaling, "GetDpiForMonitor");
+        }
+
+        // DPI awareness belongs to the process and survives deletion of the last window.
+        if (g_Win32.m_DpiAwarenessRequested)
         {
             return;
         }
 
-        initialized = true;
-        HMODULE user = GetModuleHandleW(L"user32.dll");
-        HMODULE scaling = LoadLibraryW(L"shcore.dll");
-        g_WindowDpi = (WindowDpiFn)::GetProcAddress(user, "GetDpiForWindow");
-        g_AdjustFrame = (AdjustFrameFn)::GetProcAddress(user, "AdjustWindowRectExForDpi");
+        g_Win32.m_DpiAwarenessRequested = true;
         typedef BOOL (WINAPI* SetContextFn)(HANDLE);
         SetContextFn set_context = (SetContextFn)::GetProcAddress(user, "SetProcessDpiAwarenessContext");
-        if (scaling)
-        {
-            g_MonitorDpi = (MonitorDpiFn)::GetProcAddress(scaling, "GetDpiForMonitor");
-        }
-
         if (set_context && (set_context((HANDLE)(intptr_t)-4) || GetLastError() == ERROR_ACCESS_DENIED))
         {
             return;
         }
 
         typedef HRESULT (WINAPI* SetAwarenessFn)(int);
-        SetAwarenessFn set_awareness = scaling ? (SetAwarenessFn)::GetProcAddress(scaling, "SetProcessDpiAwareness") : 0;
+        SetAwarenessFn set_awareness = display.m_Scaling ? (SetAwarenessFn)::GetProcAddress(display.m_Scaling, "SetProcessDpiAwareness") : 0;
         if (set_awareness)
         {
             set_awareness(2); // PROCESS_PER_MONITOR_DPI_AWARE
@@ -63,12 +58,23 @@ namespace dmPlatform
         }
     }
 
+    void Win32ShutdownDisplay()
+    {
+        Win32DisplayContext& display = g_Win32.m_Display;
+        if (display.m_Scaling)
+        {
+            FreeLibrary(display.m_Scaling);
+        }
+
+        display = Win32DisplayContext();
+    }
+
     float Win32MonitorScale(HMONITOR monitor)
     {
-        if (g_MonitorDpi)
+        if (g_Win32.m_Display.m_MonitorDpi)
         {
             UINT x, y;
-            return SUCCEEDED(g_MonitorDpi(monitor, 0, &x, &y)) ? x / 96.0f : 0.0f;
+            return SUCCEEDED(g_Win32.m_Display.m_MonitorDpi(monitor, 0, &x, &y)) ? x / 96.0f : 0.0f;
         }
 
         HDC dc = GetDC(0);
@@ -83,9 +89,9 @@ namespace dmPlatform
 
     float Win32WindowScale(HWindow window)
     {
-        if (g_WindowDpi)
+        if (g_Win32.m_Display.m_WindowDpi)
         {
-            return g_WindowDpi(window->m_Window) / 96.0f;
+            return g_Win32.m_Display.m_WindowDpi(window->m_Window) / 96.0f;
         }
 
         return Win32MonitorScale(MonitorFromWindow(window->m_Window, MONITOR_DEFAULTTONEAREST));
@@ -93,21 +99,15 @@ namespace dmPlatform
 
     void Win32AdjustFrame(RECT* rect, DWORD style, DWORD ex_style, UINT dpi)
     {
-        if (!g_AdjustFrame || !g_AdjustFrame(rect, style, FALSE, ex_style, dpi))
+        if (!g_Win32.m_Display.m_AdjustFrame || !g_Win32.m_Display.m_AdjustFrame(rect, style, FALSE, ex_style, dpi))
         {
             AdjustWindowRectEx(rect, style, FALSE, ex_style);
         }
     }
 
-    struct DisplayLayout
-    {
-        uint64_t m_Hash;
-        uint32_t m_Count;
-    };
-
     static BOOL CALLBACK HashMonitorGeometry(HMONITOR monitor, HDC, LPRECT, LPARAM data)
     {
-        DisplayLayout* layout = (DisplayLayout*)data;
+        Win32DisplayLayout* layout = (Win32DisplayLayout*)data;
         MONITORINFO info = { sizeof(info) };
         if (!GetMonitorInfoW(monitor, &info))
         {
@@ -123,8 +123,8 @@ namespace dmPlatform
 
     bool Win32UpdateDisplayLayout()
     {
-        static DisplayLayout previous;
-        DisplayLayout current = {};
+        Win32DisplayLayout& previous = g_Win32.m_Display.m_Layout;
+        Win32DisplayLayout current = {};
         if (!EnumDisplayMonitors(0, 0, HashMonitorGeometry, (LPARAM)&current) || !current.m_Count)
         {
             return false;
@@ -137,7 +137,11 @@ namespace dmPlatform
 
     static WindowPlacement::Rect ToRect(const RECT& rect)
     {
-        WindowPlacement::Rect out = { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
+        WindowPlacement::Rect out;
+        out.m_X = rect.left;
+        out.m_Y = rect.top;
+        out.m_Width = rect.right - rect.left;
+        out.m_Height = rect.bottom - rect.top;
         return out;
     }
 
@@ -192,7 +196,11 @@ namespace dmPlatform
 
     bool Win32GetMonitor(const WindowPlacement::Rect& client, WindowPlacement::Monitor* out)
     {
-        RECT rect = { client.m_X, client.m_Y, client.m_X + client.m_Width, client.m_Y + client.m_Height };
+        RECT rect;
+        rect.left = client.m_X;
+        rect.top = client.m_Y;
+        rect.right = client.m_X + client.m_Width;
+        rect.bottom = client.m_Y + client.m_Height;
         bool primary;
         return ReadMonitor(MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY), out, &primary);
     }
@@ -240,8 +248,11 @@ namespace dmPlatform
         RECT frame = {};
         GetWindowRect(window->m_Window, &frame);
         WindowPlacement::Rect client = Win32ClientRect(window);
-        Win32Frame insets = { client.m_X - frame.left, client.m_Y - frame.top,
-                              frame.right - client.m_X - client.m_Width, frame.bottom - client.m_Y - client.m_Height };
+        Win32Frame insets;
+        insets.m_Left = client.m_X - frame.left;
+        insets.m_Top = client.m_Y - frame.top;
+        insets.m_Right = frame.right - client.m_X - client.m_Width;
+        insets.m_Bottom = frame.bottom - client.m_Y - client.m_Height;
         return insets;
     }
 

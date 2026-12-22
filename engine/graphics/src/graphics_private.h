@@ -388,12 +388,15 @@ namespace dmGraphics
         BufferUsage m_Usage;
     };
 
+    struct VisibleInstanceProgram;
+
     struct Program
     {
         uint64_t                     m_Version;
         ProgramResourceBinding       m_ResourceBindings[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         ShaderMeta                   m_ShaderMeta;
         dmArray<Uniform>             m_Uniforms;
+        VisibleInstanceProgram*      m_VisibleInstanceProgram;
         dmArray<UniformBufferLayout> m_UniformBufferLayouts;
         uint8_t                      m_MaxSet;
         uint8_t                      m_MaxBinding;
@@ -448,6 +451,7 @@ namespace dmGraphics
     bool                       GetTextureFormatCompressedBlockSize(TextureFormat format, TextureFormatCompressedBlockSize* out);
     uint32_t                   GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height); // Size of one image slice, compressed or not
     uint32_t                   GetGraphicsTypeDataSize(Type type);
+    const char*                GetAdapterFamilyLiteral(AdapterFamily family);
     void                       InstallAdapterVendor();
     PipelineState              GetDefaultPipelineState();
     Type                       GetGraphicsTypeFromShaderDataType(ShaderDesc::ShaderDataType shader_type);

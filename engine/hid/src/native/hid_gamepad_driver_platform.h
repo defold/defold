@@ -15,25 +15,11 @@
 #ifndef DM_HID_GAMEPAD_DRIVER_PLATFORM_H
 #define DM_HID_GAMEPAD_DRIVER_PLATFORM_H
 
-#include "hid_native_private.h"
+#include "hid.h"
 
 namespace dmHID
 {
-    // One entry per platform slot, reset before reporting each new connection.
-    struct PlatformGamepadDevice
-    {
-        int      m_Id;
-        Gamepad* m_Gamepad;
-#if defined(DM_PLATFORM_WINDOWS)
-        GamepadGuid m_AutomaticGuid;
-        char        m_AutomaticName[MAX_GAMEPAD_NAME_LENGTH];
-        bool        m_IsXInput;
-        bool        m_HasAutomaticIdentity;
-        bool        m_HasDatabaseMapping;
-#elif defined(ANDROID)
-        AndroidGamepadMapping m_AndroidMapping;
-#endif
-    };
+    struct PlatformGamepadDevice;
 
     void        ConfigurePlatformGamepad(PlatformGamepadDevice* device);
     void        UpdatePlatformGamepad(HContext context, PlatformGamepadDevice* device, uint8_t* buttons);

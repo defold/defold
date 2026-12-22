@@ -111,6 +111,16 @@ namespace dmHID
         gamepad->m_LayoutLegacy = legacy?1:0;
     }
 
+    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result)
+    {
+        return !gamepad->m_ResolveMapping || gamepad->m_ResolveMapping(guid, layout, mapping, result);
+    }
+
+    bool GetGamepadFallbackGuid(HGamepad gamepad, const GamepadGuid& guid, GamepadGuid* fallback)
+    {
+        return gamepad->m_GetFallbackGuid && gamepad->m_GetFallbackGuid(guid, fallback);
+    }
+
     uint32_t GetGamepadButtonCount(HGamepad gamepad)
     {
         return gamepad->m_ButtonCount;
@@ -185,6 +195,8 @@ namespace dmHID
 
     void AddKeyboardChar(HContext context, int chr)
     {
+        // NUL terminates the text buffer. Unicode scalar values range from 0 to 0x10ffff
+        // and exclude the UTF-16 surrogate range 0xd800 through 0xdfff.
         if (!context || chr <= 0 || chr > 0x10ffff || (chr >= 0xd800 && chr <= 0xdfff))
         {
             return;

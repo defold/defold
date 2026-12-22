@@ -63,7 +63,7 @@
 #include "../../../hid/src/hid_private.h"
 #endif
 
-#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
+#if defined(DM_SANITIZE_ADDRESS)
 #include <sanitizer/allocator_interface.h>
 #endif
 
@@ -1862,7 +1862,7 @@ TEST_F(EngineTest, Project)
     ASSERT_GT(frame_count, 5u);
 }
 
-#if (defined(__EMSCRIPTEN__) || !defined(DM_HAS_THREADS)) && defined(DM_SANITIZE_ADDRESS)
+#if defined(DM_SANITIZE_ADDRESS)
 // Shutdown must release the shared job context on each engine restart.
 TEST_F(EngineTest, JobContextReleasedOnShutdown)
 {

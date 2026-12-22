@@ -14,9 +14,9 @@
 
 #include "../window_desktop.h"
 #include "window_win32.h"
+#include "platform_context.h"
 #include "../platform_window_constants.h"
 
-#include <dbt.h>
 #include <shellapi.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
@@ -33,16 +33,13 @@ extern "C"
 namespace dmPlatform
 {
     const wchar_t* const WIN32_WINDOW_CLASS = L"DefoldWindow";
-    static HWindow g_Windows;
-    static unsigned g_JoystickDispatchDepth;
-    static bool g_WindowDeletePending;
-    static void* volatile g_ConsoleWindow;
+    Win32PlatformContext g_Win32;
 
     static BOOL WINAPI ConsoleControl(DWORD event)
     {
         if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_CLOSE_EVENT)
         {
-            HWND hwnd = (HWND)InterlockedCompareExchangePointer(&g_ConsoleWindow, 0, 0);
+            HWND hwnd = (HWND)InterlockedCompareExchangePointer(&g_Win32.m_ConsoleWindow, 0, 0);
             return hwnd && PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
 
@@ -51,14 +48,14 @@ namespace dmPlatform
 
     static void SelectConsoleWindow()
     {
-        HWindow current = g_Windows;
+        HWindow current = g_Win32.m_Windows;
         while (current && !current->m_Ready)
         {
             current = current->m_Next;
         }
 
         HWND hwnd = current ? current->m_Window : 0;
-        HWND previous = (HWND)InterlockedExchangePointer(&g_ConsoleWindow, hwnd);
+        HWND previous = (HWND)InterlockedExchangePointer(&g_Win32.m_ConsoleWindow, hwnd);
         if (!!hwnd != !!previous)
         {
             SetConsoleCtrlHandler(ConsoleControl, hwnd != 0);
@@ -147,7 +144,7 @@ namespace dmPlatform
 
         if (message == WM_DEVICECHANGE)
         {
-            Win32JoysticksChanged();
+            Win32JoysticksChanged(wp == DBT_DEVICEARRIVAL);
         }
 
         if (!window)
@@ -351,30 +348,45 @@ namespace dmPlatform
         return DefWindowProcW(hwnd, message, wp, lp);
     }
 
+    static bool InitPlatform()
+    {
+        Win32InitDpi();
+        Win32UpdateDisplayLayout();
+        WNDCLASSEXW wc = { sizeof(wc) };
+        wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = WindowProc;
+        wc.hInstance = GetModuleHandleW(0);
+        wc.hCursor = LoadCursorW(0, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+        wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(100), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        wc.hIconSm = wc.hIcon;
+        wc.lpszClassName = WIN32_WINDOW_CLASS;
+        if (!RegisterClassExW(&wc))
+        {
+            dmLogError("Failed to register the Windows window class (%lu).", GetLastError());
+            Win32ShutdownDisplay();
+            return false;
+        }
+
+        return true;
+    }
+
+    static void ShutdownPlatform()
+    {
+        Win32ShutdownJoysticks();
+        UnregisterClassW(WIN32_WINDOW_CLASS, GetModuleHandleW(0));
+        Win32ShutdownDisplay();
+    }
+
     HWindow NewWindow()
     {
-        if (!g_Windows)
+        if (!g_Win32.m_Windows && !InitPlatform())
         {
-            Win32InitDpi();
-            Win32UpdateDisplayLayout();
-            WNDCLASSEXW wc = { sizeof(wc) };
-            wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
-            wc.lpfnWndProc = WindowProc;
-            wc.hInstance = GetModuleHandleW(0);
-            wc.hCursor = LoadCursorW(0, MAKEINTRESOURCEW(32512)); // IDC_ARROW
-            wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(100), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
-            wc.hIconSm = wc.hIcon;
-            wc.lpszClassName = WIN32_WINDOW_CLASS;
-            if (!RegisterClassExW(&wc))
-            {
-                dmLogError("Failed to register the Windows window class (%lu).", GetLastError());
-                return 0;
-            }
+            return 0;
         }
 
         HWindow window = new dmWindow();
-        window->m_Next = g_Windows;
-        g_Windows = window;
+        window->m_Next = g_Win32.m_Windows;
+        g_Win32.m_Windows = window;
         return window;
     }
 
@@ -385,11 +397,11 @@ namespace dmPlatform
         {
             // A closed window stops receiving events. Keep its list node and the drivers alive until dispatch ends.
             window->m_DeletePending = true;
-            g_WindowDeletePending = true;
+            g_Win32.m_WindowDeletePending = true;
             return;
         }
 
-        HWindow* link = &g_Windows;
+        HWindow* link = &g_Win32.m_Windows;
         while (*link != window)
         {
             link = &(*link)->m_Next;
@@ -397,32 +409,31 @@ namespace dmPlatform
 
         *link = window->m_Next;
         delete window;
-        if (!g_Windows)
+        if (!g_Win32.m_Windows)
         {
-            Win32ShutdownJoysticks();
-            UnregisterClassW(WIN32_WINDOW_CLASS, GetModuleHandleW(0));
+            ShutdownPlatform();
         }
     }
 
     Win32JoystickDispatch::Win32JoystickDispatch()
     {
-        ++g_JoystickDispatchDepth;
+        ++g_Win32.m_JoystickDispatchDepth;
     }
 
     bool Win32JoystickDispatch::IsActive()
     {
-        return g_JoystickDispatchDepth != 0;
+        return g_Win32.m_JoystickDispatchDepth != 0;
     }
 
     Win32JoystickDispatch::~Win32JoystickDispatch()
     {
-        if (--g_JoystickDispatchDepth || !g_WindowDeletePending)
+        if (--g_Win32.m_JoystickDispatchDepth || !g_Win32.m_WindowDeletePending)
         {
             return;
         }
 
-        g_WindowDeletePending = false;
-        HWindow window = g_Windows;
+        g_Win32.m_WindowDeletePending = false;
+        HWindow window = g_Win32.m_Windows;
         while (window)
         {
             HWindow next = window->m_Next;
@@ -681,7 +692,7 @@ namespace dmPlatform
             uint32_t m_ResizeCount;
         };
         dmArray<PendingResize> pending_resizes;
-        for (HWindow current = g_Windows; current; current = current->m_Next)
+        for (HWindow current = g_Win32.m_Windows; current; current = current->m_Next)
         {
             if (!current->m_Ready || current->m_EventThread != thread)
             {
@@ -719,7 +730,7 @@ namespace dmPlatform
         {
             if (msg.message == WM_QUIT)
             {
-                for (HWindow current = g_Windows; current; current = current->m_Next)
+                for (HWindow current = g_Win32.m_Windows; current; current = current->m_Next)
                 {
                     if (current->m_Ready && current->m_EventThread == thread)
                     {
@@ -736,7 +747,7 @@ namespace dmPlatform
 
         // Windows can consume key-up for overlapping Shift keys and the Win+V shortcut.
         HWND focus = GetFocus();
-        for (HWindow current = g_Windows; focus && current; current = current->m_Next)
+        for (HWindow current = g_Win32.m_Windows; focus && current; current = current->m_Next)
         {
             if (current->m_Window == focus)
             {
@@ -760,7 +771,7 @@ namespace dmPlatform
         HWND focus_root = GetAncestor(focus, GA_ROOT);
         HWindow cursor_owner = 0;
         bool poll_gamepads = false;
-        for (HWindow current = g_Windows; current; current = current->m_Next)
+        for (HWindow current = g_Win32.m_Windows; current; current = current->m_Next)
         {
             if (current->m_Ready && current->m_EventThread == thread)
             {
@@ -1071,7 +1082,7 @@ namespace dmPlatform
     {
         // A device query can report a disconnect outside the normal joystick poll.
         Win32JoystickDispatch dispatch;
-        for (HWindow window = g_Windows; window; window = window->m_Next)
+        for (HWindow window = g_Win32.m_Windows; window; window = window->m_Next)
         {
             Win32InputCallbacks& callbacks = window->m_Callbacks;
             if (!callbacks.m_Gamepad)

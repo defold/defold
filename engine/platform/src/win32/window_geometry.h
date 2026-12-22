@@ -22,7 +22,10 @@ namespace dmPlatform
 {
     struct Win32Frame
     {
-        int m_Left, m_Top, m_Right, m_Bottom;
+        int m_Left;
+        int m_Top;
+        int m_Right;
+        int m_Bottom;
     };
 
     bool                  Win32GetMonitor(const WindowPlacement::Rect& client, WindowPlacement::Monitor* out);

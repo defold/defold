@@ -517,6 +517,7 @@ NSString *const FAKE_STRING = @"Abcd";
 
     for (NSUInteger i = 0; i < length; ++i)
     {
+        // NSString indexes UTF-16 units. The keyboard callback takes one Unicode scalar.
         UTF32Char scalar = [theText characterAtIndex:i];
         if (CFStringIsSurrogateHighCharacter(scalar) && i + 1 < length)
         {
