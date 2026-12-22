@@ -1390,6 +1390,59 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("gl_FragData[first]"));
     }
 
+    // The same loop can write two outputs with draw buffers and just the first output without them.
+    @Test
+    public void testGles100LoopIndexedDrawBufferFallback() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ == 100 && defined(GL_EXT_draw_buffers)
+                #extension GL_EXT_draw_buffers : enable
+                #define OUTPUTS 2
+                #else
+                #define OUTPUTS 1
+                #endif
+                void main() {
+                    for (int i = 0; i < OUTPUTS; i++) gl_FragData[i] = vec4(float(i));
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#define OUTPUTS 1"));
+        assertTrue(fragment, fragment.contains("gl_FragData[i]"));
+        assertFalse(fragment, fragment.contains("dm_FragData"));
+    }
+
+    // A one-iteration loop may index the first output even with no extension guards or macros.
+    @Test
+    public void testGles100LoopIndexedSingleOutput() throws Exception {
+        String fragment = compileLegacyFragment("""
+                invariant gl_FragData;
+                void main() {
+                    for (int i = 0; i < 1; i++) (gl_FragData)[i] = vec4(float(i));
+                }
+                """);
+        assertTrue(fragment, fragment.contains("(gl_FragData)[i]"));
+    }
+
+    // Redirecting gl_FragData to a temporary array must not make it legal in a global initializer.
+    @Test
+    public void testGles100RejectsDrawBufferInitializer() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                uniform vec4 tint;
+                #if defined(GL_ES) && __VERSION__ == 100
+                vec4 color = gl_FragData[0];
+                #else
+                #define color tint
+                #endif
+                void main() { gl_FragData[0] = color; }
+                """, "global initializer");
+    }
+
+    // The single-output validation array must still reject non-constant runtime indices.
+    @Test
+    public void testGles100RejectsDynamicSingleOutput() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                void main() { gl_FragData[int(gl_FragCoord.x)] = vec4(1.0); }
+                """, "Non-constant-index-expression");
+    }
+
     // Checks that ES 1.00 loop validation preserves the extension required by multiple render targets.
     @Test
     public void testGles100LoopWithMultipleRenderTargets() throws Exception {

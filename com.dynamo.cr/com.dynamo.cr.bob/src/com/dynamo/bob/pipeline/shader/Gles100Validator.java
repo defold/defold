@@ -48,7 +48,7 @@ final class Gles100Validator {
             "\\b(?:GL_EXT_draw_buffers|GL_OES_standard_derivatives|GL_EXT_shader_texture_lod|GL_EXT_frag_depth|"
                     + FRAGMENT_HIGH_PRECISION + ")\\b");
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
-    private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
+    private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData(?=[\\s)]*\\[)");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
     private static final Pattern INVARIANT_FRONT_FACING = Pattern.compile("\\binvariant\\s+gl_FrontFacing\\b");
     private static final Pattern TREE_NODE = Pattern.compile("^\\d+:(\\d+|\\?)( +)(\\S.*)", Pattern.MULTILINE);
@@ -242,6 +242,7 @@ final class Gles100Validator {
             throws IOException {
         boolean checkNames = webGL && glsl.contains("webgl_");
         boolean checkFrontFacing = shader == fragment && glsl.contains("invariant") && glsl.contains("gl_FrontFacing");
+        boolean checkOutputs = shader == fragment && glsl.contains("gl_FragData");
         boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
                 && DEFINE.matcher(glsl).find();
         // Native ES restricts all directives. WebGL only restricts disable,
@@ -249,7 +250,7 @@ final class Gles100Validator {
         boolean checkExtensions = glsl.contains(DRAW_BUFFERS)
                 || ((!webGL || !unavailable.isEmpty() || glsl.contains("warn") || glsl.contains("disable"))
                         && EXTENSION_DIRECTIVE.matcher(glsl).find());
-        if (!checkNames && !checkFrontFacing && !checkLoopMacros && !checkExtensions) {
+        if (!checkNames && !checkFrontFacing && !checkOutputs && !checkLoopMacros && !checkExtensions) {
             return compileStage(shader, glsl, limits.singleOutput(), null);
         }
 
@@ -279,8 +280,9 @@ final class Gles100Validator {
 
         // Only rewrite expanded loop updates. Other uses of the same macro may need its value.
         String code = checkLoopMacros ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
-        if (shader == fragment && source.drawBuffers) return validateDrawBuffers(code, vertexSource);
-        return compileStage(shader, code, source.drawBuffers ? limits.drawBuffers() : limits.singleOutput(), null);
+        String requiredLimits = source.drawBuffers ? limits.drawBuffers() : limits.singleOutput();
+        if (checkOutputs) return validateDrawBuffers(code, vertexSource, requiredLimits);
+        return compileStage(shader, code, requiredLimits, null);
     }
 
     private record Source(String glsl, boolean drawBuffers, String error) {}
@@ -324,30 +326,31 @@ final class Gles100Validator {
         return new Source(directives.appendTail(adjusted).toString(), drawBuffers, error);
     }
 
-    private Stage validateDrawBuffers(String glsl, String vertexSource) throws IOException {
+    private Stage validateDrawBuffers(String glsl, String vertexSource, String requiredLimits) throws IOException {
         var color = FRAG_COLOR.matcher(glsl);
         var data = FRAG_DATA.matcher(glsl);
-        if (color.find() && data.find()) {
+        if (!data.find()) return compileStage(fragment, glsl, requiredLimits, null);
+        if (color.find()) {
             long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
             return Stage.failed("ERROR: generated shader line " + line
                     + ": Cannot use both gl_FragColor and gl_FragData.");
         }
-        // glslang rejects loop indices on the built-in array. Validate the same
-        // subscripts on an ordinary array. The link preamble applies to both stages.
+        // glslang rejects loop indices on the built-in array, even for one
+        // output. Redirect subscripts only, leaving invariant declarations intact.
         String outputs = "dm_FragData";
         while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
             outputs += "0";
         }
-        String preamble = "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";
-        return compileStage(fragment, data.replaceAll(outputs), limits.drawBuffers(), preamble);
+        return compileStage(fragment, data.replaceAll(outputs), requiredLimits, outputs);
     }
 
-    private Stage compileStage(File shader, String glsl, String requiredLimits, String preamble) throws IOException {
+    private Stage compileStage(File shader, String glsl, String requiredLimits, String outputs) throws IOException {
         if (!requiredLimits.equals(activeLimits)) {
             FileUtils.writeStringToFile(config, requiredLimits, StandardCharsets.UTF_8);
             activeLimits = requiredLimits;
         }
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
+        String preamble = outputs == null ? null : "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";
         List<String> args = linkArguments(preamble);
         args.add("-q");
         args.add("--reflect-intermediate-io");
@@ -370,7 +373,7 @@ final class Gles100Validator {
         }
         if (result.ret != 0) return Stage.failed(validationError(result));
         if (checkInitializers) {
-            String error = webGLInitializerError(reflection);
+            String error = webGLInitializerError(reflection, outputs);
             if (error != null) return Stage.failed(error);
         }
 
@@ -398,7 +401,7 @@ final class Gles100Validator {
     // glslang indents each tree level by two spaces. Global declarations are
     // top-level Sequences of assignments. Inspect only their operands, skipping
     // function bodies and linker objects. glslang rejects user calls itself.
-    private static String webGLInitializerError(String tree) {
+    private static String webGLInitializerError(String tree, String outputs) {
         var nodes = TREE_NODE.matcher(tree);
         boolean declaration = false;
         while (nodes.find()) {
@@ -411,6 +414,7 @@ final class Gles100Validator {
             if (!declaration || depth <= 2) continue;
 
             boolean invalidRead = node.startsWith("'") && (node.startsWith("'gl_")
+                    || (outputs != null && node.startsWith("'" + outputs + "'"))
                     || !(node.contains("( uniform ") || node.contains("( global ") || node.contains("( const ")));
             boolean textureLookup = node.startsWith("texture") && !node.contains(": ");
             if (invalidRead || textureLookup || node.contains("first child")
