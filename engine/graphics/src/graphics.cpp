@@ -3050,9 +3050,15 @@ namespace dmGraphics
 
         if (texture == DM_TEXTURE_BACKBUFFER)
         {
-            // The window can resize or rotate its swapchain image between reads.
-            const uint32_t width = context->m_Window ? GetWindowWidth(context) : context->m_Width;
-            const uint32_t height = context->m_Window ? GetWindowHeight(context) : context->m_Height;
+            // A resize changes the window immediately, but the acquired image
+            // keeps its dimensions until Flip. GL reads the live framebuffer.
+            uint32_t width = context->m_AcquiredBackbufferWidth;
+            uint32_t height = context->m_AcquiredBackbufferHeight;
+            if (!width)
+            {
+                width = context->m_Window ? GetWindowWidth(context) : context->m_Width;
+                height = context->m_Window ? GetWindowHeight(context) : context->m_Height;
+            }
             if (width > UINT16_MAX || height > UINT16_MAX)
             {
                 return RESULT_NOT_SUPPORTED;
@@ -3220,6 +3226,8 @@ namespace dmGraphics
     void Flip(HContext context)
     {
         g_functions.m_Flip(context);
+        context->m_AcquiredBackbufferWidth = 0;
+        context->m_AcquiredBackbufferHeight = 0;
     }
 
     static void WarnBackbufferDepthStencilDisabled(HContext context)
@@ -3972,7 +3980,7 @@ namespace dmGraphics
         }
     }
 
-    static Result PrepareReadback(const TextureInfo& info, PixelReadback& read, uint32_t* size_out)
+    static Result PrepareReadback(const TextureInfo& info, TextureFormat output_format, PixelReadback& read, uint32_t* size_out)
     {
         ReadbackParams& p = read.m_Params;
         const bool image = info.m_Type == TEXTURE_TYPE_2D || info.m_Type == TEXTURE_TYPE_IMAGE_2D || info.m_Type == TEXTURE_TYPE_TEXTURE_2D;
@@ -4011,8 +4019,9 @@ namespace dmGraphics
         {
             return RESULT_NOT_SUPPORTED;
         }
-        read.m_Format = info.m_Format;
-        read.m_RowSize = GetTextureFormatDataSize(info.m_Format, p.m_Width, 1);
+
+        read.m_Format = output_format;
+        read.m_RowSize = GetTextureFormatDataSize(output_format, p.m_Width, 1);
         read.m_SliceCount = p.m_Depth * p.m_LayerCount;
         const uint64_t size = (uint64_t)read.m_RowSize * p.m_Height * read.m_SliceCount;
         if (size > UINT32_MAX)
@@ -4034,7 +4043,7 @@ namespace dmGraphics
         PixelReadback read = {};
         read.m_Params = params;
         uint32_t size;
-        return PrepareReadback(info, read, &size) == RESULT_OK ? size : 0;
+        return PrepareReadback(info, info.m_Format, read, &size) == RESULT_OK ? size : 0;
     }
 
     static bool IsOpenGLAdapter()
@@ -4067,7 +4076,7 @@ namespace dmGraphics
         read.m_Texture = backbuffer ? 0 : texture;
         read.m_Params = params;
         uint32_t size;
-        result = PrepareReadback(info, read, &size);
+        result = PrepareReadback(info, info.m_Format, read, &size);
         if (result != RESULT_OK)
         {
             return result;
@@ -4101,9 +4110,10 @@ namespace dmGraphics
 
         PixelReadback read = {};
         TextureInfo info;
+        const bool gl = IsOpenGLAdapter();
         if (GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &read.m_Texture, &read.m_Params.m_CubeMapFace) != RESULT_OK ||
             GetTextureInfo(context, read.m_Texture, &info) != RESULT_OK ||
-            (info.m_Format != TEXTURE_FORMAT_RGBA && info.m_Format != TEXTURE_FORMAT_BGRA8U))
+            (!gl && info.m_Format != TEXTURE_FORMAT_RGBA && info.m_Format != TEXTURE_FORMAT_BGRA8U))
         {
             return;
         }
@@ -4118,7 +4128,9 @@ namespace dmGraphics
         read.m_Params.m_Width = (uint16_t)width;
         read.m_Params.m_Height = (uint16_t)height;
         uint32_t size;
-        if (PrepareReadback(info, read, &size) != RESULT_OK || buffer_size < size)
+        // glReadPixels converts the attachment to unsigned bytes. Size the
+        // destination and its rows for the legacy BGRA8 output on every adapter.
+        if (PrepareReadback(info, TEXTURE_FORMAT_BGRA8U, read, &size) != RESULT_OK || buffer_size < size)
         {
             return;
         }
@@ -4129,8 +4141,7 @@ namespace dmGraphics
         }
 
         // Preserve the original bottom-left crop and BGRA row order.
-        read.m_Format = TEXTURE_FORMAT_BGRA8U;
-        read.m_FlipRows = IsOpenGLAdapter();
+        read.m_FlipRows = gl;
         if (!read.m_FlipRows)
         {
             read.m_Params.m_Y = (uint16_t)(info.m_Height - y - height);

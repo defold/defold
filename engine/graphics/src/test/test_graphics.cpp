@@ -3814,7 +3814,7 @@ TEST(Graphics, ReadbackExpandedRGB)
     read.m_SliceCount = 1;
     read.m_RowSize = 6;
     read.m_Format = TEXTURE_FORMAT_RGB;
-    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 16);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 16, 1);
     const uint8_t input[32] = { 1, 2, 3, 99, 4, 5, 6, 99, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8, 9, 99, 10, 11, 12, 99 };
     const uint8_t expected[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
     uint8_t result[sizeof(expected)] = {};
@@ -3830,7 +3830,7 @@ TEST(Graphics, ReadbackPackedColor)
     read.m_Params.m_Width = 2;
     read.m_Params.m_Height = read.m_SliceCount = 1;
     read.m_RowSize = 4;
-    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 1, 1);
     const uint8_t input[] = { 255, 0, 0, 255, 0, 255, 255, 0 };
     uint16_t result[2] = {};
     read.m_Format = TEXTURE_FORMAT_RGB_16BPP;
@@ -3855,7 +3855,7 @@ TEST(Graphics, ReadbackExpandedHalfFloat)
     const float input[] = { -2, 0.5f, 0, 1, 4, 1, 0, 1 };
     const uint16_t expected[] = { 0xc000, 0x3800, 0x4400, 0x3c00 };
     uint8_t result[10] = {};
-    CopyReadback(read, GetReadbackLayout(read, TEXTURE_FORMAT_RGBA32F), input, result + 1);
+    CopyReadback(read, GetReadbackLayout(read, TEXTURE_FORMAT_RGBA32F, 1, 1), input, result + 1);
     ASSERT_EQ(0, memcmp(expected, result + 1, sizeof(expected)));
     ASSERT_EQ(0, result[0]);
     ASSERT_EQ(0, result[9]);
@@ -3886,7 +3886,7 @@ TEST(Graphics, ReadbackInPlace)
     read.m_SliceCount = 1;
     read.m_RowSize = 4;
     read.m_Format = TEXTURE_FORMAT_BGRA8U;
-    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, TEXTURE_FORMAT_RGBA, 1, 1);
     uint8_t flipped[sizeof(pixels)];
     memcpy(flipped, pixels, sizeof(pixels));
     CopyReadback(read, layout, pixels + 1, pixels + 1);
@@ -3957,28 +3957,28 @@ TEST_F(dmGraphicsTest, TestEstimateTextureResourceDataSize)
     tex.m_Width        = 4;
     tex.m_Height       = 4;
     tex.m_MipMapCount  = 3;
-    ASSERT_EQ(24u, dmGraphics::EstimateTextureResourceDataSize(&tex, 0, false));
+    ASSERT_EQ(24u, dmGraphics::EstimateTextureResourceDataSize(&tex, tex.m_Format, 0, false));
 
     // 16x16 BC1 is 4x4 blocks, then 2x2, then 1x1, then two more levels of a single block
     tex.m_Width       = 16;
     tex.m_Height      = 16;
     tex.m_MipMapCount = 5;
-    ASSERT_EQ(128u + 32u + 8u + 8u + 8u, dmGraphics::EstimateTextureResourceDataSize(&tex, 0, false));
+    ASSERT_EQ(128u + 32u + 8u + 8u + 8u, dmGraphics::EstimateTextureResourceDataSize(&tex, tex.m_Format, 0, false));
 
     // Uncompressed formats keep quartering naturally, since their mips do shrink by 4x
     tex.m_Format      = dmGraphics::TEXTURE_FORMAT_RGBA;
     tex.m_Width       = 16;
     tex.m_Height      = 16;
     tex.m_MipMapCount = 3;
-    ASSERT_EQ(1024u + 256u + 64u, dmGraphics::EstimateTextureResourceDataSize(&tex, 0, false));
+    ASSERT_EQ(1024u + 256u + 64u, dmGraphics::EstimateTextureResourceDataSize(&tex, tex.m_Format, 0, false));
 
     // A supplied mip 0 size is authoritative for level 0 and scaled for the rest
-    ASSERT_EQ(2048u + 512u + 128u, dmGraphics::EstimateTextureResourceDataSize(&tex, 2048, false));
+    ASSERT_EQ(2048u + 512u + 128u, dmGraphics::EstimateTextureResourceDataSize(&tex, tex.m_Format, 2048, false));
 
     // Cube maps count all six faces
     tex.m_Type        = dmGraphics::TEXTURE_TYPE_CUBE_MAP;
     tex.m_MipMapCount = 1;
-    ASSERT_EQ(1024u * 6, dmGraphics::EstimateTextureResourceDataSize(&tex, 0, false));
+    ASSERT_EQ(1024u * 6, dmGraphics::EstimateTextureResourceDataSize(&tex, tex.m_Format, 0, false));
 }
 
 TEST_F(dmGraphicsTest, TestTextureFormatDataSize)

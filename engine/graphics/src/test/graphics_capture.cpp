@@ -1369,6 +1369,146 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
+// Legacy GL reads always return four BGRA bytes per pixel, even for packed
+// and floating-point attachments. Check both row order and the size guard.
+static bool CheckGLReadPixelsConversion(HContext context)
+{
+    const TextureFormat formats[] = { TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA16F, TEXTURE_FORMAT_RGB_16BPP, TEXTURE_FORMAT_RGBA_16BPP };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats); ++i)
+    {
+        if (!IsTextureFormatSupported(context, formats[i]))
+        {
+            continue;
+        }
+
+        RenderTargetCreationParams params;
+        params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 8;
+        params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 8;
+        params.m_ColorBufferParams[0].m_Format = formats[i];
+        HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+        if (!target)
+        {
+            return false;
+        }
+
+        SetRenderTarget(context, target, RenderTargetBindingParams());
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+        EnableState(context, STATE_SCISSOR_TEST);
+        SetScissor(context, 0, 0, 1, 1);
+        Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+        DisableState(context, STATE_SCISSOR_TEST);
+        const uint8_t expected[] = { 0, 0, 255, 255, 255, 0, 0, 255 };
+        uint8_t pixels[sizeof(expected) + 1];
+        memset(pixels, 0xa5, sizeof(pixels));
+        ReadPixels(context, 0, 0, 1, 2, pixels, sizeof(expected) - 1);
+        bool valid = pixels[0] == 0xa5;
+        ReadPixels(context, 0, 0, 1, 2, pixels, sizeof(expected));
+        valid &= !memcmp(pixels, expected, sizeof(expected)) && pixels[sizeof(expected)] == 0xa5;
+        SetRenderTarget(context, 0, RenderTargetBindingParams());
+        DeleteRenderTarget(context, target);
+        if (!valid)
+        {
+            dmLogError("Legacy ReadPixels conversion failed for %s.", GetTextureFormatLiteral(formats[i]));
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// GL allocates packed depth/stencil outside SetTexture. Its depth handle must
+// expose a real mip and reject reads as unsupported before and after a resize.
+static bool CheckGLDepthStencilInfo(HContext context)
+{
+    RenderTargetCreationParams params;
+    params.m_DepthTexture = true;
+    params.m_DepthBufferCreationParams.m_Width = params.m_DepthBufferParams.m_Width = 8;
+    params.m_DepthBufferCreationParams.m_Height = params.m_DepthBufferParams.m_Height = 8;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    params.m_StencilBufferCreationParams.m_Width = params.m_StencilBufferParams.m_Width = 8;
+    params.m_StencilBufferCreationParams.m_Height = params.m_StencilBufferParams.m_Height = 8;
+    params.m_StencilBufferParams.m_Format = TEXTURE_FORMAT_STENCIL;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_DEPTH_BIT | BUFFER_TYPE_STENCIL_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    bool valid = true;
+    for (uint32_t size = 8; size <= 16; size *= 2)
+    {
+        if (size != 8)
+        {
+            SetRenderTargetSize(context, target, size, size);
+        }
+
+        const HTexture depth = GetRenderTargetTexture(context, target, BUFFER_TYPE_DEPTH_BIT);
+        const TextureInfo info = GetTextureInfo(context, depth);
+        uint32_t pixel;
+        valid &= info.m_Format == TEXTURE_FORMAT_DEPTH && info.m_MipMapCount == 1 && info.m_Width == size && info.m_Height == size;
+        valid &= ReadTexture(context, depth, ReadbackParams(), &pixel, sizeof(pixel)) == RESULT_NOT_SUPPORTED;
+    }
+
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("Incorrect depth/stencil texture metadata.");
+    }
+
+    return valid;
+}
+
+// Full uploads select the allocated array size, including a worker reallocation.
+// Updating a single layer must leave the other layers and the page count intact.
+static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
+{
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    creation.m_Width = creation.m_Height = 1;
+    HTexture texture = NewTexture(context, creation);
+    const uint32_t data[] = { 1, 2, 3, 4 };
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data[0]);
+    upload.m_LayerCount = 3;
+    SetTexture(context, texture, upload);
+    ReadbackParams region;
+    region.m_Slice = 2;
+    uint32_t pixel = 0;
+    bool valid = GetTextureInfo(context, texture).m_PageCount == 3;
+    valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[2];
+
+    upload.m_LayerCount = 4;
+    bool complete = false;
+    SetTextureAsync(context, texture, upload, CaptureTextureUploadComplete, &complete);
+    while (!complete)
+    {
+        JobSystemUpdate(jobs, 0);
+    }
+
+    valid &= GetTextureInfo(context, texture).m_PageCount == 4;
+    if (valid)
+    {
+        upload.m_SubUpdate = 1;
+        upload.m_Slice = 2;
+        upload.m_LayerCount = 1;
+        SetTexture(context, texture, upload);
+        valid &= GetTextureInfo(context, texture).m_PageCount == 4;
+        valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[0];
+        region.m_Slice = 3;
+        valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[3];
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Array upload readback failed.");
+    }
+
+    return valid;
+}
+
 // Verifies attachment-zero selection with distinct MRT colors, plus the shared
 // target, cube-face and continuation checks.
 static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResources& resources)
@@ -1418,6 +1558,40 @@ static bool CheckDX12DefaultBackbufferScissor(HContext context, const CaptureRes
     }
 
     return true;
+}
+
+// A resize must not change the acquired triangle image, including the origin
+// used to locate a crop that fits both the old and new window dimensions.
+static bool CheckAcquiredBackbufferSize(HContext context, const TextureInfo& acquired)
+{
+    HWindow window = GetWindow(context);
+    ReadbackParams region;
+    region.m_X = 100;
+    region.m_Width = 1;
+    region.m_Height = 128;
+    uint8_t before[128 * 4], after[128 * 4];
+    if (ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, before, sizeof(before)) != RESULT_OK)
+    {
+        return false;
+    }
+
+    dmPlatform::SetWindowSize(window, CAPTURE_SIZE / 2, CAPTURE_SIZE / 2);
+    const TextureInfo smaller = GetTextureInfo(context, DM_TEXTURE_BACKBUFFER);
+    bool valid = smaller.m_Width == acquired.m_Width && smaller.m_Height == acquired.m_Height;
+    valid &= ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, after, sizeof(after)) == RESULT_OK && !memcmp(before, after, sizeof(before));
+
+    dmPlatform::SetWindowSize(window, CAPTURE_SIZE * 2, CAPTURE_SIZE * 2);
+    const TextureInfo larger = GetTextureInfo(context, DM_TEXTURE_BACKBUFFER);
+    region.m_X = acquired.m_Width;
+    valid &= larger.m_Width == acquired.m_Width && larger.m_Height == acquired.m_Height;
+    valid &= GetTextureReadbackSize(larger, region) == 0;
+    dmPlatform::SetWindowSize(window, CAPTURE_SIZE, CAPTURE_SIZE);
+    if (!valid)
+    {
+        dmLogError("A mid-frame resize changed backbuffer readback.");
+    }
+
+    return valid;
 }
 
 // Verifies optional backbuffer readback, including unchanged output when the
@@ -1475,6 +1649,10 @@ static bool CheckCaptureBackbuffer(HContext context, const CaptureResources& res
             }
         }
 
+        if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_VULKAN || GetInstalledAdapterFamily() == ADAPTER_FAMILY_METAL)
+        {
+            return CheckAcquiredBackbufferSize(context, info);
+        }
         return true;
     }
 
@@ -1745,8 +1923,19 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
     {
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
-        valid &= CheckCaptureBackbuffer(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_OPENGL)
+        {
+            valid &= CheckGLReadPixelsConversion(context);
+            valid &= CheckGLDepthStencilInfo(context);
+        }
+
+        if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN) && IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
+        {
+            valid &= CheckArrayUploadReadback(context, jobs);
+        }
+
+        valid &= CheckCaptureBackbuffer(context, resources);
         if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_WEBGPU)
         {
             valid &= CheckMultisampledDepthAttachment(context, resources.m_Target);

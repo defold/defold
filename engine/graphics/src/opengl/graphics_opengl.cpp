@@ -2313,7 +2313,7 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
-    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask = ~0u);
+    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask);
 
     static void OpenGLClear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
@@ -2357,7 +2357,7 @@ static void LogFrameBufferError(GLenum status)
         CHECK_GL_ERROR;
         if (rt)
         {
-            SetFramebufferColorBuffers(rt);
+            SetFramebufferColorBuffers(rt, ~0u);
         }
     }
 
@@ -4976,8 +4976,10 @@ static void LogFrameBufferError(GLenum status)
                     CHECK_GL_ERROR;
                 }
 
-                attachment_tex->m_Base.m_Width = rt->m_Base.m_DepthStencilTextureParams.m_Width;
-                attachment_tex->m_Base.m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_Base.m_Width       = rt->m_Base.m_DepthStencilTextureParams.m_Width;
+                attachment_tex->m_Base.m_Height      = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_Base.m_Format      = TEXTURE_FORMAT_DEPTH;
+                attachment_tex->m_Base.m_MipMapCount = 1;
                 attachment_tex->m_AllocatedMipMapMask = 1;
                 glBindTexture(texture_target, 0);
             #ifdef GL_DEPTH_STENCIL_ATTACHMENT
@@ -5331,7 +5333,7 @@ static void LogFrameBufferError(GLenum status)
 
         ApplyRenderTargetAttachments(_context, rt, false);
 
-        SetFramebufferColorBuffers(rt);
+        SetFramebufferColorBuffers(rt, ~0u);
         CHECK_GL_FRAMEBUFFER_ERROR;
 
         if (rt->m_Base.m_SampleCount > 1)
@@ -5341,7 +5343,7 @@ static void LogFrameBufferError(GLenum status)
             rt->m_Id = AddNewGLHandle(context, multisample_handle);
             glBindFramebuffer(GL_FRAMEBUFFER, multisample_handle);
             CreateMultisampleRenderTargetAttachments(context, rt);
-            SetFramebufferColorBuffers(rt);
+            SetFramebufferColorBuffers(rt, ~0u);
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
 
@@ -6073,7 +6075,8 @@ static void LogFrameBufferError(GLenum status)
             if (params.m_MipMap == 0)
             {
                 // Old higher levels may no longer match the new base dimensions.
-                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
+                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height ||
+                    (type == GL_TEXTURE_2D_ARRAY && tex->m_Base.m_PageCount != params.m_LayerCount))
                 {
                     tex->m_AllocatedMipMapMask = 0;
                 }
@@ -6081,6 +6084,10 @@ static void LogFrameBufferError(GLenum status)
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
+                if (type == GL_TEXTURE_2D_ARRAY)
+                {
+                    tex->m_Base.m_PageCount = params.m_LayerCount;
+                }
             }
 
             SetTextureResourceSize(&tex->m_Base, sizeof(OpenGLTexture), params.m_MipMap == 0 ? params.m_DataSize : 0, true);
@@ -6623,7 +6630,7 @@ static void LogFrameBufferError(GLenum status)
                     break;
                 }
 
-                layout = GetReadbackLayout(slice, storage);
+                layout = GetReadbackLayout(slice, storage, 1, 1);
                 if (layout.m_RowPitch != read.m_RowSize)
                 {
                     // Reuse a single expanded slice regardless of array or volume depth.

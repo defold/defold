@@ -59,13 +59,13 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
-// GLES drivers can accept RGB uploads but require RGBA readback. The extra bytes
-// must never reach the caller, including at the end of odd-width rows.
+// GL and WebGPU may use RGBA storage for RGB uploads. Charge for the storage
+// but return only the three requested channels, even for odd-width rows.
 static bool CheckRGBReadback(dmGraphics::HContext context)
 {
     using namespace dmGraphics;
     const AdapterFamily family = GetInstalledAdapterFamily();
-    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES)
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES && family != ADAPTER_FAMILY_WEBGPU)
     {
         return true;
     }
@@ -82,17 +82,94 @@ static bool CheckRGBReadback(dmGraphics::HContext context)
     upload.m_Data = data;
     upload.m_DataSize = sizeof(data);
     SetTexture(context, texture, upload);
+    const TextureInfo info = GetTextureInfo(context, texture);
+    if (family == ADAPTER_FAMILY_WEBGPU)
+    {
+        const uint8_t rgba[24] = {};
+        HTexture reference = NewTexture(context, creation);
+        upload.m_Format = TEXTURE_FORMAT_RGBA;
+        upload.m_Data = rgba;
+        upload.m_DataSize = sizeof(rgba);
+        SetTexture(context, reference, upload);
+        const uint32_t rgb_size = GetTextureResourceSize(context, texture);
+        const uint32_t rgba_size = GetTextureResourceSize(context, reference);
+        DeleteTexture(context, reference);
+        if (rgb_size != rgba_size)
+        {
+            dmLogError("WebGPU reported %u bytes for RGB and %u bytes for equivalent RGBA storage.", rgb_size, rgba_size);
+            DeleteTexture(context, texture);
+            return false;
+        }
+    }
+
     uint8_t result[24];
     memset(result, 0xa5, sizeof(result));
     Result status = ReadTexture(context, texture, ReadbackParams(), result, sizeof(data));
     DeleteTexture(context, texture);
-    if (status != RESULT_OK || memcmp(result, data, sizeof(data)) || result[sizeof(data)] != 0xa5)
+    if (info.m_Format != TEXTURE_FORMAT_RGB || status != RESULT_OK || memcmp(result, data, sizeof(data)) || result[sizeof(data)] != 0xa5)
     {
         dmLogError("RGB8 readback failed with result %d.", status);
         return false;
     }
 
     return true;
+}
+
+// Allocating mip 8 first must retain all 257 base slices. An invalid WebGPU
+// copy would discard the queued red clear along with the rest of the encoder.
+static bool CheckWebGPUVolumeReadback(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_3D;
+    creation.m_Width = 256;
+    creation.m_Height = 1;
+    creation.m_Depth = 257;
+    creation.m_MipMapCount = 9;
+    HTexture volume = NewTexture(context, creation);
+    const uint32_t texel = 0xff123456;
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = upload.m_Depth = 1;
+    upload.m_MipMap = 8;
+    upload.m_Data = &texel;
+    upload.m_DataSize = sizeof(texel);
+    SetTexture(context, volume, upload);
+    upload.m_MipMap = 0;
+    upload.m_SubUpdate = 1;
+    SetTexture(context, volume, upload);
+
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+    params.m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        DeleteTexture(context, volume);
+        return false;
+    }
+
+    HTexture color = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    uint8_t pixel[4] = {};
+    ReadbackParams region;
+    region.m_Width = region.m_Height = 1;
+    bool valid = ReadTexture(context, color, region, pixel, sizeof(pixel)) == RESULT_OK && pixel[2] == 255;
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    region.m_Z = 256;
+    valid &= ReadTexture(context, volume, region, pixel, sizeof(pixel)) == RESULT_OK;
+    region.m_Z = 0;
+    valid &= ReadTexture(context, color, region, pixel, sizeof(pixel)) == RESULT_OK && pixel[0] == 255 && pixel[2] == 0;
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    DeleteRenderTarget(context, target);
+    DeleteTexture(context, volume);
+    if (!valid)
+    {
+        dmLogError("WebGPU volume readback failed or discarded a pending clear.");
+    }
+
+    return valid;
 }
 
 // Float texture sampling alone does not guarantee a color-renderable framebuffer.
@@ -430,6 +507,10 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_3D);
     DisableState(context, STATE_SCISSOR_TEST);
     SetColorMask(context, true, true, true, true);
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_WEBGPU)
+    {
+        valid &= CheckWebGPUVolumeReadback(context);
+    }
     valid &= CheckSparseReadback(context, false);
     valid &= CheckSparseReadback(context, true);
     valid &= CheckActivePassReadback(context, false);

@@ -1872,7 +1872,7 @@ namespace dmGraphics
         }
         const uint32_t width = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Width >> p.m_MipMap);
         const uint32_t height = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Height >> p.m_MipMap);
-        PixelReadbackLayout layout = GetReadbackLayout(read, texture->m_Base.m_Format);
+        PixelReadbackLayout layout = GetReadbackLayout(read, texture->m_Base.m_Format, 1, 1);
         layout.m_RowPitch = width * layout.m_PixelSize;
         layout.m_SlicePitch = (uint64_t)height * layout.m_RowPitch;
         const uint32_t first = p.m_Z + p.m_Slice;

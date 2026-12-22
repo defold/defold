@@ -2042,6 +2042,8 @@ namespace dmGraphics
         // copies still reference ring memory.
         current_frame_resource.m_UploadRing.Reset();
 
+        _context->m_AcquiredBackbufferWidth = context->m_BackBufferWidth;
+        _context->m_AcquiredBackbufferHeight = context->m_BackBufferHeight;
         context->m_FrameBegun = 1;
         FlushPendingBufferUploads(context);
         context->m_ViewportChanged = 1;

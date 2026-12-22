@@ -2085,6 +2085,8 @@ namespace dmGraphics
 
         const uint32_t drawable_width = frame.m_Drawable->texture()->width();
         const uint32_t drawable_height = frame.m_Drawable->texture()->height();
+        _context->m_AcquiredBackbufferWidth = drawable_width;
+        _context->m_AcquiredBackbufferHeight = drawable_height;
         ResizeMainFramebufferResources(context, drawable_width, drawable_height);
 
         color_tex->m_Texture    = frame.m_Drawable->texture();
@@ -5853,7 +5855,7 @@ namespace dmGraphics
             }
         }
 
-        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256, 1);
         MTL::Buffer* readback_buffer = context->m_Device->newBuffer(layout.m_BufferSize, MTL::ResourceStorageModeShared);
         if (!readback_buffer)
         {

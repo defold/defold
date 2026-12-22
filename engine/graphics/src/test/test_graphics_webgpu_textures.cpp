@@ -985,6 +985,48 @@ static WGPUCommandEncoder EndNativeBackbuffer(dmGraphics::WebGPUContext* context
     return encoder;
 }
 
+// Bypass shared metadata validation to verify that a copy crossing the native
+// mip depth or array boundary is rejected before it can end the active pass.
+TEST_F(WebGPUTextureLayoutTest, RejectsOutOfBoundsReadbackSlices)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    const WGPURenderPassEncoder pass = m_Context->m_CurrentRenderPass.m_Encoder;
+    ASSERT_NE((WGPURenderPassEncoder)0, pass);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const bool volume = i == 0;
+        dmGraphics::WebGPUTexture& texture = m_Textures[2 + i];
+        texture.m_Base.m_Type = volume ? dmGraphics::TEXTURE_TYPE_3D : dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        texture.m_Base.m_Width = 4;
+        texture.m_Base.m_Height = 1;
+        texture.m_Base.m_MipMapCount = 2;
+        ASSERT_TRUE(WebGPURealizeTexture(&texture, WGPUTextureFormat_RGBA8Unorm, 4, 1, WGPUTextureUsage_CopyDst));
+
+        dmGraphics::PixelReadback read = {};
+        read.m_Texture = dmGraphics::StoreAssetInContainer(context->m_AssetHandleContainer, &texture, dmGraphics::ASSET_TYPE_TEXTURE);
+        read.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        read.m_Params.m_Width = read.m_Params.m_Height = 1;
+        read.m_Params.m_MipMap = 1;
+        read.m_Params.m_Z = volume ? 1 : 0;
+        read.m_Params.m_Slice = volume ? 0 : 3;
+        read.m_Params.m_Depth = volume ? 2 : 1;
+        read.m_Params.m_LayerCount = volume ? 1 : 2;
+        read.m_RowSize = 4;
+        read.m_SliceCount = 2;
+        uint8_t pixels[8];
+        ASSERT_EQ(dmGraphics::RESULT_INVALID_ARGUMENT, WebGPUReadbackPixels(context, read, pixels));
+        ASSERT_EQ(pass, m_Context->m_CurrentRenderPass.m_Encoder);
+    }
+
+    AssertNoNativeValidationErrors(this);
+}
+
 // Sample both kinds of depth attachment through sampler2D while a second texture still interpolates color.
 TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
 {

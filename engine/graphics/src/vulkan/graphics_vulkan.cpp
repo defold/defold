@@ -2807,6 +2807,8 @@ namespace dmGraphics
         context->m_FrameSerial++;
 
         // Update current swapchain texture for rendering
+        _context->m_AcquiredBackbufferWidth = context->m_SwapChain->m_ImageExtent.width;
+        _context->m_AcquiredBackbufferHeight = context->m_SwapChain->m_ImageExtent.height;
         VulkanTexture* tex_sc = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentSwapchainTexture);
         assert(tex_sc);
         memset(tex_sc, 0, sizeof(VulkanTexture));
@@ -6479,6 +6481,18 @@ namespace dmGraphics
 #endif
     }
 
+    // A full array upload defines the storage. A sub-update uses the same
+    // count for its source data but never changes the allocated layer count.
+    static uint8_t GetTextureUploadLayerCount(const VulkanTexture* texture, const TextureParams& params)
+    {
+        if (texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY && params.m_LayerCount)
+        {
+            return params.m_LayerCount;
+        }
+
+        return dmMath::Max(texture->m_LayerCount, params.m_LayerCount);
+    }
+
     static void CopyToTextureFromHost(VulkanContext* context, VkCommandPool command_pool, VulkanTexture* texture,
         const TextureParams& params, uint32_t size, const void* data)
     {
@@ -6520,8 +6534,8 @@ namespace dmGraphics
             }
         }
 
-        uint32_t layer_count = params.m_LayerCount ? params.m_LayerCount : texture->m_LayerCount;
-        uint32_t slice_size = size / texture->m_LayerCount;
+        uint32_t layer_count = GetTextureUploadLayerCount(texture, params);
+        uint32_t slice_size = size / layer_count;
         uint8_t* zero_data = data ? 0 : new uint8_t[slice_size * layer_count]();
         VkMemoryToImageCopyEXT* regions = new VkMemoryToImageCopyEXT[layer_count];
         for (uint32_t layer = 0; layer < layer_count; ++layer)
@@ -6578,7 +6592,7 @@ namespace dmGraphics
             vk_copy_region.imageExtent.depth               = dmMath::Max((uint32_t) 1, (uint32_t) params.m_Depth);
             vk_copy_region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
             vk_copy_region.imageSubresource.mipLevel       = params.m_MipMap;
-            vk_copy_region.imageSubresource.baseArrayLayer = i;
+            vk_copy_region.imageSubresource.baseArrayLayer = params.m_Slice + i;
             vk_copy_region.imageSubresource.layerCount     = 1;
         }
 
@@ -6592,8 +6606,8 @@ namespace dmGraphics
         VkResult res = WriteToDeviceBuffer(context->m_LogicalDevice.m_Device, tex_data_size, 0, tex_data_ptr, stage_buffer);
         CHECK_VK_ERROR(res);
 
-        uint32_t slice_size = tex_data_size / texture->m_LayerCount;
-        uint32_t layer_count = texture->m_LayerCount;
+        uint32_t layer_count = GetTextureUploadLayerCount(texture, params);
+        uint32_t slice_size = tex_data_size / layer_count;
 
         // NOTE: We should check max layer count in the device properties!
         VkBufferImageCopy* vk_copy_regions = new VkBufferImageCopy[layer_count];
@@ -6665,7 +6679,7 @@ namespace dmGraphics
         }
 
         VkDevice vk_device = context->m_LogicalDevice.m_Device;
-        uint32_t layer_count = texture_out->m_LayerCount;
+        uint32_t layer_count = GetTextureUploadLayerCount(texture_out, params);
         assert(layer_count > 0);
 
         uint32_t slice_size = tex_data_size / layer_count;
@@ -6673,7 +6687,7 @@ namespace dmGraphics
     #ifdef __MACH__
         // macOS quirk: stage buffer offsets for layered compressed data must be 8-byte aligned.
         // For small compressed mips (< 8 bytes per slice), skip upload to avoid validation errors.
-        if (slice_size < 8 && layer_count > 1)
+        if (slice_size < 8 && layer_count > 1 && IsTextureFormatCompressed(params.m_Format))
         {
             return;
         }
@@ -6719,7 +6733,7 @@ namespace dmGraphics
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             params.m_MipMap,
-            layer_count);
+            texture_out->m_LayerCount);
 
         // One copy region per image layer.
         dmArray<VkBufferImageCopy> copy_regions;
@@ -6742,7 +6756,7 @@ namespace dmGraphics
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             params.m_MipMap,
-            layer_count);
+            texture_out->m_LayerCount);
 
         VkFence submit_fence;
         res = SubmitCommandBuffer(
@@ -6812,8 +6826,7 @@ namespace dmGraphics
 
         TextureFormat format_orig       = params.m_Format;
         uint16_t params_depth           = dmMath::Max((uint16_t) 1, params.m_Depth);
-        uint8_t params_layer_count      = dmMath::Max((uint8_t) 1, params.m_LayerCount);
-        uint8_t tex_layer_count         = dmMath::Max(texture->m_LayerCount, params_layer_count);
+        uint8_t tex_layer_count         = GetTextureUploadLayerCount(texture, params);
         uint16_t tex_depth              = dmMath::Max(texture->m_Base.m_Depth, params_depth);
         void*  tex_data_ptr             = (void*)params.m_Data;
         VkFormat vk_format              = GetVulkanFormatFromTextureFormat(params.m_Format);
@@ -6845,13 +6858,13 @@ namespace dmGraphics
 
         texture->m_Base.m_Format = params.m_Format;
         texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
-        texture->m_LayerCount     = tex_layer_count;
 
         VulkanSetTextureParamsInternal(context, texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
             if (texture->m_Format != vk_format ||
+                texture->m_LayerCount != tex_layer_count ||
                 texture->m_Base.m_Width != params.m_Width ||
                 texture->m_Base.m_Height != params.m_Height ||
                 (IsTextureType3D(texture->m_Base.m_Type) && (texture->m_Base.m_Depth != params_depth)))
@@ -7126,14 +7139,14 @@ namespace dmGraphics
         // Async texture uploading
         if (!UseTextureStagingBuffer(tex->m_Format) && !IsTextureMemoryless(tex))
         {
-            uint32_t size = GetTextureFormatDataSize(ap.m_Params.m_Format, ap.m_Params.m_Width, ap.m_Params.m_Height) * tex->m_LayerCount;
+            uint32_t size = GetTextureFormatDataSize(ap.m_Params.m_Format, ap.m_Params.m_Width, ap.m_Params.m_Height) * GetTextureUploadLayerCount(tex, ap.m_Params);
             CopyToTextureFromHost(context, context->m_LogicalDevice.m_CommandPoolWorker, tex, ap.m_Params, size, ap.m_Params.m_Data);
         }
         else
         {
             VkCommandBuffer cmd_buffer = BeginSingleTimeCommands(context->m_LogicalDevice.m_Device, context->m_LogicalDevice.m_CommandPoolWorker);
 
-            uint8_t tex_layer_count   = dmMath::Max(tex->m_LayerCount, ap.m_Params.m_LayerCount);
+            uint8_t tex_layer_count   = GetTextureUploadLayerCount(tex, ap.m_Params);
             uint16_t params_depth     = dmMath::Max((uint16_t) 1, ap.m_Params.m_Depth);
             uint16_t tex_depth        = dmMath::Max(tex->m_Base.m_Depth, params_depth);
             TextureFormat format_orig = ap.m_Params.m_Format;
@@ -7162,7 +7175,7 @@ namespace dmGraphics
                     tex_data_ptr  = temp_data;
                 }
 
-                TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+                TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ap.m_Params.m_MipMap, tex->m_LayerCount);
 
                 // TODO: Benchmark reusing a mapped staging buffer owned by the async worker.
                 // The worker can reuse it once the upload fence below signals. Cap the memory kept between jobs.
@@ -7172,7 +7185,7 @@ namespace dmGraphics
                 CopyToTextureWithStagingBuffer(context, cmd_buffer, &stage_buffer, tex, ap.m_Params, tex_data_size, tex_data_ptr);
             }
 
-            TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex_layer_count);
+            TransitionImageLayoutWithCmdBuffer(&context->m_LogicalDevice, cmd_buffer, tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ap.m_Params.m_MipMap, tex->m_LayerCount);
 
             VkResult res = EndSingleTimeCommands(&context->m_LogicalDevice, context->m_LogicalDevice.m_CommandPoolWorker, cmd_buffer);
             if (res != VK_SUCCESS)
@@ -7276,10 +7289,11 @@ namespace dmGraphics
     {
         VkFormat vk_format = GetVulkanFormatFromTextureFormat(params.m_Format);
         uint16_t params_depth      = dmMath::Max((uint16_t) 1, params.m_Depth);
-        uint8_t params_layer_count = dmMath::Max((uint8_t) 1, params.m_LayerCount);
+        uint8_t tex_layer_count    = GetTextureUploadLayerCount(texture, params);
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
             if (texture->m_Format != vk_format ||
+                texture->m_LayerCount != tex_layer_count ||
                 texture->m_Base.m_Width != params.m_Width ||
                 texture->m_Base.m_Height != params.m_Height ||
                 (IsTextureType3D(texture->m_Base.m_Type) && (texture->m_Base.m_Depth != params_depth)))
@@ -7311,7 +7325,6 @@ namespace dmGraphics
             VkFormatFeatureFlags vk_format_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
             VkMemoryPropertyFlags vk_memory_type    = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             uint16_t tex_depth                      = dmMath::Max(texture->m_Base.m_Depth, params_depth);
-            uint8_t tex_layer_count                 = dmMath::Max(texture->m_LayerCount, params_layer_count);
             TextureFormat format_orig               = params.m_Format;
             if (format_orig == TEXTURE_FORMAT_RGB)
             {
@@ -7362,7 +7375,6 @@ namespace dmGraphics
 
             texture->m_Base.m_Format = params.m_Format;
             texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
-            texture->m_LayerCount     = tex_layer_count;
 
             // Not thread safe, but no-one should be touching the texture right now anyway
             VulkanSetTextureParamsInternal(context, texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
@@ -7519,9 +7531,15 @@ namespace dmGraphics
             return RESULT_NOT_SUPPORTED;
         }
 
+        if (backbuffer && ((uint32_t)params.m_X + params.m_Width > context->m_SwapChain->m_ImageExtent.width ||
+                           (uint32_t)params.m_Y + params.m_Height > context->m_SwapChain->m_ImageExtent.height))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
         const TextureFormat storage_format = format == VK_FORMAT_R8G8B8A8_UNORM ? TEXTURE_FORMAT_RGBA :
                                              format == VK_FORMAT_B8G8R8A8_UNORM ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
-        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format);
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 1, 1);
         const VkDeviceSize readback_size = layout.m_BufferSize;
         if (readback_size > MAX_DEVICE_BUFFER_SIZE)
         {

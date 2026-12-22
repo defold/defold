@@ -1090,6 +1090,8 @@ bail:
         // Account for the complete allocation, including mips, layers, format expansion
         // and driver padding. Individual uploads must not replace this with their size.
         textureOut->m_Handle.m_MipMapCount = imageMips;
+        textureOut->m_LayerCount = (uint8_t)imageLayers;
+        textureOut->m_Base.m_PageCount = imageLayers;
         SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
         return VK_SUCCESS;
 

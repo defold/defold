@@ -390,10 +390,9 @@ static void WebGPUGetTextureStorageDimensions(TextureFormat format, uint32_t wid
     *out_height = height;
 }
 
-static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat format, uint8_t depth, uint32_t sampleCount, WGPUTextureUsage usage, WGPUTextureAspect view_aspect = WGPUTextureAspect_All)
+static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat format, uint32_t depth, uint32_t sampleCount, WGPUTextureUsage usage, WGPUTextureAspect view_aspect = WGPUTextureAspect_All)
 {
-    if (texture->m_Base.m_Depth > depth)
-        depth = texture->m_Base.m_Depth;
+    depth = dmMath::Max(depth, (uint32_t)texture->m_Base.m_Depth);
 
     assert(!texture->m_Texture && !texture->m_TextureView);
     texture->m_Format = format;
@@ -417,7 +416,7 @@ static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat forma
         // Defold texture metadata keeps logical dimensions. WebGPU compressed
         // texture descriptors must be block-aligned, so realize with the
         // physical storage dimensions for these formats.
-        desc.size                  = { storage_width, storage_height, dmMath::Max(1u, (uint32_t)depth) };
+        desc.size                  = { storage_width, storage_height, dmMath::Max(1u, depth) };
         desc.sampleCount           = sampleCount;
         desc.format                = texture->m_Format;
         desc.mipLevelCount         = texture->m_Base.m_MipMapCount;
@@ -788,7 +787,10 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         }
     }
 
-    SetTextureResourceSize(&texture->m_Base, sizeof(WebGPUTexture));
+    // Keep RGB as the logical readback format, but account for the expanded
+    // storage at every mip level.
+    const TextureFormat storage_format = texture->m_Format == WGPUTextureFormat_RGBA8Unorm ? TEXTURE_FORMAT_RGBA : texture->m_Base.m_Format;
+    SetTextureResourceSize(&texture->m_Base, sizeof(WebGPUTexture), storage_format, 0, false);
     WebGPUSetTextureParamsInternal(texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 }
 
@@ -2795,6 +2797,8 @@ static void WebGPUBeginFrame(HContext _context)
         // from the requested window size after DPI scaling or a resize.
         context->m_MainRenderTarget->m_Width  = currentWidth;
         context->m_MainRenderTarget->m_Height = currentHeight;
+        _context->m_AcquiredBackbufferWidth = currentWidth;
+        _context->m_AcquiredBackbufferHeight = currentHeight;
         WGPUTextureView currentColorTextureView;
         {
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -4883,7 +4887,21 @@ static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read,
         return RESULT_ERROR;
     }
 
-    if (params.m_MipMap >= wgpuTextureGetMipLevelCount(texture->m_Texture) ||
+    if (params.m_MipMap >= wgpuTextureGetMipLevelCount(texture->m_Texture))
+    {
+        return RESULT_INVALID_ARGUMENT;
+    }
+
+    // Only volume depth shrinks with the mip level. Validate before ending
+    // the pass, since a rejected copy invalidates the entire command encoder.
+    const uint32_t first_slice = params.m_Z + params.m_Slice;
+    uint32_t slices = wgpuTextureGetDepthOrArrayLayers(texture->m_Texture);
+    if (wgpuTextureGetDimension(texture->m_Texture) == WGPUTextureDimension_3D)
+    {
+        slices = dmMath::Max(1u, slices >> params.m_MipMap);
+    }
+
+    if (first_slice + read.m_SliceCount > slices ||
         (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, wgpuTextureGetWidth(texture->m_Texture) >> params.m_MipMap) ||
         (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, wgpuTextureGetHeight(texture->m_Texture) >> params.m_MipMap))
     {
@@ -4904,7 +4922,7 @@ static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read,
     }
 
     const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
-    const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256);
+    const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256, 1);
     const uint64_t size = layout.m_BufferSize;
     if (size > SIZE_MAX)
     {
@@ -4931,7 +4949,7 @@ static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read,
     source.texture  = texture->m_Texture;
     source.origin.x = params.m_X;
     source.origin.y = params.m_Y;
-    source.origin.z = params.m_Z + params.m_Slice;
+    source.origin.z = first_slice;
     source.mipLevel = params.m_MipMap;
     source.aspect   = WGPUTextureAspect_All;
 
