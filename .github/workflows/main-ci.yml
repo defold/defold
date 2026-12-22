@@ -540,6 +540,8 @@ jobs:
             tmp/dynamo_home/lib
             tmp/dynamo_home/share
             tmp/dynamo_home/ext/bin/${{ matrix.platform }}/luajit-64*
+            tmp/dynamo_home/ext/bin/${{ matrix.platform }}/oggz-validate*
+            tmp/dynamo_home/ext/lib/${{ matrix.platform }}/libogg*
           if-no-files-found: "error"
           retention-days: 1
       - name: "Upload docs and builtins for the editor jobs"
