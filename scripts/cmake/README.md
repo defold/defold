@@ -145,11 +145,10 @@ definition `DM_THREADED_RENDERING=1`. Omitting the flag explicitly
 sets it to `OFF`, including on subsequent builds in the same directory. Direct
 CMake configuration remains available.
 
-Both builds run the engine inline during component migration. The default build
-uses the original component render callbacks. The development build uses only
-captured components and enables the threaded test executors. A scene can load
-with unused legacy types registered, but creating a component that still needs
-its legacy render callback fails with the type name in the log. See
+Both builds run the engine inline and capture sprites during component migration.
+The default build also runs the remaining direct render callbacks. The development
+build draws only captured components and enables the threaded test executors.
+Unmigrated components such as GUI still load and update but do not draw. See
 [The renderer frame](../../engine/docs/RENDERER_FRAME.md) for the migration rules.
 There is no runtime selector. This option leaves Emscripten pthreads and web
 binary selection unchanged.

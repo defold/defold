@@ -50,7 +50,8 @@ extern "C" bool TestEngineInit(HEngine engine, HWindow* window)
     const char* argv[] = {
         "test_engine_api",
         "--config=dmengine.unload_builtins=0",
-        "--config=bootstrap.main_collection=/render_script/main.collectionc",
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
+        "--config=input.game_binding=/text_input/text_input.input_bindingc",
         project_path
     };
     bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);

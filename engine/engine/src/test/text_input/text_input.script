@@ -1,7 +1,5 @@
-go.property("expect_gui", true)
-
 local function maybe_done(self)
-    if self.script_ok and (not self.expect_gui or self.gui_ok) then
+    if self.script_ok and self.gui_ok then
         sys.exit(0)
     end
 end

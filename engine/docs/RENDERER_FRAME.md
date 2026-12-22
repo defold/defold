@@ -46,17 +46,16 @@ components. The frame queue can also run the consumer on another thread in tests
 | Build | Who starts the render list | What happens with unmigrated renderers |
 | --- | --- | --- |
 | Default | Game owner | They submit directly. The consumer adds captured items before closing the same list. |
-| `--with-threaded-rendering` | Render owner | Creating a component that needs an unmigrated renderer fails. |
+| `--with-threaded-rendering` | Render owner | Components load, update and reload normally. The renderer skips their direct draw callbacks. |
 
 To migrate a component, pass a `ComponentRenderType` to `REGISTER_COMPONENT_TYPE`
 and remove the old render callback. Gamesys uses the capture callback whenever
 one is registered. Keep simulation and capture on the game owner. Create,
 update and destroy renderer state on the render owner.
 
-Collections create worlds for every registered type. Consumer preparation
-skips unused legacy worlds. Scripts and other components without a render callback
-can run in both builds. A collection proxy only visits child collections, so
-their captures join the parent's frame.
+In the development build, a GUI can receive input even though it does not draw.
+Collection proxies still visit child collections so their captured sprites
+join the parent's frame.
 
 Use one frame table per input array. If the initial reserve fills up, captured
 frames can grow their table and reference arrays and allocate extra payload

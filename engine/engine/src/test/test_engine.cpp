@@ -753,7 +753,8 @@ TEST_F(EngineTest, GraphicsAdapterReinstalledAfterFinalize)
     const char* argv[] = {
         "test_engine",
         "--config=dmengine.unload_builtins=0",
-        "--config=bootstrap.main_collection=/render_script/main.collectionc",
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
+        "--config=input.game_binding=/text_input/text_input.input_bindingc",
         MAKE_PATH(project_path, "/game.projectc")
     };
     for (uint32_t i = 0; i < 2; ++i)
@@ -772,34 +773,14 @@ TEST_F(EngineTest, GraphicsAdapterReinstalledAfterFinalize)
     }
 }
 
-// The empty collection and one-frame render script exercise startup and shutdown
-// without requiring the default project's GUI or its collection proxies.
-static int LaunchDatastoreTest(const char* setting, FPreRun pre_run)
-{
-    char project_path[256];
-    const char* argv[] = {
-        "test_engine",
-        "--config=dmengine.unload_builtins=0",
-        "--config=bootstrap.main_collection=/render_script/main.collectionc",
-        "--config=bootstrap.render=/render_script/default.renderc",
-        0, 0
-    };
-    int argc = DM_ARRAY_SIZE(argv) - 2;
-    if (setting)
-    {
-        argv[argc++] = setting;
-    }
-
-    argv[argc++] = MAKE_PATH(project_path, "/game.projectc");
-    return Launch(argc, (char**)argv, pre_run, 0, 0);
-}
-
 // The same engine-owned datastore is usable throughout the extension lifecycle, including app finalization.
 TEST_F(EngineTest, DatastoreContext)
 {
     memset(&g_DatastoreContextTest, 0, sizeof(g_DatastoreContextTest));
     g_DatastoreContextTest.m_Enabled = true;
-    int result = LaunchDatastoreTest("--config=engine.datastore=1", 0);
+    char        project_path[256];
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=engine.datastore=1", MAKE_PATH(project_path, "/game.projectc") };
+    int         result = Launch(DM_ARRAY_SIZE(argv), (char**)argv, 0, 0, 0);
     g_DatastoreContextTest.m_Enabled = false;
 
     ASSERT_EQ(0, result);
@@ -820,14 +801,18 @@ static void PreRunDatastoreDisabled(dmEngine::HEngine engine, void* context)
 // Default startup leaves the experimental datastore and its worker context absent.
 TEST_F(EngineTest, DatastoreDisabledByDefault)
 {
-    ASSERT_EQ(0, LaunchDatastoreTest(0, PreRunDatastoreDisabled));
+    char        project_path[256];
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc") };
+    ASSERT_EQ(0, Launch(DM_ARRAY_SIZE(argv), (char**)argv, PreRunDatastoreDisabled, 0, 0));
 }
 
 // Disabling the datastore omits its context and workers while allowing the
 // normal frame loop and extension shutdown to complete without a store.
 TEST_F(EngineTest, DatastoreDisabled)
 {
-    ASSERT_EQ(0, LaunchDatastoreTest("--config=engine.datastore=0", PreRunDatastoreDisabled));
+    char        project_path[256];
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=engine.datastore=0", MAKE_PATH(project_path, "/game.projectc") };
+    ASSERT_EQ(0, Launch(DM_ARRAY_SIZE(argv), (char**)argv, PreRunDatastoreDisabled, 0, 0));
 }
 
 static void UpdateScheduledHealth(HDataStoreQuery query, uint32_t first, uint32_t num_rows, void* context)
@@ -1118,20 +1103,12 @@ static void PreRunFullKeyboardText(dmEngine::HEngine engine, void*)
     }
 }
 
-// Both scenes run the same input assertions. The default build also checks
-// delivery to the GUI script while the migration build rejects GUI components.
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-static const char TEXT_INPUT_COLLECTION[] = "--config=bootstrap.main_collection=/text_input/script_only.collectionc";
-#else
-static const char TEXT_INPUT_COLLECTION[] = "--config=bootstrap.main_collection=/text_input/text_input.collectionc";
-#endif
-
 static int LaunchTextInput(FPreRun pre_run, void* context = 0)
 {
     char project_path[256];
     const char* argv[] = {
         "test_engine",
-        TEXT_INPUT_COLLECTION,
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
         "--config=input.game_binding=/text_input/text_input.input_bindingc",
         "--config=dmengine.unload_builtins=0",
         MAKE_PATH(project_path, "/game.projectc")
@@ -1149,7 +1126,7 @@ TEST_F(EngineTest, TextInputActionFromHid)
     ASSERT_EQ(0, LaunchTextInput(PreRunTextInput));
 }
 
-// Input handlers must preserve an embedded NUL and every byte of a full, unterminated native action.
+// Both script types must preserve an embedded NUL and every byte of a full, unterminated native action.
 TEST_F(EngineTest, TextInputActionUsesByteCount)
 {
     dmGameObject::InputAction action;
@@ -1168,7 +1145,7 @@ TEST_F(EngineTest, TextInputActionUsesByteCount)
     EXPECT_EQ(0, LaunchTextInput(PreRunCountedTextInput, &action));
 }
 
-// Input handlers must receive exactly the stored text bytes when keyboard input fills the HID buffer.
+// Both script types must receive exactly the stored text bytes when keyboard input fills the HID buffer.
 TEST_F(EngineTest, TextInputActionFromFullHidBuffer)
 {
     ASSERT_EQ(0, LaunchTextInput(PreRunFullKeyboardText));
@@ -1185,14 +1162,7 @@ TEST_F(EngineTest, ConsoleBannerWithoutNavigator)
     });
 
     char project_path[256];
-    const char* argv[] = {
-        "test_engine",
-        "--config=html5.show_console_banner=1",
-        TEXT_INPUT_COLLECTION,
-        "--config=input.game_binding=/text_input/text_input.input_bindingc",
-        "--config=dmengine.unload_builtins=0",
-        MAKE_PATH(project_path, "/game.projectc")
-    };
+    const char* argv[] = {"test_engine", "--config=html5.show_console_banner=1", "--config=bootstrap.main_collection=/text_input/text_input.collectionc", "--config=input.game_binding=/text_input/text_input.input_bindingc", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")};
     int result = Launch(DM_ARRAY_SIZE(argv), (char**)argv, PreRunTextInput, 0, 0);
 
     EM_ASM({
@@ -1223,46 +1193,34 @@ TEST_F(EngineTest, ProjectFail)
     ProfileFinalize(); // Making sure it is cleaned up
 }
 
-// Both builds run inline. Only the migration build rejects a scene that creates
-// an unmigrated GUI component. An empty scene can still start and run a frame.
-TEST_F(EngineTest, RenderExecutionBuildGateStartupCleanup)
+// A scene with a GUI must start and run inline in both builds, even during migration.
+TEST_F(EngineTest, InlineRenderStartupCleanup)
 {
-    for (uint32_t i = 0; i < 2; ++i)
+    char project_path[256];
+    const char* argv[] = {
+        "test_engine",
+        "--config=dmengine.unload_builtins=0",
+        "--config=bootstrap.main_collection=/text_input/text_input.collectionc",
+        "--config=input.game_binding=/text_input/text_input.input_bindingc",
+        MAKE_PATH(project_path, "/game.projectc"),
+    };
+
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+    EXPECT_NE((dmEngine::HEngine)0, engine);
+    if (engine)
     {
-        const bool uses_gui = i == 0;
-        char project_path[256];
-        const char* argv[] = {
-            "test_engine",
-            "--config=dmengine.unload_builtins=0",
-            uses_gui ? "--config=bootstrap.main_collection=/text_input/text_input.collectionc" :
-                       "--config=bootstrap.main_collection=/render_script/main.collectionc",
-            "--config=input.game_binding=/text_input/text_input.input_bindingc",
-            MAKE_PATH(project_path, "/game.projectc"),
-        };
-
-        InitializeTestEngine();
-        dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
-        const bool created = engine != 0;
-        if (engine)
-        {
-            dmRender::HRenderExecution execution = dmRender::GetRenderExecution(engine->m_RenderContext);
-            EXPECT_EQ(dmRender::EXECUTION_MODE_INLINE, dmRender::GetRenderExecutionMode(execution));
-            EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME));
-            EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER));
-            dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
-            dmEngineDestroy(engine);
-        }
-
-        bool graphics_cleaned = dmGraphics::GetInstalledContext() == 0;
-        dmEngineFinalize();
-
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-        ASSERT_EQ(!uses_gui, created);
-#else
-        ASSERT_TRUE(created);
-#endif
-        ASSERT_TRUE(graphics_cleaned);
+        dmRender::HRenderExecution execution = dmRender::GetRenderExecution(engine->m_RenderContext);
+        EXPECT_EQ(dmRender::EXECUTION_MODE_INLINE, dmRender::GetRenderExecutionMode(execution));
+        EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_GAME));
+        EXPECT_TRUE(dmRender::IsRenderExecutionOwner(execution, dmRender::EXECUTION_OWNER_RENDER));
+        dmEngine::StepFrames(engine, 1.0f / 60.0f, 1);
+        dmEngineDestroy(engine);
     }
+
+    bool graphics_cleaned = dmGraphics::GetInstalledContext() == 0;
+    dmEngineFinalize();
+    ASSERT_TRUE(graphics_cleaned);
 }
 
 // Completion state stays on the game owner; only the copied value reaches execution.
@@ -1299,28 +1257,6 @@ static bool InitGraphicsServiceTestEngine(dmEngine::HEngine engine)
         "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc")
     };
     return dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
-}
-
-// Spawning checks the same component policy as collection loading. If the GUI is
-// rejected after the script was created, the collection's only slot must be free.
-TEST_F(EngineTest, ComponentRenderPolicyAtSpawn)
-{
-    InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
-    ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
-    dmGameObject::HCollection collection = dmGameObject::NewCollection("component_spawn", engine->m_Factory, engine->m_Register, 1, 0);
-    ASSERT_NE((dmGameObject::HCollection)0, collection);
-    dmGameObject::HInstance instance = dmGameObject::New(collection, "/text_input/text_input.goc");
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-    EXPECT_EQ((dmGameObject::HInstance)0, instance);
-    EXPECT_NE((dmGameObject::HInstance)0, dmGameObject::New(collection, 0));
-#else
-    EXPECT_NE((dmGameObject::HInstance)0, instance);
-#endif
-    dmGameObject::DeleteCollection(collection);
-    dmGameObject::PostUpdate(engine->m_Register);
-    dmEngine::Delete(engine);
-    dmEngineFinalize();
 }
 
 // Set while the compatibility test runs a frame so the test extension's PreRender
@@ -1768,7 +1704,7 @@ TEST_F(EngineTest, GameSystemContextStartupCleanup)
         const char* argv[] = {
             "test_engine",
             "--config=dmengine.unload_builtins=0",
-            attempt == 0 ? "--config=bootstrap.main_collection=/render_script/main.collectionc" :
+            attempt == 0 ? "--config=bootstrap.main_collection=/text_input/text_input.collectionc" :
                            "--config=bootstrap.main_collection=/missing_gamesys_test.collectionc",
             "--config=input.game_binding=/text_input/text_input.input_bindingc",
             "--config=sprite.max_count=73",

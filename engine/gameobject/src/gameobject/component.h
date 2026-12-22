@@ -163,19 +163,8 @@ namespace dmGameObject
     typedef UpdateResult (*FComponentWorldRender)(void* context, uint32_t component_index, const ComponentsRenderParams& params, ComponentsRender render);
 
     /*#
-     * Optional check before creating an instance of a registered component type.
-     * Returning false cancels creation and rolls back earlier components on the object.
-     * Reload also checks replacement types before publishing a live prototype, so
-     * the check must be safe to repeat and must not allocate component state.
-     * @param context Registered owner context
-     * @param component_index Actual component registration index
-     * @return True to run the component's create callback
-     */
-    typedef bool (*FComponentCanCreate)(void* context, uint32_t component_index);
-
-    /*#
-     * One register-wide owner integration, called on the game owner. Only m_CanCreate
-     * is optional. The context must outlive all world notifications. Gameobject stores no
+     * One register-wide owner integration, called on the game owner. All callbacks are
+     * required. The context must outlive all world notifications. Gameobject stores no
      * owner-specific per-type/per-world data and never changes ComponentType::m_Context.
      *
      * TODO: Revisit this integration layer during later component/extension deliverables.
@@ -191,7 +180,6 @@ namespace dmGameObject
         FComponentWorldCreated m_OnWorldCreated;
         FComponentWorldDeleted m_OnWorldDeleted;
         FComponentWorldRender  m_Render;
-        FComponentCanCreate    m_CanCreate;
     };
 
     /*#

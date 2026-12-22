@@ -139,21 +139,6 @@ namespace dmGameSystem
             ? &context->m_Types[component_index] : 0;
     }
 
-    // Every collection creates worlds for all registered types, even unused ones.
-    // Check compatibility only when the game actually instantiates a component.
-    static bool CanCreateComponent(void* context, uint32_t component_index)
-    {
-        ComponentRenderContext* owner = (ComponentRenderContext*)context;
-        const dmGameObject::ComponentType* type = dmGameObject::GetComponentType(owner->m_Register, component_index);
-        if (type->m_RenderFunction && !type->m_RenderTraversal && !GetRenderType(owner, component_index))
-        {
-            dmLogError("Cannot create '%s' because it still uses legacy rendering. Build without --with-threaded-rendering to use this component.", type->m_Name);
-            return false;
-        }
-
-        return true;
-    }
-
     static bool OnWorldCreated(void* context, const dmGameObject::ComponentWorldCreateParams& params)
     {
         ComponentRenderContext* owner = (ComponentRenderContext*)context;
@@ -234,8 +219,8 @@ namespace dmGameSystem
         ComponentRenderType* type = GetRenderType(owner, component_index);
         if (!type)
         {
-            // Proxies visit child collections in both modes. In capture mode all
-            // other legacy renderers have empty worlds and must never submit items.
+            // Proxies only visit child collections. Other legacy callbacks submit
+            // directly to the render list, which is unsafe during consumer preparation.
             if (render && (owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
                            dmGameObject::GetComponentType(owner->m_Register, component_index)->m_RenderTraversal))
             {
@@ -293,7 +278,6 @@ namespace dmGameSystem
         callbacks.m_OnWorldCreated = OnWorldCreated;
         callbacks.m_OnWorldDeleted = OnWorldDeleted;
         callbacks.m_Render = RenderWorld;
-        callbacks.m_CanCreate = preparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER ? CanCreateComponent : 0;
         if (dmGameObject::SetComponentWorldCallbacks(regist, callbacks) != dmGameObject::RESULT_OK)
         {
             if (context->m_Queue)
@@ -419,6 +403,20 @@ namespace dmGameSystem
         return result;
     }
 
+    static void CancelComponentRenderFrame(HComponentRenderContext context)
+    {
+        // A skipped inline frame can still receive debug lines and text. Only
+        // clear them here if the cancelled consumer would have done so inline.
+        if (context->m_RenderContext && context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER &&
+            dmRender::GetRenderExecutionMode(context->m_Execution) == dmRender::EXECUTION_MODE_INLINE)
+        {
+            dmRender::ClearRenderObjects(context->m_RenderContext);
+        }
+
+        dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
+        context->m_Capture.m_Frame = 0;
+    }
+
     dmRender::RenderFrameResult BeginComponentRenderFrame(HComponentRenderContext context)
     {
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
@@ -443,8 +441,7 @@ namespace dmGameSystem
         result = GetComponentRenderResult(context);
         if (result != dmRender::RENDER_FRAME_OK)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
         }
         return result;
     }
@@ -464,8 +461,7 @@ namespace dmGameSystem
 
         if (!CaptureComponentRenderData(context, collection, context->m_Capture.m_Frame))
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
             return false;
         }
 
@@ -501,7 +497,8 @@ namespace dmGameSystem
         dmRender::RenderFrameResult result = dmRender::SubmitRenderFrame(context->m_Queue, context->m_Capture);
         if (result != dmRender::RENDER_FRAME_OK)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
+            CancelComponentRenderFrame(context);
+            return result;
         }
         context->m_Capture.m_Frame = 0;
         // Acceptance has the same meaning in both modes. Consumer errors are
@@ -515,8 +512,7 @@ namespace dmGameSystem
         // Non-drawing updates still acquired producer credit before simulation.
         if (context->m_Capture.m_Frame)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
         }
         if (context->m_Queue)
             dmRender::RetireRenderFrames(context->m_Queue);

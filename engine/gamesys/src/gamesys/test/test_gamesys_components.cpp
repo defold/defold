@@ -673,49 +673,35 @@ class CapturedResourceTest : public CapturedSpriteTest
 
 };
 
-// Reject a legacy renderer before replacing a live prototype. Its original
-// sprite components must still be accessible, drawable and safe to destroy.
-TEST_F(CapturedResourceTest, RejectLegacyPrototypeReload)
+// Reloading a live sprite as a tilemap must create the new components without
+// submitting their legacy draws to the consumer or leaving stale sprite draws.
+TEST_F(CapturedResourceTest, ReloadSpriteAsTilemap)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     const char* path = "/resource/sprite.goc";
-    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, path, dmHashString64("/sprites"));
-    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmhash_t id = dmHashString64("/go");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, id));
     ASSERT_TRUE(Capture());
     ASSERT_TRUE(Draw());
     ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
-    dmhash_t sprite_id = dmHashString64("sprite_1_1");
-    void* sprite = GetSpriteComponent(go, sprite_id);
 
     void* data;
     uint32_t size;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/resource/tilemap.goc", &data, &size));
     dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), data, size);
     free(data);
-    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, result);
-    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, dmHashString64("/resource/tilemap.tilemapc")));
-    ASSERT_EQ(sprite, GetSpriteComponent(go, sprite_id));
-    ASSERT_TRUE(Capture());
-    ASSERT_TRUE(Draw());
-    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(dmResource::RESULT_OK, result);
 
-    dmGameObject::Delete(m_Collection, go, false);
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::HInstance go = dmGameObject::GetInstanceFromIdentifier(m_Collection, id);
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    uint32_t type;
+    dmGameObject::HComponent tilemap;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("tilemap_1_1"), &type, &tilemap, 0));
+    ASSERT_NE((dmGameObject::HComponent)0, tilemap);
     ASSERT_TRUE(Capture());
     ASSERT_TRUE(Draw());
     ASSERT_EQ(0u, dmGraphics::GetDrawCount());
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
-}
-
-// A loaded prototype without live instances can still be reloaded. The
-// renderer restriction applies when its components would actually be created.
-TEST_F(CapturedResourceTest, ReloadUnusedLegacyPrototype)
-{
-    const char* path = "/resource/tilemap.goc";
-    void* prototype;
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, &prototype));
-    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, path, 0));
-    dmResource::Release(m_Factory, prototype);
 }
 
 // Destroy the component and its attribute pool entry before drawing. The frame

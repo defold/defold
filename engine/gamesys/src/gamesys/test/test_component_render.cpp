@@ -1914,9 +1914,8 @@ TEST(ComponentRender, GraphicsFreeContextWithoutRenderTypesAllocatesNoFrames)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Only instantiated renderers require migration. An unused legacy type may have a
-// world but cannot submit into the captured list, even when both owners run inline.
-TEST(ComponentRender, ConsumerPreparationSkipsUnusedLegacyWorlds)
+// Consumer preparation must skip direct submissions even when both owners run inline.
+TEST(ComponentRender, ConsumerPreparationSkipsLegacyRenderers)
 {
     const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
     const uint32_t mode_count = HasThreads() ? 2 : 1;
@@ -1928,12 +1927,8 @@ TEST(ComponentRender, ConsumerPreparationSkipsUnusedLegacyWorlds)
         AutomaticExecutor executor;
         StartAutomaticExecutor(&executor, &fixture);
 
-        dmGameObject::HCollection collection = NewCollection(&fixture, "unused_legacy_renderer");
+        dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_renderer");
         ASSERT_NE((dmGameObject::HCollection)0, collection);
-        dmGameObject::ComponentWorldCallbacks callbacks = dmGameObject::TestGetComponentWorldCallbacks(fixture.m_Register);
-        ASSERT_TRUE(callbacks.m_CanCreate(callbacks.m_Context, 0));
-        ASSERT_FALSE(callbacks.m_CanCreate(callbacks.m_Context, 1));
-        ASSERT_TRUE(callbacks.m_CanCreate(callbacks.m_Context, 2)); // Animation has no renderer.
 
         ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
         dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
@@ -3242,8 +3237,6 @@ TEST(ComponentRender, RecursiveRenderInheritsCaptureFrame)
     ASSERT_EQ(dmGameObject::RESULT_OK, RegisterRenderer(&fixture, 0));
 
     dmGameObject::GetComponentType(fixture.m_Register, 1)->m_RenderTraversal = true;
-    dmGameObject::ComponentWorldCallbacks callbacks = dmGameObject::TestGetComponentWorldCallbacks(fixture.m_Register);
-    ASSERT_TRUE(callbacks.m_CanCreate(callbacks.m_Context, 1));
     dmGameObject::HCollection root = NewCollection(&fixture, "render_root");
     dmGameObject::HCollection child = NewCollection(&fixture, "render_child");
     dmGameObject::HCollection disabled = NewCollection(&fixture, "render_disabled");
