@@ -29,6 +29,26 @@ static CapturedColorTarget g_Targets[dmGraphics::MAX_BUFFER_COLOR_ATTACHMENTS];
 static uint32_t            g_TargetCount;
 static uint32_t            g_CreateCount;
 
+#if defined(DM_GRAPHICS_WEBGPU2)
+static WGPUCreateComputePipelineAsyncCallbackInfo g_ComputeCallback;
+
+static WGPUFuture CaptureComputePipelineAsync(WGPUDevice, const WGPUComputePipelineDescriptor*, WGPUCreateComputePipelineAsyncCallbackInfo callback)
+{
+    g_ComputeCallback = callback;
+    WGPUFuture future = {};
+    return future;
+}
+
+static void ProcessPipelineEvents(WGPUInstance instance)
+{
+    WGPUStringView message = WGPU_STRING_VIEW_INIT;
+    g_ComputeCallback.callback(WGPUCreatePipelineAsyncStatus_Success, (WGPUComputePipeline)instance, message, g_ComputeCallback.userdata1, g_ComputeCallback.userdata2);
+}
+
+#define wgpuDeviceCreateComputePipelineAsync CaptureComputePipelineAsync
+#define wgpuInstanceProcessEvents ProcessPipelineEvents
+#endif
+
 // Keep the API consumer instrumented too: packaged Dawn does not check these reads with ASan.
 static __attribute__((noinline)) WGPURenderPipeline CaptureRenderPipeline(WGPUDevice, const WGPURenderPipelineDescriptor* desc)
 {
@@ -52,6 +72,8 @@ static __attribute__((noinline)) WGPURenderPipeline CaptureRenderPipeline(WGPUDe
 // Exercise the production pipeline builder without adding a test hook to the engine API.
 #define wgpuDeviceCreateRenderPipeline CaptureRenderPipeline
 #include "../webgpu/graphics_webgpu.cpp"
+#undef wgpuInstanceProcessEvents
+#undef wgpuDeviceCreateComputePipelineAsync
 #undef wgpuDeviceCreateRenderPipeline
 
 struct WebGPUPipelineTest : jc_test_base_class
@@ -96,6 +118,18 @@ struct WebGPUPipelineTest : jc_test_base_class
         delete m_Context;
     }
 };
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+// The compute wait must process events to receive a queued result before the timeout.
+TEST_F(WebGPUPipelineTest, ComputePipelineWaitProcessesEvents)
+{
+    m_Context->m_Instance = (WGPUInstance)g_Targets;
+    WGPUComputePipelineDescriptor desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    WGPUComputePipeline pipeline = WebGPUCreateCheckedComputePipeline(m_Context, &desc);
+    ASSERT_EQ(WGPUCallbackMode_AllowProcessEvents, g_ComputeCallback.mode);
+    ASSERT_EQ((WGPUComputePipeline)m_Context->m_Instance, pipeline);
+}
+#endif
 
 // ASan must reject color-target descriptors whose block scope ends before pipeline creation.
 TEST_F(WebGPUPipelineTest, ColorTargetsAliveAtPipelineCreation)
