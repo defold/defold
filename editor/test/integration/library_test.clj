@@ -156,6 +156,7 @@
                     (let [state (g/node-value notifications :notifications)]
                       (contains? (:id->notification state) ::project/dependencies-changed)))]
               (is (some? (project/get-resource-node project library-path)))
+              (is (= "2D" (game-project/get-setting game-project ["physics" "type"])))
               (is (g/error-fatal? build-error))
               (is (coll/any?
                     #(and (= game-project (:_node-id %))

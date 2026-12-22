@@ -85,7 +85,8 @@
             (let [settings (:settings parse-state)
                   entries (or (get-setting settings full-path) [])]
               (when (vector? entries)
-                (update parse-state :settings set-setting full-path (conj entries value))))))))))
+                (assoc parse-state :settings
+                       (set-setting settings full-path (conj entries value)))))))))))
 
 (defn- parse-state->settings [parse-state]
   ;; After parsing, list values will be vectors of strings.
