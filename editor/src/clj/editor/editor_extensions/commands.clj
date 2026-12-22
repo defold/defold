@@ -24,11 +24,12 @@
             [editor.editor-extensions.ui-docs :as ui-docs]
             [editor.future :as future]
             [editor.handler :as handler]
+            [editor.outline :as outline]
             [editor.resource :as resource]
             [editor.scene :as scene]
-            [util.coll :as coll]
             [util.fn :as fn])
-  (:import [org.luaj.vm2 LuaError]))
+  (:import [editor.outline OutlineEntry]
+           [org.luaj.vm2 LuaError]))
 
 (set! *warn-on-reflection* true)
 
@@ -55,7 +56,7 @@
 (defn- editor-lookup-userdata [editor-lookup]
   (rt/wrap-userdata editor-lookup (format "<node: 0x%x>" (graph/editor-lookup->node-id editor-lookup))))
 
-(defn- node-ids->lua-selection [selection q]
+(defn- editor-lookups->lua-selection [selection q]
   (ensure-selection-cardinality (mapv editor-lookup-userdata selection) q))
 
 (defmethod gen-selection-query :resource [q acc project]
@@ -71,7 +72,7 @@
                                           resource/proj-path
                                           some?)
                                      evaluation-context)
-                                   (node-ids->lua-selection q))
+                                   (editor-lookups->lua-selection q))
                            (some-> selection
                                    (handler/adapt-every resource/Resource evaluation-context)
                                    (->> (into
@@ -94,21 +95,20 @@
     (let [evaluation-context (or (:evaluation-context env) (g/make-evaluation-context))
           selection (:selection env)]
       (try
-        (when-let [res (if (coll/every? #(and (map? %)
-                                              (contains? % :node-id)
-                                              (contains? % :node-id-path))
-                                        selection)
-                         (some-> selection
-                                 (coll/into-> []
-                                   (map #(editor-lookup-userdata (graph/node-id-with-ancestors (:node-id %) (pop (:node-id-path %))))))
-                                 coll/not-empty
-                                 (ensure-selection-cardinality q))
-                         (some-> selection
-                                 (handler/adapt-every Long evaluation-context)
-                                 (node-ids->lua-selection q)))]
-          (when-not (:evaluation-context env)
-            (g/update-system-from-evaluation-context! evaluation-context))
-          (cont assoc :selection res))
+        (let [selected-nodes
+              (if-not (instance? OutlineEntry (first selection))
+                (handler/adapt-every selection Long evaluation-context)
+                (mapv (fn [entry]
+                        (let [node-id (:node-id (outline/entry-item entry))
+
+                              ancestor-ids
+                              (mapv outline/selection-node-id (pop (outline/entry-item-id-path entry)))]
+                          (graph/node-id-with-ancestors node-id ancestor-ids)))
+                      selection))]
+          (when-let [res (some-> selected-nodes (editor-lookups->lua-selection q))]
+            (when-not (:evaluation-context env)
+              (g/update-system-from-evaluation-context! evaluation-context))
+            (cont assoc :selection res)))
         (finally
           (when-not (:evaluation-context env)
             (g/close-evaluation-context! evaluation-context)))))))
@@ -119,7 +119,7 @@
       (try
         (when-let [res (some-> (:selection env)
                                (handler/adapt-every scene/SceneNode evaluation-context)
-                               (node-ids->lua-selection q))]
+                               (editor-lookups->lua-selection q))]
           (when-not (:evaluation-context env)
             (g/update-system-from-evaluation-context! evaluation-context))
           (cont assoc :selection res))
@@ -145,7 +145,7 @@
               (when-not (:evaluation-context env)
                 (g/update-system-from-evaluation-context! evaluation-context)))))))))
 
-(defn- compile-query [q project]
+(defn compile-query [q project]
   (reduce-kv
     (fn [acc k v]
       (case k
@@ -158,6 +158,12 @@
         (lua-fn env {})))
     q))
 
+(def context-query-clauses
+  {:selection (coerce/hash-map :req {:type (coerce/enum :resource :outline :scene)
+                                     :cardinality (coerce/enum :one :many)})
+   :active_view (coerce/hash-map :req {:type (coerce/enum "code" "scene" "html" "form")}
+                                 :extra-keys false)})
+
 (def ^:private command-definition-coercer
   (coerce/hash-map
     :req {:label ui-docs/string-or-message-pattern-coercer
@@ -165,14 +171,7 @@
                        (coerce/enum "Assets" "Bundle" "Code" "Debug" "Edit" "Outline" "Project" "Scene" "View" "Help")
                        :distinct true
                        :min-count 1)}
-    :opt {:query (coerce/hash-map
-                   :opt {:selection (coerce/hash-map
-                                      :req {:type (coerce/enum :resource :outline :scene)
-                                            :cardinality (coerce/enum :one :many)})
-                         :active_view (coerce/hash-map
-                                        :req {:type (coerce/enum "code" "scene" "html" "form")}
-                                        :extra-keys false)
-                         :argument (coerce/const true)})
+    :opt {:query (coerce/hash-map :opt (assoc context-query-clauses :argument (coerce/const true)))
           :id prefs-docs/serializable-keyword-coercer
           :active coerce/function
           :run coerce/function}))

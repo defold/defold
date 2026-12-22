@@ -59,7 +59,11 @@ typedef void (*FWindowIconifyCallback)(void* user_data, uint32_t iconified);
 
 /*# window close callback
  * Called when the window is requested to close.
- * Return non-zero to allow close, or zero to cancel close.
+ * On desktop, returning non-zero or leaving the callback unset allows the native window
+ * to close immediately. Return zero to keep it open.
+ * An application with live graphics should record the request and return zero. Stop
+ * submitting graphics work, let pending uploads finish, and close graphics while the
+ * upload worker can still release its auxiliary context. Then call WindowClose().
  * @typedef
  * @name FWindowCloseCallback
  */
@@ -202,6 +206,7 @@ typedef enum WindowState
  * @member m_HighDPI [type:uint8_t:1] Request high-DPI framebuffer support where available
  * @member m_DisableDepthStencil [type:uint8_t:1] Request a window framebuffer without depth or stencil (default: 0)
  * @member m_FocusOnShow [type:uint8_t:1] Focus the window when shown on desktop platforms (default: 1)
+ * @member m_StorePlacement [type:uint8_t:1] Restore and save this window's placement when DM_WINDOW_STATE supplies a storage path (default: 0)
  */
 typedef struct WindowCreateParams
 {
@@ -229,7 +234,8 @@ typedef struct WindowCreateParams
     uint8_t                 m_HighDPI                   : 1;
     uint8_t                 m_FocusOnShow               : 1;
     uint8_t                 m_DisableDepthStencil       : 1;
-    uint8_t                                             : 2;
+    uint8_t                 m_StorePlacement            : 1;
+    uint8_t                                             : 1;
 } WindowCreateParams;
 
 /*# initialize window parameters
@@ -246,7 +252,7 @@ void WindowCreateParamsInitialize(WindowCreateParams* params);
  * @name WindowNew
  * @return window [type:HWindow] window handle
  */
-HWindow WindowNew();
+HWindow WindowNew(void);
 
 /*# delete a window handle
  * @name WindowDelete

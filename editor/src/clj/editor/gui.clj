@@ -1691,7 +1691,7 @@
   (output gpu-texture TextureLifecycle (g/constantly nil))
   (output scene-renderable-user-data g/Any (g/constantly nil))
   (output scene-renderable g/Any :cached
-          (g/fnk [_node-id child-index layer-index blend-mode inherit-alpha gpu-texture material-shader scene-renderable-user-data visible enabled]
+          (g/fnk [child-index layer-index blend-mode inherit-alpha gpu-texture material-shader scene-renderable-user-data visible enabled]
             (let [clipping-state (:clipping-state scene-renderable-user-data)
                   page-index (or (:page-index scene-renderable-user-data) 0)
                   gpu-texture (or gpu-texture (:gpu-texture scene-renderable-user-data))
@@ -1710,7 +1710,6 @@
                            :blend-mode blend-mode
                            :gpu-texture gpu-texture
                            :material-shader material-shader}
-               :select-batch-key _node-id
                :child-index child-index
                :layer-index layer-index
                :topmost? true
@@ -1719,13 +1718,12 @@
                :pass-overrides {pass/outline {:batch-key ::outline}}})))
 
   (output scene-outline-renderable g/Any :cached
-          (g/fnk [_node-id child-index layer-index scene-renderable-user-data visible enabled]
+          (g/fnk [child-index layer-index scene-renderable-user-data visible enabled]
             {:render-fn render-lines
              :tags (set/union #{:gui :outline} (:renderable-tags scene-renderable-user-data))
              :passes [pass/outline]
              :user-data (select-keys scene-renderable-user-data [:line-data :selected-line-data])
              :batch-key nil
-             :select-batch-key _node-id
              :child-index child-index
              :layer-index layer-index
              :topmost? true

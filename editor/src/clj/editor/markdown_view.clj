@@ -111,7 +111,7 @@
         (case (.getScheme resolved-url)
           "defold"
           (when-some [{:keys [command user-data]} (url->command resolved-url)]
-            (ui/execute-command (ui/contexts (ui/main-scene) true) command user-data))
+            (ui/invoke-handler (ui/contexts (ui/main-scene) true) command user-data))
 
           "file"
           (if-let [resource (when project

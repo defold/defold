@@ -444,7 +444,7 @@
    :node-outline-key "Game Object"
    :label (localization/message "outline.game-object")
    :icon game-object-common/game-object-icon
-   :children (localization/annotate-as-sorted localization/natural-sort-by-label child-outlines)
+   :children (localization/annotate-as-sorted localization/natural-sort-by child-outlines)
    :child-reqs [{:node-type ReferencedComponent
                  :tx-attach-fn outline-attach-ref-component}
                 {:node-type EmbeddedComponent
@@ -639,7 +639,7 @@
                    (cons general-category
                          separate-categories))]
 
-      (-> (localization/annotate-as-sorted localization/natural-sort-by-label all-items)
+      (-> (localization/annotate-as-sorted localization/natural-sort-by all-items)
           (vary-meta assoc
                      :layout :grid
                      :columns [populated-categories])))))

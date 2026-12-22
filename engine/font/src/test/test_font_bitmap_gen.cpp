@@ -58,7 +58,10 @@ static bool        g_AlignmentPreview = false;
 // process; pixels come from an off-screen target, never the window framebuffer.
 #include <testmain/testmain.h>
 #include <graphics/graphics.h>
-#include <graphics/test_graphics_util.h>
+#include "font_test_graphics.h"
+#include "font_df.spc.h"
+#include "font_bitmap.spc.h"
+#include "font_fnt.spc.h"
 #include <platform/window.hpp>
 #include <font_render.h>
 #include <font_effect.h>
@@ -99,43 +102,6 @@ static bool                           MakeImageDirectory(const char* directory)
     return result == dmSys::RESULT_OK || result == dmSys::RESULT_EXIST;
 }
 
-static bool LoadImageShader(const char* path, dmArray<char>& data)
-{
-    FILE* file = fopen(path, "rb");
-    if (!file)
-    {
-        return false;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    rewind(file);
-    data.SetCapacity(size + 1);
-    data.SetSize(size + 1);
-    bool ok = fread(data.Begin(), 1, size, file) == (size_t)size;
-    data[size] = 0;
-    fclose(file);
-    const char  include[] = "#include \"/builtins/fonts/font-effect.glsl\"";
-    const char* directive = strstr(data.Begin(), include);
-    if (ok && directive)
-    {
-        dmArray<char> effect;
-        if (!LoadImageShader("content/builtins/fonts/font-effect.glsl", effect))
-        {
-            return false;
-        }
-        const uint32_t prefix = (uint32_t)(directive - data.Begin());
-        const uint32_t suffix = prefix + sizeof(include) - 1;
-        dmArray<char>  expanded;
-        expanded.SetCapacity(prefix + effect.Size() - 1 + data.Size() - suffix);
-        expanded.SetSize(expanded.Capacity());
-        memcpy(expanded.Begin(), data.Begin(), prefix);
-        memcpy(expanded.Begin() + prefix, effect.Begin(), effect.Size() - 1);
-        memcpy(expanded.Begin() + prefix + effect.Size() - 1, data.Begin() + suffix, data.Size() - suffix);
-        data.Swap(expanded);
-    }
-    return ok;
-}
-
 static void InitializeFontImages()
 {
     if (g_ImageContext)
@@ -150,14 +116,14 @@ static void InitializeFontImages()
 #endif
     TestMainPlatformInit();
     dmExportedSymbols();
-    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter(dmGraphics::ADAPTER_FAMILY_OPENGL));
+    ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
     g_ImageWindow = dmPlatform::NewWindow();
     WindowCreateParams window;
     WindowCreateParamsInitialize(&window);
     window.m_Width = window.m_Height = 16;
     window.m_Title = "Font unit tests";
     window.m_Hidden = 1;
-    window.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    window.m_GraphicsApi = GetFontTestGraphicsApi();
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(g_ImageWindow, window));
     dmGraphics::ContextParams params;
     params.m_Window = g_ImageWindow;
@@ -168,36 +134,11 @@ static void InitializeFontImages()
     dmGraphics::SetSwapInterval(g_ImageContext, 0);
     g_ImageDeclaration = FontCreateGlyphVertexDeclaration(g_ImageContext);
     g_ImageEffects = FontCreateEffectCache(g_ImageContext);
-    const char* vertex_paths[] = { "content/builtins/fonts/font-df.vp", "src/test/data/font_render/font.vp", "src/test/data/font_render/font.vp" };
-    const char* fragment_paths[] = { "content/builtins/fonts/font-df.fp", "src/test/data/font_render/font.fp", "src/test/data/font_render/font-fnt.fp" };
-    for (uint32_t i = 0; i < 3; ++i)
+    g_ImagePrograms[0] = NewFontTestProgram(g_ImageContext, FONT_DF_SPC, FONT_DF_SPC_SIZE);
+    g_ImagePrograms[1] = NewFontTestProgram(g_ImageContext, FONT_BITMAP_SPC, FONT_BITMAP_SPC_SIZE);
+    g_ImagePrograms[2] = NewFontTestProgram(g_ImageContext, FONT_FNT_SPC, FONT_FNT_SPC_SIZE);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(g_ImagePrograms); ++i)
     {
-        dmArray<char> vp, fp;
-        ASSERT_TRUE(LoadImageShader(vertex_paths[i], vp));
-        ASSERT_TRUE(LoadImageShader(fragment_paths[i], fp));
-        dmGraphics::ShaderDescBuilder shaders;
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, vp.Begin(), vp.Size() - 1);
-        shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, fp.Begin(), fp.Size() - 1);
-        const char*                            inputs[] = { "position", "texcoord0", "face_color", "outline_color", "shadow_color", "sdf_params", "layer_mask" };
-        dmGraphics::ShaderDesc::ShaderDataType types[] = { dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, dmGraphics::ShaderDesc::SHADER_TYPE_VEC3 };
-        for (uint32_t j = 0; j < 7; ++j)
-        {
-            shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, inputs[j], j, types[j]);
-        }
-        if (i == 0)
-        {
-            shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 7, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
-            shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-        }
-        shaders.AddTypeMember("view_proj", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4);
-        shaders.AddUniform("vs_uniforms", 0, 0);
-        shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
-        char error[1024] = {};
-        g_ImagePrograms[i] = dmGraphics::NewProgram(g_ImageContext, shaders.Get(), error, sizeof(error));
-        if (!g_ImagePrograms[i])
-        {
-            printf("Font shader: %s\n", error);
-        }
         ASSERT_NE((dmGraphics::HProgram)0, g_ImagePrograms[i]);
     }
 }
@@ -413,19 +354,6 @@ static dmGraphics::HTexture CreateFontImageTexture(uint32_t atlas_width, uint32_
     return texture;
 }
 
-static dmGraphics::HRenderTarget CreateFontImageTarget(uint32_t width, uint32_t height)
-{
-    dmGraphics::RenderTargetCreationParams rt;
-    rt.m_ColorBufferCreationParams[0].m_Width = width;
-    rt.m_ColorBufferCreationParams[0].m_Height = height;
-    rt.m_ColorBufferParams[0].m_Width = width;
-    rt.m_ColorBufferParams[0].m_Height = height;
-    rt.m_ColorBufferParams[0].m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-    rt.m_SampleCount = 1;
-    dmGraphics::HRenderTarget target = dmGraphics::NewRenderTarget(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, rt);
-    return target;
-}
-
 static void GetFontImageDirectory(char* directory, uint32_t directory_size)
 {
     const char* root = g_TestImageDirectory ? g_TestImageDirectory : "build/font-test-images";
@@ -445,8 +373,7 @@ static void GetFontImageDirectory(char* directory, uint32_t directory_size)
 
 static void WriteFontImage(const char* directory, const char* name, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)
 {
-    // dmGraphics OpenGL readback already flips rows and returns BGRA, as in
-    // fontviewer's ConvertBgraToRgbaAndUpdateBounds. Do not flip it twice.
+    // ReadFontTestPixels returns top-down BGRA.
     uint32_t left = width, top = height, right = 0, bottom = 0;
     for (uint32_t y = 0; y < height; ++y)
     {
@@ -487,24 +414,17 @@ static uint32_t ResolveImageEffect(void*, const FontEffectRecord& record)
 // can draw both states through the same atlas, buffer and render target.
 static void CaptureFontImage(dmGraphics::HRenderTarget target, dmGraphics::HTexture texture,
                              dmGraphics::HVertexBuffer buffer, dmGraphics::HProgram program,
-                             uint32_t vertex_count, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels, bool white_box = false)
+                             uint32_t vertex_count, uint32_t width, uint32_t height, dmArray<uint8_t>& pixels)
 {
     dmGraphics::BeginFrame(g_ImageContext);
     dmGraphics::SetRenderTarget(g_ImageContext, target, dmGraphics::RenderTargetBindingParams());
     dmGraphics::SetViewport(g_ImageContext, 0, 0, width, height);
     dmGraphics::Clear(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1, 0);
-    if (white_box)
-    {
-        dmGraphics::EnableState(g_ImageContext, dmGraphics::STATE_SCISSOR_TEST);
-        dmGraphics::SetScissor(g_ImageContext, 20, 20, 200, 100);
-        dmGraphics::Clear(g_ImageContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 255, 255, 255, 255, 1, 0);
-        dmGraphics::DisableState(g_ImageContext, dmGraphics::STATE_SCISSOR_TEST);
-    }
     dmGraphics::EnableState(g_ImageContext, dmGraphics::STATE_BLEND);
     dmGraphics::SetBlendFunc(g_ImageContext, dmGraphics::BLEND_FACTOR_ONE, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
     dmGraphics::EnableProgram(g_ImageContext, program);
-    dmVMath::Matrix4 projection = dmVMath::Matrix4::orthographic(0, width, 0, height, -1024, 1024);
-    dmGraphics::SetConstantM4(g_ImageContext, (dmVMath::Vector4*)&projection, 1, dmGraphics::FindUniformLocation(program, "view_proj"));
+    SetFontTestProjection(g_ImageContext, program, width, height);
+    dmGraphics::SetSampler(g_ImageContext, dmGraphics::FindUniformLocation(program, "texture_sampler"), 0);
     dmGraphics::EnableTexture(g_ImageContext, 0, 0, texture);
     const dmGraphics::HUniformLocation effect_location = dmGraphics::FindUniformLocation(program, "font_effects");
     if (effect_location != dmGraphics::INVALID_UNIFORM_LOCATION)
@@ -516,9 +436,7 @@ static void CaptureFontImage(dmGraphics::HRenderTarget target, dmGraphics::HText
     dmGraphics::EnableVertexBuffer(g_ImageContext, buffer, 0);
     dmGraphics::EnableVertexDeclaration(g_ImageContext, g_ImageDeclaration, 0, 0, program);
     dmGraphics::Draw(g_ImageContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, vertex_count, 1);
-    pixels.SetCapacity(width * height * 4);
-    pixels.SetSize(pixels.Capacity());
-    dmGraphics::ReadPixels(g_ImageContext, 0, 0, width, height, pixels.Begin(), pixels.Size());
+    ReadFontTestPixels(g_ImageContext, width, height, pixels);
     dmGraphics::DisableVertexDeclaration(g_ImageContext, g_ImageDeclaration);
     dmGraphics::DisableVertexBuffer(g_ImageContext, buffer);
     dmGraphics::DisableTexture(g_ImageContext, 0, texture);
@@ -588,11 +506,36 @@ static void TestFontAlignmentImage(const FontImageCase& c)
         ASSERT_LE(top + glyph.m_Bitmap.m_Height, 32u);
         CopyFontImageGlyph(glyph.m_Bitmap, data, false, left, top, 256, atlas);
     }
+
+    // Clear is not scissored on every backend. Draw the white 200x100 box
+    // behind the text using a solid decoration and the last unused atlas texel.
+    FontGlyphVertex vertices[6 + DM_ARRAY_SIZE(fixture.m_Vertices)];
+    memset(atlas.End() - 4, 255, 4);
+    FontDecorationVertexParams box = {};
+    box.m_TextureU = 255.5f / 256;
+    box.m_TextureV = 31.5f / 32;
+    box.m_X0 = 20;
+    box.m_X1 = 220;
+    box.m_Y0 = box.m_Y1 = 70;
+    box.m_Thickness = 100;
+    const dmVMath::Matrix4 identity = dmVMath::Matrix4::identity();
+    const uint32_t white[] = { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff };
+    FontVertexLayerParams layers = {};
+    layers.m_Transform = &identity;
+    layers.m_FaceColors = white;
+    layers.m_FaceVertices = vertices;
+    layers.m_LayerCount = 1;
+    layers.m_FaceOnly = true;
+    layers.m_SdfEdge = layers.m_SdfOutline = layers.m_SdfShadow = fixture.m_Config.m_SdfEdge;
+    layers.m_SdfSmoothing = fixture.m_Config.m_SdfSmoothing;
+    FontPackDecorationVertices(box, layers);
+    memcpy(vertices + 6, fixture.m_Vertices, sizeof(fixture.m_Vertices));
+
     dmGraphics::HTexture texture = CreateFontImageTexture(256, 32, atlas);
-    dmGraphics::HRenderTarget target = CreateFontImageTarget(240, 140);
-    dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, sizeof(fixture.m_Vertices), fixture.m_Vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::HRenderTarget target = NewFontTestRenderTarget(g_ImageContext, 240, 140);
+    dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
     dmArray<uint8_t> pixels;
-    CaptureFontImage(target, texture, buffer, g_ImagePrograms[0], 42, 240, 140, pixels, true);
+    CaptureFontImage(target, texture, buffer, g_ImagePrograms[0], DM_ARRAY_SIZE(vertices), 240, 140, pixels);
     char directory[1024];
     GetFontImageDirectory(directory, sizeof(directory));
     WriteFontImage(directory, c.m_Name, 240, 140, pixels);
@@ -923,7 +866,7 @@ static void TestFontImage(const FontImageCase& c)
         vertices[i].m_Position[1] += (float)height - geometry.m_OriginTop;
     }
     dmGraphics::HTexture texture = CreateFontImageTexture(atlas_width, atlas_height, atlas);
-    dmGraphics::HRenderTarget target = CreateFontImageTarget(width, height);
+    dmGraphics::HRenderTarget target = NewFontTestRenderTarget(g_ImageContext, width, height);
     dmGraphics::HVertexBuffer buffer = dmGraphics::NewVertexBuffer(g_ImageContext, vertices.Size() * sizeof(FontGlyphVertex), vertices.Begin(), dmGraphics::BUFFER_USAGE_STATIC_DRAW);
     dmGraphics::HProgram      program = g_ImagePrograms[fnt ? 2 : bitmap ? 1 :
                                                         0];
@@ -991,8 +934,8 @@ static void TestFontImage(const FontImageCase& c)
         ASSERT_NE(0, memcmp(previous_pixels.Begin(), pixels.Begin(), pixels.Size()));
     }
     char metadata[1024];
-    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"opengl\",\"source\":\"render-target\",\"glyphs\":%u,\"lines\":%u,\"vertices\":%u,\"layers\":%u,\"width\":%u,\"height\":%u,\"origin_x\":%d,\"origin_top\":%d,\"layout_width\":%u,\"font_ascent\":%.9g,\"font_descent\":%.9g,\"outline_data\":%s,\"atlas_width\":%u,\"atlas_height\":%u,\"atlas_hash\":\"%016llx\",\"vertex_hash\":\"%016llx\"}",
-               TextLayoutGetGlyphCount(layout), TextLayoutGetLineCount(layout), metrics.m_VertexCount, metrics.m_LayerCount,
+    dmSnPrintf(metadata, sizeof(metadata), "{\"backend\":\"%s\",\"source\":\"render-target\",\"glyphs\":%u,\"lines\":%u,\"vertices\":%u,\"layers\":%u,\"width\":%u,\"height\":%u,\"origin_x\":%d,\"origin_top\":%d,\"layout_width\":%u,\"font_ascent\":%.9g,\"font_descent\":%.9g,\"outline_data\":%s,\"atlas_width\":%u,\"atlas_height\":%u,\"atlas_hash\":\"%016llx\",\"vertex_hash\":\"%016llx\"}",
+               GetFontTestBackend(), TextLayoutGetGlyphCount(layout), TextLayoutGetLineCount(layout), metrics.m_VertexCount, metrics.m_LayerCount,
                width, height, geometry.m_OriginX, geometry.m_OriginTop, geometry.m_LayoutWidth,
                FontGetAscent(font, FontGetScaleFromSize(font, c.m_Size)), FontGetDescent(font, FontGetScaleFromSize(font, c.m_Size)), outline_data ? "true" : "false",
                atlas_width, atlas_height, (unsigned long long)dmHashBuffer64(atlas.Begin(), atlas.Size()),

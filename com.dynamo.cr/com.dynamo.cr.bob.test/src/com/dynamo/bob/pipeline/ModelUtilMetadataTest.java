@@ -98,13 +98,13 @@ public class ModelUtilMetadataTest {
 
     @Test
     public void testExternalBufferUrisFromGltf() throws Exception {
-        String gltf = "{" +
-                "\"buffers\":[" +
-                "{\"uri\":\"mesh.bin\"}," +
-                "{\"uri\":\"mesh.bin\"}," +
-                "{\"uri\":\"DATA:application/octet-stream;base64,AA==\"}," +
-                "{\"uri\":\"\"}," +
-                "{}]}";
+        String gltf = "{"
+                + "\"buffers\":["
+                + "{\"uri\":\"mesh.bin\"},"
+                + "{\"uri\":\"mesh.bin\"},"
+                + "{\"uri\":\"DATA:application/octet-stream;base64,AA==\"},"
+                + "{\"uri\":\"\"},"
+                + "{}]}";
         byte[] data = gltf.getBytes(StandardCharsets.UTF_8);
         TrackingInputStream stream = new TrackingInputStream(data);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -121,13 +121,13 @@ public class ModelUtilMetadataTest {
     public void testMeshoptFallbackBuffersAreNotDependencies() throws Exception {
         for (String extension : List.of("EXT_meshopt_compression", "KHR_meshopt_compression")) {
             String compressedView = "\"extensions\":{\"" + extension + "\":{\"buffer\":0}}";
-            String gltf = "{\"buffers\":[" +
-                    "{\"uri\":\"compressed.bin\"},{\"uri\":\"unused-fallback.bin\"}," +
-                    "{\"uri\":\"mixed.bin\"},{\"uri\":\"ordinary.bin\"}]," +
-                    "\"bufferViews\":[" +
-                    "{\"buffer\":0," + compressedView + "}," +
-                    "{\"buffer\":1," + compressedView + "}," +
-                    "{\"buffer\":2," + compressedView + "},{\"buffer\":2}]}";
+            String gltf = "{\"buffers\":["
+                    + "{\"uri\":\"compressed.bin\"},{\"uri\":\"unused-fallback.bin\"},"
+                    + "{\"uri\":\"mixed.bin\"},{\"uri\":\"ordinary.bin\"}],"
+                    + "\"bufferViews\":["
+                    + "{\"buffer\":0," + compressedView + "},"
+                    + "{\"buffer\":1," + compressedView + "},"
+                    + "{\"buffer\":2," + compressedView + "},{\"buffer\":2}]}";
             ModelUtil.ModelMetadata metadata = ModelUtil.getModelMetadata(
                     new ByteArrayInputStream(gltf.getBytes(StandardCharsets.UTF_8)));
             assertEquals(List.of("compressed.bin", "mixed.bin", "ordinary.bin"), metadata.externalBufferUris());
@@ -137,9 +137,9 @@ public class ModelUtilMetadataTest {
     @Test
     public void testGlbBinChunkIsDrainedWithoutBeingRetained() throws Exception {
         int binByteCount = 1024 * 1024;
-        byte[] glb = makeGlb("{" +
-                "\"buffers\":[{\"uri\":\"mesh.bin\"}]," +
-                "\"meshes\":[{\"primitives\":[{\"targets\":[{}]}]}]}", binByteCount);
+        byte[] glb = makeGlb("{"
+                + "\"buffers\":[{\"uri\":\"mesh.bin\"}],"
+                + "\"meshes\":[{\"primitives\":[{\"targets\":[{}]}]}]}", binByteCount);
         TrackingInputStream stream = new TrackingInputStream(glb);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
 

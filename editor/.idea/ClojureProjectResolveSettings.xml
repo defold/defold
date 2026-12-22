@@ -8,6 +8,7 @@
     <item key="clojure.spec.alpha/fdef" resolves-as="clojure.core/def" />
     <item key="editor.editor-extensions.runtime/suspendable-lua-fn" resolves-as="clojure.core/fn" />
     <item key="util.defonce/protocol" resolves-as="clojure.core/defprotocol" />
+    <item key="editor.render-util/emit-quad!" resolves-as="clojure.core/-&gt;" />
     <item key="dynamo.graph/defnk" resolves-as="clojure.core/defn" />
     <item key="editor.editor-extensions.runtime/varargs-lua-fn" resolves-as="clojure.core/fn" />
     <item key="util.defonce/interface" resolves-as="clojure.core/definterface" />

@@ -23,7 +23,7 @@ import com.dynamo.graphics.proto.Graphics;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.EnumSet;
 
 import static com.dynamo.bob.pipeline.ShaderProgramBuilder.buildResultsToShaderDescBuildResults;
 
@@ -79,8 +79,8 @@ public class ShaderProgramBuilderEditor {
     // Called from editor for producing a ShaderDesc with a list of finalized shaders,
     // fully transformed from source to context shaders based on a list of languages
     static public ShaderProgramBuilder.ShaderDescBuildResult makeShaderDescWithVariants(
-            String resourceOutputPath, ShaderCompilePipeline.ShaderModuleDesc[] shaderDescs,
-            Graphics.ShaderDesc.Language[] shaderLanguages, int maxPageCount, Shaderc.ShaderPrecision floatPrecision, Shaderc.ShaderPrecision intPrecision) throws IOException, CompileExceptionError {
+        String resourceOutputPath, ShaderCompilePipeline.ShaderModuleDesc[] shaderDescs,
+        Graphics.ShaderDesc.Language[] shaderLanguages, int maxPageCount, Shaderc.ShaderPrecision floatPrecision, Shaderc.ShaderPrecision intPrecision) throws IOException, CompileExceptionError {
 
         if (Arrays.asList(shaderLanguages).contains(Graphics.ShaderDesc.Language.LANGUAGE_HLSL_60)) {
             // DX12 needs stage IO remapping and a merged root signature, including
@@ -97,8 +97,8 @@ public class ShaderProgramBuilderEditor {
             }
             try {
                 return buildResultsToShaderDescBuildResults(
-                    ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32).compile(
-                        new ArrayList<>(Arrays.asList(shaderDescs)), resourceOutputPath, compileOptions));
+                        ShaderCompilers.GetCommonShaderCompiler(Platform.X86_64Win32).compile(
+                            new ArrayList<>(Arrays.asList(shaderDescs)), resourceOutputPath, compileOptions));
             } catch (CompileExceptionError e) {
                 ShaderProgramBuilder.ShaderDescBuildResult result = new ShaderProgramBuilder.ShaderDescBuildResult();
                 result.buildWarnings = new String[] { e.getMessage() };
@@ -122,7 +122,8 @@ public class ShaderProgramBuilderEditor {
         }
 
         try {
-            HashMap<Graphics.ShaderDesc.ShaderType, Boolean> shaderTypeKeys = new HashMap<>();
+            // Stage order (vertex, fragment) keeps the merged reflection deterministic.
+            EnumSet<Graphics.ShaderDesc.ShaderType> shaderTypes = EnumSet.noneOf(Graphics.ShaderDesc.ShaderType.class);
             ArrayList<ShaderProgramBuilder.ShaderBuildResult> shaderBuildResults = new ArrayList<>();
 
             for (Graphics.ShaderDesc.Language shaderLanguage : shaderLanguages) {
@@ -132,9 +133,7 @@ public class ShaderProgramBuilderEditor {
                         continue;
                     }
 
-                    if (!shaderTypeKeys.containsKey(shaderModule.type)) {
-                        shaderTypeKeys.put(shaderModule.type, true);
-                    }
+                    shaderTypes.add(shaderModule.type);
 
                     Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
                     byte[] source;
@@ -142,7 +141,7 @@ public class ShaderProgramBuilderEditor {
                         result = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
                         source = result.data;
                     } catch (CompileExceptionError e) {
-                        shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(new String[]{e.getMessage()}));
+                        shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(new String[] {e.getMessage()}));
                         continue;
                     }
 
@@ -172,7 +171,7 @@ public class ShaderProgramBuilderEditor {
             ShaderProgramBuilder.ShaderCompileResult compileResult = new ShaderProgramBuilder.ShaderCompileResult();
             compileResult.setShaderSourcePaths(shaderModuleDescsArrayList);
 
-            for(Graphics.ShaderDesc.ShaderType type : shaderTypeKeys.keySet()) {
+            for (Graphics.ShaderDesc.ShaderType type : shaderTypes) {
                 SPIRVReflector reflector = pipeline.getReflectionData(type);
                 if (reflector != null) {
                     compileResult.reflectors.add(reflector);
@@ -180,6 +179,8 @@ public class ShaderProgramBuilderEditor {
             }
 
             compileResult.shaderBuildResults = shaderBuildResults;
+            ShaderProgramBuilder.buildVisibleInstanceProgram(resourceOutputPath, shaderModuleDescsArrayList, options,
+                    pipeline, Arrays.asList(shaderLanguages), shaderTypes, compileResult);
             return buildResultsToShaderDescBuildResults(compileResult);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);

@@ -28,12 +28,12 @@ public class MockPositionBuilder extends PositionBuilder {
     public int GetPositionsCount() {
         return builder.getPositionsCount();
     }
-    
+
     public javax.vecmath.Point3d GetPositions(int index) {
         Point3d pos = new Point3d(
                 builder.getPositions(index),
-                builder.getPositions(index+1),
-                builder.getPositions(index+2));
+                builder.getPositions(index + 1),
+                builder.getPositions(index + 2));
         return pos;
     }
 }

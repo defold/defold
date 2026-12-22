@@ -981,7 +981,7 @@
                                                       :node-outline-key id
                                                       :label id
                                                       :icon emitter-icon
-                                                      :children (localization/annotate-as-sorted localization/natural-sort-by-label child-outlines)
+                                                      :children (localization/annotate-as-sorted localization/natural-sort-by child-outlines)
                                                       :child-reqs [{:node-type ModifierNode
                                                                     :tx-attach-fn attach-modifier}]}))
   (output aabb AABB produce-emitter-aabb)
@@ -1141,11 +1141,9 @@
                :node-outline-key "ParticleFX"
                :label (localization/message "outline.particlefx")
                :icon particle-fx-icon
-               :children (localization/annotate-as-sorted
-                           (fn [localization-state _]
-                             (into (localization/natural-sort-by-label localization-state emitter-outlines)
-                                   (localization/natural-sort-by-label localization-state mod-outlines)))
-                           (into emitter-outlines mod-outlines))
+               :children (localization/concat-sort-groups
+                           (localization/annotate-as-sorted localization/natural-sort-by emitter-outlines)
+                           (localization/annotate-as-sorted localization/natural-sort-by mod-outlines))
                :child-reqs [{:node-type EmitterNode
                              :tx-attach-fn (fn [self-id child-id]
                                              (attach-emitter self-id child-id true))}

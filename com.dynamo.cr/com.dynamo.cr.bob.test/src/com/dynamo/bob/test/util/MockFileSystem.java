@@ -133,5 +133,4 @@ public class MockFileSystem extends AbstractFileSystem<MockFileSystem, MockResou
             mountPoint.walk(path, walker, results);
         }
     }
-
 }

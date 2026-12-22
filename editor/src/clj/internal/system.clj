@@ -329,7 +329,11 @@
    :user-data {}
    :evaluation-context-count 0
    :shared-materialization-registry-atom (atom {})
-   :materialization-results {}})
+   :materialization-results {}
+   :observer (atom {:subscriptions {}
+                    :pending #{}
+                    :invalidate-counters nil
+                    :draining false})})
 
 (defn- register-undoable-changes
   [system undo-key label sequence-label undoable-changes]
@@ -518,4 +522,5 @@
    :invalidate-counters (:invalidate-counters system)
    :evaluation-context-count 0
    :shared-materialization-registry-atom (atom {})
-   :materialization-results {}})
+   :materialization-results {}
+   :observer (atom @(:observer system))})

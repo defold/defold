@@ -33,55 +33,54 @@ import static org.junit.Assert.fail;
 
 public class ResourceCacheTest {
 
-	private Path cacheDir;
+    private Path cacheDir;
 
-	private int resourceCount = 0;
+    private int resourceCount = 0;
 
-	private ResourceCache resourceCache = null;
+    private ResourceCache resourceCache = null;
 
-	@Before
-	public void setUp() throws Exception {
-		cacheDir = Files.createTempDirectory(null);
-		resourceCache = new ResourceCache();
-	}
+    @Before
+    public void setUp() throws Exception {
+        cacheDir = Files.createTempDirectory(null);
+        resourceCache = new ResourceCache();
+    }
 
-	@After
-	public void tearDown() throws IOException {
-	}
+    @After
+    public void tearDown() throws IOException {
+    }
 
-	// nothing should happen if the resource cache is disabled
-	@Test
-	public void testGetAndPutWhenDisabled() throws CompileExceptionError, IOException {
-		final String key = "somekey";
+    // nothing should happen if the resource cache is disabled
+    @Test
+    public void testGetAndPutWhenDisabled() throws CompileExceptionError, IOException {
+        final String key = "somekey";
 
         assertNull(resourceCache.get(key));
-		resourceCache.put(key, "somedata".getBytes());
+        resourceCache.put(key, "somedata".getBytes());
         assertNull(resourceCache.get(key));
-	}
+    }
 
-	// it should be possible to get and put data in the cache when it is enabled
-	@Test
-	public void testGetAndPutWhenEnabled() throws CompileExceptionError, IOException {
-		resourceCache.init(cacheDir.toString(), null);
-		final String key = "somekey";
-		final byte[] data = "somedata".getBytes();
+    // it should be possible to get and put data in the cache when it is enabled
+    @Test
+    public void testGetAndPutWhenEnabled() throws CompileExceptionError, IOException {
+        resourceCache.init(cacheDir.toString(), null);
+        final String key = "somekey";
+        final byte[] data = "somedata".getBytes();
         assertNull(resourceCache.get(key));
-		resourceCache.put(key, data);
-		assertTrue(resourceCache.contains(key));
-		assertArrayEquals(data, resourceCache.get(key));
-	}
+        resourceCache.put(key, data);
+        assertTrue(resourceCache.contains(key));
+        assertArrayEquals(data, resourceCache.get(key));
+    }
 
-	@Test
-	public void testInvalidRemoteCacheUrl() throws IOException {
-		for (String remoteUrl : new String[] { "relative/path", "http://[invalid", "http://localhost/%invalid" }) {
-			resourceCache.init(cacheDir.toString(), remoteUrl);
-			try {
-				resourceCache.get("somekey");
-				fail("Expected a malformed remote cache URL to throw an IOException");
-			} catch (MalformedURLException e) {
-				assertTrue(e.getCause() instanceof IllegalArgumentException);
-			}
-		}
-	}
-
+    @Test
+    public void testInvalidRemoteCacheUrl() throws IOException {
+        for (String remoteUrl : new String[] { "relative/path", "http://[invalid", "http://localhost/%invalid" }) {
+            resourceCache.init(cacheDir.toString(), remoteUrl);
+            try {
+                resourceCache.get("somekey");
+                fail("Expected a malformed remote cache URL to throw an IOException");
+            } catch (MalformedURLException e) {
+                assertTrue(e.getCause() instanceof IllegalArgumentException);
+            }
+        }
+    }
 }

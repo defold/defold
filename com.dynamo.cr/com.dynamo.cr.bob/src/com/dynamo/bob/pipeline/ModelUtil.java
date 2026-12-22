@@ -113,7 +113,7 @@ public class ModelUtil {
         if (json.length != range.length) {
             throw new IOException("GLB JSON chunk is truncated");
         }
-        long offset = GLB_JSON_OFFSET + (long)range.length;
+        long offset = GLB_JSON_OFFSET + (long) range.length;
         while (offset < range.totalLength) {
             byte[] header = stream.readNBytes(8);
             if (header.length != 8 || range.totalLength - offset < 8) {
@@ -408,7 +408,7 @@ public class ModelUtil {
 
     private static boolean isGlbMagic(byte[] prefix) {
         return prefix.length == Integer.BYTES
-                && ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN).getInt() == GLB_MAGIC;
+            && ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN).getInt() == GLB_MAGIC;
     }
 
     static boolean isExternalBufferUri(String uri) {
@@ -503,18 +503,18 @@ public class ModelUtil {
             // Mipmap sizes are per layer; data size covers the complete array.
             int layerDataSize = data.length / layerCount;
             TextureImage.Image.Builder imageBuilder = TextureImage.Image.newBuilder()
-                    .setWidth(width)
-                    .setHeight(height)
-                    .setDepth(1)
-                    .setOriginalWidth(width)
-                    .setOriginalHeight(height)
-                    .setOriginalDepth(1)
-                    .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA32F)
-                    .addMipMapOffset(0)
-                    .addMipMapSize(layerDataSize)
-                    .addMipMapDimensions(width)
-                    .addMipMapDimensions(height)
-                    .setDataSize(data.length);
+                        .setWidth(width)
+                        .setHeight(height)
+                        .setDepth(1)
+                        .setOriginalWidth(width)
+                        .setOriginalHeight(height)
+                        .setOriginalDepth(1)
+                        .setFormat(TextureImage.TextureFormat.TEXTURE_FORMAT_RGBA32F)
+                        .addMipMapOffset(0)
+                        .addMipMapSize(layerDataSize)
+                        .addMipMapDimensions(width)
+                        .addMipMapDimensions(height)
+                        .setDataSize(data.length);
             for (int i = 0; i < layerCount; ++i) {
                 imageBuilder.addMipMapSizeCompressed(layerDataSize);
             }
@@ -522,10 +522,10 @@ public class ModelUtil {
 
             TextureGenerator.GenerateResult result = new TextureGenerator.GenerateResult();
             result.textureImage = TextureImage.newBuilder()
-                    .addAlternatives(image)
-                    .setType(TextureImage.Type.TYPE_2D_ARRAY)
-                    .setCount(layerCount)
-                    .build();
+                        .addAlternatives(image)
+                        .setType(TextureImage.Type.TYPE_2D_ARRAY)
+                        .setCount(layerCount)
+                        .build();
             result.imageDatas = new ArrayList<byte[]>();
             result.imageDatas.add(data);
             return result;
@@ -614,9 +614,9 @@ public class ModelUtil {
                     }
                     continue;
                 }
-                if (!Arrays.equals(morphTarget.positions, otherMorphTarget.positions) ||
-                        !Arrays.equals(morphTarget.normals, otherMorphTarget.normals) ||
-                        !Arrays.equals(morphTarget.tangents, otherMorphTarget.tangents)) {
+                if (!Arrays.equals(morphTarget.positions, otherMorphTarget.positions)
+                        || !Arrays.equals(morphTarget.normals, otherMorphTarget.normals)
+                        || !Arrays.equals(morphTarget.tangents, otherMorphTarget.tangents)) {
                     return false;
                 }
             }
@@ -729,13 +729,13 @@ public class ModelUtil {
             String meshLabel = mesh.name != null && !mesh.name.isEmpty() ? mesh.name : "<unnamed>";
             throw new LoaderException(String.format(
                     "Morph target data for mesh '%s' needs at least %d vertices in a %d x %d atlas (limits: %d x %d from [model] max_morph_target_texture_width / max_morph_target_texture_height in game.project). "
-                            + "Raise those limits or reduce mesh / morph stream size.",
+                    + "Raise those limits or reduce mesh / morph stream size.",
                     meshLabel, maxCount, width, height, maxTexW, maxTexH));
         }
     }
 
     private static void packMorphTargetTextureSlice(ByteBuffer buffer, int sliceFloatCount, int layerIndex,
-                                                    float[] source, int sourceStride, int outputComponents) {
+            float[] source, int sourceStride, int outputComponents) {
         if (source == null) {
             return;
         }
@@ -767,8 +767,8 @@ public class ModelUtil {
         int layerCount = mesh.morphTargets.length * 3;
 
         ByteBuffer buffer = ByteBuffer
-                .allocate(sliceFloatCount * layerCount * Float.BYTES)
-                .order(ByteOrder.LITTLE_ENDIAN);
+                    .allocate(sliceFloatCount * layerCount * Float.BYTES)
+                    .order(ByteOrder.LITTLE_ENDIAN);
 
         for (int i = 0; i < mesh.morphTargets.length; ++i) {
             MorphTarget morphTarget = mesh.morphTargets[i];
@@ -899,16 +899,16 @@ public class ModelUtil {
     }
 
     private static void toFloats(Tuple3d v, float[] f) {
-        f[0] = (float)v.getX();
-        f[1] = (float)v.getY();
-        f[2] = (float)v.getZ();
+        f[0] = (float) v.getX();
+        f[1] = (float) v.getY();
+        f[2] = (float) v.getZ();
     }
 
     private static void toFloats(Tuple4d v, float[] f) {
-        f[0] = (float)v.getX();
-        f[1] = (float)v.getY();
-        f[2] = (float)v.getZ();
-        f[3] = (float)v.getW();
+        f[0] = (float) v.getX();
+        f[1] = (float) v.getY();
+        f[2] = (float) v.getZ();
+        f[3] = (float) v.getW();
     }
 
     private static void samplePosTrack(Rig.RigAnimation.Builder animBuilder, Rig.AnimationTrack.Builder animTrackBuilder, RigUtil.AnimationTrack track, double duration, double startTime, double sampleRate, double spf, boolean interpolate) {
@@ -959,7 +959,7 @@ public class ModelUtil {
     }
 
     public static void createAnimationTracks(Rig.RigAnimation.Builder animBuilder, Modelimporter.NodeAnimation nodeAnimation,
-                                                    String nodeName, double duration, double startTime, double sampleRate) {
+            String nodeName, double duration, double startTime, double sampleRate) {
         double spf = 1.0 / sampleRate;
 
         boolean hasTranslation = nodeAnimation.translationKeys != null && nodeAnimation.translationKeys.length > 0;
@@ -1007,15 +1007,15 @@ public class ModelUtil {
     }
 
     public static void loadAnimations(byte[] content, String suffix, Modelimporter.Options options, ModelImporterJni.DataResolver dataResolver,
-                                        Rig.AnimationSet.Builder animationSetBuilder, String parentAnimationId, boolean selectLongest,
-                                        ArrayList<String> animationIds) throws IOException {
+            Rig.AnimationSet.Builder animationSetBuilder, String parentAnimationId, boolean selectLongest,
+            ArrayList<String> animationIds) throws IOException {
         Scene scene = loadScene(content, suffix, options, dataResolver);
         loadAnimations(scene, animationSetBuilder, parentAnimationId, animationIds);
     }
 
     private static Bone findBoneByName(ArrayList<Modelimporter.Bone> bones, String name) {
         for (Modelimporter.Bone bone : bones) {
-            if ( (bone.node != null && bone.node.name.equals(name)) || bone.name.equals(name)) {
+            if ((bone.node != null && bone.node.name.equals(name)) || bone.name.equals(name)) {
                 return bone;
             }
         }
@@ -1031,7 +1031,7 @@ public class ModelUtil {
     }
 
     public static void loadAnimations(Scene scene, Rig.AnimationSet.Builder animationSetBuilder,
-                                      String parentAnimationId, ArrayList<String> animationIds) {
+            String parentAnimationId, ArrayList<String> animationIds) {
 
         ArrayList<Modelimporter.Bone> bones = loadSkeleton(scene);
         String prevRootName = null;
@@ -1057,8 +1057,7 @@ public class ModelUtil {
             if (topLevel) {
                 animBuilder.setId(MurmurHash.hash64(animation.name));
                 animationIds.add(animation.name);
-            }
-            else {
+            } else {
                 // For animation sets, each model file should be named after the model file itself
                 // Each file is supposed to only have one animation
                 // And the animation name is created from outside of this function, depending on the source
@@ -1071,10 +1070,10 @@ public class ModelUtil {
             // TODO: add the start time to the Animation struct!
             for (Modelimporter.NodeAnimation nodeAnimation : animation.nodeAnimations) {
 
-                boolean has_keys =  nodeAnimation.translationKeys.length > 0 ||
-                                    nodeAnimation.rotationKeys.length > 0 ||
-                                    nodeAnimation.scaleKeys.length > 0 ||
-                                    nodeAnimation.morphWeightKeyTimes.length > 0;
+                boolean has_keys = nodeAnimation.translationKeys.length > 0
+                        || nodeAnimation.rotationKeys.length > 0
+                        || nodeAnimation.scaleKeys.length > 0
+                        || nodeAnimation.morphWeightKeyTimes.length > 0;
 
                 if (!has_keys) {
                     System.err.printf("Animation %s contains no keys for node %s\n", animation.name, nodeAnimation.node.name);
@@ -1100,8 +1099,7 @@ public class ModelUtil {
 
             animationSetBuilder.addAnimations(animBuilder.build());
 
-            if (selectLongest)
-            {
+            if (selectLongest) {
                 break;
             }
         }
@@ -1165,10 +1163,10 @@ public class ModelUtil {
     private static Rig.PbrMetallicRoughness loadPbrMetallicRoughness(Modelimporter.PbrMetallicRoughness src) {
         Rig.PbrMetallicRoughness.Builder builder = Rig.PbrMetallicRoughness.newBuilder();
 
-       if (src.baseColorTexture != null)
+        if (src.baseColorTexture != null)
             builder.setBaseColorTexture(loadTextureView(src.baseColorTexture));
 
-       if (src.metallicRoughnessTexture != null)
+        if (src.metallicRoughnessTexture != null)
             builder.setMetallicRoughnessTexture(loadTextureView(src.metallicRoughnessTexture));
 
         if (src.baseColorFactor != null)
@@ -1183,10 +1181,10 @@ public class ModelUtil {
     private static Rig.PbrSpecularGlossiness loadPbrSpecularGlossiness(Modelimporter.PbrSpecularGlossiness src) {
         Rig.PbrSpecularGlossiness.Builder builder = Rig.PbrSpecularGlossiness.newBuilder();
 
-       if (src.diffuseTexture != null)
+        if (src.diffuseTexture != null)
             builder.setDiffuseTexture(loadTextureView(src.diffuseTexture));
 
-       if (src.specularGlossinessTexture != null)
+        if (src.specularGlossinessTexture != null)
             builder.setSpecularGlossinessTexture(loadTextureView(src.specularGlossinessTexture));
 
         if (src.diffuseFactor != null)
@@ -1203,13 +1201,13 @@ public class ModelUtil {
     private static Rig.Clearcoat loadClearcoat(Modelimporter.Clearcoat src) {
         Rig.Clearcoat.Builder builder = Rig.Clearcoat.newBuilder();
 
-       if (src.clearcoatTexture != null)
+        if (src.clearcoatTexture != null)
             builder.setClearcoatTexture(loadTextureView(src.clearcoatTexture));
 
-       if (src.clearcoatRoughnessTexture != null)
+        if (src.clearcoatRoughnessTexture != null)
             builder.setClearcoatRoughnessTexture(loadTextureView(src.clearcoatRoughnessTexture));
 
-       if (src.clearcoatNormalTexture != null)
+        if (src.clearcoatNormalTexture != null)
             builder.setClearcoatNormalTexture(loadTextureView(src.clearcoatNormalTexture));
 
         builder.setClearcoatFactor(src.clearcoatFactor);
@@ -1236,10 +1234,10 @@ public class ModelUtil {
     private static Rig.Specular loadSpecular(Modelimporter.Specular src) {
         Rig.Specular.Builder builder = Rig.Specular.newBuilder();
 
-       if (src.specularTexture != null)
+        if (src.specularTexture != null)
             builder.setSpecularTexture(loadTextureView(src.specularTexture));
 
-       if (src.specularColorTexture != null)
+        if (src.specularColorTexture != null)
             builder.setSpecularColorTexture(loadTextureView(src.specularColorTexture));
 
         if (src.specularColorFactor != null)
@@ -1253,7 +1251,7 @@ public class ModelUtil {
     private static Rig.Volume loadVolume(Modelimporter.Volume src) {
         Rig.Volume.Builder builder = Rig.Volume.newBuilder();
 
-       if (src.thicknessTexture != null)
+        if (src.thicknessTexture != null)
             builder.setThicknessTexture(loadTextureView(src.thicknessTexture));
 
         if (src.attenuationColor != null)
@@ -1268,10 +1266,10 @@ public class ModelUtil {
     private static Rig.Sheen loadSheen(Modelimporter.Sheen src) {
         Rig.Sheen.Builder builder = Rig.Sheen.newBuilder();
 
-       if (src.sheenColorTexture != null)
+        if (src.sheenColorTexture != null)
             builder.setSheenColorTexture(loadTextureView(src.sheenColorTexture));
 
-       if (src.sheenRoughnessTexture != null)
+        if (src.sheenRoughnessTexture != null)
             builder.setSheenRoughnessTexture(loadTextureView(src.sheenRoughnessTexture));
 
         if (src.sheenColorFactor != null)
@@ -1291,10 +1289,10 @@ public class ModelUtil {
     private static Rig.Iridescence loadIridescence(Modelimporter.Iridescence src) {
         Rig.Iridescence.Builder builder = Rig.Iridescence.newBuilder();
 
-       if (src.iridescenceTexture != null)
+        if (src.iridescenceTexture != null)
             builder.setIridescenceTexture(loadTextureView(src.iridescenceTexture));
 
-       if (src.iridescenceThicknessTexture != null)
+        if (src.iridescenceThicknessTexture != null)
             builder.setIridescenceThicknessTexture(loadTextureView(src.iridescenceThicknessTexture));
 
         builder.setIridescenceFactor(src.iridescenceFactor);
@@ -1312,7 +1310,7 @@ public class ModelUtil {
 
             materialBuilder.setName(material.name);
             materialBuilder.setIndex(material.index);
-            materialBuilder.setIsSkinned(material.isSkinned!=0);
+            materialBuilder.setIsSkinned(material.isSkinned != 0);
             materialBuilder.setAlphaCutoff(material.alphaCutoff);
             materialBuilder.setAlphaMode(Rig.AlphaMode.forNumber(material.alphaMode.getValue()));
             materialBuilder.setDoubleSided(material.doubleSided);
@@ -1339,11 +1337,11 @@ public class ModelUtil {
             if (material.iridescence != null)
                 materialBuilder.setIridescence(loadIridescence(material.iridescence));
 
-           if (material.normalTexture != null)
+            if (material.normalTexture != null)
                 materialBuilder.setNormalTexture(loadTextureView(material.normalTexture));
-           if (material.occlusionTexture != null)
+            if (material.occlusionTexture != null)
                 materialBuilder.setOcclusionTexture(loadTextureView(material.occlusionTexture));
-           if (material.emissiveTexture != null)
+            if (material.emissiveTexture != null)
                 materialBuilder.setEmissiveTexture(loadTextureView(material.emissiveTexture));
 
             materialBuilder.setEmissiveFactor(toDDFVector3(material.emissiveFactor));
@@ -1375,7 +1373,7 @@ public class ModelUtil {
         indices_bytes = ByteBuffer.allocateDirect(indices.length * 2);
         indices_bytes.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
         for (int i = 0; i < indices.length; ++i) {
-            indices_bytes.putShort((short)indices[i]);
+            indices_bytes.putShort((short) indices[i]);
         }
         indices_bytes.rewind();
         return indices_bytes;
@@ -1479,11 +1477,11 @@ public class ModelUtil {
                 newMesh.texCoords1NumComponents = inMesh.texCoords1NumComponents;
 
                 if (hasData(inMesh.positions))
-                    newMesh.positions = new float[MAX_SPLIT_VCOUNT*3];
+                    newMesh.positions = new float[MAX_SPLIT_VCOUNT * 3];
                 if (hasData(inMesh.normals))
-                    newMesh.normals = new float[MAX_SPLIT_VCOUNT*3];
+                    newMesh.normals = new float[MAX_SPLIT_VCOUNT * 3];
                 if (hasData(inMesh.tangents))
-                    newMesh.tangents = new float[MAX_SPLIT_VCOUNT*4];
+                    newMesh.tangents = new float[MAX_SPLIT_VCOUNT * 4];
                 if (hasData(inMesh.colors))
                     newMesh.colors = new float[MAX_SPLIT_VCOUNT * 4];
                 if (hasData(inMesh.weights))
@@ -1491,9 +1489,9 @@ public class ModelUtil {
                 if (hasData(inMesh.bones))
                     newMesh.bones = new int[MAX_SPLIT_VCOUNT * 4];
                 if (hasData(inMesh.texCoords0))
-                    newMesh.texCoords0 = new float[MAX_SPLIT_VCOUNT*3];
+                    newMesh.texCoords0 = new float[MAX_SPLIT_VCOUNT * 3];
                 if (hasData(inMesh.texCoords1))
-                    newMesh.texCoords1 = new float[MAX_SPLIT_VCOUNT*3];
+                    newMesh.texCoords1 = new float[MAX_SPLIT_VCOUNT * 3];
                 if (inMesh.morphTargets != null) {
                     newMesh.morphTargets = new MorphTarget[inMesh.morphTargets.length];
                     for (int mi = 0; mi < inMesh.morphTargets.length; ++mi) {
@@ -1516,9 +1514,9 @@ public class ModelUtil {
                 }
             }
 
-            int index0 = inMesh.indices[i*3+0];
-            int index1 = inMesh.indices[i*3+1];
-            int index2 = inMesh.indices[i*3+2];
+            int index0 = inMesh.indices[i * 3 + 0];
+            int index1 = inMesh.indices[i * 3 + 1];
+            int index2 = inMesh.indices[i * 3 + 2];
 
             int newIndex0 = oldToNewIndex.getOrDefault(index0, -1);
             int newIndex1 = oldToNewIndex.getOrDefault(index1, -1);
@@ -1547,11 +1545,11 @@ public class ModelUtil {
             newIndices.add(newIndex2);
 
             // We need to make sure that we don't split a triangle into two different buffers
-            boolean flush = (vcount+3) >= MAX_SPLIT_VCOUNT || ((i+1) == triangleCount);
+            boolean flush = (vcount + 3) >= MAX_SPLIT_VCOUNT || ((i + 1) == triangleCount);
 
             if (flush) {
 
-                newMesh.indices = newIndices.stream().mapToInt(idx->idx).toArray();
+                newMesh.indices = newIndices.stream().mapToInt(idx -> idx).toArray();
                 newMesh.vertexCount = vcount;
 
                 // Resize to actual size
@@ -1594,8 +1592,8 @@ public class ModelUtil {
         List<Mesh> outMeshes = new ArrayList<>();
         boolean didSplit = false;
         for (Mesh mesh : model.meshes) {
-            if ((mesh.positions.length / 3) < MAX_SPLIT_VCOUNT ||
-                    mesh.primitiveType != Modelimporter.PrimitiveType.PRIMITIVE_TYPE_TRIANGLES) {
+            if ((mesh.positions.length / 3) < MAX_SPLIT_VCOUNT
+                    || mesh.primitiveType != Modelimporter.PrimitiveType.PRIMITIVE_TYPE_TRIANGLES) {
                 outMeshes.add(mesh);
                 continue;
             }
@@ -1616,9 +1614,9 @@ public class ModelUtil {
             return false;
         }
         for (Mesh mesh : model.meshes) {
-            if (mesh.positions != null &&
-                    mesh.positions.length / 3 >= MAX_SPLIT_VCOUNT &&
-                    mesh.primitiveType == Modelimporter.PrimitiveType.PRIMITIVE_TYPE_TRIANGLES) {
+            if (mesh.positions != null
+                    && mesh.positions.length / 3 >= MAX_SPLIT_VCOUNT
+                    && mesh.primitiveType == Modelimporter.PrimitiveType.PRIMITIVE_TYPE_TRIANGLES) {
                 return true;
             }
         }
@@ -1687,7 +1685,7 @@ public class ModelUtil {
             }
 
             if (mesh.bones != null) {
-                meshBuilder.addAllBoneIndices(()->Arrays.stream(mesh.bones).iterator());
+                meshBuilder.addAllBoneIndices(() -> Arrays.stream(mesh.bones).iterator());
             }
 
             if (mesh.texCoords0 != null) {
@@ -1702,12 +1700,10 @@ public class ModelUtil {
             if (mesh.vertexCount >= 65536) {
                 meshBuilder.setIndicesFormat(Rig.IndexBufferFormat.INDEXBUFFER_FORMAT_32);
                 meshBuilder.setIndices(ByteString.copyFrom(create32BitIndices(mesh.indices)));
-            }
-            else {
+            } else {
                 meshBuilder.setIndicesFormat(Rig.IndexBufferFormat.INDEXBUFFER_FORMAT_16);
                 meshBuilder.setIndices(ByteString.copyFrom(create16BitIndices(mesh.indices)));
             }
-
         }
         meshBuilder.setBufferIndex(mesh.bufferIndex).setVertexCount(mesh.vertexCount);
 
@@ -1787,8 +1783,7 @@ public class ModelUtil {
 
     private static void loadModelInstances(Node node, ArrayList<Modelimporter.Bone> skeleton, ArrayList<Rig.Model> models, int maxMorphTexW, int maxMorphTexH, MorphTargetTextureCollector morphTextureCollector, boolean includeVertexData) throws LoaderException {
 
-        if (node.model != null)
-        {
+        if (node.model != null) {
             models.add(loadModel(node, node.model, skeleton, maxMorphTexW, maxMorphTexH, morphTextureCollector, includeVertexData));
         }
 
@@ -1891,8 +1886,7 @@ public class ModelUtil {
     public static ArrayList<Modelimporter.Bone> loadSkeleton(Scene scene) {
         ArrayList<Modelimporter.Bone> skeleton = new ArrayList<>();
 
-        if (scene.skins.length == 0)
-        {
+        if (scene.skins.length == 0) {
             return skeleton;
         }
 
@@ -1999,8 +1993,7 @@ public class ModelUtil {
 
             // **********************************
             for (Modelimporter.Buffer buffer : scene.buffers) {
-                if (buffer.buffer == null)
-                {
+                if (buffer.buffer == null) {
                     System.out.print("Unresolved buffer: %s\n");
                 }
             }
@@ -2009,7 +2002,6 @@ public class ModelUtil {
 
             long timeEnd = System.currentTimeMillis();
             System.out.printf("Loading took %d ms\n", (timeEnd - timeStart));
-
         } catch (Exception e) {
             e.printStackTrace(System.out);
             System.out.printf("Failed reading '%s':\n%s\n", file, e.getMessage());
@@ -2017,7 +2009,7 @@ public class ModelUtil {
             return;
         }
 
-        if (scene == null){
+        if (scene == null) {
             System.out.printf("Failed to load '%s'\n", file);
             System.exit(1);
             return;
@@ -2026,8 +2018,7 @@ public class ModelUtil {
         System.out.print("--------------------------------\n");
 
         System.out.printf("Num images: %d\n", scene.images.length);
-        for (Modelimporter.Image image : scene.images)
-        {
+        for (Modelimporter.Image image : scene.images) {
             ModelImporterJni.PrintIndent(1);
             System.out.print("-----------------\n");
             ModelImporterJni.DebugPrintObject(image, 0);
@@ -2036,8 +2027,7 @@ public class ModelUtil {
         System.out.print("--------------------------------\n");
 
         System.out.printf("Num Samplers: %d\n", scene.samplers.length);
-        for (Modelimporter.Sampler sampler : scene.samplers)
-        {
+        for (Modelimporter.Sampler sampler : scene.samplers) {
             ModelImporterJni.PrintIndent(1);
             System.out.print("-----------------\n");
             ModelImporterJni.DebugPrintObject(sampler, 0);
@@ -2046,8 +2036,7 @@ public class ModelUtil {
         System.out.print("--------------------------------\n");
 
         System.out.printf("Num Textures: %d\n", scene.textures.length);
-        for (Modelimporter.Texture texture : scene.textures)
-        {
+        for (Modelimporter.Texture texture : scene.textures) {
             ModelImporterJni.PrintIndent(1);
             System.out.print("-----------------\n");
             ModelImporterJni.DebugPrintObject(texture, 0);
@@ -2056,8 +2045,7 @@ public class ModelUtil {
         System.out.print("--------------------------------\n");
 
         System.out.printf("Num Materials: %d\n", scene.materials.length);
-        for (Modelimporter.Material material : scene.materials)
-        {
+        for (Modelimporter.Material material : scene.materials) {
             ModelImporterJni.PrintIndent(1);
             System.out.print("-----------------\n");
             ModelImporterJni.DebugPrintObject(material, 0);
@@ -2079,15 +2067,14 @@ public class ModelUtil {
             ModelImporterJni.DebugPrintTransform(node.local, 3);
         }
 
-        if (scene.skins.length > 0)
-        {
+        if (scene.skins.length > 0) {
             System.out.print("--------------------------------------------\n");
             System.out.print("Scene Bones:\n");
 
             int bone_count = 0;
             for (Bone bone : scene.skins[0].bones) {
                 System.out.printf("  Scene Bone %d: %s  index: %d  parent: %s\n", bone_count++, bone.name, bone.index,
-                                            bone.parent != null ? bone.parent.name : "");
+                        bone.parent != null ? bone.parent.name : "");
                 ModelImporterJni.DebugPrintTransform(bone.node.local, 3);
                 System.out.print("      inv_bind_poser:\n");
                 ModelImporterJni.DebugPrintTransform(bone.invBindPose, 3);
@@ -2137,7 +2124,5 @@ public class ModelUtil {
             System.out.printf("  Animation: %s\n", animation.name);
         }
         System.out.print("--------------------------------------------\n");
-
     }
-
 }

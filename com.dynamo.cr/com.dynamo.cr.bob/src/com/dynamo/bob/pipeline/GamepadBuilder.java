@@ -124,8 +124,8 @@ public class GamepadBuilder extends Builder {
         for (GamepadMap driver : gamepadMaps.getDriverList()) {
             if (GamepadConverter.platformMatches(driver.getPlatform(), normalizedPlatform)) {
                 filtered.addDriver(GamepadMap.newBuilder(driver)
-                        .setPlatform(normalizedPlatform)
-                        .build());
+                            .setPlatform(normalizedPlatform)
+                            .build());
             }
         }
         return filtered.build();
@@ -135,8 +135,8 @@ public class GamepadBuilder extends Builder {
         GamepadMapsRuntime.Builder runtime = GamepadMapsRuntime.newBuilder();
         for (GamepadMap driver : gamepadMaps.getDriverList()) {
             GamepadMapRuntime.Builder mapping = GamepadMapRuntime.newBuilder()
-                    .setDevice(driver.getDevice())
-                    .addAllMap(driver.getMapList());
+                        .setDevice(driver.getDevice())
+                        .addAllMap(driver.getMapList());
             if (driver.hasDeadZone()) {
                 mapping.setDeadZone(driver.getDeadZone());
             }

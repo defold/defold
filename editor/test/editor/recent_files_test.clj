@@ -14,18 +14,14 @@
 
 (ns editor.recent-files-test
   (:require [clojure.test :refer :all]
-            [editor.fs :as fs]
             [editor.prefs :as prefs]
             [editor.recent-files :as recent-files]
             [editor.resource :as resource]
-            [editor.workspace :as workspace]))
-
-(defn- make-test-prefs []
-  (prefs/make :scopes {:project (fs/create-temp-file! "recent-files-test-project" ".editor_settings")}
-              :schemas [:default]))
+            [editor.workspace :as workspace]
+            [integration.test-util :as test-util]))
 
 (deftest legacy-form-view-recent-files-test
-  (let [prefs (make-test-prefs)
+  (let [prefs (test-util/make-test-prefs)
         legacy-prefs-data [["/game.project" :cljfx-form-view]]]
     (prefs/set! prefs [:workflow :recent-files] legacy-prefs-data)
 
@@ -47,7 +43,7 @@
            (prefs/get prefs [:workflow :recent-files])))))
 
 (deftest legacy-form-view-open-tabs-test
-  (let [prefs (make-test-prefs)
+  (let [prefs (test-util/make-test-prefs)
         legacy-prefs-data [[["/game.project" :cljfx-form-view]
                             ["/main/main.collection" :scene]]
                            [["/input/gamepads.gamepads" :cljfx-form-view]]]]

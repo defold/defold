@@ -30,3 +30,23 @@ message TestDataMessage
 {
     required uint32 value = 1;
 }
+
+message TestDoubleDefault
+{
+    optional double scale = 1 [default = 1.25];
+}
+
+message TestNestedDefaults
+{
+    message Settings
+    {
+        optional uint32 priority = 1 [default = 12];
+    }
+
+    message Child
+    {
+        required Settings settings = 1;
+    }
+
+    optional Child child = 1;
+}

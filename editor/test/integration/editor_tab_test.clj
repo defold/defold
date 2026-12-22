@@ -17,16 +17,24 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.cljfx-form-view :as cljfx-form-view]
+            [editor.code.view :as code-view]
             [editor.editor-tab :as editor-tab]
+            [editor.gl :as gl]
+            [editor.properties-view :as properties-view]
             [editor.scene :as scene]
+            [editor.scene-visibility :as scene-visibility]
             [editor.ui :as ui]
             [editor.view :as view]
-            [integration.test-util :as test-util])
+            [editor.workspace :as workspace]
+            [integration.test-util :as test-util]
+            [util.coll :as coll])
   (:import [javafx.collections ObservableList]
            [javafx.event Event]
            [javafx.scene Parent Scene]
            [javafx.scene.control SplitPane Tab TabPane]
-           [javafx.scene.layout AnchorPane GridPane Region VBox]))
+           [javafx.scene.layout AnchorPane GridPane Region VBox]
+           [javafx.stage Stage]))
 
 (set! *warn-on-reflection* true)
 
@@ -204,9 +212,6 @@
         (is (= {} (get (g/node-value app-view :open-views) view-id)))
         (is (not (contains? (set (g/node-value app-view :open-resource-nodes)) nil))))
 
-      (testing "it asks for no sidebar panes"
-        (is (= [] (get (g/node-value app-view :open-sidebar-panes) view-id))))
-
       (testing "opening it again selects the same tab"
         (is (identical? tab (open-test-tab! app-view)))
         (is (= [tab] (vec (tab-pane-tabs editor-tabs-split)))))
@@ -219,6 +224,69 @@
         (app-view/remove-invalid-tabs! (.getItems editor-tabs-split)
                                        (g/node-value app-view :open-views))
         (is (= [tab] (vec (tab-pane-tabs editor-tabs-split))))))))
+
+;; Switching away from a scene must disconnect both sidebars, even while
+;; the scene tab remains open and its view still has an outline.
+(deftest non-resource-tab-clears-sidebars-test
+  ;; Initialize JOGL off the FX thread, as the editor does at startup.
+  ;; Its first AWT call can otherwise deadlock scene layout on macOS.
+  (gl/info)
+  (test-util/with-loaded-project
+    (let [prefs (test-util/make-test-prefs)
+
+          resource
+          (workspace/find-resource workspace "/logic/atlas_sprite.collection")
+
+          [app-view properties-view editor-tabs-split]
+          (ui/run-now
+            (let [root (ui/load-fxml "editor.fxml")
+                  stage (doto (Stage.) (.setScene (Scene. root)))
+                  _ (.applyCss root)
+                  editor-tabs-split (.lookup root "#editor-tabs-split")
+                  menu-bar (.lookup root "#menu-bar")
+
+                  [app-view]
+                  (app-view/make-app-view project stage menu-bar editor-tabs-split prefs test-util/localization)
+
+                  properties-view (properties-view/make-properties-view)
+
+                  scene-visibility
+                  (scene-visibility/make-scene-visibility-node! prefs app-view)]
+              (g/transact
+                {:undoable false}
+                [(g/connect project :_node-id app-view :project-id)
+                 (g/connect project :selected-node-properties-by-resource-node app-view :selected-node-properties-by-resource-node)
+                 (g/connect properties-view :_node-id app-view :properties-view)
+                 (g/connect scene-visibility :_node-id app-view :scene-visibility)])
+              (.applyCss root)
+              [app-view properties-view editor-tabs-split]))]
+      (try
+        ;; The scene replaces its pending view on the FX thread.
+        (let [completion
+              (ui/run-now
+                (is (app-view/open-resource! app-view prefs test-util/localization project resource))
+                (let [view (g/node-value app-view :active-view)
+                      load-state (g/node-value view :load-state)]
+                  (:completion @load-state)))]
+          (is (= :ready (deref completion 30000 ::timeout))))
+        (ui/run-now
+          (is (= resource (g/node-value app-view :active-resource)))
+          (is (coll/not-empty (g/valid-node-value app-view :active-outline)))
+          (is (coll/not-empty (g/valid-node-value properties-view :displayed-node-properties)))
+
+          (let [tab (open-test-tab! app-view)]
+            (is (identical? tab (g/node-value app-view :active-tab)))
+            (is (nil? (g/node-value app-view :active-outline)))
+            (is (nil? (g/node-value properties-view :displayed-node-properties)))
+            ;; The old scene also reports nil when its selection clears.
+            (is (= (editor-tab/view-node-id tab)
+                   (g/node-feeding-into properties-view :displayed-node-properties)))))
+        (finally
+          (ui/run-now
+            (doseq [^Tab tab (tab-pane-tabs editor-tabs-split)]
+              (Event/fireEvent tab (Event. Tab/CLOSED_EVENT))))
+          ;; Tab deletion is queued until after the close event.
+          (test-util/await-queued-ui-actions!))))))
 
 (deftest close-non-resource-tab-test
   (test-util/with-loaded-project
@@ -257,3 +325,73 @@
       (app-view/remove-invalid-tabs! (.getItems editor-tabs-split)
                                      (g/node-value app-view :open-views))
       (is (= [] (vec (tab-pane-tabs editor-tabs-split)))))))
+
+;; Resource views supply outline data, while both code/text views and views
+;; without a resource supply nil instead of relying on pane type checks.
+(deftest resource-view-outline-test
+  (test-util/with-loaded-project
+    (let [resource-node
+          (test-util/resource-node project "/logic/atlas_sprite.collection")
+
+          [scene-view code-view non-resource-view]
+          (g/tx-nodes-added
+            (g/transact
+              (g/make-nodes [scene-view scene/SceneView
+                             code-view [code-view/CodeEditorView
+                                        :gutter-view (code-view/->CodeEditorGutterView)]
+                             _non-resource-view view/NonResourceWorkbenchView]
+                (view/connect-resource-node scene-view resource-node)
+                (view/connect-resource-node code-view resource-node))))]
+      (is (= (g/node-value resource-node :node-outline)
+             (g/node-value scene-view :node-outline)))
+      (is (nil? (g/node-value code-view :node-outline)))
+      (is (nil? (g/node-value non-resource-view :node-outline))))))
+
+(g/defnode TestViewPropertyData
+  (property selected-node-properties g/Any)
+  (property resource-properties g/Any)
+  (property preview-overrides g/Any))
+
+;; Views control property presentation without changing shared selection data;
+;; code/text eligibility, form suppression, and scene previews stay independent.
+(deftest view-displayed-properties-test
+  (test-util/with-loaded-project
+    (let [selected [{:node-id 1 :properties {:test {:value 7}}}]
+
+          [data scene-view code-view form-view]
+          (g/tx-nodes-added
+            (g/transact
+              (g/make-nodes [data [TestViewPropertyData
+                                   :selected-node-properties selected
+                                   :resource-properties {:properties {:test {:visible false}}}]
+                             scene-view scene/SceneView
+                             code-view [code-view/CodeEditorView
+                                        :gutter-view (code-view/->CodeEditorGutterView)]
+                             form-view cljfx-form-view/CljfxFormView]
+                (g/connect data :selected-node-properties scene-view :selected-node-properties)
+                (g/connect data :selected-node-properties code-view :selected-node-properties)
+                (g/connect data :selected-node-properties form-view :selected-node-properties)
+                (g/connect data :resource-properties code-view :resource-properties)
+                (g/connect data :preview-overrides scene-view :preview-overrides))))]
+      (testing "A resource with hidden properties suppresses only code/text presentation"
+        (is (= selected (g/node-value scene-view :displayed-node-properties)))
+        (is (nil? (g/node-value code-view :displayed-node-properties)))
+        (is (nil? (g/node-value form-view :displayed-node-properties))))
+      (testing "A visible resource property forwards the original selection data"
+        (g/set-property! data :resource-properties {:properties {:test {}}})
+        (is (= selected (g/node-value code-view :displayed-node-properties)))
+        (is (nil? (g/node-value form-view :displayed-node-properties))))
+      (testing "Scene preview values affect presentation while selection data stays unchanged"
+        (g/set-property! data :preview-overrides {1 {:test 9}})
+        (is (= 9 (get-in (g/node-value scene-view :displayed-node-properties) [0 :properties :test :value])))
+        (is (= selected (g/node-value data :selected-node-properties)))
+        (is (= selected (g/node-value code-view :displayed-node-properties))))
+      (testing "An empty selection remains distinct from an unavailable properties pane"
+        (g/set-property! data :selected-node-properties [])
+        (is (= [] (g/node-value scene-view :displayed-node-properties)))
+        (is (= [] (g/node-value code-view :displayed-node-properties)))
+        (g/set-property! data :resource-properties nil)
+        (is (nil? (g/node-value code-view :displayed-node-properties))))
+      (testing "Resource property errors suppress code/text presentation"
+        (g/set-property! data :resource-properties (g/error-fatal "Invalid resource properties"))
+        (is (nil? (g/node-value code-view :displayed-node-properties)))))))

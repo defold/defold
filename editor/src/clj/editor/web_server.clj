@@ -17,6 +17,7 @@
             [dynamo.graph :as g]
             [editor.async :as ea]
             [editor.system :as system]
+            [editor.targets :as targets]
             [editor.util :as util]
             [reitit.core :as reitit]
             [util.coll :as coll]
@@ -117,6 +118,23 @@
                           (g/node-value :settings evaluation-context)
                           (get ["project" "title"]))})))
 
+(defn target-info [{:keys [address debugger-port instance-index name ^Process process url] :as target}]
+  (if (targets/remote-target? target)
+    (select-keys target [:name :url])
+    (cond-> {:name (cond-> name (pos? instance-index) (str " (" instance-index ")"))
+             :pid (.pid process)}
+      url
+      (assoc :url url)
+
+      (and address debugger-port)
+      (assoc :debugger {:host address :port debugger-port}))))
+
+(defn- targets-response []
+  (http-server/json-response
+    (coll/into-> (targets/all-targets) []
+      (remove targets/all-launched-targets?)
+      (map target-info))))
+
 (defn built-in-routes [project]
   {"/" {"GET" (bound-fn [_] (index-response project))}
    "/info"
@@ -129,6 +147,17 @@
               {"200"
                {:description "Editor version, process id and project details"
                 :content {"application/json" {:schema {:type "object"}}}}}}})}
+   "/targets"
+   {"GET" (with-meta
+            (bound-fn [_]
+              (targets-response))
+            {:openapi
+             {:summary "List launched and discovered game targets"
+              :responses
+              {"200"
+               {:description "Discovered engines may be idle or running another project."
+                :content {"application/json" {:schema {:type "array"
+                                                       :items {:type "object"}}}}}}}})}
    "/openapi.json" {"GET" openapi-response}})
 
 (defn make-dynamic-handler

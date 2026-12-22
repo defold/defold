@@ -47,9 +47,10 @@
    :modifiers (set modifiers)})
 
 (defn- dispatch-action! [view input-state action]
-  (let [input-dispatch-context (scene/input-dispatch-context view)
-        action (scene/augment-action view action)]
-    (scene/dispatch-input-action input-dispatch-context input-state action)))
+  (ui/run-now
+    (let [input-dispatch-context (scene/input-dispatch-context view)
+          action (scene/augment-action view action)]
+      (scene/dispatch-input-action input-dispatch-context input-state action))))
 
 (defn- update-tick!
   ([view input-state]
@@ -68,7 +69,8 @@
                                :tool-controller tile-map/TileMapController}))
 
 (defn- make-curve-view! [app-view]
-  (let [view (curve-view/make-view! app-view nil nil nil test-util/localization {} false)]
+  (let [[view]
+        (ui/run-now (curve-view/make-view! app-view test-util/localization {}))]
     (g/transact
       {:undoable false}
       (g/set-property view :viewport (types/->Region 0 128 0 128)))

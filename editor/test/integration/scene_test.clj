@@ -13,7 +13,8 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns integration.scene-test
-  (:require [clojure.test :refer :all]
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
             [editor.camera :as camera]
@@ -24,15 +25,78 @@
             [editor.scene :as scene]
             [editor.system :as system]
             [editor.types :as types]
+            [editor.ui :as ui]
             [integration.test-util :as test-util]
             [internal.graph.types :as gt]
             [util.coll :as coll]
             [util.fn :as fn])
   (:import [editor.types AABB]
+           [javafx.css PseudoClass]
+           [javafx.event Event]
+           [javafx.geometry Insets]
+           [javafx.scene Node Scene]
+           [javafx.scene.control Tab TabPane]
+           [javafx.scene.layout AnchorPane BorderStroke Pane StackPane]
+           [javafx.scene.paint Color]
            [javax.vecmath Matrix4d Quat4d Vector3d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
+
+;; The mouse-transparent free-camera highlight fills the viewport without
+;; adding insets to the scene content or its tab or initializing a GL drawable.
+(deftest free-camera-frame-test
+  (test-util/with-loaded-project
+    (ui/run-now
+      (let [tab (Tab.)
+            parent (AnchorPane.)
+
+            view-id
+            (scene/make-view parent
+                             (test-util/resource-node project "/logic/atlas_sprite.collection")
+                             {:tab tab
+                              :app-view app-view
+                              :prefs (test-util/make-test-prefs)
+                              :select-fn (partial app-view/select app-view)})
+
+            tabs (TabPane. (into-array Tab [tab]))
+            fx-scene (Scene. tabs)]
+        (try
+          (scene/suspend-scene-view! view-id)
+          (.setContent tab parent)
+          (.add (.getStylesheets fx-scene) (str (io/resource "editor.css")))
+          (.resize tabs 640.0 480.0)
+          (.applyCss tabs)
+          (let [^Pane frame (.lookup parent ".scene-frame")
+                viewport (.getParent ^Node (g/node-value view-id :image-view))
+                ^AnchorPane wrapper (.getParent frame)
+                ^StackPane content-area (.getParent parent)]
+            (is (.isMouseTransparent frame))
+            (is (= Color/TRANSPARENT (.getTopStroke ^BorderStroke (first (.getStrokes (.getBorder frame))))))
+            (.pseudoClassStateChanged content-area (PseudoClass/getPseudoClass "free-cam-mode-active") true)
+            (.applyCss tabs)
+            (.layout tabs)
+            (let [bounds (.getBoundsInParent viewport)]
+              (is (pos? (.getWidth bounds)))
+              (is (pos? (.getHeight bounds)))
+              (is (identical? wrapper (.getParent viewport)))
+              (is (= bounds (.getBoundsInParent frame))))
+            (is (not= Color/TRANSPARENT (.getTopStroke ^BorderStroke (first (.getStrokes (.getBorder frame))))))
+            (is (= Insets/EMPTY (.getInsets wrapper)))
+            (is (= Insets/EMPTY (.getInsets content-area)))
+            (is (nil? (g/node-value view-id :drawable))))
+          (finally
+            (Event/fireEvent tab (Event. Tab/CLOSED_EVENT))))))))
+
+(defn- check-camera-invalidation! [view-id]
+  (let [world-space-scene (g/node-value view-id :world-space-scene)
+        projected-scene (g/node-value view-id :scene-render-data)
+        camera-id (g/node-value view-id :camera-id)
+        camera (g/node-value camera-id :local-camera)
+        rotated (assoc camera :rotation (math/euler->quat [0.0 90.0 0.0]))]
+    (camera/set-camera! camera-id camera rotated false)
+    (is (identical? world-space-scene (g/node-value view-id :world-space-scene)))
+    (is (not (identical? projected-scene (g/node-value view-id :scene-render-data))))))
 
 (deftest gen-scene
   (testing "Scene generation"
@@ -40,6 +104,7 @@
                  (fn [node-id view-id]
                    (let [go (some-> (first (g/inputs (g/now) node-id :child-scenes)) gt/source-id)]
                      (is (= (g/node-value view-id :scene-aabb) (geom/coords->aabb [-101 -97 0] [101 97 0])))
+                     (check-camera-invalidation! view-id)
                      (g/transact (g/set-property go :position [10 0 0]))
                      (is (= (g/node-value view-id :scene-aabb) (geom/coords->aabb [-91 -97 0] [111 97 0])))))
 
@@ -333,6 +398,7 @@
            :parent-world-transform
            :render-fn
            :render-key
+           :select-batch-key
            :selected
            :tags
            :user-data

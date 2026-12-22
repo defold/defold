@@ -20,7 +20,7 @@ import java.util.logging.LogManager;
 import java.util.logging.Handler;
 
 public class LogHelper {
-    
+
     private static Level logLevel = Level.INFO;
 
     /**

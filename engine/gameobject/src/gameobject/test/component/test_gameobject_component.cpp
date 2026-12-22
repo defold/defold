@@ -784,6 +784,37 @@ TEST_F(ComponentTest, TestManyComponents)
     dmGameObject::Delete(m_Collection, go, false);
 }
 
+// The native lookup accepts resolved URLs and validates collection, component, and type without a Lua state.
+TEST_F(ComponentTest, GetComponentFromURL)
+{
+    dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/go1.goc");
+    ASSERT_NE(0, go);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetIdentifier(m_Collection, go, "url_test"));
+
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmGameObject::GetIdentifier(go);
+    receiver.m_Fragment = dmHashString64("a");
+
+    dmGameObject::HComponent component = 0;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_OK, dmGameObject::GetComponentFromURL(m_Collection, receiver, "a", &component, 0, 0));
+    ASSERT_NE((dmGameObject::HComponent)0, component);
+
+    const char* actual_type = 0;
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_WRONG_TYPE, dmGameObject::GetComponentFromURL(m_Collection, receiver, "b", 0, 0, &actual_type));
+    ASSERT_STREQ("a", actual_type);
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_UNKNOWN_TYPE, dmGameObject::GetComponentFromURL(m_Collection, receiver, "missing_type", 0, 0, 0));
+
+    receiver.m_Fragment = dmHashString64("missing_component");
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_COMPONENT_NOT_FOUND, dmGameObject::GetComponentFromURL(m_Collection, receiver, "a", 0, 0, 0));
+    receiver.m_Path = dmHashString64("/missing_instance");
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_INSTANCE_NOT_FOUND, dmGameObject::GetComponentFromURL(m_Collection, receiver, "a", 0, 0, 0));
+    receiver.m_Socket = dmHashString64("different_socket");
+    ASSERT_EQ(dmGameObject::COMPONENT_LOOKUP_WRONG_COLLECTION, dmGameObject::GetComponentFromURL(m_Collection, receiver, "a", 0, 0, 0));
+
+    dmGameObject::Delete(m_Collection, go, false);
+}
+
 static int LuaTestCompType(lua_State* L)
 {
     int top = lua_gettop(L);

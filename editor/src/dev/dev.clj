@@ -112,13 +112,8 @@
           gt/target-id))
 
 (defn active-resource []
-  (let [basis (g/now)]
-    (->> (g/node-value (project) :selected-node-ids-by-resource-node)
-         (keep (fn [[resource-node _selected-nodes]]
-                 (when (coll/any? #(= :active-outline (gt/target-label %))
-                                  (g/outputs basis resource-node :node-outline))
-                   resource-node)))
-         first)))
+  (some-> (app-view)
+          (g/node-value :active-resource-node)))
 
 (defn active-view []
   (some-> (app-view)
@@ -132,13 +127,8 @@
                       {:path-or-resource path-or-resource})))))
 
 (defn selection []
-  (let [basis (g/now)]
-    (->> (g/node-value (project) :selected-node-ids-by-resource-node)
-         (keep (fn [[resource-node selected-nodes]]
-                 (when (coll/any? #(= :active-outline (gt/target-label %))
-                                  (g/outputs basis resource-node :node-outline))
-                   selected-nodes)))
-         first)))
+  (some-> (app-view)
+          (g/node-value :selected-node-ids)))
 
 (def sel (comp first selection))
 

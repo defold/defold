@@ -49,7 +49,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -126,19 +126,19 @@ public final class Library {
             try {
                 Files.createDirectories(libDir);
                 var tasks = new ArrayList<Future<Result>>(uniqueUris.size());
-                var downloadTasksByHost = new HashMap<URI, List<Future<Result>>>();
-                var hostLimits = new ConcurrentHashMap<URI, Semaphore>();
+                var downloadsByHost = new HashMap<URI, HostDownloads>();
                 for (var uri : uniqueUris) {
                     var cachedResult = cachedByUri.get(uri);
-                    var task = executor.submit(() -> fetchTask(uri, cachedResult, libDir, email, auth, split.subtask(), hostLimits));
-                    tasks.add(task);
                     var host = hostKey(uri);
-                    if (host != null) {
-                        downloadTasksByHost.computeIfAbsent(host, _ -> new ArrayList<>()).add(task);
+                    var downloads = host == null ? null : downloadsByHost.computeIfAbsent(host, _ -> new HostDownloads());
+                    var task = executor.submit(() -> fetchTask(uri, cachedResult, libDir, email, auth, split.subtask(), downloads));
+                    tasks.add(task);
+                    if (downloads != null) {
+                        downloads.tasks.add(task);
                     }
                 }
 
-                downloadTasksByHost.forEach((host, downloadTasks) -> executor.submit(() -> hostProbeTask(host, downloadTasks, executor)));
+                downloadsByHost.forEach((host, downloads) -> executor.submit(() -> hostProbeTask(host, downloads, executor)));
 
                 var results = new ArrayList<Result>(tasks.size());
                 for (var i = 0; i < tasks.size(); i++) {
@@ -212,23 +212,49 @@ public final class Library {
         return inspection.archive();
     }
 
-    private static void hostProbeTask(URI host, List<Future<Result>> downloadTasks, ExecutorService executor) {
-        try {
-            var request = HttpRequest.newBuilder(host).method("HEAD", HttpRequest.BodyPublishers.noBody()).timeout(Duration.ofMillis(HOST_PROBE_TIMEOUT_MILLIS)).build();
-            // Unfortunately, a timeout on an HTTP request does not mean that send will abort after
-            // that duration, so we separately do a hard timeout.
-            executor.submit(() -> HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.discarding())).get(HOST_PROBE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException e) {
-            for (var downloadTask : downloadTasks) {
-                downloadTask.cancel(true);
+    static final class HostDownloads {
+        private final Semaphore permits = new Semaphore(FETCHES_PER_HOST);
+        final List<Future<Result>> tasks = new ArrayList<>();
+        private final CompletableFuture<Void> response = new CompletableFuture<>();
+
+        < T > HttpResponse.BodyHandler<T> trackResponse(HttpResponse.BodyHandler<T> handler) {
+            return info -> {
+                // Any HEAD or GET headers prove reachability, even for a 404 or a slow body.
+                response.complete(null);
+                return handler.apply(info);
+            };
+        }
+
+        void awaitResponse(URI host, Future<?> probe, long timeoutMillis) {
+            // A failed HEAD says nothing about a concurrent GET. Allow either request
+            // to reach the host before the hard deadline, independent of HttpClient.send.
+            try {
+                response.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException e) {
+                // Commit to cancellation only if no response won the race with the deadline.
+                if (response.completeExceptionally(e)) {
+                    var cause = probe.state() == Future.State.FAILED ? probe.exceptionNow() : e;
+                    logger.log(Level.WARNING, "No HTTP response from library host " + host, cause);
+                    for (var task : tasks) {
+                        task.cancel(true);
+                    }
+                }
+            } finally {
+                probe.cancel(true);
             }
         }
     }
 
+    private static void hostProbeTask(URI host, HostDownloads downloads, ExecutorService executor) {
+        var request = HttpRequest.newBuilder(host).method("HEAD", HttpRequest.BodyPublishers.noBody()).timeout(Duration.ofMillis(HOST_PROBE_TIMEOUT_MILLIS)).build();
+        var probe = executor.submit(() -> HTTP_CLIENT.send(request, downloads.trackResponse(HttpResponse.BodyHandlers.discarding())));
+        downloads.awaitResponse(host, probe, HOST_PROBE_TIMEOUT_MILLIS);
+    }
+
     private static Result fetchTask(URI uri, TaggedResult cachedResult, Path libDir, String email, String auth, IProgress progress,
-                                    ConcurrentHashMap<URI, Semaphore> hostLimits) {
+            HostDownloads downloads) {
         try (progress) {
             URI sanitizedUri;
             try {
@@ -237,12 +263,10 @@ public final class Library {
                 sanitizedUri = URI.create(uri.getScheme() + "://" + uri.getHost() + uri.getPath());
             }
             progress.message(new IProgress.Message.DownloadingArchive(sanitizedUri));
-            var host = hostKey(uri);
-            if (host == null) {
+            if (downloads == null) {
                 throw new IllegalArgumentException("Invalid host URI " + uri);
             }
-            var permit = hostLimits.computeIfAbsent(host, _ -> new Semaphore(FETCHES_PER_HOST));
-            permit.acquire();
+            downloads.permits.acquire();
             try {
                 var cachedArchive = cachedResult.result().archive();
                 var request = HttpRequest.newBuilder(uri).GET().header("Accept", "application/zip");
@@ -261,7 +285,7 @@ public final class Library {
                 }
                 var stagedPath = Files.createTempFile(libDir, cacheKey(uri) + '-', ".zip.tmp");
                 try {
-                    var response = HTTP_CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofFile(stagedPath));
+                    var response = HTTP_CLIENT.send(request.build(), downloads.trackResponse(HttpResponse.BodyHandlers.ofFile(stagedPath)));
                     var code = response.statusCode();
                     if (code == 304) {
                         return cachedResult.result();
@@ -286,11 +310,13 @@ public final class Library {
                     }
                 }
             } finally {
-                permit.release();
+                downloads.permits.release();
             }
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
+            } else {
+                logger.log(Level.WARNING, "Failed to fetch library from " + hostKey(uri), e);
             }
             return new Result(uri, cachedResult.result().archive(), fetchProblem(e));
         }

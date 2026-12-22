@@ -55,7 +55,7 @@ Label.emphasis {
 }
 
 @mixin prominent-header-title {
-  -fx-font-size: 22px;
+  -fx-font-size: 20px;
   -fx-font-family: $default-font-light;
   -fx-text-fill: -df-text;
 }
@@ -68,7 +68,7 @@ Label.emphasis {
   }
 }
 
-#build-errors-container {
+#build-errors-tree {
     .tree-cell {
         -fx-font-family: $default-font-mono;
         -fx-font-size: 90%;

@@ -42,6 +42,8 @@ namespace dmLuaDDF
 
 namespace dmScript
 {
+    struct ScriptInstance;
+
     typedef struct ScriptWorld* HScriptWorld;
     typedef struct ScriptExtension* HScriptExtension;
 
@@ -121,10 +123,15 @@ namespace dmScript
     void GetGlobal(lua_State* L, uint32_t name_hash);
 
     /**
-     * Push the stored instance or nil without invoking __index. Internal lookup
-     * for debugger inspection; the public GetInstance keeps normal Lua lookup.
+     * Push the stored instance or nil without invoking __index. Used for debugger
+     * inspection and callback setup outside a protected Lua call.
      */
     void GetInstanceRaw(lua_State* L);
+
+    /**
+     * Pop and store the instance or nil without invoking __newindex.
+     */
+    void SetInstanceRaw(lua_State* L);
 
     /**
      * Callback used to resolve paths.
@@ -596,6 +603,57 @@ namespace dmScript
      */
     uint32_t GetUserType(lua_State* L, int user_data_index);
 
+    enum ScriptUserType
+    {
+        SCRIPT_TYPE_VECTOR3,
+        SCRIPT_TYPE_VECTOR4,
+        SCRIPT_TYPE_QUAT,
+        SCRIPT_TYPE_MATRIX4,
+        SCRIPT_TYPE_VECTOR,
+        SCRIPT_TYPE_HASH,
+        SCRIPT_TYPE_URL,
+        SCRIPT_TYPE_UNKNOWN,
+    };
+
+    ScriptUserType GetBuiltinUserType(lua_State* L, int index);
+
+    enum URLResolveResult
+    {
+        URL_RESOLVE_OK,
+        URL_RESOLVE_NO_SENDER,
+        URL_RESOLVE_INVALID_TYPE,
+        URL_RESOLVE_INVALID_SOCKET,
+        URL_RESOLVE_SOCKET_NOT_FOUND,
+    };
+
+    // Borrows the path from hash or URL userdata, or returns null for other types.
+    // For URL userdata, out_url also points to the original URL. Both pointers
+    // remain valid while the argument is on the Lua stack.
+    const dmhash_t* ToURLPath(lua_State* L, int index, const dmMessage::URL** out_url);
+    // Both output URLs are written on success. A sender is required.
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, dmMessage::URL* sender);
+    // Raises the Lua error for the target argument, or returns zero on success.
+    int RaiseURLResolveError(lua_State* L, int index, URLResolveResult result);
+
+    // Resolve a Lua target using the caller's native sender and path resolver.
+    // The path is a borrowed slice of the URL and may end at a fragment delimiter.
+    typedef void (*URLPathResolver)(void* user_data, const char* path, uint32_t path_size, dmhash_t* out_hash);
+    struct URLResolveParams
+    {
+        dmMessage::URL  m_Sender;
+        URLPathResolver m_ResolvePath;
+        union
+        {
+            void* m_UserData;      // Context for a native path resolver.
+            int   m_InstanceIndex; // Absolute stack index for Lua path resolution, or zero if the caller has no URL.
+        };
+    };
+    // Pass the caller's absolute stack index and its GetUserType result. Keep it on the stack while resolving targets.
+    void GetLuaURLResolveParams(lua_State* L, int instance_index, uint32_t user_type, URLResolveParams* params);
+    // Resolve a target without fetching the caller again or raising a Lua argument error.
+    URLResolveResult TryResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
+    void             ResolveURL(lua_State* L, int index, dmMessage::URL* receiver, const URLResolveParams& params);
+
     /**
      * Validates type of user data and returns pointer to it.
      * @param L lua state
@@ -628,6 +686,29 @@ namespace dmScript
     /** Upon engine restart, the reference count should be reset
     */
     void ClearLuaRefCount();
+
+    // Internal component requests use this value in m_UserData2 to bypass script handlers.
+    const uintptr_t MESSAGE_SKIP_SCRIPT = UINTPTR_MAX;
+
+    // Instance-local references for callbacks kept in an owning component or queued message.
+    struct CallbackRef
+    {
+        lua_State* m_L;
+        int        m_ContextTableRef;
+        int        m_Callback;
+        uint32_t   m_ContextTableId;
+        uint32_t   m_UniqueScriptId;
+    };
+
+    // Transfer ownership with the message or release the references once with DestroyCallbackRef.
+    bool CreateCallbackRef(lua_State* L, int index, CallbackRef* callback);
+    void DestroyCallbackRef(CallbackRef* callback);
+
+    // The callback must be embedded in data. On success the message owns it until delivery or disposal.
+    dmMessage::Result PostCallbackMessage(const dmMessage::URL* sender, const dmMessage::URL* receiver, dmhash_t id, const CallbackRef* callback, const dmDDF::Descriptor* descriptor, const void* data, uint32_t size);
+
+    // Transfers a one-shot reference, or returns LUA_NOREF for a stale recipient or internal request.
+    int TakeMessageCallback(dmMessage::Message* message, uint32_t script_id);
 
     /** Gets the memory usage by lua (in kilobytes)
     * @param L lua state

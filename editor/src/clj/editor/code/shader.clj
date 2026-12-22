@@ -13,8 +13,7 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns editor.code.shader
-  (:require [clojure.string :as string]
-            [dynamo.graph :as g]
+  (:require [dynamo.graph :as g]
             [editor.code.resource :as r]
             [editor.code.shader-compilation :as shader-compilation]
             [editor.defold-project :as project]
@@ -137,9 +136,15 @@
     [proj-path full-lines]))
 
 (g/defnk produce-shader-source-info [_node-id resource proj-path+full-lines]
-  {:node-id _node-id
-   :resource resource
-   :shader-source (string/join "\n" (second proj-path+full-lines))})
+  (let [[proj-path full-lines] proj-path+full-lines
+        shader-source (coll/join-to-string "\n" full-lines)]
+    (if-not (coll/empty? shader-source)
+      {:node-id _node-id
+       :resource resource
+       :shader-source shader-source}
+      (g/->error _node-id :lines :fatal nil
+                 (localization/message "error.shader.empty-source" {"path" proj-path})
+                 {:resource resource}))))
 
 (g/deftype ^:private ProjPath+Lines [(s/one s/Str "proj-path") (s/one [String] "lines")])
 

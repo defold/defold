@@ -23,6 +23,7 @@
 #include <dlib/log.h>
 
 #include <render/render.h>
+#include <render/render_frame.h>
 #include <render/material_ddf.h>
 
 #include <dmsdk/dlib/hashtable.h>
@@ -72,7 +73,37 @@ namespace dmGameSystem
         ReleaseTextures(factory, resources->m_Textures);
     }
 
-    static dmResource::Result AcquireResources(dmResource::HFactory factory, dmRenderDDF::MaterialDesc* ddf, MaterialResources* resources)
+    static bool HasDeclaredSampler(const dmRenderDDF::MaterialDesc* ddf, dmhash_t name)
+    {
+        for (uint32_t i = 0; i < ddf->m_Samplers.m_Count; ++i)
+        {
+            if (dmHashString64(ddf->m_Samplers[i].m_Name) == name)
+                return true;
+        }
+        return false;
+    }
+
+    static uint32_t GetRequiredSamplerCount(const dmRenderDDF::MaterialDesc* ddf, dmGraphics::HProgram program)
+    {
+        uint32_t material_count = ddf->m_Samplers.m_Count;
+        uint32_t shader_count = 0;
+        uint32_t uniform_count = dmGraphics::GetUniformCount(program);
+        for (uint32_t i = 0; i < uniform_count; ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || !dmGraphics::IsTypeTextureType(uniform.m_Type))
+                continue;
+
+            ++shader_count;
+            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS) &&
+                !HasDeclaredSampler(ddf, uniform.m_NameHash))
+                ++material_count;
+        }
+        return std::max(material_count, shader_count);
+    }
+
+    static dmResource::Result AcquireResources(dmResource::HFactory factory, const char* path, dmRenderDDF::MaterialDesc* ddf, MaterialResources* resources)
     {
         memset(resources->m_Textures, 0, sizeof(resources->m_Textures));
         memset(resources->m_SamplerNames, 0, sizeof(resources->m_SamplerNames));
@@ -83,6 +114,14 @@ namespace dmGameSystem
         {
             ReleaseResources(factory, resources);
             return factory_e;
+        }
+
+        uint32_t sampler_count = GetRequiredSamplerCount(ddf, resources->m_Program);
+        if (sampler_count > dmRender::RenderObject::MAX_TEXTURE_COUNT)
+        {
+            dmLogError("Material '%s' requires %u samplers, exceeding the limit of %u.", path ? path : ddf->m_Name, sampler_count, (uint32_t)dmRender::RenderObject::MAX_TEXTURE_COUNT);
+            ReleaseResources(factory, resources);
+            return dmResource::RESULT_FORMAT_ERROR;
         }
 
         // Later, in the render.cpp, we do a mapping between the sampler's location and the texture unit.
@@ -106,6 +145,22 @@ namespace dmGameSystem
             }
         }
         return dmResource::RESULT_OK;
+    }
+
+    static void SetModelSampler(dmRender::HMaterial material, dmhash_t name, uint32_t& next_sampler, const char* path)
+    {
+        uint32_t index = dmRender::GetMaterialSamplerUnit(material, name);
+        if (index == dmRender::INVALID_SAMPLER_UNIT)
+        {
+            // Assign shader-only model samplers after the declared samplers.
+            index = next_sampler++;
+        }
+        if (!dmRender::SetMaterialSampler(material, name, index,
+                                          dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                          dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
+        {
+            dmLogError("Failed to configure sampler '%s' in material '%s'.", dmHashReverseSafe64(name), path);
+        }
     }
 
     static void SetMaterial(const char* path, MaterialResource* resource, MaterialResources* resources, dmRenderDDF::MaterialDesc* ddf)
@@ -223,6 +278,15 @@ namespace dmGameSystem
             }
         }
 
+        if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
+        {
+            SetModelSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE, sampler_unit, path);
+        }
+        if (dmRender::GetMaterialHasMorphTargetsSampler(material))
+        {
+            SetModelSampler(material, dmRender::SAMPLER_MORPH_TARGETS, sampler_unit, path);
+        }
+
         // Now we need to sort the textures based on sampler appearance
         for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
@@ -238,29 +302,20 @@ namespace dmGameSystem
         }
     }
 
-    static dmRender::HMaterial CreateAndInitializeRenderMaterial(dmResource::HFactory factory, dmRender::HRenderContext render_context, const MaterialResources& resources, const dmRenderDDF::MaterialDesc* ddf)
-    {
-        dmRender::HMaterial material = dmRender::NewMaterial(render_context, resources.m_Program);
-        if (!material)
-        {
-            dmResource::Release(factory, (void*)resources.m_Program);
-            return 0;
-        }
-        return material;
-    }
-
     dmResource::Result ResMaterialCreate(const dmResource::ResourceCreateParams* params)
     {
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         dmRenderDDF::MaterialDesc* ddf = (dmRenderDDF::MaterialDesc*)params->m_PreloadData;
         MaterialResources resources;
-        dmResource::Result r = AcquireResources(params->m_Factory, ddf, &resources);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Filename, ddf, &resources);
         if (r == dmResource::RESULT_OK)
         {
-            dmRender::HMaterial material = CreateAndInitializeRenderMaterial(params->m_Factory, render_context, resources, ddf);
+            dmRender::HMaterial material = dmRender::NewMaterial(render_context, resources.m_Program);
 
             if (!material)
             {
+                ReleaseResources(params->m_Factory, &resources);
+                dmDDF::FreeMessage(ddf);
                 return dmResource::RESULT_DDF_ERROR;
             }
 
@@ -293,6 +348,7 @@ namespace dmGameSystem
         dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
         MaterialResource* resource = (MaterialResource*) dmResource::GetResource(params->m_Resource);
 
+        dmRender::ClearRenderResourceBindings(render_context, dmRender::RENDER_RESOURCE_TYPE_MATERIAL, (uint64_t)resource->m_Material, 0, 0);
         ReleaseMaterialFromResource(params->m_Factory, resource, render_context);
 
         delete resource;
@@ -314,23 +370,26 @@ namespace dmGameSystem
         }
 
         MaterialResources resources;
-        dmResource::Result r = AcquireResources(params->m_Factory, ddf, &resources);
+        dmResource::Result r = AcquireResources(params->m_Factory, params->m_Filename, ddf, &resources);
         if (r == dmResource::RESULT_OK)
         {
             MaterialResource* resource = (MaterialResource*) dmResource::GetResource(params->m_Resource);
-            dmRender::HRenderContext render_context = (dmRender::HRenderContext) params->m_Context;
-
-            ReleaseMaterialFromResource(params->m_Factory, resource, render_context);
-
-            dmRender::HMaterial material = CreateAndInitializeRenderMaterial(params->m_Factory, render_context, resources, ddf);
-            if (!material)
+            dmRender::HMaterial material = resource->m_Material;
+            dmGraphics::HProgram previous_program = dmRender::GetMaterialProgram(material);
+            if (!dmRender::ReloadMaterial(material, resources.m_Program))
             {
+                ReleaseResources(params->m_Factory, &resources);
+                dmDDF::FreeMessage(ddf);
                 return dmResource::RESULT_DDF_ERROR;
             }
 
+            ReleaseTextures(params->m_Factory, resource->m_Textures);
+            dmResource::Release(params->m_Factory, (void*)previous_program);
+            memset(resource, 0, sizeof(*resource));
             resource->m_Material = material;
             SetMaterial(params->m_Filename, resource, &resources, ddf);
         }
+
         dmDDF::FreeMessage(ddf);
         return r;
     }

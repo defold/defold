@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <algorithm>
+#include <new>
 #include <string.h>
 
 #include <dlib/array.h>
@@ -145,6 +146,9 @@ namespace dmRender
 
     static void CreateVertexDeclarations(dmGraphics::HContext graphics_context, Material* m)
     {
+        // Material storage can be reconstructed in place or reused by the allocator.
+        // Allocate versions outside that storage, including for worker-created materials.
+        m->m_VertexLayoutVersion = (uint32_t)dmAtomicIncrement32(&m->m_RenderContext->m_NextVertexLayoutVersion);
         if (m->m_VertexDeclarationShared != 0)
         {
             dmGraphics::DeleteVertexDeclaration(m->m_VertexDeclarationShared);
@@ -321,15 +325,50 @@ namespace dmRender
         material->m_HasMorphTargetsSampler = material->m_NameHashToLocation.Get(SAMPLER_MORPH_TARGETS) != 0x0;
     }
 
-    HMaterial NewMaterial(dmRender::HRenderContext render_context, dmGraphics::HProgram program)
+    static const dmGraphics::VertexAttributeInfo* GetInstanceWorldAttribute(HMaterial material)
     {
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
-        if (!program)
+        const dmArray<dmGraphics::VertexAttributeInfo>& attributes = material->m_VertexAttributeInfos;
+        for (uint32_t i = 0; i < attributes.Size(); ++i)
+        {
+            const dmGraphics::VertexAttributeInfo& attribute = attributes[i];
+            if (attribute.m_StepFunction == dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE &&
+                attribute.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX)
+            {
+                return &attribute;
+            }
+        }
+
+        return 0;
+    }
+
+    static void LoadMaterialVisibleInstanceProgram(HMaterial material)
+    {
+        if (!IsGpuIndirectSupported(material->m_RenderContext))
+        {
+            return;
+        }
+
+        const dmGraphics::VertexAttributeInfo* attribute = GetInstanceWorldAttribute(material);
+        if (attribute)
+        {
+            dmGraphics::LoadVisibleInstanceProgram(GetGraphicsContext(material->m_RenderContext), material->m_Program, attribute->m_NameHash);
+        }
+    }
+
+    dmGraphics::HProgram GetMaterialVisibleInstanceProgram(HMaterial material)
+    {
+        if (!IsGpuIndirectSupported(material->m_RenderContext))
         {
             return 0;
         }
 
-        Material* m                       = new Material;
+        const dmGraphics::VertexAttributeInfo* attribute = GetInstanceWorldAttribute(material);
+        return attribute ? dmGraphics::GetVisibleInstanceProgram(material->m_Program, attribute->m_NameHash) : 0;
+    }
+
+    static void InitializeMaterial(Material* m, HRenderContext render_context, dmGraphics::HProgram program)
+    {
+        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(render_context);
         m->m_RenderContext                = render_context;
         m->m_Program                      = program;
         m->m_VertexDeclarationShared      = 0;
@@ -340,6 +379,7 @@ namespace dmRender
         CreateAttributes(graphics_context, m);
         CreateVertexDeclarations(graphics_context, m);
         CreateConstants(graphics_context, m);
+        LoadMaterialVisibleInstanceProgram(m);
 
         bool has_light_buffer;
         uint16_t light_buffer_set;
@@ -350,11 +390,21 @@ namespace dmRender
         m->m_LightBufferSet       = light_buffer_set;
         m->m_LightBufferBinding   = light_buffer_binding;
         m->m_LightBufferCapacity  = light_buffer_capacity;
-
-        return (HMaterial)m;
     }
 
-    void DeleteMaterial(dmRender::HRenderContext render_context, HMaterial material)
+    HMaterial NewMaterial(HRenderContext render_context, dmGraphics::HProgram program)
+    {
+        if (!program)
+        {
+            return 0;
+        }
+
+        Material* material = new Material;
+        InitializeMaterial(material, render_context, program);
+        return material;
+    }
+
+    static void DestroyMaterialData(HMaterial material)
     {
         dmGraphics::DeleteVertexDeclaration(material->m_VertexDeclarationShared);
 
@@ -367,6 +417,28 @@ namespace dmRender
         {
             dmRender::DeleteConstant(material->m_Constants[i].m_Constant);
         }
+    }
+
+    bool ReloadMaterial(HMaterial material, dmGraphics::HProgram program)
+    {
+        if (!program)
+        {
+            return false;
+        }
+
+        HRenderContext context = material->m_RenderContext;
+        DestroyMaterialData(material);
+        // Reconstruct in the same storage so recorded commands and components keep
+        // a valid material handle. Placement new requires the <new> header.
+        material->~Material();
+        new (material) Material;
+        InitializeMaterial(material, context, program);
+        return true;
+    }
+
+    void DeleteMaterial(HRenderContext render_context, HMaterial material)
+    {
+        DestroyMaterialData(material);
         delete material;
     }
 
@@ -575,6 +647,11 @@ namespace dmRender
         return false;
     }
 
+    uint32_t GetMaterialVertexLayoutVersion(HMaterial material)
+    {
+        return material->m_VertexLayoutVersion;
+    }
+
     dmGraphics::HProgram GetMaterialProgram(HMaterial material)
     {
         return material->m_Program;
@@ -601,6 +678,98 @@ namespace dmRender
     uint32_t GetMaterialConstantCount(HMaterial material)
     {
         return material->m_Constants.Size();
+    }
+
+    // Resolve instance layouts once per batch, including tightly packed mat3
+    // normals. Other attributes continue through the generic attribute writer.
+    bool GetMaterialInstanceTransformLayout(HMaterial material, InstanceTransformLayout* layout, int32_t* animation_offset)
+    {
+        layout->m_WorldOffset = -1;
+        layout->m_NormalOffset = -1;
+        layout->m_NormalDimension = 0;
+        layout->m_Stride = 0;
+        *animation_offset = -1;
+        for (uint32_t i = 0; i < material->m_VertexAttributeInfos.Size(); ++i)
+        {
+            const dmGraphics::VertexAttributeInfo& info = material->m_VertexAttributeInfos[i];
+            if (info.m_StepFunction != dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE)
+            {
+                continue;
+            }
+
+            if (info.m_DataType != dmGraphics::VertexAttribute::TYPE_FLOAT)
+            {
+                return false;
+            }
+
+            if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_WORLD_MATRIX &&
+                info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4 && layout->m_WorldOffset < 0)
+            {
+                layout->m_WorldOffset = layout->m_Stride;
+            }
+            else if (info.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_NORMAL_MATRIX &&
+                     (info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ||
+                      info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4) &&
+                     layout->m_NormalOffset < 0)
+            {
+                layout->m_NormalOffset = layout->m_Stride;
+                layout->m_NormalDimension = info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3 ? 3 : 4;
+            }
+            else if (info.m_NameHash == VERTEX_STREAM_ANIMATION_DATA &&
+                     info.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 && *animation_offset < 0)
+            {
+                *animation_offset = layout->m_Stride;
+            }
+            else
+            {
+                return false;
+            }
+
+            layout->m_Stride += dmGraphics::VectorTypeToElementCount(info.m_VectorType) * sizeof(float);
+        }
+
+        return layout->m_Stride != 0;
+    }
+
+    static bool GetMaterialHasWorldConstants(HMaterial material)
+    {
+        for (uint32_t i = 0; i < material->m_Constants.Size(); ++i)
+        {
+            switch (GetConstantType(material->m_Constants[i].m_Constant))
+            {
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLD:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEW:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_NORMAL:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLD_INVERSE:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEW_INVERSE:
+                case dmRenderDDF::MaterialDesc::CONSTANT_TYPE_WORLDVIEWPROJ_INVERSE:
+                {
+                    return true;
+                }
+                default:
+                {
+                    break;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    bool CanUseGpuInstanceMaterial(HMaterial material)
+    {
+        if (material->m_VertexSpace != dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL || !material->m_VertexDeclarationPerInstance)
+        {
+            return false;
+        }
+
+        // Per-draw world constants use the first visible model. GPU compaction
+        // selects that model only after the render object has been built.
+        InstanceTransformLayout layout;
+        int32_t animation_offset;
+        return GetMaterialInstanceTransformLayout(material, &layout, &animation_offset) &&
+               animation_offset < 0 && !GetMaterialHasWorldConstants(material);
     }
 
     void SetMaterialProgramConstantType(HMaterial material, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type)
@@ -819,6 +988,9 @@ namespace dmRender
         }
 
         CreateVertexDeclarations(GetGraphicsContext(material->m_RenderContext), material);
+        // Prepare eligible culling shaders while loading material resources,
+        // before model instances start allocating their component data.
+        LoadMaterialVisibleInstanceProgram(material);
     }
 
     void GetMaterialProgramVertexAttributeInfos(HMaterial material, const dmGraphics::VertexAttributeInfo** attribute_infos, uint32_t* num_attribute_infos)

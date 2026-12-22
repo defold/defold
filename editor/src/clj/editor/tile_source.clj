@@ -492,11 +492,9 @@
      :node-outline-key "Tile Source"
      :label (localization/message "outline.tile-source")
      :icon tile-source-icon
-     :children (localization/annotate-as-sorted
-                 (fn [localization-state _]
-                   (into (localization/natural-sort-by-label localization-state coll-outlines)
-                         (localization/natural-sort-by-label localization-state anim-outlines)))
-                 (-> coll-outlines (or []) (into anim-outlines)))
+     :children (localization/concat-sort-groups
+                 (localization/annotate-as-sorted localization/natural-sort-by coll-outlines)
+                 (localization/annotate-as-sorted localization/natural-sort-by anim-outlines))
      :child-reqs [{:node-type TileAnimationNode
                    :tx-attach-fn attach-animation-node}
                   {:node-type CollisionGroupNode

@@ -376,6 +376,48 @@ TEST_F(dmGraphicsTest, TestWindowState)
     ASSERT_FALSE(dmGraphics::GetWindowStateParam(m_Context, WINDOW_STATE_OPENED));
 }
 
+// Zero-size requests expose the reported size while preserving backend buffers and reference dimensions.
+TEST_F(dmGraphicsTest, ZeroSizeWindowResize)
+{
+    uint32_t width = dmGraphics::GetWidth(m_Context);
+    uint32_t height = dmGraphics::GetHeight(m_Context);
+    void* color_buffer = m_NullContext->m_MainFrameBuffer.m_ColorBuffer[0];
+    const uint32_t sizes[][2] = { { 0, 0 }, { WIDTH, 0 }, { 0, HEIGHT } };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+    {
+        dmGraphics::SetWindowSize(m_Context, sizes[i][0], sizes[i][1]);
+        ASSERT_EQ(sizes[i][0], dmGraphics::GetWindowWidth(m_Context));
+        ASSERT_EQ(sizes[i][1], dmGraphics::GetWindowHeight(m_Context));
+        ASSERT_EQ(width, dmGraphics::GetWidth(m_Context));
+        ASSERT_EQ(height, dmGraphics::GetHeight(m_Context));
+        ASSERT_EQ(color_buffer, m_NullContext->m_MainFrameBuffer.m_ColorBuffer[0]);
+        dmGraphics::ResizeWindow(m_Context, sizes[i][0], sizes[i][1]);
+        ASSERT_EQ(sizes[i][0], m_ResizeData.m_Width);
+        ASSERT_EQ(sizes[i][1], m_ResizeData.m_Height);
+    }
+
+    dmGraphics::SetWindowSize(m_Context, WIDTH * 2, HEIGHT * 2);
+    ASSERT_EQ(WIDTH * 2, dmGraphics::GetWindowWidth(m_Context));
+    ASSERT_EQ(HEIGHT * 2, dmGraphics::GetWindowHeight(m_Context));
+}
+
+// Resize generations retain a zero-size interval even when the window returns to identical dimensions.
+TEST_F(dmGraphicsTest, WindowResizeGeneration)
+{
+    uint32_t original = dmPlatform::GetWindowResizeGeneration(m_Window);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
+    uint32_t invalid = dmPlatform::GetWindowResizeGeneration(m_Window);
+    ASSERT_NE(original, invalid);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, 0);
+    ASSERT_EQ(invalid, dmPlatform::GetWindowResizeGeneration(m_Window));
+    dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
+    uint32_t restored = dmPlatform::GetWindowResizeGeneration(m_Window);
+    ASSERT_NE(invalid, restored);
+    ASSERT_NE(original, restored);
+    dmPlatform::SetWindowSize(m_Window, WIDTH, HEIGHT);
+    ASSERT_EQ(restored, dmPlatform::GetWindowResizeGeneration(m_Window));
+}
+
 TEST_F(dmGraphicsTest, TestWindowSize)
 {
     ASSERT_EQ(m_NullContext->m_BaseContext.m_Width, dmGraphics::GetWidth(m_Context));
@@ -1375,6 +1417,49 @@ TEST_F(dmGraphicsTest, TestComputeProgram)
     ASSERT_EQ(dmGraphics::TYPE_FLOAT_VEC4, my_uniform->m_Type);
 
     dmGraphics::DeleteProgram(m_Context, program);
+}
+
+// Verifies ordinary shaders reach the backend even above a conservative storage
+// limit, preserving DX12 shaders whose read-only buffers use the larger SRV budget.
+TEST_F(dmGraphicsTest, OrdinaryReadOnlyStorageBuffers)
+{
+    dmGraphics::GraphicsContext* graphics = (dmGraphics::GraphicsContext*)m_Context;
+    uint32_t previous_limit = graphics->m_Limits.m_MaxStorageBuffersPerStage;
+    graphics->m_Limits.m_MaxStorageBuffersPerStage = 8;
+    dmGraphics::ShaderDescBuilder shader;
+    shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    shader.AddTypeMember("value", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    dmGraphics::ShaderDesc::ResourceBinding storage[9] = {};
+    const char* names[] = { "data0", "data1", "data2", "data3", "data4", "data5", "data6", "data7", "data8" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(storage); ++i)
+    {
+        storage[i].m_Name = names[i];
+        storage[i].m_NameHash = dmHashString64(names[i]);
+        storage[i].m_Binding = i;
+        storage[i].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_VERTEX;
+        storage[i].m_ResourceAccessFlags = dmGraphics::SHADER_RESOURCE_ACCESS_READ;
+        storage[i].m_Type.m_UseTypeIndex = true;
+        storage[i].m_Type.m_Type.m_TypeIndex = 0;
+        storage[i].m_Bindinginfo.m_BlockSize = 16;
+    }
+
+    shader.Get()->m_Reflection.m_StorageBuffers.m_Data = storage;
+    shader.Get()->m_Reflection.m_StorageBuffers.m_Count = DM_ARRAY_SIZE(storage);
+    for (uint32_t mode = 0; mode < 2; ++mode)
+    {
+        char error[512] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(m_Context, shader.Get(), mode ? 0 : error, mode ? 0 : sizeof(error));
+        ASSERT_NE((dmGraphics::HProgram)0, program);
+        ASSERT_EQ(9u, ((dmGraphics::Program*)program)->m_ShaderMeta.m_StorageBuffers.Size());
+        dmGraphics::DeleteProgram(m_Context, program);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(storage); ++i)
+        {
+            storage[i].m_StageFlags |= dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
+        }
+    }
+
+    graphics->m_Limits.m_MaxStorageBuffersPerStage = previous_limit;
 }
 
 // Storage buffers remain bindable resources, but their type indices must not appear as settable uniforms.

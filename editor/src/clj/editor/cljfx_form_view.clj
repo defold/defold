@@ -31,6 +31,7 @@
             [cljfx.fx.separator :as fx.separator]
             [cljfx.fx.split-pane :as fx.split-pane]
             [cljfx.fx.stack-pane :as fx.stack-pane]
+            [cljfx.fx.table-cell :as fx.table-cell]
             [cljfx.fx.table-column :as fx.table-column]
             [cljfx.fx.table-view :as fx.table-view]
             [cljfx.fx.text-field :as fx.text-field]
@@ -63,15 +64,20 @@
             [editor.workspace :as workspace]
             [internal.util :as util]
             [util.coll :as coll]
+            [util.defonce :as defonce]
             [util.eduction :as e]
             [util.fn :as fn]
             [util.text-util :as text-util])
   (:import [com.defold.control DefoldStringConverter]
            [java.io File]
+           [java.util Comparator]
+           [javafx.collections FXCollections]
+           [javafx.collections.transformation SortedList]
            [javafx.event Event]
            [javafx.scene Node]
-           [javafx.scene.control Cell ComboBox ListView ListView$EditEvent TableColumn TableColumn$CellEditEvent TableView TableView$ResizeFeatures]
-           [javafx.scene.input KeyCode KeyEvent MouseEvent]
+           [javafx.scene.control Cell ComboBox ListView ListView$EditEvent TableColumn TableColumn$CellEditEvent TableView TableView$ResizeFeatures TextField]
+           [javafx.scene.control.skin TableColumnHeader]
+           [javafx.scene.input KeyCode KeyEvent MouseButton MouseEvent]
            [javafx.scene.layout GridPane]
            [javafx.scene.paint Color]
            [javafx.util Callback]))
@@ -88,18 +94,14 @@
 (def ^:private choicebox-field-width 200)
 (def ^:private large-field-width 1000)
 
-(g/defnk produce-form-view [renderer form-data ui-state]
-  (renderer {:form-data form-data
-             :ui-state ui-state})
-  nil)
-
 (g/defnode CljfxFormView
   (inherits view/WorkbenchView)
+  (output displayed-node-properties g/Any (g/constantly nil))
   (input form-data g/Any :substitute {})
   (property ui-state g/Any (default {:filter-term ""}))
-  (property renderer g/Any)
-  (output sidebar-panes g/Any (g/constantly [:outline-pane]))
-  (output form-view g/Any :cached produce-form-view))
+  (output form-state g/Any :cached (g/fnk [form-data ui-state]
+                                     {:form-data form-data
+                                      :ui-state ui-state})))
 
 (node-types/register-node-type-name! CljfxFormView "form")
 
@@ -208,19 +210,14 @@
   - `:on-cancel` - a map event that will get notification if user cancels edit"
   :type)
 
-(def ^:private ext-with-key-pressed-props
-  (fx/make-ext-with-props
-    {:on-filter-key-pressed (fxui/make-event-filter-prop KeyEvent/KEY_PRESSED)
-     :on-key-pressed (fxui/make-event-handler-prop KeyEvent/KEY_PRESSED)}))
-
 (defmethod handle-event :cancel-on-escape [{:keys [on-cancel ^KeyEvent fx/event]}]
   (when (= KeyCode/ESCAPE (.getCode event))
     {:dispatch (assoc on-cancel :fx/event event)}))
 
 (defn- wrap-cancel-on-escape [desc on-cancel]
-  {:fx/type ext-with-key-pressed-props
-   :props {:on-filter-key-pressed {:event-type :cancel-on-escape
-                                   :on-cancel on-cancel}}
+  {:fx/type fxui/ext-with-extra-props
+   :props {fxui/prop-filter-key-pressed {:event-type :cancel-on-escape
+                                         :on-cancel on-cancel}}
    :desc desc})
 
 (defn- default-cell-input-view [field]
@@ -375,10 +372,10 @@
         {:dispatch (assoc on-commit :fx/event value)}))))
 
 (defn- wrap-commit-on-enter [desc on-commit state-path]
-  {:fx/type ext-with-key-pressed-props
-   :props {:on-key-pressed {:event-type :commit-on-enter
-                            :on-commit on-commit
-                            :state-path state-path}}
+  {:fx/type fxui/ext-with-extra-props
+   :props {fxui/prop-handler-key-pressed {:event-type :commit-on-enter
+                                          :on-commit on-commit
+                                          :state-path state-path}}
    :desc desc})
 
 (defmethod cell-input-view :vec4 [{:keys [on-cancel
@@ -973,7 +970,7 @@
                                                       column-path
                                                       ui-state
                                                       state-path]}]
-  (let [index (.getRow (.getTablePosition event))]
+  (let [index (.getRowValue event)]
     {:set-ui-state (update-in ui-state
                               (conj state-path :edit)
                               (fn [edit]
@@ -1053,6 +1050,39 @@
 (defmethod handle-event :table-select [{:keys [ui-state state-path fx/event]}]
   {:set-ui-state (assoc-in ui-state (conj state-path :selected-indices) event)})
 
+(def ^:private prop-table-indices
+  ;; The table owns a sorted view of the source indices. Cell edits leave the
+  ;; items intact, and clearing the sort restores the source order.
+  (fx/make-prop
+    (fx.mutator/observable-list
+      (fn table-source-indices [^TableView table]
+        (let [items (.getItems table)]
+          (if (instance? SortedList items)
+            (.getSource ^SortedList items)
+            (let [source (FXCollections/observableArrayList)
+                  sorted-items (SortedList. source)]
+              (.bind (.comparatorProperty sorted-items) (.comparatorProperty table))
+              (.setItems table sorted-items)
+              source)))))
+    fx.lifecycle/scalar))
+
+(def ^:private prop-on-table-mouse-pressed
+  (fxui/make-event-filter-prop MouseEvent/MOUSE_PRESSED))
+
+(defn- commit-text-before-table-sort [^MouseEvent event]
+  (when (= MouseButton/PRIMARY (.getButton event))
+    (let [^TableColumnHeader header
+          (ui/closest-node-of-type TableColumnHeader (.getTarget event))
+
+          ^TableColumn column (some-> header .getTableColumn)]
+      (when (some-> column .isSortable)
+        (let [table (.getTableView column)
+              focus-owner (.getFocusOwner (.getScene table))]
+          ;; JavaFX moves focus to the table on press and sorts on release.
+          (when (and (instance? TextField focus-owner)
+                     (identical? table (ui/closest-node-of-type TableView focus-owner)))
+            (.commitValue ^TextField focus-owner)))))))
+
 (defn- edited-table-cell-view [column
                                {:keys [value
                                        on-value-changed
@@ -1084,12 +1114,11 @@
         (cond-> (contains? edit :state)
           (assoc :state (:state edit))))))
 
-(defn- table-cell-value-factory [path [i x]]
-  [i (get-in x path)])
+(defn- table-cell-factory [{:keys [path type] :as column} rows edit index]
+  (let [edited
+        (and (= index (:index edit))
+             (= path (:path edit)))
 
-(defn- table-cell-factory [{:keys [path type] :as column} edit [i x]]
-  (let [edited (and (= i (:index edit))
-                    (= path (:path edit)))
         ref {:fx/type fx/ext-get-ref :ref [::edit (:index edit) (:path edit)]}]
     (if edited
       (-> type
@@ -1100,10 +1129,11 @@
             :resource {:style {:-fx-padding [0 2 2 0]}}
             {})
           (assoc :graphic ref))
-      (case type
-        (:integer :number) {:text (field-expression/format-number x)
-                            :alignment :center-right}
-        {:text (display-value-text column x)}))))
+      (let [cell-value (get-in (get rows index) path)]
+        (case type
+          (:integer :number) {:text (field-expression/format-number cell-value)
+                              :alignment :center-right}
+          {:text (display-value-text column cell-value)})))))
 
 (defn- get-label-text [localization-state {:keys [localization-key label title]}]
   (let [fallback (or label title)]
@@ -1123,13 +1153,30 @@
           help))
       help)))
 
-(defn- table-column [{:keys [path type] :as column}
+;; Value equality keeps the comparator stable until the displayed text changes,
+;; so renders during an edit do not trigger sorting.
+(defonce/record TableColumnComparator [sort-values]
+  Comparator
+  (compare [_ left-index right-index]
+    (.compare String/CASE_INSENSITIVE_ORDER
+              (get sort-values left-index "")
+              (get sort-values right-index ""))))
+
+(defn- table-column [{:keys [path type sortable] :as column}
                      {:keys [state state-path value on-value-changed localization-state]
                       :or {value []}}]
-  (let [{:keys [edit]} state]
+  (let [{:keys [edit]} state
+
+        comparator
+        (if-not sortable
+          TableColumn/DEFAULT_COMPARATOR
+          (->TableColumnComparator
+            (mapv (fn [row] (str (display-value-text column (get-in row path))))
+                  value)))]
     {:fx/type fx.table-column/lifecycle
      :reorderable false
-     :sortable false
+     :sortable (boolean sortable)
+     :comparator comparator
      :min-width (cond
                   (and (= :vec4 type)
                        (= path (:path edit)))
@@ -1149,8 +1196,9 @@
                       :on-value-changed on-value-changed
                       :state-path state-path}
      :text (get-label-text localization-state column)
-     :cell-value-factory (fn/partial table-cell-value-factory path)
-     :cell-factory (fn/partial table-cell-factory column (dissoc edit :value))}))
+     :cell-value-factory identity
+     :cell-factory {:fx/cell-type fx.table-cell/lifecycle
+                    :describe (fn/partial table-cell-factory column value (dissoc edit :value))}}))
 
 (def custom-table-resize-policy
   (reify Callback
@@ -1208,9 +1256,9 @@
                         [{:fx/type fxui/ext-with-advance-events
                           :desc {:fx/type fx.ext.table-view/with-selection-props
                                  :props {:selection-mode :multiple
-                                         :selected-indices (vec selected-indices)
-                                         :on-selected-indices-changed {:event-type :table-select
-                                                                       :state-path state-path}}
+                                         :selected-items (vec selected-indices)
+                                         :on-selected-items-changed {:event-type :table-select
+                                                                     :state-path state-path}}
                                  :desc {:fx/type fx.table-view/lifecycle
                                         :style-class ["table-view" "cljfx-table-view"]
                                         :editable true
@@ -1223,7 +1271,8 @@
                                         :column-resize-policy custom-table-resize-policy
                                         :columns (mapv #(table-column % field)
                                                        columns)
-                                        :items (into [] (map-indexed vector) value)
+                                        prop-table-indices (range (count value))
+                                        prop-on-table-mouse-pressed commit-text-before-table-sort
                                         :context-menu {:fx/type fx.context-menu/lifecycle
                                                        :items [{:fx/type fx.menu-item/lifecycle
                                                                 :text (localization-state add-message)
@@ -2025,8 +2074,35 @@
 
 ;; endregion
 
-(defn- form-view [{:keys [parent form-data ui-state resource-string-converter localization-state project]}]
-  (let [{:keys [sections values group-order default-section-name]} form-data
+(defn- form-error-view [{:keys [parent exception caught]}]
+  (when caught
+    (error-reporting/report-exception! exception))
+  {:fx/type fxui/ext-with-anchor-pane-props
+   :desc {:fx/type ui/ext-value :value parent}
+   :props {:children [{:fx/type fxui/scroll
+                       :id "scroll-pane"
+                       :anchor-pane/top 0
+                       :anchor-pane/right 0
+                       :anchor-pane/bottom 0
+                       :anchor-pane/left 0
+                       :content {:fx/type fxui/paragraph
+                                 :padding 12
+                                 :alignment :top-left
+                                 :color :error
+                                 :text (or (ex-message exception) (.getSimpleName (class exception)))}}]}})
+
+(ui/defc ^:private form-view
+  {:compose [{:fx/type ui/ext-with-evaluation-context}
+             {:fx/type fxui/ext-graph-value
+              :endpoint (:form-state-endpoint props)
+              :key :form-state}
+             {:fx/type fx/ext-set-env :env {:prefs (:prefs props)}}
+             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}
+             {:fx/type fxui/ext-error-boundary
+              :catch {:fx/type form-error-view :parent (:parent props)}}]}
+  [{:keys [parent form-state resource-string-converter localization-state project]}]
+  (let [{:keys [form-data ui-state]} form-state
+        {:keys [sections values group-order default-section-name]} form-data
         filter-term (:filter-term ui-state)
         annotated-sections (mapv #(annotate-section % values filter-term localization-state) sections)
         navigation (:navigation form-data true)]
@@ -2107,106 +2183,78 @@
                                                         localization-state
                                                         project)}}})]}}))
 
-(defn- wrap-force-refresh [f view-id]
-  (fn [event]
-    (f event)
-    (g/node-value view-id :form-view)))
+(defn- make-form-event-handler [view-id parent {:keys [workspace project localization]}]
+  (-> handle-event
+      (fx/wrap-co-effects
+        {:ui-state #(g/node-value view-id :ui-state)
+         :form-data #(g/node-value view-id :form-data)
+         :workspace (constantly workspace)
+         :project (constantly project)
+         :parent (constantly parent)
+         :localization (constantly localization)})
+      (fx/wrap-effects
+        {:dispatch fx/dispatch-effect
+         :set (fn set-form-value! [[path value] _]
+                (let [ops (:form-ops (g/node-value view-id :form-data))]
+                  (g/transact (form/set-value ops path value))))
+         :clear (fn clear-form-value! [path _]
+                  (let [ops (:form-ops (g/node-value view-id :form-data))]
+                    (when (form/can-clear? ops)
+                      (g/transact (form/clear-value ops path)))))
+         :set-ui-state (fn set-form-ui-state! [ui-state _event]
+                         (g/transact
+                           {:undoable false}
+                           (g/set-property view-id :ui-state ui-state)))
+         :cancel-edit (fn cancel-edit! [x _]
+                        (cond
+                          (instance? Cell x)
+                          (fx/run-later (.cancelEdit ^Cell x))
 
-(defn- create-renderer [view-id parent workspace project prefs localization]
-  (let [resource-string-converter (make-resource-string-converter workspace)]
-    (fx/create-renderer
-      :error-handler error-reporting/report-exception!
-      :opts {:fx.opt/map-event-handler
-             (-> handle-event
-                 (fx/wrap-co-effects
-                   {:ui-state #(g/node-value view-id :ui-state)
-                    :form-data #(g/node-value view-id :form-data)
-                    :workspace (constantly workspace)
-                    :project (constantly project)
-                    :parent (constantly parent)
-                    :localization (constantly localization)})
-                 (fx/wrap-effects
-                   {:dispatch fx/dispatch-effect
-                    :set (fn [[path value] _]
-                           (let [ops (:form-ops (g/node-value view-id :form-data))]
-                             (g/transact (form/set-value ops path value))))
-                    :clear (fn [path _]
-                             (let [ops (:form-ops (g/node-value view-id :form-data))]
-                               (when (form/can-clear? ops)
-                                 (g/transact (form/clear-value ops path)))))
-                    :set-ui-state (fn [ui-state _event]
-                                    (g/transact
-                                      {:undoable false}
-                                      (g/set-property view-id :ui-state ui-state)))
-                    :cancel-edit (fn [x _]
-                                   (cond
-                                     (instance? Cell x)
-                                     (fx/run-later (.cancelEdit ^Cell x))
+                          (instance? ListView x)
+                          (.edit ^ListView x -1)))
+         :open-resource (fn open-resource! [[node value] _]
+                          (ui/run-command node :file.open value))
+         :show-dialog (fn show-form-dialog! [dialog-type _]
+                        (case dialog-type
+                          :directory-not-in-project
+                          (dialogs/make-info-dialog
+                            localization
+                            {:title (localization/message "dialog.form-view.directory-not-in-project.title")
+                             :icon :icon/triangle-error
+                             :header (localization/message "dialog.form-view.directory-not-in-project.header")})
 
-                                     (instance? ListView x)
-                                     (.edit ^ListView x -1)))
-                    :open-resource (fn [[node value] _]
-                                     (ui/run-command node :file.open value))
-                    :show-dialog (fn [dialog-type _]
-                                   (case dialog-type
-                                     :directory-not-in-project
-                                     (dialogs/make-info-dialog
-                                       localization
-                                       {:title (localization/message "dialog.form-view.directory-not-in-project.title")
-                                        :icon :icon/triangle-error
-                                        :header (localization/message "dialog.form-view.directory-not-in-project.header")})
+                          :file-not-in-project
+                          (dialogs/make-info-dialog
+                            localization
+                            {:title (localization/message "dialog.form-view.file-not-in-project.title")
+                             :icon :icon/triangle-error
+                             :header (localization/message "dialog.form-view.file-not-in-project.header")})))})))
 
-                                     :file-not-in-project
-                                     (dialogs/make-info-dialog
-                                       localization
-                                       {:title (localization/message "dialog.form-view.file-not-in-project.title")
-                                        :icon :icon/triangle-error
-                                        :header (localization/message "dialog.form-view.file-not-in-project.header")})))})
-                 (wrap-force-refresh view-id))}
-
-      :middleware (comp
-                    fxui/wrap-dedupe-desc
-                    (fx/wrap-map-desc
-                      (fn [{:keys [form-data ui-state]}]
-                        {:fx/type fx/ext-set-env
-                         :env {:prefs prefs}
-                         :desc {:fx/type fx/ext-watcher
-                                :ref localization
-                                :key :localization-state
-                                :desc {:fx/type form-view
-                                       :form-data form-data
-                                       :ui-state ui-state
-                                       :parent parent
-                                       :project project
-                                       :resource-string-converter resource-string-converter}}}))))))
-
-(defn- make-form-view-node [parent resource-node workspace project prefs localization]
-  (g/make-nodes [view CljfxFormView]
-    (g/set-property view :renderer (create-renderer view parent workspace project prefs localization))
-    (g/connect resource-node :form-data view :form-data)))
-
-(defn make-form-view-node! [parent resource-node workspace project prefs localization]
+(defn- make-form-view-node! [resource-node]
   (first
     (g/tx-nodes-added
       (g/transact
         {:undoable false}
-        (make-form-view-node parent resource-node workspace project prefs localization)))))
+        (g/make-nodes [view CljfxFormView]
+          (g/connect resource-node :form-data view :form-data))))))
 
-(defn- make-form-view [parent resource-node opts]
-  (let [{:keys [workspace project prefs tab localization]} opts
-        view-id (make-form-view-node! parent resource-node workspace project prefs localization)
+(defn- make-form-view [parent resource-node {:keys [tab workspace project prefs localization] :as opts}]
+  (let [view-id (make-form-view-node! resource-node)
 
-        dispose-repaint-timer!
-        (ui/node-timer!
-          parent 30 "refresh-form-view"
-          (fn [_elapsed-time]
-            (g/node-value view-id :form-view)))]
-
-    (g/node-value view-id :form-view)
-    (ui/on-closed! tab (fn [_]
-                         (dispose-repaint-timer!)
+        component
+        (fx/create-component
+          {:fx/type form-view
+           :form-state-endpoint (g/endpoint view-id :form-state)
+           :parent parent
+           :project project
+           :prefs prefs
+           :localization localization
+           :resource-string-converter (make-resource-string-converter workspace)}
+          {:fx.opt/map-event-handler (make-form-event-handler view-id parent opts)
+           :fx.opt/error-handler error-reporting/report-exception!})]
+    (ui/on-closed! tab (fn dispose-form-view! [_]
                          ;; dispose the state to e.g. unwatch the localization
-                         ((g/node-value view-id :renderer) nil)))
+                         (fx/delete-component component)))
     view-id))
 
 (defn register-view-types [workspace]

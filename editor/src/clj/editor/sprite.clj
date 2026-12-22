@@ -14,15 +14,17 @@
 
 (ns editor.sprite
   (:require [dynamo.graph :as g]
+            [editor.buffers :as buffers]
             [editor.colors :as colors]
             [editor.defold-project :as project]
             [editor.geom :as geom]
             [editor.gl :as gl]
+            [editor.gl.attribute :as attribute]
             [editor.gl.light :as light]
             [editor.gl.pass :as pass]
+            [editor.gl.scratch :as scratch]
             [editor.gl.shader :as shader]
             [editor.gl.texture :as texture]
-            [editor.gl.vertex2 :as vtx]
             [editor.graph-util :as gu]
             [editor.graphics :as graphics]
             [editor.graphics.types :as graphics.types]
@@ -35,7 +37,6 @@
             [editor.resource-node :as resource-node]
             [editor.scene-picking :as scene-picking]
             [editor.shaders :as shaders]
-            [editor.slice9 :as slice9]
             [editor.texture-set :as texture-set]
             [editor.types :as types]
             [editor.validation :as validation]
@@ -46,7 +47,6 @@
   (:import [com.dynamo.gamesys.proto Sprite$SpriteDesc Sprite$SpriteDesc$BlendMode Sprite$SpriteDesc$SizeMode]
            [com.jogamp.opengl GL GL3]
            [editor.gl.shader ShaderLifecycle]
-           [editor.gl.vertex2 VertexBuffer]
            [editor.types AABB]
            [java.nio ByteBuffer]
            [javax.vecmath Matrix4d Point3d]))
@@ -62,77 +62,101 @@
   (subvec v4 0 3))
 
 ; Render assets
-(vtx/defvertex texture-vtx
-  (vec4 position)
-  (vec2 texcoord0)
-  (vec1 page_index))
-
-(vtx/defvertex color-vtx
-  (vec3 position)
-  (vec4 color))
-
 (def outline-shader shaders/basic-color-straight-alpha-world-space)
 
-(defn- renderable-data [renderable]
-  (let [{:keys [world-transform updatable user-data]} renderable
-        {:keys [scene-infos size-mode size slice9 vertex-attribute-bytes]} user-data
-        frame-index (get-in updatable [:state :frame] 0)
+(defn- make-frame-data [animations size-mode size slice9 frame-index]
+  (let [primary-frame (get (:frames (first animations)) frame-index)
+        slice9 (when-not (:use-geometries primary-frame) slice9)
+
+        primary-vertex-data
+        (texture-set/vertex-data primary-frame size-mode size slice9 :pivot-center)
 
         texcoord-datas
-        (if (coll/empty? scene-infos)
-          [(texture-set/vertex-data nil size-mode size slice9 :pivot-center)]
-          (mapv (fn [{:keys [animation]}]
-                  (let [animation-frame (get-in animation [:frames frame-index])]
-                    (texture-set/vertex-data animation-frame size-mode size slice9 :pivot-center)))
-                scene-infos))]
+        (coll/into-> (subvec animations 1) [primary-vertex-data]
+          (map (fn [{:keys [frames]}]
+                 (let [secondary-frame (get frames frame-index)]
+                   (texture-set/secondary-texcoord-data
+                     primary-frame
+                     primary-vertex-data
+                     secondary-frame
+                     size-mode
+                     size
+                     slice9
+                     :pivot-center)))))]
+    {:texcoord-datas texcoord-datas
+     :position-data (:position-data primary-vertex-data)
+     :line-data (:line-data primary-vertex-data)}))
 
-    (conj {:texcoord-datas texcoord-datas
-           :world-transform world-transform
-           :vertex-attribute-bytes vertex-attribute-bytes}
-          (select-keys (first texcoord-datas) [:position-data :line-data]))))
+(defn- renderable-frame-data [{:keys [updatable user-data]}]
+  (let [state (:state updatable)
+        frame (:frame state)]
+    (cond
+      (not (pos-int? frame))
+      (:initial-frame-data user-data)
 
-(defn- gen-outline-vertex [^Matrix4d wt ^Point3d pt x y cr cg cb]
-  (.set pt x y 0.0)
-  (.transform wt pt)
-  (vector-of :float (.x pt) (.y pt) (.z pt) cr cg cb 1.0))
+      ;; Playback state can survive edits to the sprite or its texture set.
+      (identical? (:geometry-version state) (:geometry-version updatable))
+      (:frame-data state)
 
-(defn- conj-outline-slice9-quad! [buf line-data ^Matrix4d world-transform tmp-point cr cg cb]
-  (let [outline-points (map (fn [[x y]]
-                              (gen-outline-vertex world-transform tmp-point x y cr cg cb))
-                            line-data)]
-    (doseq [outline-point outline-points]
-      (vtx/buf-push-floats! buf outline-point))))
+      ;; Sprites in a non-editable game object can share an updatable node ID.
+      ;; Only the frame index is shared across distinct sprite geometries.
+      :else
+      (let [{:keys [frame-index->frame-data]} updatable]
+        (frame-index->frame-data frame)))))
 
-(defn- gen-outline-vertex-buffer [renderables count]
-  (let [tmp-point (Point3d.)
-        ^VertexBuffer vbuf (->color-vtx (* count 8))
-        ^ByteBuffer buf (.buf vbuf)]
+(defn- renderable-data [renderable vertex-attribute-bytes]
+  (assoc (renderable-frame-data renderable)
+    :world-transform (:world-transform renderable)
+    :vertex-attribute-bytes vertex-attribute-bytes))
+
+(defn- conj-outline-slice9-quad!
+  [buf line-data ^Matrix4d world-transform ^Point3d tmp-point ^float/1 color-floats]
+  (doseq [[^double x ^double y] line-data]
+    (.set tmp-point x y 0.0)
+    (.transform world-transform tmp-point)
+    (buffers/push-vec3-floats! buf tmp-point)
+    (buffers/push-float-array! buf color-floats)))
+
+(defn- put-vertex-buffer!
+  ^ByteBuffer [buf vertex-description vertex-count renderable-datas]
+  (doto (scratch/prepare-vertex-buffer! buf vertex-description vertex-count)
+    (graphics/put-attribute-data! vertex-description renderable-datas)
+    (.flip)))
+
+(defn- put-outline-vertex-buffer!
+  ^ByteBuffer [buf vertex-description vertex-count renderables]
+  (let [buf (scratch/prepare-vertex-buffer! buf vertex-description vertex-count)
+        tmp-point (Point3d.)]
     (doseq [renderable renderables]
-      (let [[cr cg cb] (colors/renderable-outline-color renderable)
+      (let [color-floats (colors/renderable-outline-color-floats renderable)
             world-transform (:world-transform renderable)
-            {:keys [animation size size-mode slice9]} (:user-data renderable)
-            animation-frame-index (or (some-> renderable :updatable :state :frame) 0)
-            animation-frame (get-in animation [:frames animation-frame-index])
-            vertex-data (texture-set/vertex-data animation-frame size-mode size slice9 :pivot-center)
-            line-data (:line-data vertex-data)]
-        (conj-outline-slice9-quad! buf line-data world-transform tmp-point cr cg cb)))
-    (vtx/flip! vbuf)))
+            line-data (:line-data (renderable-frame-data renderable))]
+        (conj-outline-slice9-quad! buf line-data world-transform tmp-point color-floats)))
+    (.flip buf)))
+
+(defn- make-vertex-binding! [vertex-description put-vertices! num-vertices renderables]
+  (let [element-types
+        (graphics.types/vertex-description-element-types vertex-description)
+
+        attribute-buffer
+        (scratch/attribute-buffer!
+          element-types
+          :stream
+          put-vertices!
+          vertex-description
+          num-vertices
+          renderables)]
+    (attribute/make-interleaved-attribute-buffer-binding
+      attribute-buffer
+      (:attributes vertex-description))))
 
 ; Rendering
 
-(def id-shader shaders/selection-uniform-paged-world-space)
+(def id-shader shaders/selection-attribute-paged-world-space)
 
-(defn- quad-count [size-mode slice9]
-  (if (and (= :size-mode-manual size-mode)
-           (slice9/sliced? slice9))
-    9
-    1))
-
-(defn- count-quads [renderables]
-  (transduce (map (comp :quad-count :user-data))
-             +
-             0
-             renderables))
+(defn- selection-gpu-texture [scene-infos]
+  (or (:gpu-texture (first scene-infos))
+      @texture/white-pixel))
 
 (defn- count-vertices [renderable-datas]
   (transduce (map (comp count :position-data))
@@ -142,24 +166,47 @@
 
 (defn render-sprites [^GL3 gl render-args renderables _count]
   (let [user-data (:user-data (first renderables))
-        scene-infos (:scene-infos user-data)
-        pass (:pass render-args)
-        {:keys [blend-mode material-attribute-infos shader]} user-data
-        shader-attribute-reflection-infos (shader/attribute-reflection-infos shader)
-        combined-attribute-infos (graphics/combined-attribute-infos shader-attribute-reflection-infos material-attribute-infos :coordinate-space-world)
-        has-semantic-type-world-matrix (some #(= :semantic-type-world-matrix (:semantic-type %)) combined-attribute-infos)
-        has-semantic-type-normal-matrix (some #(= :semantic-type-normal-matrix (:semantic-type %)) combined-attribute-infos)
-        renderable-datas (mapv (fn [renderable]
-                                 (cond-> (renderable-data renderable)
-                                   has-semantic-type-world-matrix (assoc :has-semantic-type-world-matrix true)
-                                   has-semantic-type-normal-matrix (assoc :has-semantic-type-normal-matrix true)))
-                               renderables)
-        num-vertices (count-vertices renderable-datas)]
-    (condp = pass
+        scene-infos (:scene-infos user-data)]
+    (condp = (:pass render-args)
       pass/transparent
-      (let [vertex-description (graphics.types/make-vertex-description combined-attribute-infos)
-            vbuf (graphics/put-attributes! (vtx/make-vertex-buffer vertex-description :dynamic num-vertices) renderable-datas)
-            vertex-binding (vtx/use-with ::sprite-trans vbuf shader)]
+      (let [{:keys [blend-mode material-attribute-infos shader]} user-data
+
+            shader-attribute-reflection-infos
+            (shader/attribute-reflection-infos shader)
+
+            combined-attribute-infos
+            (graphics/combined-attribute-infos
+              shader-attribute-reflection-infos
+              material-attribute-infos
+              :coordinate-space-world)
+
+            has-semantic-type-world-matrix
+            (coll/any? #(= :semantic-type-world-matrix (:semantic-type %))
+                       combined-attribute-infos)
+
+            has-semantic-type-normal-matrix
+            (coll/any? #(= :semantic-type-normal-matrix (:semantic-type %))
+                       combined-attribute-infos)
+
+            renderable-datas
+            (coll/into-> renderables []
+              (map (fn [renderable]
+                     (let [vertex-attribute-bytes
+                           (get-in renderable [:user-data :vertex-attribute-bytes])]
+                       (cond-> (renderable-data renderable vertex-attribute-bytes)
+                         has-semantic-type-world-matrix
+                         (assoc :has-semantic-type-world-matrix true)
+
+                         has-semantic-type-normal-matrix
+                         (assoc :has-semantic-type-normal-matrix true))))))
+
+            num-vertices (count-vertices renderable-datas)
+
+            vertex-description
+            (graphics.types/make-vertex-description combined-attribute-infos)
+
+            vertex-binding
+            (make-vertex-binding! vertex-description put-vertex-buffer! num-vertices renderable-datas)]
         (gl/with-gl-bindings gl render-args [shader vertex-binding]
           (doseq [{:keys [gpu-texture sampler]} scene-infos]
             (gl/bind gl gpu-texture render-args)
@@ -172,19 +219,37 @@
             (gl/unbind gl gpu-texture render-args))))
 
       pass/selection
-      (let [vbuf (graphics/put-attributes! (->texture-vtx num-vertices) renderable-datas)
-            vertex-binding (vtx/use-with ::sprite-selection vbuf id-shader)
-            gpu-texture (:gpu-texture (first scene-infos))]
-        (gl/with-gl-bindings gl (assoc render-args :id-color (scene-picking/renderable-picking-id-uniform (first renderables))) [id-shader vertex-binding gpu-texture]
+      (let [renderable-datas
+            (coll/into-> renderables []
+              (map (fn [{:keys [picking-id] :as renderable}]
+                     (let [vertex-attribute-bytes
+                           {:id-color (scene-picking/picking-id->rgba-bytes picking-id)}]
+                       (renderable-data renderable vertex-attribute-bytes)))))
+
+            num-vertices (count-vertices renderable-datas)
+            gpu-texture (selection-gpu-texture scene-infos)
+            vertex-description (shaders/vertex-description id-shader)
+
+            vertex-binding
+            (make-vertex-binding! vertex-description put-vertex-buffer! num-vertices renderable-datas)]
+        (gl/with-gl-bindings gl render-args [id-shader vertex-binding gpu-texture]
           (shader/set-samplers-by-index id-shader gl 0 (:texture-units gpu-texture))
           (gl/gl-draw-arrays gl GL/GL_TRIANGLES 0 num-vertices))))))
 
 (defn- render-sprite-outlines [^GL3 gl render-args renderables _count]
   (assert (= pass/outline (:pass render-args)))
-  (let [num-quads (count-quads renderables)
-        outline-vertex-binding (vtx/use-with ::sprite-outline (gen-outline-vertex-buffer renderables num-quads) outline-shader)]
-    (gl/with-gl-bindings gl render-args [outline-shader outline-vertex-binding]
-      (gl/gl-draw-arrays gl GL/GL_LINES 0 (* num-quads 8)))))
+  (let [num-vertices
+        (transduce (map (comp count :line-data renderable-frame-data))
+                   +
+                   0
+                   renderables)
+
+        vertex-description (shaders/vertex-description outline-shader)
+
+        vertex-binding
+        (make-vertex-binding! vertex-description put-outline-vertex-buffer! num-vertices renderables)]
+    (gl/with-gl-bindings gl render-args [outline-shader vertex-binding]
+      (gl/gl-draw-arrays gl GL/GL_LINES 0 num-vertices))))
 
 ; Node defs
 
@@ -201,40 +266,87 @@
     :attributes (graphics/vertex-attribute-overrides->save-values vertex-attribute-overrides material-attribute-infos)
     :textures (mapv #(update % :texture resource/proj-path) textures)))
 
+(defn- make-sprite-updatable [node-id animations size-mode size slice9 initial-frame-data]
+  (let [animation (first animations)
+        frame-count (count (:frames animation))]
+    (when (< 1 frame-count)
+      ;; The graph compares playback states by value. A fresh token keeps a
+      ;; paused state in sync even when an edit produces equal geometry.
+      (let [geometry-version (Object.)]
+        {:node-id node-id
+         :name "Sprite"
+         :geometry-version geometry-version
+
+         ;; Reuse the receiving sprite's geometry across passes and redraws.
+         :frame-index->frame-data
+         (fn/memoize
+           {:limit 1}
+           (fn frame-index->frame-data [frame-index]
+             (if (< frame-index frame-count)
+               (make-frame-data animations size-mode size slice9 frame-index)
+               initial-frame-data)))
+
+         :initial-state {:t 0 :frame 0}
+
+         :update-fn
+         (fn update-sprite [state {:keys [dt]}]
+           (let [new-state (texture-set/step-animation state dt animation)
+                 frame (:frame new-state)
+                 frame (if (< frame frame-count) frame 0)
+
+                 frame-data
+                 (cond
+                   (zero? frame)
+                   initial-frame-data
+
+                   (and (= frame (:frame state))
+                        (identical? geometry-version (:geometry-version state)))
+                   (:frame-data state)
+
+                   :else
+                   (make-frame-data animations size-mode size slice9 frame))]
+             (assoc new-state
+               :frame frame
+               :geometry-version geometry-version
+               :frame-data frame-data)))}))))
+
 (g/defnk produce-scene
   [_node-id aabb material-shader scene-infos blend-mode size-mode size slice9 material-attribute-infos vertex-attribute-bytes]
-  (let [first-animation (:animation (first scene-infos))]
+  (let [animations
+        (if (coll/empty? scene-infos)
+          [nil]
+          (mapv :animation scene-infos))
+
+        initial-frame-data (make-frame-data animations size-mode size slice9 0)
+
+        updatable
+        (make-sprite-updatable _node-id animations size-mode size slice9 initial-frame-data)]
     (cond-> {:node-id _node-id
              :aabb aabb
              :renderable {:render-fn render-sprites
                           :batch-key [(mapv :gpu-texture scene-infos) blend-mode material-shader]
-                          :select-batch-key _node-id
+                          :select-batch-key (selection-gpu-texture scene-infos)
                           :tags #{:sprite}
                           :user-data {:shader material-shader
                                       :scene-infos scene-infos
                                       :material-attribute-infos material-attribute-infos
                                       :vertex-attribute-bytes vertex-attribute-bytes
                                       :blend-mode blend-mode
-                                      :size-mode size-mode
-                                      :size size
-                                      :slice9 slice9
-                                      :quad-count (quad-count size-mode slice9)}
+                                      :initial-frame-data initial-frame-data}
                           :passes [pass/transparent pass/selection]}
              :children [{:node-id _node-id
                          :aabb aabb
                          :renderable {:render-fn render-sprite-outlines
                                       :batch-key [outline-shader]
                                       :tags #{:sprite :outline}
-                                      :select-batch-key _node-id
-                                      :user-data {:animation first-animation
-                                                  :size-mode size-mode
-                                                  :size size
-                                                  :slice9 slice9
-                                                  :quad-count (quad-count size-mode slice9)}
+                                      :user-data {:initial-frame-data initial-frame-data}
                                       :passes [pass/outline]}}]}
 
-      (< 1 (count (:frames first-animation)))
-      (assoc :updatable (texture-set/make-animation-updatable _node-id "Sprite" first-animation)))))
+      updatable
+      (assoc :updatable updatable)
+
+      updatable
+      (assoc-in [:children 0 :updatable] updatable))))
 
 (def ^:private material-message (properties/label-message :material))
 (def ^:private default-animation-message (properties/label-message :sprite :default-animation))
@@ -447,23 +559,37 @@
           texture-binding-name-index)))
 
 (g/defnk produce-scene-infos [scene-infos default-animation material-samplers default-tex-params]
-  (let [infos (util/detect-renames-and-update-all
-                scene-infos :sampler
-                material-samplers :name
-                (fn [scene-info maybe-material-sampler]
-                  (let [scene-info (assoc scene-info :animation (get (:anim-data scene-info) default-animation))]
-                    (if maybe-material-sampler
-                      (-> scene-info
-                          (assoc :sampler (:name maybe-material-sampler))
-                          (update :gpu-texture texture/set-params (material/sampler->tex-params maybe-material-sampler default-tex-params)))
-                      (update scene-info :gpu-texture texture/set-params default-tex-params)))))
-        infos (filterv :animation infos)]
+  (let [scene-infos
+        (util/detect-renames-and-update-all
+          scene-infos :sampler
+          material-samplers :name
+          (fn [{:keys [anim-data] :as scene-info} maybe-material-sampler]
+            (let [animation (get anim-data default-animation)
+                  scene-info (assoc scene-info :animation animation)]
+              (if maybe-material-sampler
+                (-> scene-info
+                    (assoc :sampler (:name maybe-material-sampler))
+                    (update :gpu-texture
+                            texture/set-params
+                            (material/sampler->tex-params maybe-material-sampler
+                                                          default-tex-params)))
+                (update scene-info :gpu-texture texture/set-params default-tex-params)))))
+
+        primary-animation (:animation (first scene-infos))
+
+        ;; Keep the sampler's slot when its atlas lacks the selected animation.
+        scene-infos
+        (coll/into-> scene-infos []
+          (filter (fn [info]
+                    (or (:animation info)
+                        (and primary-animation
+                             (:gpu-texture info))))))]
     (reduce
       (fn [acc i]
         (let [start-texture-unit (-> (acc (dec i)) :gpu-texture :texture-units peek inc)]
           (update-in acc [i :gpu-texture] texture/set-base-unit start-texture-unit)))
-      infos
-      (range 1 (count infos)))))
+      scene-infos
+      (range 1 (count scene-infos)))))
 
 (g/defnode SpriteNode
   (inherits resource-node/ResourceNode)

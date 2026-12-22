@@ -24,6 +24,7 @@ namespace dmSound
     using namespace dmVMath;
 
     dmArray<SoundInstance*>* g_Instances = 0x0;
+    static uint32_t g_PlayCounter;
 
     struct SoundData
     {
@@ -51,6 +52,7 @@ namespace dmSound
     {
         g_Instances = new dmArray<SoundInstance*>();
         g_Instances->SetCapacity(128);
+        g_PlayCounter = 0;
 
         return RESULT_OK;
     }
@@ -250,7 +252,12 @@ namespace dmSound
 
     uint32_t GetAndIncreasePlayCounter()
     {
-        return 0;
+        if (g_PlayCounter == INVALID_PLAY_ID)
+        {
+            g_PlayCounter = 0;
+        }
+
+        return g_PlayCounter++;
     }
 
     bool IsPlaying(HSoundInstance sound_instance)

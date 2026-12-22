@@ -122,8 +122,6 @@
                   (let [project (test-util/setup-project! workspace)
                         prefs (test-util/make-test-prefs)
                         menu-bar (MenuBar.)
-                        right-split (SplitPane.)
-                        tool-tab-pane (TabPane.)
 
                         editor-tabs-split
                         (doto (SplitPane.)
@@ -139,7 +137,7 @@
 
                         root
                         (doto (VBox.)
-                          (ui/children! [menu-bar editor-tabs-split right-split tool-tab-pane quick-help-box quick-help-items]))
+                          (ui/children! [menu-bar editor-tabs-split quick-help-box quick-help-items]))
 
                         scene (Scene. root)
 
@@ -149,8 +147,8 @@
 
                         _ (.applyCss root)
 
-                        [app-view _timer]
-                        (app-view/make-app-view project stage menu-bar editor-tabs-split right-split tool-tab-pane prefs test-util/localization)
+                        [app-view]
+                        (app-view/make-app-view project stage menu-bar editor-tabs-split prefs test-util/localization)
 
                         scene-visibility (scene-visibility/make-scene-visibility-node! prefs app-view)]
 

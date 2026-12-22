@@ -55,8 +55,7 @@ public class ZipPublisher extends Publisher {
         this.project = project;
     }
 
-    public void setFilename(String filename)
-    {
+    public void setFilename(String filename) {
         this.filename = filename;
     }
 
@@ -85,8 +84,7 @@ public class ZipPublisher extends Publisher {
                 }
             }
             this.destZipFile = new File(settings.getZipFilepath(), destZipName);
-            if (!destZipFile.isAbsolute())
-            {
+            if (!destZipFile.isAbsolute()) {
                 File cwd = new File(this.projectRoot);
                 this.destZipFile = new File(cwd, this.destZipFile.getPath());
             }
@@ -118,8 +116,7 @@ public class ZipPublisher extends Publisher {
             // move resource pack to destination
             Files.move(this.tempZipFile.toPath(), this.destZipFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
             logger.info("Wrote '%s'", this.destZipFile);
-        }
-        catch (Exception exception) {
+        } catch (Exception exception) {
             throw new CompileExceptionError("Unable to create zip archive for liveupdate resources: " + exception.getMessage(), exception);
         }
     }

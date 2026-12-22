@@ -1,5 +1,4 @@
 @use "sass:string";
-@mixin font-size-default { -fx-font-size: 110%; }
 @mixin font-default { -fx-font-family: $default-font; }
 @mixin text-fill-text-color { -fx-text-fill: -df-text; }
 @mixin spacing-smaller { -fx-spacing: $spacing-smaller;}
@@ -17,7 +16,6 @@
 // label
 
 .label {
-  @include font-size-default();
   @include font-default();
   @include text-fill-text-color();
 }
@@ -29,7 +27,6 @@
 // button
 
 .button {
-  @include font-size-default();
   @include font-default();
   -fx-border-radius: 2px;
   -fx-background-radius: 2px;
@@ -157,7 +154,6 @@
 
 @mixin text-input-defaults() {
   @include font-default();
-  @include font-size-default();
   -fx-highlight-fill: -df-component-light;
   -fx-text-fill: -df-text-selected;
   -fx-prompt-text-fill: -df-component-light;
@@ -316,7 +312,6 @@
 }
 
 .hyperlink {
-  @include font-size-default();
   @include font-default();
   -fx-text-fill: -df-defold-blue-light;
   -fx-border-width: 0;
@@ -331,7 +326,6 @@
 }
 
 Text {
-  @include font-size-default();
   @include font-default();
   -fx-fill: -df-text;
 }
@@ -395,7 +389,6 @@ Text {
   }
 }
 .list-cell {
-  @include font-size-default();
   @include font-default();
   @include text-fill-text-color();
   -fx-background-color: transparent;

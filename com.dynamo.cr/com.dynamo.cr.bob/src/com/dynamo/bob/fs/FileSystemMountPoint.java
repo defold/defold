@@ -161,6 +161,5 @@ public class FileSystemMountPoint implements IMountPoint {
 
         @Override
         public boolean isMinifyPath() { return resource.isMinifyPath(); }
-
     }
 }

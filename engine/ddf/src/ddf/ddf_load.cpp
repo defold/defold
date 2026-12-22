@@ -95,8 +95,11 @@ namespace dmDDF
             }
             else if (f->m_Type == TYPE_MESSAGE)
             {
-                Message sub_message = message->SubMessage(f);
-                DoLoadDefaultMessage(load_context, f->m_MessageDescriptor, &sub_message);
+                if (f->m_FullyDefinedType)
+                {
+                    Message sub_message = message->SubMessage(f);
+                    DoLoadDefaultMessage(load_context, f->m_MessageDescriptor, &sub_message);
+                }
             }
             else if (f->m_DefaultValue)
             {
@@ -214,7 +217,7 @@ namespace dmDDF
             }
         }
 
-        // Check for missing required fields
+        // Check for missing fields and finalize repeated arrays.
         for (int i = 0; i < desc->m_FieldCount; ++i)
         {
             const FieldDescriptor* f = &desc->m_Fields[i];
@@ -231,6 +234,11 @@ namespace dmDDF
             else if (f->m_Label == LABEL_OPTIONAL && read_fields[i] == 0)
             {
                 DoLoadDefaultField(load_context, f, message);
+            }
+            else if (f->m_Label == LABEL_REPEATED && (load_context->GetOptions() & OPTION_OFFSET_POINTERS))
+            {
+                // Keep the array address until all elements have been read.
+                message->StoreRepeatedOffset(load_context, f);
             }
         }
 

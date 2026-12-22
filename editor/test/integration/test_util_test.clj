@@ -21,6 +21,7 @@
             [editor.defold-project :as project]
             [editor.game-object :as game-object]
             [editor.lsp :as lsp]
+            [editor.prefs :as prefs]
             [editor.properties :as properties]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
@@ -29,7 +30,8 @@
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
             [support.test-support :as test-support])
-  (:import [java.nio.file Files]))
+  (:import [java.nio.file Files]
+           [javafx.scene.layout AnchorPane]))
 
 ;; A fixture running on the FX thread must publish a worker's queued commit
 ;; before it checks for leaked evaluation contexts and returns to its caller.
@@ -66,6 +68,32 @@
       (is (zero? (Files/size (.toPath (io/file project-path "nested/empty.bin")))))
       (is (= "temporary" (:name (g/node-value (test-util/resource-node project "/test.collection") :save-value))))
       (is (= "-- saved lines\nreturn {}\n" (slurp (io/file project-path "lines.script")))))))
+
+;; Closing a form must remove its graph connections on every open/close cycle.
+(deftest open-form-releases-view-test
+  (test-util/with-loaded-project
+    (let [node (test-util/resource-node project "/game.project")
+
+          form-connections
+          (fn form-connections [] (set (g/outputs (g/now) node :form-data)))
+
+          original (form-connections)]
+      (dotimes [_ 2]
+        (with-open [_ (test-util/open-form! workspace project (AnchorPane.) node)]
+          (is (= (inc (count original)) (count (form-connections)))))
+        (is (= original (form-connections)))))))
+
+;; A fresh preferences handle must not inherit global or project settings
+;; written by another test in the same process.
+(deftest make-test-prefs-isolates-both-scopes
+  (let [original (test-util/make-test-prefs)]
+    (prefs/set! original [:window :hidden-panes] #{:bottom})
+    (prefs/set! original [:bundle :open-output-directory] false)
+    (let [fresh (test-util/make-test-prefs)]
+      (is (= #{} (prefs/get fresh [:window :hidden-panes])))
+      (is (true? (prefs/get fresh [:bundle :open-output-directory])))
+      (is (= #{:bottom} (prefs/get original [:window :hidden-panes])))
+      (is (false? (prefs/get original [:bundle :open-output-directory]))))))
 
 (deftest number-type-preserving?-test
   (let [number-type-preserving? ; Silence inner assertions since we'll be triggering failures.

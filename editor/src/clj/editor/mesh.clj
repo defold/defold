@@ -343,7 +343,6 @@
                     :tags #{:model}
                     :batch-key (when (= :vertex-space-world vertex-space)
                                  [attribute-infos shader gpu-textures])
-                    :select-batch-key _node-id
                     :user-data {:array-streams array-streams
                                 :vertex-attributes attribute-infos
                                 :vertex-count vertex-count
