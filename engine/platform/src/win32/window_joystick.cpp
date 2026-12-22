@@ -348,6 +348,7 @@ namespace dmPlatform
         uint32_t m_Total;
         uint32_t m_XInput;
         uint16_t m_Provisional;
+        uint16_t m_Enumerated;
         uint8_t  m_HasPathless : 1;
         uint8_t  m_Incomplete : 1;
         uint8_t  m_CanOpen : 1;
@@ -496,6 +497,7 @@ namespace dmPlatform
             const Win32Joystick& device = joysticks.m_Devices[i];
             if (device.m_Direct && IsEqualGUID(device.m_Instance, instance->guidInstance))
             {
+                model.m_Enumerated |= 1U << i;
                 return DIENUM_CONTINUE;
             }
         }
@@ -503,14 +505,15 @@ namespace dmPlatform
         int32_t slot = FreeIndex();
         if (slot < 0)
         {
-            scan.m_Complete = false;
+            // Keep counting other models. A confirmed alias can free a slot for this pad.
+            model.m_Incomplete = true;
             // Reserve a scan for the next free slot even during a burst of device changes.
             if (!joysticks.m_EnumerationRetries)
             {
                 joysticks.m_EnumerationRetries = 1;
             }
 
-            return DIENUM_STOP;
+            return DIENUM_CONTINUE;
         }
 
         uint8_t limit = ResolveDirectInput(scan, model, *instance, slot);
@@ -518,14 +521,22 @@ namespace dmPlatform
         return DIENUM_CONTINUE;
     }
 
+    // Allow one more lookup if the last scheduled check was inconclusive.
+    // A persistently unavailable driver must not keep discovery running forever.
+    static void RetryInterfaceLookup(Win32Joystick& device)
+    {
+        if (!device.m_InterfaceRetries && !device.m_RetriedLookup)
+        {
+            device.m_InterfaceRetries = 1;
+            device.m_RetriedLookup = true;
+        }
+    }
+
     static void CheckRawInterfaces(DirectInputModel& model, bool complete)
     {
         Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
-        Win32RawInputInterfaces raw;
-        if (!Win32GetRawInputInterfaces(model.m_Product, &raw))
-        {
-            return;
-        }
+        Win32RawInputInterfaces raw = {};
+        const bool available = Win32GetRawInputInterfaces(model.m_Product, &raw);
 
         // A confirmed XUSB interface may have no Raw Input counterpart. Never assign
         // an unaccounted XInput interface to a particular DirectInput instance.
@@ -543,20 +554,32 @@ namespace dmPlatform
 
         // Some legacy HID drivers do not expose a Raw Input collection at all.
         const bool legacy = !users && !unknown_user && !raw.m_XInput && !raw.m_DirectInput;
-        model.m_CanOpen = legacy || (users <= model.m_XInput && raw.m_XInput <= model.m_XInput &&
-                                     raw.m_DirectInput >= model.m_Total - model.m_XInput);
+        model.m_CanOpen = available && (legacy || (users <= model.m_XInput && raw.m_XInput <= model.m_XInput &&
+                                                   raw.m_DirectInput >= model.m_Total - model.m_XInput));
 
-        // An earlier partial list may have exposed only another controller's Raw Input handle.
-        // Reconsider open devices with the same evidence as new ones, never by handle or order.
-        if (complete && !model.m_Incomplete && !model.m_CanOpen && raw.m_XInput &&
-            model.m_Total >= raw.m_XInput + raw.m_DirectInput)
+        // Only retire an open slot when both lists account for it. A partial list
+        // may have exposed only another controller's Raw Input handle.
+        const bool partial = !available || model.m_Incomplete || (model.m_Provisional & ~model.m_Enumerated) ||
+                             model.m_Total < raw.m_XInput + raw.m_DirectInput;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(joysticks.m_Devices); ++i)
         {
-            for (unsigned i = 0; i < DM_ARRAY_SIZE(joysticks.m_Devices); ++i)
+            if (!(model.m_Provisional & (1U << i)))
             {
-                if (model.m_Provisional & (1U << i))
-                {
-                    Disconnect(i, true);
-                }
+                continue;
+            }
+
+            if (!complete)
+            {
+                // Include the provisional slot in the enumeration recovery scans.
+                joysticks.m_Devices[i].m_InterfaceRetries = ENUMERATION_RETRIES;
+            }
+            else if (partial)
+            {
+                RetryInterfaceLookup(joysticks.m_Devices[i]);
+            }
+            else if (!model.m_CanOpen && raw.m_XInput)
+            {
+                Disconnect(i, true);
             }
         }
     }
@@ -650,9 +673,11 @@ namespace dmPlatform
         }
     }
 
-    void Win32JoysticksChanged()
+    void Win32JoysticksChanged(bool arrival)
     {
-        g_Win32.m_Joysticks.m_Rescan = true;
+        Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
+        joysticks.m_Rescan = true;
+        joysticks.m_Arrival |= arrival;
     }
 
     static void InitJoysticks()
@@ -673,7 +698,7 @@ namespace dmPlatform
         }
 
         Win32OpenJoystickDrivers(instance, &joysticks.m_Drivers);
-        Win32JoysticksChanged();
+        Win32JoysticksChanged(false);
     }
 
     static int32_t FindXInputSlot(DWORD user)
@@ -712,9 +737,18 @@ namespace dmPlatform
             }
 
             device.m_InterfaceRetries = all ? ENUMERATION_RETRIES : device.m_InterfaceRetries - 1;
+            if (all)
+            {
+                device.m_RetriedLookup = false;
+            }
+
             if (type == JOYSTICK_INTERFACE_XINPUT)
             {
                 Disconnect(i, true);
+            }
+            else if (type == JOYSTICK_INTERFACE_UNKNOWN || type == JOYSTICK_INTERFACE_STARTING)
+            {
+                RetryInterfaceLookup(device);
             }
         }
 
@@ -874,7 +908,9 @@ namespace dmPlatform
 
         Win32JoystickDispatch dispatch;
         const bool rescan = joysticks.m_Rescan;
+        const bool arrival = joysticks.m_Arrival;
         joysticks.m_Rescan = false;
+        joysticks.m_Arrival = false;
         for (unsigned i = 0; i < DM_ARRAY_SIZE(joysticks.m_Devices); ++i)
         {
             if (joysticks.m_Devices[i].m_Connected)
@@ -893,6 +929,13 @@ namespace dmPlatform
             if (!pending || elapsed)
             {
                 joysticks.m_LastScan = now_ms;
+            }
+
+            // The first list after an arrival can succeed before the pad is ready.
+            // An older deadline can fall on this frame or the next. Keep it and a later check.
+            if (arrival && joysticks.m_Drivers.m_Direct)
+            {
+                joysticks.m_EnumerationRetries = pending ? ENUMERATION_RETRIES : 1;
             }
 
             DiscoverJoysticks(rescan, pending && elapsed);

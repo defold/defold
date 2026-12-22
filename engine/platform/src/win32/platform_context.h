@@ -53,6 +53,7 @@ namespace dmPlatform
         uint8_t               m_RetryIdentity : 1;
         uint8_t               m_IsHid : 1;
         uint8_t               m_InterfaceRetries : 2;
+        uint8_t               m_RetriedLookup : 1;
     };
 
     struct Win32DirectInputRetry
@@ -74,6 +75,7 @@ namespace dmPlatform
         uint8_t                   m_EnumerationRetries;
         uint8_t                   m_Initialized : 1;
         uint8_t                   m_Rescan : 1;
+        uint8_t                   m_Arrival : 1;
     };
 
     // Window callbacks and the hidden device listener share the lifetime of the window list.

@@ -16,6 +16,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include "../win32/window_win32.h"
+#include <dbt.h>
 
 struct Win32Joystick : public jc_test_base_class
 {
@@ -514,7 +515,7 @@ TEST_F(Win32Joystick, RetryVacantIndexAfterDiscovery)
     g_Mock.m_Connected[0] = true;
     g_Mock.m_StateResult[0] = ERROR_DEVICE_NOT_CONNECTED;
     g_Mock.m_XInputReads[0] = 0;
-    dmPlatform::Win32JoysticksChanged();
+    dmPlatform::Win32JoysticksChanged(false);
     dmPlatform::Win32PollJoysticks(true, 100);
     ASSERT_EQ(1U, g_Mock.m_XInputReads[0]);
     g_Mock.m_StateResult[0] = ERROR_SUCCESS;
@@ -648,8 +649,16 @@ struct Win32JoystickDiscovery : public jc_test_base_class
 
     void Rescan(DWORD now)
     {
-        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32JoysticksChanged(false);
         dmPlatform::Win32PollJoysticks(true, now);
+    }
+
+    void NotifyArrival()
+    {
+        DEV_BROADCAST_DEVICEINTERFACE_W arrival = {};
+        arrival.dbcc_size = sizeof(arrival);
+        arrival.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+        SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, DBT_DEVICEARRIVAL, (LPARAM)&arrival);
     }
 
     void TearDown()
@@ -667,7 +676,7 @@ static void ReplaceOtherUser(void* data, int slot, WindowGamepadEvent event)
     {
         g_Mock.m_XInputProduct[3] = 0x1234;
         g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
-        dmPlatform::Win32JoysticksChanged();
+        dmPlatform::Win32JoysticksChanged(false);
         dmPlatform::PollEvents(test->m_Window);
     }
 }
@@ -899,6 +908,109 @@ TEST_F(Win32JoystickDiscovery, PathlessHidWithoutRawInput)
     EXPECT_TRUE(packet && packet->m_IsXInput);
     EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Connected[1]);
+}
+
+// Extra Raw Input collections for the same product do not prevent opening a known DirectInput pad.
+TEST_F(Win32JoystickDiscovery, ExtraRawInputCollections)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectPathResult = DIERR_UNSUPPORTED;
+    g_Mock.m_RawDeviceMask = (1U << 0) | (1U << 1);
+    Open();
+    EXPECT_EQ(1U, g_Mock.m_RawQueryCount);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput && packet->m_Buttons[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+}
+
+struct Win32ProvisionalAlias : public Win32JoystickDiscovery
+{
+    void SetUp()
+    {
+        Win32JoystickDiscovery::SetUp();
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectPathResult = DIERR_UNSUPPORTED;
+        g_Mock.m_RawListEmpty = true;
+        Open();
+        ASSERT_EQ(1U, m_Events.m_Connected[0]);
+
+        g_Mock.m_Connected[3] = true;
+        g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        Rescan(100);
+        dmPlatform::Win32PollJoysticks(true, 3100);
+        ASSERT_EQ(1U, m_Events.m_Connected[1]);
+
+        g_Mock.m_RawListEmpty = false;
+        g_Mock.m_RawXInputOnlyProduct = MockDirectProductId();
+    }
+
+    void CheckRecovery()
+    {
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        dmPlatform::Win32PollJoysticks(true, 9100);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+        dmPlatform::Win32PollJoysticks(true, 12100);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[0]);
+        EXPECT_EQ(1U, m_Events.m_Connected[0]);
+        EXPECT_EQ(1U, m_Events.m_Connected[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    }
+
+};
+
+// A failed final enumeration must not leave the same pad connected twice after recovery.
+TEST_F(Win32ProvisionalAlias, FailedEnumeration)
+{
+    g_Mock.m_DirectEnumResult = DIERR_GENERIC;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    g_Mock.m_DirectEnumResult = DI_OK;
+    CheckRecovery();
+}
+
+// Raw Input can fail independently of DirectInput on the last scheduled interface check.
+TEST_F(Win32ProvisionalAlias, FailedRawInputQuery)
+{
+    g_Mock.m_RawQueryFailed = true;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    g_Mock.m_RawQueryFailed = false;
+    CheckRecovery();
+}
+
+// The path can become readable before the Bluetooth filter lookup succeeds.
+TEST_F(Win32ProvisionalAlias, FailedBluetoothFilterQuery)
+{
+    g_Mock.m_DirectPathResult = DI_OK;
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    g_Mock.m_FilterLookupFailed = true;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    g_Mock.m_FilterLookupFailed = false;
+    CheckRecovery();
+}
+
+// An open pad can be missing from an otherwise successful list while its input samples still arrive.
+TEST_F(Win32ProvisionalAlias, IncompleteEnumeration)
+{
+    g_Mock.m_DirectDeviceCount = 0;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    g_Mock.m_DirectDeviceCount = 1;
+    CheckRecovery();
+}
+
+// Unavailable Raw Input must neither evict a real controller nor keep enumeration running forever.
+TEST_F(Win32ProvisionalAlias, PersistentRawInputFailure)
+{
+    g_Mock.m_RawQueryFailed = true;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    const uint32_t scans = g_Mock.m_DirectEnumerations;
+    dmPlatform::Win32PollJoysticks(true, 12100);
+    dmPlatform::Win32PollJoysticks(true, 15100);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 }
 
 // Raw Input can initially list only B while DirectInput lists only A. Never keep B's handle on A.
@@ -1540,6 +1652,73 @@ TEST_F(Win32JoystickDiscovery, RetryDirectInputPath)
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
 }
 
+// A HID arrival can precede a successful but empty DirectInput list. No second notification is guaranteed.
+TEST_F(Win32JoystickDiscovery, ArrivalBeforeDirectInputReady)
+{
+    g_Mock.m_DirectDeviceCount = 0;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_PS5;
+    Open();
+    NotifyArrival();
+    dmPlatform::Win32PollJoysticks(true, 100);
+    ASSERT_EQ(2U, g_Mock.m_DirectEnumerations);
+    ASSERT_EQ(0U, m_Events.m_Connected[0]);
+
+    g_Mock.m_DirectDeviceCount = 1;
+    dmPlatform::Win32PollJoysticks(true, 3099);
+    EXPECT_EQ(2U, g_Mock.m_DirectEnumerations);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput && packet->m_Buttons[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(3U, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+}
+
+// An arrival during a scheduled scan must still get a later check, even on a DirectInput-only machine.
+TEST_F(Win32JoystickDiscovery, ArrivalDuringDirectInputRetry)
+{
+    g_Mock.m_XInputAvailable = false;
+    g_Mock.m_DirectDeviceCount = 0;
+    Open();
+    NotifyArrival();
+    dmPlatform::Win32PollJoysticks(true, 100);
+    g_Mock.m_DirectDeviceCount = 1;
+    NotifyArrival();
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    ASSERT_EQ(1U, m_Events.m_Connected[0]);
+    ASSERT_EQ(0U, m_Events.m_Connected[1]);
+
+    g_Mock.m_DirectDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(4U, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
+// The previous arrival's deadline may be too early to catch a second pad. Keep both timer checks.
+TEST_F(Win32JoystickDiscovery, ArrivalJustBeforeRetry)
+{
+    g_Mock.m_DirectDeviceCount = 0;
+    Open();
+    NotifyArrival();
+    dmPlatform::Win32PollJoysticks(true, 100);
+    NotifyArrival();
+    dmPlatform::Win32PollJoysticks(true, 3099);
+    g_Mock.m_DirectDeviceCount = 1;
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    g_Mock.m_DirectDeviceCount = 2;
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    EXPECT_EQ(5U, g_Mock.m_DirectEnumerations);
+}
+
 // A failed path query can be followed by an empty list while a DirectInput pad is still starting.
 TEST_F(Win32JoystickDiscovery, RetryAfterEmptyEnumeration)
 {
@@ -1890,6 +2069,39 @@ TEST_F(Win32JoystickDiscovery, LateDirectInputInterfaceAtCapacity)
     const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
     EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+// An unrelated overflow pad must not prevent a confirmed alias from yielding its slot.
+TEST_F(Win32JoystickDiscovery, RetireAliasAtCapacity)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 15;
+    g_Mock.m_PathResults[0] = DIERR_UNSUPPORTED;
+    for (unsigned i = 1; i < 16; ++i)
+    {
+        g_Mock.m_DirectProducts[i] = MAKELONG(0x054c, 0x0ce6);
+    }
+
+    g_Mock.m_RawListEmpty = true;
+    Open();
+    g_Mock.m_Connected[3] = true;
+    Rescan(100);
+    dmPlatform::Win32PollJoysticks(true, 3100);
+    ASSERT_EQ(1U, m_Events.m_Connected[15]);
+
+    g_Mock.m_DirectDeviceCount = 16;
+    g_Mock.m_ReverseDirectOrder = true;
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_RawXInputOnlyProduct = MockDirectProductId();
+    dmPlatform::Win32PollJoysticks(true, 6100);
+    dmPlatform::Win32PollJoysticks(true, 9100);
+    const dmPlatform::Win32JoystickPacket* replaced = dmPlatform::GetWin32JoystickPacket(14);
+    ASSERT_TRUE(replaced && !replaced->m_IsXInput);
+    EXPECT_STREQ("030000004c050000e60c000000000000", replaced->m_Guid);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[14]);
+    EXPECT_EQ(2U, m_Events.m_Connected[14]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[15]);
+    EXPECT_EQ(16U, g_Mock.m_CreateAttempts);
 }
 
 // An overflow device must be discovered when polling frees a slot without a second device change.

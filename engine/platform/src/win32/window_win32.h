@@ -114,7 +114,7 @@ namespace dmPlatform
     bool      Win32DispatchImeText(HWindow window, char* composition, char* committed);
     void      Win32UpdateCursor(HWindow window, bool focused);
     void      Win32CenterCursor(HWindow window);
-    void      Win32JoysticksChanged();
+    void      Win32JoysticksChanged(bool arrival);
     void      Win32PollJoysticks(bool initialize, DWORD now_ms);
     void      Win32NotifyGamepad(int index, WindowGamepadEvent event);
     bool      Win32JoystickPresent(int index);

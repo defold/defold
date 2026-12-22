@@ -144,7 +144,7 @@ namespace dmPlatform
 
         if (message == WM_DEVICECHANGE)
         {
-            Win32JoysticksChanged();
+            Win32JoysticksChanged(wp == DBT_DEVICEARRIVAL);
         }
 
         if (!window)
