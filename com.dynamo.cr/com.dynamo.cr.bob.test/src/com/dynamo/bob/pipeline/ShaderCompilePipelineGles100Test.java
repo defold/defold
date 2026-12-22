@@ -1344,6 +1344,64 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // Both stages see the context limit even if only the fragment shader enables draw buffers.
+    @Test
+    public void testGles100DrawBufferLimitInVertex() throws Exception {
+        compileWebProgram("""
+                attribute vec4 position;
+                varying vec4 tint;
+                #if defined(GL_ES) && __VERSION__ == 100 && defined(GL_EXT_draw_buffers)
+                uniform vec4 colors[gl_MaxDrawBuffers];
+                #else
+                uniform vec4 colors[2];
+                #endif
+                void main() { gl_Position = position; tint = colors[1]; }
+                """, """
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_EXT_draw_buffers : require
+                #endif
+                varying vec4 tint;
+                void main() { gl_FragColor = tint; }
+                """);
+    }
+
+    // Disabling multiple outputs leaves the context limit available to ordinary arrays.
+    @Test
+    public void testGles100DrawBufferLimitWithDirectiveDisabled() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_EXT_draw_buffers : disable
+                #endif
+                uniform vec4 colors[gl_MaxDrawBuffers];
+                void main() {
+                    #ifdef GL_EXT_draw_buffers
+                    gl_FragData[0] = colors[1];
+                    #else
+                    gl_FragData[0] = colors[0];
+                    #endif
+                }
+                """);
+        assertTrue(fragment, fragment.contains("colors[gl_MaxDrawBuffers]"));
+    }
+
+    // A context with several draw buffers still needs a shader directive to write the last one.
+    @Test
+    public void testGles100RejectsDrawBufferLimitWithoutDirective() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                void main() { gl_FragData[gl_MaxDrawBuffers - 1] = vec4(1.0); }
+                """, "array index out of range");
+    }
+
+    // Reading gl_MaxDrawBuffers alone requires validation with a limit of one on unsupported devices.
+    @Test
+    public void testGles100ChecksDrawBufferLimitWithoutSupport() throws Exception {
+        String message = assertRejectedProgram(LEGACY_VERTEX, """
+                uniform vec4 colors[gl_MaxDrawBuffers];
+                void main() { gl_FragColor = colors[1]; }
+                """, "array index out of range");
+        assertTrue(message, message.contains("without GL_EXT_draw_buffers"));
+    }
+
     // The enabled branch must not raise the output limit for devices using the fallback.
     @Test
     public void testGles100RejectsSecondOutputInDrawBufferFallback() throws Exception {

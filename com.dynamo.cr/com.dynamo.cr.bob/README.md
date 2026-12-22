@@ -141,8 +141,11 @@ extension, even if a guard also reports `#error` for that configuration.
 Bob checks directive placement before removing extensions for validation.
 Native GLES 2.0 requires all active `#extension` directives to precede any
 non-preprocessor tokens. WebGL 1 applies this rule only to `disable`.
-When draw buffers are available, `require`, `enable` and `warn` all allow
-multiple outputs. The validation copy redirects `gl_FragData` subscripts
+Both shader stages see the same [context limit for `gl_MaxDrawBuffers`](https://registry.khronos.org/webgl/extensions/WEBGL_draw_buffers/).
+When either stage references this constant, Bob checks both the single-buffer
+and multi-buffer configurations, even without an extension guard.
+When the context supports draw buffers, `require`, `enable` and `warn` allow
+multiple fragment outputs. The validation copy redirects `gl_FragData` subscripts
 to an ordinary array, with just one element when draw buffers are disabled.
 This lets glslang accept constant-bound loop indices on both paths and
 reject runtime indices. The packaged shader keeps the original directives

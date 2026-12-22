@@ -66,7 +66,14 @@ final class Gles100Validator {
         }
     }
 
-    private record ValidationLimits(String singleOutput, String drawBuffers) {}
+    private record ValidationLimits(String withoutDrawBuffers, String withDrawBuffers) {}
+
+    private record OutputArray(String name, boolean multipleOutputs) {
+        String preamble() {
+            String size = multipleOutputs ? "gl_MaxDrawBuffers" : "1";
+            return "mediump vec4 " + name + "[" + size + "];";
+        }
+    }
 
     private static ValidationLimits validationLimits;
 
@@ -115,18 +122,18 @@ final class Gles100Validator {
                 "generalVariableIndexing", "generalConstantMatrixVectorIndexing")) {
             limits = disableLimitOption(limits, option);
         }
-        // Without an active draw-buffers directive ES 1.00 only permits gl_FragData[0].
-        String singleOutput = limits.replaceFirst("(?m)^MaxDrawBuffers\\h+\\d+", "MaxDrawBuffers 1");
-        validationLimits = new ValidationLimits(singleOutput, limits);
+        // gl_MaxDrawBuffers is one only when the context lacks draw-buffer support.
+        String withoutDrawBuffers = limits.replaceFirst("(?m)^MaxDrawBuffers\\h+\\d+", "MaxDrawBuffers 1");
+        validationLimits = new ValidationLimits(withoutDrawBuffers, limits);
         return validationLimits;
     }
 
     Validation validate(String vs, String fs) throws IOException {
-        // Both stages see the same capabilities. Only branch for macros
-        // actually tested by this program, including mixed availability.
+        // Both stages see the same capabilities. Check only those referenced
+        // by this program, including mixed availability.
         List<String> guarded = new ArrayList<>();
-        collectGuards(vs, guarded);
-        collectGuards(fs, guarded);
+        collectCapabilities(vs, guarded);
+        collectCapabilities(fs, guarded);
         for (int mask = 0; mask < (1 << guarded.size()); ++mask) {
             List<String> unavailable = new ArrayList<>();
             for (int i = 0; i < guarded.size(); ++i) {
@@ -138,8 +145,11 @@ final class Gles100Validator {
         return new Validation(Map.of(), null);
     }
 
-    private static void collectGuards(String source, List<String> guarded) {
-        if (source == null || !OPTIONAL_CAPABILITY.matcher(source).find()) return;
+    private static void collectCapabilities(String source, List<String> guarded) {
+        if (source == null) return;
+        // An array bound can depend on draw-buffer support without an explicit #ifdef.
+        if (source.contains("gl_MaxDrawBuffers") && !guarded.contains(DRAW_BUFFERS)) guarded.add(DRAW_BUFFERS);
+        if (!OPTIONAL_CAPABILITY.matcher(source).find()) return;
         var lines = GUARD.matcher(source);
         while (lines.find()) {
             var macros = OPTIONAL_CAPABILITY.matcher(lines.group());
@@ -181,6 +191,14 @@ final class Gles100Validator {
         // Precision support affects guards but must never generate an #extension directive.
         List<String> missingExtensions = unavailable.stream()
                 .filter(name -> !name.equals(FRAGMENT_HIGH_PRECISION)).toList();
+        // Both stages and the linker must see the same gl_MaxDrawBuffers.
+        // The fragment directive controls only the number of writable outputs.
+        String requiredLimits = missingExtensions.contains(DRAW_BUFFERS)
+                ? limits.withoutDrawBuffers() : limits.withDrawBuffers();
+        if (!requiredLimits.equals(activeLimits)) {
+            FileUtils.writeStringToFile(config, requiredLimits, StandardCharsets.UTF_8);
+            activeLimits = requiredLimits;
+        }
         Stage vert = vs == null ? null : validateStage(vertex, vs, missingExtensions, null);
         Stage frag = fs == null ? null : validateStage(fragment, fs, missingExtensions, vs);
         // An explicit extension requirement excludes this device configuration.
@@ -250,7 +268,7 @@ final class Gles100Validator {
                 || ((!webGL || !unavailable.isEmpty() || glsl.contains("warn") || glsl.contains("disable"))
                         && EXTENSION_DIRECTIVE.matcher(glsl).find());
         if (!checkNames && !checkFrontFacing && !checkOutputs && !checkLoopUpdates && !checkExtensions) {
-            return compileStage(shader, glsl, limits.singleOutput(), null);
+            return compileStage(shader, glsl, null);
         }
 
         // Only active declarations, directives and loop updates count.
@@ -280,17 +298,16 @@ final class Gles100Validator {
         // Comments and directives can hide standalone updates until preprocessing.
         // Other uses of the same operator or macro may need its value.
         String code = checkLoopUpdates ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
-        String requiredLimits = source.drawBuffers ? limits.drawBuffers() : limits.singleOutput();
-        if (checkOutputs) return validateDrawBuffers(code, vertexSource, requiredLimits);
-        return compileStage(shader, code, requiredLimits, null);
+        if (checkOutputs) return validateDrawBuffers(code, vertexSource, source.multipleOutputs);
+        return compileStage(shader, code, null);
     }
 
-    private record Source(String glsl, boolean drawBuffers, String error) {}
+    private record Source(String glsl, boolean multipleOutputs, String error) {}
 
     // glslang does not implement GL_EXT_draw_buffers. Track it separately while
     // removing directives for extensions that are absent on this device.
     private Source applyExtensionDirectives(String expanded, List<String> unavailable) {
-        boolean drawBuffers = false;
+        boolean multipleOutputs = false;
         String error = null;
         var code = CODE_LINE.matcher(expanded);
         int firstToken = code.find() ? code.start() : expanded.length();
@@ -308,7 +325,7 @@ final class Gles100Validator {
                         + " : " + behavior + " must precede all non-preprocessor tokens.";
             }
             if (name.equals(DRAW_BUFFERS) || name.equals("all")) {
-                drawBuffers = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
+                multipleOutputs = !unavailable.contains(DRAW_BUFFERS) && !behavior.equals("disable");
             }
             if (name.equals(DRAW_BUFFERS) || unavailable.contains(name)) {
                 directives.appendReplacement(adjusted, "");
@@ -323,13 +340,13 @@ final class Gles100Validator {
                 adjusted.append("\n#line ").append(expanded.substring(0, directives.end()).lines().count() + 1);
             }
         }
-        return new Source(directives.appendTail(adjusted).toString(), drawBuffers, error);
+        return new Source(directives.appendTail(adjusted).toString(), multipleOutputs, error);
     }
 
-    private Stage validateDrawBuffers(String glsl, String vertexSource, String requiredLimits) throws IOException {
+    private Stage validateDrawBuffers(String glsl, String vertexSource, boolean multipleOutputs) throws IOException {
         var color = FRAG_COLOR.matcher(glsl);
         var data = FRAG_DATA.matcher(glsl);
-        if (!data.find()) return compileStage(fragment, glsl, requiredLimits, null);
+        if (!data.find()) return compileStage(fragment, glsl, null);
         if (color.find()) {
             long line = glsl.substring(0, Math.max(color.end(), data.end())).lines().count();
             return Stage.failed("ERROR: generated shader line " + line
@@ -341,16 +358,12 @@ final class Gles100Validator {
         while (glsl.contains(outputs) || (vertexSource != null && vertexSource.contains(outputs))) {
             outputs += "0";
         }
-        return compileStage(fragment, data.replaceAll(outputs), requiredLimits, outputs);
+        return compileStage(fragment, data.replaceAll(outputs), new OutputArray(outputs, multipleOutputs));
     }
 
-    private Stage compileStage(File shader, String glsl, String requiredLimits, String outputs) throws IOException {
-        if (!requiredLimits.equals(activeLimits)) {
-            FileUtils.writeStringToFile(config, requiredLimits, StandardCharsets.UTF_8);
-            activeLimits = requiredLimits;
-        }
+    private Stage compileStage(File shader, String glsl, OutputArray outputs) throws IOException {
         FileUtils.writeStringToFile(shader, glsl, StandardCharsets.UTF_8);
-        String preamble = outputs == null ? null : "mediump vec4 " + outputs + "[gl_MaxDrawBuffers];";
+        String preamble = outputs == null ? null : outputs.preamble();
         List<String> args = linkArguments(preamble);
         args.add("-q");
         args.add("--reflect-intermediate-io");
@@ -401,7 +414,7 @@ final class Gles100Validator {
     // glslang indents each tree level by two spaces. Global declarations are
     // top-level Sequences of assignments. Inspect only their operands, skipping
     // function bodies and linker objects. glslang rejects user calls itself.
-    private static String webGLInitializerError(String tree, String outputs) {
+    private static String webGLInitializerError(String tree, OutputArray outputs) {
         var nodes = TREE_NODE.matcher(tree);
         boolean declaration = false;
         while (nodes.find()) {
@@ -414,7 +427,7 @@ final class Gles100Validator {
             if (!declaration || depth <= 2) continue;
 
             boolean invalidRead = node.startsWith("'") && (node.startsWith("'gl_")
-                    || (outputs != null && node.startsWith("'" + outputs + "'"))
+                    || (outputs != null && node.startsWith("'" + outputs.name + "'"))
                     || !(node.contains("( uniform ") || node.contains("( global ") || node.contains("( const ")));
             boolean textureLookup = node.startsWith("texture") && !node.contains(": ");
             if (invalidRead || textureLookup || node.contains("first child")
