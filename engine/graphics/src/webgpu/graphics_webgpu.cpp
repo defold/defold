@@ -1001,7 +1001,7 @@ static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* con
 
 static WGPUShaderModule WebGPUAcquireShaderModule(WebGPUContext* context, const WebGPUShaderModule* shader)
 {
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
     wgsl.code.data = shader->m_Source;
     WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -1014,7 +1014,7 @@ static WGPUShaderModule WebGPUAcquireShaderModule(WebGPUContext* context, const 
 
 static void WebGPUReleaseShaderModule(WGPUShaderModule module)
 {
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
     if (module)
     {
         wgpuShaderModuleRelease(module);
@@ -4239,20 +4239,13 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
             }
         }
 
-#if defined(DM_GRAPHICS_DAWN)
-        // Holding a Dawn shader module keeps Tint's parsed program alive. Keep the WGSL
-        // for future pipeline variants and create modules only on pipeline cache misses.
-        shader->m_Source = tmpMemoryBuffer;
-#else
 #if defined(DM_GRAPHICS_WEBGPU2)
-        WGPUShaderModuleDescriptor shader_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-        wgsl.code.data            = tmpMemoryBuffer;
-        wgsl.code.length          = strlen(tmpMemoryBuffer);
+        // A live shader module can retain Tint's parsed program. Keep the WGSL
+        // for future pipeline variants and create modules only on cache misses.
+        shader->m_Source = tmpMemoryBuffer;
 #else
         WGPUShaderModuleDescriptor shader_desc = {};
         WGPUShaderModuleWGSLDescriptor wgsl    = { { shader_desc.nextInChain, WGPUSType_ShaderModuleWGSLDescriptor }, (const char*) tmpMemoryBuffer };
-#endif
         shader_desc.nextInChain                = (WGPUChainedStruct*)&wgsl;
         shader->m_Module                       = wgpuDeviceCreateShaderModule(context->m_Device, &shader_desc);
 
@@ -4272,7 +4265,7 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
 static void WebGPUDestroyShader(WebGPUShaderModule* shader)
 {
     TRACE_CALL;
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
     free(shader->m_Source);
     shader->m_Source = NULL;
 #else

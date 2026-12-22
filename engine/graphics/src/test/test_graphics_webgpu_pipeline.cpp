@@ -49,7 +49,7 @@ static __attribute__((noinline)) WGPURenderPipeline CaptureRenderPipeline(WGPUDe
     return (WGPURenderPipeline)g_Targets;
 }
 
-// This fixture has no GPU device. Pipeline misses also create temporary shader modules on Dawn.
+// This fixture has no GPU device. Pipeline misses can create temporary shader modules.
 static WGPUShaderModule CaptureShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor*)
 {
     return (WGPUShaderModule)g_Targets;

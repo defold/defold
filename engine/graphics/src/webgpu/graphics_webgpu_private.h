@@ -90,7 +90,7 @@ namespace dmGraphics
 
     struct WebGPUShaderModule
     {
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
         char*            m_Source = NULL;
 #else
         WGPUShaderModule m_Module = NULL;

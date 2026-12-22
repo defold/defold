@@ -27,7 +27,7 @@ static uint32_t g_PipelineCount;
 static uint32_t g_SamplerCount;
 static WGPUSamplerDescriptor g_SamplerDesc;
 static bool g_NativeDevice;
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
 static bool g_RejectStencilClearPipeline;
 static uint32_t g_ShaderModuleCount;
 static uint32_t g_ReleasedShaderModuleCount;
@@ -121,7 +121,7 @@ static WGPUSampler CaptureSampler(WGPUDevice device, const WGPUSamplerDescriptor
     return (WGPUSampler)(uintptr_t)g_SamplerCount;
 }
 
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
 static WGPUShaderModule CaptureShaderModule(WGPUDevice device, const WGPUShaderModuleDescriptor* desc)
 {
     ++g_ShaderModuleCount;
@@ -210,7 +210,7 @@ struct WebGPUTextureLayoutTest : jc_test_base_class
         g_PipelineCount = 0;
         g_SamplerCount = 0;
         memset(&g_SamplerDesc, 0, sizeof(g_SamplerDesc));
-#if defined(DM_GRAPHICS_DAWN)
+#if defined(DM_GRAPHICS_WEBGPU2)
         g_RejectStencilClearPipeline = false;
         g_ShaderModuleCount = 0;
         g_ReleasedShaderModuleCount = 0;
@@ -521,6 +521,10 @@ TEST_F(WebGPUTextureLayoutTest, CachesUseTheSelectedLayout)
     ASSERT_EQ(first_group, m_Program.m_BindGroupIndices[0]);
     ASSERT_EQ(first_pipeline, WebGPUGetOrCreateRenderPipeline(m_Context));
     ASSERT_EQ(2u, g_PipelineCount);
+#if defined(DM_GRAPHICS_WEBGPU2)
+    ASSERT_EQ(4u, g_ShaderModuleCount);
+    ASSERT_EQ(g_ShaderModuleCount, g_ReleasedShaderModuleCount);
+#endif
 }
 
 // A texture-layout variant must not rebuild uniform layouts, offsets or stored constants.
