@@ -124,9 +124,12 @@ Bob enables glslang's non-constant initializer extension only in the validation
 copy and checks the resulting syntax tree for operations WebGL forbids.
 When both stages are present, Bob links the final pair, including after a
 retry. This catches conflicting generated uniform names and mismatched
-precision. Each fragment varying read, even in an uncalled function, needs
-a declared vertex output with the same `invariant` qualifier. Unused fragment
-declarations need no matching output.
+precision. Each user-defined fragment varying read, even in an uncalled
+function, needs a declared vertex output with the same `invariant` qualifier.
+Unused fragment declarations need no matching output. Reading invariant
+`gl_FragCoord` or `gl_PointCoord` requires invariant `gl_Position` or
+`gl_PointSize`, respectively. The vertex outputs may be invariant on their own.
+`gl_FrontFacing` cannot be declared invariant.
 When shaders test for `GL_FRAGMENT_PRECISION_HIGH`, `GL_EXT_draw_buffers`,
 `GL_OES_standard_derivatives`, `GL_EXT_shader_texture_lod` or `GL_EXT_frag_depth`,
 Bob checks both stages with each combination of those capabilities present

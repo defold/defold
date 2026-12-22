@@ -50,6 +50,7 @@ final class Gles100Validator {
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
+    private static final Pattern INVARIANT_FRONT_FACING = Pattern.compile("\\binvariant\\s+gl_FrontFacing\\b");
     private static final Pattern TREE_NODE = Pattern.compile("^\\d+:(\\d+|\\?)( +)(\\S.*)", Pattern.MULTILINE);
     private static final Pattern CODE_LINE = Pattern.compile("^\\h*[^\\s#]", Pattern.MULTILINE);
     private static final Pattern WEBGL_RESERVED_NAME = Pattern.compile("\\b_?webgl_\\w*");
@@ -240,12 +241,13 @@ final class Gles100Validator {
     private Stage validateStage(File shader, String glsl, List<String> unavailable, String vertexSource)
             throws IOException {
         boolean checkNames = webGL && glsl.contains("webgl_");
+        boolean checkFrontFacing = shader == fragment && glsl.contains("invariant") && glsl.contains("gl_FrontFacing");
         boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
                 && DEFINE.matcher(glsl).find();
         // "all : warn" can enable draw buffers without naming the extension.
         boolean checkExtensions = glsl.contains(DRAW_BUFFERS)
                 || ((!unavailable.isEmpty() || glsl.contains("warn")) && EXTENSION_DIRECTIVE.matcher(glsl).find());
-        if (!checkNames && !checkLoopMacros && !checkExtensions) {
+        if (!checkNames && !checkFrontFacing && !checkLoopMacros && !checkExtensions) {
             return compileStage(shader, glsl, limits.singleOutput(), null);
         }
 
@@ -261,6 +263,15 @@ final class Gles100Validator {
         if (checkNames) {
             String error = reservedWebGLNameError(expanded);
             if (error != null) return Stage.failed(error);
+        }
+        // Unlike the coordinate inputs, gl_FrontFacing cannot be declared
+        // invariant. An unused declaration disappears from glslang's tree.
+        if (checkFrontFacing) {
+            var declaration = INVARIANT_FRONT_FACING.matcher(expanded);
+            if (declaration.find()) {
+                long line = expanded.substring(0, declaration.end()).lines().count();
+                return Stage.failed("ERROR: generated shader line " + line + ": gl_FrontFacing cannot be invariant.");
+            }
         }
 
         // Only rewrite expanded loop updates. Other uses of the same macro may need its value.
@@ -440,6 +451,14 @@ final class Gles100Validator {
         Result result = Exec.execResult(args.toArray(new String[0]));
         if (result.ret != 0) return validationError(result);
 
+        // Built-in fragment coordinates derive from differently named vertex
+        // outputs. Only the fragment input imposes an invariance requirement.
+        if (frag.invariants.contains("gl_FragCoord") && !vert.invariants.contains("gl_Position")) {
+            return "Invariant gl_FragCoord requires invariant gl_Position in the vertex shader.";
+        }
+        if (frag.invariants.contains("gl_PointCoord") && !vert.invariants.contains("gl_PointSize")) {
+            return "Invariant gl_PointCoord requires invariant gl_PointSize in the vertex shader.";
+        }
         for (String input : frag.varyings) {
             if (!vert.varyings.contains(input)) {
                 return "Fragment varying '" + input + "' has no matching vertex output.";

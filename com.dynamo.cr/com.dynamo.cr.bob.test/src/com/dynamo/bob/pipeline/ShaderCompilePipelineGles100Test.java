@@ -330,6 +330,62 @@ public class ShaderCompilePipelineGles100Test {
         compileWebProgram(vertex, "invariant " + fragment);
     }
 
+    // An invariant gl_FragCoord read requires invariant gl_Position even though their names differ.
+    @Test
+    public void testGles100LinksInvariantFragmentCoordinates() throws Exception {
+        String fragment = """
+                invariant gl_FragCoord;
+                void main() { gl_FragColor = gl_FragCoord; }
+                """;
+        assertLinkError(LEGACY_VERTEX, fragment, "gl_FragCoord");
+        compileWebProgram("invariant gl_Position;\n" + LEGACY_VERTEX, fragment);
+    }
+
+    // Invariant point coordinates depend on gl_PointSize, independently of gl_Position.
+    @Test
+    public void testGles100LinksInvariantPointCoordinates() throws Exception {
+        String vertex = """
+                invariant gl_Position;
+                attribute vec4 position;
+                void main() { gl_Position = position; gl_PointSize = 1.0; }
+                """;
+        String fragment = """
+                invariant gl_PointCoord;
+                void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 1.0); }
+                """;
+        assertLinkError(vertex, fragment, "gl_PointSize");
+        compileWebProgram("invariant gl_PointSize;\n" + vertex, fragment);
+    }
+
+    // Vertex outputs may be invariant when the fragment shader reads unqualified built-ins.
+    @Test
+    public void testGles100AllowsVertexOnlyInvariance() throws Exception {
+        compileWebProgram("""
+                invariant gl_Position;
+                invariant gl_PointSize;
+                attribute vec4 position;
+                void main() { gl_Position = position; gl_PointSize = 1.0; }
+                """, """
+                void main() { gl_FragColor = gl_FragCoord + vec4(gl_PointCoord, 0.0, 0.0); }
+                """);
+    }
+
+    // ANGLE forbids invariant gl_FrontFacing even when unused, but ignores inactive declarations.
+    @Test
+    public void testGles100RejectsInvariantFrontFacing() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                invariant gl_FrontFacing;
+                void main() { gl_FragColor = vec4(1.0); }
+                """, "gl_FrontFacing");
+        compileWebProgram(LEGACY_VERTEX, """
+                uniform vec4 tint;
+                #if 0
+                invariant gl_FrontFacing;
+                #endif
+                void main() { gl_FragColor = gl_FrontFacing ? tint : vec4(0.0); }
+                """);
+    }
+
     // Unused fragment varyings do not need a matching vertex output. Built-ins are supplied by GL.
     @Test
     public void testGles100IgnoresUnusedFragmentVarying() throws Exception {
