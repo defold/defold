@@ -85,6 +85,34 @@ TEST_F(WebGPUConstantsTest, ChangedValuesInvalidateOnlyTheirBindGroup)
     }
 }
 
+// An update must refresh every active use of the buffer without clearing the bindings.
+TEST_F(WebGPUConstantsTest, UniformBufferUpdateInvalidatesAllBoundSets)
+{
+    HContext context = (HContext) m_Context;
+    HUniformBuffer buffer = WebGPUNewUniformBuffer(context, 0, 16);
+    WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) buffer;
+    m_Program.m_BaseProgram.m_MaxSet = 3;
+    m_Program.m_BaseProgram.m_MaxBinding = 2;
+    WebGPUEnableUniformBuffer(context, buffer, 1, 0);
+    WebGPUEnableUniformBuffer(context, buffer, 0, 2);
+    WebGPUEnableUniformBuffer(context, buffer, 0, 3);
+
+    // Stand in for a scratch allocation already used by the current program.
+    ubo->m_Allocation.m_Buffer = (WGPUBuffer) ubo;
+    m_Program.m_BindGroupIndices[0] = 10;
+    m_Program.m_BindGroupIndices[2] = 12;
+    const float value = 0.5f;
+    WebGPUSetUniformBuffer(context, buffer, sizeof(float), sizeof(value), &value);
+    ASSERT_EQ((WGPUBuffer) 0, ubo->m_Allocation.m_Buffer);
+    ASSERT_EQ(INVALID_BIND_GROUP_INDEX, m_Program.m_BindGroupIndices[0]);
+    ASSERT_EQ(11u, m_Program.m_BindGroupIndices[1]);
+    ASSERT_EQ(INVALID_BIND_GROUP_INDEX, m_Program.m_BindGroupIndices[2]);
+    ASSERT_EQ(buffer, WebGPUGetBoundUniformBuffer(context, 0, 1));
+    ASSERT_EQ(buffer, WebGPUGetBoundUniformBuffer(context, 2, 0));
+    WebGPUDeleteUniformBuffer(context, buffer);
+    ASSERT_EQ((HUniformBuffer) 0, WebGPUGetBoundUniformBuffer(context, 3, 0));
+}
+
 // Equivalent uniform bindings must share a cache key even when descriptor padding differs after a frame reset.
 TEST_F(WebGPUConstantsTest, UniformBindGroupKeyIgnoresPadding)
 {

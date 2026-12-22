@@ -1400,7 +1400,7 @@ static bool CheckCaptureReadPixelsTargets(HContext context, const CaptureResourc
 
 // Each draw must see the uniform data at recording time, including bytes left
 // untouched by partial updates. Read back only after all four draws are recorded.
-static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& resources)
+static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& resources, uint32_t buffer_size)
 {
     CaptureResources test = resources;
     test.m_Program = NewCaptureProgram(context, GetInstalledAdapterFamily(), CAPTURE_PROGRAM_UNIFORM);
@@ -1425,7 +1425,7 @@ static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& 
     };
     const uint32_t width = CAPTURE_SIZE / DM_ARRAY_SIZE(colors);
     const ShaderResourceBinding& binding = program->m_ShaderMeta.m_UniformBuffers[0];
-    HUniformBuffer buffer = NewUniformBuffer(context, program->m_UniformBufferLayouts[0], sizeof(colors[0]));
+    HUniformBuffer buffer = NewUniformBuffer(context, program->m_UniformBufferLayouts[0], buffer_size);
     EnableUniformBuffer(context, buffer, binding.m_Set, binding.m_Binding);
     RenderCapture(context, test, "clear");
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(colors); ++i)
@@ -1442,6 +1442,12 @@ static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& 
         else
         {
             SetUniformBuffer(context, buffer, 0, sizeof(colors[i]), colors[i]);
+        }
+
+        if (buffer_size > sizeof(colors[i]))
+        {
+            // Updating a light outside the shader's visible range must preserve the prefix.
+            SetUniformBuffer(context, buffer, buffer_size - sizeof(colors[i]), sizeof(colors[i]), colors[0]);
         }
 
         SetViewport(context, i * width, 0, width, CAPTURE_SIZE);
@@ -1463,12 +1469,12 @@ static bool CheckUniformBufferUpdates(HContext context, const CaptureResources& 
         // ReadPixels returns BGRA.
         if (pixel[2] != colors[i][0] * 255 || pixel[1] != colors[i][1] * 255 || pixel[0] != colors[i][2] * 255 || pixel[3] != 255)
         {
-            dmLogError("Uniform buffer draw %u returned RGBA (%u, %u, %u, %u).", i, pixel[2], pixel[1], pixel[0], pixel[3]);
+            dmLogError("Uniform buffer (%u bytes) draw %u returned RGBA (%u, %u, %u, %u).", buffer_size, i, pixel[2], pixel[1], pixel[0], pixel[3]);
             return false;
         }
     }
 
-    dmLogInfo("Uniform buffer updates preserved all four recorded draws.");
+    dmLogInfo("Uniform buffer updates preserved all four recorded draws (%u bytes).", buffer_size);
     return true;
 }
 
@@ -1752,9 +1758,12 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         valid &= CheckCaptureBackbuffer(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
-        if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+        if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX || family == ADAPTER_FAMILY_WEBGPU)
         {
-            valid &= CheckUniformBufferUpdates(context, resources);
+            valid &= CheckUniformBufferUpdates(context, resources, 16);
+            // A project can allocate 1024 lights plus a header (>64 KiB), even
+            // when a compatible shader declares a much smaller uniform block.
+            valid &= CheckUniformBufferUpdates(context, resources, 1024 * 64 + 16);
         }
         if (family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_WEBGPU)
         {

@@ -64,12 +64,22 @@ namespace dmGraphics
         };
         dmArray<Alloc*> m_Allocs;
         size_t          m_Alloc = 0;
+        uint64_t        m_Generation = 0;
+    };
+
+    struct WebGPUUniformAllocation
+    {
+        WGPUBuffer m_Buffer;
+        uint64_t   m_Generation;
+        uint32_t   m_Offset;
+        uint32_t   m_Size;
     };
 
     struct WebGPUUniformBuffer
     {
-        UniformBuffer m_BaseUniformBuffer;
-        WGPUBuffer    m_Buffer;
+        UniformBuffer           m_BaseUniformBuffer;
+        uint8_t*                m_Data;
+        WebGPUUniformAllocation m_Allocation;
     };
 
     struct WebGPUStorageBuffer

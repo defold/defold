@@ -215,7 +215,7 @@ namespace dmGraphics
     {
         union BindingInfo
         {
-            uint16_t m_BlockSize;
+            uint32_t m_BlockSize;
             uint16_t m_SamplerTextureIndex;
         };
 

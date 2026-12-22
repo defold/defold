@@ -2948,6 +2948,7 @@ static void WebGPUFlip(HContext _context)
             }
 
             context->m_CurrentScratchUniforms.m_Alloc = 0;
+            ++context->m_CurrentScratchUniforms.m_Generation;
             // The next frame reuses these offsets. Even unchanged constants
             // must reserve and upload their data before another draw uses them.
             if (context->m_CurrentProgram)
@@ -3021,59 +3022,69 @@ static void WebGPUWriteBuffer(WebGPUContext* context, WebGPUBuffer* buffer, size
 
 static HUniformBuffer WebGPUNewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
 {
-    WebGPUContext* context = (WebGPUContext*)_context;
-
     WebGPUUniformBuffer* ubo = new WebGPUUniformBuffer();
-    ubo->m_BaseUniformBuffer.m_Layout = layout;
-    ubo->m_BaseUniformBuffer.m_Size = size;
-    ubo->m_BaseUniformBuffer.m_BoundSet = UNUSED_BINDING_OR_SET;
+    ubo->m_BaseUniformBuffer.m_Layout       = layout;
+    ubo->m_BaseUniformBuffer.m_Size         = size;
+    ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
     ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
-
-#if defined(DM_GRAPHICS_WEBGPU2)
-    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
-#else
-    WGPUBufferDescriptor desc = {};
-#endif
-
-    desc.size  = size;
-    desc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
-
-    ubo->m_Buffer = wgpuDeviceCreateBuffer(context->m_Device, &desc);
-
+    ubo->m_Data = new uint8_t[size]();
     return (HUniformBuffer) ubo;
+}
+
+// A single uniform buffer can be enabled in several sets. A write only
+// invalidates active groups, while disabling must also clear inactive slots.
+static void WebGPUInvalidateUniformBindings(WebGPUContext* context, WebGPUUniformBuffer* ubo, bool unbind)
+{
+    WebGPUProgram* program = context->m_CurrentProgram;
+    const uint32_t active_sets = program ? program->m_BaseProgram.m_MaxSet : 0;
+    const uint32_t set_count = unbind ? MAX_SET_COUNT : active_sets;
+    for (uint32_t set = 0; set < set_count; ++set)
+    {
+        const uint32_t binding_count = unbind ? MAX_BINDINGS_PER_SET_COUNT : program->m_BaseProgram.m_MaxBinding;
+        for (uint32_t binding = 0; binding < binding_count; ++binding)
+        {
+            if (context->m_CurrentUniformBuffers[set][binding] == ubo)
+            {
+                if (set < active_sets)
+                {
+                    program->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
+                }
+
+                if (!unbind)
+                {
+                    break;
+                }
+                context->m_CurrentUniformBuffers[set][binding] = 0;
+            }
+        }
+    }
 }
 
 static void WebGPUSetUniformBuffer(HContext _context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data)
 {
-    WebGPUContext* context = (WebGPUContext*)_context;
+    WebGPUContext* context = (WebGPUContext*) _context;
     WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) uniform_buffer;
-    assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
-    wgpuQueueWriteBuffer(context->m_Queue, ubo->m_Buffer, offset, data, size);
+    const uint32_t capacity = ubo->m_BaseUniformBuffer.m_Size;
+    assert(offset <= capacity && size <= capacity - offset);
+    if (size == 0 || offset > capacity || size > capacity - offset)
+    {
+        return;
+    }
+
+    // Queue writes execute before unsubmitted draws. Assemble partial writes
+    // here and take a fresh scratch slice on the next draw or dispatch.
+    memcpy(ubo->m_Data + offset, data, size);
+    if (ubo->m_Allocation.m_Buffer)
+    {
+        ubo->m_Allocation.m_Buffer = 0;
+        WebGPUInvalidateUniformBindings(context, ubo, false);
+    }
 }
 
 static void WebGPUDisableUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
 {
-    WebGPUContext* context = (WebGPUContext*)_context;
     WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) uniform_buffer;
-    for (uint32_t set = 0; set < MAX_SET_COUNT; ++set)
-    {
-        bool set_was_cleared = false;
-
-        for (uint32_t binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
-        {
-            if (context->m_CurrentUniformBuffers[set][binding] == ubo)
-            {
-                context->m_CurrentUniformBuffers[set][binding] = 0;
-                set_was_cleared = true;
-            }
-        }
-
-        if (set_was_cleared && context->m_CurrentProgram && set < context->m_CurrentProgram->m_BaseProgram.m_MaxSet)
-        {
-            context->m_CurrentProgram->m_BindGroupIndices[set] = INVALID_BIND_GROUP_INDEX;
-        }
-    }
-
+    WebGPUInvalidateUniformBindings((WebGPUContext*) _context, ubo, true);
     ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
     ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
 }
@@ -3108,9 +3119,7 @@ static void WebGPUDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_
     WebGPUUniformBuffer* ubo = (WebGPUUniformBuffer*) uniform_buffer;
 
     WebGPUDisableUniformBuffer(_context, uniform_buffer);
-    WebGPUInvalidateBindGroups((WebGPUContext*)_context);
-
-    wgpuBufferRelease(ubo->m_Buffer);
+    delete[] ubo->m_Data;
     delete ubo;
 }
 
@@ -3781,6 +3790,52 @@ static void WebGPUHashBindGroupEntry(HashState64* state, const WGPUBindGroupEntr
     dmHashUpdateBuffer64(state, key, sizeof(key));
 }
 
+static WebGPUUniformAllocation WebGPUUploadUniforms(WebGPUContext* context, const uint8_t* data, uint32_t size)
+{
+#if defined(DM_GRAPHICS_WEBGPU2)
+    const uint32_t alignment = context->m_DeviceLimits.minUniformBufferOffsetAlignment;
+#else
+    const uint32_t alignment = context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
+#endif
+    WebGPUScratchUniformBuffer& scratch = context->m_CurrentScratchUniforms;
+    while (scratch.m_Alloc < scratch.m_Allocs.Size())
+    {
+        WebGPUScratchUniformBuffer::Alloc* page = scratch.m_Allocs[scratch.m_Alloc];
+        if (page->m_Used + size <= page->m_Size)
+        {
+            break;
+        }
+
+        ++scratch.m_Alloc;
+    }
+
+    if (scratch.m_Alloc == scratch.m_Allocs.Size())
+    {
+#if defined(DM_GRAPHICS_WEBGPU2)
+        WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+#else
+        WGPUBufferDescriptor desc = {};
+#endif
+        desc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+        desc.size = dmMath::Max(16u * 1024u, size);
+        WebGPUScratchUniformBuffer::Alloc* page = new WebGPUScratchUniformBuffer::Alloc();
+        page->m_Buffer = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+        page->m_Size = desc.size;
+        if (scratch.m_Allocs.Full())
+        {
+            scratch.m_Allocs.OffsetCapacity(4);
+        }
+
+        scratch.m_Allocs.Push(page);
+    }
+
+    WebGPUScratchUniformBuffer::Alloc* page = scratch.m_Allocs[scratch.m_Alloc];
+    WebGPUUniformAllocation allocation = { page->m_Buffer, scratch.m_Generation, (uint32_t) page->m_Used, size };
+    wgpuQueueWriteBuffer(context->m_Queue, allocation.m_Buffer, allocation.m_Offset, data, size);
+    page->m_Used += DM_ALIGN(size, alignment);
+    return allocation;
+}
+
 static void WebGPUUpdateBindGroups(WebGPUContext* context)
 {
     WebGPUUpdateTextureBindingLayouts(context);
@@ -3877,17 +3932,13 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
                     break;
                 }
                 case BINDING_FAMILY_UNIFORM_BUFFER: {
-#if defined(DM_GRAPHICS_WEBGPU2)
-                    const uint32_t ubo_alignment = context->m_DeviceLimits.minUniformBufferOffsetAlignment;
-#else
-                    const uint32_t ubo_alignment = context->m_DeviceLimits.limits.minUniformBufferOffsetAlignment;
-#endif
+                    const uint32_t block_size = pgm_res.m_Res->m_BindingInfo.m_BlockSize;
                     WebGPUUniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[set][binding];
 
                     if (bound_ubo)
                     {
                         UniformBufferLayout* pgm_layout = (UniformBufferLayout*) pgm_res.m_BindingUserData;
-                        if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout, bound_ubo->m_BaseUniformBuffer.m_Size, *pgm_layout, pgm_res.m_Res->m_BindingInfo.m_BlockSize))
+                        if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout, bound_ubo->m_BaseUniformBuffer.m_Size, *pgm_layout, block_size))
                         {
                             dmLogWarning("Uniform buffer with hash %d has an incompatible layout with the currently bound program at the shader binding '%s' (hash=%d)",
                                 bound_ubo->m_BaseUniformBuffer.m_Layout,
@@ -3900,52 +3951,24 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
                         }
                     }
 
+                    WebGPUUniformAllocation allocation;
                     if (bound_ubo)
                     {
-                        entries[desc.entryCount].buffer = bound_ubo->m_Buffer;
-                        entries[desc.entryCount].offset = 0;
-                        entries[desc.entryCount].size   = bound_ubo->m_BaseUniformBuffer.m_Size;
+                        allocation = bound_ubo->m_Allocation;
+                        if (!allocation.m_Buffer || allocation.m_Generation != context->m_CurrentScratchUniforms.m_Generation || allocation.m_Size < block_size)
+                        {
+                            allocation = WebGPUUploadUniforms(context, bound_ubo->m_Data, block_size);
+                            bound_ubo->m_Allocation = allocation;
+                        }
                     }
                     else
                     {
-                        // TODO: We can clean this up a little bit, we do a lot of lookups for no good reason here.
-                        if (context->m_CurrentScratchUniforms.m_Allocs.Size() == 0 ||
-                            context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Size <
-                            context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Used + pgm_res.m_Res->m_BindingInfo.m_BlockSize)
-                        {
-                            if (context->m_CurrentScratchUniforms.m_Allocs.Size() > context->m_CurrentScratchUniforms.m_Alloc + 1)
-                            {
-                                ++context->m_CurrentScratchUniforms.m_Alloc;
-                                assert(context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Size >= pgm_res.m_Res->m_BindingInfo.m_BlockSize);
-                            }
-                            else
-                            {
-                                WebGPUScratchUniformBuffer::Alloc* alloc = new WebGPUScratchUniformBuffer::Alloc();
-                                {
-#if defined(DM_GRAPHICS_WEBGPU2)
-                                    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
-#else
-                                    WGPUBufferDescriptor desc = {};
-#endif
-                                    desc.usage                = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
-                                    desc.size                 = std::max(uint16_t(16 * 1024), pgm_res.m_Res->m_BindingInfo.m_BlockSize);
-                                    alloc->m_Buffer           = wgpuDeviceCreateBuffer(context->m_Device, &desc);
-                                    alloc->m_Size             = desc.size;
-                                }
-                                if (context->m_CurrentScratchUniforms.m_Allocs.Full())
-                                {
-                                    context->m_CurrentScratchUniforms.m_Allocs.OffsetCapacity(4);
-                                }
-                                context->m_CurrentScratchUniforms.m_Alloc = context->m_CurrentScratchUniforms.m_Allocs.Size();
-                                context->m_CurrentScratchUniforms.m_Allocs.Push(alloc);
-                            }
-                        }
-                        entries[desc.entryCount].buffer = context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Buffer;
-                        entries[desc.entryCount].offset = context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Used;
-                        entries[desc.entryCount].size   = pgm_res.m_Res->m_BindingInfo.m_BlockSize;
-                        wgpuQueueWriteBuffer(context->m_Queue, entries[desc.entryCount].buffer, entries[desc.entryCount].offset, context->m_CurrentProgram->m_UniformData + pgm_res.m_UniformBufferOffset, entries[desc.entryCount].size);
-                        context->m_CurrentScratchUniforms.m_Allocs[context->m_CurrentScratchUniforms.m_Alloc]->m_Used += DM_ALIGN(pgm_res.m_Res->m_BindingInfo.m_BlockSize, ubo_alignment);
+                        allocation = WebGPUUploadUniforms(context, context->m_CurrentProgram->m_UniformData + pgm_res.m_UniformBufferOffset, block_size);
                     }
+
+                    entries[desc.entryCount].buffer = allocation.m_Buffer;
+                    entries[desc.entryCount].offset = allocation.m_Offset;
+                    entries[desc.entryCount].size   = block_size;
                     break;
                 }
                 case BINDING_FAMILY_GENERIC:

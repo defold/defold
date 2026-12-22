@@ -4202,17 +4202,15 @@ namespace dmGraphics
 
                     if (bound_ubo)
                     {
-                        // TODO: We shouldn't have to rebind this UBO every time it has to be used,
-                        //       but in order for us to do that we need persistent descriptor sets.
-                        //       To solve that, we should cache bindings. For now we simply update
-                        //       the descriptor every frame, like animals..
+                        // The logical buffer may exceed maxUniformBufferRange.
+                        // Expose only the compatible block declared by this shader.
                         UpdateUniformBufferDescriptor(context,
                                                       bound_ubo->m_DeviceBuffer.m_Allocation.m_Handle.m_Buffer,
                                                       VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
                                                       vk_write_buffer_descriptors[buffer_to_write_index++],
                                                       vk_write_desc_info,
                                                       0,
-                                                      bound_ubo->m_BaseUniformBuffer.m_Size);
+                                                      res->m_BindingInfo.m_BlockSize);
                         TouchDrawBuffer(context, &bound_ubo->m_DeviceBuffer);
 
                         dynamic_offsets[dynamic_offset_index] = 0;

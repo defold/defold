@@ -451,7 +451,7 @@ TEST_F(DX12Test, UniformBufferBindingsAndDeletion)
 
     DX12FrameResource& frame = m_Context->m_FrameResources[m_Context->m_CurrentFrameIndex];
     uint32_t deferred_count = frame.m_ResourcesToDestroy.Size();
-    ASSERT_EQ(0u, data->m_GpuAddress);
+    ASSERT_EQ(0u, data->m_Allocation.m_GpuAddress);
     DeleteUniformBuffer(GetContext(), buffer);
     ASSERT_EQ((DX12UniformBuffer*) 0, m_Context->m_CurrentUniformBuffers[0][2]);
     ASSERT_EQ(replacement_data, m_Context->m_CurrentUniformBuffers[1][3]);
@@ -996,7 +996,7 @@ TEST_F(DX12Test, DescriptorPagesAndUniformOverflowPreserveDrawData)
         m_Context->m_CommandList->SetComputeRootSignature(root.Get());
         m_Context->m_CommandList->SetPipelineState(pso.Get());
         m_Context->m_CommandList->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
-        HUniformBuffer buffer = NewUniformBuffer(GetContext(), 0, 16);
+        HUniformBuffer buffer = NewUniformBuffer(GetContext(), 0, 65536 + 16);
         for (uint32_t i = 0; i < count; ++i)
         {
             ASSERT_TRUE(GetFrame().m_ScratchBuffer.Prepare(m_Context, 1, 1));
@@ -1021,10 +1021,19 @@ TEST_F(DX12Test, DescriptorPagesAndUniformOverflowPreserveDrawData)
                 // Both ring slices and overflow resources must survive UBO deletion.
                 SetUniformBuffer(GetContext(), buffer, 0, sizeof(constants), &constants);
                 DX12UniformBuffer* ubo = (DX12UniformBuffer*) buffer;
-                ASSERT_TRUE(GetFrame().m_ScratchBuffer.BindUniformBuffer(m_Context, PIPELINE_TYPE_COMPUTE, 2, ubo));
-                const D3D12_GPU_VIRTUAL_ADDRESS address = ubo->m_GpuAddress;
-                ASSERT_TRUE(GetFrame().m_ScratchBuffer.BindUniformBuffer(m_Context, PIPELINE_TYPE_COMPUTE, 2, ubo));
-                ASSERT_EQ(address, ubo->m_GpuAddress);
+                DX12ScratchBuffer& scratch = GetFrame().m_ScratchBuffer;
+                ASSERT_TRUE(scratch.BindUniformBuffer(m_Context, PIPELINE_TYPE_COMPUTE, 2, ubo, 16));
+                if (i == 0)
+                {
+                    // Grow to the largest legal view, then reuse it for a smaller shader.
+                    const D3D12_GPU_VIRTUAL_ADDRESS small_address = ubo->m_Allocation.m_GpuAddress;
+                    ASSERT_TRUE(scratch.BindUniformBuffer(m_Context, PIPELINE_TYPE_COMPUTE, 2, ubo, 65536));
+                    ASSERT_NE(small_address, ubo->m_Allocation.m_GpuAddress);
+                }
+
+                const D3D12_GPU_VIRTUAL_ADDRESS address = ubo->m_Allocation.m_GpuAddress;
+                ASSERT_TRUE(scratch.BindUniformBuffer(m_Context, PIPELINE_TYPE_COMPUTE, 2, ubo, 16));
+                ASSERT_EQ(address, ubo->m_Allocation.m_GpuAddress);
             }
             m_Context->m_CommandList->Dispatch(1, 1, 1);
         }

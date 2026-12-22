@@ -159,6 +159,21 @@ TEST(ResourceRetirement, DrainWithoutAnotherFrame)
     ASSERT_TRUE(submitted.Empty());
 }
 
+// A 64 KiB uniform block must not wrap to zero before the adapter checks its limit.
+TEST(UniformBuffer, ReflectedBlockSize)
+{
+    dmGraphics::ShaderDesc::ResourceBinding block = {};
+    block.m_Name = "Lights";
+    block.m_Bindinginfo.m_BlockSize = 65536;
+    dmGraphics::ShaderDesc::ShaderReflection reflection = {};
+    reflection.m_UniformBuffers.m_Data = &block;
+    reflection.m_UniformBuffers.m_Count = 1;
+    dmGraphics::Program program = {};
+    dmGraphics::CreateShaderMeta(&reflection, &program);
+    ASSERT_EQ(65536u, program.m_ShaderMeta.m_UniformBuffers[0].m_BindingInfo.m_BlockSize);
+    dmGraphics::DestroyShaderMeta(program.m_ShaderMeta);
+}
+
 TEST(StorageBuffer, LegacyDescriptorFields)
 {
     // Legacy wire tags: block_size=11 and sampler_texture_index=12. Keep

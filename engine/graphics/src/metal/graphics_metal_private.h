@@ -90,6 +90,7 @@ namespace dmGraphics
         MTL::Buffer*     m_Buffer;
         MTL::StorageMode m_StorageMode;
         uint8_t          m_Destroyed;
+        bool             m_Referenced;
 
         const static MetalResourceType GetType()
         {
@@ -100,7 +101,6 @@ namespace dmGraphics
     struct MetalUniformBuffer
     {
         UniformBuffer     m_BaseUniformBuffer;
-        bool              m_Referenced;
         MetalDeviceBuffer m_DeviceBuffer;
     };
 

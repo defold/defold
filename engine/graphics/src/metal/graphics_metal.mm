@@ -2316,16 +2316,20 @@ namespace dmGraphics
         delete buffer;
     }
 
-    static void SetDeviceBuffer(MetalContext* context, MetalDeviceBuffer* buffer, uint32_t size, const void* data)
+    // Keep the old allocation available to recorded commands until the frame
+    // completes. If allocation fails, leave the original buffer intact.
+    static bool ReplaceDeviceBuffer(MetalContext* context, MetalDeviceBuffer* buffer, uint32_t size, const void* data)
     {
-        if (size == 0)
+        MetalDeviceBuffer replacement = {};
+        replacement.m_StorageMode = buffer->m_StorageMode;
+        if (!DeviceBufferUploadHelper(context, data, size, 0, &replacement))
         {
-            return;
+            dmLogError("Failed to allocate Metal buffer (%u bytes).", size);
+            return false;
         }
-        // Full replacements must preserve storage referenced by recorded or
-        // in-flight draws, including when the new data has the same size.
         DestroyResourceDeferred(context, buffer);
-        DeviceBufferUploadHelper(context, data, size, 0, buffer);
+        *buffer = replacement;
+        return true;
     }
 
     static HUniformBuffer MetalNewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
@@ -2349,45 +2353,34 @@ namespace dmGraphics
 
     static void MetalSetUniformBuffer(HContext _context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data)
     {
-        MetalContext* context       = (MetalContext*) _context;
-        MetalUniformBuffer* ubo     = (MetalUniformBuffer*) uniform_buffer;
-        assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
-
-        if (size == 0)
+        MetalContext* context     = (MetalContext*) _context;
+        MetalUniformBuffer* ubo   = (MetalUniformBuffer*) uniform_buffer;
+        MetalDeviceBuffer* buffer = &ubo->m_DeviceBuffer;
+        const uint32_t capacity   = ubo->m_BaseUniformBuffer.m_Size;
+        assert(offset <= capacity && size <= capacity - offset);
+        if (size == 0 || offset > capacity || size > capacity - offset)
         {
             return;
         }
 
-        // A draw or dispatch can still be reading the previous contents, even
-        // within this frame. Keep that allocation alive until the GPU is done.
-        if (ubo->m_Referenced || !ubo->m_DeviceBuffer.m_Buffer)
+        if (buffer->m_Referenced || !buffer->m_Buffer)
         {
-            MetalDeviceBuffer replacement = {};
-            replacement.m_StorageMode = MTL::StorageModeShared;
-
-            const uint32_t capacity = ubo->m_BaseUniformBuffer.m_Size;
-            const void* contents = data;
-            if (size != capacity)
+            // Preserve untouched bytes on the first partial write after a bind.
+            // Further writes can update the new allocation in place until bound.
+            if (size == capacity)
             {
-                // A partial update (e.g. a light count followed by the lights) must
-                // preserve untouched bytes. Further writes can reuse the new buffer.
-                contents = ubo->m_DeviceBuffer.m_Buffer ? ubo->m_DeviceBuffer.m_Buffer->contents() : 0;
-            }
-            if (!DeviceBufferUploadHelper(context, contents, capacity, 0, &replacement))
-            {
-                dmLogError("Failed to update Metal uniform buffer (%u bytes).", capacity);
+                ReplaceDeviceBuffer(context, buffer, capacity, data);
                 return;
             }
-            DestroyResourceDeferred(context, &ubo->m_DeviceBuffer);
-            ubo->m_DeviceBuffer = replacement;
-            ubo->m_Referenced = false;
-            if (size == capacity)
+
+            const void* contents = buffer->m_Buffer ? buffer->m_Buffer->contents() : 0;
+            if (!ReplaceDeviceBuffer(context, buffer, capacity, contents))
             {
                 return;
             }
         }
 
-        memcpy(reinterpret_cast<uint8_t*>(ubo->m_DeviceBuffer.m_Buffer->contents()) + offset, data, size);
+        memcpy((uint8_t*) buffer->m_Buffer->contents() + offset, data, size);
     }
 
     static void MetalDisableUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -2495,16 +2488,10 @@ namespace dmGraphics
     {
         MetalContext* context = (MetalContext*) _context;
         MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
-        MetalDeviceBuffer   replacement = {};
-        replacement.m_StorageMode = buffer->m_DeviceBuffer.m_StorageMode;
-        if (!DeviceBufferUploadHelper(context, data, size, 0, &replacement))
+        if (!ReplaceDeviceBuffer(context, &buffer->m_DeviceBuffer, size, data))
         {
             return;
         }
-        // Even a same-size replacement must leave recorded/in-flight reads of
-        // the old allocation intact. Retire it with the frame's GPU resources.
-        DestroyResourceDeferred(context, &buffer->m_DeviceBuffer);
-        buffer->m_DeviceBuffer = replacement;
         buffer->m_Base.m_Size = size;
         buffer->m_Base.m_Usage = buffer_usage;
     }
@@ -2556,7 +2543,10 @@ namespace dmGraphics
     static void MetalSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetDeviceBuffer(g_MetalContext, (MetalDeviceBuffer*) buffer, size, data);
+        if (size)
+        {
+            ReplaceDeviceBuffer(g_MetalContext, (MetalDeviceBuffer*) buffer, size, data);
+        }
     }
 
     static void MetalSetVertexBufferSubData(HVertexBuffer _buffer, uint32_t offset, uint32_t size, const void* data)
@@ -2618,7 +2608,10 @@ namespace dmGraphics
     static void MetalSetIndexBufferData(HIndexBuffer buffer, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         DM_PROFILE(__FUNCTION__);
-        SetDeviceBuffer(g_MetalContext, (MetalDeviceBuffer*) buffer, size, data);
+        if (size)
+        {
+            ReplaceDeviceBuffer(g_MetalContext, (MetalDeviceBuffer*) buffer, size, data);
+        }
     }
 
     static void MetalSetIndexBufferSubData(HIndexBuffer _buffer, uint32_t offset, uint32_t size, const void* data)
@@ -3386,7 +3379,7 @@ namespace dmGraphics
 
                         if (bound_ubo)
                         {
-                            bound_ubo->m_Referenced = true;
+                            bound_ubo->m_DeviceBuffer.m_Referenced = true;
                             arg_encoder->setBuffer(bound_ubo->m_DeviceBuffer.m_Buffer, 0, (NSUInteger) msl_index);
 
                             if (is_compute)
