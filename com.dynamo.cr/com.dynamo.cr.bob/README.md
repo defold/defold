@@ -150,9 +150,10 @@ and `gl_FragData`.
 
 For legacy GLSL targeting ES 1.00, Bob rewrites standalone `++i` and `--i`
 updates in `for` loops to the postfix form required by glslang. The loop
-discards the update's value, so this preserves its behavior. For updates
-inside macros, Bob applies the rewrite to the expanded validation copy.
-The packaged macro keeps its original meaning in other expressions.
+discards the update's value, so this preserves its behavior. When macros,
+comments or conditional directives hide an update, Bob also checks the
+preprocessed validation copy and rewrites only the standalone loop update.
+The packaged shader retains those macros, comments and guards.
 Bob reports validation errors in legacy GLSL immediately.
 
 For a failing stage generated from SPIR-V, Bob reruns `spirv-opt` on that

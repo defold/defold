@@ -737,6 +737,56 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("float(NEXT(count))"));
     }
 
+    // Editor sources retain comments, which can separate a prefix update from its operand or the loop header.
+    @Test
+    public void testGles100LegacyCommentedLoopUpdates() throws Exception {
+        String fragment = compileLegacyFragment("""
+                uniform vec4 taps[4];
+                void main() {
+                    gl_FragColor = vec4(0.0);
+                    for (int i = 0; i < 4; /* step */ ++i) gl_FragColor += taps[i];
+                    for (int i = 3; i >= 0; -- // reverse
+                            i) gl_FragColor += taps[i];
+                }
+                """);
+        assertTrue(fragment, fragment.contains("/* step */ ++i"));
+        assertTrue(fragment, fragment.contains("-- // reverse"));
+    }
+
+    // A guard inside a for header can hide the update from the source rewrite without defining a macro.
+    @Test
+    public void testGles100LegacyConditionalLoopUpdate() throws Exception {
+        String fragment = compileLegacyFragment("""
+                uniform vec4 taps[4];
+                void main() {
+                    gl_FragColor = vec4(0.0);
+                    for (int i = 0; i < 4;
+                    #ifdef GL_ES
+                        ++i
+                    #else
+                        i++
+                    #endif
+                    ) gl_FragColor += taps[i];
+                }
+                """);
+        assertTrue(fragment, fragment.contains("#ifdef GL_ES"));
+        assertTrue(fragment, fragment.contains("++i"));
+    }
+
+    // A macro argument can become a prefix update even when the operator is followed by a closing parenthesis.
+    @Test
+    public void testGles100LegacyLoopOperatorArgument() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #define STEP(op) op i
+                uniform vec4 taps[4];
+                void main() {
+                    gl_FragColor = vec4(0.0);
+                    for (int i = 0; i < 4; STEP(++)) gl_FragColor += taps[i];
+                }
+                """);
+        assertTrue(fragment, fragment.contains("STEP(++)"));
+    }
+
     // Parentheses around a complete prefix update or its operand do not change the loop's meaning.
     @Test
     public void testGles100LegacyParenthesizedLoopUpdates() throws Exception {

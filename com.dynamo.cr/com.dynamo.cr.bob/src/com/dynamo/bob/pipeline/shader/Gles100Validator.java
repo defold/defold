@@ -54,7 +54,7 @@ final class Gles100Validator {
     private static final Pattern TREE_NODE = Pattern.compile("^\\d+:(\\d+|\\?)( +)(\\S.*)", Pattern.MULTILINE);
     private static final Pattern CODE_LINE = Pattern.compile("^\\h*[^\\s#]", Pattern.MULTILINE);
     private static final Pattern WEBGL_RESERVED_NAME = Pattern.compile("\\b_?webgl_\\w*");
-    private static final Pattern DEFINE = Pattern.compile("^\\h*#\\h*define\\b", Pattern.MULTILINE);
+    private static final Pattern FOR_LOOP = Pattern.compile("\\bfor\\b");
     private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
             "(\\bfor\\s*\\([^;{}]*;[^;{}]*;[\\s(]*)(\\+\\+|--)([\\s(]*[a-zA-Z_]\\w*)([\\s)]*\\))");
 
@@ -243,14 +243,13 @@ final class Gles100Validator {
         boolean checkNames = webGL && glsl.contains("webgl_");
         boolean checkFrontFacing = shader == fragment && glsl.contains("invariant") && glsl.contains("gl_FrontFacing");
         boolean checkOutputs = shader == fragment && glsl.contains("gl_FragData");
-        boolean checkLoopMacros = glsl.contains("for") && (glsl.contains("++") || glsl.contains("--"))
-                && DEFINE.matcher(glsl).find();
+        boolean checkLoopUpdates = (glsl.contains("++") || glsl.contains("--")) && FOR_LOOP.matcher(glsl).find();
         // Native ES restricts all directives. WebGL only restricts disable,
         // but "all : warn" can enable draw buffers without naming them.
         boolean checkExtensions = glsl.contains(DRAW_BUFFERS)
                 || ((!webGL || !unavailable.isEmpty() || glsl.contains("warn") || glsl.contains("disable"))
                         && EXTENSION_DIRECTIVE.matcher(glsl).find());
-        if (!checkNames && !checkFrontFacing && !checkOutputs && !checkLoopMacros && !checkExtensions) {
+        if (!checkNames && !checkFrontFacing && !checkOutputs && !checkLoopUpdates && !checkExtensions) {
             return compileStage(shader, glsl, limits.singleOutput(), null);
         }
 
@@ -278,8 +277,9 @@ final class Gles100Validator {
             }
         }
 
-        // Only rewrite expanded loop updates. Other uses of the same macro may need its value.
-        String code = checkLoopMacros ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
+        // Comments and directives can hide standalone updates until preprocessing.
+        // Other uses of the same operator or macro may need its value.
+        String code = checkLoopUpdates ? normalizeLegacyLoopUpdates(source.glsl) : source.glsl;
         String requiredLimits = source.drawBuffers ? limits.drawBuffers() : limits.singleOutput();
         if (checkOutputs) return validateDrawBuffers(code, vertexSource, requiredLimits);
         return compileStage(shader, code, requiredLimits, null);
