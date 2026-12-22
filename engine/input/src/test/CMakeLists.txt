@@ -122,7 +122,24 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
     "dmInputDDF.GamepadMapsRuntime"
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../../proto"
   )
-  add_custom_target(input_win32_gamepad_data DEPENDS "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc")
+  # Compile the same database and legacy mappings that Bob packages for Windows games.
+  set(_builtin_input "${DEFOLD_HOME}/engine/engine/content/builtins/input")
+  set(_bob_light "${DEFOLD_SDK_ROOT}/share/java/bob-light.jar")
+  add_custom_command(
+    OUTPUT "${INPUT_TEST_BUILD_DIR}/default.gamepadsc"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INPUT_TEST_BUILD_DIR}"
+    COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_bob_light}"
+            com.dynamo.bob.pipeline.GamepadBuilder
+            "${_builtin_input}/gamecontrollerdb.txt" "${_builtin_input}/default.gamepads"
+            "${INPUT_TEST_BUILD_DIR}/default.gamepadsc" "${TARGET_PLATFORM}"
+    DEPENDS "${_bob_light}" "${_builtin_input}/gamecontrollerdb.txt" "${_builtin_input}/default.gamepads"
+    VERBATIM)
+  add_custom_target(input_win32_gamepad_data DEPENDS
+      "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc"
+      "${INPUT_TEST_BUILD_DIR}/default.gamepadsc")
+  if(TARGET bob_light)
+    add_dependencies(input_win32_gamepad_data bob_light)
+  endif()
   defold_add_executable(test_input_win32_gamepad "${CMAKE_CURRENT_LIST_DIR}/test_input_win32_gamepad.cpp")
   add_dependencies(test_input_win32_gamepad input_win32_gamepad_data)
   target_include_directories(test_input_win32_gamepad PRIVATE

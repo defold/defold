@@ -20,6 +20,14 @@
 #include "../input.h"
 #include "../input_private.h"
 
+static const char TEST_GAMEPADS[] = "build/src/test/build/win32.gamepadsc";
+
+struct XInputButtonLayout
+{
+    WORD m_Product;
+    bool m_SwapBackStart;
+};
+
 class Win32GamepadInput : public jc_test_base_class
 {
     protected:
@@ -34,10 +42,10 @@ class Win32GamepadInput : public jc_test_base_class
         g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
         g_Mock.m_DirectButtonCount = 10;
         g_Mock.m_DirectStates[0] = DIJOYSTATE2();
-        OpenInput(0);
+        OpenInput(TEST_GAMEPADS);
     }
 
-    void OpenInput(const dmInputDDF::GamepadMapsRuntime* custom)
+    void OpenInput(const dmInputDDF::GamepadMapsRuntime* maps)
     {
         m_Window = dmPlatform::NewWindow();
         WindowCreateParams params;
@@ -58,23 +66,22 @@ class Win32GamepadInput : public jc_test_base_class
         dmHID::SetGamepadConnectivityCallback(m_Hid, dmInput::GamepadConnectivityCallback, m_Context);
         m_Binding = dmInput::NewBinding(m_Context);
 
-        if (custom)
-        {
-            dmInput::RegisterGamepads(m_Context, custom);
-            return;
-        }
-
-        dmInputDDF::GamepadMapsRuntime* maps = 0;
-        LoadMappings(&maps);
-        ASSERT_TRUE(maps);
         dmInput::RegisterGamepads(m_Context, maps);
+    }
+
+    void OpenInput(const char* file)
+    {
+        dmInputDDF::GamepadMapsRuntime* maps = 0;
+        LoadMappings(file, &maps);
+        ASSERT_TRUE(maps);
+        OpenInput(maps);
         dmDDF::FreeMessage(maps);
     }
 
-    void LoadMappings(dmInputDDF::GamepadMapsRuntime** maps)
+    void LoadMappings(const char* file, dmInputDDF::GamepadMapsRuntime** maps)
     {
         char path[256];
-        dmTestUtil::MakeHostPath(path, sizeof(path), "build/src/test/build/win32.gamepadsc");
+        dmTestUtil::MakeHostPath(path, sizeof(path), file);
         ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::LoadMessageFromFile(path, dmInputDDF::GamepadMapsRuntime::m_DDFDescriptor, (void**)maps));
     }
 
@@ -103,6 +110,21 @@ class Win32GamepadInput : public jc_test_base_class
         PollDeviceChange();
         dmInput::UpdateBinding(m_Binding, 1.0f / 60.0f);
     }
+
+    void CheckSlotMapping(const dmInput::GamepadBinding* pad, WORD vendor, WORD product)
+    {
+        ASSERT_TRUE(pad && pad->m_Connected);
+        ASSERT_EQ(0U, pad->m_Index);
+        const uint32_t* index = m_Context->m_GamepadMaps.Get(pad->m_DeviceId);
+        ASSERT_TRUE(index);
+        const dmInput::GamepadConfig& config = m_Context->m_GamepadConfigs[*index];
+        ASSERT_TRUE(config.m_RawMapping);
+        ASSERT_EQ(vendor, config.m_Guid.m_Vendor);
+        ASSERT_EQ(product, config.m_Guid.m_Product);
+    }
+
+    void CheckXInputButtons(const XInputButtonLayout* layouts, uint32_t count);
+    void CheckDirectInputTriggers(bool has_stick, bool has_left);
 
     void BindXboxAxes()
     {
@@ -148,7 +170,7 @@ class Win32GamepadHotplug : public Win32GamepadInput
     {
         InitMockJoystickContext();
         g_Mock.m_DirectDeviceCount = 0;
-        OpenInput(0);
+        OpenInput(TEST_GAMEPADS);
     }
 
     void CheckXInputFallback(const char* name)
@@ -274,8 +296,7 @@ TEST_F(Win32GamepadHotplug, ConnectAndRemoveBetweenUpdates)
     }
 }
 
-// Database, old gdc and custom gdc bindings must preserve raw indices and fire only the assigned action.
-TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
+void Win32GamepadInput::CheckXInputButtons(const XInputButtonLayout* layouts, uint32_t count)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_BACK, "back" },
@@ -289,20 +310,15 @@ TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
     const WORD buttons[] = { XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB,
                              XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    const WORD products[] = { 0x028e, 0x02d1, 0x0b13, 0x0291, 0x02ea, 0x02dd };
     g_Mock.m_Connected[0] = true;
-    for (unsigned p = 0; p < DM_ARRAY_SIZE(products); ++p)
+    for (unsigned p = 0; p < count; ++p)
     {
-        g_Mock.m_XInputProduct[0] = products[p];
+        g_Mock.m_XInputProduct[0] = layouts[p].m_Product;
         g_Mock.m_State[0] = XINPUT_STATE();
         DeviceChanged();
+        ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
         dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
-        ASSERT_TRUE(pad && pad->m_Connected);
-        const uint32_t* index = m_Context->m_GamepadMaps.Get(pad->m_DeviceId);
-        ASSERT_TRUE(index);
-        const dmInput::GamepadConfig& config = m_Context->m_GamepadConfigs[*index];
-        ASSERT_TRUE(config.m_RawMapping);
-        ASSERT_EQ(products[p], config.m_Guid.m_Product);
+        CheckSlotMapping(pad, 0x045e, layouts[p].m_Product);
         for (unsigned i = 0; i < DM_ARRAY_SIZE(buttons); ++i)
         {
             g_Mock.m_State[0].Gamepad.wButtons = buttons[i];
@@ -310,13 +326,25 @@ TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
             const dmInput::Action* raw = pad->m_Actions.Get(dmHashString64("raw"));
             ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
             EXPECT_EQ(1U << (4 + i), raw->m_GamepadPacket.m_Buttons[0]);
-            const unsigned assigned = (products[p] == 0x0b13 || products[p] == 0x02ea || products[p] == 0x02dd) && i < 2 ? 1 - i : i;
+            const unsigned assigned = layouts[p].m_SwapBackStart && i < 2 ? 1 - i : i;
             for (unsigned j = 0; j < DM_ARRAY_SIZE(buttons); ++j)
             {
-                EXPECT_EQ(assigned == j ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64(triggers[j].m_Action)));
+                const dmhash_t action = dmHashString64(triggers[j].m_Action);
+                EXPECT_EQ(assigned == j, dmInput::Pressed(pad, action));
+                EXPECT_EQ(assigned == j ? 1.0f : 0.0f, dmInput::GetValue(pad, action));
             }
         }
     }
+}
+
+// Database, old gdc and custom gdc bindings must preserve raw indices and fire only the assigned action.
+TEST_F(Win32GamepadHotplug, XInputDatabaseAndRecordedButtons)
+{
+    const XInputButtonLayout layouts[] = {
+        { 0x028e, false }, { 0x02d1, false }, { 0x0b13, true },
+        { 0x0291, false }, { 0x02ea, true }, { 0x02dd, true },
+    };
+    CheckXInputButtons(layouts, DM_ARRAY_SIZE(layouts));
 }
 
 // Raw Input can supply a name while reporting a connection. It must not move a held shoulder to another action.
@@ -495,13 +523,12 @@ struct Win32Mapping : public Win32GamepadInput
         g_Mock.m_DirectDeviceCount = 0;
     }
 
-    void CheckDirectInputTriggers(bool has_stick, bool has_left);
     void OpenTriggerMapping(bool has_left, bool recorded);
 
     void CheckMapping(const char* name, const char* mapping, bool swap)
     {
         dmInputDDF::GamepadMapsRuntime* maps = 0;
-        LoadMappings(&maps);
+        LoadMappings(TEST_GAMEPADS, &maps);
         ASSERT_TRUE(maps);
         for (unsigned i = 0; i < maps->m_Mappings.m_Count; ++i)
         {
@@ -580,6 +607,84 @@ struct Win32Mapping : public Win32GamepadInput
     }
 
 };
+
+struct Win32BuiltinGamepads : public Win32Mapping
+{
+    void SetUp() override
+    {
+        Win32Mapping::SetUp();
+        OpenInput("build/src/test/build/default.gamepadsc");
+    }
+
+};
+
+// The shipped Series and 360 mappings must not rotate Back/Start, shoulders and stick clicks (#13278).
+TEST_F(Win32BuiltinGamepads, XboxButtons)
+{
+    const XInputButtonLayout layouts[] = { { 0x0b13, false }, { 0x028e, false } };
+    CheckXInputButtons(layouts, DM_ARRAY_SIZE(layouts));
+}
+
+// Reusing slot 0 must switch between Xbox A/Back and PS5 Cross/Create without keeping the old layout (#12131).
+TEST_F(Win32BuiltinGamepads, XboxToPlayStationAndBack)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "down" },
+        { dmInputDDF::GAMEPAD_BACK, "back" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    const dmhash_t down = dmHashString64("down");
+    const dmhash_t back = dmHashString64("back");
+    g_Mock.m_XInputProduct[0] = 0x0b13;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x045e, 0x0b13);
+    ASSERT_TRUE(dmInput::Pressed(pad, down));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, back));
+
+    g_Mock.m_Connected[0] = false;
+    DeviceChanged();
+    ASSERT_FALSE(pad->m_Connected);
+
+    g_Mock.m_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_PS5;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_054C&PID_0CE6#A";
+    g_Mock.m_DirectButtonCount = 15;
+    DIJOYSTATE2& ps5 = g_Mock.m_DirectStates[0];
+    ps5 = DIJOYSTATE2();
+    ps5.rgdwPOV[0] = 0xffffffff;
+    ps5.lRx = ps5.lRy = -32768;
+    ps5.rgbButtons[1] = 0x80; // Cross
+    DeviceChanged();
+    CheckSlotMapping(pad, 0x054c, 0x0ce6);
+    ASSERT_TRUE(dmInput::Pressed(pad, down));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, back));
+
+    ps5.rgbButtons[1] = 0;
+    ps5.rgbButtons[8] = 0x80; // Create
+    Update();
+    EXPECT_TRUE(dmInput::Released(pad, down));
+    EXPECT_TRUE(dmInput::Pressed(pad, back));
+
+    g_Mock.m_DirectRead = DIERR_INPUTLOST;
+    g_Mock.m_DirectStatus = DI_NOTATTACHED;
+    g_Mock.m_DirectDeviceCount = 0;
+    DeviceChanged();
+    ASSERT_FALSE(pad->m_Connected);
+
+    g_Mock.m_Connected[0] = true; // Xbox A is still held.
+    DeviceChanged();
+    CheckSlotMapping(pad, 0x045e, 0x0b13);
+    EXPECT_TRUE(dmInput::Pressed(pad, down));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, back));
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
+    Update();
+    EXPECT_TRUE(dmInput::Released(pad, down));
+    EXPECT_TRUE(dmInput::Pressed(pad, back));
+}
 
 // The original F310 row must work with both the hardware and Raw Input identities.
 TEST_F(Win32Mapping, OriginalRow)
@@ -992,13 +1097,12 @@ TEST_F(Win32Mapping, RecordedRightTriggerOnly)
 }
 
 // A five-axis DirectInput fallback must split Z even for a database with LT before RX and RY.
-TEST_F(Win32Mapping, DirectInputF310Triggers)
+TEST_F(Win32GamepadHotplug, DirectInputF310Triggers)
 {
-    OpenInput(0);
     CheckDirectInputTriggers(true, true);
 }
 
-void Win32Mapping::CheckDirectInputTriggers(bool has_stick, bool has_left)
+void Win32GamepadInput::CheckDirectInputTriggers(bool has_stick, bool has_left)
 {
     BindXboxAxes();
     g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
