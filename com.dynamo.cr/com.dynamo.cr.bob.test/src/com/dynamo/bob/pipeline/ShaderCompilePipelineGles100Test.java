@@ -207,6 +207,65 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(source, source.contains("uniform vec4 webgl_tint;"));
     }
 
+    // WebGL 1 permits uniforms and earlier globals in initializers in either stage, without a shipped extension.
+    @Test
+    public void testGles100WebGLGlobalInitializers() throws Exception {
+        ShaderDesc program = compileWebProgram("""
+                attribute vec4 position;
+                uniform vec4 shift;
+                vec4 offset = shift * shift.w;
+                void main() { gl_Position = position + offset; }
+                """, """
+                uniform vec4 tint;
+                #if defined(GL_ES) && __VERSION__ == 100
+                vec4 premult = tint * tint.w;
+                vec4 color = clamp(premult, 0.0, 1.0);
+                #else
+                #define color clamp(tint * tint.w, 0.0, 1.0)
+                #endif
+                void main() { gl_FragColor = color; }
+                """);
+        for (var shader : program.getShadersList()) {
+            assertFalse(shader.getSource().toStringUtf8().contains("GL_EXT_shader_non_constant_global_initializers"));
+        }
+        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(fragment, fragment.contains("vec4 premult = tint * tint.w;"));
+    }
+
+    // The WebGL exception does not allow stage inputs, built-ins, texture fetches or writes to other globals.
+    @Test
+    public void testGles100RejectsInvalidWebGLGlobalInitializers() throws Exception {
+        for (String expression : List.of("value", "gl_FragCoord", "texture2D(tex, vec2(0.0))",
+                "++previous", "(previous = vec4(1.0))")) {
+            assertRejectedProgram(LEGACY_VERTEX, """
+                    uniform sampler2D tex;
+                    varying vec4 value;
+                    vec4 previous = vec4(0.0);
+                    vec4 color = %s;
+                    void main() { gl_FragColor = color; }
+                    """.formatted(expression), "global initializer");
+        }
+    }
+
+    // Native ES 2.0 still requires constant initializers even when WebGL accepts the same shader.
+    @Test
+    public void testGles100NativeGlobalInitializers() throws Exception {
+        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.Arm64Android);
+        var options = new IShaderCompiler.CompileOptions();
+        options.shaderAdapters = ShaderCompilers.SHADER_ADAPTER_OPENGLES;
+        try {
+            compiler.compile(toShaderDescs(LEGACY_VERTEX, """
+                    uniform vec4 tint;
+                    vec4 color = tint * tint.w;
+                    void main() { gl_FragColor = color; }
+                    """), "test.spc", options);
+            throw new AssertionError("Expected ES 2.0 to reject a non-constant global initializer");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("non-constant global initializer"));
+        }
+    }
+
     // Both stages compile separately, but WebGL 1 rejects different precisions on the same uniform.
     @Test
     public void testGles100LinksUniformPrecision() throws Exception {

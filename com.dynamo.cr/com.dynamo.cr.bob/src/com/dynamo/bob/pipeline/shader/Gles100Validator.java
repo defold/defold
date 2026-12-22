@@ -33,7 +33,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 // Validate the generated ES 1.00 sources exactly as a program, including any
-// texture page conversion. Only the validation copies emulate draw buffers.
+// texture page conversion. Keep validation workarounds out of the packaged text.
 final class Gles100Validator {
     private static final ShaderType VERTEX = ShaderType.SHADER_TYPE_VERTEX;
     private static final ShaderType FRAGMENT = ShaderType.SHADER_TYPE_FRAGMENT;
@@ -48,6 +48,8 @@ final class Gles100Validator {
     private static final Pattern FRAG_COLOR = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA = Pattern.compile("\\bgl_FragData\\b");
     private static final Pattern INVARIANT_SYMBOL = Pattern.compile("'(\\w+)' \\( invariant\\b");
+    private static final Pattern TREE_NODE = Pattern.compile("^\\d+:(\\d+|\\?)( +)(\\S.*)", Pattern.MULTILINE);
+    private static final Pattern CODE_LINE = Pattern.compile("^\\h*[^\\s#]", Pattern.MULTILINE);
     private static final Pattern WEBGL_RESERVED_NAME = Pattern.compile("\\b_?webgl_\\w*");
     private static final Pattern DEFINE = Pattern.compile("^\\h*#\\h*define\\b", Pattern.MULTILINE);
     private static final Pattern LEGACY_PREFIX_UPDATE = Pattern.compile(
@@ -328,12 +330,68 @@ final class Gles100Validator {
         if (checkInvariance) args.add("-i");
         args.add(shader.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
-        if (result.ret != 0) return Stage.failed(validationError(result));
-
+        // ES 1.00 requires constant initializers. WebGL permits a subset of
+        // glslang's extension, so inspect the resolved expressions on demand.
         String reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        boolean checkInitializers = webGL && reflection.contains("non-constant global initializer");
+        if (checkInitializers) {
+            if (!checkInvariance) args.add("-i");
+            result = compileWebGLInitializers(shader, glsl, args);
+            reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
+        }
+        if (result.ret != 0) return Stage.failed(validationError(result));
+        if (checkInitializers) {
+            String error = webGLInitializerError(reflection);
+            if (error != null) return Stage.failed(error);
+        }
+
         Set<String> varyings = reflectedVaryings(reflection, shader == vertex);
         Set<String> invariants = checkInvariance ? reflectedInvariants(reflection) : Set.of();
         return new Stage(null, varyings, invariants, preamble);
+    }
+
+    private Result compileWebGLInitializers(File shader, String glsl, List<String> args) throws IOException {
+        // Draw-buffer directives have already been handled. Expand any remaining
+        // guards so the extension follows #version and any #extension all : disable.
+        Result expanded = preprocess(shader, glsl, false);
+        if (expanded.ret != 0) return expanded;
+        String source = new String(expanded.stdOutErr, StandardCharsets.UTF_8);
+        var code = CODE_LINE.matcher(source);
+        if (code.find()) {
+            long line = source.substring(0, code.start()).lines().count() + 1;
+            source = code.replaceFirst("#extension GL_EXT_shader_non_constant_global_initializers : enable\n"
+                    + "#line " + line + "\n$0");
+        }
+        FileUtils.writeStringToFile(shader, source, StandardCharsets.UTF_8);
+        return Exec.execResult(args.toArray(new String[0]));
+    }
+
+    // glslang indents each tree level by two spaces. Global declarations are
+    // top-level Sequences of assignments. Inspect only their operands, skipping
+    // function bodies and linker objects. glslang rejects user calls itself.
+    private static String webGLInitializerError(String tree) {
+        var nodes = TREE_NODE.matcher(tree);
+        boolean declaration = false;
+        while (nodes.find()) {
+            int depth = nodes.group(2).length() / 2;
+            String node = nodes.group(3);
+            if (depth <= 1) {
+                declaration = node.equals("Sequence");
+                continue;
+            }
+            if (!declaration || depth <= 2) continue;
+
+            boolean invalidRead = node.startsWith("'") && (node.startsWith("'gl_")
+                    || !(node.contains("( uniform ") || node.contains("( global ") || node.contains("( const ")));
+            boolean textureLookup = node.startsWith("texture") && !node.contains(": ");
+            if (invalidRead || textureLookup || node.contains("first child")
+                    || node.contains("-Increment") || node.contains("-Decrement")) {
+                return "ERROR: generated shader line " + nodes.group(1)
+                        + ": WebGL global initializers cannot access stage inputs, built-ins or textures, "
+                        + "or modify other variables.";
+            }
+        }
+        return null;
     }
 
     private static Set<String> reflectedInvariants(String reflection) {

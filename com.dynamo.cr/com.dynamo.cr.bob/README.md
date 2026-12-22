@@ -119,6 +119,9 @@ Bob converts texture arrays into page samplers once per generated stage.
 checks the same converted source that Bob packages and the editor previews.
 For web targets, Bob also rejects identifiers starting with `webgl_` or
 `_webgl_` after preprocessing. Native GLES 2.0 allows these prefixes.
+WebGL 1 allows global initializers to read uniforms and other globals.
+Bob enables glslang's non-constant initializer extension only in the validation
+copy and checks the resulting syntax tree for operations WebGL forbids.
 When both stages are present, Bob links the final pair, including after a
 retry. This catches conflicting generated uniform names and mismatched
 precision. Each fragment varying read, even in an uncalled function, needs
