@@ -849,7 +849,7 @@ namespace dmRender
             {
                 return 0;
             }
-            instance->m_ScratchFrame = NewRenderFrame(limits);
+            instance->m_ScratchFrame = NewRenderFrame(limits, false);
             if (!instance->m_ScratchFrame)
             {
                 instance->m_RecordingResult = RENDER_FRAME_OUT_OF_MEMORY;

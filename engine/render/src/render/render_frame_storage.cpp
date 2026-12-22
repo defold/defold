@@ -76,11 +76,6 @@ namespace dmRender
                + (uint64_t)limits.m_MaxReferences * sizeof(RenderFrameReference);
     }
 
-    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits)
-    {
-        return NewRenderFrame(limits, false);
-    }
-
     HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits, bool allow_growth)
     {
         const uint64_t table_bytes = (uint64_t)limits.m_MaxTables * sizeof(RenderFrameTable);
@@ -164,8 +159,10 @@ namespace dmRender
         return result != RENDER_FRAME_OK ? result : FailCapture(frame, error);
     }
 
-    // Only indices and payload addresses escape during capture. The two metadata
-    // arrays can move until SealRenderFrame publishes the table array to readers.
+    // During capture, callers keep table indices and pointers to separately stored
+    // payloads. Both stay valid if realloc moves the table or reference array.
+    // SealRenderFrame gives readers a direct pointer to the table array, so it
+    // must stay at the same address until the frame is reset.
     template <typename T>
     static RenderFrameResult GrowMetadata(HRenderFrameStorage frame, T*& entries, uint32_t& capacity, const char* budget)
     {

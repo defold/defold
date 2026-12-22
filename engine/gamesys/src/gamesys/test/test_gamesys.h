@@ -54,7 +54,8 @@ static inline dmGameObject::HInstance Spawn(dmResource::HFactory factory, dmGame
                                             const dmVMath::Point3& position, const dmVMath::Quat& rotation, const dmVMath::Vector3& scale)
 {
     dmGameObject::HPrototype prototype = 0x0;
-    if (dmResource::Get(factory, prototype_name, (void**)&prototype) == dmResource::RESULT_OK) {
+    if (dmResource::Get(factory, prototype_name, (void**)&prototype) == dmResource::RESULT_OK)
+    {
         dmGameObject::HInstance result = dmGameObject::Spawn(collection, prototype, prototype_name, id, properties, position, rotation, scale);
         dmResource::Release(factory, prototype);
         return result;
@@ -74,16 +75,17 @@ struct Params
     const char* m_TempResource;
 };
 
-struct ProjectOptions {
-  uint32_t m_MaxCollisionCount;
-  uint32_t m_MaxCollisionObjectCount;
-  uint32_t m_MaxContactPointCount;
-  uint32_t m_MaxInstances;
-  uint32_t m_TriggerOverlapCapacity;
-  uint32_t m_PhysicsWorkerCount;
-  bool m_3D;
-  float m_Scale;
-  float m_VelocityThreshold;
+struct ProjectOptions
+{
+    uint32_t m_MaxCollisionCount;
+    uint32_t m_MaxCollisionObjectCount;
+    uint32_t m_MaxContactPointCount;
+    uint32_t m_MaxInstances;
+    uint32_t m_TriggerOverlapCapacity;
+    uint32_t m_PhysicsWorkerCount;
+    float    m_Scale;
+    float    m_VelocityThreshold;
+    uint8_t  m_3D : 1;
 };
 
 static inline const char* GamesysContentFolderFromResourcePath(const char* path)

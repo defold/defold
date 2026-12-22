@@ -1973,7 +1973,7 @@ TEST_F(dmRenderTest, CachedRenderItemOrder)
     }
 
     dmRender::RenderListBegin(m_Context);
-    dmRender::SubmitRenderListDispatch(m_Context, dispatch, dmRender::RENDERLIST_INVALID_DISPATCH, true);
+    dmRender::SubmitRenderListDispatchWithOrder(m_Context, dispatch, dmRender::RENDERLIST_INVALID_DISPATCH, true);
     dmRender::RenderListEnd(m_Context);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
     const uint32_t initial[] = { 3, 1, 2, 4, 0 };
@@ -2038,7 +2038,7 @@ TEST_F(dmRenderTest, ReservedDispatchOrder)
     dmRender::SubmitRenderListDispatch(m_Context, dispatches[0]);
     dmRender::HRenderListDispatch reserved = dmRender::ReserveRenderListDispatch(m_Context);
     dmRender::SubmitRenderListDispatch(m_Context, dispatches[2]);
-    dmRender::SubmitRenderListDispatch(m_Context, dispatches[1], reserved);
+    dmRender::SubmitRenderListDispatchWithOrder(m_Context, dispatches[1], reserved, false);
     dmRender::RenderListEnd(m_Context);
 
     const dmRender::SortOrder orders[] = { dmRender::SORT_NONE, dmRender::SORT_BACK_TO_FRONT };

@@ -36,8 +36,10 @@ namespace dmGameSystem
     struct ComponentRenderContext
     {
         dmHashTable32<ComponentRenderCollection*> m_Collections;
-        // Game-side scratch shared by all worlds visited during one capture.
-        // The frame owns the actual references, so the next capture can reuse this set.
+        // Many sprites across worlds can share the same material or texture set.
+        // Track resource pointers so we increment each reference count and register
+        // its release callback only once per capture. The frame owns the references,
+        // so the next capture can clear this set while the renderer is still drawing.
         dmHashTable64<uint8_t>                    m_RetainedResources;
         // Indexed by actual gameobject component index; null capture means legacy type.
         dmArray<ComponentRenderType>              m_Types;
@@ -117,8 +119,6 @@ namespace dmGameSystem
         dmRender::RenderFrameQueueParams params = {};
         params.m_Execution = context->m_Execution;
         params.m_Limits = context->m_Limits;
-        // Inline frames also carry captured inputs, which can exceed the initial reserve.
-        params.m_AllowStorageGrowth = true;
         // Graphics-free contexts consume component inputs only.
         params.m_Consume = context->m_RenderContext ? ConsumeFrame : ConsumeComponentRenderFrame;
         params.m_ConsumeContext = context->m_RenderContext ? (void*)context : context->m_StateContext;

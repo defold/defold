@@ -62,7 +62,11 @@ namespace dmGameSystem
     HContext NewContext(const ContextParams& params, dmRender::RenderFramePreparation preparation)
     {
         // Initial component reserve per slot. Captured frames can grow beyond it.
-        const dmRender::RenderFrameLimits component_limits = { 256 * 1024, 1024, 1024 };
+        dmRender::RenderFrameLimits component_limits;
+        component_limits.m_PayloadBytes = 256 * 1024;
+        component_limits.m_MaxTables = 1024;
+        component_limits.m_MaxReferences = 1024;
+
         dmRender::RenderFrameLimits limits;
         if (dmRender::CalculateRenderFrameLimits(params.m_RenderContext, component_limits, &limits) != dmRender::RENDER_FRAME_OK)
         {

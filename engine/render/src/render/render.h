@@ -379,7 +379,7 @@ namespace dmRender
      * Captured items can use their user data as the submission order within each
      * material tag group when their storage slots do not reflect that order.
      */
-    void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved, bool order_by_user_data = false);
+    void SubmitRenderListDispatchWithOrder(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved, bool order_by_user_data);
 
     /**
      * Order items with identical sort keys by user data within the current batch.

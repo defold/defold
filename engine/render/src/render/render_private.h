@@ -362,12 +362,14 @@ namespace dmRender
         // RENDERLIST_INVALID_DISPATCH before submission; reset by RenderListBegin().
         HRenderListDispatch m_FrameDispatch;
 
-        // Within each tag group, order by user data before using the slot as a tie-breaker.
-        bool m_OrderByUserData;
+        // Preserves logical sprite order when sprites move around in memory.
+        // Deleting A from three overlapping sprites A, B, C can leave C, B in memory.
+        // This flag ensures they still draw B, C when their sort keys are equal.
+        uint8_t m_OrderByUserData : 1;
 
         // Rebuild m_SortIndices and m_Ranges from m_EnabledItems before the next draw.
         // Set on first use, when the ordering mode changes or when the edit queue fills up.
-        bool m_RebuildCache;
+        uint8_t m_RebuildCache : 1;
     };
 
     struct MaterialTagList

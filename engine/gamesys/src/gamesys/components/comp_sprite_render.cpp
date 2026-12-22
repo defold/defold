@@ -36,19 +36,21 @@ namespace dmGameSystem
 {
     using namespace dmVMath;
 
-    const uint32_t MAX_TEXTURE_COUNT = dmRender::RenderObject::MAX_TEXTURE_COUNT;
+    // Untrimmed sprites use two triangles per quad.
+    static const uint8_t QUAD_VERTEX_COUNT = 4;
+    static const uint8_t QUAD_INDEX_COUNT  = 6;
 
     // Resolved geometry, UVs and texture transforms for one animation frame.
     struct AnimationData
     {
-        const dmGameSystemDDF::TextureSetAnimation* m_Animations[MAX_TEXTURE_COUNT];
-        const dmGameSystemDDF::SpriteGeometry*      m_Geometries[MAX_TEXTURE_COUNT];
-        uint32_t                                    m_Frames[MAX_TEXTURE_COUNT];
+        const dmGameSystemDDF::TextureSetAnimation* m_Animations[dmRender::RenderObject::MAX_TEXTURE_COUNT];
+        const dmGameSystemDDF::SpriteGeometry*      m_Geometries[dmRender::RenderObject::MAX_TEXTURE_COUNT];
+        uint32_t                                    m_Frames[dmRender::RenderObject::MAX_TEXTURE_COUNT];
         uint32_t                                    m_VertexCount;
         uint32_t                                    m_IndicesCount;
-        float                                       m_PageIndices[MAX_TEXTURE_COUNT];
+        float                                       m_PageIndices[dmRender::RenderObject::MAX_TEXTURE_COUNT];
         // Packed column-major transforms from the unit square to atlas coordinates.
-        float                                       m_TextureTransformsPacked[MAX_TEXTURE_COUNT][9];
+        float                                       m_TextureTransformsPacked[dmRender::RenderObject::MAX_TEXTURE_COUNT][9];
         uint8_t                                     m_CanUseQuads : 1;
     };
 
@@ -59,7 +61,7 @@ namespace dmGameSystem
         dmArray<dmRender::RenderObject*>         m_RenderObjects;
         dmArray<Vector4>                         m_ScratchPositionWorld;
         dmArray<Vector4>                         m_ScratchPositionLocal;
-        dmArray<float>                           m_ScratchUVs[MAX_TEXTURE_COUNT];
+        dmArray<float>                           m_ScratchUVs[dmRender::RenderObject::MAX_TEXTURE_COUNT];
         dmRender::HBufferedRenderBuffer          m_VertexBuffer;
         dmRender::HBufferedRenderBuffer          m_IndexBuffer;
         uint8_t*                                 m_VertexBufferData;
@@ -74,10 +76,6 @@ namespace dmGameSystem
         uint32_t                                 m_DispatchCount;
         uint8_t                                  m_Is16BitIndex : 1;
     };
-
-    // Untrimmed sprites use two triangles per quad.
-    static const uint8_t QUAD_VERTEX_COUNT = 4;
-    static const uint8_t QUAD_INDEX_COUNT  = 6;
 
     struct SpriteRenderItem
     {
@@ -258,9 +256,9 @@ namespace dmGameSystem
         uint32_t vertex_offset,
         AnimationData* anim_data,
         dmArray<float>* scratch_uvs,
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_tt_ptrs[MAX_TEXTURE_COUNT],
+        float* scratch_uv_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+        float* scratch_pi_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+        float* scratch_tt_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
         dmArray<dmVMath::Vector4>* scratch_positions_world,
         dmArray<dmVMath::Vector4>* scratch_positions_local,
         dmGraphics::VertexAttributeInfos* sprite_infos)
@@ -517,9 +515,9 @@ namespace dmGameSystem
         const SpriteRenderTransform& transform,
         AnimationData* data,
         dmArray<float>* scratch_uvs,
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-        float* tex_transform_ptrs[MAX_TEXTURE_COUNT])
+        float* scratch_uv_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+        float* scratch_pi_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+        float* tex_transform_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT])
     {
         static int tex_coord_order[] = {
             0, 1, 2, 2, 3, 0,    // no flip
@@ -626,9 +624,9 @@ namespace dmGameSystem
                                                      AnimationData* anim_data,
                                                      dmArray<Vector4>& scratch_pos,
                                                      dmArray<float>* scratch_uvs,
-                                                     float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-                                                     float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-                                                     float* scratch_tt_ptrs[MAX_TEXTURE_COUNT],
+                                                     float* scratch_uv_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+                                                     float* scratch_pi_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
+                                                     float* scratch_tt_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT],
                                                      float scale_x, float scale_y, int reverse)
     {
         uint32_t num_vertices = anim_data->m_Geometries[0]->m_Vertices.m_Count / 2;
@@ -754,9 +752,9 @@ namespace dmGameSystem
         uint32_t index_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
 
         // The list of pointers to the scratch uvs and page indices
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT] = {};
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT] = {};
-        float* scratch_tt_ptrs[MAX_TEXTURE_COUNT] = {};
+        float* scratch_uv_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT] = {};
+        float* scratch_pi_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT] = {};
+        float* scratch_tt_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT] = {};
 
         renderer->m_AttributeScratch.EnsureSize(material_attribute_info->m_NumInfos);
         dmGraphics::VertexAttributeInfos scratch;
@@ -1463,7 +1461,7 @@ namespace dmGameSystem
             ResizeSpriteBuffers(renderer, context);
         }
 
-        dmRender::SubmitRenderListDispatch(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch, true);
+        dmRender::SubmitRenderListDispatchWithOrder(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch, true);
         DM_PROPERTY_ADD_U32(rmtp_Sprite, count);
         return dmRender::RENDER_FRAME_OK;
     }

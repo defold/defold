@@ -96,19 +96,11 @@ namespace dmRender
     typedef void (*FRenderFrameRelease)(void* context, void* resource);
 
     /**
-     * Allocate the fixed arena and metadata once. Dynamic blocks are allocated on demand
-     * during capture and retained for reuse until deletion.
-     * @param limits Hard payload, table and retained-reference capacities
-     * @return Empty frame storage, or null for unsupported capacities/allocation failure
-     */
-    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits);
-
-    /**
-     * With growth enabled, overflow goes into reusable blocks and the arrays of
-     * table descriptions and references can grow. Existing payloads never move.
-     * @param limits Initial capacities
-     * @param allow_growth Allow additional allocations while building a frame
-     * @return New storage, or null on allocation failure
+     * Allocate frame storage. Explicit dynamic tables use reusable blocks in both modes.
+     * @param limits Initial payload, table and reference capacities
+     * @param allow_growth Pass true to allow payload overflow into reusable blocks and
+     *                     grow the table and reference arrays. Pass false to enforce the limits.
+     * @return Empty frame storage, or null for unsupported capacities or allocation failure
      */
     HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits, bool allow_growth);
 

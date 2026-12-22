@@ -170,10 +170,11 @@ namespace dmRender
      * @param frame Building frame receiving the snapshot
      * @param source Constant buffer to copy, or null
      * @param destination Receives the snapshot; set to null when the source is null
-     * @param block_table Optional index for packing consecutive copies. Start each capture at UINT32_MAX.
+     * @param block_table Pass null for a separate table or a pointer to a table index to pack consecutive copies.
+     *                    Initialize the index to UINT32_MAX at the start of each capture.
      * @return Recording status; failures invalidate the whole frame
      */
-    RenderFrameResult CopyRenderCommandConstants(HRenderFrameStorage frame, HNamedConstantBuffer source, HNamedConstantBuffer* destination, uint32_t* block_table = 0);
+    RenderFrameResult CopyRenderCommandConstants(HRenderFrameStorage frame, HNamedConstantBuffer source, HNamedConstantBuffer* destination, uint32_t* block_table);
 
     /**
      * Execute producer commands immediately and release their temporary matrices and frusta.

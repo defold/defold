@@ -77,8 +77,6 @@ namespace dmRender
         void*               m_ConsumeContext;
         FRenderFrameService m_Service;
         void*               m_ServiceContext;
-        // Grow individual slots during capture without increasing the number of frames in flight.
-        uint8_t             m_AllowStorageGrowth : 1;
     };
 
     /** Game-owner diagnostic snapshot; revision supports event-driven waits without lost wakes. */
@@ -110,11 +108,11 @@ namespace dmRender
     };
 
     /**
-     * Create one inline or two threaded CPU slots with preallocated fixed storage. Variable
-     * payload blocks grow on demand during capture and remain allocated for slot reuse.
+     * Create one inline or two threaded CPU slots. Each slot can grow its payload,
+     * table and reference storage during capture and reuse it on subsequent frames.
      * Inline creates no queue mutex, condition variable or thread. Platform executors
      * own thread binding and scheduling.
-     * @param params Initial capacities, growth policy, execution and callbacks, copied at creation
+     * @param params Initial capacities, execution and callbacks, copied at creation
      * @return Queue, or null for a missing consumer, invalid capacity or allocation failure
      */
     HRenderFrameQueue NewRenderFrameQueue(const RenderFrameQueueParams& params);
@@ -128,9 +126,9 @@ namespace dmRender
     void DeleteRenderFrameQueue(HRenderFrameQueue queue);
 
     /**
-     * Calculate queue metadata and active slots' initial fixed storage without allocating.
-     * Excludes dynamic payload blocks allocated during capture, the execution context,
-     * synchronization object allocations and allocator overhead.
+     * Calculate queue metadata and initial slot storage without allocating.
+     * Excludes growth during capture, the execution context, synchronization
+     * object allocations and allocator overhead.
      * @param params Requested capacities and execution mode
      * @return Initial fixed storage size in bytes; not a runtime memory upper bound
      */

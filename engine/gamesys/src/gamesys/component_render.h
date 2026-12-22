@@ -35,7 +35,10 @@ namespace dmGameSystem
         const dmRender::RenderFrameView* m_Frame;
         uint32_t                         m_FirstTable;
         uint32_t                         m_TableCount;
-        // Inline traversal can reserve a place among components that submit immediately.
+        // Index of the slot this component reserved in the inline render list.
+        // A sprite can be captured before a tilemap but submitted after it. Filling
+        // the reserved slot keeps the sprite first when both have the same depth.
+        // RENDERLIST_INVALID_DISPATCH means no slot was reserved.
         dmRender::HRenderListDispatch    m_ReservedDispatch;
     };
 
