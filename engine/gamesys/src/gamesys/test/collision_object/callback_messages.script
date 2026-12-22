@@ -1,0 +1,43 @@
+-- A body scan would report the first contact even though both shapes have events disabled.
+function init(self)
+    tests_done = false
+    self.body = b2d.get_body("#body-co")
+    b2d.body.enable_contact_events(self.body, false)
+    b2d.body.enable_contact_events(b2d.get_body("/floor#collisionobject"), false)
+    self.step = 0
+    self.collisions = 0
+    self.contacts = 0
+end
+
+function on_message(self, message_id, message)
+    if message_id == hash("collision_response") then
+        assert(message.other_id == hash("/floor"))
+        self.collisions = self.collisions + 1
+        if self.collisions == 2 then
+            assert(not b2d.world.is_locked(b2d.get_world()))
+            b2d.body.set_active(self.body, false)
+        end
+    elseif message_id == hash("contact_point_response") then
+        assert(message.other_id == hash("/floor"))
+        self.contacts = self.contacts + 1
+    end
+end
+
+function fixed_update(self, dt)
+    self.step = self.step + 1
+    if self.step == 2 then
+        assert(#b2d.body.get_contact_data(self.body) > 0)
+        assert(self.collisions == 0 and self.contacts == 0)
+        -- Recreate the contact with events enabled on one shape.
+        b2d.body.enable_contact_events(self.body, true)
+        b2d.body.set_active(self.body, false)
+        b2d.body.set_active(self.body, true)
+    elseif self.step == 3 or self.step == 4 then
+        assert(self.collisions == self.step - 2 and self.contacts > 0)
+        self.contacts = 0
+    elseif self.step == 5 then
+        assert(not b2d.body.is_active(self.body))
+        assert(self.collisions == 2 and self.contacts == 0)
+        tests_done = true
+    end
+end

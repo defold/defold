@@ -443,6 +443,8 @@ static bool GamepadConnectivityCallback(uint32_t gamepad_index, bool connected, 
 
     if (connected)
     {
+        // Reconnecting during calibration resets the slot to its legacy layout.
+        dmHID::SetGamepadLayoutLegacy(pad, false);
         char device_name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
         dmHID::GetGamepadDeviceName(g_HidContext, pad, device_name);
 
@@ -600,8 +602,6 @@ retry:
     {
         gamepad = gamepads[0];
     }
-
-    dmHID::SetGamepadLayoutLegacy(gamepad, false);
 
     char device_name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
     dmHID::GetGamepadDeviceName(g_HidContext, gamepad, device_name);
@@ -1037,6 +1037,12 @@ void DumpSDLEntry(FILE* out, Driver* driver)
 
         DumpSDLBinding(out, input_name, &driver->m_Triggers[trigger_id]);
         written_triggers[trigger_id] = true;
+    }
+
+    if (strcmp(driver->m_Platform, DM_PLATFORM_NAME_WINDOWS) == 0)
+    {
+        // Bob must preserve the recorded HID indices even if the GUID also has an SDL database row.
+        fprintf(out, ",defold:hid");
     }
 
     fprintf(out, ",platform:%s,\n", GetSDLPlatformName(driver->m_Platform));

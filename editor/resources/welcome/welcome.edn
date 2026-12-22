@@ -147,7 +147,7 @@
                              :image "roids.png"
                              :duration "Medium"
                              :user-level "Intermediate"
-                             :zip-url "https://github.com/defold/sample-roids/archive/3373f28ea4ec5cade454294d4897a2f9afe4f940.zip"
+                             :zip-url "https://github.com/defold/sample-roids/archive/26f6f477cf46c795b1f93b0d15293b30897b11e4.zip"
                              :skip-root? true}
 
                             {:name "welcome.new-project.pixel-line-platformer.title"

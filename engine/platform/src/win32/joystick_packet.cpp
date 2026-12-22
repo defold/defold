@@ -13,9 +13,21 @@
 // specific language governing permissions and limitations under the License.
 
 #include "joystick_packet.h"
+#include <dlib/array.h>
 
 namespace dmPlatform
 {
+    enum HatDirection
+    {
+        HAT_UP         = 1 << 0,
+        HAT_RIGHT      = 1 << 1,
+        HAT_DOWN       = 1 << 2,
+        HAT_LEFT       = 1 << 3,
+        HAT_VERTICAL   = HAT_UP | HAT_DOWN,
+        HAT_HORIZONTAL = HAT_LEFT | HAT_RIGHT,
+    };
+
+    // Normalize [-32768, 32767] to [-1, 1]. The half step puts -1 and 0 equally far from center.
     static float SignedAxis(LONG value)
     {
         return ((float)value + 0.5f) / 32767.5f;
@@ -24,7 +36,7 @@ namespace dmPlatform
     static void AppendHat(Win32JoystickPacket* packet, uint8_t mask)
     {
         packet->m_Hats[packet->m_HatCount++] = mask;
-        for (int direction = 0; direction < 4; ++direction)
+        for (uint32_t direction = 0; direction < 4; ++direction)
         {
             packet->m_Buttons[packet->m_ButtonCount++] = (mask >> direction) & 1;
         }
@@ -42,12 +54,19 @@ namespace dmPlatform
         packet->m_Axes[5] = state.bRightTrigger / 127.5f - 1.0f;
 
         static const WORD buttons[] = {
-            XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
-            XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_BACK,
-            XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB
+            XINPUT_GAMEPAD_A,
+            XINPUT_GAMEPAD_B,
+            XINPUT_GAMEPAD_X,
+            XINPUT_GAMEPAD_Y,
+            XINPUT_GAMEPAD_LEFT_SHOULDER,
+            XINPUT_GAMEPAD_RIGHT_SHOULDER,
+            XINPUT_GAMEPAD_BACK,
+            XINPUT_GAMEPAD_START,
+            XINPUT_GAMEPAD_LEFT_THUMB,
+            XINPUT_GAMEPAD_RIGHT_THUMB,
         };
-        packet->m_ButtonCount = sizeof(buttons) / sizeof(buttons[0]);
-        for (unsigned i = 0; i < packet->m_ButtonCount; ++i)
+        packet->m_ButtonCount = DM_ARRAY_SIZE(buttons);
+        for (uint32_t i = 0; i < packet->m_ButtonCount; ++i)
         {
             packet->m_Buttons[i] = (state.wButtons & buttons[i]) != 0;
         }
@@ -55,32 +74,33 @@ namespace dmPlatform
         uint8_t mask = 0;
         if (state.wButtons & XINPUT_GAMEPAD_DPAD_UP)
         {
-            mask |= 1;
+            mask |= HAT_UP;
         }
 
         if (state.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT)
         {
-            mask |= 2;
+            mask |= HAT_RIGHT;
         }
 
         if (state.wButtons & XINPUT_GAMEPAD_DPAD_DOWN)
         {
-            mask |= 4;
+            mask |= HAT_DOWN;
         }
 
         if (state.wButtons & XINPUT_GAMEPAD_DPAD_LEFT)
         {
-            mask |= 8;
+            mask |= HAT_LEFT;
         }
 
-        if ((mask & 5) == 5)
+        // Opposite directions on the same axis cancel each other.
+        if ((mask & HAT_VERTICAL) == HAT_VERTICAL)
         {
-            mask &= ~5;
+            mask &= ~HAT_VERTICAL;
         }
 
-        if ((mask & 10) == 10)
+        if ((mask & HAT_HORIZONTAL) == HAT_HORIZONTAL)
         {
-            mask &= ~10;
+            mask &= ~HAT_HORIZONTAL;
         }
 
         packet->m_HatCount = 0;
@@ -92,7 +112,7 @@ namespace dmPlatform
         packet->m_IsXInput = false;
         const LONG axes[] = { state.lX, state.lY, state.lZ, state.lRx, state.lRy, state.lRz, state.rglSlider[0], state.rglSlider[1] };
         packet->m_AxisCount = 0;
-        for (unsigned i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(axes); ++i)
         {
             if (controls.m_AxisMask & (1 << i))
             {
@@ -101,17 +121,28 @@ namespace dmPlatform
         }
 
         packet->m_ButtonCount = controls.m_ButtonCount;
-        for (unsigned i = 0; i < packet->m_ButtonCount; ++i)
+        for (uint32_t i = 0; i < packet->m_ButtonCount; ++i)
         {
             packet->m_Buttons[i] = (state.rgbButtons[i] & 0x80) != 0;
         }
 
-        static const uint8_t directions[] = { 1, 3, 2, 6, 4, 12, 8, 9 };
+        static const uint8_t directions[] = {
+            HAT_UP,
+            HAT_UP | HAT_RIGHT,
+            HAT_RIGHT,
+            HAT_RIGHT | HAT_DOWN,
+            HAT_DOWN,
+            HAT_DOWN | HAT_LEFT,
+            HAT_LEFT,
+            HAT_LEFT | HAT_UP,
+        };
         packet->m_HatCount = 0;
-        for (unsigned i = 0; i < controls.m_HatCount; ++i)
+        for (uint32_t i = 0; i < controls.m_HatCount; ++i)
         {
-            unsigned direction = LOWORD(state.rgdwPOV[i]) / 4500;
-            AppendHat(packet, direction < sizeof(directions) ? directions[direction] : 0);
+            // DirectInput reports clockwise hundredths of a degree. Each step is 45 degrees.
+            // A centered POV has a low word of 0xffff, outside the eight directions.
+            uint32_t direction = LOWORD(state.rgdwPOV[i]) / 4500;
+            AppendHat(packet, direction < DM_ARRAY_SIZE(directions) ? directions[direction] : 0);
         }
     }
 

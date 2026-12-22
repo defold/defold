@@ -35,6 +35,41 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
+;; Verifies that clearing a shader reports an error in preview and build, and
+;; that restoring its source lets both paths recover.
+(deftest empty-shader-source-test
+  (test-util/with-temp-project-content
+    {"/test.material" {:name "test"
+                       :vertex-program "/test.vp"
+                       :fragment-program "/test.fp"}
+     "/test.vp" ["#version 140" "void main() { gl_Position = vec4(0.0); }"]
+     "/test.fp" ["#version 140" "out vec4 color;" "void main() { color = vec4(1.0); }"]
+     "/test.compute" {:compute-program "/test.cp"}
+     "/test.cp" ["#version 430" "layout(local_size_x = 1) in;" "void main() {}"]}
+    (let [material-node (test-util/resource-node project "/test.material")
+          compute-node (test-util/resource-node project "/test.compute")]
+      (doseq [[shader-path consumer-node outputs]
+              [["/test.fp" material-node [:shader :build-targets]]
+               ["/test.vp" material-node [:shader :build-targets]]
+               ["/test.cp" compute-node [:build-targets]]]]
+        (testing shader-path
+          (let [shader-node (test-util/resource-node project shader-path)
+                original-lines (test-util/code-editor-lines shader-node)]
+            (doseq [output outputs]
+              (is (some? (g/valid-node-value consumer-node output))))
+
+            (test-util/set-code-editor-lines! shader-node [""])
+            (doseq [output outputs]
+              (testing (name output)
+                (let [error (g/node-value consumer-node output)]
+                  (is (g/error-fatal? error))
+                  (is (= (str "Shader source is empty: " shader-path ".")
+                         (test-util/localization (g/error-message error)))))))
+
+            (test-util/set-code-editor-lines! shader-node original-lines)
+            (doseq [output outputs]
+              (is (some? (g/valid-node-value consumer-node output))))))))))
+
 ;; Only the picking color should use normalized bytes. In particular, the
 ;; material color and world matrix must retain their reflected formats.
 (deftest selection-vertex-description-test

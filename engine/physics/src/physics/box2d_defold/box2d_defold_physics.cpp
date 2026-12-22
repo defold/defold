@@ -138,6 +138,12 @@ namespace dmPhysics
 
     }
 
+    static inline void* GetFixtureBodyUserData(const b2Fixture* fixture)
+    {
+        // A native fixture without user data can share a body with a Defold fixture.
+        return fixture->GetUserData() ? fixture->GetBody()->GetUserData() : 0;
+    }
+
     void ContactListener::PostSolve(b2Contact* contact, const b2ContactImpulse* impulse)
     {
         CollisionCallback collision_callback = m_TempStepWorldContext->m_CollisionCallback;
@@ -180,8 +186,8 @@ namespace dmPhysics
                         ContactPoint cp;
                         FromB2(world_manifold.points[i], cp.m_PositionA, inv_scale);
                         FromB2(world_manifold.points[i], cp.m_PositionB, inv_scale);
-                        cp.m_UserDataA = fixture_a->GetBody()->GetUserData();
-                        cp.m_UserDataB = fixture_b->GetBody()->GetUserData();
+                        cp.m_UserDataA = GetFixtureBodyUserData(fixture_a);
+                        cp.m_UserDataB = GetFixtureBodyUserData(fixture_b);
                         FromB2(world_manifold.normal, cp.m_Normal, 1.0f); // Don't scale normal
                         b2Vec2 rv = fixture_b->GetBody()->GetLinearVelocity() - fixture_a->GetBody()->GetLinearVelocity();
                         FromB2(rv, cp.m_RelativeVelocity, inv_scale);
@@ -577,9 +583,9 @@ namespace dmPhysics
                     b2Body* body_a = fixture_a->GetBody();
                     b2Body* body_b = fixture_b->GetBody();
                     add_data.m_ObjectA = (uint64_t) body_a;
-                    add_data.m_UserDataA = body_a->GetUserData();
+                    add_data.m_UserDataA = GetFixtureBodyUserData(fixture_a);
                     add_data.m_ObjectB = (uint64_t) body_b;
-                    add_data.m_UserDataB = body_b->GetUserData();
+                    add_data.m_UserDataB = GetFixtureBodyUserData(fixture_b);
                     int32_t index_a = contact->GetChildIndexA();
                     int32_t index_b = contact->GetChildIndexB();
                     add_data.m_GroupA = fixture_a->GetFilterData(index_a).categoryBits;

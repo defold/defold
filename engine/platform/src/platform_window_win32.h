@@ -30,13 +30,27 @@ namespace dmPlatform
     {
         const char* m_Name;
         const char* m_Guid;
+        // May arrive after the initial mapping GUID has been selected.
+        uint32_t    m_XInputHardwareId;
         float       m_Axes[8];
         uint8_t     m_Hats[4];
         uint8_t     m_Buttons[128 + 4 * 4];
-        uint8_t     m_AxisCount, m_HatCount, m_ButtonCount;
-        bool        m_IsXInput;
-        bool        m_InputLost;
+        uint8_t     m_AxisCount;
+        uint8_t     m_HatCount;
+        uint8_t     m_ButtonCount;
+        uint8_t     m_IsXInput : 1;
+        uint8_t     m_HasCombinedTriggerAxis : 1;
+        uint8_t     m_InputLost : 1;
     };
+
+    struct Win32JoystickIdentity
+    {
+        char     m_Manufacturer[128];
+        char     m_ProductName[128];
+        uint16_t m_Version;
+    };
+
+    bool Win32GetRawInputIdentity(uint16_t vendor, uint16_t product, Win32JoystickIdentity* identity);
 
     // Borrow the last sample until the next poll or joystick query, without reading the driver again.
     const Win32JoystickPacket* GetWin32JoystickPacket(uint32_t index);
