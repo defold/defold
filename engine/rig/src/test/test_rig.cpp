@@ -2634,6 +2634,13 @@ TEST_F(RigContextTest, PoseMatrixNonUniformParentScale)
     // The same point, given in the child's space
     ASSERT_EQ(Vector3(0.0f, 3.0f, 2.0f), (dmRig::GetBoneMatrix(instance, 1) * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
 
+    // A node above the root moves the root's world transform but not its local one
+    skeleton->m_Bones[0].m_World.SetTranslation(Vector3(0.0f, 5.0f, 0.0f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 1.0f));
+    ASSERT_EQ(Vector3(0.0f, 7.0f, 2.0f), (cache->m_PoseMatrices[cache_offset + 1] * vertex).getXYZ());
+    ASSERT_EQ(Vector3(0.0f, 5.0f, 0.0f), dmRig::GetBoneMatrix(instance, 0).getTranslation());
+    ASSERT_EQ(Vector3(0.0f, 7.0f, 2.0f), (dmRig::GetBoneMatrix(instance, 1) * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
+
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, instance));
     DeleteRigData(mesh_set, skeleton, animation_set);
 }
