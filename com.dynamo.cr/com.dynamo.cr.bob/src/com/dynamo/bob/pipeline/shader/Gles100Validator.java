@@ -39,6 +39,7 @@ final class Gles100Validator {
     private static final ShaderType FRAGMENT = ShaderType.SHADER_TYPE_FRAGMENT;
     private static final String DRAW_BUFFERS = "GL_EXT_draw_buffers";
     private static final String FRAGMENT_HIGH_PRECISION = "GL_FRAGMENT_PRECISION_HIGH";
+    private static final String INITIALIZER_EXTENSION = "GL_EXT_shader_non_constant_global_initializers";
     private static final Pattern EXTENSION_DIRECTIVE = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*(require|enable|warn|disable)\\b", Pattern.MULTILINE);
     private static final Pattern ERROR_DIRECTIVE = Pattern.compile("^\\h*#\\h*error\\b.*", Pattern.MULTILINE);
@@ -384,15 +385,19 @@ final class Gles100Validator {
         args.add(shader == vertex ? "--reflect-all-io-variables" : "--keep-uncalled");
         // Only glslang's syntax tree includes the resolved invariant qualifier.
         boolean checkInvariance = glsl.contains("invariant");
-        if (checkInvariance) args.add("-i");
+        // A shader can enable the extension itself and suppress glslang's
+        // non-constant initializer diagnostic. Inspect its tree on the first pass.
+        boolean checkInitializers = webGL && glsl.contains(INITIALIZER_EXTENSION);
+        boolean printTree = checkInvariance || checkInitializers;
+        if (printTree) args.add("-i");
         args.add(shader.getAbsolutePath());
         Result result = Exec.execResult(args.toArray(new String[0]));
         // ES 1.00 requires constant initializers. WebGL permits a subset of
         // glslang's extension, so inspect the resolved expressions on demand.
         String reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
-        boolean checkInitializers = webGL && reflection.contains("non-constant global initializer");
-        if (checkInitializers) {
-            if (!checkInvariance) args.add("-i");
+        if (webGL && reflection.contains("non-constant global initializer")) {
+            checkInitializers = true;
+            if (!printTree) args.add("-i");
             result = compileWebGLInitializers(shader, glsl, args);
             reflection = new String(result.stdOutErr, StandardCharsets.UTF_8);
         }
@@ -416,7 +421,7 @@ final class Gles100Validator {
         var code = CODE_LINE.matcher(source);
         if (code.find()) {
             long line = source.substring(0, code.start()).lines().count() + 1;
-            source = code.replaceFirst("#extension GL_EXT_shader_non_constant_global_initializers : enable\n"
+            source = code.replaceFirst("#extension " + INITIALIZER_EXTENSION + " : enable\n"
                     + "#line " + line + "\n$0");
         }
         FileUtils.writeStringToFile(shader, source, StandardCharsets.UTF_8);
@@ -438,6 +443,13 @@ final class Gles100Validator {
             }
             if (!declaration || depth <= 2) continue;
 
+            // glslang prints dFdx and dFdy as dPdx and dPdy. A derivative
+            // folded to a constant no longer has a call node.
+            if (node.startsWith("dPdx (") || node.startsWith("dPdy (") || node.startsWith("fwidth (")) {
+                return "ERROR: generated shader line " + nodes.group(1)
+                        + ": WebGL global initializers cannot use non-constant derivatives. "
+                        + "Move the derivative call into a function.";
+            }
             boolean invalidRead = node.startsWith("'") && (node.startsWith("'gl_")
                     || (outputs != null && outputs.isRead(node))
                     || !(node.contains("( uniform ") || node.contains("( global ") || node.contains("( const ")));

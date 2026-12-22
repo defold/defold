@@ -260,6 +260,53 @@ public class ShaderCompilePipelineGles100Test {
         }
     }
 
+    // ANGLE rejects derivative calls on uniforms even when nested in a WebGL global initializer.
+    @Test
+    public void testGles100RejectsWebGLDerivativeInitializers() throws Exception {
+        for (String expression : List.of("dFdx(tint)", "dFdy(tint)", "fwidth(tint)",
+                "vec4(clamp(fwidth(tint.x), 0.0, 1.0))")) {
+            String message = assertRejectedProgram(LEGACY_VERTEX, """
+                    #if defined(GL_ES) && __VERSION__ == 100
+                    #extension GL_OES_standard_derivatives : require
+                    #endif
+                    uniform vec4 tint;
+                    vec4 color = %s;
+                    void main() { gl_FragColor = color; }
+                    """.formatted(expression), "global initializer");
+            assertTrue(message, message.contains("derivative"));
+        }
+    }
+
+    // Explicitly enabling glslang's initializer extension suppresses the diagnostic that normally triggers validation.
+    @Test
+    public void testGles100RejectsDerivativeWithInitializerExtension() throws Exception {
+        assertRejectedProgram(LEGACY_VERTEX, """
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_OES_standard_derivatives : require
+                #extension GL_EXT_shader_non_constant_global_initializers : enable
+                #endif
+                uniform vec4 tint;
+                vec4 color = fwidth(tint);
+                void main() { gl_FragColor = color; }
+                """, "derivative");
+    }
+
+    // A folded constant and a derivative inside main remain valid when a uniform initializer needs validation.
+    @Test
+    public void testGles100KeepsConstantAndLocalDerivatives() throws Exception {
+        String fragment = compileLegacyFragment("""
+                #if defined(GL_ES) && __VERSION__ == 100
+                #extension GL_OES_standard_derivatives : require
+                #endif
+                uniform vec4 tint;
+                vec4 offset = dFdx(vec4(1.0));
+                vec4 color = tint * tint.w;
+                void main() { gl_FragColor = fwidth(color) + offset; }
+                """);
+        assertTrue(fragment, fragment.contains("dFdx(vec4(1.0))"));
+        assertTrue(fragment, fragment.contains("fwidth(color)"));
+    }
+
     // Native ES 2.0 still requires constant initializers even when WebGL accepts the same shader.
     @Test
     public void testGles100NativeGlobalInitializers() throws Exception {

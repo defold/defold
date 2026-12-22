@@ -122,6 +122,9 @@ For web targets, Bob also rejects identifiers starting with `webgl_` or
 WebGL 1 allows global initializers to read uniforms and other globals.
 Bob enables glslang's non-constant initializer extension only in the validation
 copy and checks the resulting syntax tree for operations WebGL forbids.
+In WebGL 1, Bob rejects `dFdx`, `dFdy` and `fwidth` calls in global
+initializers unless the compiler folds them to constants. These calls
+remain valid inside functions when the derivatives extension is enabled.
 When both stages are present, Bob links the final pair, including after a
 retry. This catches conflicting generated uniform names and mismatched
 precision. Each user-defined fragment varying read, even in an uncalled
