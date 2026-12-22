@@ -999,6 +999,30 @@ static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* con
     return pipeline;
 }
 
+static WGPUShaderModule WebGPUAcquireShaderModule(WebGPUContext* context, const WebGPUShaderModule* shader)
+{
+#if defined(DM_GRAPHICS_DAWN)
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code.data = shader->m_Source;
+    WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    desc.nextInChain = &wgsl.chain;
+    return wgpuDeviceCreateShaderModule(context->m_Device, &desc);
+#else
+    return shader->m_Module;
+#endif
+}
+
+static void WebGPUReleaseShaderModule(WGPUShaderModule module)
+{
+#if defined(DM_GRAPHICS_DAWN)
+    if (module)
+    {
+        wgpuShaderModuleRelease(module);
+    }
+
+#endif
+}
+
 static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context, WebGPUProgram* program, bool verify)
 {
     HashState64 pipeline_hash_state;
@@ -1026,9 +1050,10 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
 #else
     desc.compute.entryPoint        = "main";
 #endif
-    desc.compute.module            = program->m_ComputeModule->m_Module;
+    desc.compute.module            = WebGPUAcquireShaderModule(context, program->m_ComputeModule);
 
     WGPUComputePipeline pipeline = verify ? WebGPUCreateCheckedComputePipeline(context, &desc) : wgpuDeviceCreateComputePipeline(context->m_Device, &desc);
+    WebGPUReleaseShaderModule(desc.compute.module);
     if (!pipeline)
     {
         return 0;
@@ -1112,7 +1137,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
 #else
     desc.vertex.entryPoint        = vertex_entry_point;
 #endif
-    desc.vertex.module            = context->m_CurrentProgram->m_VertexModule->m_Module;
+    desc.vertex.module            = WebGPUAcquireShaderModule(context, context->m_CurrentProgram->m_VertexModule);
 
     // Build the vertex input layout dynamically based on the currently enabled
     // vertex declarations. We first count how many attributes we need, then
@@ -1264,7 +1289,7 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
 #else
         fragment_desc.entryPoint        = "main";
 #endif
-        fragment_desc.module            = context->m_CurrentProgram->m_FragmentModule->m_Module;
+        fragment_desc.module            = WebGPUAcquireShaderModule(context, context->m_CurrentProgram->m_FragmentModule);
 
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUColorWriteMask write_mask      = WGPUColorWriteMask_None;
@@ -1316,6 +1341,8 @@ static WGPURenderPipeline WebGPUGetOrCreateRenderPipeline(WebGPUContext* context
         desc.fragment             = &fragment_desc;
     }
     WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(context->m_Device, &desc);
+    WebGPUReleaseShaderModule(desc.vertex.module);
+    WebGPUReleaseShaderModule(fragment_desc.module);
     WebGPUCacheRenderPipeline(context, pipeline_hash, pipeline);
     return pipeline;
 }
@@ -4212,6 +4239,11 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
             }
         }
 
+#if defined(DM_GRAPHICS_DAWN)
+        // Holding a Dawn shader module keeps Tint's parsed program alive. Keep the WGSL
+        // for future pipeline variants and create modules only on pipeline cache misses.
+        shader->m_Source = tmpMemoryBuffer;
+#else
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUShaderModuleDescriptor shader_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
         WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -4225,6 +4257,7 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
         shader->m_Module                       = wgpuDeviceCreateShaderModule(context->m_Device, &shader_desc);
 
         free(tmpMemoryBuffer);
+#endif
     }
     {
         HashState64 shader_hash_state;
@@ -4239,8 +4272,13 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
 static void WebGPUDestroyShader(WebGPUShaderModule* shader)
 {
     TRACE_CALL;
+#if defined(DM_GRAPHICS_DAWN)
+    free(shader->m_Source);
+    shader->m_Source = NULL;
+#else
     wgpuShaderModuleRelease(shader->m_Module);
     shader->m_Module = NULL;
+#endif
     free(shader->m_FlippedEntryPoint);
     shader->m_FlippedEntryPoint = NULL;
 }

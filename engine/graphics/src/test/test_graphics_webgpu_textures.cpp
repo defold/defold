@@ -29,6 +29,8 @@ static WGPUSamplerDescriptor g_SamplerDesc;
 static bool g_NativeDevice;
 #if defined(DM_GRAPHICS_DAWN)
 static bool g_RejectStencilClearPipeline;
+static uint32_t g_ShaderModuleCount;
+static uint32_t g_ReleasedShaderModuleCount;
 #endif
 
 static WGPUBindGroupLayout CaptureBindGroupLayout(WGPUDevice device, const WGPUBindGroupLayoutDescriptor* desc)
@@ -120,6 +122,26 @@ static WGPUSampler CaptureSampler(WGPUDevice device, const WGPUSamplerDescriptor
 }
 
 #if defined(DM_GRAPHICS_DAWN)
+static WGPUShaderModule CaptureShaderModule(WGPUDevice device, const WGPUShaderModuleDescriptor* desc)
+{
+    ++g_ShaderModuleCount;
+    if (g_NativeDevice)
+    {
+        return wgpuDeviceCreateShaderModule(device, desc);
+    }
+
+    return (WGPUShaderModule)(uintptr_t)g_ShaderModuleCount;
+}
+
+static void ReleaseShaderModule(WGPUShaderModule module)
+{
+    ++g_ReleasedShaderModuleCount;
+    if (g_NativeDevice)
+    {
+        wgpuShaderModuleRelease(module);
+    }
+}
+
 static WGPUFuture CaptureRenderPipelineAsync(WGPUDevice device, const WGPURenderPipelineDescriptor* desc, WGPUCreateRenderPipelineAsyncCallbackInfo callback)
 {
     ++g_PipelineCount;
@@ -134,6 +156,8 @@ static WGPUFuture CaptureRenderPipelineAsync(WGPUDevice device, const WGPURender
     return wgpuDeviceCreateRenderPipelineAsync(device, desc, callback);
 }
 
+#define wgpuDeviceCreateShaderModule CaptureShaderModule
+#define wgpuShaderModuleRelease ReleaseShaderModule
 #define wgpuDeviceCreateRenderPipelineAsync CaptureRenderPipelineAsync
 #endif
 
@@ -157,6 +181,8 @@ static WGPUFuture CaptureRenderPipelineAsync(WGPUDevice device, const WGPURender
 #undef wgpuBindGroupRelease
 #undef wgpuDeviceCreateRenderPipeline
 #undef wgpuDeviceCreateRenderPipelineAsync
+#undef wgpuDeviceCreateShaderModule
+#undef wgpuShaderModuleRelease
 
 struct WebGPUTextureLayoutTest : jc_test_base_class
 {
@@ -186,6 +212,8 @@ struct WebGPUTextureLayoutTest : jc_test_base_class
         memset(&g_SamplerDesc, 0, sizeof(g_SamplerDesc));
 #if defined(DM_GRAPHICS_DAWN)
         g_RejectStencilClearPipeline = false;
+        g_ShaderModuleCount = 0;
+        g_ReleasedShaderModuleCount = 0;
 #endif
         memset(g_Bindings, 0, sizeof(g_Bindings));
         m_Context = new dmGraphics::WebGPUContext();
@@ -237,6 +265,7 @@ struct WebGPUTextureLayoutTest : jc_test_base_class
             }
 
             m_Context->m_RenderPipelineCache.Iterate(WebGPUCleanupRenderPipelineCache, m_Context);
+            m_Context->m_ComputePipelineCache.Iterate(WebGPUCleanupComputePipelineCache, m_Context);
             m_Context->m_SamplerCache.Iterate(WebGPUCleanupSamplerCache, m_Context);
             for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Textures); ++i)
             {
@@ -256,15 +285,8 @@ struct WebGPUTextureLayoutTest : jc_test_base_class
                 }
             }
 
-            if (m_Vertex.m_Module)
-            {
-                wgpuShaderModuleRelease(m_Vertex.m_Module);
-            }
-
-            if (m_Fragment.m_Module)
-            {
-                wgpuShaderModuleRelease(m_Fragment.m_Module);
-            }
+            WebGPUDestroyShader(&m_Vertex);
+            WebGPUDestroyShader(&m_Fragment);
 
             if (m_ReadbackBuffer)
             {
@@ -792,14 +814,38 @@ static void AssertNoNativeValidationErrors(WebGPUTextureLayoutTest* fixture)
     ASSERT_EQ(WGPUErrorType_NoError, result.m_Type);
 }
 
-static WGPUShaderModule CreateNativeShader(WGPUDevice device, const char* source)
+static void InitializeNativeShader(dmGraphics::WebGPUContext* context, dmGraphics::WebGPUShaderModule* shader, const char* source)
 {
-    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code.data = source;
-    wgsl.code.length = strlen(source);
-    WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    desc.nextInChain = &wgsl.chain;
-    return wgpuDeviceCreateShaderModule(device, &desc);
+    dmGraphics::ShaderDesc::Shader ddf = {};
+    ddf.m_Source.m_Data = (uint8_t*)source;
+    ddf.m_Source.m_Count = strlen(source);
+    WebGPUCreateShaderModuleFromDDF(context, shader, &ddf);
+}
+
+// The checked compute path must own the WGSL after loading, then release the module before a cache hit.
+TEST_F(WebGPUTextureLayoutTest, NativeComputeShaderLifetime)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    m_Context->m_ComputePipelineCache.SetCapacity(8);
+    char source[] = "@compute @workgroup_size(1) fn main() {}";
+    dmGraphics::WebGPUShaderModule* shader = new dmGraphics::WebGPUShaderModule;
+    InitializeNativeShader(m_Context, shader, source);
+    memset(source, 0, sizeof(source));
+    WebGPUCreateComputeProgram(m_Context, &m_Program, shader);
+    ASSERT_EQ(0u, g_ShaderModuleCount);
+
+    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, true);
+    ASSERT_NE((WGPUComputePipeline)0, pipeline);
+    ASSERT_EQ(1u, g_ShaderModuleCount);
+    ASSERT_EQ(1u, g_ReleasedShaderModuleCount);
+    ASSERT_EQ(pipeline, WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, false));
+    ASSERT_EQ(1u, g_ShaderModuleCount);
+    AssertNoNativeValidationErrors(this);
 }
 
 // Real vertex float32 sampling and linear color filtering must draw correctly and reuse pipelines across layout switches.
@@ -861,8 +907,8 @@ TEST_F(WebGPUTextureLayoutTest, NativeDeviceWithoutFloat32Filtering)
         "@fragment fn main(@location(0) bone: vec4<f32>) -> @location(0) vec4<f32> {\n"
         "  return bone * textureSampleLevel(color, color_sampler, vec2<f32>(0.5), 0.0);\n"
         "}\n";
-    m_Vertex.m_Module = CreateNativeShader(m_Context->m_Device, vertex_source);
-    m_Fragment.m_Module = CreateNativeShader(m_Context->m_Device, fragment_source);
+    InitializeNativeShader(m_Context, &m_Vertex, vertex_source);
+    InitializeNativeShader(m_Context, &m_Fragment, fragment_source);
     m_Program.m_VertexModule = &m_Vertex;
     m_Program.m_FragmentModule = &m_Fragment;
 
@@ -889,6 +935,8 @@ TEST_F(WebGPUTextureLayoutTest, NativeDeviceWithoutFloat32Filtering)
         m_Context->m_CurrentTextureUnits[0] = &m_Textures[i == 1 ? 0 : 2];
         WebGPUUpdateBindGroups(m_Context);
         pipelines[i] = WebGPUGetOrCreateRenderPipeline(m_Context);
+        ASSERT_EQ(i == 0 ? 2u : 4u, g_ShaderModuleCount);
+        ASSERT_EQ(g_ShaderModuleCount, g_ReleasedShaderModuleCount);
         DrawNativePixel(this, pipelines[i], pixels[i]);
     }
 
@@ -964,8 +1012,8 @@ static void InitializeNativeDrawProgram(WebGPUTextureLayoutTest* fixture, const 
         "  let positions = array<vec2<f32>, 3>(vec2<f32>(-1, -1), vec2<f32>(3, -1), vec2<f32>(-1, 3));\n"
         "  return vec4<f32>(positions[index], 0.5, 1.0);\n"
         "}\n";
-    fixture->m_Vertex.m_Module = CreateNativeShader(fixture->m_Context->m_Device, vertex_source);
-    fixture->m_Fragment.m_Module = CreateNativeShader(fixture->m_Context->m_Device, fragment_source);
+    InitializeNativeShader(fixture->m_Context, &fixture->m_Vertex, vertex_source);
+    InitializeNativeShader(fixture->m_Context, &fixture->m_Fragment, fragment_source);
     fixture->m_Program.m_VertexModule = &fixture->m_Vertex;
     fixture->m_Program.m_FragmentModule = &fixture->m_Fragment;
     fixture->Initialize();

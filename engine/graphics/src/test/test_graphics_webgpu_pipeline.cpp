@@ -49,10 +49,24 @@ static __attribute__((noinline)) WGPURenderPipeline CaptureRenderPipeline(WGPUDe
     return (WGPURenderPipeline)g_Targets;
 }
 
+// This fixture has no GPU device. Pipeline misses also create temporary shader modules on Dawn.
+static WGPUShaderModule CaptureShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor*)
+{
+    return (WGPUShaderModule)g_Targets;
+}
+
+static void ReleaseShaderModule(WGPUShaderModule)
+{
+}
+
 // Exercise the production pipeline builder without adding a test hook to the engine API.
+#define wgpuDeviceCreateShaderModule CaptureShaderModule
+#define wgpuShaderModuleRelease ReleaseShaderModule
 #define wgpuDeviceCreateRenderPipeline CaptureRenderPipeline
 #include "../webgpu/graphics_webgpu.cpp"
 #undef wgpuDeviceCreateRenderPipeline
+#undef wgpuDeviceCreateShaderModule
+#undef wgpuShaderModuleRelease
 
 struct WebGPUPipelineTest : jc_test_base_class
 {

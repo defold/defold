@@ -90,7 +90,11 @@ namespace dmGraphics
 
     struct WebGPUShaderModule
     {
+#if defined(DM_GRAPHICS_DAWN)
+        char*            m_Source = NULL;
+#else
         WGPUShaderModule m_Module = NULL;
+#endif
         uint64_t         m_Hash;
         char*            m_FlippedEntryPoint = NULL;
     };
