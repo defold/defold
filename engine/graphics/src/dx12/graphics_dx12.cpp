@@ -5626,11 +5626,12 @@ namespace dmGraphics
             tex->m_Base.m_PageCount = tex_layer_count;
         }
 
-        if (!color_attachment)
+        // The public format follows the base upload, even when RGB uses RGBA storage.
+        if (!color_attachment && (recreate_resource || (!params.m_SubUpdate && params.m_MipMap == 0)))
         {
-            tex->m_Base.m_Format = storage_format;
+            tex->m_Base.m_Format = params.m_Format;
         }
-        SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture));
+        SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture), storage_format, 0, false);
 
         DX12SetTextureParamsInternal(g_DX12Context, tex, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
     }

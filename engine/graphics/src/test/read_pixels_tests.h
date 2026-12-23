@@ -59,13 +59,66 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
-// GL and WebGPU may use RGBA storage for RGB uploads. Charge for the storage
+// RGB and RGBA share storage. Uploading the other format to mip 1 must preserve mip 0 and its readback layout.
+static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t base[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const uint32_t pixel_size = GetTextureFormatDataSize(base_format, 1, 1);
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = base_format;
+    upload.m_Data = base;
+    upload.m_DataSize = 4 * pixel_size;
+    SetTexture(context, texture, upload);
+
+    const uint8_t mip[] = { 21, 22, 23, 255, 25, 26, 0, 60 };
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = mip_format;
+    upload.m_Data = mip;
+    upload.m_DataSize = GetTextureFormatDataSize(mip_format, 1, 1);
+    bool valid = IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const TextureInfo info = GetTextureInfo(context, texture);
+    ReadbackParams region;
+    uint8_t pixels[sizeof(base)] = {};
+    valid &= info.m_Format == base_format && GetTextureReadbackSize(info, region) == 4 * pixel_size;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, base, 4 * pixel_size);
+    region.m_MipMap = 1;
+    valid &= GetTextureReadbackSize(info, region) == pixel_size;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, mip, pixel_size);
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_WEBGPU)
+    {
+        // A single-channel mip would need different storage and lose the base.
+        upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+        upload.m_DataSize = 1;
+        valid &= !IsTextureUploadValid(context, texture, upload);
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Mixed mip upload changed the base image or readback format for %s.", GetTextureFormatLiteral(base_format));
+    }
+
+    return valid;
+}
+
+// Some adapters use RGBA storage for RGB uploads. Charge for the storage
 // but return only the three requested channels, even for odd-width rows.
 static bool CheckRGBReadback(dmGraphics::HContext context)
 {
     using namespace dmGraphics;
     const AdapterFamily family = GetInstalledAdapterFamily();
-    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES && family != ADAPTER_FAMILY_WEBGPU)
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES && family != ADAPTER_FAMILY_WEBGPU && family != ADAPTER_FAMILY_DIRECTX)
     {
         return true;
     }
@@ -83,7 +136,7 @@ static bool CheckRGBReadback(dmGraphics::HContext context)
     upload.m_DataSize = sizeof(data);
     SetTexture(context, texture, upload);
     const TextureInfo info = GetTextureInfo(context, texture);
-    if (family == ADAPTER_FAMILY_WEBGPU)
+    if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_DIRECTX)
     {
         const uint8_t rgba[24] = {};
         HTexture reference = NewTexture(context, creation);
@@ -96,7 +149,7 @@ static bool CheckRGBReadback(dmGraphics::HContext context)
         DeleteTexture(context, reference);
         if (rgb_size != rgba_size)
         {
-            dmLogError("WebGPU reported %u bytes for RGB and %u bytes for equivalent RGBA storage.", rgb_size, rgba_size);
+            dmLogError("Adapter reported %u bytes for RGB and %u bytes for equivalent RGBA storage.", rgb_size, rgba_size);
             DeleteTexture(context, texture);
             return false;
         }
@@ -500,6 +553,16 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     using namespace dmGraphics;
     const uint32_t size = 16;
     bool valid = CheckRGBReadback(context);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+    {
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB);
+    }
+    if (family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+    {
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
+    }
     valid &= CheckTextureReadback(context);
     valid &= CheckFloatTargetReadback(context);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D);
