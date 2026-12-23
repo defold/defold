@@ -792,6 +792,62 @@ static VkResult VKAPI_CALL GetSurfaceFormats(VkPhysicalDevice, VkSurfaceKHR, uin
     return VK_SUCCESS;
 }
 
+static uint32_t g_RotationSurfaceQueries;
+
+static VkResult VKAPI_CALL GetLandscapeSurfaceCapabilities(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* capabilities)
+{
+    ++g_RotationSurfaceQueries;
+    *capabilities = {};
+    capabilities->currentExtent = { 320, 240 };
+    capabilities->maxImageExtent = { 4096, 4096 };
+    return VK_SUCCESS;
+}
+
+// Android can report portrait before Vulkan. Retry the stale landscape extent even when acquire and present succeed.
+TEST_F(VulkanInitializationTest, AndroidRotationRetriesStaleSurfaceExtent)
+{
+    using namespace dmGraphics;
+    VulkanContext context(m_Params, VK_NULL_HANDLE);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = GetLandscapeSurfaceCapabilities;
+    vkGetPhysicalDeviceSurfaceFormatsKHR = GetSurfaceFormats;
+    SwapChainCapabilities& cached = context.m_SwapChainCapabilities;
+    GetLandscapeSurfaceCapabilities(VK_NULL_HANDLE, VK_NULL_HANDLE, &cached.m_SurfaceCapabilities);
+    cached.m_SurfaceFormats.SetCapacity(1);
+    VkSurfaceFormatKHR format = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    cached.m_SurfaceFormats.Push(format);
+    QueueFamily queues = {};
+    SwapChain swapchain(VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT, cached, queues, 0, 0);
+    swapchain.m_ImageExtent = cached.m_SurfaceCapabilities.currentExtent;
+    context.m_SwapChain = &swapchain;
+    context.m_LastCheckedWindowExtent = swapchain.m_ImageExtent;
+
+    g_RotationSurfaceQueries = 0;
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        // Model the same ANativeWindow dimensions on every frame, independent of the published swapchain size.
+        dmPlatform::SetWindowSize(m_Params.m_Window, 240, 320);
+        ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+        ASSERT_EQ(i + 1, g_RotationSurfaceQueries);
+        ASSERT_EQ(320u, dmPlatform::GetWindowWidth(m_Params.m_Window));
+        ASSERT_EQ(240u, dmPlatform::GetWindowHeight(m_Params.m_Window));
+    }
+
+    // Matching orientation ends the retry even if the native window and buffer have different sizes.
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmPlatform::SetWindowSize(m_Params.m_Window, 640, 480);
+        ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+        ASSERT_EQ(4u, g_RotationSurfaceQueries);
+    }
+
+    // A fixed backing can intentionally differ from the visible window in both size and orientation.
+    context.m_FixedSwapChainExtent = swapchain.m_ImageExtent;
+    context.m_SwapChainNeedsRecheck = 1;
+    dmPlatform::SetWindowSize(m_Params.m_Window, 240, 320);
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+    ASSERT_FALSE(context.m_SwapChainNeedsRecheck);
+}
+
 // A larger native window that clamps to the existing swapchain must publish the effective size even when no rebuild occurs.
 TEST_F(VulkanInitializationTest, ClampedWindowReportsMatchingSwapChainExtent)
 {
@@ -824,6 +880,11 @@ TEST_F(VulkanInitializationTest, ClampedWindowReportsMatchingSwapChainExtent)
 
     ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
     ASSERT_EQ(1u, m_ResizeCallbacks);
+
+    // Clamping can also change the orientation without leaving a pending rotation.
+    dmPlatform::SetWindowSize(m_Params.m_Window, 480, 640);
+    ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(&context));
+    ASSERT_FALSE(context.m_SwapChainNeedsRecheck);
 }
 
 // A failed surface must release the instance and clear the global context for another attempt.
