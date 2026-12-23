@@ -416,7 +416,10 @@
    (g/with-auto-evaluation-context evaluation-context
      (get-setting game-project path evaluation-context)))
   ([game-project path evaluation-context]
-   ((g/node-value game-project :settings-map evaluation-context) path)))
+   (-> game-project
+       (g/maybe-node-value :settings-map evaluation-context)
+       (or gpcore/default-settings)
+       (get path))))
 
 (defn register-resource-types [workspace]
   (resource-node/register-settings-resource-type workspace
