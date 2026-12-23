@@ -12,6 +12,18 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#ifdef _WIN32
+// The Windows SDK gates PROC_THREAD_ATTRIBUTE_JOB_LIST on Windows 10.
+#if _WIN32_WINNT < 0x0A00
+#undef WINVER
+#undef _WIN32_WINNT
+#define WINVER 0x0A00
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <dlib/dalloca.h>
+#include <dlib/safe_windows.h>
+#endif
+
 #include "launcher.h"
 #include "macos_events.h"
 #include <assert.h>
@@ -32,10 +44,6 @@
 #include <dlib/log.h>
 #include <dlib/configfile.h>
 #include <dlib/template.h>
-
-#ifdef _WIN32
-#include <dlib/safe_windows.h>
-#endif
 
 #ifdef __MACH__
 #include <mach-o/dyld.h>
@@ -420,7 +428,8 @@ int Launch(int argc, char **argv) {
     setenv("JAVA_TOOL_OPTIONS", "", 1);
 
 #ifdef _WIN32
-    STARTUPINFO si;
+    STARTUPINFOEXA startup;
+    STARTUPINFOA& si = startup.StartupInfo;
     PROCESS_INFORMATION pi;
     int buffer_size = 32000;
     char* buffer = new char[buffer_size];
@@ -429,10 +438,10 @@ int Launch(int argc, char **argv) {
 
     dmLogDebug("%s", buffer);
 
-    memset(&si, 0, sizeof(si));
+    memset(&startup, 0, sizeof(startup));
     memset(&pi, 0, sizeof(pi));
 
-    si.cb = sizeof(STARTUPINFO);
+    si.cb = sizeof(si);
     si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     si.dwFlags |= STARTF_USESTDHANDLES;
@@ -445,12 +454,74 @@ int Launch(int argc, char **argv) {
     DWORD creation_flags = CREATE_NO_WINDOW;
 #endif
 
-    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, (LPSTARTUPINFOA)&si, &pi);
+    // Bind the JVM process to a job object so Windows terminates it if the
+    // launcher is killed (e.g. taskkill /F or Task Manager). Allow silent
+    // breakaway for grandchildren so editor restart/update can spawn a new
+    // launcher that outlives this one.
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job != NULL) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_info;
+        memset(&job_info, 0, sizeof(job_info));
+        job_info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &job_info, sizeof(job_info))) {
+            dmLogWarning("Failed to configure job object (%lu). Java may outlive the launcher.", GetLastError());
+            CloseHandle(job);
+            job = NULL;
+        }
+    } else {
+        dmLogWarning("Failed to create job object (%lu). Java may outlive the launcher.", GetLastError());
+    }
+
+    if (job != NULL)
+    {
+        // Assign Java to the job at creation so it cannot be orphaned during startup.
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+        LPPROC_THREAD_ATTRIBUTE_LIST attributes = size ? (LPPROC_THREAD_ATTRIBUTE_LIST)dmAlloca(size) : NULL;
+        if (!attributes || !InitializeProcThreadAttributeList(attributes, 1, 0, &size))
+        {
+            dmLogWarning("Failed to initialize process attributes (%lu). Java may outlive the launcher.", GetLastError());
+        }
+        else if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), NULL, NULL))
+        {
+            dmLogWarning("Failed to set the job list (%lu). Java may outlive the launcher.", GetLastError());
+            DeleteProcThreadAttributeList(attributes);
+        }
+        else
+        {
+            startup.lpAttributeList = attributes;
+            si.cb = sizeof(startup);
+            creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+        }
+    }
+
+    BOOL ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, &si, &pi);
+    DWORD err = ret ? ERROR_SUCCESS : GetLastError();
+    if (startup.lpAttributeList)
+    {
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+
+        // A restrictive parent job or older Windows version may reject the job list.
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER)
+        {
+            dmLogWarning("Failed to launch Java in the job (%lu). Retrying without it. Java may outlive the launcher.", err);
+            si.cb = sizeof(si);
+            creation_flags &= ~EXTENDED_STARTUPINFO_PRESENT;
+            QuoteArgv(args, buffer);
+            ret = CreateProcessA(0, buffer, 0, 0, TRUE, creation_flags, 0, 0, &si, &pi);
+            err = ret ? ERROR_SUCCESS : GetLastError();
+        }
+    }
+
     if (!ret) {
-        char* msg;
-        DWORD err = GetLastError();
-        FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ARGUMENT_ARRAY, 0, err, LANG_NEUTRAL, (LPSTR) &msg, 0, 0);
-        dmLogFatal("Failed to launch application: %s (%d)", msg, err);
+        char* msg = NULL;
+        if (job != NULL) {
+            CloseHandle(job);
+        }
+
+        FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, 0, err, LANG_NEUTRAL, (LPSTR) &msg, 0, 0);
+        dmLogFatal("Failed to launch application: %s (%lu)", msg ? msg : "Windows error", err);
         LocalFree((HLOCAL) msg);
         exit(5);
     }
@@ -462,6 +533,9 @@ int Launch(int argc, char **argv) {
 
     CloseHandle( pi.hProcess  );
     CloseHandle( pi.hThread  );
+    if (job != NULL) {
+        CloseHandle(job);
+    }
 
     delete[] buffer;
     delete[] args;
