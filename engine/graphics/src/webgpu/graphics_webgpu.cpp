@@ -4924,7 +4924,13 @@ static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read,
     const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
     const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256, 1);
     const uint64_t size = layout.m_BufferSize;
-    if (size > SIZE_MAX)
+    // An invalid staging buffer would invalidate the encoder containing pending draws.
+#if defined(DM_GRAPHICS_WEBGPU2)
+    const uint64_t max_buffer_size = context->m_DeviceLimits.maxBufferSize;
+#else
+    const uint64_t max_buffer_size = context->m_DeviceLimits.limits.maxBufferSize;
+#endif
+    if (size > SIZE_MAX || size > max_buffer_size)
     {
         return RESULT_NOT_SUPPORTED;
     }

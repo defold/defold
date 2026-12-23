@@ -985,6 +985,43 @@ static WGPUCommandEncoder EndNativeBackbuffer(dmGraphics::WebGPUContext* context
     return encoder;
 }
 
+static dmGraphics::PixelReadback SinglePixelReadback(dmGraphics::HTexture texture)
+{
+    dmGraphics::PixelReadback read = {};
+    read.m_Texture = texture;
+    read.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+    read.m_Params.m_Width = read.m_Params.m_Height = 1;
+    read.m_RowSize = 4;
+    read.m_SliceCount = 1;
+    return read;
+}
+
+// Reject an oversized padded row before it can invalidate the pending clear.
+TEST_F(WebGPUTextureLayoutTest, ReadbackRespectsStagingBufferLimit)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    const WGPURenderPassEncoder pass = m_Context->m_CurrentRenderPass.m_Encoder;
+    ASSERT_NE((WGPURenderPassEncoder)0, pass);
+    const dmGraphics::PixelReadback read = SinglePixelReadback(m_Target.m_TextureColor[0]);
+    uint8_t pixel[4] = {};
+    // Four output bytes still require a 256-byte staging row.
+    m_Context->m_DeviceLimits.maxBufferSize = 255;
+    ASSERT_EQ(dmGraphics::RESULT_NOT_SUPPORTED, WebGPUReadbackPixels(context, read, pixel));
+    ASSERT_EQ(pass, m_Context->m_CurrentRenderPass.m_Encoder);
+
+    m_Context->m_DeviceLimits.maxBufferSize = 256;
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, read, pixel));
+    const uint8_t expected[] = { 16, 32, 64, 255 };
+    ASSERT_EQ(0, memcmp(expected, pixel, sizeof(expected)));
+    AssertNoNativeValidationErrors(this);
+}
+
 // Bypass shared metadata validation to verify that a copy crossing the native
 // mip depth or array boundary is rejected before it can end the active pass.
 TEST_F(WebGPUTextureLayoutTest, RejectsOutOfBoundsReadbackSlices)
