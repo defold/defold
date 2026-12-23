@@ -593,55 +593,102 @@ namespace dmGraphics
         }
     }
 
-    void WaitForDX12Idle(DX12Context* context)
+    static void ReleasePendingReadback(DX12Context* context)
     {
-        if (!context->m_CommandQueue)
-            return;
+        if (context->m_PendingReadback)
+        {
+            context->m_PendingReadback->Release();
+            context->m_PendingReadback = 0;
+        }
 
-        ID3D12Fence* fence = 0;
-        HRESULT hr = context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, DM_IID_PPV_ARGS(&fence));
-        CHECK_HR_ERROR(hr);
-        if (FAILED(hr))
-            return;
-
-        HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
-        hr = context->m_CommandQueue->Signal(fence, 1);
-        CHECK_HR_ERROR(hr);
-        hr = fence->SetEventOnCompletion(1, event);
-        CHECK_HR_ERROR(hr);
-        WaitForSingleObject(event, INFINITE);
-        CloseHandle(event);
-        fence->Release();
+        if (context->m_PendingReadbackAllocator)
+        {
+            context->m_PendingReadbackAllocator->Release();
+            context->m_PendingReadbackAllocator = 0;
+        }
     }
 
-    static void FlushDX12Commands(DX12Context* context)
+    bool WaitForDX12Idle(DX12Context* context)
+    {
+        DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
+        if (!context->m_CommandQueue || !frame.m_Fence)
+        {
+            return false;
+        }
+
+        // Consume the value reserved at BeginFrame and leave a new one for Flip.
+        const uint64_t value = frame.m_FenceValue + (context->m_FrameBegun ? 0 : 1);
+        HRESULT hr = context->m_CommandQueue->Signal(frame.m_Fence, value);
+        if (FAILED(hr))
+        {
+            OUTPUT_HRESULT(hr);
+            return false;
+        }
+
+        ++frame.m_FenceValue;
+
+        if (!WaitForDX12Fence(frame.m_Fence, value))
+        {
+            return false;
+        }
+
+        ReleasePendingReadback(context);
+        return true;
+    }
+
+    static bool FlushDX12Commands(DX12Context* context, bool resume_pass)
     {
         const bool recording = context->m_FrameBegun;
-        const bool bound = recording && EndRenderPass(context);
         if (recording)
         {
+            resume_pass = resume_pass || EndRenderPass(context);
             HRESULT hr = context->m_CommandList->Close();
-            CHECK_HR_ERROR(hr);
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                return false;
+            }
+
             ID3D12CommandList* lists[] = { context->m_CommandList };
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
         }
-        WaitForDX12Idle(context);
-        // Resource replacement after this flush must not hit descriptors for old native views.
-        for (uint32_t i = 0; i < MAX_FRAMEBUFFERS; ++i)
-            context->m_FrameResources[i].m_ScratchBuffer.Reset(context);
+
+        const bool idle = WaitForDX12Idle(context);
+        if (idle)
+        {
+            // Resource replacement after this flush must not hit descriptors for old native views.
+            for (uint32_t i = 0; i < MAX_FRAMEBUFFERS; ++i)
+            {
+                context->m_FrameResources[i].m_ScratchBuffer.Reset(context);
+            }
+        }
+
         if (recording)
         {
             DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
-            HRESULT hr = frame.m_CommandAllocator->Reset();
-            CHECK_HR_ERROR(hr);
-            hr = context->m_CommandList->Reset(frame.m_CommandAllocator, NULL);
+            // A list can resume recording immediately. Its allocator can only be recycled after the wait.
+            HRESULT hr = idle ? frame.m_CommandAllocator->Reset() : S_OK;
+            if (SUCCEEDED(hr))
+            {
+                hr = context->m_CommandList->Reset(frame.m_CommandAllocator, NULL);
+            }
+
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                return false;
+            }
+
             memset(&context->m_DrawState, 0, sizeof(context->m_DrawState));
             frame.m_ScratchBuffer.m_BoundPool = ~0u;
-            CHECK_HR_ERROR(hr);
             context->m_ViewportChanged = 1;
-            if (bound)
+            if (resume_pass)
+            {
                 BeginRenderPass(context, context->m_CurrentRenderTarget);
+            }
         }
+
+        return idle;
     }
 
     void ResizeSwapChain(DX12Context* context, uint32_t width, uint32_t height)
@@ -651,7 +698,11 @@ namespace dmGraphics
             (width == context->m_BackBufferWidth && height == context->m_BackBufferHeight))
             return;
 
-        FlushDX12Commands(context);
+        if (!FlushDX12Commands(context, false))
+        {
+            return;
+        }
+
         if (context->m_FrameBegun)
         {
             // Flush restored the old targets; discard that empty recording before releasing them.
@@ -715,6 +766,9 @@ namespace dmGraphics
 
         if (context->m_FrameBegun)
         {
+            // Resume with the dimensions of the buffers acquired after ResizeBuffers.
+            context->m_BaseContext.m_AcquiredBackbufferWidth = context->m_BackBufferWidth;
+            context->m_BaseContext.m_AcquiredBackbufferHeight = context->m_BackBufferHeight;
             DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
             ++frame.m_FenceValue;
             frame.m_CommandAllocator->Reset();
@@ -1255,7 +1309,7 @@ namespace dmGraphics
             view_desc.Texture2DArray.MostDetailedMip = 0;
             view_desc.Texture2DArray.MipLevels       = texture->m_Base.m_MipMapCount;
             view_desc.Texture2DArray.FirstArraySlice = 0;  // Start from the first slice
-            view_desc.Texture2DArray.ArraySize       = texture->m_LayerCount;  // Number of slices
+            view_desc.Texture2DArray.ArraySize       = texture->m_Base.m_PageCount;  // Number of slices
             view_desc.Texture2DArray.PlaneSlice      = 0;  // This is generally 0 for 2D arrays (1D textures have planes)
         }
         else if (texture->m_ResourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
@@ -1770,7 +1824,7 @@ namespace dmGraphics
 
         brt->m_IsBound = 1;
         context->m_CurrentRenderTarget = render_target;
-        context->m_BaseContext.m_OffscreenTargetBound = render_target != context->m_MainRenderTarget;
+        context->m_BaseContext.m_BoundRenderTarget = render_target == context->m_MainRenderTarget ? DM_RENDER_TARGET_BACKBUFFER : render_target;
     }
 
     template <typename T>
@@ -1842,7 +1896,19 @@ namespace dmGraphics
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
             context->m_FrameBegun = 0;
         }
-        WaitForDX12Idle(context);
+
+        if (!WaitForDX12Idle(context) && context->m_PendingReadback)
+        {
+            // A failed signal gives us no fence value to poll. Only device loss makes release safe.
+            if (SUCCEEDED(context->m_Device->GetDeviceRemovedReason()))
+            {
+                dmLogFatal("Cannot confirm completion of a pending DX12 readback at shutdown.");
+                abort();
+            }
+
+            ReleasePendingReadback(context);
+        }
+
         if (context->m_DrawIndexedSignature)
         {
             context->m_DrawIndexedSignature->Release();
@@ -1980,6 +2046,8 @@ namespace dmGraphics
         // copies still reference ring memory.
         current_frame_resource.m_UploadRing.Reset();
 
+        _context->m_AcquiredBackbufferWidth = context->m_BackBufferWidth;
+        _context->m_AcquiredBackbufferHeight = context->m_BackBufferHeight;
         context->m_FrameBegun = 1;
         FlushPendingBufferUploads(context);
         context->m_ViewportChanged = 1;
@@ -2132,12 +2200,20 @@ namespace dmGraphics
         }
     }
 
-    static inline void CreateOneTimeCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
+    static HRESULT CreateCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
     {
         HRESULT hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, DM_IID_PPV_ARGS(&cmd_list->m_CommandAllocator));
-        CHECK_HR_ERROR(hr);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
 
-        hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd_list->m_CommandAllocator, NULL, DM_IID_PPV_ARGS(&cmd_list->m_CommandList));
+        return device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd_list->m_CommandAllocator, NULL, DM_IID_PPV_ARGS(&cmd_list->m_CommandList));
+    }
+
+    static inline void CreateOneTimeCommandList(ID3D12Device* device, DX12OneTimeCommandList* cmd_list)
+    {
+        HRESULT hr = CreateCommandList(device, cmd_list);
         CHECK_HR_ERROR(hr);
 
         hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, DM_IID_PPV_ARGS(&cmd_list->m_Fence));
@@ -4763,7 +4839,7 @@ namespace dmGraphics
             if (buffer_type_flags & buffer_type)
             {
                 TextureParams& color_buffer_params = brt->m_ColorTextureParams[i];
-                HTexture new_texture_color_handle  = NewTexture(_context, params.m_ColorBufferCreationParams[i]);
+                HTexture new_texture_color_handle  = NewTexture(_context, GetResolveTextureCreationParams(params.m_ColorBufferCreationParams[i]));
                 DX12Texture* new_texture_color     = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, new_texture_color_handle);
 
                 color_attachments[color_attachment_count] = new_texture_color;
@@ -4958,7 +5034,7 @@ namespace dmGraphics
             if (ctx->m_MainRenderTarget == render_target)
                 ctx->m_MainRenderTarget = 0;
             ctx->m_CurrentRenderTarget = ctx->m_MainRenderTarget;
-            ctx->m_BaseContext.m_OffscreenTargetBound = 0;
+            ctx->m_BaseContext.m_BoundRenderTarget = 0;
             if (ctx->m_FrameBegun && ctx->m_MainRenderTarget)
             {
                 ctx->m_ViewportChanged = 1;
@@ -5259,9 +5335,13 @@ namespace dmGraphics
         tex->m_Base.m_Width       = params.m_Width;
         tex->m_Base.m_Height      = params.m_Height;
         tex->m_Base.m_Depth       = dmMath::Max((uint16_t)1, params.m_Depth);
-        tex->m_LayerCount = params.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : dmMath::Max((uint16_t)1, (uint16_t) params.m_LayerCount);
         tex->m_Base.m_MipMapCount = params.m_MipMapCount;
-        tex->m_Base.m_PageCount   = params.m_LayerCount;
+        tex->m_Base.m_PageCount   = params.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : dmMath::Max((uint16_t)1, (uint16_t) params.m_LayerCount);
+        if (params.m_Type == TEXTURE_TYPE_2D_ARRAY)
+        {
+            // Large arrays can specify their layer count via the 16-bit depth field.
+            tex->m_Base.m_PageCount = dmMath::Max(tex->m_Base.m_PageCount, tex->m_Base.m_Depth);
+        }
         tex->m_Base.m_NumTextureIds   = 1;
         tex->m_Base.m_UsageHintFlags    = params.m_UsageHintBits;
 
@@ -5428,53 +5508,52 @@ namespace dmGraphics
         DX12SetTextureParamsInternal(g_DX12Context, tex, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
     }
 
+    static bool IsColorAttachment(const DX12Texture* texture)
+    {
+        return texture->m_Resource && (texture->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    }
+
+    static bool GetTextureUploadFormats(const DX12Texture* texture, const TextureParams& params, TextureFormat& storage_format, DXGI_FORMAT& dxgi_format)
+    {
+        const bool attachment = IsColorAttachment(texture);
+        // Only the declared attachment format gets its render-target promotion.
+        storage_format = GetTextureStorageFormat(params.m_Format, attachment && params.m_Format == texture->m_Base.m_Format);
+        dxgi_format = GetDXGIFormatFromTextureFormat(storage_format);
+        if (dxgi_format == DXGI_FORMAT_UNKNOWN || params.m_Format == TEXTURE_FORMAT_DEPTH || params.m_Format == TEXTURE_FORMAT_STENCIL)
+        {
+            return false;
+        }
+        if (!params.m_SubUpdate && params.m_MipMap == 0)
+        {
+            return !attachment || (texture->m_ResourceDesc.Format == dxgi_format &&
+                                   texture->m_Base.m_Width == params.m_Width && texture->m_Base.m_Height == params.m_Height);
+        }
+        return texture->m_Resource && params.m_MipMap < texture->m_ResourceDesc.MipLevels && texture->m_ResourceDesc.Format == dxgi_format;
+    }
+
     static void DX12SetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
-        // Same as graphics_opengl.cpp
-        switch (params.m_Format)
+        DX12Texture* tex = GetAssetFromContainer<DX12Texture>(g_DX12Context->m_BaseContext.m_AssetHandleContainer, texture);
+        TextureFormat storage_format;
+        DXGI_FORMAT dxgi_format;
+        if (!GetTextureUploadFormats(tex, params, storage_format, dxgi_format))
         {
-            case TEXTURE_FORMAT_DEPTH:
-            case TEXTURE_FORMAT_STENCIL:
-                dmLogError("Unable to upload texture data, unsupported type (%s).", TextureFormatToString(params.m_Format));
-                return;
-            default: break;
+            dmLogError("Cannot upload %s to DX12 texture mip %u.", TextureFormatToString(params.m_Format), params.m_MipMap);
+            return;
         }
 
-        DX12Texture* tex             = GetAssetFromContainer<DX12Texture>(g_DX12Context->m_BaseContext.m_AssetHandleContainer, texture);
         const bool volume = tex->m_Base.m_Type == TEXTURE_TYPE_3D || tex->m_Base.m_Type == TEXTURE_TYPE_IMAGE_3D;
-        const bool color_attachment = tex->m_Resource && (tex->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
-        // Only the declared attachment format gets its render-target promotion. Other uploads must match the backing format.
-        const TextureFormat storage_format = GetTextureStorageFormat(params.m_Format, color_attachment && params.m_Format == tex->m_Base.m_Format);
-        uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_LayerCount, (uint16_t) params.m_LayerCount));
+        const bool color_attachment = IsColorAttachment(tex);
+        uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_PageCount, (uint16_t) params.m_LayerCount));
         uint16_t tex_depth           = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_Depth, (uint16_t) params.m_Depth));
         if (tex->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
             tex_layer_count = dmMath::Max(tex_layer_count, tex_depth);
         uint32_t depth_or_array_size = dmMath::Max((uint32_t)tex_depth, (uint32_t)tex_layer_count);
-        const DXGI_FORMAT dxgi_format = GetDXGIFormatFromTextureFormat(storage_format);
-        if (dxgi_format == DXGI_FORMAT_UNKNOWN)
-        {
-            dmLogError("DX12 unsupported texture format %s", TextureFormatToString(params.m_Format));
-            return;
-        }
 
-        if (tex->m_Base.m_MipMapCount == 1 && params.m_MipMap > 0)
+        if (params.m_SubUpdate && !volume && (params.m_Slice >= tex->m_ResourceDesc.DepthOrArraySize ||
+            dmMath::Max(1u, (uint32_t) params.m_LayerCount) > tex->m_ResourceDesc.DepthOrArraySize - params.m_Slice))
         {
-            return;
-        }
-
-        if (params.m_SubUpdate && (!tex->m_Resource || params.m_MipMap >= tex->m_ResourceDesc.MipLevels ||
-            (!volume && (params.m_Slice >= tex->m_ResourceDesc.DepthOrArraySize ||
-            dmMath::Max(1u, (uint32_t) params.m_LayerCount) > tex->m_ResourceDesc.DepthOrArraySize - params.m_Slice))))
-        {
-            dmLogError("DX12 texture sub-update has an invalid mip or slice range");
-            return;
-        }
-
-        // Sub-updates and higher mips must fit the format allocated for mip zero.
-        if (tex->m_Resource && (params.m_SubUpdate || params.m_MipMap > 0) && tex->m_ResourceDesc.Format != dxgi_format)
-        {
-            dmLogError("Invalid DX12 texture upload format %s (DXGI %u) for a resource with DXGI format %u.",
-                       TextureFormatToString(params.m_Format), (uint32_t) dxgi_format, (uint32_t) tex->m_ResourceDesc.Format);
+            dmLogError("DX12 texture sub-update has an invalid slice range.");
             return;
         }
 
@@ -5486,7 +5565,7 @@ namespace dmGraphics
                 tex->m_Base.m_Width != params.m_Width ||
                 tex->m_Base.m_Height != params.m_Height ||
                 tex->m_Base.m_Depth != tex_depth ||
-                tex->m_LayerCount != tex_layer_count ||
+                tex->m_Base.m_PageCount != tex_layer_count ||
                 tex->m_ResourceDesc.DepthOrArraySize != depth_or_array_size;
             if (recreate_resource && color_attachment)
             {
@@ -5544,14 +5623,15 @@ namespace dmGraphics
             tex->m_Base.m_Width  = params.m_Width;
             tex->m_Base.m_Height = params.m_Height;
             tex->m_Base.m_Depth  = tex_depth;
-            tex->m_LayerCount = tex_layer_count;
+            tex->m_Base.m_PageCount = tex_layer_count;
         }
 
-        if (!color_attachment)
+        // The public format follows the base upload, even when RGB uses RGBA storage.
+        if (!color_attachment && (recreate_resource || (!params.m_SubUpdate && params.m_MipMap == 0)))
         {
-            tex->m_Base.m_Format = storage_format;
+            tex->m_Base.m_Format = params.m_Format;
         }
-        SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture));
+        SetTextureResourceSize(&tex->m_Base, sizeof(DX12Texture), storage_format, 0, false);
 
         DX12SetTextureParamsInternal(g_DX12Context, tex, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
     }
@@ -5561,8 +5641,9 @@ namespace dmGraphics
         DX12Context* context = (DX12Context*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const DX12Texture* tex = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (tex->m_Resource && params.m_MipMap < tex->m_Resource->GetDesc().MipLevels);
+        TextureFormat storage_format;
+        DXGI_FORMAT dxgi_format;
+        return GetTextureUploadFormats(tex, params, storage_format, dxgi_format);
     }
 
     static void DX12EnableTexture(HContext _context, uint32_t unit, uint8_t value_index, HTexture texture)
@@ -5577,35 +5658,68 @@ namespace dmGraphics
         g_DX12Context->m_CurrentTextures[unit] = 0x0;
     }
 
-    static void DX12ReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static Result DX12ReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
     {
         DX12Context* context = (DX12Context*) _context;
-        DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-        if (!rt || !rt->m_Base.m_TextureColor[0])
-            return;
-
-        DX12Texture* color = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColor[0]);
-        const DXGI_FORMAT format = color->m_ResourceDesc.Format;
-        const bool is_rgba = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        const bool is_bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        if ((!is_rgba && !is_bgra) ||
-            (uint64_t) x + width > color->m_ResourceDesc.Width || (uint64_t) y + height > color->m_ResourceDesc.Height)
-            return;
-
-        // Suspend the active pass while its color attachment is copied.
-        const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
-        DX12OneTimeCommandList one_time_cmd_list = {};
-        ID3D12GraphicsCommandList* cmd_list = context->m_CommandList;
-        if (!context->m_FrameBegun)
+        const ReadbackParams& params = read.m_Params;
+        HTexture handle = read.m_Texture;
+        if (!handle)
         {
-            CreateOneTimeCommandList(context->m_Device, &one_time_cmd_list);
-            cmd_list = one_time_cmd_list.m_CommandList;
+            DX12RenderTarget* rt = GetAssetFromContainer<DX12RenderTarget>(_context->m_AssetHandleContainer, context->m_MainRenderTarget);
+            if (!rt || !rt->m_Base.m_TextureColor[0])
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+            handle = rt->m_Base.m_TextureColor[0];
+        }
+        DX12Texture* color = GetAssetFromContainer<DX12Texture>(_context->m_AssetHandleContainer, handle);
+        if (!color || !color->m_Resource)
+        {
+            return RESULT_ERROR;
         }
 
-        const UINT subresource = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace * color->m_ResourceDesc.MipLevels : 0;
+        const D3D12_RESOURCE_DESC& desc = color->m_ResourceDesc;
+        const bool volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        if (desc.SampleDesc.Count != 1 || params.m_MipMap >= desc.MipLevels ||
+            (!volume && params.m_Slice + params.m_LayerCount > desc.DepthOrArraySize) ||
+            (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, (uint32_t)desc.Width >> params.m_MipMap) ||
+            (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, desc.Height >> params.m_MipMap))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        const bool is_rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const bool is_bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        // Legacy ReadPixels requests BGRA8 even when the logical format is luminance.
+        if (read.m_Format == TEXTURE_FORMAT_BGRA8U && !is_rgba && !is_bgra)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
+        if (!context->m_CommandQueue || !frame.m_Fence || (context->m_PendingReadback && !WaitForDX12Idle(context)))
+        {
+            return RESULT_ERROR;
+        }
+
+        const UINT first = params.m_Slice * desc.MipLevels + params.m_MipMap;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-        UINT64 readback_size = 0;
-        context->m_Device->GetCopyableFootprints(&color->m_ResourceDesc, subresource, 1, 0, &footprint, NULL, NULL, &readback_size);
+        UINT64 row_bytes;
+        context->m_Device->GetCopyableFootprints(&desc, first, 1, 0, &footprint, NULL, &row_bytes, NULL);
+        const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U :
+                                             GetTextureStorageFormat(read.m_Format, (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0);
+        // Array layers use separate placed footprints. Volume slices share a single footprint.
+        const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT,
+                                                             volume ? 1 : D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (row_bytes != (UINT64)layout.m_PixelSize * footprint.Footprint.Width || layout.m_PixelSize * params.m_Width < read.m_RowSize)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+        footprint.Footprint.Width = params.m_Width;
+        footprint.Footprint.Height = params.m_Height;
+        footprint.Footprint.Depth = params.m_Depth;
+        footprint.Footprint.RowPitch = layout.m_RowPitch;
+        const UINT64 readback_size = layout.m_BufferSize;
         ID3D12Resource* readback = 0;
         HRESULT hr = context->m_Device->CreateCommittedResource(
             &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK),
@@ -5617,57 +5731,91 @@ namespace dmGraphics
         if (FAILED(hr))
         {
             OUTPUT_HRESULT(hr);
-            if (one_time_cmd_list.m_CommandList)
-                DestroyOneTimeCommandList(&one_time_cmd_list);
-            if (restore_render_pass)
-                BeginRenderPass(context, context->m_CurrentRenderTarget);
-            return;
+            return RESULT_ERROR;
         }
 
-        const D3D12_RESOURCE_STATES previous_state = color->m_ResourceStates[subresource];
-        TransitionTexture(cmd_list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, subresource, 1);
-        CD3DX12_TEXTURE_COPY_LOCATION source(color->m_Resource, subresource), destination(readback, footprint);
-        // Match ReadPixels' bottom-left region coordinates and top-to-bottom BGRA output.
-        const UINT top = color->m_ResourceDesc.Height - y - height;
-        D3D12_BOX box = { (UINT) x, top, 0, (UINT) x + width, top + height, 1 };
-        cmd_list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
-        TransitionTexture(cmd_list, color, previous_state, subresource, 1);
+        DX12OneTimeCommandList one_time_cmd_list = {};
+        ID3D12GraphicsCommandList* cmd_list = context->m_CommandList;
+        if (!context->m_FrameBegun)
+        {
+            hr = CreateCommandList(context->m_Device, &one_time_cmd_list);
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                DestroyOneTimeCommandList(&one_time_cmd_list);
+                readback->Release();
+                return RESULT_ERROR;
+            }
 
-        // Readback must finish before the CPU maps the copied pixels.
+            cmd_list = one_time_cmd_list.m_CommandList;
+        }
+
+        const bool restore_render_pass = context->m_FrameBegun && EndRenderPass(context);
+        D3D12_BOX box = { params.m_X, params.m_Y, params.m_Z, (UINT)params.m_X + params.m_Width,
+                          (UINT)params.m_Y + params.m_Height, (UINT)params.m_Z + params.m_Depth };
+        for (uint32_t i = 0; i < params.m_LayerCount; ++i)
+        {
+            const UINT subresource = first + i * desc.MipLevels;
+            const D3D12_RESOURCE_STATES previous_state = color->m_ResourceStates[subresource];
+            TransitionTexture(cmd_list, color, D3D12_RESOURCE_STATE_COPY_SOURCE, subresource, 1);
+            footprint.Offset = layout.m_SlicePitch * i;
+            CD3DX12_TEXTURE_COPY_LOCATION source(color->m_Resource, subresource), destination(readback, footprint);
+            cmd_list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+            TransitionTexture(cmd_list, color, previous_state, subresource, 1);
+        }
+
+        bool completed;
         if (context->m_FrameBegun)
-            FlushDX12Commands(context);
+        {
+            completed = FlushDX12Commands(context, restore_render_pass);
+        }
         else
         {
-            cmd_list->Close();
+            hr = cmd_list->Close();
+            if (FAILED(hr))
+            {
+                OUTPUT_HRESULT(hr);
+                DestroyOneTimeCommandList(&one_time_cmd_list);
+                readback->Release();
+                return RESULT_ERROR;
+            }
+
             ID3D12CommandList* lists[] = { cmd_list };
             context->m_CommandQueue->ExecuteCommandLists(1, lists);
-            WaitForDX12Idle(context);
+            completed = WaitForDX12Idle(context);
+            if (!completed)
+            {
+                context->m_PendingReadbackAllocator = one_time_cmd_list.m_CommandAllocator;
+                one_time_cmd_list.m_CommandAllocator = 0;
+            }
+
             DestroyOneTimeCommandList(&one_time_cmd_list);
+        }
+
+        if (!completed)
+        {
+            // Keep the copy destination and any one-time allocator alive until the next confirmed wait.
+            context->m_PendingReadback = readback;
+            return RESULT_ERROR;
         }
 
         uint8_t* mapped_data = 0;
         D3D12_RANGE read_range = { 0, (SIZE_T) readback_size };
         hr = readback->Map(0, &read_range, (void**) &mapped_data);
-        CHECK_HR_ERROR(hr);
-        if (SUCCEEDED(hr))
+        if (FAILED(hr))
         {
-            for (uint32_t row = 0; row < height; ++row)
-                for (uint32_t col = 0; col < width; ++col)
-                {
-                    const uint8_t* src = mapped_data + footprint.Offset + row * footprint.Footprint.RowPitch + col * 4;
-                    uint8_t* dst = (uint8_t*) buffer + (row * width + col) * 4;
-                    dst[0] = src[is_rgba ? 2 : 0];
-                    dst[1] = src[1];
-                    dst[2] = src[is_rgba ? 0 : 2];
-                    dst[3] = src[3];
-                }
+            OUTPUT_HRESULT(hr);
+        }
+        else
+        {
+            CopyReadback(read, layout, mapped_data, buffer);
+
             D3D12_RANGE written_range = { 0, 0 };
             readback->Unmap(0, &written_range);
         }
 
         readback->Release();
-        if (restore_render_pass)
-            BeginRenderPass(context, context->m_CurrentRenderTarget);
+        return SUCCEEDED(hr) ? RESULT_OK : RESULT_ERROR;
     }
 
     static void DX12SetViewport(HContext _context, int32_t x, int32_t y, int32_t width, int32_t height)

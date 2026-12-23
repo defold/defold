@@ -15,7 +15,7 @@
 #ifndef DM_RECORD_SERVICE_OPENAPI_H
 #define DM_RECORD_SERVICE_OPENAPI_H
 
-namespace dmRecord
+namespace dmRecorder
 {
     static const char RECORD_OPENAPI[] = R"json(
 {

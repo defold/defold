@@ -21,7 +21,27 @@
             [editor.settings :as settings]
             [editor.settings-core :as settings-core]
             [integration.test-util :as test-util]
-            [support.process-util :as process-util]))
+            [support.process-util :as process-util])
+  (:import [java.io StringReader]))
+
+;; Parsing fails by default, while :skip preserves settings around bad lines.
+(deftest parse-settings-on-error
+  (let [contents
+        (str "[project]\n"
+             "title = Example\n"
+             "# = missing key\n"
+             "title#0 = unexpected list entry\n"
+             "version = 1\n")]
+    (with-open [reader (io/reader (StringReader. contents))]
+      (is (thrown-with-msg? Exception #"Invalid setting line: # = missing key"
+                            (settings-core/parse-settings reader))))
+    (with-open [reader (io/reader (StringReader. contents))]
+      (is (thrown-with-msg? Exception #"Invalid setting line: # = missing key"
+                            (settings-core/parse-settings reader :on-error :throw))))
+    (with-open [reader (io/reader (StringReader. contents))]
+      (is (= [{:path ["project" "title"] :value "Example"}
+              {:path ["project" "version"] :value "1"}]
+             (settings-core/parse-settings reader :on-error :skip))))))
 
 ;; URL defaults must not load the server during parallel startup.
 ;; A fresh JVM prevents earlier namespace loads from hiding the regression.

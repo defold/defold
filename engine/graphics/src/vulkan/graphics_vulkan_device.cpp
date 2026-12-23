@@ -739,7 +739,7 @@ namespace dmGraphics
         return res;
     }
 
-    static VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
+    VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
     {
         VkDevice device = logical_device->m_Device;
         VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -838,7 +838,7 @@ namespace dmGraphics
                                           VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut,
                                           VkMemoryPropertyFlags avoided_flags)
     {
-        assert(vk_size < 0x80000000); // Preserve the existing buffer size limit.
+        assert(vk_size <= MAX_DEVICE_BUFFER_SIZE);
 
         VkBufferCreateInfo vk_buffer_create_info;
         memset(&vk_buffer_create_info, 0, sizeof(vk_buffer_create_info));
@@ -1090,6 +1090,8 @@ bail:
         // Account for the complete allocation, including mips, layers, format expansion
         // and driver padding. Individual uploads must not replace this with their size.
         textureOut->m_Handle.m_MipMapCount = imageMips;
+        textureOut->m_LayerCount = (uint8_t)imageLayers;
+        textureOut->m_Base.m_PageCount = imageLayers;
         SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
         return VK_SUCCESS;
 
