@@ -96,7 +96,8 @@ namespace dmGameSystem
                 continue;
 
             ++shader_count;
-            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS) &&
+            if ((uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE || uniform.m_NameHash == dmRender::SAMPLER_POSE_MATRIX_CACHE_PREVIOUS ||
+                 uniform.m_NameHash == dmRender::SAMPLER_MORPH_TARGETS) &&
                 !HasDeclaredSampler(ddf, uniform.m_NameHash))
                 ++material_count;
         }
@@ -281,6 +282,10 @@ namespace dmGameSystem
         if (dmRender::GetMaterialHasSkinnedMatrixCache(material))
         {
             SetModelSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE, sampler_unit, path);
+        }
+        if (dmRender::GetMaterialConstantLocation(material, dmRender::SAMPLER_POSE_MATRIX_CACHE_PREVIOUS) != dmGraphics::INVALID_UNIFORM_LOCATION)
+        {
+            SetModelSampler(material, dmRender::SAMPLER_POSE_MATRIX_CACHE_PREVIOUS, sampler_unit, path);
         }
         if (dmRender::GetMaterialHasMorphTargetsSampler(material))
         {

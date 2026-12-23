@@ -19,6 +19,7 @@
 /model/sampler_limit.material
 /model/pose_sampler_over_limit.material
 /model/pose_only.material
+/model/history.material
 /model/pbr_properties.go
 /model/script_model.go
 /model/script_model_anim.go

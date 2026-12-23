@@ -3378,6 +3378,117 @@ TEST_F(ModelTest, GltfPackedInstanceTransforms)
     }
 }
 
+// Each mesh in a component must retain its own previous transform across material overrides.
+TEST_F(ModelTest, PreviousRigidMeshTransforms)
+{
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/history.materialc", (void**)&material));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/retained_transform_cache.goc", dmHashString64("/rigid"));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    dmRender::TestSetMaterial(m_RenderContext, material->m_Material);
+    for (uint32_t frame = 0; frame < 3; ++frame)
+    {
+        dmGameObject::SetPosition(instance, Point3(frame == 0 ? 0 : 5, 0, 0));
+        ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+        ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        dmRender::ClearRenderObjects(m_RenderContext);
+        dmRender::RenderListBegin(m_RenderContext);
+        ASSERT_TRUE(dmGameObject::Render(m_Collection));
+        dmRender::RenderListEnd(m_RenderContext);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+        ASSERT_EQ(3u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, i);
+            Vector4* values;
+            uint32_t count;
+            dmRenderDDF::MaterialDesc::ConstantType type;
+            ASSERT_TRUE(dmRender::GetNamedConstant(ro->m_ConstantBuffer, dmHashString64("mtx_world_previous"), &values, &count, &type));
+            ASSERT_EQ(4u, count);
+            ASSERT_EQ(dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER_MATRIX4, type);
+            float delta = ro->m_WorldTransform.getCol(3).getX() - values[3].getX();
+            ASSERT_NEAR(frame == 1 ? 5.0f : 0.0f, delta, EPSILON);
+        }
+    }
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, material);
+}
+
+// History is stable across passes, rotates poses on upload and resets after a skipped render.
+TEST_F(ModelTest, PreviousModelTransforms)
+{
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/history.materialc", (void**)&material));
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    uint32_t current_unit  = dmRender::GetMaterialSamplerUnit(material->m_Material, dmRender::SAMPLER_POSE_MATRIX_CACHE);
+    uint32_t previous_unit = dmRender::GetMaterialSamplerUnit(material->m_Material, dmHashString64("pose_matrix_cache_previous"));
+    ASSERT_LT(current_unit, dmRender::RenderObject::MAX_TEXTURE_COUNT);
+    ASSERT_LT(previous_unit, dmRender::RenderObject::MAX_TEXTURE_COUNT);
+    dmGraphics::HTexture last_pose = 0;
+    Matrix4 last_world = Matrix4::identity();
+    Vector4 last_data(0.0f);
+    dmRender::TestSetMaterial(m_RenderContext, material->m_Material);
+    for (uint32_t frame = 0; frame < 5; ++frame)
+    {
+        dmGameObject::SetPosition(instance, Point3(2 + frame, 0, 0));
+        for (uint32_t update = 0; update < (frame == 1 ? 2u : 1u); ++update)
+        {
+            ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        }
+
+        dmRender::ClearRenderObjects(m_RenderContext);
+        dmRender::RenderListBegin(m_RenderContext);
+        ASSERT_TRUE(dmGameObject::Render(m_Collection));
+        dmRender::RenderListEnd(m_RenderContext);
+        if (frame == 3)
+        {
+            continue;
+        }
+
+        bool valid = frame == 1 || frame == 2;
+        for (uint32_t pass = 0; pass < 2; ++pass)
+        {
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_FRONT_TO_BACK));
+            ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+            const dmRender::RenderObject* ro = dmRender::TestGetRenderObject(m_RenderContext, 0);
+            Vector4* values;
+            uint32_t count;
+            ASSERT_TRUE(dmRender::GetNamedConstant(ro->m_ConstantBuffer, dmHashString64("model_history_valid"), &values, &count));
+            ASSERT_EQ(valid ? 1.0f : 0.0f, (float)values->getX());
+            ASSERT_TRUE(dmRender::GetNamedConstant(ro->m_ConstantBuffer, dmHashString64("mtx_world_previous"), &values, &count));
+            ASSERT_EQ(4u, count);
+            ASSERT_EQ(0, memcmp(values, valid ? &last_world : &ro->m_WorldTransform, sizeof(Matrix4)));
+            ASSERT_NE((dmGraphics::HTexture)0, ro->m_Textures[current_unit]);
+            ASSERT_EQ(valid ? last_pose : ro->m_Textures[current_unit], ro->m_Textures[previous_unit]);
+            if (valid)
+            {
+                ASSERT_NE(last_pose, ro->m_Textures[current_unit]);
+                ASSERT_TRUE(dmRender::GetNamedConstant(ro->m_ConstantBuffer, dmHashString64("animation_data_previous"), &values, &count));
+                ASSERT_EQ(0, memcmp(&last_data, values, sizeof(Vector4)));
+            }
+
+            if (pass == 1)
+            {
+                last_pose = ro->m_Textures[current_unit];
+                last_world = ro->m_WorldTransform;
+                ASSERT_TRUE(dmRender::GetNamedConstant(ro->m_ConstantBuffer, dmRender::VERTEX_STREAM_ANIMATION_DATA, &values, &count));
+                last_data = *values;
+                ASSERT_GT((float)last_data.getY(), 0.0f);
+            }
+        }
+    }
+
+    dmRender::TestSetMaterial(m_RenderContext, 0);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, material);
+}
+
 // A pose-only override must bind the same cache at unit 0 that a textured skinned material binds at unit 1.
 TEST_F(ModelTest, PoseOnlyMaterialOverride)
 {

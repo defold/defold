@@ -60,6 +60,7 @@ namespace dmRender
     extern const dmhash_t VERTEX_STREAM_TEXTURE_TRANSFORM_2D;
     extern const dmhash_t VERTEX_STREAM_MORPH_TARGET_WEIGHTS;
     extern const dmhash_t SAMPLER_POSE_MATRIX_CACHE;
+    extern const dmhash_t SAMPLER_POSE_MATRIX_CACHE_PREVIOUS;
     extern const dmhash_t SAMPLER_MORPH_TARGETS;
     extern const dmhash_t CONSTANT_MORPH_TARGETS_WEIGHTS;
 

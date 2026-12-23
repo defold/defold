@@ -1,0 +1,6 @@
+name: "history"
+tags: "model"
+vertex_program: "/model/history.vp"
+fragment_program: "/model/pose_only.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+vertex_constants { name: "mtx_world_previous" type: CONSTANT_TYPE_USER_MATRIX4 }

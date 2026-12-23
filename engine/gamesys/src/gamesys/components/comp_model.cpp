@@ -89,9 +89,30 @@ namespace dmGameSystem
         uint8_t                        m_Initialized   : 1;
     };
 
+    // Local, uninstanced draws can request the previous submitted sample. Keep
+    // it per mesh, since nodes of one model may have different transforms.
+    static const dmhash_t PREVIOUS_WORLD          = dmHashString64("mtx_world_previous");
+    static const dmhash_t PREVIOUS_ANIMATION_DATA = dmHashString64("animation_data_previous");
+    static const dmhash_t MODEL_HISTORY_VALID     = dmHashString64("model_history_valid");
+
+    struct ModelSample
+    {
+        dmVMath::Matrix4     m_World;
+        dmVMath::Vector4     m_AnimationData;
+        dmGraphics::HTexture m_PoseCache;
+    };
+
+    struct ModelHistory
+    {
+        ModelSample m_Samples[2];
+        uint32_t    m_Frame;
+        bool        m_Valid;
+    };
+
     struct MeshRenderItem
     {
         dmVMath::Matrix4            m_World;
+        ModelHistory*               m_History;
         struct ModelComponent*      m_Component;
         ModelResourceBuffers*       m_Buffers;
         dmRigDDF::Model*            m_Model;    // Used for world space materials
@@ -154,6 +175,8 @@ namespace dmGameSystem
     struct ModelSkinnedAnimationData
     {
         dmGraphics::HTexture             m_BindPoseCacheTexture;
+        dmGraphics::HTexture             m_PreviousPoseTexture;
+        bool                             m_PreservePose;
         // We use an intermediate buffer here to copy the bind poses to before uploading to texture.
         // This means that we have both a buffer for the matrices in dmRig as well as here.
         // A potential improvement here would be to just allocate this buffer in comp_model and pass
@@ -194,6 +217,7 @@ namespace dmGameSystem
         uint32_t                         m_VertexBufferIndex;
         uint32_t                         m_VertexBufferVertexCount;
         uint32_t                         m_ScratchConstantBuffersCount;
+        uint32_t                         m_RenderFrame;
         // For profiling data:
         uint32_t                         m_StatisticsVertexCount;
         uint32_t                         m_StatisticsVertexDataSize;
@@ -222,6 +246,9 @@ namespace dmGameSystem
         ModelContext* context = (ModelContext*)params.m_Context;
         dmRender::HRenderContext render_context = context->m_RenderContext;
         ModelWorld* world = new ModelWorld();
+        world->m_RenderFrame = 0;
+        world->m_SkinnedAnimationData.m_PreviousPoseTexture = 0;
+        world->m_SkinnedAnimationData.m_PreservePose = false;
         world->m_RenderContext = render_context;
         world->m_RenderDispatch = 0;
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, context->m_MaxModelCount);
@@ -376,6 +403,10 @@ namespace dmGameSystem
             free(world->m_SkinnedAnimationData.m_BindPoseCacheBuffer);
         if (world->m_SkinnedAnimationData.m_BindPoseCacheTexture)
             dmGraphics::DeleteTexture(graphics_context, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
+        if (world->m_SkinnedAnimationData.m_PreviousPoseTexture)
+        {
+            dmGraphics::DeleteTexture(graphics_context, world->m_SkinnedAnimationData.m_PreviousPoseTexture);
+        }
 
         DestroyMaterialAttributeInfos(world->m_DynamicVertexAttributePool);
 
@@ -1263,6 +1294,7 @@ namespace dmGameSystem
         // Retire registrations before a reload can move or replace their user data.
         for (uint32_t i = 0; i < component->m_RenderItems.Size(); ++i)
         {
+            delete component->m_RenderItems[i].m_History;
             dmRender::DeleteRenderItem(world->m_RenderContext, component->m_RenderItems[i].m_RenderItem);
             if (component->m_RenderItems[i].m_RenderConstants)
             {
@@ -1287,6 +1319,7 @@ namespace dmGameSystem
         {
             MeshRenderItem item;
             item.m_World = Matrix4::identity();
+            item.m_History = 0;
             item.m_RenderItem = 0;
             item.m_Buffers = resource->m_Meshes[i].m_Buffers;
             item.m_Component = component;
@@ -1474,6 +1507,7 @@ namespace dmGameSystem
 
         for (int i = 0; i < component->m_RenderItems.Size(); ++i)
         {
+            delete component->m_RenderItems[i].m_History;
             dmRender::DeleteRenderItem(world->m_RenderContext, component->m_RenderItems[i].m_RenderItem);
             if (component->m_RenderItems[i].m_RenderConstants)
             {
@@ -2038,6 +2072,50 @@ namespace dmGameSystem
         world->m_StatisticsVertexCount += ro.m_VertexCount;
     }
 
+    static void ApplyModelHistory(ModelWorld* world, MeshRenderItem* item, dmRender::HMaterial material,
+                                  dmRender::RenderObject* ro, const dmVMath::Vector4& animation_data)
+    {
+        const uint32_t unit = dmRender::GetMaterialSamplerUnit(material, dmRender::SAMPLER_POSE_MATRIX_CACHE_PREVIOUS);
+        const bool     pose = unit < dmRender::RenderObject::MAX_TEXTURE_COUNT && IsRenderItemSkinned(item->m_Component, item);
+        const uint32_t frame = world->m_RenderFrame;
+        const bool first = item->m_History == 0;
+        if (first)
+        {
+            item->m_History = new ModelHistory();
+        }
+
+        // A second pass in one frame must see the same pair. After a
+        // visibility gap, seed from the current sample instead of stale data.
+        ModelHistory& history = *item->m_History;
+        ModelSample& current = history.m_Samples[frame & 1];
+        ModelSample& last = history.m_Samples[(frame + 1) & 1];
+        if (first || history.m_Frame != frame)
+        {
+            history.m_Valid = !first && history.m_Frame + 1 == frame;
+            history.m_Frame = frame;
+            current.m_World = item->m_World;
+            current.m_AnimationData = animation_data;
+            current.m_PoseCache = 0;
+        }
+
+        if (pose)
+        {
+            world->m_SkinnedAnimationData.m_PreservePose = true;
+            current.m_PoseCache = world->m_SkinnedAnimationData.m_BindPoseCacheTexture;
+        }
+
+        const bool has_previous = history.m_Valid && (!pose || last.m_PoseCache);
+        ModelSample& previous = has_previous ? last : current;
+        dmVMath::Vector4 valid(has_previous ? 1.0f : 0.0f);
+        dmRender::SetNamedConstant(ro->m_ConstantBuffer, PREVIOUS_WORLD, (dmVMath::Vector4*)&previous.m_World, 4, dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER_MATRIX4);
+        dmRender::SetNamedConstant(ro->m_ConstantBuffer, MODEL_HISTORY_VALID, &valid, 1);
+        if (pose)
+        {
+            ro->m_Textures[unit] = previous.m_PoseCache;
+            dmRender::SetNamedConstant(ro->m_ConstantBuffer, PREVIOUS_ANIMATION_DATA, &previous.m_AnimationData, 1);
+        }
+    }
+
     static void RenderBatchLocalVSUninstanced(ModelWorld* world, dmRender::HRenderContext render_context,
         dmRender::HMaterial render_context_material, uint32_t material_index,
         ModelComponent* component, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
@@ -2125,6 +2203,7 @@ namespace dmGameSystem
 
             FillTextures(&ro, component, material_index);
             HComponentRenderConstants constants = component->m_RenderConstants;
+            dmVMath::Vector4 animation_data(0.0f);
 
             if (IsRenderItemSkinned(component, render_item))
             {
@@ -2138,21 +2217,7 @@ namespace dmGameSystem
                     constants = GetScratchConstantBuffer(world);
                 }
 
-                dmVMath::Vector4 animation_data(0.0f, 0.0f, 0.0f, 0.0f);
-
-                if (component->m_Resource->m_RigScene->m_SkeletonRes &&
-                    dmRig::HasPoseMatrixCacheAnimatedPose(component->m_RigInstance) &&
-                    dmRig::GetPoseMatrixCacheDataOffset(world->m_RigContext, component->m_RigInstance) != dmRig::INVALID_POSE_MATRIX_CACHE_ENTRY)
-                {
-                    // *3 = 3 vectors per matrix (we store only first 3 columns, 4th is always 0,0,0,1)
-                    uint32_t cache_offset = 3 * dmRig::GetPoseMatrixCacheDataOffset(world->m_RigContext, component->m_RigInstance);
-                    animation_data.setX((float) cache_offset);
-                    animation_data.setY((float) GetBoneCount(component->m_RigInstance));
-                    dmGraphics::TextureInfo texture_info = dmGraphics::GetTextureInfo(graphics_context, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
-                    animation_data.setZ((float)texture_info.m_Width);
-                    animation_data.setW((float)texture_info.m_Height);
-                }
-
+                animation_data = GetModelAnimationData(world, component, graphics_context);
                 SetRenderConstant(constants, dmRender::VERTEX_STREAM_ANIMATION_DATA, &animation_data, 1);
             }
 
@@ -2161,14 +2226,25 @@ namespace dmGameSystem
                 continue;
             }
 
-            if (!constants && MorphTargetsNeedUniformWeights(render_item, render_material))
+            const bool history = dmRender::GetMaterialConstantLocation(render_material, PREVIOUS_WORLD) != dmGraphics::INVALID_UNIFORM_LOCATION;
+            if (!constants && (history || MorphTargetsNeedUniformWeights(render_item, render_material)))
             {
                 constants = GetScratchConstantBuffer(world);
             }
 
-            if (constants)
+            if (history && constants == component->m_RenderConstants)
+            {
+                // Component overrides are shared. Never overwrite another mesh's previous transform.
+                dmGameSystem::EnableRenderObjectConstants(&ro, constants, GetRenderConstantsNamedBuffer(GetScratchConstantBuffer(world)));
+            }
+            else if (constants)
             {
                 dmGameSystem::EnableRenderObjectConstants(&ro, constants);
+            }
+
+            if (history)
+            {
+                ApplyModelHistory(world, render_item, render_material, &ro, animation_data);
             }
 
             ApplyMorphWeights(world, &ro, render_material, component, render_item);
@@ -2550,6 +2626,22 @@ namespace dmGameSystem
         tp.m_Data      = animation_data_write_ptr;
         tp.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
         tp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        // Rotate only before overwriting a sampled pose. Extra simulation
+        // updates between renders must not evict the last rendered pose.
+        if (anim_data.m_PreservePose)
+        {
+            dmGraphics::HTexture next = anim_data.m_PreviousPoseTexture;
+            if (!next)
+            {
+                dmGraphics::TextureCreationParams params;
+                next = dmGraphics::NewTexture(graphics_context, params);
+            }
+
+            anim_data.m_PreviousPoseTexture = anim_data.m_BindPoseCacheTexture;
+            anim_data.m_BindPoseCacheTexture = next;
+            anim_data.m_PreservePose = false;
+        }
+
         dmGraphics::SetTexture(graphics_context, anim_data.m_BindPoseCacheTexture, tp);
     }
 
@@ -2863,8 +2955,11 @@ namespace dmGameSystem
         dmRender::HRenderContext render_context = context->m_RenderContext;
         ModelWorld* world = (ModelWorld*)params.m_World;
 
+        ++world->m_RenderFrame;
         if (world->m_RenderDispatch != 0)
+        {
             dmRender::SubmitRenderListDispatch(render_context, world->m_RenderDispatch);
+        }
 
         // Update test data
         world->m_RenderBatchLocalVSInstancedCount   = 0;

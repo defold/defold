@@ -19,6 +19,13 @@
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/rig/rig.h>
 
+// Local, non-instanced model shaders may request mat4 mtx_world_previous.
+// The optional vec4 model_history_valid is zero on first use and after gaps.
+// For skinned models, pair sampler2D pose_matrix_cache_previous with vec4
+// animation_data_previous. Previous refers to the last rendered frame, not
+// the last simulation update or draw call.
+#define DM_MODEL_HAS_PREVIOUS_TRANSFORMS 1
+
 /*# Model component functions
  *
  * API for interacting with model components.
