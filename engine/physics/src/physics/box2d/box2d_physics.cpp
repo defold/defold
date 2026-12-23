@@ -27,6 +27,7 @@
 #include <box2d/constants.h>
 
 #include "box2d_physics.h"
+#include "../box2d_polygon.h"
 
 namespace dmPhysics
 {
@@ -1089,21 +1090,15 @@ namespace dmPhysics
 
     HCollisionShape2D NewPolygonShape2D(HContext2D context, const float* vertices, uint32_t vertex_count)
     {
-        float scale = context->m_Scale;
+        b2Vec2 v[MAX_POLYGON_VERTICES];
+        if (!PreparePolygonVertices2D(v, vertices, vertex_count, context->m_Scale))
+        {
+            return 0;
+        }
 
         PolygonShapeData* shape_data = new PolygonShapeData();
         shape_data->m_ShapeDataBase.m_Type = SHAPE_TYPE_POLYGON;
-
-        b2Vec2* v = new b2Vec2[vertex_count];
-        for (uint32_t i = 0; i < vertex_count; ++i)
-        {
-            v[i].x = vertices[i * 2] * scale;
-            v[i].y = vertices[i * 2 + 1] * scale;
-        }
-
         MakePolygonFromVertices(shape_data, v, vertex_count);
-
-        delete [] v;
         return shape_data;
     }
 
@@ -1578,17 +1573,20 @@ namespace dmPhysics
             } break;
             case SHAPE_TYPE_POLYGON:
             {
-                PolygonShapeData* poly_shape = (PolygonShapeData*) shape;
-                PolygonShapeData* poly_shape_prim = new PolygonShapeData;
-                memcpy(poly_shape_prim, poly_shape, sizeof(PolygonShapeData));
-
-                b2Vec2 tmp[B2_MAX_POLYGON_VERTICES] = {};
+                const PolygonShapeData* poly_shape = (const PolygonShapeData*) shape;
+                b2Vec2 tmp[B2_MAX_POLYGON_VERTICES];
                 int32_t n = poly_shape->m_Polygon.count;
                 for (int32_t i = 0; i < n; ++i)
                 {
                     tmp[i] = TransformScaleB2(transform, scale, poly_shape->m_Polygon.vertices[i]);
                 }
 
+                if (!ValidatePolygon2D(tmp, n))
+                {
+                    return 0;
+                }
+
+                PolygonShapeData* poly_shape_prim = new PolygonShapeData(*poly_shape);
                 MakePolygonFromVertices(poly_shape_prim, tmp, n);
                 ret = (ShapeData*) poly_shape_prim;
             } break;
@@ -1611,33 +1609,6 @@ namespace dmPhysics
         }
 
         return ret;
-    }
-
-    static bool IsPolygonAreaValid(const ShapeData* shape, const b2Transform& transform, float scale)
-    {
-        if (shape->m_Type != SHAPE_TYPE_POLYGON)
-            return true;
-
-        const PolygonShapeData* poly_shape = (const PolygonShapeData*) shape;
-        int32_t count = poly_shape->m_Polygon.count;
-        if (count < 3)
-            return false;
-
-        b2Vec2 vertices[B2_MAX_POLYGON_VERTICES];
-        for (int32_t i = 0; i < count; ++i)
-        {
-            vertices[i] = TransformScaleB2(transform, scale, poly_shape->m_Polygon.vertices[i]);
-        }
-
-        b2Vec2 origin = vertices[0];
-        float area = 0.0f;
-        for (int i = 1; i < count - 1; ++i)
-        {
-            b2Vec2 e1 = b2Sub(vertices[i], origin);
-            b2Vec2 e2 = b2Sub(vertices[i + 1], origin);
-            area += 0.5f * b2Cross(e1, e2);
-        }
-        return area > FLT_EPSILON;
     }
 
     /*
@@ -1704,37 +1675,6 @@ namespace dmPhysics
             }
         }
 
-        // NOTE: Box2D's ComputeCentroid contains an assert that fires when a polygon's area is too close to zero, which
-        // would crash the editor with an ugly callstack. To prevent this, we replicate the same area computation here
-        // so we can detect the issue early and fail gracefully instead of hitting the assert.
-        for (uint32_t i = 0; i < shape_count; ++i)
-        {
-            ShapeData* s = (ShapeData*) shapes[i];
-            if (s->m_Type != SHAPE_TYPE_POLYGON)
-                continue;
-
-            b2Vec2 t;
-            b2Rot r;
-            if (translations && rotations)
-            {
-                ToB2(translations[i], t, context->m_Scale * scale);
-                r = b2MakeRot(atan2(2.0f * (rotations[i].getZ() * rotations[i].getW()),
-                                    1.0f - 2.0f * rotations[i].getZ() * rotations[i].getZ()));
-            }
-            else
-            {
-                t = b2Vec2_zero;
-                r = b2Rot_identity;
-            }
-
-            b2Transform transform = {t, r};
-            if (!IsPolygonAreaValid(s, transform, scale))
-            {
-                dmLogError("Collision object has a polygon shape with invalid (near-zero) area.");
-                return 0x0;
-            }
-        }
-
         switch (data.m_Type)
         {
             case dmPhysics::COLLISION_OBJECT_TYPE_DYNAMIC:
@@ -1759,7 +1699,7 @@ namespace dmPhysics
         body->m_BodyId     = bodyId;
         body->m_World      = world;
         body->m_Shapes     = (ShapeData**) malloc(shape_count * sizeof(ShapeData*));
-        body->m_ShapeCount = shape_count;
+        body->m_ShapeCount = 0;
 
         Vector3 zero_vec3 = Vector3(0);
         for (uint32_t i = 0; i < shape_count; ++i)
@@ -1773,6 +1713,12 @@ namespace dmPhysics
             else
             {
                 s = TransformCopyShape(context, s, zero_vec3, Quat::identity(), scale);
+            }
+
+            if (!s)
+            {
+                DeleteCollisionObject2D(world, body);
+                return 0;
             }
 
             b2ShapeDef f_def          = b2DefaultShapeDef();
@@ -1816,6 +1762,7 @@ namespace dmPhysics
             }
 
             body->m_Shapes[i] = s;
+            ++body->m_ShapeCount;
         }
 
         if (world->m_Bodies.Full())

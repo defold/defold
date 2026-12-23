@@ -2538,6 +2538,7 @@ ResourceFailParams invalid_collision_object_resources[] =
 {
     {"/collision_object/valid.collisionobjectc", "/collision_object/missing.collisionobjectc"},
     {"/collision_object/embedded_shapes.collisionobjectc", "/collision_object/invalid_embedded_shapes.collisionobjectc"},
+    {"/collision_object/valid.collisionobjectc", "/collision_object/clockwise_hull.collisionobjectc"},
 };
 INSTANTIATE_TEST_CASE_P(CollisionObject, ResourceFailTest, jc_test_values_in(invalid_collision_object_resources));
 
@@ -2566,6 +2567,7 @@ ResourceFailParams invalid_cs_resources[] =
     {"/convex_shape/box.convexshapec", "/convex_shape/invalid_box.convexshapec"},
     //{"/convex_shape/capsule.convexshapec", "/convex_shape/invalid_capsule.convexshapec"},
     {"/convex_shape/hull.convexshapec", "/convex_shape/invalid_hull.convexshapec"},
+    {"/collision_object/convex_shape_box.convexshapec", "/collision_object/clockwise_hull.convexshapec"},
     {"/convex_shape/sphere.convexshapec", "/convex_shape/invalid_sphere.convexshapec"},
 };
 INSTANTIATE_TEST_CASE_P(ConvexShape, ResourceFailTest, jc_test_values_in(invalid_cs_resources));

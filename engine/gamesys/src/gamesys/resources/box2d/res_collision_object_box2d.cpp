@@ -167,7 +167,7 @@ range_error:
             uint32_t current_shape_count = resource_base->m_ShapeCount;
             for (uint32_t i = 0; i < embedded_shape_count; ++i)
             {
-                dmPhysics::HCollisionObject2D shape = Create2DShape(physics_context->m_Context, embedded_shape, i);
+                dmPhysics::HCollisionShape2D shape = Create2DShape(physics_context->m_Context, embedded_shape, i);
                 if (shape)
                 {
                     resource->m_Shapes2D[current_shape_count] = shape;
@@ -178,6 +178,11 @@ range_error:
                 }
                 else
                 {
+                    if (filename)
+                    {
+                        dmLogError("Failed to create shape %u in collision object '%s'.", i, filename);
+                    }
+
                     resource_base->m_ShapeCount = current_shape_count;
                     return false;
                 }

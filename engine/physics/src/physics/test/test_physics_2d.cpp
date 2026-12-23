@@ -761,6 +761,92 @@ TYPED_TEST(PhysicsTest, GridShapeCrack)
     dmPhysics::DeleteHullSet2D(hull_set);
 }
 
+// The clockwise hexagon from #10553 must fail before Box2D computes its centroid.
+TYPED_TEST(PhysicsTest, RejectClockwisePolygon)
+{
+    const float vertices[] = {
+        0.0f, 50.0f, 43.3f, 25.0f, 43.3f, -25.0f,
+        0.0f, -50.0f, -43.3f, -25.0f, -43.3f, 25.0f
+    };
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, vertices, 6));
+}
+
+// Reject zero area and positive areas that fall below Box2D's tolerance after physics scaling.
+TYPED_TEST(PhysicsTest, RejectDegeneratePolygon)
+{
+    const float collinear[] = { 0.0f, 0.0f, 1.0f, 0.0f, 2.0f, 0.0f };
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, collinear, 3));
+
+    const float small[] = { 0.0f, 0.0f, 0.001f, 0.0f, 0.0f, 0.0005f };
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, small, 3));
+}
+
+// Guard Box2D's fixed vertex buffer and the nonzero edge length required for computing normals.
+TYPED_TEST(PhysicsTest, RejectInvalidPolygonVertices)
+{
+    const float vertices[] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, vertices, 2));
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, vertices, 4));
+
+    const uint32_t count = 17; // Both Box2D backends support up to 16 vertices.
+    float too_many[count * 2];
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        float angle = 2.0f * (float)M_PI * i / count;
+        too_many[i * 2] = cosf(angle);
+        too_many[i * 2 + 1] = sinf(angle);
+    }
+
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, too_many, count));
+}
+
+// Reject a polygon that collapses under the object's scale or the shape's rotation, leaving no partial body.
+TYPED_TEST(PhysicsTest, RejectDegenerateTransformedPolygon)
+{
+    dmPhysics::HCollisionShape2D box = dmPhysics::NewBoxShape2D(TestFixture::m_Context, dmVMath::Vector3(1.0f));
+    VisualObject visual_object;
+    visual_object.m_Scale = 0.0001f;
+    dmPhysics::CollisionObjectData data;
+    data.m_UserData = &visual_object;
+    ASSERT_EQ((dmPhysics::HCollisionObject2D)0, dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, &box, 1));
+
+    // The backends attach shapes in opposite orders. Both must release the first circle on failure.
+    visual_object.m_Scale = 1.0f;
+    dmPhysics::HCollisionShape2D circle = dmPhysics::NewCircleShape2D(TestFixture::m_Context, 1.0f);
+    dmPhysics::HCollisionShape2D shapes[] = { circle, box, circle };
+    dmVMath::Vector3 zero(0.0f);
+    dmVMath::Vector3 positions[] = { zero, zero, zero };
+    dmVMath::Quat tilt(0.70710678f, 0.0f, 0.70710678f, 0.0f);
+    dmVMath::Quat rotations[] = { dmVMath::Quat::identity(), tilt, dmVMath::Quat::identity() };
+    ASSERT_EQ((dmPhysics::HCollisionObject2D)0, dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, shapes, positions, rotations, 3));
+#ifdef PHYSICS_TEST_BOX2D_DEFOLD
+    ASSERT_EQ(0, TestFixture::m_World->m_World.GetBodyCount());
+#else
+    ASSERT_EQ(0, b2World_GetCounters(TestFixture::m_World->m_WorldId).bodyCount);
+#endif
+    dmPhysics::DeleteCollisionShape2D(circle);
+    dmPhysics::DeleteCollisionShape2D(box);
+}
+
+// Reversing the winding of the same hexagon must still produce a usable collision object.
+TYPED_TEST(PhysicsTest, AcceptCounterclockwisePolygon)
+{
+    const float vertices[] = {
+        0.0f, 50.0f, -43.3f, 25.0f, -43.3f, -25.0f,
+        0.0f, -50.0f, 43.3f, -25.0f, 43.3f, 25.0f
+    };
+    dmPhysics::HCollisionShape2D shape = dmPhysics::NewPolygonShape2D(TestFixture::m_Context, vertices, 6);
+    ASSERT_NE((dmPhysics::HCollisionShape2D)0, shape);
+
+    VisualObject visual_object;
+    dmPhysics::CollisionObjectData data;
+    data.m_UserData = &visual_object;
+    dmPhysics::HCollisionObject2D body = dmPhysics::NewCollisionObject2D(TestFixture::m_World, data, &shape, 1);
+    ASSERT_NE((dmPhysics::HCollisionObject2D)0, body);
+    dmPhysics::DeleteCollisionObject2D(TestFixture::m_World, body);
+    dmPhysics::DeleteCollisionShape2D(shape);
+}
+
 // We changed tilegrids from doing edge checks to polygon checks
 // in order to get more solid collisions
 TYPED_TEST(PhysicsTest, PolygonShape)

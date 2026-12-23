@@ -79,6 +79,11 @@ namespace dmGameSystem
                 }
                 resource->m_Shape2D = dmPhysics::NewPolygonShape2D(context->m_Context, data_2d, data_size/2);
                 delete [] data_2d;
+                result = resource->m_Shape2D != 0;
+                if (!result && filename)
+                {
+                    dmLogError("Failed to create convex shape '%s'.", filename);
+                }
             }
             break;
         }

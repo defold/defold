@@ -502,9 +502,9 @@ namespace dmPhysics
      * Create a new 2D polygon shape
      *
      * @param context Physics context
-     * @param vertices Vertices. x0, y0, x1, ...
+     * @param vertices Convex polygon vertices in counterclockwise order. x0, y0, x1, ...
      * @param vertex_count Vertex count
-     * @return Shape
+     * @return Shape, or 0 if the polygon is invalid
      */
     HCollisionShape2D NewPolygonShape2D(HContext2D context, const float* vertices, uint32_t vertex_count);
 

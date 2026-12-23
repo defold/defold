@@ -23,6 +23,7 @@
 /collision_object/callback_messages.go
 /collision_object/callback_workers.go
 /collision_object/callback_trigger.go
+/collision_object/clockwise_hull.collisionobject
 /collision_object/embedded_shapes.collisionobject
 /collision_object/eventtrigger_false_body1.go
 /collision_object/eventtrigger_false_trigger.go
