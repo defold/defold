@@ -260,15 +260,15 @@
           (partial open-project! namespace-loader user-prefs localization options updater)]
       (when headless
         (error-reporting/setup-error-reporting! {}))
-      (try
-        (if (and project-file (or headless (.exists project-file)))
-          (open-project project-file false)
-          (ui/run-later
-            (welcome/show-welcome-dialog! user-prefs localization updater open-project)))
-        (catch Throwable error
-          (if headless
-            (throw error)
-            (do
+      (cond
+        headless
+        (open-project project-file false)
+
+        (and project-file (.exists project-file))
+        (ui/run-later
+          (try
+            (open-project project-file false)
+            (catch Throwable error
               (log/error :exception error)
               (stack/print-stack-trace error)
               (.flush *out*)
@@ -276,4 +276,8 @@
               ;; means that failing to open one project causes the whole
               ;; editor to quit, maybe losing unsaved work in other open
               ;; projects.
-              (System/exit -1))))))))
+              (System/exit -1))))
+
+        :else
+        (ui/run-later
+          (welcome/show-welcome-dialog! user-prefs localization updater open-project))))))

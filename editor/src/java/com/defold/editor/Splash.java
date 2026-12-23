@@ -20,7 +20,6 @@ import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
-import javafx.collections.ListChangeListener;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -30,10 +29,8 @@ import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.paint.Color;
 import javafx.scene.text.TextFlow;
-import javafx.stage.PopupWindow;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
-import javafx.stage.Window;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -51,7 +48,6 @@ public class Splash {
     private StringProperty launchError = new SimpleStringProperty();
     private BooleanProperty errorShowing = new SimpleBooleanProperty(false);
     private BooleanProperty shown = new SimpleBooleanProperty(false);
-    private ListChangeListener<Window> otherWindowListener;
 
     public Splash() {
     }
@@ -164,28 +160,9 @@ public class Splash {
         stage.setTitle(windowTitle);
         stage.setOnShown(event -> shown.set(true));
         stage.show();
-        closeWhenAnotherWindowShows();
-    }
-
-    private void closeWhenAnotherWindowShows() {
-        otherWindowListener = change -> {
-            while (change.next()) {
-                for (Window window : change.getAddedSubList()) {
-                    if (window != stage && !(window instanceof PopupWindow)) {
-                        javafx.application.Platform.runLater(this::close);
-                        return;
-                    }
-                }
-            }
-        };
-        Window.getWindows().addListener(otherWindowListener);
     }
 
     public void close() {
-        if (otherWindowListener != null) {
-            Window.getWindows().removeListener(otherWindowListener);
-            otherWindowListener = null;
-        }
         stage.close();
     }
 
