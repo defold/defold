@@ -6804,6 +6804,16 @@ namespace dmGraphics
                (!tex->m_Destroyed && tex->m_Handle.m_Image != VK_NULL_HANDLE && params.m_MipMap < tex->m_Handle.m_MipMapCount);
     }
 
+    static void UpdateTextureUploadFormat(VulkanTexture* texture, const TextureParams& params)
+    {
+        // The first upload establishes the logical format. Only a full base
+        // upload can change it, even when RGB and RGBA reuse the same image.
+        if (!params.m_SubUpdate && (params.m_MipMap == 0 || texture->m_Destroyed || texture->m_Handle.m_Image == VK_NULL_HANDLE))
+        {
+            texture->m_Base.m_Format = params.m_Format;
+        }
+    }
+
     static void VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
         // Same as graphics_opengl.cpp
@@ -6856,8 +6866,8 @@ namespace dmGraphics
             tex_data_ptr  = temp_data;
         }
 
-        texture->m_Base.m_Format = params.m_Format;
-        texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
+        UpdateTextureUploadFormat(texture, params);
+        texture->m_Base.m_MipMapCount = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap + 1));
 
         VulkanSetTextureParamsInternal(context, texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 
@@ -7287,6 +7297,7 @@ namespace dmGraphics
 
     static void PrepareTextureForUploading(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
+        UpdateTextureUploadFormat(texture, params);
         VkFormat vk_format = GetVulkanFormatFromTextureFormat(params.m_Format);
         uint16_t params_depth      = dmMath::Max((uint16_t) 1, params.m_Depth);
         uint8_t tex_layer_count    = GetTextureUploadLayerCount(texture, params);
@@ -7373,7 +7384,6 @@ namespace dmGraphics
                 texture);
             CHECK_VK_ERROR(res);
 
-            texture->m_Base.m_Format = params.m_Format;
             texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
 
             // Not thread safe, but no-one should be touching the texture right now anyway

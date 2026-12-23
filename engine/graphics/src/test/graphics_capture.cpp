@@ -169,6 +169,16 @@ static void CaptureTextureUploadComplete(HTexture, void* user_data)
     *(bool*)user_data = true;
 }
 
+static void UploadCaptureTextureAsync(HContext context, HJobContext jobs, HTexture texture, const TextureParams& upload)
+{
+    bool complete = false;
+    SetTextureAsync(context, texture, upload, CaptureTextureUploadComplete, &complete);
+    while (!complete)
+    {
+        JobSystemUpdate(jobs, 0);
+    }
+}
+
 static HTexture CreateCaptureTexture(HContext context, const CaptureTextureFormat& format, HJobContext jobs)
 {
     char path[1024];
@@ -211,13 +221,7 @@ static HTexture CreateCaptureTexture(HContext context, const CaptureTextureForma
             // Keep the native fixture bytes alive until the upload completes.
             if (jobs)
             {
-                bool complete = false;
-                SetTextureAsync(context, texture, params, CaptureTextureUploadComplete, &complete);
-                while (!complete)
-                {
-                    JobSystemUpdate(jobs, 0);
-                    dmTime::Sleep(100);
-                }
+                UploadCaptureTextureAsync(context, jobs, texture, params);
             }
             else
             {
@@ -1421,8 +1425,8 @@ static bool CheckMixedFormatMips(HContext context, TextureFormat base_format)
     return valid;
 }
 
-// A desktop GL RGB sub-upload must preserve the RGBA layout and untouched alpha values.
-static bool CheckGLSubUpdateFormat(HContext context)
+// An RGB sub-upload must preserve the RGBA layout. Only full base uploads can change it.
+static bool CheckRGBSubUpdateFormat(HContext context, HJobContext jobs)
 {
     TextureCreationParams creation;
     creation.m_Width = creation.m_Height = 2;
@@ -1454,12 +1458,24 @@ static bool CheckGLSubUpdateFormat(HContext context)
     upload.m_SubUpdate = false;
     SetTexture(context, texture, upload);
     valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGB;
-    DeleteTexture(context, texture);
     if (!valid)
     {
-        dmLogError("OpenGL sub-update changed the texture format or untouched alpha values.");
+        dmLogError("Incorrect readback format or alpha values after an RGB upload.");
     }
 
+    // A compatible full upload must update the format even if the native image is reused.
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = rgba;
+    upload.m_DataSize = 4;
+    UploadCaptureTextureAsync(context, jobs, texture, upload);
+    const TextureInfo updated = GetTextureInfo(context, texture);
+    if (updated.m_Format != TEXTURE_FORMAT_RGBA || ReadTexture(context, texture, region, pixels, 4) != RESULT_OK || memcmp(pixels, rgba, 4))
+    {
+        dmLogError("Incorrect RGBA readback after asynchronous base upload. Reported format was %s.", GetTextureFormatLiteral(updated.m_Format));
+        valid = false;
+    }
+
+    DeleteTexture(context, texture);
     return valid;
 }
 
@@ -1574,12 +1590,7 @@ static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
     valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[2];
 
     upload.m_LayerCount = 4;
-    bool complete = false;
-    SetTextureAsync(context, texture, upload, CaptureTextureUploadComplete, &complete);
-    while (!complete)
-    {
-        JobSystemUpdate(jobs, 0);
-    }
+    UploadCaptureTextureAsync(context, jobs, texture, upload);
 
     valid &= GetTextureInfo(context, texture).m_PageCount == 4;
     if (valid)
@@ -2018,16 +2029,20 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
-        if (family == ADAPTER_FAMILY_WEBGPU)
+        if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN)
         {
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB);
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA);
         }
 
+        if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU)
+        {
+            valid &= CheckRGBSubUpdateFormat(context, jobs);
+        }
+
         if (family == ADAPTER_FAMILY_OPENGL)
         {
             valid &= CheckGLReadPixelsConversion(context);
-            valid &= CheckGLSubUpdateFormat(context);
             valid &= CheckGLDepthStencilInfo(context);
         }
 
