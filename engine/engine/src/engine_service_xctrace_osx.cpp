@@ -20,6 +20,7 @@
 #include <dlib/hash.h>
 #include <dlib/log.h>
 #include <dlib/message.h>
+#include <dlib/sys.h>
 #include <dlib/time.h>
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -233,31 +234,6 @@ namespace dmEngineService
         return status == 0 && Executable(g_XcTrace);
     }
 
-    static bool MakeDirectories(char* path)
-    {
-        for (char* p = path + 1;; ++p)
-        {
-            if (*p != '/' && *p != 0)
-            {
-                continue;
-            }
-
-            char separator = *p;
-            *p = 0;
-            if (mkdir(path, 0755) != 0 && errno != EEXIST)
-            {
-                *p = separator;
-                return false;
-            }
-
-            *p = separator;
-            if (!separator)
-            {
-                return true;
-            }
-        }
-    }
-
     static bool ResolveOutput(const char* requested, char* output, uint32_t capacity)
     {
         char path[1024];
@@ -320,7 +296,8 @@ namespace dmEngineService
             return false;
         }
 
-        return MakeDirectories(path);
+        int result = mkpath_np(path, 0755);
+        return result == 0 || (result == EEXIST && dmSys::IsDir(path) == dmSys::RESULT_OK);
     }
 
     static bool WriteFile(const char* path, const void* data, uint32_t size)

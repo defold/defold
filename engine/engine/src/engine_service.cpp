@@ -906,7 +906,7 @@ namespace dmEngineService
         return names[state];
     }
 
-    static bool ParseTraceParameters(char* buffer, XcTraceParams* params, char* path, uint32_t capacity)
+    static bool ParseTraceParameters(char* buffer, XcTraceParams* params)
     {
         uint32_t fields = 0;
         char*    cursor = buffer;
@@ -955,13 +955,7 @@ namespace dmEngineService
                 dmURI::Decode(value, value);
                 if (field == 1)
                 {
-                    if (strlen(value) >= capacity)
-                    {
-                        return false;
-                    }
-
-                    dmStrlCpy(path, value, capacity);
-                    params->m_Path = path;
+                    params->m_Path = value;
                 }
                 else if (field == 16)
                 {
@@ -999,36 +993,35 @@ namespace dmEngineService
 
     static void TraceHandler(void*, dmWebServer::Request* request)
     {
+        // Fetch the whole form without blocking the engine on a partial upload.
+        char                body[4096];
+        dmWebServer::Result received = dmWebServer::ReceiveBuffered(request, body, sizeof(body) - 1);
+        if (received == dmWebServer::RESULT_TRY_AGAIN)
+        {
+            return;
+        }
+
         const char*    resource = request->m_Resource;
         const uint32_t route_size = sizeof("/profiler/trace") - 1;
-        if (resource[route_size] != 0 && resource[route_size] != '?')
+
+        int         code = 200;
+        const char* error = "";
+        if (received != dmWebServer::RESULT_OK)
+        {
+            dmWebServer::CloseConnection(request);
+            code = received == dmWebServer::RESULT_ERROR_INVAL ? 413 : 400;
+            error = code == 413 ? "request_too_large" : "invalid_request";
+        }
+        else if (resource[route_size] != 0 && resource[route_size] != '?')
         {
             dmWebServer::SetStatusCode(request, 404);
             return;
         }
-
-        XcTraceStatus status;
-        GetXcTraceStatus(&status);
-        int         code = 200;
-        const char* error = "";
-        bool        content_read = false;
-        if (strcmp(request->m_Method, "POST") == 0)
+        else if (strcmp(request->m_Method, "POST") == 0)
         {
             XcTraceParams params;
-            char          path[1024];
-            // Parameters belong in the body: the HTTP server has a short request-URL limit.
-            char     body[4096];
-            uint32_t received = 0;
-            bool     valid = resource[route_size] == 0 && request->m_ContentLength < sizeof(body);
-            if (valid)
-            {
-                content_read = true;
-                valid = dmWebServer::Receive(request, body, request->m_ContentLength, &received) == dmWebServer::RESULT_OK && received == request->m_ContentLength;
-                body[received] = 0;
-                valid = valid && strlen(body) == received && ParseTraceParameters(body, &params, path, sizeof(path));
-            }
-
-            if (!valid)
+            body[request->m_ContentLength] = 0;
+            if (resource[route_size] || strlen(body) != request->m_ContentLength || !ParseTraceParameters(body, &params))
             {
                 code = 400;
                 error = "invalid_request";
@@ -1075,18 +1068,14 @@ namespace dmEngineService
             error = "method_not_allowed";
         }
 
-        if (status.m_State == XCTRACE_UNSUPPORTED && code != 405 && code != 400)
+        XcTraceStatus status;
+        GetXcTraceStatus(&status);
+        if (status.m_State == XCTRACE_UNSUPPORTED && (code == 200 || code == 202 || code == 501))
         {
             code = 501;
             error = "unsupported";
         }
 
-        if (!content_read)
-        {
-            EngineService::SlurpHttpContent(request);
-        }
-
-        GetXcTraceStatus(&status);
         dmWebServer::SetStatusCode(request, code);
         if (code == 405)
         {

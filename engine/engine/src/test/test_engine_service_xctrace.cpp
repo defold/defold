@@ -201,7 +201,7 @@ TEST_F(XcTraceTest, StartMessages)
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(socket));
 }
 
-// Invalid message receivers and empty lists must reject the entire start request before posting anything.
+// Invalid receivers, empty message lists and invalid output folders must not post start messages.
 TEST_F(XcTraceTest, InvalidStartMessages)
 {
     dmMessage::HSocket socket;
@@ -219,6 +219,9 @@ TEST_F(XcTraceTest, InvalidStartMessages)
 
     params.m_Receiver = "xctrace_test:/controller#script";
     params.m_Messages = " , \t, ";
+    ASSERT_EQ(dmEngineService::XCTRACE_INVALID, dmEngineService::StartXcTrace(params));
+    params.m_Messages = "start_test";
+    params.m_Path = "/dev/null"; // Exists, but cannot contain a trace.
     ASSERT_EQ(dmEngineService::XCTRACE_INVALID, dmEngineService::StartXcTrace(params));
     ASSERT_FALSE(dmMessage::HasMessages(socket));
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::DeleteSocket(socket));

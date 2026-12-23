@@ -1208,6 +1208,20 @@ TEST_F(EngineServiceOpenAPITest, TraceRequestValidation)
     }
 }
 
+// Uploading trace options in parts must leave the engine responsive, even for an invalid request.
+TEST_F(EngineServiceOpenAPITest, TraceBufferedRequests)
+{
+    dmEngineService::InitProfiler(m_Service, 0, 0);
+    m_RequestPrefixSize = 1;
+    Fetch("POST", "/profiler/trace", "energy=2");
+    ASSERT_EQ(200, m_ProbeStatus);
+    ASSERT_EQ(400, m_Status);
+    m_RequestPrefixSize = -1;
+    Fetch("POST", "/profiler/trace", "", false, 4096);
+    ASSERT_EQ(413, m_Status);
+    ASSERT_STREQ("close", m_Connection);
+}
+
 // Register and advertise GPU tracing only when its platform implementation is built.
 TEST_F(EngineServiceOpenAPITest, GPUTraceRegistration)
 {

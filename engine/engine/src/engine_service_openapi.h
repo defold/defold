@@ -44,6 +44,7 @@ namespace dmEngineService
         "202": {"description": "Scheduled; poll GET for readiness or errors"},
         "400": {"description": "Invalid parameters or output path"},
         "409": {"description": "Busy: a capture is scheduled, starting, recording or finalizing"},
+        "413": {"description": "Trace request body exceeds 4095 bytes or the server request buffer"},
         "501": {"description": "Native recording unavailable"}
       }
     },
