@@ -6084,12 +6084,9 @@ static void LogFrameBufferError(GLenum status)
     // GLES requires matching source and internal formats. Desktop GL converts RGB and RGBA itself.
     static bool RepackTextureUpload(const OpenGLTexture* texture, TextureFormat storage, TextureParams& params, dmArray<uint8_t>& data)
     {
+        const uint32_t faces = texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : 1;
         uint32_t slices = texture->m_Base.m_NumTextureIds;
-        if (texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP)
-        {
-            slices = CUBEMAP_FACE_COUNT;
-        }
-        else if (texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
+        if (texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
         {
             slices = params.m_LayerCount;
         }
@@ -6099,24 +6096,38 @@ static void LogFrameBufferError(GLenum status)
         }
 
         const uint64_t count = (uint64_t) params.m_Width * params.m_Height * slices;
-        if (count > UINT32_MAX / 4)
+        if (count * faces > UINT32_MAX / 4)
         {
             return false;
         }
         if (params.m_Data && count)
         {
-            const uint8_t* src = (const uint8_t*) params.m_Data;
-            data.SetCapacity((uint32_t) count * (storage == TEXTURE_FORMAT_RGBA ? 4 : 3));
-            data.SetSize(data.Capacity());
-            if (storage == TEXTURE_FORMAT_RGBA)
+            // Cubemap faces may have trailing padding. Pack each converted face tightly.
+            const uint32_t pixels = (uint32_t) count;
+            const uint32_t src_size = pixels * (params.m_Format == TEXTURE_FORMAT_RGB ? 3 : 4);
+            const uint32_t src_stride = params.m_DataSize ? params.m_DataSize : src_size;
+            const uint32_t dst_stride = pixels * (storage == TEXTURE_FORMAT_RGBA ? 4 : 3);
+            if (faces > 1 && src_stride < src_size)
             {
-                RepackRGBToRGBA((uint32_t) count, (uint8_t*) src, data.Begin());
+                return false;
             }
-            else
+
+            data.SetCapacity(faces * dst_stride);
+            data.SetSize(data.Capacity());
+            for (uint32_t face = 0; face < faces; ++face)
             {
-                for (uint32_t i = 0; i < count; ++i)
+                const uint8_t* src = (const uint8_t*) params.m_Data + (size_t) face * src_stride;
+                uint8_t* dst = data.Begin() + face * dst_stride;
+                if (storage == TEXTURE_FORMAT_RGBA)
                 {
-                    memcpy(data.Begin() + 3 * i, src + 4 * i, 3);
+                    RepackRGBToRGBA(pixels, (uint8_t*) src, dst);
+                }
+                else
+                {
+                    for (uint32_t i = 0; i < pixels; ++i)
+                    {
+                        memcpy(dst + 3 * i, src + 4 * i, 3);
+                    }
                 }
             }
             params.m_Data = data.Begin();

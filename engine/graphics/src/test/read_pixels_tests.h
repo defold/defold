@@ -605,6 +605,65 @@ static bool CheckArrayMipFirst(dmGraphics::HContext context, bool declare_layers
     return valid;
 }
 
+// GLES expands RGB for a declared mip chain and drops alpha for an RGBA update
+// to native RGB. Both conversions must skip the padding between cube faces.
+static bool CheckCubemapFaceStride(dmGraphics::HContext context, dmGraphics::TextureFormat format)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_CUBE_MAP;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_LayerCount = CUBEMAP_FACE_COUNT;
+    creation.m_MipMapCount = format == TEXTURE_FORMAT_RGB ? 2 : 1;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_LayerCount = CUBEMAP_FACE_COUNT;
+    upload.m_MinFilter = TEXTURE_FILTER_NEAREST;
+    uint8_t data[CUBEMAP_FACE_COUNT * (4 * 4 + 4)] = {};
+    upload.m_Data = data;
+    if (format == TEXTURE_FORMAT_RGBA)
+    {
+        upload.m_Format = TEXTURE_FORMAT_RGB;
+        upload.m_DataSize = 4 * 3;
+        SetTexture(context, texture, upload);
+        upload.m_SubUpdate = true;
+    }
+
+    const uint32_t channels = format == TEXTURE_FORMAT_RGB ? 3 : 4;
+    upload.m_Format = format;
+    upload.m_DataSize = 4 * channels + 4;
+    memset(data, 0xee, sizeof(data));
+    uint8_t expected[CUBEMAP_FACE_COUNT][4 * 3];
+    for (uint32_t face = 0; face < CUBEMAP_FACE_COUNT; ++face)
+    {
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            const uint8_t rgb[] = { (uint8_t)(face + 1), (uint8_t)(i + 11), 37 };
+            memcpy(data + face * upload.m_DataSize + i * channels, rgb, sizeof(rgb));
+            memcpy(expected[face] + i * 3, rgb, sizeof(rgb));
+        }
+    }
+    SetTexture(context, texture, upload);
+
+    bool valid = GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGB;
+    for (uint32_t face = 0; face < CUBEMAP_FACE_COUNT; ++face)
+    {
+        ReadbackParams region;
+        region.m_CubeMapFace = (CubeMapFace) face;
+        uint8_t pixels[4 * 3] = {};
+        const Result result = ReadTexture(context, texture, region, pixels, sizeof(pixels));
+        if (result != RESULT_OK || memcmp(pixels, expected[face], sizeof(pixels)))
+        {
+            dmLogError("Cubemap %s face %u with stride %u returned %d and first pixel (%u, %u, %u).",
+                       GetTextureFormatLiteral(format), face, upload.m_DataSize, result, pixels[0], pixels[1], pixels[2]);
+            valid = false;
+        }
+    }
+    DeleteTexture(context, texture);
+    return valid;
+}
+
 // Upload distinct rows, layers and mip levels so an incorrect subresource cannot match.
 static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::TextureType type)
 {
@@ -722,6 +781,11 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     const uint32_t size = 16;
     bool valid = CheckRGBReadback(context);
     const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES || family == ADAPTER_FAMILY_WEBGPU)
+    {
+        valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGB);
+        valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGBA);
+    }
     valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
     valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB);
     if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
