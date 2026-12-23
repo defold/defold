@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "mobile_shared/window_mobile_private.h"
+#include "joystick_filter.h"
 #include "window_joystick.h"
 #include "android_jni.h"
 #include "android_log.h"
@@ -453,20 +454,6 @@ void dmNativeAndroidDiscoverJoysticks()
                 char *deviceName = 0;
                 char *deviceDescriptor = 0;
 
-                jni_device_name = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_name, jni_device_id);
-                if (JNICheckAndClearException(env) || jni_device_name == 0)
-                {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
-                }
-
-                jni_device_descriptor = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_descriptor, jni_device_id);
-                if (JNICheckAndClearException(env) || jni_device_descriptor == 0)
-                {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
-                }
-
                 vendor_id = (*env)->CallIntMethod(env, native_activity, get_game_controller_device_vendor_id, jni_device_id);
                 if (JNICheckAndClearException(env))
                 {
@@ -476,6 +463,26 @@ void dmNativeAndroidDiscoverJoysticks()
 
                 product_id = (*env)->CallIntMethod(env, native_activity, get_game_controller_device_product_id, jni_device_id);
                 if (JNICheckAndClearException(env))
+                {
+                    discovery_succeeded = 0;
+                    goto cleanup_and_break;
+                }
+
+                // Skip excluded interfaces before acquiring JNI references or reading their controls.
+                if (ShouldIgnoreJoystick(vendor_id, product_id))
+                {
+                    continue;
+                }
+
+                jni_device_name = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_name, jni_device_id);
+                if (JNICheckAndClearException(env) || jni_device_name == 0)
+                {
+                    discovery_succeeded = 0;
+                    goto cleanup_and_break;
+                }
+
+                jni_device_descriptor = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_descriptor, jni_device_id);
+                if (JNICheckAndClearException(env) || jni_device_descriptor == 0)
                 {
                     discovery_succeeded = 0;
                     goto cleanup_and_break;
