@@ -6019,9 +6019,14 @@ static void LogFrameBufferError(GLenum status)
         return texture->m_UseRGBAForRGB && format == TEXTURE_FORMAT_RGB ? TEXTURE_FORMAT_RGBA : format;
     }
 
+    static bool IsMipAllocated(const OpenGLTexture* texture, uint8_t mip)
+    {
+        return mip < 16 && (texture->m_AllocatedMipMapMask & (1u << mip));
+    }
+
     static TextureFormat GetUploadStorageFormat(const OpenGLTexture* texture, const TextureParams& params)
     {
-        if (params.m_SubUpdate && (params.m_MipMap >= 16 || !(texture->m_AllocatedMipMapMask & (1u << params.m_MipMap))))
+        if (params.m_SubUpdate && !IsMipAllocated(texture, params.m_MipMap))
         {
             return TEXTURE_FORMAT_COUNT;
         }
@@ -6571,7 +6576,9 @@ static void LogFrameBufferError(GLenum status)
         OpenGLContext* context = (OpenGLContext*) _context;
         const ReadbackParams& params = read.m_Params;
         OpenGLTexture* texture = read.m_Texture ? GetAssetFromContainer<OpenGLTexture>(_context->m_AssetHandleContainer, read.m_Texture) : 0;
-        if (read.m_Texture && (!texture || !texture->m_TextureIds || !texture->m_Base.m_NumTextureIds))
+        // GL can retain levels from before a resize, including gaps below the highest defined mip.
+        if (read.m_Texture && (!texture || !texture->m_TextureIds || !texture->m_Base.m_NumTextureIds ||
+                               !IsMipAllocated(texture, params.m_MipMap)))
         {
             return RESULT_INVALID_ARGUMENT;
         }

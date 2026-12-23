@@ -511,6 +511,57 @@ static bool CheckActivePassReadback(dmGraphics::HContext context, bool msaa)
     return valid;
 }
 
+static void UploadSquareMip(dmGraphics::HContext context, dmGraphics::HTexture texture, uint8_t level, uint16_t size, const uint32_t* pixels)
+{
+    dmGraphics::TextureParams upload;
+    upload.m_MipMap = level;
+    upload.m_Width = upload.m_Height = size;
+    upload.m_Data = pixels;
+    upload.m_DataSize = size * size * sizeof(uint32_t);
+    dmGraphics::SetTexture(context, texture, upload);
+}
+
+// Defining mip 2 after a resize must not make the old mip 1 readable again.
+static bool CheckGLMipGapAfterResize(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 8;
+    creation.m_MipMapCount = 4;
+    HTexture texture = NewTexture(context, creation);
+    const uint32_t base[8 * 8] = {};
+    const uint32_t old_mip[4 * 4] = { 0xff000022 };
+    UploadSquareMip(context, texture, 0, 8, base);
+    UploadSquareMip(context, texture, 1, 4, old_mip);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    region.m_Width = region.m_Height = 1;
+    uint32_t pixel = 0xdeadbeef;
+    UploadSquareMip(context, texture, 0, 4, base);
+    bool valid = ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_INVALID_ARGUMENT && pixel == 0xdeadbeef;
+
+    UploadSquareMip(context, texture, 2, 1, base);
+    valid &= GetTextureInfo(context, texture).m_MipMapCount == 3;
+    valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_INVALID_ARGUMENT && pixel == 0xdeadbeef;
+
+    const uint32_t new_mip[2 * 2] = { 0xff000055 };
+    UploadSquareMip(context, texture, 1, 2, new_mip);
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major >= 3 || IsExtensionSupported(context, "GL_OES_fbo_render_mipmap"))
+    {
+        valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == new_mip[0];
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("OpenGL mip 1 readback failed after resizing a texture and defining mip 2.");
+    }
+    return valid;
+}
+
 // The first array mip establishes the layer count. A matching base upload must preserve its pixels.
 static bool CheckArrayMipFirst(dmGraphics::HContext context, bool declare_layers)
 {
@@ -677,6 +728,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     {
         // GL also accepts levels added to an existing native RGB texture.
         valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, false);
+        valid &= CheckGLMipGapAfterResize(context);
         const uint8_t rgb[] = { 12, 78, 201 };
         valid &= CheckGLFirstMipFormat(context, TEXTURE_FORMAT_RGB, rgb, sizeof(rgb));
         if (SupportsFloatReadback(context, TEXTURE_FORMAT_R32F))
