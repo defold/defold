@@ -94,8 +94,10 @@ Delete receipts as they are consumed. The service retains up to 128 receipts and
 | `screenshot_script` | The `ScriptScreenshot` extension, which adds functions and events to the shared `recorder` Lua table. |
 | `screenshot_service` | The `ScreenshotService` extension, HTTP routes, OpenAPI metadata, receipts and file ownership. |
 
-In `PostRender`, before presentation, the capture extension queries the current dimensions and format with `dmGraphics::GetRenderTargetInfo()`. It calls `dmGraphics::ReadRenderTarget()` with the window backbuffer or the requested target and `BUFFER_TYPE_COLOR0_BIT`. This waits for the GPU and returns packed rows from top to bottom. The worker resizes the pixels when requested and swaps red and blue only for BGRA8 input.
+When a request arrives, the capture extension uses `dmGraphics::GetRenderTargetTexture()` to select the window backbuffer or the target's `COLOR0` texture. It checks the format and required buffer size with `dmGraphics::GetTextureInfo()` and `dmGraphics::GetTextureReadbackSize()`. It repeats these steps in `PostRender` before presentation, so delayed captures use the current attachment and dimensions.
+
+`dmGraphics::ReadTexture()` waits for the GPU and returns tightly packed rows from top to bottom using `READBACK_ORIGIN_TOP_LEFT`. The worker resizes the pixels when requested and swaps red and blue only for BGRA8 input.
 
 The screenshot library compiles its own private copy of the [stb resizer](../dlib/src/stb/stb_image_resize.h), so scaling works with **Exclude Image** enabled. For PNG output, the worker allocates space for the largest possible encoded file and one filtered row. If allocation fails, the capture reports an error and leaves any existing file intact. The capture limit is 67,108,864 pixels. Shutdown cancels a pending frame and joins an active encoder before releasing capture state. See the [encoder provenance](../../external/fpng/README.md).
 
-The `run_test_screenshot` CMake target exercises Lua and HTTP against a controlled window and a separately sized render target. It compares Lua and HTTP bytes with an independently decoded PNG and checks target resizing, deletion, callback timing and ownership.
+The `run_test_screenshot` CMake target exercises Lua and HTTP against a controlled window and a separately sized render target. It compares Lua and HTTP bytes with an independently decoded PNG and checks attachment replacement, target resizing and deletion, callback timing and ownership.

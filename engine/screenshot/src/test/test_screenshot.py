@@ -489,12 +489,16 @@ def test_render_target(executable, fixture, directory):
             host.request("GET", invalid)
             host.capture(600, expected=501, render_target=target)
             assert b"does not support" in host.request("GET", "/test/lua-target")
-        host.request("GET", "/test/ready")
-        delayed = host.capture(1, render_target=target)
-        host.frame()
-        host.request("GET", "/test/float-color")
-        host.frame()
-        assert host.wait(delayed["status_url"], "pending")["state"] == "failed"
+
+            # Recheck the attachment on the capture frame even if it was valid when queued.
+            host.request("GET", "/test/ready")
+            delayed = host.capture(1, render_target=target)
+            host.frame()
+            host.request("GET", invalid)
+            host.frame()
+            failed = host.wait(delayed["status_url"], "pending")
+            assert failed["state"] == "failed" and "does not support" in failed["error"]
+
         host.request("GET", "/test/ready")
         host.request("GET", "/test/unsupported")
         host.capture(expected=501)
@@ -524,7 +528,7 @@ def test_render_target(executable, fixture, directory):
         assert host.wait("/test/lua-state", b"pending") == b"complete"
         assert host.request("GET", "/test/lua-bytes") == expected
 
-        # A queued RGBA target may report BGRA on the capture frame. Output must still be top-down RGBA.
+        # A new BGRA texture replaces the queued target's RGBA attachment. Output must still be top-down RGBA.
         changed = host.capture(1, render_target=target, format="rgba8")
         host.frame()
         host.request("GET", "/test/bgra-color")

@@ -69,7 +69,15 @@ namespace dmScreenshot
         return context && dmGraphics::IsContextFeatureSupported(context, dmGraphics::CONTEXT_FEATURE_BACKBUFFER_READBACK);
     }
 
-    static Result GetCaptureSourceInfo(dmGraphics::HContext context, dmGraphics::HRenderTarget target, dmGraphics::TextureInfo& info)
+    struct CaptureSource
+    {
+        dmGraphics::HTexture       m_Texture;
+        dmGraphics::TextureInfo    m_Info;
+        dmGraphics::ReadbackParams m_Region;
+        uint32_t                   m_Size;
+    };
+
+    static Result GetCaptureSource(dmGraphics::HContext context, dmGraphics::HRenderTarget target, CaptureSource& source)
     {
         if (!context)
         {
@@ -86,21 +94,23 @@ namespace dmScreenshot
             return RESULT_UNSUPPORTED;
         }
 
-        info = dmGraphics::GetRenderTargetInfo(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT);
-        if (!info.m_Width || !info.m_Height)
+        source.m_Region.m_Origin = dmGraphics::READBACK_ORIGIN_TOP_LEFT;
+        if (dmGraphics::GetRenderTargetTexture(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT, &source.m_Texture, &source.m_Region.m_CubeMapFace) != dmGraphics::RESULT_OK ||
+            dmGraphics::GetTextureInfo(context, source.m_Texture, &source.m_Info) != dmGraphics::RESULT_OK)
         {
-            // Missing COLOR0 and a deleted target both produce empty attachment metadata.
+            // A live target without COLOR0 is unsupported. A deleted target is invalid.
             return target && !dmGraphics::IsAssetHandleValid(context, target) ? RESULT_INVALID_TARGET : RESULT_UNSUPPORTED;
         }
 
+        const dmGraphics::TextureInfo& info = source.m_Info;
         if (info.m_Type != dmGraphics::TEXTURE_TYPE_2D ||
-            (info.m_UsageHintFlags & dmGraphics::TEXTURE_USAGE_FLAG_MEMORYLESS) ||
             (info.m_Format != dmGraphics::TEXTURE_FORMAT_RGBA && info.m_Format != dmGraphics::TEXTURE_FORMAT_BGRA8U))
         {
             return RESULT_UNSUPPORTED;
         }
 
-        return RESULT_OK;
+        source.m_Size = dmGraphics::GetTextureReadbackSize(info, source.m_Region);
+        return source.m_Size ? RESULT_OK : RESULT_UNSUPPORTED;
     }
 
     const char* GetResultString(Result result)
@@ -146,8 +156,8 @@ namespace dmScreenshot
             return RESULT_BUSY;
         }
 
-        dmGraphics::TextureInfo info;
-        Result result = GetCaptureSourceInfo(GetGraphicsContext(), params.m_RenderTarget, info);
+        CaptureSource source;
+        Result result = GetCaptureSource(GetGraphicsContext(), params.m_RenderTarget, source);
         if (result != RESULT_OK)
         {
             return result;
@@ -275,24 +285,22 @@ namespace dmScreenshot
 
     static Result StartReadback(CaptureJob* job)
     {
-        // A delayed request must use the dimensions and channel order of the capture frame.
+        // A delayed request must use the attachment, dimensions and channel order of the capture frame.
         dmGraphics::HContext context = GetGraphicsContext();
-        dmGraphics::HRenderTarget target = job->m_Params.m_RenderTarget;
-        dmGraphics::TextureInfo info;
-        Result result = GetCaptureSourceInfo(context, target, info);
+        CaptureSource source;
+        Result result = GetCaptureSource(context, job->m_Params.m_RenderTarget, source);
         if (result != RESULT_OK)
         {
             return result;
         }
 
         CaptureResult& capture = job->m_Capture;
-        job->m_SourceWidth = info.m_Width;
-        job->m_SourceHeight = info.m_Height;
-        job->m_SwapRedBlue = info.m_Format == dmGraphics::TEXTURE_FORMAT_BGRA8U;
+        job->m_SourceWidth = source.m_Info.m_Width;
+        job->m_SourceHeight = source.m_Info.m_Height;
+        job->m_SwapRedBlue = source.m_Info.m_Format == dmGraphics::TEXTURE_FORMAT_BGRA8U;
 
         // Bound the readback, encoder scratch space and fpng's 32-bit size arithmetic.
-        uint64_t source_pixels = (uint64_t)job->m_SourceWidth * job->m_SourceHeight;
-        if (source_pixels > 8192u * 8192u)
+        if (source.m_Size > 8192u * 8192u * 4u)
         {
             return RESULT_READBACK_FAILED;
         }
@@ -328,11 +336,10 @@ namespace dmScreenshot
         }
 
         // Full-size captures read directly into the output storage, including Lua buffers.
-        const uint32_t source_bytes = (uint32_t)source_pixels * 4;
         uint8_t* readback = capture.m_Bytes;
         if (resize)
         {
-            job->m_ResizeSource = (uint8_t*)malloc(source_bytes);
+            job->m_ResizeSource = (uint8_t*)malloc(source.m_Size);
             if (!job->m_ResizeSource)
             {
                 return RESULT_OUT_OF_MEMORY;
@@ -341,8 +348,7 @@ namespace dmScreenshot
             readback = job->m_ResizeSource;
         }
 
-        dmGraphics::ReadbackParams region;
-        dmGraphics::Result read = dmGraphics::ReadRenderTarget(context, target, dmGraphics::BUFFER_TYPE_COLOR0_BIT, region, readback, source_bytes);
+        dmGraphics::Result read = dmGraphics::ReadTexture(context, source.m_Texture, source.m_Region, readback, source.m_Size);
         if (read != dmGraphics::RESULT_OK)
         {
             return read == dmGraphics::RESULT_NOT_SUPPORTED ? RESULT_UNSUPPORTED : RESULT_READBACK_FAILED;

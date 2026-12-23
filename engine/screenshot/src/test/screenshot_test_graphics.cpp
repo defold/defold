@@ -40,7 +40,7 @@ namespace dmScreenshotTest
     static dmGraphics::HRenderTarget g_TargetHandle;
 
     // Distinct sizes and channel values expose reads from the wrong target or row.
-    static dmGraphics::Result Readback(dmGraphics::HContext, const dmGraphics::Readback& read, void* buffer)
+    static dmGraphics::Result ReadbackPixels(dmGraphics::HContext, const dmGraphics::PixelReadback& read, void* buffer)
     {
         const dmGraphics::ReadbackParams& region = read.m_Params;
         const bool target = read.m_Texture != 0;
@@ -77,7 +77,7 @@ namespace dmScreenshotTest
             }
         }
 
-        const dmGraphics::ReadbackLayout layout = dmGraphics::GetReadbackLayout(read, dmGraphics::TEXTURE_FORMAT_BGRA8U, 1, 1);
+        const dmGraphics::PixelReadbackLayout layout = dmGraphics::GetReadbackLayout(read, dmGraphics::TEXTURE_FORMAT_BGRA8U, 1, 1);
         dmGraphics::CopyReadback(read, layout, buffer, buffer);
         return dmGraphics::RESULT_OK;
     }
@@ -100,7 +100,7 @@ namespace dmScreenshotTest
     static dmGraphics::GraphicsAdapterFunctionTable RegisterFunctions()
     {
         dmGraphics::GraphicsAdapterFunctionTable table = {};
-        table.m_Readback = Readback;
+        table.m_ReadbackPixels = ReadbackPixels;
         table.m_GetWindow = GetWindow;
         return table;
     }
@@ -128,7 +128,9 @@ namespace dmScreenshotTest
         g_Texture.m_Type = dmGraphics::TEXTURE_TYPE_2D;
         g_Texture.m_Width = 3;
         g_Texture.m_Height = 2;
-        g_TextureHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Texture, dmGraphics::ASSET_TYPE_TEXTURE);
+        g_Texture.m_Depth = 1;
+        g_Texture.m_PageCount = 1;
+        g_Texture.m_MipMapCount = 1;
         SetTargetColor(true, dmGraphics::TEXTURE_FORMAT_RGBA, dmGraphics::TEXTURE_USAGE_FLAG_SAMPLE);
         g_TargetHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Target, dmGraphics::ASSET_TYPE_RENDER_TARGET);
         return true;
@@ -148,6 +150,13 @@ namespace dmScreenshotTest
 
     void SetTargetColor(bool attached, dmGraphics::TextureFormat format, uint8_t usage)
     {
+        // Replace COLOR0 without replacing the target so delayed captures must resolve it again.
+        if (g_TextureHandle)
+        {
+            g_Graphics.m_AssetHandleContainer.Release(dmGraphics::GetOpaqueHandle(g_TextureHandle));
+        }
+
+        g_TextureHandle = dmGraphics::StoreAssetInContainer(g_Graphics.m_AssetHandleContainer, &g_Texture, dmGraphics::ASSET_TYPE_TEXTURE);
         g_Target.m_BufferTypes = attached ? dmGraphics::BUFFER_TYPE_COLOR0_BIT : 0;
         g_Target.m_TextureColor[0] = attached ? g_TextureHandle : 0;
         g_Texture.m_Format = format;
@@ -179,6 +188,7 @@ namespace dmScreenshotTest
         }
 
         g_Graphics.m_AssetHandleContainer.Release(dmGraphics::GetOpaqueHandle(g_TextureHandle));
+        g_TextureHandle = 0;
         WindowClose(g_Window);
         WindowDelete(g_Window);
     }
