@@ -599,21 +599,82 @@ public class ShaderCompilePipelineGles100Test {
                 """, COLOR_FRAGMENT);
     }
 
-    // Check both stages without loops or dynamic indices. ES 1.00 reserves flat (#14071).
+    // ES 1.00 reserves flat even when all vertex attributes are floating point.
     @Test
     public void testGles100RejectsFlatVarying() throws Exception {
         assertRejectedProgram("""
                 #version 140
                 in vec4 position;
-                in ivec4 ids;
                 flat out ivec4 var_ids;
-                void main() { var_ids = ids; gl_Position = position; }
+                void main() { var_ids = ivec4(position); gl_Position = position; }
                 """, """
                 #version 140
                 flat in ivec4 var_ids;
                 out vec4 color;
                 void main() { color = vec4(var_ids); }
                 """, "'flat'");
+    }
+
+    // SPIRV-Cross can turn signed integer attributes into floats that pass GLSL ES 1.00 validation (#14071).
+    @Test
+    public void testGles100RejectsIntegerVertexAttributes() throws Exception {
+        for (String type : List.of("int", "ivec2", "ivec3", "ivec4", "uint", "uvec2", "uvec3", "uvec4")) {
+            String value = type.endsWith("int") ? "ids" : "ids.x";
+            String message = assertGles100Error("""
+                    #version 140
+                    in vec4 position;
+                    in %s ids;
+                    void main() { gl_Position = position + vec4(float(%s)); }
+                    """.formatted(type, value), COLOR_FRAGMENT, "Vertex attribute 'ids' has type '" + type + "'");
+            assertTrue(message, message.contains("vertex shader '/test/lighting.vp'"));
+        }
+    }
+
+    // Ignore optimized-out attributes and keep integer uniforms and floating-point matrix attributes legal.
+    @Test
+    public void testGles100AllowsUnusedIntegerVertexAttribute() throws Exception {
+        compileProgram("""
+                #version 140
+                in vec4 position;
+                in mat4 transform;
+                in ivec4 unused_ids;
+                uniform Params { int count; };
+                void main() { gl_Position = transform * position * float(count); }
+                """, COLOR_FRAGMENT);
+    }
+
+    // Diagnose the original attribute before the flat varying in #14071, but preserve WebGL 2 output.
+    @Test
+    public void testIntegerVertexAttributesWithGles100Excluded() throws Exception {
+        String vs = """
+                #version 140
+                in vec4 position;
+                in ivec4 ids4;
+                in ivec2 ids2;
+                in uvec2 uids2;
+                in int id1;
+                flat out ivec4 var_ids;
+                void main() {
+                    var_ids = ids4 + ivec4(ids2, int(uids2.x), id1);
+                    gl_Position = position;
+                }
+                """;
+        String fs = """
+                #version 140
+                flat in ivec4 var_ids;
+                out vec4 color;
+                void main() { color = vec4(var_ids) * 0.1; }
+                """;
+        assertGles100Error(vs, fs, "Vertex attribute '");
+        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        var options = new IShaderCompiler.CompileOptions();
+        options.excludeGlesSm100 = true;
+        var result = compiler.compile(toShaderDescs(vs, fs), "test.spc", options);
+        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+        String vertex = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.ShaderType.SHADER_TYPE_VERTEX);
+        assertTrue(vertex, vertex.contains("in ivec4 ids4;"));
+        assertTrue(vertex, vertex.contains("in uvec2 uids2;"));
     }
 
     // A scalar uint becomes a valid but narrower lowp int, which GLSL validation alone cannot catch (#14072).

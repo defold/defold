@@ -58,10 +58,14 @@ final class Gles100CrossCompiler {
         // Legacy shaders use their original GLSL directly and skip SPIRV-Cross.
         if (module.glslFile == null) return;
 
+        SPIRVReflector reflection = getStageReflection(module);
+        if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX) {
+            validateVertexAttributes(module, reflection);
+        }
+
         // SPIRV-Cross can silently narrow uint to lowp int and lose the width of
         // uvecN. SPIR-V also stores block booleans as uint, so confirm candidate
         // members against the original GLSL types before reporting an error.
-        SPIRVReflector reflection = getStageReflection(module);
         List<Shaderc.ResourceTypeInfo> types = reflection.getTypes();
         Set<String> candidates = new HashSet<>();
         for (Shaderc.ShaderResource block : reflection.getUBOs()) {
@@ -79,6 +83,24 @@ final class Gles100CrossCompiler {
             String type = UNSIGNED_TYPES.get(uniform.group(2));
             if (type != null && candidates.contains(name)) {
                 throw compileError(module, "Uniform '" + name + "' has type '" + type
+                        + "', which is not supported in GLSL ES 1.00.");
+            }
+        }
+    }
+
+    // ES 1.00 requires floating-point attributes. SPIRV-Cross can turn signed
+    // inputs into floats, hiding the original integer type from GLSL validation.
+    private static void validateVertexAttributes(ShaderModule module, SPIRVReflector reflection)
+            throws CompileExceptionError {
+        for (Shaderc.ShaderResource input : reflection.getInputs()) {
+            int width = input.type.vectorSize;
+            String type = switch (input.type.baseType) {
+                case BASE_TYPE_INT32 -> width == 1 ? "int" : "ivec" + width;
+                case BASE_TYPE_UINT32 -> width == 1 ? "uint" : "uvec" + width;
+                default -> null;
+            };
+            if (type != null) {
+                throw compileError(module, "Vertex attribute '" + input.name + "' has type '" + type
                         + "', which is not supported in GLSL ES 1.00.");
             }
         }
