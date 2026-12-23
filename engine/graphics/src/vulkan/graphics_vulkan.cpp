@@ -6795,6 +6795,12 @@ namespace dmGraphics
         texture_out->m_PendingUpload = DestroyFenceResourcesDeferred(context, pending_upload);
     }
 
+    // RGB uploads are repacked before the copy. Compare the format of the resulting image.
+    static VkFormat GetTextureUploadFormat(TextureFormat format)
+    {
+        return format == TEXTURE_FORMAT_RGB ? VK_FORMAT_R8G8B8A8_UNORM : GetVulkanFormatFromTextureFormat(format);
+    }
+
     static bool VulkanIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         VulkanContext* context = (VulkanContext*)_context;
@@ -6839,7 +6845,7 @@ namespace dmGraphics
         uint8_t tex_layer_count         = GetTextureUploadLayerCount(texture, params);
         uint16_t tex_depth              = dmMath::Max(texture->m_Base.m_Depth, params_depth);
         void*  tex_data_ptr             = (void*)params.m_Data;
-        VkFormat vk_format              = GetVulkanFormatFromTextureFormat(params.m_Format);
+        VkFormat vk_format              = GetTextureUploadFormat(params.m_Format);
 
         if (vk_format == VK_FORMAT_UNDEFINED)
         {
@@ -6862,8 +6868,7 @@ namespace dmGraphics
             temp_data                 = new uint8_t[data_pixel_count * 4]; // RGBA => 4 bytes per pixel
 
             RepackRGBToRGBA(data_pixel_count, (uint8_t*) tex_data_ptr, temp_data);
-            vk_format     = VK_FORMAT_R8G8B8A8_UNORM;
-            tex_data_ptr  = temp_data;
+            tex_data_ptr = temp_data;
         }
 
         UpdateTextureUploadFormat(texture, params);
@@ -7298,7 +7303,7 @@ namespace dmGraphics
     static void PrepareTextureForUploading(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
         UpdateTextureUploadFormat(texture, params);
-        VkFormat vk_format = GetVulkanFormatFromTextureFormat(params.m_Format);
+        VkFormat vk_format = GetTextureUploadFormat(params.m_Format);
         uint16_t params_depth      = dmMath::Max((uint16_t) 1, params.m_Depth);
         uint8_t tex_layer_count    = GetTextureUploadLayerCount(texture, params);
         if (!params.m_SubUpdate && params.m_MipMap == 0)
@@ -7336,11 +7341,6 @@ namespace dmGraphics
             VkFormatFeatureFlags vk_format_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
             VkMemoryPropertyFlags vk_memory_type    = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             uint16_t tex_depth                      = dmMath::Max(texture->m_Base.m_Depth, params_depth);
-            TextureFormat format_orig               = params.m_Format;
-            if (format_orig == TEXTURE_FORMAT_RGB)
-            {
-                vk_format = VK_FORMAT_R8G8B8A8_UNORM;
-            }
 
             if (!UseTextureStagingBuffer(vk_format))
             {
