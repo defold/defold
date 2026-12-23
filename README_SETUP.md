@@ -28,7 +28,7 @@ Our build system detects local installations of the platform SDK's.
 *See more detailed [installation details](#required-software---platform-sdks) further down in this document.*
 
 * macOS + iOS: [XCode](https://apps.apple.com/us/app/xcode/id497799835)
-* Linux builds require Clang 20.1.8 or newer. The build checks `VERSION_LINUX_CLANG` in [build_tools/sdk.py](build_tools/sdk.py).
+* Linux builds target Ubuntu 24.04 on x86_64 and arm64. They require Clang 20.1.8 or newer, as specified by `VERSION_LINUX_CLANG` in [build_tools/sdk.py](build_tools/sdk.py).
 * Windows: [Visual Studio Community 2026](https://visualstudio.microsoft.com/vs) + Clang
 * Android: [Android Studio](https://developer.android.com/studio)
 * HTML5: [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) - Set `EMSDK` environment variable to locate the local installation.
@@ -360,7 +360,7 @@ defold$ ./scripts/build.py check_sdk --verbose
   **Development files**
   * **libxi-dev** - X11 Input extension library
   * **libxext-dev** - X11 Miscellaneous extensions library
-  * **freeglut3-dev** - OpenGL Utility Toolkit development files
+  * **libgl1-mesa-dev** - OpenGL development files
   * **libcurl4-openssl-dev** - Development files and documentation for libcurl
   * **uuid-dev** - Universally Unique ID library
   * **libopenal-dev** - Software implementation of the OpenAL audio API
@@ -379,7 +379,6 @@ defold$ ./scripts/build.py check_sdk --verbose
           autoconf \
           automake \
           build-essential \
-          freeglut3-dev \
           libssl-dev \
           libtool \
           libxi-dev \
@@ -715,14 +714,13 @@ A popular choice is [VCXSRV](https://sourceforge.net/projects/vcxsrv/)
 
 <details><summary>Details...</summary><p>
 
-Build the docker container (Ubuntu).
-It will use the arch of your current host system.
+Build the [Ubuntu 24.04 Docker image](scripts/docker/README.md) for both Linux architectures.
 ```sh
 ./scripts/docker/build.sh
 ```
 
-Run the guest system in the cwd of choice.
-E.g. to start setup for building Defold engine for Linux
+Start the container from the repository root and set up the engine build inside it.
+By default, the container runs on your host's architecture.
 
 ```sh
 cd <defold root>

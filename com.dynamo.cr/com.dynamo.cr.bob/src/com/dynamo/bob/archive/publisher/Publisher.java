@@ -18,8 +18,6 @@ import java.io.IOException;
 import java.io.File;
 import java.io.InputStream;
 import java.io.FileInputStream;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import com.dynamo.bob.archive.ArchiveEntry;
 import com.dynamo.bob.CompileExceptionError;
@@ -28,7 +26,6 @@ import com.dynamo.bob.fs.IResource;
 public abstract class Publisher {
 
     private final PublisherSettings settings;
-    protected final Map<String, ArchiveEntry> entries = new ConcurrentHashMap<>();
     protected String platform = "";
 
     public Publisher(PublisherSettings settings) {
@@ -37,26 +34,18 @@ public abstract class Publisher {
 
     public IResource getPublisherSettingsResorce() { return this.settings.getResource(); }
 
-    public String getSupportedVersions() {
-        return this.settings.getSupportedVersions();
-    }
-
     public boolean shouldBeMovedIntoBundleFolder() { return this.settings.getSaveZipInBundleFolder(); }
 
     public boolean shouldFolderBeMovedIntoBundleFolder() { return this.settings.getSaveFolderInBundleFolder(); }
 
-    protected final PublisherSettings getPublisherSettings() {
+    public final PublisherSettings getPublisherSettings() {
         return this.settings;
     }
 
-    public final Map<String, ArchiveEntry> getEntries() {
-        return this.entries;
-    }
-    
     public String getPlatform() {
         return this.platform;
     }
-    
+
     public void setPlatform(String platform) {
         this.platform = platform;
     }
@@ -96,8 +85,7 @@ public abstract class Publisher {
     public void publish(ArchiveEntry archiveEntry, File data) throws CompileExceptionError {
         try {
             publish(archiveEntry, new FileInputStream(data));
-        }
-        catch (IOException e) {
+        } catch (IOException e) {
             throw new CompileExceptionError(e);
         }
     }

@@ -79,8 +79,7 @@ public abstract class AbstractProtoBuilderTest {
                 this.mp = new FileSystemMountPoint(this.fileSystem, fs);
                 this.mp.mount();
                 this.fileSystem.addMountPoint(this.mp);
-            }
-            else {
+            } else {
                 this.mp = new ZipMountPoint(null, path);
                 this.mp.mount();
             }
@@ -93,7 +92,7 @@ public abstract class AbstractProtoBuilderTest {
     protected Class<?> getClass(String className) {
         try {
             return Class.forName(className, true, scanner.getClassLoader());
-        } catch(ClassNotFoundException e) {
+        } catch (ClassNotFoundException e) {
             System.err.printf("Class not found '%s':\n", className);
             return null;
         }
@@ -234,7 +233,7 @@ public abstract class AbstractProtoBuilderTest {
             if (first.equals(basePath)) {
                 try {
                     IResource resource = this.mp.get(path);
-                    path = path.substring(basePath.length()+1);
+                    path = path.substring(basePath.length() + 1);
                     addFile("/" + path, resource.getContent());
                 } catch (IOException e) {
                     System.err.printf("Failed to add %s to test resources", "/" + path);
@@ -290,6 +289,6 @@ public abstract class AbstractProtoBuilderTest {
     }
 
     protected Graphics.ShaderDesc addAndBuildShaderDesc(String shaderPath, String shaderSource, String shaderBundlePath) throws Exception {
-        return addAndBuildShaderDescs(new String[]{shaderPath}, new String[]{shaderSource}, shaderBundlePath);
+        return addAndBuildShaderDescs(new String[] {shaderPath}, new String[] {shaderSource}, shaderBundlePath);
     }
 }

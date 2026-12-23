@@ -1605,34 +1605,26 @@
     (focus-code-editor! view-node)
     (.consume e)))
 
-(def ^:private structure-pane-message (localization/message "pane.structure"))
-
 (ui/defc structure-pane
-  {:compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
-  [{:keys [document-symbols localization-state view-node]}]
-  {:fx/type fxui/titled-pane
-   :title (localization-state structure-pane-message)
-   :content {:fx/type fx.ext.tree-view/with-selection-props
-             :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! view-node %)}
-             :desc {:fx/type fxui/tree-view
-                    :show-root false
-                    :on-key-pressed #(handle-structure-pane-key-pressed! view-node %)
-                    :on-mouse-clicked #(handle-structure-pane-mouse-clicked! view-node %)
-                    :cell-factory {:fx/cell-type fx.tree-cell/lifecycle
-                                   :describe describe-document-symbol}
-                    :root {:fx/type fx/ext-recreate-on-key-changed
-                           :key view-node
-                           :desc {:fx/type fx.tree-item/lifecycle
-                                  :children (document-symbol-items document-symbols)}}}}})
-
-(defn- has-visible-properties? [resource-properties]
-  (and (not (g/error-value? resource-properties))
-       (reduce-kv #(if (:visible %3 true) (reduced true) false) false (:properties resource-properties))))
+  {:compose [{:fx/type fx.ext.tree-view/with-selection-props
+              :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! (:view-node props) %)}}]}
+  [{:keys [document-symbols view-node]}]
+  {:fx/type fxui/tree-view
+   :show-root false
+   :on-key-pressed #(handle-structure-pane-key-pressed! view-node %)
+   :on-mouse-clicked #(handle-structure-pane-mouse-clicked! view-node %)
+   :cell-factory {:fx/cell-type fx.tree-cell/lifecycle
+                  :describe describe-document-symbol}
+   :root {:fx/type fx/ext-recreate-on-key-changed
+          :key view-node
+          :desc {:fx/type fx.tree-item/lifecycle
+                 :children (document-symbol-items document-symbols)}}})
 
 ;; endregion
 
 (g/defnode CodeEditorView
   (inherits view/WorkbenchView)
+  (output node-outline g/Any (g/constantly nil))
 
   ;; For files that can be edited as code, the `CursorRanges` that keep track of
   ;; text selections are stored in a `cursor-ranges` property alongside the
@@ -1710,16 +1702,6 @@
   (property completions-selected-index g/Any (dynamic visible (g/constantly false)))
   (property completions-previous-combined-ids g/Any (dynamic visible (g/constantly false)))
 
-  (output sidebar-panes g/Any :cached
-          (g/fnk [_node-id document-symbols localization ^:try resource-properties]
-            (cond-> [{:fx/type fxui/ext-dedupe-identical-desc
-                      :desc {:fx/type structure-pane
-                             :document-symbols document-symbols
-                             :localization localization
-                             :view-node _node-id}}]
-              (has-visible-properties? resource-properties)
-              (conj :properties-pane))))
-
   ;; the cursor position for which we show the hover.
   (property hover-showing-cursor g/Any (dynamic visible (g/constantly false)))
   ;; instance of `(ui/->future)`, delayed refresh check
@@ -1790,6 +1772,11 @@
   (input invalidated-rows r/InvalidatedRows :substitute [])
   (input lines types/Lines :substitute [""])
   (input resource-properties g/Any)
+  (output displayed-node-properties g/Any
+          (g/fnk [selected-node-properties ^:try resource-properties]
+            (when (and (not (g/error-value? resource-properties))
+                       (coll/any? #(:visible % true) (coll/vals (:properties resource-properties))))
+              selected-node-properties)))
   (input regions r/Regions :substitute [])
 
   ;; Inputs from elsewhere.
@@ -2351,6 +2338,26 @@
 
 (def ^:private ^:const completion-icon-text-spacing 4.0)
 
+(defn completion-doc-placement
+  "Place the completion doc popup next to the completion list on the screen.
+
+  Prefers the right side of the list, unless the preferred width only fits on
+  the left or the left has more space. Returns a map with :x, :width, and :side
+  (:left or :right)."
+  [^Rectangle2D screen-bounds ^double list-x ^double list-width ^double pref-width]
+  (let [spacing 6.0
+        left-space (- list-x (.getMinX screen-bounds) spacing)
+        right-space (- (.getMaxX screen-bounds) (+ list-x list-width spacing))]
+    (if (or (<= pref-width right-space)
+            (<= left-space right-space))
+      {:x (+ list-x list-width spacing)
+       :width (min pref-width right-space)
+       :side :right}
+      (let [width (min pref-width left-space)]
+        {:x (- list-x width spacing)
+         :width width
+         :side :left}))))
+
 (defn- completion-list-cell-view [view-node completion]
   (if completion
     (let [text (:display-string completion)
@@ -2497,9 +2504,9 @@
               :desc {:fx/type ui/ext-value :value canvas}
               :popup
               {:fx/type fx.popup/lifecycle
-               :anchor-x (- (.getX anchor) 12.0)
-               :anchor-y (- (.getY anchor) 4.0)
-               :anchor-location :window-top-left
+               :anchor-x (.getX anchor)
+               :anchor-y (.getY anchor)
+               :anchor-location :content-top-left
                :showing completions-showing
                :auto-fix false
                :auto-hide true
@@ -2508,17 +2515,9 @@
                :content [{:fx/type fx/ext-get-ref :ref :content}]}}]
             completions-doc
             (conj
-              (let [pref-doc-width 350.0
-                    doc-max-height (- (.getMaxY screen-bounds) (.getY anchor))
-                    spacing 6.0
-                    left-space (- (.getX anchor) spacing)
-                    right-space (- (.getMaxX screen-bounds)
-                                   (+ (.getX anchor) completions-width spacing))
-                    align-right (or (<= pref-doc-width right-space)
-                                    (<= left-space right-space))
-                    doc-width (if align-right
-                                (min pref-doc-width right-space)
-                                (min pref-doc-width left-space))
+              (let [doc-max-height (- (.getMaxY screen-bounds) (.getY anchor))
+                    {doc-x :x doc-width :width doc-side :side}
+                    (completion-doc-placement screen-bounds (.getX anchor) completions-width 450.0)
                     {:keys [detail doc type tags]} selected-completion
                     deprecated (contains? tags :deprecated)
                     small-text (or detail (some-> type name (string/replace "-" " ")))
@@ -2536,12 +2535,9 @@
                  :desc {:fx/type fx/ext-get-ref :ref :content}
                  :popup
                  {:fx/type fx.popup/lifecycle
-                  :anchor-x (let [x (- (.getX anchor) 12.0)]
-                              (if align-right
-                                (+ x completions-width spacing)
-                                (- x doc-width spacing)))
-                  :anchor-y (- (.getY anchor) 5.0)
-                  :anchor-location :window-top-left
+                  :anchor-x doc-x
+                  :anchor-y (.getY anchor)
+                  :anchor-location :content-top-left
                   :showing true
                   :auto-fix false
                   :auto-hide false
@@ -2553,6 +2549,7 @@
                                         (cond->
                                           {:fx/type markdown-view/view
                                            :base-url (:base-url doc)
+                                           :code-block-scroll-key (completion-identifier selected-completion)
                                            :event-filter (fn [e]
                                                            (when (instance? KeyEvent e)
                                                              (let [^KeyEvent e e
@@ -2569,7 +2566,7 @@
                                                       small-string small-string
                                                       doc-string doc-string
                                                       :else "<small>no documentation</small>")}
-                                          (not align-right)
+                                          (= :left doc-side)
                                           (assoc :min-width doc-width))]}]}})))}}))))
 
 (node-types/register-node-type-name! CodeEditorView "code")
@@ -4537,9 +4534,7 @@
                                   edited-breakpoint)
                            :edited-breakpoint nil)))
                      (ui/user-data! (ui/main-scene) ::ui/refresh-requested? true))))}
-        :middleware (comp
-                      fxui/wrap-dedupe-desc
-                      (fx/wrap-map-desc #(breakpoint-editor-view canvas %)))))
+        :middleware (fx/wrap-map-desc #(breakpoint-editor-view canvas %))))
     (fn dispose-breakpoint-editor! []
       (dispose-timer!)
       (reset! state nil))))
@@ -4885,3 +4880,14 @@
       :text-selection-fn non-empty-single-selection-text)))
 
 (register-fundamental-read-only-handlers! *ns* :code-view :code-view-tools)
+
+(defn structure-pane-definition []
+  {:id :structure
+   :title (localization/message "pane.symbols")
+   :location :right-top
+   :content (fn describe-structure [{:keys [app-view evaluation-context]}]
+              (when-let [view-node (g/node-value app-view :active-view evaluation-context)]
+                (when (g/node-instance? (:basis evaluation-context) CodeEditorView view-node)
+                  {:fx/type structure-pane
+                   :view-node view-node
+                   :document-symbols (g/node-value view-node :document-symbols evaluation-context)})))})

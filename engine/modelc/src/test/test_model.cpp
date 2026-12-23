@@ -822,7 +822,7 @@ TEST(ModelGLTF, TangentGenerationRequiresMatchingTexcoordCount)
     float positions[] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
     float normals[] = { 0, 0, 1, 0, 0, 1, 0, 0, 1 };
     float texcoords[] = { 0, 0, 1, 0, 0, 1 };
-    dmModelImporter::Mesh mesh;
+    dmModelImporter::Mesh mesh = {};
     mesh.m_VertexCount = 3;
     mesh.m_PrimitiveType = dmModelImporter::PRIMITIVE_TYPE_TRIANGLES;
     mesh.m_Positions.Set(positions, 9, 9, true);
@@ -851,7 +851,7 @@ TEST(ModelGLTF, TangentSeamsPreserveVertexData)
     uint32_t strip[] = { 0, 1, 2, 3 };
     for (uint32_t topology = 0; topology < 2; ++topology)
     {
-        dmModelImporter::Mesh        mesh;
+        dmModelImporter::Mesh        mesh = {};
         dmModelImporter::MorphTarget morph;
         mesh.m_VertexCount = 4;
         mesh.m_PrimitiveType = topology ? dmModelImporter::PRIMITIVE_TYPE_TRIANGLE_STRIP : dmModelImporter::PRIMITIVE_TYPE_TRIANGLES;
@@ -910,7 +910,7 @@ TEST(ModelGLTF, GeneratedMorphTangentsFollowDeformedFrames)
     float texcoords[] = { 0, 0, 1, 0, 0, 1 };
     float position_delta[] = { 0, 0, 0, 0, 1, 0, 0, 0, 0 };
     float normal_delta[] = { 1, 0, 0, 1, 0, 0, 1, 0, 0 };
-    dmModelImporter::Mesh mesh;
+    dmModelImporter::Mesh mesh = {};
     dmModelImporter::MorphTarget morphs[3];
     mesh.m_VertexCount = 3;
     mesh.m_PrimitiveType = dmModelImporter::PRIMITIVE_TYPE_TRIANGLES;
@@ -950,7 +950,7 @@ TEST(ModelGLTF, GeneratedMorphTangentsPreserveLaterPoseSeams)
     float position_delta[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 1, 0, 0, 0, 0 };
     float normal_delta[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 0 };
     const uint32_t target_count = 17;
-    dmModelImporter::Mesh mesh;
+    dmModelImporter::Mesh mesh = {};
     dmModelImporter::MorphTarget morphs[target_count];
     mesh.m_VertexCount = 5;
     mesh.m_PrimitiveType = dmModelImporter::PRIMITIVE_TYPE_TRIANGLES;

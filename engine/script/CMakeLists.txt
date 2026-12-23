@@ -30,6 +30,7 @@ set(SCRIPT_PROTO_FILES
 set(SCRIPT_PUBLIC_HEADERS
   "${SCRIPT_SRC_DIR}/script_extension.h"
   "${SCRIPT_SRC_DIR}/script.h"
+  "${SCRIPT_SRC_DIR}/script_instance.h"
   "${SCRIPT_SRC_DIR}/text_curve.hpp")
 file(GLOB_RECURSE SCRIPT_DMSDK_HEADERS CONFIGURE_DEPENDS
   "${SCRIPT_SRC_DIR}/dmsdk/*.h"
@@ -54,6 +55,7 @@ foreach(_proto IN LISTS SCRIPT_PROTO_FILES)
   list(APPEND SCRIPT_BPROTO "${_bproto}")
 endforeach()
 set(SCRIPT_PROTO_PY_INIT "${SCRIPT_PROTO_PY_DIR}/__init__.py")
+add_custom_target(script_proto_headers DEPENDS ${SCRIPT_PROTO_CC} ${SCRIPT_PROTO_HEADERS})
 add_custom_target(script_proto_py DEPENDS ${SCRIPT_PROTO_PY} "${SCRIPT_PROTO_PY_INIT}")
 add_custom_target(script_bproto DEPENDS ${SCRIPT_BPROTO})
 add_custom_target(script_package_proto_files
@@ -70,12 +72,9 @@ else()
   list(FILTER SCRIPT_SOURCES EXCLUDE REGEX "/http_service_null\\.cpp$")
 endif()
 
-file(GLOB SCRIPT_BITOP_SOURCES CONFIGURE_DEPENDS "${SCRIPT_SRC_DIR}/bitop/*.c")
 file(GLOB SCRIPT_LUASOCKET_SOURCES CONFIGURE_DEPENDS "${SCRIPT_SRC_DIR}/luasocket/*.c")
 
 if(TARGET_PLATFORM MATCHES "x86_64-ps[45]$")
-  # The PlayStation LuaJIT package already contains the bit module.
-  set(SCRIPT_BITOP_SOURCES)
   set(SCRIPT_LUASOCKET_SOURCES)
 else()
   list(FILTER SCRIPT_LUASOCKET_SOURCES EXCLUDE REGEX "/mime\\.c$")
@@ -97,9 +96,7 @@ else()
   endif()
 endif()
 
-list(APPEND SCRIPT_SOURCES
-  ${SCRIPT_BITOP_SOURCES}
-  ${SCRIPT_LUASOCKET_SOURCES})
+list(APPEND SCRIPT_SOURCES ${SCRIPT_LUASOCKET_SOURCES})
 
 defold_add_library(script STATIC ${SCRIPT_SOURCES})
 target_include_directories(script PUBLIC
@@ -119,6 +116,7 @@ if(TARGET graphics_proto)
   add_dependencies(script graphics_proto_header)
 endif()
 add_dependencies(script
+  script_proto_headers
   script_package_proto_files
   font_sdk_headers
   graphics_sdk_headers)
@@ -126,6 +124,12 @@ defold_target_link_libraries(script "${TARGET_PLATFORM}" SCOPE PUBLIC
   ${SCRIPT_DEPENDENCIES})
 defold_target_link_lua(script "${TARGET_PLATFORM}" SCOPE PUBLIC)
 defold_target_link_socket(script "${TARGET_PLATFORM}" PUBLIC)
+
+# Only vanilla Lua needs standalone BitOp. LuaJIT provides its own luaopen_bit.
+get_target_property(_script_libraries script LINK_LIBRARIES)
+if("lua" IN_LIST _script_libraries)
+  target_sources(script PRIVATE "${SCRIPT_SRC_DIR}/bitop/bitop.c")
+endif()
 
 defold_install_targets(TARGETS script
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
@@ -163,6 +167,7 @@ add_custom_target(script_sdk_headers
 install(FILES
   "${SCRIPT_SRC_DIR}/script_extension.h"
   "${SCRIPT_SRC_DIR}/script.h"
+  "${SCRIPT_SRC_DIR}/script_instance.h"
   "${SCRIPT_SRC_DIR}/text_curve.hpp"
   ${SCRIPT_PROTO_HEADERS}
   DESTINATION include/script)

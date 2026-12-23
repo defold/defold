@@ -90,10 +90,10 @@ namespace dmSoundCodec
         return RESULT_OK;
     }
 
-    void GetInfo(HCodecContext context, HDecoder decoder, Info* info)
+    Result GetInfo(HCodecContext context, HDecoder decoder, Info* info)
     {
         assert(decoder);
-        decoder->m_DecoderInfo->m_GetStreamInfo(decoder->m_Stream, info);
+        return decoder->m_DecoderInfo->m_GetStreamInfo(decoder->m_Stream, info);
     }
 
     Result Decode(HCodecContext context, HDecoder decoder, char* buffer[], uint32_t buffer_size, uint32_t* decoded)

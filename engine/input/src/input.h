@@ -97,9 +97,13 @@ namespace dmInput
     {
         union
         {
-            dmHID::Touch         m_Touch[dmHID::MAX_TOUCH_COUNT];
-            char                 m_Text[dmHID::MAX_CHAR_COUNT];
-            dmHID::GamepadPacket m_GamepadPacket;
+            dmHID::Touch m_Touch[dmHID::MAX_TOUCH_COUNT];
+            char         m_Text[dmHID::MAX_CHAR_COUNT];
+            struct
+            {
+                dmHID::GamepadPacket m_GamepadPacket;
+                char                 m_GamepadName[dmHID::MAX_GAMEPAD_NAME_LENGTH]; // When Connected and Raw share an action.
+            };
         };
         dmHID::GamepadGuid m_GamepadGuid;
         dmhash_t           m_ActionId;
@@ -129,7 +133,8 @@ namespace dmInput
     };
 
     // Logical game dimensions and current physical window dimensions in pixels.
-    // Physical dimensions must be nonzero.
+    // Zero physical dimensions retain the last complete size for position conversion,
+    // or use the logical dimensions before the first positive size is available.
     struct WindowMetrics
     {
         uint32_t m_LogicalWidth;
@@ -152,9 +157,12 @@ namespace dmInput
     };
 
     HContext NewContext(const NewContextParams& params);
-    void DeleteContext(HContext context);
-    void Update(HContext context);
-    void SetRepeat(HContext context, float delay, float interval);
+    void     DeleteContext(HContext context);
+    void     Update(HContext context);
+    void     SetRepeat(HContext context, float delay, float interval);
+    // Remember complete physical dimensions for position conversion, including resizes
+    // between binding updates. A zero dimension leaves the previous conversion size intact.
+    void SetWindowSize(HContext context, uint32_t width, uint32_t height);
 
     HBinding NewBinding(HContext context);
     void SetBinding(HBinding binding, dmInputDDF::InputBinding* ddf);

@@ -23,6 +23,7 @@
 #include <dlib/array.h>
 #include <dlib/atomic.h>
 #include <dlib/thread.h>
+#include <dlib/jobsystem.h>
 #include <dlib/time.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/dlib/dstrings.h>
@@ -41,21 +42,13 @@
 #include "graphics_opengl_private.h"
 #include <platform/window.hpp>
 
-/* Include standard OpenGL headers: GLFW uses GL_FALSE/GL_TRUE, and it is
- * convenient for the user to only have to include <GL/glfw.h>. This also
- * solves the problem with Windows <GL/gl.h> and <GL/glu.h> needing some
- * special defines which normally requires the user to include <windows.h>
- * (which is not a nice solution for portable programs).
- */
 #if defined(__APPLE_CC__)
     #if defined(DM_PLATFORM_IOS)
         #include <platform/platform_window_ios.h>
         #include <OpenGLES/ES3/gl.h>
     #else
         #include <OpenGL/gl3.h>
-        #ifndef GLFW_NO_GLU
-            #include <OpenGL/glu.h>
-        #endif
+        #include <OpenGL/gl.h> // Legacy OpenGL entry points and ARB extensions.
     #endif
 #elif defined(ANDROID)
     #include <platform/platform_window_android.h>
@@ -63,9 +56,6 @@
     #include <GLES/gl.h>
 #else
     #include <GL/gl.h>
-    #ifndef GLFW_NO_GLU
-        #include <GL/glu.h>
-    #endif
 #endif
 
 #if defined (ANDROID)
@@ -170,9 +160,10 @@
     PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC glCompressedTexSubImage3D = NULL;
 
     // Compute
-    PFNGLDISPATCHCOMPUTEPROC  glDispatchCompute  = NULL;
-    PFNGLMEMORYBARRIERPROC    glMemoryBarrier    = NULL;
-    PFNGLBINDIMAGETEXTUREPROC glBindImageTexture = NULL;
+    PFNGLDISPATCHCOMPUTEPROC      glDispatchCompute      = NULL;
+    PFNGLDRAWELEMENTSINDIRECTPROC glDrawElementsIndirect = NULL;
+    PFNGLMEMORYBARRIERPROC        glMemoryBarrier        = NULL;
+    PFNGLBINDIMAGETEXTUREPROC     glBindImageTexture     = NULL;
 
     // Uniform buffer objects
     PFNGLBINDBUFFERBASEPROC          glBindBufferBase          = NULL;
@@ -487,6 +478,7 @@ static void LogFrameBufferError(GLenum status)
     static GraphicsAdapterFunctionTable OpenGLRegisterFunctionTable();
     static bool                         OpenGLIsSupported();
     static HContext                     OpenGLGetContext();
+    static void                         OpenGLSetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params);
 
     #if defined(DM_GRAPHICS_USE_OPENGLES)
     static GraphicsAdapter g_opengl_adapter(ADAPTER_FAMILY_OPENGLES);
@@ -498,6 +490,7 @@ static void LogFrameBufferError(GLenum status)
 
     static void PostDeleteTextures(OpenGLContext*, bool);
     static bool OpenGLInitialize(HContext _context, const ContextParams& params);
+    static void OpenGLCloseWindow(HContext context);
 
     extern GLenum TEXTURE_UNIT_NAMES[32];
 
@@ -548,6 +541,9 @@ static void LogFrameBufferError(GLenum status)
 
     typedef void (* DM_PFNGLDISPATCHCOMPUTEPROC) (GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
     DM_PFNGLDISPATCHCOMPUTEPROC glDispatchCompute = NULL;
+
+    typedef void (* DM_PFNGLDRAWELEMENTSINDIRECTPROC) (GLenum mode, GLenum type, const void* indirect);
+    DM_PFNGLDRAWELEMENTSINDIRECTPROC glDrawElementsIndirect = NULL;
 
     typedef void (* DM_PFNGLBINDIMAGETEXTUREPROC) (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);
     DM_PFNGLBINDIMAGETEXTUREPROC glBindImageTexture = NULL;
@@ -637,6 +633,8 @@ static void LogFrameBufferError(GLenum status)
     OpenGLContext::OpenGLContext(const ContextParams& params)
     {
         memset(this, 0, sizeof(*this));
+        m_PendingTextureUploads.Clear(); // Restore the hash table's empty free list after zeroing the context.
+        dmAtomicStore32(&m_References, 1);
         m_ModificationVersion     = 1;
         m_BaseContext.m_VerifyGraphicsCalls     = params.m_VerifyGraphicsCalls;
         m_BaseContext.m_PrintDeviceInfo         = params.m_PrintDeviceInfo;
@@ -645,6 +643,7 @@ static void LogFrameBufferError(GLenum status)
         m_BaseContext.m_Width                   = params.m_Width;
         m_BaseContext.m_Height                  = params.m_Height;
         m_BaseContext.m_Window                  = params.m_Window;
+        m_BaseContext.m_DisableDepthStencil     = params.m_DisableDepthStencil;
         m_JobContext                            = params.m_JobContext;
 
         // We need to have some sort of valid default filtering
@@ -820,7 +819,13 @@ static void LogFrameBufferError(GLenum status)
     static void ApplyPipelineState(OpenGLContext* context)
     {
         PipelineState& ps_applied = context->m_PipelineState;
-        PipelineState& ps_dirty   = context->m_PipelineStateDirty;
+        PipelineState ps_dirty    = context->m_PipelineStateDirty;
+        if (context->m_BaseContext.m_DisableDepthStencil && !context->m_BaseContext.m_OffscreenTargetBound)
+        {
+            // Window systems may supply a pixel format with depth/stencil even when zero bits were requested.
+            ps_dirty.m_DepthTestEnabled = 0;
+            ps_dirty.m_StencilEnabled   = 0;
+        }
 
         #define HAS_CHANGED(name) (ps_applied.name != ps_dirty.name)
 
@@ -1086,19 +1091,29 @@ static void LogFrameBufferError(GLenum status)
         return GL_FALSE;
     }
 
-    static int WorkerAcquireContextRunner(HJobContext, HJob job, void* _context, void* _acquire_flag)
+    enum AuxContextOperation
     {
-        OpenGLContext* context = (OpenGLContext*) _context;
-        bool acquire_flag = (uintptr_t) _acquire_flag;
+        AUX_CONTEXT_ACQUIRE,
+        AUX_CONTEXT_WAIT_FOR_UPLOADS,
+        AUX_CONTEXT_RELEASE,
+    };
+
+    static int WorkerAuxContextRunner(HJobContext, HJob, void* _context, void* data)
+    {
+        OpenGLContext* context = (OpenGLContext*)_context;
+        AuxContextOperation operation = (AuxContextOperation)(uintptr_t)data;
         assert(dmAtomicLoadAcquire32(&context->m_AuxContextJobPending));
 
-        if (acquire_flag)
+        if (operation == AUX_CONTEXT_ACQUIRE)
         {
             context->m_AuxContext = dmPlatform::AcquireAuxContext(context->m_BaseContext.m_Window);
         }
-        else
+        else if (operation == AUX_CONTEXT_RELEASE)
         {
+            // All previously queued uploads have finished on this worker. Its share group is still current.
+            PostDeleteTextures(context, true);
             dmPlatform::UnacquireAuxContext(context->m_BaseContext.m_Window, context->m_AuxContext);
+            context->m_AuxContext = 0;
         }
 
         // The caller may use or destroy the context after observing completion.
@@ -1106,12 +1121,12 @@ static void LogFrameBufferError(GLenum status)
         return 0;
     }
 
-    static void AcquireAuxContextOnThread(OpenGLContext* context, bool acquire_flag)
+    static void RunAuxContextJob(OpenGLContext* context, AuxContextOperation operation)
     {
-        if (!context->m_AsyncProcessingSupport)
+        if (!context->m_JobContext || (!context->m_AsyncProcessingSupport && !context->m_AuxContext))
+        {
             return;
-        if (!context->m_JobContext)
-            return;
+        }
 
         // TODO: If we have multiple workers, we need to either tag one of them as a graphics-only worker,
         //       or create multiple aux contexts and do an acquire for each of them.
@@ -1121,10 +1136,10 @@ static void LogFrameBufferError(GLenum status)
         dmAtomicStore32(&context->m_AuxContextJobPending, 1);
 
         Job job = {0};
-        job.m_Process = WorkerAcquireContextRunner;
+        job.m_Process = WorkerAuxContextRunner;
         job.m_Callback = 0;
         job.m_Context = (void*) context;
-        job.m_Data = (void*) (uintptr_t) acquire_flag;
+        job.m_Data = (void*)(uintptr_t)operation;
 
         HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
         JobSystemPushJob(context->m_JobContext, hjob);
@@ -1136,6 +1151,11 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
+    static void OnNativeWindowClose(void* context)
+    {
+        OpenGLCloseWindow((HContext)context);
+    }
+
     static HContext OpenGLNewContext(const ContextParams& params)
     {
         if (g_Context == 0x0)
@@ -1144,6 +1164,7 @@ static void LogFrameBufferError(GLenum status)
 
             if (OpenGLInitialize((HContext) g_Context, params))
             {
+                dmPlatform::SetWindowWillCloseCallback(params.m_Window, { OnNativeWindowClose, g_Context });
                 return (HContext) g_Context;
             }
 
@@ -1152,22 +1173,34 @@ static void LogFrameBufferError(GLenum status)
         return 0x0;
     }
 
-    static void OpenGLDeleteContext(HContext _context)
+    static void ReleaseOpenGLContext(OpenGLContext* context)
     {
-        OpenGLContext* context = (OpenGLContext*) _context;
-        if (context != 0x0)
+        if (dmAtomicDecrement32(&context->m_References) == 1)
         {
-            dmAtomicStore32(&context->m_DeleteContextRequested, 1);
-            AcquireAuxContextOnThread(context, false);
             ResetSetTextureAsyncState(context->m_SetTextureAsyncState);
-
             if (context->m_GLHandlesData.m_Mutex)
             {
                 dmMutex::Delete(context->m_GLHandlesData.m_Mutex);
             }
 
+            if (context->m_BaseContext.m_AssetHandleContainerMutex)
+            {
+                dmMutex::Delete(context->m_BaseContext.m_AssetHandleContainerMutex);
+            }
+
             delete context;
+        }
+    }
+
+    static void OpenGLDeleteContext(HContext _context)
+    {
+        OpenGLContext* context = (OpenGLContext*)_context;
+        if (context && !context->m_DeletingContext)
+        {
+            context->m_DeletingContext = true;
+            OpenGLCloseWindow(_context);
             g_Context = 0x0;
+            ReleaseOpenGLContext(context);
         }
     }
 
@@ -1471,9 +1504,10 @@ static void LogFrameBufferError(GLenum status)
         GET_PROC_ADDRESS(glCompressedTexImage3D, "glCompressedTexImage3D", PFNGLCOMPRESSEDTEXIMAGE3DPROC);
         GET_PROC_ADDRESS(glCompressedTexSubImage3D, "glCompressedTexSubImage3D", PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC);
 
-        GET_PROC_ADDRESS_OPTIONAL(glDispatchCompute,  "glDispatchCompute",  PFNGLDISPATCHCOMPUTEPROC);
-        GET_PROC_ADDRESS_OPTIONAL(glMemoryBarrier,    "glMemoryBarrier",    PFNGLMEMORYBARRIERPROC);
-        GET_PROC_ADDRESS_OPTIONAL(glBindImageTexture, "glBindImageTexture", PFNGLBINDIMAGETEXTUREPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glDispatchCompute,      "glDispatchCompute",      PFNGLDISPATCHCOMPUTEPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glDrawElementsIndirect, "glDrawElementsIndirect", PFNGLDRAWELEMENTSINDIRECTPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glMemoryBarrier,        "glMemoryBarrier",        PFNGLMEMORYBARRIERPROC);
+        GET_PROC_ADDRESS_OPTIONAL(glBindImageTexture,     "glBindImageTexture",     PFNGLBINDIMAGETEXTUREPROC);
 
         GET_PROC_ADDRESS(glBindBufferBase, "glBindBufferBase", PFNGLBINDBUFFERBASEPROC);
         GET_PROC_ADDRESS(glBufferData, "glBufferData", PFNGLBUFFERDATAPROC);
@@ -1631,6 +1665,7 @@ static void LogFrameBufferError(GLenum status)
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glMemoryBarrier,               "glMemoryBarrier",           "shader_image_load_store", "glMemoryBarrier",           DM_PFNGLMEMORYBARRIERPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindImageTexture,            "glBindImageTexture",        "shader_image_load_store", "glBindImageTexture",        DM_PFNGLBINDIMAGETEXTUREPROC,        _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDispatchCompute,             "glDispatchCompute",         "compute_shader",          "glDispatchCompute",         DM_PFNGLDISPATCHCOMPUTEPROC,         _context);
+        DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDrawElementsIndirect,        "glDrawElementsIndirect",    NULL,                      "glDrawElementsIndirect",    DM_PFNGLDRAWELEMENTSINDIRECTPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindBufferBase,              "glBindBufferBase",           "",                       "glBindBufferBase",          DM_PFNGLBINDBUFFERBASEPROC,          _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetUniformBlockIndex,        "glGetUniformBlockIndex",     "",                       "glGetUniformBlockIndex",    DM_PFNGLGETUNIFORMBLOCKINDEXPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetActiveUniformBlockiv,     "glGetActiveUniformBlockiv",  "",                       "glGetActiveUniformBlockiv", DM_PFNGLGETACTIVEUNIFORMBLOCKIVPROC, _context);
@@ -1944,33 +1979,16 @@ static void LogFrameBufferError(GLenum status)
 #endif
 
     #ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
-        int32_t version_major = 0, version_minor = 0;
-        glGetIntegerv(DMGRAPHICS_MAJOR_VERSION, &version_major);
-        glGetIntegerv(DMGRAPHICS_MINOR_VERSION, &version_minor);
-
-        #define COMPUTE_VERSION_NEEDED(MAJOR, MINOR) (MAJOR > version_major || (version_major ==  MAJOR && version_minor >= MINOR))
-
-        #if defined(GL_ES_VERSION_3_0) || defined(GL_ES_VERSION_2_0)
-            context->m_ComputeSupport = COMPUTE_VERSION_NEEDED(3,1);
-        #else
-            context->m_ComputeSupport = COMPUTE_VERSION_NEEDED(4,3);
-        #endif
-
-        context->m_ComputeSupport &= glDispatchCompute  != 0;
-        context->m_ComputeSupport &= glMemoryBarrier    != 0;
-        context->m_ComputeSupport &= glBindImageTexture != 0;
-
-    #if defined(GL_SHADER_STORAGE_BUFFER)
-        #if defined(GL_ES_VERSION_3_0) || defined(GL_ES_VERSION_2_0)
-            const bool storage_buffer_version_supported = version_major > 3 || (version_major == 3 && version_minor >= 1);
-        #else
-            const bool storage_buffer_version_supported = version_major > 4 || (version_major == 4 && version_minor >= 3);
-        #endif
-
-        context->m_StorageBufferSupport = storage_buffer_version_supported && glBindBufferBase != 0 && glMemoryBarrier != 0;
-    #endif
-
-        #undef COMPUTE_VERSION_NEEDED
+        const uint32_t major = context->m_BaseContext.m_AdapterVersionMajor;
+        const uint32_t minor = context->m_BaseContext.m_AdapterVersionMinor;
+        const bool compute_version = context->m_IsShaderLanguageGles ? (major > 3 || (major == 3 && minor >= 1))
+                                                                    : (major > 4 || (major == 4 && minor >= 3));
+        context->m_ComputeSupport = compute_version && glDispatchCompute && glMemoryBarrier && glBindImageTexture;
+        context->m_StorageBufferSupport = compute_version && glBindBufferBase && glMemoryBarrier;
+        if (context->m_ComputeSupport && context->m_StorageBufferSupport && context->m_InstancingSupport && glDrawElementsIndirect)
+        {
+            SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INDIRECT_DRAW);
+        }
     #endif
 
         // GL_MIN/GL_MAX blend equations are core in GLES3+ and desktop GL.
@@ -2087,6 +2105,10 @@ static void LogFrameBufferError(GLenum status)
         if (context->m_TextureArraySupport)              SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_TEXTURE_ARRAY);
         if (context->m_ComputeSupport)                   SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_COMPUTE_SHADER);
         if (context->m_StorageBufferSupport)             SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+        if (context->m_IsGles3Version)
+        {
+            SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_UNIFORM_BUFFER);
+        }
         if (context->m_InstancingSupport)                SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_INSTANCING);
         if (context->m_3DTextureSupport)                 SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_3D_TEXTURES);
         if (context->m_ASTCArrayTextureSupport)          SetContextFeatureSupported(&context->m_BaseContext, CONTEXT_FEATURE_ASTC_ARRAY_TEXTURES);
@@ -2105,7 +2127,7 @@ static void LogFrameBufferError(GLenum status)
         context->m_AsyncProcessingSupport = dmThread::PlatformHasThreadSupport() && dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_AUX_CONTEXT);
         if (context->m_AsyncProcessingSupport)
         {
-            AcquireAuxContextOnThread(context, true);
+            RunAuxContextJob(context, AUX_CONTEXT_ACQUIRE);
 
             InitializeSetTextureAsyncState(context->m_SetTextureAsyncState);
 
@@ -2125,6 +2147,7 @@ static void LogFrameBufferError(GLenum status)
 
             if (!context->m_AsyncProcessingSupport)
             {
+                RunAuxContextJob(context, AUX_CONTEXT_RELEASE);
                 dmMutex::Delete(context->m_GLHandlesData.m_Mutex);
                 context->m_GLHandlesData.m_Mutex = 0;
 
@@ -2152,20 +2175,44 @@ static void LogFrameBufferError(GLenum status)
         return context->m_BaseContext.m_Window;
     }
 
+    static void AsyncCompleteCallback(HJobContext, HJob, JobSystemStatus, void*, void*, int);
+
+    static bool IsTextureUpload(const Job* job, void*)
+    {
+        // The single active GL context uses the job context field for the caller's callback.
+        return job->m_Callback == AsyncCompleteCallback;
+    }
+
     static void OpenGLCloseWindow(HContext _context)
     {
         assert(_context);
         OpenGLContext* context = (OpenGLContext*) _context;
-        if (dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_OPENED))
         {
-            PostDeleteTextures(context, true);
-
-            context->m_BaseContext.m_Width = 0;
-            context->m_BaseContext.m_Height = 0;
-            context->m_Extensions.SetSize(0);
-            free(context->m_ExtensionsString);
-            context->m_ExtensionsString = 0;
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            if (dmAtomicStore32(&context->m_DeleteContextRequested, 1))
+            {
+                return;
+            }
         }
+
+        // An upload callback can call DeleteContext while this close is in progress.
+        dmAtomicIncrement32(&context->m_References);
+        dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, {});
+        if (context->m_AsyncProcessingSupport)
+        {
+            // The single worker queues all upload completions before this marker.
+            // Deliver them while the textures are live, leaving unrelated jobs queued.
+            RunAuxContextJob(context, AUX_CONTEXT_WAIT_FOR_UPLOADS);
+            JobSystemDispatchCompleted(context->m_JobContext, IsTextureUpload, 0);
+        }
+
+        RunAuxContextJob(context, AUX_CONTEXT_RELEASE);
+        context->m_BaseContext.m_Width = 0;
+        context->m_BaseContext.m_Height = 0;
+        context->m_Extensions.SetSize(0);
+        free(context->m_ExtensionsString);
+        context->m_ExtensionsString = 0;
+        ReleaseOpenGLContext(context);
     }
 
     static void OpenGLRunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)
@@ -2250,17 +2297,30 @@ static void LogFrameBufferError(GLenum status)
 
     static void OpenGLBeginFrame(HContext _context)
     {
-#if defined(ANDROID)
         OpenGLContext* context = (OpenGLContext*) _context;
+#if defined(ANDROID)
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
 #endif
-        glBindFramebuffer(GL_FRAMEBUFFER, dmPlatform::OpenGLGetDefaultFramebufferId());
+        if (context->m_CurrentRenderTarget)
+        {
+            OpenGLSetRenderTarget(_context, 0, RenderTargetBindingParams());
+        }
+        else
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, dmPlatform::OpenGLGetDefaultFramebufferId());
+        }
     }
 
     static void OpenGLFlip(HContext _context)
     {
         DM_PROFILE(__FUNCTION__);
         OpenGLContext* context = (OpenGLContext*) _context;
+        // Resolve and discard offscreen attachments before the window system can rebind the framebuffer.
+        if (context->m_CurrentRenderTarget)
+        {
+            OpenGLSetRenderTarget(_context, 0, RenderTargetBindingParams());
+        }
+
         PostDeleteTextures(context, false);
         dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
         CHECK_GL_ERROR;
@@ -2367,17 +2427,32 @@ static void LogFrameBufferError(GLenum status)
         OpenGLContext* context = (OpenGLContext*)_context;
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
 
-        ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
-        ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        if (ubo)
+        {
+            ubo->m_BaseUniformBuffer.m_BoundBinding = binding;
+            ubo->m_BaseUniformBuffer.m_BoundSet     = set;
+        }
 
         context->m_CurrentUniformBuffers[set][binding] = ubo;
     }
 
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static HUniformBuffer OpenGLGetBoundUniformBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        return (HUniformBuffer) context->m_CurrentUniformBuffers[set][binding];
+    }
+#endif
+
     static void OpenGLDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
     {
+        OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
 
         OpenGLDisableUniformBuffer(_context, uniform_buffer);
+        GLuint handle = GetGLHandle(context, ubo->m_Id);
+        glDeleteBuffersARB(1, &handle);
+        CleanupGLHandle(context, ubo->m_Id);
         delete ubo;
     }
 
@@ -2385,18 +2460,32 @@ static void LogFrameBufferError(GLenum status)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER)
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* storage_buffer = new OpenGLStorageBuffer();
-        storage_buffer->m_BaseStorageBuffer.m_Size = size;
-        storage_buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
-
         GLuint handle = 0;
+        OpenGLClearGLError();
         glGenBuffersARB(1, &handle);
-        storage_buffer->m_Id = AddNewGLHandle(context, handle);
+        if (handle)
+        {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
 
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, handle);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, size, data, GetOpenGLBufferUsage(buffer_usage));
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        CHECK_GL_ERROR;
+        GLenum error = glGetError();
+        if (!handle || error != GL_NO_ERROR)
+        {
+            dmLogOnceWarning("Failed to allocate OpenGL storage buffer (%u bytes): %s.",
+                             size, handle ? GetGLErrorLiteral(error) : "no buffer handle");
+            if (handle)
+            {
+                glDeleteBuffersARB(1, &handle);
+            }
+
+            return 0;
+        }
+
+        OpenGLBuffer* storage_buffer = new OpenGLBuffer();
+        storage_buffer->m_Base.m_Size = size;
+        storage_buffer->m_Id = AddNewGLHandle(context, handle);
         return (HStorageBuffer) storage_buffer;
     #else
         (void) _context;
@@ -2410,7 +2499,7 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLDisableStorageBuffer(HContext _context, HStorageBuffer storage_buffer)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
+        OpenGLBuffer* buffer = (OpenGLBuffer*) storage_buffer;
         for (uint32_t set = 0; set < MAX_SET_COUNT; ++set)
         {
             for (uint32_t binding = 0; binding < MAX_BINDINGS_PER_SET_COUNT; ++binding)
@@ -2431,7 +2520,7 @@ static void LogFrameBufferError(GLenum status)
         }
 
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
+        OpenGLBuffer* buffer = (OpenGLBuffer*) storage_buffer;
         OpenGLDisableStorageBuffer(_context, storage_buffer);
 
         GLuint handle = GetGLHandle(context, buffer->m_Id);
@@ -2444,9 +2533,8 @@ static void LogFrameBufferError(GLenum status)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        buffer->m_BaseStorageBuffer.m_Size = size;
-        buffer->m_BaseStorageBuffer.m_Usage = buffer_usage;
+        OpenGLBuffer* buffer = (OpenGLBuffer*) storage_buffer;
+        buffer->m_Base.m_Size = size;
 
         if (context->m_StorageBufferUpdateBarrierPending)
         {
@@ -2471,8 +2559,8 @@ static void LogFrameBufferError(GLenum status)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
         OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        assert(offset + size <= buffer->m_BaseStorageBuffer.m_Size);
+        OpenGLBuffer* buffer = (OpenGLBuffer*) storage_buffer;
+        assert(offset + size <= buffer->m_Base.m_Size);
 
         if (context->m_StorageBufferUpdateBarrierPending)
         {
@@ -2495,16 +2583,31 @@ static void LogFrameBufferError(GLenum status)
 
     static uint32_t OpenGLGetStorageBufferSize(HContext, HStorageBuffer storage_buffer)
     {
-        OpenGLStorageBuffer* buffer = (OpenGLStorageBuffer*) storage_buffer;
-        return buffer ? buffer->m_BaseStorageBuffer.m_Size : 0;
+        OpenGLBuffer* buffer = (OpenGLBuffer*) storage_buffer;
+        return buffer ? buffer->m_Base.m_Size : 0;
     }
 
     static void OpenGLEnableStorageBuffer(HContext _context, HStorageBuffer storage_buffer, uint32_t binding, uint32_t set)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         assert(set < MAX_SET_COUNT && binding < MAX_BINDINGS_PER_SET_COUNT);
-        context->m_CurrentStorageBuffers[set][binding] = (OpenGLStorageBuffer*) storage_buffer;
+        context->m_CurrentStorageBuffers[set][binding] = (OpenGLBuffer*) storage_buffer;
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static HStorageBuffer OpenGLGetBoundStorageBuffer(HContext _context, uint32_t set, uint32_t binding)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        return (HStorageBuffer) context->m_CurrentStorageBuffers[set][binding];
+    }
+
+    static HVertexBuffer OpenGLGetStorageBufferVertexView(HContext, HStorageBuffer buffer)
+    {
+        // GL buffer objects have no fixed target. The storage buffer owns the
+        // allocation even when the vertex declaration binds it as GL_ARRAY_BUFFER.
+        return (HVertexBuffer) buffer;
+    }
+#endif
 
     static HVertexBuffer OpenGLNewVertexBuffer(HContext _context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
@@ -2649,13 +2752,6 @@ static void LogFrameBufferError(GLenum status)
         return 0;
     }
 
-    static HVertexDeclaration OpenGLNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
-    {
-        HVertexDeclaration vd = NewVertexDeclaration(_context, stream_declaration);
-        vd->m_Stride = stride;
-        return vd;
-    }
-
     static HVertexDeclaration OpenGLNewVertexDeclaration(HContext _context, HVertexStreamDeclaration stream_declaration)
     {
         VertexDeclaration* vd = new VertexDeclaration;
@@ -2679,6 +2775,13 @@ static void LogFrameBufferError(GLenum status)
         }
         vd->m_StreamCount = stream_count;
         vd->m_StepFunction = stream_declaration->m_StepFunction;
+        return vd;
+    }
+
+    static HVertexDeclaration OpenGLNewVertexDeclarationStride(HContext _context, HVertexStreamDeclaration stream_declaration, uint32_t stride)
+    {
+        HVertexDeclaration vd = OpenGLNewVertexDeclaration(_context, stream_declaration);
+        vd->m_Stride = stride;
         return vd;
     }
 
@@ -3156,7 +3259,7 @@ static void LogFrameBufferError(GLenum status)
             for (uint32_t i = 0; i < program->m_BaseProgram.m_ShaderMeta.m_StorageBuffers.Size(); ++i)
             {
                 const ShaderResourceBinding& resource = program->m_BaseProgram.m_ShaderMeta.m_StorageBuffers[i];
-                OpenGLStorageBuffer* buffer = context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding];
+                OpenGLBuffer* buffer = context->m_CurrentStorageBuffers[resource.m_Set][resource.m_Binding];
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, program->m_StorageBufferBindings[i], buffer ? GetGLHandle(context, buffer->m_Id) : 0);
                 CHECK_GL_ERROR;
             }
@@ -3263,10 +3366,12 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
-    static void OpenGLStorageBufferBarrier(OpenGLContext* context)
+    static void OpenGLStorageBufferBarrier(OpenGLContext* context, bool indirect)
     {
     #if defined(GL_SHADER_STORAGE_BUFFER) && defined(DM_HAVE_OPENGL_COMPUTE_SUPPORT)
-        if (context->m_StorageBufferSupport && !context->m_CurrentProgram->m_BaseProgram.m_ShaderMeta.m_StorageBuffers.Empty())
+        // Indirect draws also read storage buffers as arguments and vertex data,
+        // even when the draw shader itself declares no storage buffers.
+        if (indirect || (context->m_StorageBufferSupport && !context->m_CurrentProgram->m_BaseProgram.m_ShaderMeta.m_StorageBuffers.Empty()))
         {
             // Order readonly draws before later shader writes too. A barrier
             // after the writer cannot protect reads from an earlier draw.
@@ -3277,6 +3382,7 @@ static void LogFrameBufferError(GLenum status)
         }
     #else
         (void) context;
+        (void) indirect;
     #endif
     }
 
@@ -3304,8 +3410,29 @@ static void LogFrameBufferError(GLenum status)
             glDrawElements(GetOpenGLPrimitiveType(prim_type), count, GetOpenGLType(type), (GLvoid*)(uintptr_t) first);
             CHECK_GL_ERROR
         }
-        OpenGLStorageBufferBarrier(context);
+        OpenGLStorageBufferBarrier(context, false);
     }
+
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+    static void OpenGLDrawElementsIndirect(HContext _context, PrimitiveType prim_type, Type type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+    {
+        DM_PROFILE(__FUNCTION__);
+        DM_PROPERTY_ADD_U32(rmtp_DrawCalls, 1);
+        OpenGLContext* context = (OpenGLContext*) _context;
+        OpenGLBuffer* index_buffer = (OpenGLBuffer*) indices;
+        OpenGLBuffer* argument_buffer = (OpenGLBuffer*) arguments;
+        DrawSetup(context);
+
+        glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER, GetGLHandle(context, index_buffer->m_Id));
+        glBindBufferARB(GL_DRAW_INDIRECT_BUFFER, GetGLHandle(context, argument_buffer->m_Id));
+        // Compaction writes both the draw arguments and the instance attributes.
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+        glDrawElementsIndirect(GetOpenGLPrimitiveType(prim_type), GetOpenGLType(type), (const void*)(uintptr_t) offset);
+        glBindBufferARB(GL_DRAW_INDIRECT_BUFFER, 0);
+        CHECK_GL_ERROR;
+        OpenGLStorageBufferBarrier(context, true);
+    }
+#endif
 
     static void OpenGLDraw(HContext _context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
@@ -3326,7 +3453,7 @@ static void LogFrameBufferError(GLenum status)
             glDrawArrays(GetOpenGLPrimitiveType(prim_type), first, count);
             CHECK_GL_ERROR
         }
-        OpenGLStorageBufferBarrier(context);
+        OpenGLStorageBufferBarrier(context, false);
     }
 
     static void OpenGLDispatchCompute(HContext _context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
@@ -4186,6 +4313,19 @@ static void LogFrameBufferError(GLenum status)
         }
 
         OpenGLContext* context = (OpenGLContext*) _context;
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+        // GLES may expose more indexed bindings than a single compute shader can use.
+        if (ddf_cp && ddf->m_Reflection.m_StorageBuffers.m_Count > (uint32_t) OpenGLGetInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS))
+        {
+            if (error_buffer && error_buffer_size)
+            {
+                dmSnPrintf(error_buffer, error_buffer_size, "Too many storage buffers for the compute shader.");
+            }
+
+            return 0;
+        }
+#endif
+
         OpenGLProgram* program = new OpenGLProgram();
 
         CreateShaderMeta(&ddf->m_Reflection, &program->m_BaseProgram);
@@ -4433,6 +4573,10 @@ static void LogFrameBufferError(GLenum status)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
 
+        if (shader_type == ShaderDesc::SHADER_TYPE_COMPUTE)
+        {
+            return context->m_ComputeSupport && language == (context->m_IsShaderLanguageGles ? ShaderDesc::LANGUAGE_GLES_SM300 : ShaderDesc::LANGUAGE_GLSL_SM430);
+        }
         if (context->m_IsShaderLanguageGles) // 0 == glsl, 1 == gles
         {
             if (context->m_IsGles3Version)
@@ -4440,10 +4584,6 @@ static void LogFrameBufferError(GLenum status)
                 return language == ShaderDesc::LANGUAGE_GLES_SM300;
             }
             return language == ShaderDesc::LANGUAGE_GLES_SM100;
-        }
-        else if (shader_type == ShaderDesc::SHADER_TYPE_COMPUTE)
-        {
-            return language == ShaderDesc::LANGUAGE_GLSL_SM430;
         }
         if (language == ShaderDesc::LANGUAGE_GLSL_SM430)
             return context->m_StorageBufferSupport;
@@ -4772,6 +4912,7 @@ static void LogFrameBufferError(GLenum status)
 
                 attachment_tex->m_Base.m_Width = rt->m_Base.m_DepthStencilTextureParams.m_Width;
                 attachment_tex->m_Base.m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_AllocatedMipMapMask = 1;
                 glBindTexture(texture_target, 0);
             #ifdef GL_DEPTH_STENCIL_ATTACHMENT
                 GLenum attachments[] = { GL_DEPTH_STENCIL_ATTACHMENT };
@@ -4958,6 +5099,12 @@ static void LogFrameBufferError(GLenum status)
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
     }
 
+    static void RestoreRenderTargetFramebuffer(OpenGLContext* context)
+    {
+        OpenGLRenderTarget* rt = GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
+        glBindFramebuffer(GL_FRAMEBUFFER, rt ? GetGLHandle(context, rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId());
+    }
+
     static HRenderTarget OpenGLNewRenderTarget(HContext _context, uint32_t buffer_type_flags, const RenderTargetCreationParams params)
     {
         OpenGLContext* context        = (OpenGLContext*) _context;
@@ -5098,7 +5245,8 @@ static void LogFrameBufferError(GLenum status)
             CreateMultisampleRenderTargetAttachments(context, rt);
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
-        glBindFramebuffer(GL_FRAMEBUFFER, dmPlatform::OpenGLGetDefaultFramebufferId());
+
+        RestoreRenderTargetFramebuffer(context);
         CHECK_GL_ERROR;
 
         // Serialize slot reuse and container growth with the texture worker.
@@ -5126,6 +5274,11 @@ static void LogFrameBufferError(GLenum status)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLRenderTarget* rt = GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, render_target);
+
+        if (context->m_CurrentRenderTarget == render_target)
+        {
+            OpenGLSetRenderTarget(_context, 0, RenderTargetBindingParams());
+        }
 
         GLuint handle = GetGLHandle(context, rt->m_Id);
         glDeleteFramebuffers(1, &handle);
@@ -5181,11 +5334,6 @@ static void LogFrameBufferError(GLenum status)
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             context->m_BaseContext.m_AssetHandleContainer.Release(render_target);
-        }
-
-        if (context->m_CurrentRenderTarget == render_target)
-        {
-            context->m_CurrentRenderTarget = 0;
         }
 
         delete rt;
@@ -5278,6 +5426,7 @@ static void LogFrameBufferError(GLenum status)
         glBindFramebuffer(GL_FRAMEBUFFER, rt == NULL ? dmPlatform::OpenGLGetDefaultFramebufferId() : GetGLHandle(context, rt->m_Id));
         CHECK_GL_ERROR;
         context->m_CurrentRenderTarget = render_target;
+        context->m_BaseContext.m_OffscreenTargetBound = rt != NULL;
 
     #if __EMSCRIPTEN__
         #define DRAW_BUFFERS_FN glDrawBuffers
@@ -5371,15 +5520,7 @@ static void LogFrameBufferError(GLenum status)
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
 
-        if (context->m_CurrentRenderTarget)
-        {
-            OpenGLRenderTarget* current_rt = GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, current_rt->m_Id));
-        }
-        else
-        {
-            glBindFramebuffer(GL_FRAMEBUFFER, dmPlatform::OpenGLGetDefaultFramebufferId());
-        }
+        RestoreRenderTargetFramebuffer(context);
     }
 
     static uint32_t OpenGLGetMaxTextureSize(HContext _context)
@@ -5516,6 +5657,7 @@ static void LogFrameBufferError(GLenum status)
         }
 
         tex->m_Base.m_MipMapCount    = 0;
+        tex->m_AllocatedMipMapMask   = 0;
         tex->m_Base.m_OriginalDepth  = params.m_OriginalDepth;
         tex->m_Base.m_Format         = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&tex->m_Base.m_DataState, 0);
@@ -5531,7 +5673,7 @@ static void LogFrameBufferError(GLenum status)
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, tex, ASSET_TYPE_TEXTURE);
     }
 
-    static void DoDeleteTexture(OpenGLContext* context, HTexture texture)
+    static void DoDeleteTexture(OpenGLContext* context, HTexture texture, bool delete_gl_handles)
     {
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
@@ -5546,8 +5688,13 @@ static void LogFrameBufferError(GLenum status)
                 handles[idx] = GetGLHandle(context, tex->m_TextureIds[idx]);
                 CleanupGLHandle(context, tex->m_TextureIds[idx]);
             }
-            glDeleteTextures(tex->m_Base.m_NumTextureIds, handles);
-            CHECK_GL_ERROR;
+
+            if (delete_gl_handles)
+            {
+                glDeleteTextures(tex->m_Base.m_NumTextureIds, handles);
+                CHECK_GL_ERROR;
+            }
+
             free(handles);
             free(tex->m_TextureIds);
         }
@@ -5559,7 +5706,7 @@ static void LogFrameBufferError(GLenum status)
     static int AsyncDeleteTextureProcess(HJobContext, HJob job, void* _context, void* data)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
-        DoDeleteTexture(context, (HTexture) data);
+        DoDeleteTexture(context, (HTexture) data, true);
         return 0;
     }
 
@@ -5580,7 +5727,7 @@ static void LogFrameBufferError(GLenum status)
         }
         else
         {
-            DoDeleteTexture(context, texture);
+            DoDeleteTexture(context, texture, true);
         }
     }
 
@@ -5590,11 +5737,14 @@ static void LogFrameBufferError(GLenum status)
 
         if (force_delete)
         {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
             uint32_t size = context->m_SetTextureAsyncState.m_PostDeleteTextures.Size();
             for (uint32_t i = 0; i < size; ++i)
             {
-                DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i]);
+                DoDeleteTexture(context, context->m_SetTextureAsyncState.m_PostDeleteTextures[i], true);
             }
+
+            context->m_SetTextureAsyncState.m_PostDeleteTextures.SetSize(0);
             return;
         }
 
@@ -5618,6 +5768,7 @@ static void LogFrameBufferError(GLenum status)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         assert(texture);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         // We can only delete valid textures
         if (!IsAssetHandleValid(_context, texture))
         {
@@ -5627,6 +5778,11 @@ static void LogFrameBufferError(GLenum status)
         if(dmGraphics::GetTextureStatusFlags(_context, texture) & dmGraphics::TEXTURE_STATUS_DATA_PENDING)
         {
             PushSetTextureAsyncDeleteTexture(context->m_SetTextureAsyncState, texture);
+        }
+        else if (dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
+        {
+            // The window owns the native GL objects once its share group is torn down.
+            DoDeleteTexture(context, texture, false);
         }
         else
         {
@@ -5649,46 +5805,42 @@ static void LogFrameBufferError(GLenum status)
     }
 
     // Called on worker thread
-    static int AsyncProcessCallback(HJobContext, HJob job, void* _context, void* data)
+    static int AsyncProcessCallback(HJobContext, HJob job, void*, void*)
     {
-        OpenGLContext* context     = (OpenGLContext*) _context;
-        uint16_t param_array_index = (uint16_t) (size_t) data;
-        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
-
-        if (dmAtomicGet32(&context->m_DeleteContextRequested))
+        // CloseWindow waits for this worker before the active OpenGL context can be replaced.
+        OpenGLContext* context = g_Context;
+        OpenGLTextureUpload upload;
         {
-            return 0;
+            DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            upload = *context->m_PendingTextureUploads.Get(job);
+            context->m_PendingTextureUploads.Erase(job);
         }
 
-        // TODO: If we use multiple workers, we either need more secondary contexts,
-        //       or we need to guard this call with a mutex.
-        //       The window handle (pointer) isn't protected by a mutex either,
-        //       but it is currently not used with our GLFW version (yet) so
-        //       we don't necessarily need to guard it right now.
-        SetTexture((HContext) _context, ap.m_Texture, ap.m_Params);
+        // The auxiliary GL context stays current on the upload worker. Multiple upload workers
+        // would need one context each or a mutex around binding, using and releasing a shared context.
+        // The window handle must stay valid until the last worker releases its context.
+        SetTexture((HContext) context, upload.m_Texture, upload.m_Params);
         glFlush();
 
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, ap.m_Texture);
-        int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
-        data_state &= ~(1<<ap.m_Params.m_MipMap);
-        dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
-        return 0;
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+            OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, upload.m_Texture);
+            int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
+            data_state &= ~(1 << upload.m_Params.m_MipMap);
+            dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
+        }
+        ReleaseOpenGLContext(context);
+        return (int32_t) GetOpaqueHandle(upload.m_Texture);
     }
 
-    // Called on thread where we update (which should be the main thread)
-    static void AsyncCompleteCallback(HJobContext, HJob job, JobSystemStatus status, void* _context, void* data, int result)
+    // The job carries the callback, user data and 32-bit opaque texture ID through graphics teardown.
+    static void AsyncCompleteCallback(HJobContext, HJob, JobSystemStatus status, void* callback, void* user_data, int result)
     {
-        OpenGLContext* context     = (OpenGLContext*) _context;
-        uint16_t param_array_index = (uint16_t) (size_t) data;
-        SetTextureAsyncParams ap   = GetSetTextureAsyncParams(context->m_SetTextureAsyncState, param_array_index);
-
-        if (ap.m_Callback)
+        if (status == JOBSYSTEM_STATUS_FINISHED)
         {
-            ap.m_Callback(ap.m_Texture, ap.m_UserData);
+            SetTextureAsyncCallback on_uploaded = (SetTextureAsyncCallback) callback;
+            on_uploaded(MakeAssetHandle((HOpaqueHandle) result, ASSET_TYPE_TEXTURE), user_data);
         }
-
-        ReturnSetTextureAsyncIndex(context->m_SetTextureAsyncState, param_array_index);
     }
 
     static void OpenGLSetTextureAsync(HContext _context, HTexture texture, const TextureParams& params, SetTextureAsyncCallback callback, void* user_data)
@@ -5697,26 +5849,45 @@ static void LogFrameBufferError(GLenum status)
         if (context->m_AsyncProcessingSupport)
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-            OpenGLTexture* tex         = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-            tex->m_Base.m_DataState          |= 1<<params.m_MipMap;
-            uint16_t param_array_index = PushSetTextureAsyncState(context->m_SetTextureAsyncState, texture, params, callback, user_data);
+            if (!dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
+            {
+                OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+                int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);
+                dmAtomicStore32(&tex->m_Base.m_DataState, data_state | (1 << params.m_MipMap));
+                Job job = {};
+                job.m_Process = AsyncProcessCallback;
+                job.m_Callback = callback ? AsyncCompleteCallback : 0;
+                job.m_Context = (void*) callback;
+                job.m_Data = user_data;
+                HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
+                if (context->m_PendingTextureUploads.Full())
+                {
+                    context->m_PendingTextureUploads.OffsetCapacity(64);
+                }
 
-            Job job = {0};
-            job.m_Process = AsyncProcessCallback;
-            job.m_Callback = AsyncCompleteCallback;
-            job.m_Context = (void*) context;
-            job.m_Data = (void*) (uintptr_t) param_array_index;
+                OpenGLTextureUpload upload;
+                upload.m_Texture = texture;
+                upload.m_Params = params;
+                context->m_PendingTextureUploads.Put(hjob, upload);
+                dmAtomicIncrement32(&context->m_References);
+                if (JobSystemPushJob(context->m_JobContext, hjob) == JOBSYSTEM_RESULT_OK)
+                {
+                    return;
+                }
 
-            HJob hjob = JobSystemCreateJob(context->m_JobContext, &job);
-            JobSystemPushJob(g_Context->m_JobContext, hjob);
+                dmAtomicDecrement32(&context->m_References);
+                context->m_PendingTextureUploads.Erase(hjob);
+                dmAtomicStore32(&tex->m_Base.m_DataState, data_state);
+            }
         }
-        else
+        else if (!dmAtomicLoadAcquire32(&context->m_DeleteContextRequested))
         {
             SetTexture(_context, texture, params);
-            if (callback)
-            {
-                callback(texture, user_data);
-            }
+        }
+
+        if (callback)
+        {
+            callback(texture, user_data);
         }
     }
 
@@ -5737,6 +5908,14 @@ static void LogFrameBufferError(GLenum status)
         *out_handle = GetGLHandlePointer(g_Context, tex->m_TextureIds[0]);
 
         return HANDLE_RESULT_OK;
+    }
+
+    static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
+    {
+        OpenGLContext* context = (OpenGLContext*)_context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
     }
 
     static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
@@ -5793,6 +5972,12 @@ static void LogFrameBufferError(GLenum status)
         {
             if (params.m_MipMap == 0)
             {
+                // Old higher levels may no longer match the new base dimensions.
+                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height)
+                {
+                    tex->m_AllocatedMipMapMask = 0;
+                }
+
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
@@ -6025,6 +6210,11 @@ static void LogFrameBufferError(GLenum status)
             // Restore to default
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             CHECK_GL_ERROR;
+        }
+
+        if (!params.m_SubUpdate && params.m_MipMap < 16)
+        {
+            tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
     }
 
@@ -6350,6 +6540,12 @@ static void LogFrameBufferError(GLenum status)
     {
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, OpenGL);
+#ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundUniformBuffer);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundStorageBuffer);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetStorageBufferVertexView);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, DrawElementsIndirect);
+#endif
         return fn_table;
     }
 }

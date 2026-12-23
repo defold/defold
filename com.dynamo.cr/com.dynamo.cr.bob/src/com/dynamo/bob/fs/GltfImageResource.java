@@ -36,8 +36,8 @@ public class GltfImageResource extends GltfResource {
     private int height = -1;
 
     GltfImageResource(IFileSystem fileSystem, IResource sourceResource, String path, int index, String name,
-                      String uri, String mimeType, String sourceKind, byte[] content,
-                      List<GltfContainer.TextureMetadata> textures) {
+            String uri, String mimeType, String sourceKind, byte[] content,
+            List<GltfContainer.TextureMetadata> textures) {
         super(fileSystem, sourceResource, path, Kind.IMAGE, index, name, content);
         this.uri = uri;
         this.mimeType = mimeType;

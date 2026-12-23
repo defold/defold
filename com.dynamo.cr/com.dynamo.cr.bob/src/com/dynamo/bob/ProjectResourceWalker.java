@@ -89,9 +89,9 @@ class ProjectResourceWalker {
         final String normalizedPath = path;
         // Filter the cached list in parallel, collect safely, then add to result.
         List<String> filteredPaths = allResourcePathsCache.parallelStream()
-                .filter(p -> (ext == null || p.endsWith(ext))
-                        && (normalizedPath == null || normalizedPath.isEmpty() || p.startsWith(normalizedPath)))
-                .toList();
+                    .filter(p -> (ext == null || p.endsWith(ext))
+                && (normalizedPath == null || normalizedPath.isEmpty() || p.startsWith(normalizedPath)))
+                    .toList();
         result.addAll(filteredPaths);
         TimeProfiler.stop();
     }

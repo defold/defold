@@ -40,6 +40,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -152,8 +153,8 @@ public class ExtenderUtil {
     }
 
     private static class DynamicResource implements IResource {
-    	private String rootDir;
-    	private String path;
+        private String rootDir;
+        private String path;
         private byte[] content;
 
         public DynamicResource(String rootDir, String path, byte[] content) {
@@ -162,24 +163,24 @@ public class ExtenderUtil {
             this.content = content;
         }
 
-    	public DynamicResource(String rootDir, String path) {
+        public DynamicResource(String rootDir, String path) {
             this(rootDir, path, new byte[0]);
         }
 
-    	@Override
-		public IResource changeExt(String ext) {
-			return null;
-		}
+        @Override
+        public IResource changeExt(String ext) {
+            return null;
+        }
 
-		@Override
-		public byte[] getContent() throws IOException {
-			return content;
-		}
+        @Override
+        public byte[] getContent() throws IOException {
+            return content;
+        }
 
-		@Override
-		public void setContent(byte[] content) throws IOException {
+        @Override
+        public void setContent(byte[] content) throws IOException {
             this.content = content;
-		}
+        }
 
         @Override
         public void appendContent(byte[] content) throws IOException {
@@ -205,53 +206,53 @@ public class ExtenderUtil {
             return sha1.digest();
         }
 
-		@Override
-		public boolean exists() {
-			return true;
-		}
+        @Override
+        public boolean exists() {
+            return true;
+        }
 
-		@Override
-		public boolean isFile() {
-			return false;
-		}
+        @Override
+        public boolean isFile() {
+            return false;
+        }
 
-		@Override
-		public String getAbsPath() {
+        @Override
+        public String getAbsPath() {
             return rootDir + "/" + path;
-		}
+        }
 
-		@Override
-		public String getPath() {
-			return path;
-		}
+        @Override
+        public String getPath() {
+            return path;
+        }
 
-		@Override
-		public void remove() {
-		}
+        @Override
+        public void remove() {
+        }
 
-		@Override
-		public IResource getResource(String name) {
-			return null;
-		}
+        @Override
+        public IResource getResource(String name) {
+            return null;
+        }
 
-		@Override
-		public IResource output() {
-			return null;
-		}
+        @Override
+        public IResource output() {
+            return null;
+        }
 
-		@Override
-		public boolean isOutput() {
-			return false;
-		}
+        @Override
+        public boolean isOutput() {
+            return false;
+        }
 
-		@Override
-		public void setContent(InputStream stream) throws IOException {
-		}
+        @Override
+        public void setContent(InputStream stream) throws IOException {
+        }
 
-		@Override
-		public long getLastModified() {
-	        return new File(rootDir).lastModified();
-		}
+        @Override
+        public long getLastModified() {
+            return new File(rootDir).lastModified();
+        }
 
         @Override
         public IResource disableCache() {
@@ -363,8 +364,8 @@ public class ExtenderUtil {
             }
         }
         return normalizedLibraries.contains("LinearMath")
-                && normalizedLibraries.contains("BulletDynamics")
-                && normalizedLibraries.contains("BulletCollision");
+            && normalizedLibraries.contains("BulletDynamics")
+            && normalizedLibraries.contains("BulletCollision");
     }
 
     @SuppressWarnings("unchecked")
@@ -414,7 +415,7 @@ public class ExtenderUtil {
 
         Map<String, Object> context = (Map<String, Object>) contextValue;
         boolean modified = false;
-        for (String key : List.of("excludeLibs", "libs", "engineLibs")) {
+        for (String key : List.of("excludeLibs", "excludeLibs_replace", "libs", "libs_replace", "engineLibs", "engineLibs_replace")) {
             Object librariesValue = context.get(key);
             if (!(librariesValue instanceof List<?>)) {
                 continue;
@@ -462,6 +463,38 @@ public class ExtenderUtil {
     }
 
     @SuppressWarnings("unchecked")
+    private static boolean migrateLinuxVulkanLibraries(Object contextValue) {
+        if (!(contextValue instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) contextValue;
+        boolean includesVulkan = false;
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?> entries) {
+                includesVulkan |= entries.contains("graphics_vulkan") || entries.contains("platform_vulkan")
+                        || entries.contains("GraphicsAdapterVulkan");
+            }
+        }
+        if (!includesVulkan) {
+            return false;
+        }
+
+        // Both libraries are now optional runtime dependencies. Keep the adapter selection
+        // and custom libraries, but remove the links added by legacy Vulkan manifests.
+        boolean modified = false;
+        for (String key : List.of("libs", "engineLibs", "dynamicLibs")) {
+            if (context.get(key) instanceof List<?> libraries) {
+                List<Object> migrated = new ArrayList<>(libraries);
+                if (migrated.removeIf(library -> "vulkan".equals(library) || "X11-xcb".equals(library))) {
+                    context.put(key, migrated);
+                    modified = true;
+                }
+            }
+        }
+        return modified;
+    }
+
+    @SuppressWarnings("unchecked")
     private static boolean migrateSimulatorGraphics(Object contextValue) {
         if (!(contextValue instanceof Map<?, ?>)) {
             return false;
@@ -486,7 +519,7 @@ public class ExtenderUtil {
     private static String recordingLibraryName(Object library) {
         String name = AppManifestMigration.WINDOWS_LIBRARY_NAMES.get(library);
         return name != null && List.of("record", "record_null", "record_script", "record_service").contains(name)
-                ? name : null;
+            ? name : null;
     }
 
     @SuppressWarnings("unchecked")
@@ -534,9 +567,9 @@ public class ExtenderUtil {
         // as do the legacy VPX toggle and its native-recorder migration.
         boolean excludesRecording = includesNullBackend || (libraries.contains("record")
                 && (!Collections.disjoint(excludedLibraries, obsolete)
-                    || libraries.contains("record_null")
-                    || libraries.contains("record_script")
-                    || (libraries.contains("record_service") && symbols.contains("EngineRecord"))));
+                || libraries.contains("record_null")
+                || libraries.contains("record_script")
+                || (libraries.contains("record_service") && symbols.contains("EngineRecord"))));
         if (!excludesRecording) {
             List<Object> remaining = new ArrayList<>(excludedLibraries);
             if (remaining.removeIf(library -> "record_null".equals(recordingLibraryName(library)))) {
@@ -547,7 +580,7 @@ public class ExtenderUtil {
         }
 
         libraries.removeAll(obsolete);
-        libraries.removeIf("record_null"::equals);
+        libraries.removeIf("record_null" ::equals);
         for (String library : List.of("record", "record_script")) {
             if (!libraries.contains(library)) {
                 libraries.add(library);
@@ -587,8 +620,79 @@ public class ExtenderUtil {
         return modified;
     }
 
-    // Migrate legacy app manifest settings before upload, even without opening
-    // the editor.
+    @SuppressWarnings("unchecked")
+    private static boolean migrateWindowsVulkanSelection(Object value) {
+        if (!(value instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) value;
+        List<Object> enabled = new ArrayList<>();
+        List<Object> excluded = new ArrayList<>();
+        for (String key : List.of("libs", "engineLibs", "symbols")) {
+            if (context.get(key) instanceof List<?>) enabled.addAll((List<?>) context.get(key));
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            if (context.get(key) instanceof List<?>) excluded.addAll((List<?>) context.get(key));
+        }
+        if (!AppManifestMigration.isLegacyWindowsVulkanSelection(enabled, excluded)) {
+            return false;
+        }
+        for (String key : List.of("excludeLibs", "excludeSymbols")) {
+            List<Object> items = new ArrayList<>();
+            if (context.get(key) instanceof List<?>) items.addAll((List<?>) context.get(key));
+            items.add(key.equals("excludeLibs") ? "graphics_dx12" : "GraphicsAdapterDX12");
+            context.put(key, items);
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migrateVorbisContext(Object value, boolean expandArchiveExclusions) {
+        if (!(value instanceof Map<?, ?>)) {
+            return false;
+        }
+        Map<String, Object> context = (Map<String, Object>) value;
+        var changes = AppManifestMigration.migrateVorbisContext(context, expandArchiveExclusions);
+        context.putAll(changes);
+        return !changes.isEmpty();
+    }
+
+    private static boolean selectsScalarVorbis(Object value) {
+        return value instanceof Map<?, ?> context && AppManifestMigration.selectsScalarVorbis(context);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean migratePlatformVorbisFilters(Map<?, ?> platforms) {
+        Map<String, Map<?, ?>> contexts = new LinkedHashMap<>();
+        for (var entry : platforms.entrySet()) {
+            if (entry.getKey() instanceof String name && entry.getValue() instanceof Map<?, ?> platform
+                    && platform.get("context") instanceof Map<?, ?> context) {
+                contexts.put(name, context);
+            }
+        }
+        boolean modified = false;
+        for (var entry : AppManifestMigration.migrateVorbisFilters(contexts).entrySet()) {
+            String name = entry.getKey();
+            Object value = platforms.containsKey(name) ? platforms.get(name) : Map.of();
+            if (!(value instanceof Map<?, ?> platform)) {
+                continue;
+            }
+            Object contextValue = platform.containsKey("context") ? platform.get("context") : Map.of();
+            if (!(contextValue instanceof Map<?, ?> context)) {
+                continue;
+            }
+            // YAML aliases can share a map between platforms with different decoder defaults.
+            Map<Object, Object> migratedContext = new LinkedHashMap<>(context);
+            migratedContext.putAll(entry.getValue());
+            Map<Object, Object> migratedPlatform = new LinkedHashMap<>(platform);
+            migratedPlatform.put("context", migratedContext);
+            ((Map<Object, Object>) platforms).put(name, migratedPlatform);
+            modified = true;
+        }
+        return modified;
+    }
+
+    // Migrate legacy app manifest settings before upload, even without opening the editor.
     private static byte[] migrateAppManifest(byte[] content) {
         Object manifestValue;
         try {
@@ -604,11 +708,18 @@ public class ExtenderUtil {
         boolean modified = addBullet3DCompatibilityExclusions(manifest.get("context"));
         modified |= migrateRecordExclusions(manifest.get("context"), null);
         Object platformsValue = manifest.get("platforms");
-        if (platformsValue instanceof Map<?, ?>) {
-            for (Map.Entry<?, ?> platform : ((Map<?, ?>) platformsValue).entrySet()) {
+        // Old archive exclusions covered the entire codec. A manifest that explicitly
+        // includes the scalar archive can exclude decoder_ogg to select just that variant.
+        boolean expandArchiveExclusions = !selectsScalarVorbis(manifest.get("context"));
+        if (platformsValue instanceof Map<?, ?> platforms) {
+            expandArchiveExclusions &= platforms.values().stream().noneMatch(value ->
+                    value instanceof Map<?, ?> platform && selectsScalarVorbis(platform.get("context")));
+            modified |= migratePlatformVorbisFilters(platforms);
+            for (Map.Entry<?, ?> platform : platforms.entrySet()) {
                 Object platformValue = platform.getValue();
                 if (platformValue instanceof Map<?, ?>) {
                     Object context = ((Map<?, ?>) platformValue).get("context");
+                    modified |= migrateVorbisContext(context, expandArchiveExclusions);
                     modified |= addBullet3DCompatibilityExclusions(context);
                     if (List.of("android", "armv7-android", "arm64-android", "x86_64-android",
                             "ios", "arm64-ios", "arm64_sim-ios", "web", "wasm-web", "wasm_pthread-web").contains(platform.getKey())) {
@@ -616,6 +727,9 @@ public class ExtenderUtil {
                     }
                     if ("arm64_sim-ios".equals(platform.getKey())) {
                         modified |= migrateSimulatorGraphics(context);
+                    }
+                    if (List.of("linux", "x86_64-linux", "arm64-linux").contains(platform.getKey())) {
+                        modified |= migrateLinuxVulkanLibraries(context);
                     }
                     if ("osx".equals(platform.getKey())
                             || "arm64-osx".equals(platform.getKey())
@@ -626,14 +740,16 @@ public class ExtenderUtil {
                             || "x86-win32".equals(platform.getKey())
                             || "x86_64-win32".equals(platform.getKey())) {
                         modified |= migrateLibraryNames(context, AppManifestMigration.WINDOWS_LIBRARY_NAMES);
+                        modified |= migrateWindowsVulkanSelection(context);
                     }
                     modified |= migrateRecordExclusions(context, platform.getKey());
                 }
             }
         }
+        modified |= migrateVorbisContext(manifest.get("context"), expandArchiveExclusions);
         return modified
-                ? new Yaml().dump(manifestValue).getBytes(StandardCharsets.UTF_8)
-                : content;
+            ? new Yaml().dump(manifestValue).getBytes(StandardCharsets.UTF_8)
+            : content;
     }
 
     private static List<ExtenderResource> listFilesRecursive(Project project, String path) {
@@ -677,7 +793,7 @@ public class ExtenderUtil {
         return trimmedExcludes;
     }
 
-    public static void mergeBundleMap(Map<String, IResource> into, Map<String, IResource> from, boolean allowOverrides) throws CompileExceptionError{
+    public static void mergeBundleMap(Map<String, IResource> into, Map<String, IResource> from, boolean allowOverrides) throws CompileExceptionError {
 
         Iterator<Map.Entry<String, IResource>> it = from.entrySet().iterator();
         while (it.hasNext()) {
@@ -740,7 +856,7 @@ public class ExtenderUtil {
         for (String p : paths) {
             File f = new File(p);
             if (f.getName().equals(ExtenderClient.extensionFilename)) {
-                folders.add( f.getParent() );
+                folders.add(f.getParent());
             }
         }
         return folders;
@@ -754,6 +870,7 @@ public class ExtenderUtil {
         List<File> files = listFilesRecursive(buildDir, JAR_RE);
         return files;
     }
+
     private static boolean hasPropertyResource(Project project, BobProjectProperties projectProperties, String section, String key) {
         String path = projectProperties.getStringValue(section, key, "");
         if (!path.isEmpty()) {
@@ -812,16 +929,16 @@ public class ExtenderUtil {
      * {@link #getProjectResource} can report the invalid path.
      */
     public static boolean hasNativeExtensions(Project project, Platform platform) {
-        return hasNativeExtensions(project) ||
-               (isAndroidPlatform(platform) &&
-                !project.getProjectProperties().getStringValue("android", "r8_keep_rules", "").isEmpty());
+        return hasNativeExtensions(project)
+            || (isAndroidPlatform(platform)
+            && !project.getProjectProperties().getStringValue("android", "r8_keep_rules", "").isEmpty());
     }
 
     private static IResource getProjectResource(Project project, String section, String key) throws CompileExceptionError, IOException {
         IResource resource = project.getResource(section, key, false);
         if (resource != null && !resource.exists()) {
             IResource projectResource = project.getGameProjectResource();
-            String path               = project.getProjectProperties().getStringValue(section, key);
+            String path = project.getProjectProperties().getStringValue(section, key);
             throw new CompileExceptionError(projectResource, 0, String.format("No such resource: %s.%s: %s", section, key, path));
         }
         return resource;
@@ -842,10 +959,10 @@ public class ExtenderUtil {
         {
             IResource resource = getProjectResource(project, "native_extension", "app_manifest");
             if (resource == null) {
-                 resource = new DynamicResource(project.getRootDirectory(), appManifestPath);
+                resource = new DynamicResource(project.getRootDirectory(), appManifestPath);
             }
 
-            sources.add( new FSAppManifestResource(resource, project.getRootDirectory(), appManifestPath, appmanifestOptions ));
+            sources.add(new FSAppManifestResource(resource, project.getRootDirectory(), appManifestPath, appmanifestOptions));
         }
         // Find R8 keep rules if specified. The selected resource is the complete
         // project-level configuration, just like a custom Android manifest.
@@ -856,14 +973,13 @@ public class ExtenderUtil {
             }
         }
 
-        // For iOS and macOS only: Add the project privacy manifest 
+        // For iOS and macOS only: Add the project privacy manifest
         if (platform == Platform.Arm64Ios || platform == Platform.Arm64IosSim) {
             IResource resource = getProjectResource(project, "ios", "privacymanifest");
             if (resource != null) {
                 sources.add(new FSAliasResource(resource, project.getRootDirectory(), privacyManifestPath));
             }
-        }
-        else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
+        } else if (platform == Platform.Arm64MacOS || platform == Platform.X86_64MacOS) {
             IResource resource = getProjectResource(project, "osx", "privacymanifest");
             if (resource != null) {
                 sources.add(new FSAliasResource(resource, project.getRootDirectory(), privacyManifestPath));
@@ -878,17 +994,17 @@ public class ExtenderUtil {
                 throw new CompileExceptionError(resource, 1, "Resource doesn't exist!");
             }
 
-            sources.add( new FSExtenderResource( resource ) );
-            sources.addAll( listFilesRecursive( project, extension + "/include/" ) );
-            sources.addAll( listFilesRecursive( project, extension + "/src/") );
-            sources.addAll( listFilesRecursive( project, extension + "/commonsrc/") );
-            sources.addAll( listFilesRecursive( project, extension + "/pluginsrc/") );
+            sources.add(new FSExtenderResource(resource));
+            sources.addAll(listFilesRecursive(project, extension + "/include/"));
+            sources.addAll(listFilesRecursive(project, extension + "/src/"));
+            sources.addAll(listFilesRecursive(project, extension + "/commonsrc/"));
+            sources.addAll(listFilesRecursive(project, extension + "/pluginsrc/"));
 
             // Get "lib" and "manifest" folders; branches of into sub folders such as "common" and platform specifics
             for (String platformAlt : platformFolderAlternatives) {
-                sources.addAll( listFilesRecursive( project, extension + "/lib/" + platformAlt + "/") );
-                sources.addAll( listFilesRecursive( project, extension + "/manifests/" + platformAlt + "/") );
-                sources.addAll( listFilesRecursive( project, extension + "/res/" + platformAlt + "/") );
+                sources.addAll(listFilesRecursive(project, extension + "/lib/" + platformAlt + "/"));
+                sources.addAll(listFilesRecursive(project, extension + "/manifests/" + platformAlt + "/"));
+                sources.addAll(listFilesRecursive(project, extension + "/res/" + platformAlt + "/"));
             }
         }
 
@@ -909,12 +1025,12 @@ public class ExtenderUtil {
                 svalue = new StringBuilder((String) value);
             } else if (value instanceof List) {
                 svalue = new StringBuilder("[");
-                List<Object> l = (List<Object>)value;
+                List<Object> l = (List<Object>) value;
                 int length = l.size();
                 for (int i = 0; i < length; ++i) {
-                    String vv = (String)l.get(i);
+                    String vv = (String) l.get(i);
                     svalue.append("'").append(vv).append("'");
-                    if (i < length-1) {
+                    if (i < length - 1) {
                         svalue.append(", ");
                     }
                 }
@@ -926,22 +1042,22 @@ public class ExtenderUtil {
     }
 
     public static List<ExtenderResource> getLibrarySources(Project project, Platform platform,
-                                                        Map<String, String> appmanifestOptions,
-                                                        Map<String, Object> compilerOptions,
-                                                        String libraryName,
-                                                        List<String> sourceDirs) throws CompileExceptionError, IOException {
+            Map<String, String> appmanifestOptions,
+            Map<String, Object> compilerOptions,
+            String libraryName,
+            List<String> sourceDirs) throws CompileExceptionError, IOException {
         List<ExtenderResource> sources = new ArrayList<>();
 
         String rootDirectory = project.getRootDirectory();
 
         // Find app manifest if there is one
         {
-            IResource resource = getProjectResource(project,  "native_extension", "app_manifest");
+            IResource resource = getProjectResource(project, "native_extension", "app_manifest");
             if (resource == null) {
-                 resource = new DynamicResource(rootDirectory, appManifestPath);
+                resource = new DynamicResource(rootDirectory, appManifestPath);
             }
 
-            sources.add( new FSAppManifestResource(resource, rootDirectory, appManifestPath, appmanifestOptions ));
+            sources.add(new FSAppManifestResource(resource, rootDirectory, appManifestPath, appmanifestOptions));
         }
 
         String manifestContent = ExtenderUtil.createExtensionManifest(libraryName, platform, compilerOptions);
@@ -1013,12 +1129,12 @@ public class ExtenderUtil {
         List<String> extensionFolders = getExtensionFolders(project);
         for (String extension : extensionFolders) {
             for (String platformAlt : platformFolderAlternatives) {
-                List<ExtenderResource> files = listFilesRecursive( project, extension + "/manifests/" + platformAlt + "/");
+                List<ExtenderResource> files = listFilesRecursive(project, extension + "/manifests/" + platformAlt + "/");
                 for (ExtenderResource r : files) {
                     if (!(r instanceof FSExtenderResource))
                         continue;
-                    File f = new File(((FSExtenderResource)r).getAbsPath());
-                    out.add( ((FSExtenderResource)r).getResource() );
+                    File f = new File(((FSExtenderResource) r).getAbsPath());
+                    out.add(((FSExtenderResource) r).getResource());
                 }
             }
         }
@@ -1060,6 +1176,7 @@ public class ExtenderUtil {
 
         return resources;
     }
+
     private static String[] getBundleResourcePaths(Project project) {
         return project.getProjectProperties().getStringArrayValue("project", "bundle_resources", new String[0]);
     }
@@ -1129,7 +1246,7 @@ public class ExtenderUtil {
 
     public static boolean matchesAndroidAssetDirectoryName(String name) {
         // For the list of reserved names, see Table 1: https://developer.android.com/guide/topics/resources/providing-resources
-        String[] assetDirs = new String[]{"values", "xml", "layout", "animator", "anim", "color", "drawable", "mipmap", "menu", "raw", "font"};
+        String[] assetDirs = new String[] {"values", "xml", "layout", "animator", "anim", "color", "drawable", "mipmap", "menu", "raw", "font"};
         for (String reserved : assetDirs) {
             if (name.startsWith(reserved)) {
                 return true;
@@ -1161,7 +1278,7 @@ public class ExtenderUtil {
             byte[] sha1_src = src.sha1();
             byte[] sha1_tgt = FileUtil.calculateSha1(tgt);
             return Arrays.equals(sha1_src, sha1_tgt);
-        } catch(Exception e) {
+        } catch (Exception e) {
             return false;
         }
     }
@@ -1191,8 +1308,8 @@ public class ExtenderUtil {
     private static boolean isPluginZip(String resourcePath) {
         Platform hostPlatform = Platform.getHostPlatform();
         return resourcePath.endsWith("plugins/common.zip")
-                || resourcePath.endsWith("plugins/" + hostPlatform.getPair() + ".zip")
-                || resourcePath.endsWith("plugins/" + hostPlatform.getOs() + ".zip");
+            || resourcePath.endsWith("plugins/" + hostPlatform.getPair() + ".zip")
+            || resourcePath.endsWith("plugins/" + hostPlatform.getOs() + ".zip");
     }
 
     private static int getPluginZipSpecificity(String resourcePath) {
@@ -1313,7 +1430,6 @@ public class ExtenderUtil {
                     Map<String, IResource> projectBundleResources = ExtenderUtil.collectResources(project, platformPath, bundleExcludeList);
                     projectBundleResources = ExtenderUtil.prependResourcePaths(projectBundleResources, extension);
                     mergeBundleMap(androidResources, projectBundleResources, false);
-
                 } else {
                     List<String> subdirs = new ArrayList<>();
                     project.findResourceDirs(platformPath, subdirs);
@@ -1391,7 +1507,7 @@ public class ExtenderUtil {
         for (ExtenderResource r : source) {
             if (r.getPath().equals(path)) {
                 if (r instanceof ExtenderUtil.FSExtenderResource) {
-                    ExtenderUtil.FSExtenderResource fsr = (ExtenderUtil.FSExtenderResource)r;
+                    ExtenderUtil.FSExtenderResource fsr = (ExtenderUtil.FSExtenderResource) r;
                     return fsr.getResource();
                 } else {
                     // It was a generated file (e.g. R.java) which doesn't exist in the project
@@ -1402,9 +1518,9 @@ public class ExtenderUtil {
         return null;
     }
 
-    private static int countLines(String str){
-       String[] lines = str.split("\r\n|\r|\n");
-       return lines.length;
+    private static int countLines(String str) {
+        String[] lines = str.split("\r\n|\r|\n");
+        return lines.length;
     }
 
     public static Map<String, Object> readYaml(IResource resource) throws IOException {
@@ -1416,7 +1532,7 @@ public class ExtenderUtil {
 
         try {
             return new Yaml().load(yaml);
-        } catch(YAMLException e) {
+        } catch (YAMLException e) {
             throw new IOException(String.format("%s:1: error: %s", resource.getAbsPath(), e));
         }
     }
@@ -1425,7 +1541,7 @@ public class ExtenderUtil {
         if (!(l instanceof List)) {
             return false;
         }
-        List<Object> list = (List<Object>)l;
+        List<Object> list = (List<Object>) l;
         for (Object o : list) {
             if (!(o instanceof String)) {
                 return false;
@@ -1445,9 +1561,9 @@ public class ExtenderUtil {
     }
 
     /* Merges a and b
-    Lists are merged: a + b = [*a, *b]
-    Strings are not allowed, they will throw an error
-    */
+       Lists are merged: a + b = [*a, *b]
+       Strings are not allowed, they will throw an error
+     */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> mergeManifestContext(Map<String, Object> a, Map<String, Object> b) throws RuntimeException {
         Map<String, Object> merged = new HashMap<String, Object>();
@@ -1467,14 +1583,14 @@ public class ExtenderUtil {
             }
 
             if (isListOfStrings(objA)) {
-                List<String> listA = (List<String>)objA;
-                List<String> listB = (List<String>)objB;
+                List<String> listA = (List<String>) objA;
+                List<String> listB = (List<String>) objB;
                 List<String> list = new ArrayList<String>();
                 list.addAll(listA);
                 list.addAll(listB);
                 merged.put(key, list);
             } else if (isMap(objA)) {
-                Map<String, Object> mergedChildren = ExtenderUtil.mergeManifestContext((Map<String, Object>)objA, (Map<String, Object>)objB);
+                Map<String, Object> mergedChildren = ExtenderUtil.mergeManifestContext((Map<String, Object>) objA, (Map<String, Object>) objB);
                 merged.put(key, mergedChildren);
             } else {
                 throw new RuntimeException(String.format("Unsupported value types: '%s' != '%s' for values '%s' and '%s'", objA.getClass(), objB.getClass(), objA, objB));
@@ -1484,11 +1600,11 @@ public class ExtenderUtil {
     }
 
     /*
-    Reads all extension manifests and merges the platform context + children.
-    An example of a manifest:
+       Reads all extension manifests and merges the platform context + children.
+       An example of a manifest:
 
-    name: foo
-    platforms:
+       name: foo
+       platforms:
         armv7-android:
             context:
                 ...
@@ -1497,8 +1613,8 @@ public class ExtenderUtil {
             ...
 
 
-    In this case the values _under_ 'armv7-android' will be returned.
-    */
+       In this case the values _under_ 'armv7-android' will be returned.
+     */
 
     public static Map<String, Object> getPlatformSettingsFromExtensions(Project project, String platform) throws CompileExceptionError {
         List<String> folders = ExtenderUtil.getExtensionFolders(project);

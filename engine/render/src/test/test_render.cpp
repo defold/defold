@@ -298,6 +298,26 @@ TEST(RenderContext, ThreadedExecutionRequiresExecutor)
     ASSERT_EQ((dmRender::HRenderContext)0, dmRender::NewRenderContext(0, params));
 }
 
+// Out-of-range project settings fall back to eight bands before creating font maps.
+TEST_F(dmRenderTest, VectorFontBandCountValidation)
+{
+    dmRender::RenderContextParams params;
+    ASSERT_EQ(8u, params.m_VectorFontBands);
+    params.m_ScriptContext = m_ScriptContext;
+    params.m_MaxCharacters = 6;
+    params.m_MaxBatches = 1;
+    const uint32_t values[] = { 1, 8, 16, 32, 0, 33 };
+    const uint32_t expected[] = { 1, 8, 16, 32, 8, 8 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        dmRender::DeleteRenderContext(m_Context, 0);
+        params.m_VectorFontBands = values[i];
+        m_Context = dmRender::NewRenderContext(m_GraphicsContext, params);
+        ASSERT_NE((dmRender::HRenderContext)0, m_Context);
+        EXPECT_EQ(expected[i], m_Context->m_VectorFontBands);
+    }
+}
+
 // Effects stay immutable within a frame, grow when pinned, and reuse unpinned rows later.
 TEST_F(dmRenderTest, FontEffectCachePinsRecordsUntilNextFrame)
 {
@@ -470,6 +490,232 @@ TEST_F(dmRenderTest, TestRenderCameraEffectiveAspectRatio)
 
     effective_aspect_ratio = dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera);
     ASSERT_NEAR(5.0f, effective_aspect_ratio, EPSILON); // Should use stored value now
+
+    dmRender::DeleteRenderCamera(m_Context, camera);
+}
+
+// Cameras created before the first valid window size use project geometry and defer later projection changes.
+TEST_F(dmRenderTest, ZeroSizeInitialRenderCamera)
+{
+    dmGraphics::TestSetContextSize(m_GraphicsContext, 640, 480);
+    dmRender::DeleteRenderContext(m_Context, 0);
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmRender::RenderContextParams params;
+    params.m_ScriptContext = m_ScriptContext;
+    m_Context = dmRender::NewRenderContext(m_GraphicsContext, params);
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 0, 0);
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        ASSERT_NEAR(640.0f / 480.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+        Matrix4 actual;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        Matrix4 expected = mode == 0 ? Matrix4::perspective(data.m_Fov, 640.0f / 480.0f, data.m_NearZ, data.m_FarZ) :
+                           Matrix4::orthographic(-320.0f, 320.0f, -240.0f, 240.0f, data.m_NearZ, data.m_FarZ);
+        for (uint32_t row = 0; row < 4; ++row)
+        {
+            for (uint32_t col = 0; col < 4; ++col)
+            {
+                ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+            }
+        }
+
+        Vector3 world, screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, Vector3(1, 2, -10), &screen));
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, screen.getX(), screen.getY(), screen.getZ(), &world));
+        ASSERT_NEAR(1.0f, world.getX(), 0.0001f);
+        ASSERT_NEAR(2.0f, world.getY(), 0.0001f);
+        ASSERT_NEAR(-10.0f, world.getZ(), 0.0001f);
+        data.m_Fov = M_PI / 3.0f;
+        data.m_OrthographicZoom = 2.0f;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        ASSERT_EQ(expected.getElem(1, 1), actual.getElem(1, 1));
+        dmPlatform::SetWindowSize(m_Window, 640, 480);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+        ASSERT_NE(expected.getElem(1, 1), actual.getElem(1, 1));
+        dmRender::DeleteRenderCamera(m_Context, camera);
+    }
+}
+
+// Window history survives camera deletion and resizes without cameras, so cameras created while minimized can convert coordinates.
+TEST_F(dmRenderTest, ZeroSizeNewRenderCamera)
+{
+    const uint32_t sizes[][2] = { { 0, 0 }, { 1024, 0 }, { 0, 576 } };
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 1024, 576);
+        dmRender::SetCameraWindowSize(m_Context, 1024, 576);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 expected;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &expected);
+        Vector3 world(1.0f, 2.0f, -10.0f);
+        Vector3 screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &screen));
+        dmRender::DeleteRenderCamera(m_Context, camera);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            dmPlatform::SetWindowSize(m_Window, sizes[i][0], sizes[i][1]);
+            dmRender::SetCameraWindowSize(m_Context, sizes[i][0], sizes[i][1]);
+            camera = dmRender::NewRenderCamera(m_Context);
+            dmRender::SetRenderCameraData(m_Context, camera, &data);
+            dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+            ASSERT_NEAR(1024.0f / 576.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+            Matrix4 actual;
+            dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+            for (uint32_t row = 0; row < 4; ++row)
+            {
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    ASSERT_EQ(expected.getElem(row, col), actual.getElem(row, col));
+                }
+            }
+
+            Vector3 actual_screen, actual_world;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &actual_screen));
+            ASSERT_NEAR(screen.getX(), actual_screen.getX(), EPSILON);
+            ASSERT_NEAR(screen.getY(), actual_screen.getY(), EPSILON);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, actual_screen.getX(), actual_screen.getY(), actual_screen.getZ(), &actual_world));
+            ASSERT_NEAR(world.getX(), actual_world.getX(), 0.0001f);
+            ASSERT_NEAR(world.getY(), actual_world.getY(), 0.0001f);
+            ASSERT_NEAR(world.getZ(), actual_world.getZ(), 0.0001f);
+            dmRender::DeleteRenderCamera(m_Context, camera);
+        }
+    }
+}
+
+// Zero-size viewports retain projections and coordinate geometry while transforms and valid-size recovery continue.
+TEST_F(dmRenderTest, ZeroSizeRenderCamera)
+{
+    dmGraphics::TestSetContextSize(m_GraphicsContext, 20, 10);
+    const uint32_t sizes[][2] = { { 0, 0 }, { 40, 0 }, { 0, 30 } };
+    for (uint32_t mode = 0; mode < 4; ++mode)
+    {
+        dmPlatform::SetWindowSize(m_Window, 20, 10);
+        dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+        dmRender::RenderCameraData data = {};
+        data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+        data.m_AspectRatio = 1.0f;
+        data.m_AutoAspectRatio = true;
+        data.m_Fov = M_PI / 4.0f;
+        data.m_NearZ = 0.1f;
+        data.m_FarZ = 100.0f;
+        data.m_OrthographicZoom = 1.0f;
+        data.m_OrthographicProjection = mode != 0;
+        data.m_OrthographicMode = mode == 0 ? dmRender::ORTHO_MODE_FIXED : mode - 1;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+        Point3 position(0.0f, 0.0f, 0.0f);
+        Quat rotation = Quat::identity();
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 expected;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &expected);
+        float auto_zoom = dmRender::GetRenderCameraOrthographicAutoZoom(m_Context, camera);
+        Vector3 world(1.0f, 2.0f, -10.0f);
+        Vector3 screen;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &screen));
+        data.m_Fov = M_PI / 3.0f;
+        data.m_OrthographicZoom = 2.0f;
+        dmRender::SetRenderCameraData(m_Context, camera, &data);
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(sizes); ++i)
+        {
+            dmPlatform::SetWindowSize(m_Window, sizes[i][0], sizes[i][1]);
+            ASSERT_NEAR(2.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+            dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+            ASSERT_NEAR(auto_zoom, dmRender::GetRenderCameraOrthographicAutoZoom(m_Context, camera), EPSILON);
+            Matrix4 actual;
+            dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+            for (uint32_t row = 0; row < 4; ++row)
+            {
+                for (uint32_t col = 0; col < 4; ++col)
+                {
+                    ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+                }
+            }
+
+            Vector3 actual_screen, actual_world;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraWorldToScreen(m_Context, camera, world, &actual_screen));
+            ASSERT_NEAR(screen.getX(), actual_screen.getX(), EPSILON);
+            ASSERT_NEAR(screen.getY(), actual_screen.getY(), EPSILON);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::CameraScreenToWorld(m_Context, camera, actual_screen.getX(), actual_screen.getY(), actual_screen.getZ(), &actual_world));
+            ASSERT_NEAR(world.getX(), actual_world.getX(), 0.0001f);
+            ASSERT_NEAR(world.getY(), actual_world.getY(), 0.0001f);
+            ASSERT_NEAR(world.getZ(), actual_world.getZ(), 0.0001f);
+        }
+
+        position = Point3(3.0f, 4.0f, 5.0f);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 view;
+        dmRender::GetRenderCameraView(m_Context, camera, &view);
+        ASSERT_NEAR(-3.0f, view.getElem(3, 0), EPSILON);
+        ASSERT_NEAR(-4.0f, view.getElem(3, 1), EPSILON);
+        ASSERT_NEAR(-5.0f, view.getElem(3, 2), EPSILON);
+        // Even restoration to identical dimensions must apply projection changes made while invalid.
+        dmPlatform::SetWindowSize(m_Window, 20, 10);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        Matrix4 restored;
+        dmRender::GetRenderCameraProjection(m_Context, camera, &restored);
+        ASSERT_NE(expected.getElem(1, 1), restored.getElem(1, 1));
+        dmPlatform::SetWindowSize(m_Window, 30, 10);
+        dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+        ASSERT_NEAR(3.0f, dmRender::GetRenderCameraEffectiveAspectRatio(m_Context, camera), EPSILON);
+        dmRender::DeleteRenderCamera(m_Context, camera);
+    }
+}
+
+// A perspective camera with an explicit aspect ratio can update without depending on the window size.
+TEST_F(dmRenderTest, ZeroSizeManualRenderCamera)
+{
+    dmPlatform::SetWindowSize(m_Window, 0, 0);
+    dmRender::HRenderCamera camera = dmRender::NewRenderCamera(m_Context);
+    dmRender::RenderCameraData data = {};
+    data.m_Viewport = Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+    data.m_AspectRatio = 2.0f;
+    data.m_Fov = M_PI / 3.0f;
+    data.m_NearZ = 0.1f;
+    data.m_FarZ = 100.0f;
+    dmRender::SetRenderCameraData(m_Context, camera, &data);
+    Point3 position(0.0f, 0.0f, 0.0f);
+    Quat rotation = Quat::identity();
+    dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
+    Matrix4 actual;
+    dmRender::GetRenderCameraProjection(m_Context, camera, &actual);
+    Matrix4 expected = Matrix4::perspective(data.m_Fov, data.m_AspectRatio, data.m_NearZ, data.m_FarZ);
+    for (uint32_t row = 0; row < 4; ++row)
+    {
+        for (uint32_t col = 0; col < 4; ++col)
+        {
+            ASSERT_NEAR(expected.getElem(row, col), actual.getElem(row, col), EPSILON);
+        }
+    }
 
     dmRender::DeleteRenderCamera(m_Context, camera);
 }
@@ -1082,6 +1328,151 @@ TEST_F(dmRenderTest, TestEnableTextureByHash)
 
     dmGraphics::DeleteVertexBuffer(vx_buffer);
     dmGraphics::DeleteVertexDeclaration(vx_decl);
+}
+
+static const char* SPARSE_TEXTURE_SAMPLERS[] = {
+    "texture_sampler_0", "texture_sampler_1", "texture_sampler_2",
+    "texture_sampler_3", "texture_sampler_4", "scene_ao_texture"
+};
+
+static dmGraphics::HProgram MakeSparseTextureProgram(dmGraphics::HContext context, bool compute)
+{
+    const char* shader_src = "uniform sampler2D texture_sampler_0;\n"
+                             "uniform sampler2D texture_sampler_1;\n"
+                             "uniform sampler2D texture_sampler_2;\n"
+                             "uniform sampler2D texture_sampler_3;\n"
+                             "uniform sampler2D texture_sampler_4;\n"
+                             "uniform sampler2D scene_ao_texture;\n";
+    dmGraphics::ShaderDescBuilder builder;
+    if (compute)
+    {
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_COMPUTE, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM430, shader_src, strlen(shader_src));
+    }
+    else
+    {
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+        builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, shader_src, strlen(shader_src));
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+    {
+        builder.AddTexture(SPARSE_TEXTURE_SAMPLERS[i], i, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
+    }
+
+    return dmGraphics::NewProgram(context, builder.Get(), 0, 0);
+}
+
+// Keeps scene AO at sampler 5 when optional material maps are absent, including material overrides and later unbinding.
+TEST_F(dmRenderTest, TestSparseNamedTextureBindings)
+{
+    dmGraphics::HProgram program = MakeSparseTextureProgram(m_GraphicsContext, false);
+    dmRender::HMaterial materials[] = {
+        dmRender::NewMaterial(m_Context, program), dmRender::NewMaterial(m_Context, program)
+    };
+    dmhash_t tag = dmHashString64("sparse_textures");
+    for (uint32_t material = 0; material < DM_ARRAY_SIZE(materials); ++material)
+    {
+        dmRender::SetMaterialTags(materials[material], 1, &tag);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+        {
+            ASSERT_TRUE(dmRender::SetMaterialSampler(materials[material], dmHashString64(SPARSE_TEXTURE_SAMPLERS[i]), i,
+                                                     dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT,
+                                                     dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+        }
+    }
+
+    dmGraphics::HTexture material_textures[] = {
+        MakeDummyTexture(m_GraphicsContext), MakeDummyTexture(m_GraphicsContext), MakeDummyTexture(m_GraphicsContext)
+    };
+    dmRender::RenderObject object;
+    object.m_Material = materials[0];
+    object.m_VertexDeclaration = dmGraphics::NewVertexDeclaration(m_GraphicsContext, 0, 0);
+    object.m_VertexBuffer = dmGraphics::NewVertexBuffer(m_GraphicsContext, 0, 0, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    object.m_VertexCount = 1;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object));
+
+    const dmhash_t ao_sampler = dmHashString64("scene_ao_texture");
+    for (uint32_t override_material = 0; override_material < 2; ++override_material)
+    {
+        m_Context->m_Material = override_material ? materials[1] : 0;
+        for (uint32_t use_material_maps = 0; use_material_maps < 2; ++use_material_maps)
+        {
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+            {
+                object.m_Textures[i] = use_material_maps ? material_textures[i] : 0;
+            }
+
+            dmGraphics::HTexture ao_texture = MakeDummyTexture(m_GraphicsContext);
+            dmRender::SetTextureBindingByHash(m_Context, ao_sampler, ao_texture);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+            ASSERT_EQ(5, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, ao_texture, 0));
+            if (use_material_maps)
+            {
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+                {
+                    ASSERT_EQ((int32_t) i, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, material_textures[i], 0));
+                }
+            }
+
+            // Mark the texture so a stale binding in the next draw is observable.
+            dmGraphics::EnableTexture(m_GraphicsContext, 15, 0, ao_texture);
+            dmGraphics::DisableTexture(m_GraphicsContext, 15, ao_texture);
+            dmRender::SetTextureBindingByHash(m_Context, ao_sampler, 0);
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+            ASSERT_EQ(15, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, ao_texture, 0));
+            ASSERT_EQ(0u, m_Context->m_TextureBindTable.Size());
+            dmGraphics::DeleteTexture(m_GraphicsContext, ao_texture);
+        }
+    }
+
+    m_Context->m_Material = 0;
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteVertexBuffer(object.m_VertexBuffer);
+    dmGraphics::DeleteVertexDeclaration(object.m_VertexDeclaration);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(material_textures); ++i)
+    {
+        dmGraphics::DeleteTexture(m_GraphicsContext, material_textures[i]);
+    }
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(materials); ++i)
+    {
+        dmRender::DeleteMaterial(m_Context, materials[i]);
+    }
+
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// Compute dispatches preserve named sampler slots with gaps and stop using textures after unbinding.
+TEST_F(dmRenderTest, TestSparseComputeTextureBindings)
+{
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, 1 << dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER);
+    dmGraphics::HProgram program = MakeSparseTextureProgram(m_GraphicsContext, true);
+    dmRender::HComputeProgram compute_program = dmRender::NewComputeProgram(m_Context, program);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(SPARSE_TEXTURE_SAMPLERS); ++i)
+    {
+        ASSERT_TRUE(dmRender::SetComputeProgramSampler(compute_program, dmHashString64(SPARSE_TEXTURE_SAMPLERS[i]), i,
+                                                       dmGraphics::TEXTURE_WRAP_REPEAT, dmGraphics::TEXTURE_WRAP_REPEAT,
+                                                       dmGraphics::TEXTURE_FILTER_LINEAR, dmGraphics::TEXTURE_FILTER_LINEAR, 1.0f));
+    }
+
+    m_Context->m_ComputeProgram = compute_program;
+    dmGraphics::HTexture texture = MakeDummyTexture(m_GraphicsContext);
+    const dmhash_t sampler = dmHashString64("scene_ao_texture");
+    dmRender::SetTextureBindingByHash(m_Context, sampler, texture);
+    dmRender::DispatchCompute(m_Context, 1, 1, 1, 0);
+    ASSERT_EQ(5, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, texture, 0));
+
+    dmGraphics::EnableTexture(m_GraphicsContext, 15, 0, texture);
+    dmGraphics::DisableTexture(m_GraphicsContext, 15, texture);
+    dmRender::SetTextureBindingByHash(m_Context, sampler, 0);
+    dmRender::DispatchCompute(m_Context, 1, 1, 1, 0);
+    ASSERT_EQ(15, dmGraphics::TestGetTextureLastBoundUnit(m_GraphicsContext, texture, 0));
+    ASSERT_EQ(0u, m_Context->m_TextureBindTable.Size());
+
+    m_Context->m_ComputeProgram = 0;
+    dmGraphics::DeleteTexture(m_GraphicsContext, texture);
+    dmRender::DeleteComputeProgram(m_Context, compute_program);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
 }
 
 TEST_F(dmRenderTest, TestRenderObjectMaxTextureBindings)
@@ -2642,7 +3033,8 @@ static void TestDispatchOperations(const dmRender::RenderListDispatchParams& par
 
 // Verifies only dispatches with selected entries receive begin/end, including
 // predicate and frustum changes between draws for legacy and retained entries.
-// All begins must still precede interleaved batches, and all ends follow them.
+// Unmatched predicates must leave visibility untouched. All begins must still
+// precede interleaved batches, and all ends follow them.
 TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
 {
     dmGraphics::ShaderDescBuilder shader;
@@ -2684,7 +3076,9 @@ TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
         { 0,              &frustum,       { 2, 1, 0, 0 }, { 2, 1, 0, 0 } },
         { 0,              0,              { 2, 1, 1, 0 }, { 2, 1, 1, 0 } },
         { &predicates[2], 0,              { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { &predicates[2], &frustum,       { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
         { 0,              &empty_frustum, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { &predicates[0], &frustum,       { 2, 0, 0, 0 }, { 1, 0, 0, 0 } },
     };
 
     for (uint32_t retained = 0; retained < 2; ++retained)
@@ -2745,7 +3139,29 @@ TEST_F(dmRenderTest, RenderListSkipsEmptyDispatches)
             {
                 contexts[i].m_LastOperation = &last_operation;
             }
+
+            uint32_t visibility_hashes[DM_ARRAY_SIZE(items)];
+            dmRender::RenderContext* context = (dmRender::RenderContext*)m_Context;
+            if (draw.m_Predicate == &predicates[2])
+            {
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+                {
+                    uint32_t index = retained ? (uint32_t)items[i] : context->m_PersistentRenderItems.Size() + i;
+                    visibility_hashes[i] = context->m_RenderList[index].m_FrustumHash;
+                }
+            }
+
             ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, draw.m_Predicate, 0, draw.m_Frustum, dmRender::SORT_BACK_TO_FRONT));
+            if (draw.m_Predicate == &predicates[2])
+            {
+                ASSERT_EQ(0u, context->m_RenderListScratch.m_SortBuffer.Size());
+                for (uint32_t i = 0; i < DM_ARRAY_SIZE(items); ++i)
+                {
+                    uint32_t index = retained ? (uint32_t)items[i] : context->m_PersistentRenderItems.Size() + i;
+                    ASSERT_EQ(visibility_hashes[i], context->m_RenderList[index].m_FrustumHash);
+                }
+            }
+
             for (uint32_t i = 0; i < DM_ARRAY_SIZE(contexts); ++i)
             {
                 uint32_t expected_calls = draw.m_Entries[i] ? 1 : 0;
@@ -3104,6 +3520,19 @@ static void InitializeTestDebugRenderer(dmRender::HRenderContext context)
     dmArray<uint8_t> shader_data;
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(shader_desc.Get(), dmGraphics::ShaderDesc::m_DDFDescriptor, shader_data));
     dmRender::InitializeDebugRenderer(context, 256, shader_data.Begin(), shader_data.Size());
+}
+
+// Failed vertex buffer creation must leave debug drawing and teardown safe with no renderer resources.
+TEST_F(dmRenderTest, DebugRendererDisabledOnBufferFailure)
+{
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, true, false);
+    InitializeTestDebugRenderer(m_Context);
+    dmGraphics::TestSetBufferCreationFailures(m_GraphicsContext, false, false);
+
+    ASSERT_EQ((dmRender::HRenderContext) 0, m_Context->m_DebugRenderer.m_RenderContext);
+    dmRender::Line2D(m_Context, 0, 0, 10, 10, Vector4(1), Vector4(1));
+    ASSERT_EQ(dmRender::RESULT_INVALID_CONTEXT, dmRender::DrawDebug3d(m_Context, 0));
+    ASSERT_EQ(0u, m_Context->m_RenderObjects.Size());
 }
 
 // Faces must precede outlines even when a line-only frame allocated its persistent item first.
@@ -4780,8 +5209,10 @@ TEST_F(dmRenderTest, SlugFontCachesNumericBandsAndRestoresLegacyMaterial)
         ASSERT_NEAR(1.0f / 128.0f, quad[2].m_VectorTexcoord[0] - quad[0].m_VectorTexcoord[0], EPSILON);
         ASSERT_NEAR(3.0f / 128.0f, quad[0].m_VectorTexcoord[1] - quad[1].m_VectorTexcoord[1], EPSILON);
     }
-    ASSERT_EQ(effect_vertices[12].m_Position[0], effect_vertices[6].m_Position[0]);
-    ASSERT_EQ(effect_vertices[12].m_Position[1], effect_vertices[6].m_Position[1]);
+
+    // The 1x3 face still meets the bitmap outline at UV (0, 0), inside the padded quad.
+    ASSERT_NEAR(effect_vertices[6].m_Position[0], effect_vertices[12].m_Position[0] - effect_vertices[12].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(effect_vertices[6].m_Position[1], effect_vertices[12].m_Position[1] - effect_vertices[12].m_VectorTexcoord[1] * 3.0f, EPSILON);
     ASSERT_LT(effect_vertices[12].m_VectorTexcoord[1], effect_vertices[13].m_VectorTexcoord[1]);
     ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, old));
     ASSERT_FALSE(m_SystemFontMap->m_IsVector);
@@ -4953,6 +5384,46 @@ protected:
     }
 };
 
+// The configured band count must reach both the lookup tables and every glyph vertex.
+TEST_F(VectorFontTest, BandCountMatchesCacheAndVertices)
+{
+    const uint32_t values[] = { 1, 8, 16, 32 };
+    dmRender::HFontMap original_map = m_SystemFontMap;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(values); ++i)
+    {
+        m_Context->m_VectorFontBands = values[i];
+        HFontCollection collection = FontCollectionCreate();
+        FontCollectionAddFont(collection, m_Font);
+        dmRender::FontMapParams params;
+        params.m_FontCollection = collection;
+        params.m_Size = 1;
+        params.m_CacheWidth = params.m_CacheHeight = 128;
+        params.m_CacheCellWidth = params.m_CacheCellHeight = 8;
+        m_SystemFontMap = dmRender::NewFontMap(m_Context, m_GraphicsContext, params);
+        ASSERT_TRUE(dmRender::SetFontMapMaterial(m_SystemFontMap, m_Material));
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        EXPECT_EQ(values[i] * 2, m_SystemFontMap->m_SlugData->m_BandReferences);
+        EXPECT_EQ(values[i] * 4, m_SystemFontMap->m_SlugData->m_BandTexels);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+            EXPECT_EQ((float)values[i], vertices[v].m_VectorEffectParams[0]);
+        }
+
+        // Extending a legacy gradient onto the padded corners must preserve the band count.
+        ASSERT_EQ(6u, Render("<gradient tl=#ff0000 tr=#0000ff bl=#ff0000 br=#0000ff fit=glyph>A</gradient>", true, vertices, DM_ARRAY_SIZE(vertices)));
+        ASSERT_NE(vertices[0].m_VectorColor[0], vertices[2].m_VectorColor[0]);
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)values[i], vertices[v].m_FaceColor[0]);
+        }
+
+        dmRender::DeleteFontMap(m_SystemFontMap);
+        m_SystemFontMap = original_map;
+    }
+}
+
 // Atlas overflow recovery must preserve queued texture handles and every glyph.
 TEST_F(VectorFontTest, OverflowKeepsQueuedTexturesAndFirstGlyph)
 {
@@ -5039,6 +5510,54 @@ TEST_F(VectorFontTest, AtlasGrowsBetweenFramesToFitVisibleGlyphs)
     ASSERT_EQ(data->m_MaxTexels / FONT_VECTOR_SLUG_WIDTH, dmGraphics::GetTextureHeight(m_GraphicsContext, m_SystemFontMap->m_VectorBandTexture));
     dmGraphics::HTexture bands = m_SystemFontMap->m_VectorBandTexture;
     ASSERT_EQ(0, memcmp(data->m_Bands.Begin(), dmGraphics::TestGetTextureData(m_GraphicsContext, bands), data->m_Bands.Size() * sizeof(uint32_t)));
+}
+
+// A band header texel must reach the glyph cache and the face vertices unchanged at any
+// position in the largest band atlas (4096 x 256 texels, so 20 bits).
+TEST_F(VectorFontTest, BandHeaderTexelsUseTwentyBits)
+{
+    m_SystemFontMap->m_VectorBitmapEffects = false;
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    m_SystemFontMap->m_SlugOverflowFrame = 0;
+    const float curve[] = { 0, 0, .5f, 1, 1, 0, 0, 0 };
+    FontGlyph   glyph = {};
+    glyph.m_Vector.m_Data = (const uint8_t*)curve;
+    glyph.m_Vector.m_DataSize = sizeof(curve);
+    glyph.m_Vector.m_CurveCount = 1;
+    const uint32_t max_texels = FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT;
+    uint32_t       frame = 1;
+    // Each deferred reset doubles the atlas height until it reaches the maximum.
+    for (uint32_t i = 0; i < 16 && m_SystemFontMap->m_SlugData->m_MaxTexels < max_texels; ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+    }
+
+    FontVectorSlugData* data = m_SystemFontMap->m_SlugData;
+    ASSERT_EQ(max_texels, data->m_MaxTexels);
+    // The last header in row 15 still fits in 16 bits. The first header in row 16 does not.
+    // A header in row 255 sets all of bits 16-19. With the default 8 bands, a header block
+    // is 16 texels, so a header at the end of row 15 stays in that row.
+    const uint32_t texels[] = { 16 * FONT_VECTOR_SLUG_WIDTH - 16, 16 * FONT_VECTOR_SLUG_WIDTH, 255 * FONT_VECTOR_SLUG_WIDTH };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(texels); ++i)
+    {
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::CacheGlyph* cached = dmRender::AddGlyphToCache(m_SystemFontMap, frame, 999, &glyph, 0);
+        ASSERT_NE((dmRender::CacheGlyph*)0, cached);
+        EXPECT_EQ(texels[i], cached->m_VectorCurveTexel);
+
+        m_SystemFontMap->m_SlugResetPending = true;
+        dmRender::PrepareVectorCache(m_SystemFontMap, ++frame);
+        data->m_Bands.SetSize(texels[i]);
+        dmRender::FontDefaultVertex vertices[6];
+        ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+        for (uint32_t v = 0; v < DM_ARRAY_SIZE(vertices); ++v)
+        {
+            EXPECT_EQ((float)texels[i], vertices[v].m_Position[2]);
+        }
+    }
 }
 
 // Inherited offsets scale with vector glyphs and decorations; explicit pixel offsets stay fixed.
@@ -5319,14 +5838,58 @@ TEST_F(VectorFontTest, TruncationPreservesBufferBounds)
     }
 }
 
+// A rotated, nonuniformly scaled glyph must cover the pixel footprint without stretching its outline (#14000).
+TEST_F(VectorFontTest, FacePaddingFollowsProjectedAxes)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    const Matrix4 projection = Matrix4::orthographic(0, width, 0, height, -1, 1);
+    dmRender::SetProjectionMatrix(m_Context, projection * Matrix4::rotationZ(dmMath::DegToRad(45.0f)) * Matrix4::scale(Vector3(2, 4, 1)));
+
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    // At 45 degrees, the pixel diagonal projects onto each axis of the 1x3 glyph.
+    const float pad_x = sqrtf(2.0f) / 2.0f;
+    const float pad_y = sqrtf(2.0f) / 4.0f;
+    ASSERT_NEAR(1.0f + 2.0f * pad_x, vertices[5].m_Position[0] - vertices[0].m_Position[0], EPSILON);
+    ASSERT_NEAR(3.0f + 2.0f * pad_y, vertices[5].m_Position[1] - vertices[0].m_Position[1], EPSILON);
+    ASSERT_NEAR(-pad_x, vertices[0].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(-pad_y / 3.0f, vertices[0].m_VectorTexcoord[1], EPSILON);
+    ASSERT_NEAR(1.0f + pad_x, vertices[5].m_VectorTexcoord[0], EPSILON);
+    ASSERT_NEAR(1.0f + pad_y / 3.0f, vertices[5].m_VectorTexcoord[1], EPSILON);
+}
+
+// The far edge under steep perspective needs more padding than the glyph center (#14000).
+TEST_F(VectorFontTest, FacePaddingCoversForeshortenedEdge)
+{
+    m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
+    int32_t x, y;
+    uint32_t width, height;
+    dmGraphics::GetViewport(m_GraphicsContext, &x, &y, &width, &height);
+    dmRender::FontDefaultVertex vertices[6];
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const float left = vertices[0].m_Position[0] - vertices[0].m_VectorTexcoord[0];
+    const Matrix4 projection = Matrix4::perspective(dmMath::DegToRad(110.0f), 1.0f, 0.1f, 10.0f) *
+                               Matrix4::translation(Vector3(0, 0, -0.65f)) * Matrix4::rotationY(dmMath::DegToRad(74.0f)) *
+                               Matrix4::translation(Vector3(-left - 0.5f, 0, 0));
+    dmRender::SetProjectionMatrix(m_Context, projection);
+    ASSERT_EQ(6u, Render("A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    const Vector4 edge = projection * Vector4(left + 1.0f, 0, 0, 1);
+    const Vector4 padded = projection * Vector4(vertices[2].m_Position[0], 0, 0, 1);
+    const float pixels = 0.5f * width * (padded.getX() / padded.getW() - edge.getX() / edge.getW());
+    EXPECT_NEAR(1.0f, pixels, EPSILON);
+}
+
 // Vector rich-text spans apply their own font size and color to generated vertices.
 TEST_F(VectorFontTest, RichTextUsesSpanSizeAndColor)
 {
     m_SystemFontMap->m_LayerMask = FONT_RENDER_LAYER_FACE;
     dmRender::FontDefaultVertex vertices[12] = {};
     ASSERT_EQ(12u, Render("<color=#ff0000><size=200%>A</size></color>A", true, vertices, 12));
-    const float large_width = vertices[2].m_Position[0] - vertices[0].m_Position[0];
-    const float base_width = vertices[8].m_Position[0] - vertices[6].m_Position[0];
+    const float large_width = (vertices[2].m_Position[0] - vertices[0].m_Position[0]) / (vertices[2].m_VectorTexcoord[0] - vertices[0].m_VectorTexcoord[0]);
+    const float base_width = (vertices[8].m_Position[0] - vertices[6].m_Position[0]) / (vertices[8].m_VectorTexcoord[0] - vertices[6].m_VectorTexcoord[0]);
     ASSERT_NEAR(base_width * 2.0f, large_width, EPSILON);
     ASSERT_EQ(255u, vertices[0].m_VectorColor[0]);
     ASSERT_EQ(0u, vertices[0].m_VectorColor[1]);
@@ -7027,6 +7590,176 @@ TEST(Constants, Constant)
     dmRender::DeleteConstant(constant);
 }
 
+static void BuildExplicitUniformBufferShader(dmGraphics::ShaderDescBuilder& builder, uint32_t binding)
+{
+    builder.AddTypeMember("color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    dmGraphics::ShaderDesc::ResourceMember member = {};
+    member.m_Name = "pbr";
+    member.m_NameHash = dmHashString64(member.m_Name);
+    member.m_Type.m_UseTypeIndex = true;
+    member.m_Type.m_Type.m_TypeIndex = 0;
+    builder.AddTypeMemberWithMembers("PbrMaterial", &member, 1);
+    builder.AddUniformBuffer("PbrMaterial", binding, 1, sizeof(Vector4));
+    builder.AddTypeMember("unrelated", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    builder.AddUniformBuffer("Other", binding + 1, 2, sizeof(Vector4));
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+    builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "", 0);
+}
+
+// Explicit blocks, including bindings after empty slots, suppress constant overrides
+// and cannot leak into the next draw. Unbound blocks still accept named constants.
+TEST_F(dmRenderTest, ExplicitUniformBuffersSuppressConstantsAndClearBindings)
+{
+    dmGraphics::ShaderDescBuilder builder;
+    BuildExplicitUniformBufferShader(builder, 0);
+    builder.Get()->m_Reflection.m_UniformBuffers[0].m_InstanceName = "material";
+    builder.Get()->m_Reflection.m_UniformBuffers[0].m_InstanceNameHash = dmHashString64("material");
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, builder.Get(), 0, 0);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmhash_t tag = dmHashString64("explicit_uniform_buffer");
+    dmRender::SetMaterialTags(material, 1, &tag);
+    dmhash_t pbr_name = dmHashString64("material.pbr.color");
+    dmhash_t other_name = dmHashString64("unrelated");
+    Vector4 material_value(1.0f), component_value(2.0f), draw_value(3.0f), immutable_value(4.0f), sentinel(5.0f);
+    dmRender::SetMaterialProgramConstant(material, pbr_name, &material_value, 1);
+    dmRender::SetMaterialProgramConstant(material, other_name, &material_value, 1);
+    dmRender::HNamedConstantBuffer component_constants = dmRender::NewNamedConstantBuffer();
+    dmRender::HNamedConstantBuffer draw_constants = dmRender::NewNamedConstantBuffer();
+    dmRender::SetNamedConstant(component_constants, pbr_name, &component_value, 1);
+    dmRender::SetNamedConstant(component_constants, other_name, &component_value, 1);
+    dmRender::SetNamedConstant(draw_constants, pbr_name, &draw_value, 1);
+    dmRender::SetNamedConstant(draw_constants, other_name, &draw_value, 1);
+
+    dmGraphics::UniformBufferBindingInfo info;
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(program, dmHashString64("PbrMaterial"), &info));
+    dmRender::UniformBufferBinding binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, binding.m_Buffer, 0, sizeof(immutable_value), &immutable_value);
+    dmGraphics::HUniformLocation pbr_location = dmGraphics::FindUniformLocation(program, pbr_name);
+    dmGraphics::HUniformLocation other_location = dmGraphics::FindUniformLocation(program, other_name);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, pbr_location);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, other_location);
+    dmGraphics::EnableProgram(m_GraphicsContext, program);
+    dmGraphics::SetConstantV4(m_GraphicsContext, &sentinel, 1, pbr_location);
+    dmGraphics::DisableProgram(m_GraphicsContext);
+
+    dmRender::RenderObject ro;
+    ro.m_Material = material;
+    ro.m_VertexCount = 3;
+    ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
+    ro.m_ConstantBuffer = component_constants;
+    ro.m_UniformBuffers[0] = &binding;
+    dmRender::AddToRender(m_Context, &ro);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+
+    Vector4 written;
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(immutable_value, written);
+    memcpy(&written, dmGraphics::TestGetUniformData(program, pbr_location), sizeof(written));
+    ASSERT_VEC4(sentinel, written);
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, other_location), sizeof(written));
+    ASSERT_VEC4(draw_value, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 0));
+
+    // Bind both blocks with gaps in the array, including an empty first slot.
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(program, dmHashString64("Other"), &info));
+    dmRender::UniformBufferBinding other_binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    Vector4 other_value(7.0f);
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, other_binding.m_Buffer, 0, sizeof(other_value), &other_value);
+    ro.m_UniformBuffers[0] = 0;
+    ro.m_UniformBuffers[1] = &binding;
+    ro.m_UniformBuffers[dmRender::RenderObject::MAX_UNIFORM_BUFFER_COUNT - 1] = &other_binding;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(immutable_value, written);
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, other_location), sizeof(written));
+    ASSERT_VEC4(other_value, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 0));
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 1));
+
+    // Validation must also visit bindings after empty slots.
+    other_binding.m_Layout ^= 1;
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(material, &ro));
+    other_binding.m_Layout ^= 1;
+    uint32_t context_features = dmGraphics::TestGetContextFeatures(m_GraphicsContext);
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, context_features & ~(1 << dmGraphics::CONTEXT_FEATURE_UNIFORM_BUFFER));
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(material, &ro));
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, context_features);
+
+    ro.m_UniformBuffers[1] = 0;
+    ro.m_UniformBuffers[dmRender::RenderObject::MAX_UNIFORM_BUFFER_COUNT - 1] = 0;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, draw_constants));
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, pbr_location), sizeof(written));
+    ASSERT_VEC4(draw_value, written);
+
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, other_binding.m_Buffer);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, binding.m_Buffer);
+    dmRender::DeleteNamedConstantBuffer(draw_constants);
+    dmRender::DeleteNamedConstantBuffer(component_constants);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
+// Effective materials and reloaded programs resolve their own slots; incompatible layouts never fall back to constants.
+TEST_F(dmRenderTest, ExplicitUniformBuffersUseEffectiveMaterial)
+{
+    dmGraphics::ShaderDescBuilder original_builder, override_builder;
+    BuildExplicitUniformBufferShader(original_builder, 0);
+    BuildExplicitUniformBufferShader(override_builder, 3);
+    dmGraphics::HProgram original_program = dmGraphics::NewProgram(m_GraphicsContext, original_builder.Get(), 0, 0);
+    dmGraphics::HProgram override_program = dmGraphics::NewProgram(m_GraphicsContext, override_builder.Get(), 0, 0);
+    dmRender::HMaterial original_material = dmRender::NewMaterial(m_Context, original_program);
+    dmRender::HMaterial override_material = dmRender::NewMaterial(m_Context, override_program);
+    dmhash_t tag = dmHashString64("explicit_uniform_buffer");
+    dmRender::SetMaterialTags(original_material, 1, &tag);
+    dmGraphics::UniformBufferBindingInfo info;
+    ASSERT_TRUE(dmGraphics::GetUniformBufferBinding(original_program, dmHashString64("PbrMaterial"), &info));
+    dmRender::UniformBufferBinding binding = { info.m_NameHash, dmGraphics::NewUniformBuffer(m_GraphicsContext, info.m_Layout, info.m_Size), info.m_Layout, info.m_Size };
+    Vector4 expected(6.0f);
+    dmGraphics::SetUniformBuffer(m_GraphicsContext, binding.m_Buffer, 0, sizeof(expected), &expected);
+
+    dmRender::RenderObject ro;
+    ro.m_Material = original_material;
+    ro.m_VertexCount = 3;
+    ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
+    ro.m_UniformBuffers[0] = &binding;
+    m_Context->m_Material = override_material;
+    dmRender::AddToRender(m_Context, &ro);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(m_Context, 0, 0));
+    ASSERT_TRUE(dmRender::IsRenderObjectUniformBufferConstant(override_material, &ro, dmHashString64("pbr.color")));
+    ASSERT_FALSE(dmRender::IsRenderObjectUniformBufferConstant(override_material, &ro, dmHashString64("unrelated")));
+    dmGraphics::HUniformLocation pbr_location = dmGraphics::FindUniformLocation(override_program, dmHashString64("pbr.color"));
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, pbr_location);
+    Vector4 written;
+    memcpy(&written, dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, override_program, pbr_location), sizeof(written));
+    ASSERT_VEC4(expected, written);
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 3));
+
+    binding.m_Layout ^= 1;
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+    binding.m_Layout ^= 1;
+    binding.m_NameHash = dmHashString64("MissingBlock");
+    ASSERT_FALSE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+
+    dmGraphics::ShaderDescBuilder reloaded_builder;
+    BuildExplicitUniformBufferShader(reloaded_builder, 6);
+    ASSERT_TRUE(dmGraphics::ReloadProgram(m_GraphicsContext, override_program, reloaded_builder.Get(), 0, 0));
+    binding.m_NameHash = info.m_NameHash;
+    ASSERT_TRUE(dmRender::ValidateRenderObjectUniformBuffers(override_material, &ro));
+    dmRender::EnableRenderObjectUniformBuffers(m_Context, override_material, &ro);
+    ASSERT_EQ(binding.m_Buffer, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 6));
+    ASSERT_EQ((dmGraphics::HUniformBuffer) 0, dmGraphics::TestGetBoundUniformBuffer(m_GraphicsContext, 0, 3));
+    dmRender::DisableRenderObjectUniformBuffers(m_Context, &ro);
+
+    m_Context->m_Material = 0;
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteUniformBuffer(m_GraphicsContext, binding.m_Buffer);
+    dmRender::DeleteMaterial(m_Context, override_material);
+    dmRender::DeleteMaterial(m_Context, original_material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, override_program);
+    dmGraphics::DeleteProgram(m_GraphicsContext, original_program);
+}
+
 TEST_F(dmRenderTest, ConstantTypeTimeSetsTimeAndDt)
 {
     // Build a simple shader with a single vec4 uniform "time" backed by a uniform buffer.
@@ -7409,6 +8142,473 @@ TEST(Render, BatchIterator)
     ASSERT_EQ(5U, *iterator1.Begin());
 
     ASSERT_FALSE(iterator1.Next());
+}
+
+static void GpuFallbackDispatch(const dmRender::RenderListDispatchParams&)
+{
+}
+
+// Verifies GPU culling requires all three context capabilities and enough storage
+// bindings. Unsupported devices must leave CPU visibility and batching active.
+// Initialization must clear any previous frustum before batches are submitted.
+TEST_F(dmRenderTest, GpuContextCapabilityFallback)
+{
+    dmGraphics::GraphicsContextLimits context_limits;
+    dmGraphics::GetGraphicsContextLimits(m_GraphicsContext, context_limits);
+    uint32_t previous_limit = context_limits.m_MaxStorageBuffersPerStage;
+    uint32_t previous_features = 0;
+    for (uint32_t i = 0; i < dmGraphics::MAX_CONTEXT_FEATURE_COUNT; ++i)
+    {
+        if (dmGraphics::IsContextFeatureSupported(m_GraphicsContext, (dmGraphics::ContextFeature)i))
+        {
+            previous_features |= 1u << i;
+        }
+    }
+
+    const dmGraphics::ContextFeature required[] = {
+        dmGraphics::CONTEXT_FEATURE_COMPUTE_SHADER,
+        dmGraphics::CONTEXT_FEATURE_STORAGE_BUFFER,
+        dmGraphics::CONTEXT_FEATURE_INDIRECT_DRAW
+    };
+    uint32_t required_mask = 0;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(required); ++i)
+    {
+        required_mask |= 1u << required[i];
+    }
+
+    dmGraphics::EnableState(m_GraphicsContext, dmGraphics::STATE_DEPTH_TEST);
+    dmGraphics::SetDepthMask(m_GraphicsContext, true);
+    dmGraphics::SetDepthFunc(m_GraphicsContext, dmGraphics::COMPARE_FUNC_LEQUAL);
+    dmGraphics::DisableState(m_GraphicsContext, dmGraphics::STATE_BLEND);
+    dmGraphics::DisableState(m_GraphicsContext, dmGraphics::STATE_STENCIL_TEST);
+
+    // Disabled, missing capabilities, then below/at the binding limit.
+    for (uint32_t mode = 0; mode < 7; ++mode)
+    {
+        uint32_t features = previous_features | required_mask;
+        context_limits.m_MaxStorageBuffersPerStage = mode >= 5 ? mode - 1 : previous_limit;
+        dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+        if (mode >= 1 && mode <= 3)
+        {
+            features &= ~(1u << required[mode - 1]);
+        }
+
+        if (mode == 4)
+        {
+            features &= ~required_mask;
+        }
+
+        dmGraphics::TestSetContextFeatures(m_GraphicsContext, features);
+        dmRender::RenderContextParams params;
+        if (mode == 0)
+        {
+            params.m_GpuDrivenInstancingEnabled = false;
+        }
+
+        dmRender::HRenderContext context = m_Context;
+        context->m_GpuCullingContext.m_Frustum.m_NumPlanes = 6;
+        dmRender::InitializeGpuIndirect(context, params);
+        ASSERT_EQ(0, context->m_GpuCullingContext.m_Frustum.m_NumPlanes);
+        bool supported = mode == 6;
+        ASSERT_EQ(supported, dmRender::IsGpuIndirectSupported(context));
+        ASSERT_EQ(supported, context->m_GpuCullingContext.m_Program != 0);
+        uint32_t                      dispatched = 0;
+        dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(context, PersistentItemDispatch, 0, &dispatched);
+        dmRender::Material            material;
+        material.m_RenderContext = context;
+        dmRender::SetMaterialTags(&material, 0, 0);
+        dmRender::HRenderItem items[2];
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            items[i] = dmRender::NewRenderItem(context, dispatch, i);
+            dmRender::SetMaterial(context, items[i], &material);
+            dmRender::SetOrder(context, items[i], dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+            dmRender::SetBoundingOBB(context, items[i], Vector3(-0.1f), Vector3(0.1f));
+            dmRender::SetRenderItemGpuDriven(context, items[i], true);
+            dmRender::SetWorldTransform(context, items[i], Matrix4::translation(Vector3(i ? 100 : 0, 0, 0)));
+            dmRender::Enable(context, items[i], true);
+            ASSERT_EQ(supported, context->m_PersistentRenderItems[(uint32_t)items[i]].m_GpuSlot != ~0u);
+        }
+
+        dmRender::FrustumOptions options;
+        options.m_Matrix = Matrix4::identity();
+        options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+        dmRender::RenderListBegin(context);
+        dmRender::SubmitRenderListDispatch(context, dispatch);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(context, 0, 0, &options, dmRender::SORT_NONE));
+        ASSERT_EQ(supported ? 2u : 1u, dispatched);
+        ASSERT_EQ(supported, dmRender::IsRenderItemGpuDriven(context, items[0]));
+        ASSERT_EQ(dmRender::VISIBILITY_FULL, context->m_RenderList[(uint32_t)items[0]].m_Visibility);
+        ASSERT_EQ(supported ? dmRender::VISIBILITY_FULL : dmRender::VISIBILITY_NONE, context->m_RenderList[(uint32_t)items[1]].m_Visibility);
+        if (!supported)
+        {
+            dmRender::RenderObject object;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(context, &object));
+            ASSERT_EQ(0u, context->m_GpuCullingContext.m_RenderBatches.Capacity());
+            dmRender::ClearRenderObjects(context);
+            ASSERT_TRUE(context->m_GpuCullingContext.m_RenderSlots.Empty());
+            ASSERT_TRUE(context->m_GpuCullingContext.m_DrawCaches.Empty());
+            ASSERT_TRUE(context->m_GpuCullingContext.m_DirtyWorldSlots.Empty());
+            ASSERT_TRUE(context->m_GpuCullingContext.m_DirtyBoundsSlots.Empty());
+            ASSERT_EQ((dmGraphics::HStorageBuffer)0, context->m_GpuCullingContext.m_WorldBuffer);
+            ASSERT_EQ((dmGraphics::HStorageBuffer)0, context->m_GpuCullingContext.m_BoundsBuffer);
+        }
+
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            dmRender::DeleteRenderItem(context, items[i]);
+        }
+
+        dmRender::UnregisterRenderListDispatch(context, dispatch);
+        if (context->m_GpuCullingContext.m_Program)
+        {
+            dmGraphics::DeleteProgram(m_GraphicsContext, context->m_GpuCullingContext.m_Program);
+            context->m_GpuCullingContext.m_Program = 0;
+        }
+    }
+
+    dmGraphics::TestSetContextFeatures(m_GraphicsContext, previous_features);
+    context_limits.m_MaxStorageBuffersPerStage = previous_limit;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+}
+
+// Verifies renderer-owned batches are distinct for queued objects, reuse their
+// draw slots, and do not grow for empty or rejected submissions.
+TEST_F(dmRenderTest, GpuBatchOwnershipAndReuse)
+{
+    const dmRender::InstanceTransformLayout world_layout = { sizeof(Matrix4), 0, -1, 0 };
+    m_Context->m_RenderObjects.SetCapacity(3);
+    dmGraphics::GraphicsContextLimits context_limits;
+    dmGraphics::GetGraphicsContextLimits(m_GraphicsContext, context_limits);
+    uint64_t previous_limit = context_limits.m_MaxStorageBufferRange;
+    context_limits.m_MaxStorageBufferRange = 4;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::HRenderItem items[2];
+    uint32_t slots[2];
+    Matrix4 worlds[2] = { Matrix4::identity(), Matrix4::translation(Vector3(0.25f, 0, 0)) };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, 0);
+        slots[i] = (uint32_t)items[i];
+        dmRender::SetBoundingOBB(m_Context, items[i], Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetWorldTransform(m_Context, items[i], worlds[i]);
+        dmRender::SetRenderItemGpuDriven(m_Context, items[i], true);
+        dmRender::Enable(m_Context, items[i], true);
+    }
+
+    dmRender::RenderObject objects[3];
+    ASSERT_EQ(dmRender::RESULT_INVALID_CONTEXT, dmRender::AddToRender(0, &objects[0], slots, 1, world_layout));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &objects[0], slots, 0, world_layout));
+    ASSERT_TRUE(m_Context->m_GpuCullingContext.m_Batches.Empty());
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &objects[0], slots, 1, world_layout));
+    dmRender::HGpuRenderBatch first = m_Context->m_GpuCullingContext.m_Batches[0];
+    ASSERT_EQ((const dmRender::GpuRenderListCache*)0, first->m_ListCache);
+    ASSERT_EQ(0u, first->m_ListGeneration);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &objects[1]));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &objects[2], slots + 1, 1, world_layout));
+    ASSERT_EQ(2u, m_Context->m_GpuCullingContext.m_Batches.Size());
+    dmRender::HGpuRenderBatch second = m_Context->m_GpuCullingContext.m_Batches[1];
+    ASSERT_NE(first, second);
+    ASSERT_NE(first->m_FallbackBuffer, second->m_FallbackBuffer);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const char* buffer = dmGraphics::TestGetVertexBufferData(objects[i * 2].m_VertexBuffers[1]);
+        ASSERT_EQ(0, memcmp(buffer, &worlds[i], sizeof(Matrix4)));
+    }
+
+    ASSERT_EQ(dmRender::RESULT_OUT_OF_RESOURCES, dmRender::AddToRender(m_Context, &objects[0], slots, 1, world_layout));
+    ASSERT_EQ(2u, m_Context->m_GpuCullingContext.m_Batches.Size());
+    dmRender::ClearRenderObjects(m_Context);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &objects[0], slots + 1, 1, world_layout));
+    ASSERT_EQ(first, m_Context->m_GpuCullingContext.m_Batches[0]);
+    ASSERT_EQ(first->m_FallbackBuffer, objects[0].m_VertexBuffers[1]);
+    const char* reused = dmGraphics::TestGetVertexBufferData(objects[0].m_VertexBuffers[1]);
+    ASSERT_EQ(0, memcmp(reused, &worlds[1], sizeof(Matrix4)));
+    ASSERT_EQ(2u, m_Context->m_GpuCullingContext.m_Batches.Size());
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Context, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    context_limits.m_MaxStorageBufferRange = previous_limit;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    m_Context->m_GpuCullingContext.m_Program = 0;
+}
+
+// Verifies the CPU allocation fallback packs mat3 normals without overwriting
+// adjacent world matrices or the next instance.
+TEST_F(dmRenderTest, GpuPackedNormalFallback)
+{
+    dmGraphics::GraphicsContextLimits context_limits;
+    dmGraphics::GetGraphicsContextLimits(m_GraphicsContext, context_limits);
+    uint64_t previous_limit = context_limits.m_MaxStorageBufferRange;
+    context_limits.m_MaxStorageBufferRange = 4;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::RenderListBegin(m_Context);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_NONE));
+    dmRender::HRenderItem items[2];
+    uint32_t slots[2];
+    Matrix4 worlds[2] = {
+        Matrix4::rotationY(0.35f) * Matrix4::scale(Vector3(2, 3, 4)),
+        Matrix4::translation(Vector3(1, 0, 0)) * Matrix4::rotationX(0.7f) * Matrix4::scale(Vector3(5, 6, 7))
+    };
+    Matrix4 view = Matrix4::rotationZ(0.2f);
+    dmRender::SetViewMatrix(m_Context, view);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, 0);
+        slots[i] = (uint32_t)items[i];
+        dmRender::SetWorldTransform(m_Context, items[i], worlds[i]);
+        dmRender::SetRenderItemGpuDriven(m_Context, items[i], true);
+        dmRender::Enable(m_Context, items[i], true);
+    }
+
+    const dmRender::InstanceTransformLayout layouts[] = {
+        { 100, 0, 64, 3 },
+        { 100, 36, 0, 3 },
+        { 36, -1, 0, 3 },
+    };
+    for (uint32_t index = 0; index < DM_ARRAY_SIZE(layouts); ++index)
+    {
+        const dmRender::InstanceTransformLayout& layout = layouts[index];
+        dmRender::ClearRenderObjects(m_Context);
+        dmRender::RenderObject object;
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object, slots, 2, layout));
+        ASSERT_EQ(2u, object.m_InstanceCount);
+        ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Context->m_GpuCullingContext.GetRenderBatch(0));
+        const char* buffer = dmGraphics::TestGetVertexBufferData(object.m_VertexBuffers[1]);
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            const char* instance = buffer + i * layout.m_Stride;
+            if (layout.m_WorldOffset >= 0)
+            {
+                ASSERT_EQ(0, memcmp(instance + layout.m_WorldOffset, &worlds[i], sizeof(Matrix4)));
+            }
+
+            const float* normal = (const float*)(instance + layout.m_NormalOffset);
+            Matrix4 expected = transpose(inverse(view * worlds[i]));
+            for (uint32_t column = 0; column < 3; ++column)
+            {
+                for (uint32_t row = 0; row < 3; ++row)
+                {
+                    ASSERT_NEAR(expected.getElem(column, row), normal[column * 3 + row], EPSILON);
+                }
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Context, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    context_limits.m_MaxStorageBufferRange = previous_limit;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    m_Context->m_GpuCullingContext.m_Program = 0;
+}
+
+// Verifies every storage allocation failure retains visible instances through
+// conventional drawing, preserves dirty transforms and keeps old buffers usable.
+TEST_F(dmRenderTest, GpuBufferLimitFallback)
+{
+    const dmRender::InstanceTransformLayout matrix_layout = { 2 * sizeof(Matrix4), 0, sizeof(Matrix4), 4 };
+    const dmRender::InstanceTransformLayout id_layout = { sizeof(uint32_t), -1, -1, 0 };
+    dmGraphics::GraphicsContextLimits context_limits;
+    dmGraphics::GetGraphicsContextLimits(m_GraphicsContext, context_limits);
+    uint64_t                     previous_limit = context_limits.m_MaxStorageBufferRange;
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::HRenderItem         items[2];
+    uint32_t                      slots[2];
+    Matrix4                       world = Matrix4::translation(Vector3(0.25f, 0, 0));
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        items[i] = dmRender::NewRenderItem(m_Context, dispatch, 0);
+        slots[i] = (uint32_t)items[i];
+        dmRender::SetBoundingOBB(m_Context, items[i], Vector3(-0.1f), Vector3(0.1f));
+        dmRender::SetWorldTransform(m_Context, items[i], i ? Matrix4::translation(Vector3(100, 0, 0)) : world);
+        dmRender::SetRenderItemGpuDriven(m_Context, items[i], true);
+        dmRender::Enable(m_Context, items[i], true);
+    }
+
+    dmIntersection::CreateFrustumFromMatrix(Matrix4::identity(), true, 6, m_Context->m_GpuCullingContext.m_Frustum);
+    // Prime the renderer-owned slot with a small membership buffer. Growing it
+    // below must retain this allocation when the backend refuses the resize.
+    context_limits.m_MaxStorageBufferRange = 4;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    dmRender::RenderObject prime;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &prime, slots, 1, matrix_layout));
+    dmRender::HGpuRenderBatch batch = m_Context->m_GpuCullingContext.m_Batches[0];
+    dmGraphics::HStorageBuffer old_membership = batch->m_SlotBuffer;
+    context_limits.m_MaxStorageBufferRange = previous_limit;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    // Fail membership, output, arguments, bounds and worlds respectively.
+    const uint32_t limits[] = { 4, 32, 16, 4096, 12000 };
+    for (uint32_t stage = 0; stage < DM_ARRAY_SIZE(limits); ++stage)
+    {
+        context_limits.m_MaxStorageBufferRange = limits[stage];
+        dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+        for (uint32_t repeat = 0; repeat < 2; ++repeat)
+        {
+            dmRender::ClearRenderObjects(m_Context);
+            dmRender::RenderObject object;
+            const dmRender::InstanceTransformLayout& layout = stage == 2 ? id_layout : matrix_layout;
+            ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &object, slots, 2, layout));
+            ASSERT_EQ(1u, m_Context->m_RenderObjects.Size());
+            ASSERT_EQ(1u, object.m_InstanceCount);
+            ASSERT_EQ((dmRender::HGpuRenderBatch)0, m_Context->m_GpuCullingContext.GetRenderBatch(0));
+            ASSERT_EQ(batch->m_FallbackBuffer, object.m_VertexBuffers[1]);
+            if (stage == 0)
+            {
+                ASSERT_EQ(old_membership, batch->m_SlotBuffer);
+            }
+
+            if (stage != 2)
+            {
+                const char* buffer = dmGraphics::TestGetVertexBufferData(object.m_VertexBuffers[1]);
+                ASSERT_EQ(0, memcmp(buffer, &world, sizeof(world)));
+                Matrix4 normal = dmRender::GetNormalMatrix(m_Context, world);
+                ASSERT_EQ(0, memcmp(buffer + 64, &normal, sizeof(normal)));
+            }
+        }
+
+        ASSERT_EQ(2u, m_Context->m_GpuCullingContext.m_DirtyWorldSlots.Size());
+        context_limits.m_MaxStorageBufferRange = previous_limit;
+        dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    }
+
+    // The same allocation fallback must also handle an entirely culled batch.
+    context_limits.m_MaxStorageBufferRange = 4;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    dmRender::SetWorldTransform(m_Context, items[0], Matrix4::translation(Vector3(100, 0, 0)));
+    dmGraphics::HVertexBuffer old_fallback = batch->m_FallbackBuffer;
+    dmRender::RenderObject    empty_object;
+    dmRender::ClearRenderObjects(m_Context);
+    uint32_t cached_batches = m_Context->m_GpuCullingContext.m_Batches.Size();
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &empty_object, slots, 2, matrix_layout));
+    ASSERT_EQ(0u, m_Context->m_RenderObjects.Size());
+    ASSERT_EQ(old_fallback, batch->m_FallbackBuffer);
+    // A byte-size overflow must be rejected before any large CPU allocation.
+    const dmRender::InstanceTransformLayout overflow_layout = { 0x80000000u, 0, -1, 0 };
+    ASSERT_EQ(dmRender::RESULT_OUT_OF_RESOURCES, dmRender::AddToRender(m_Context, &empty_object, slots, 2, overflow_layout));
+    ASSERT_EQ(cached_batches, m_Context->m_GpuCullingContext.m_Batches.Size());
+    context_limits.m_MaxStorageBufferRange = previous_limit;
+    dmGraphics::TestSetContextLimits(m_GraphicsContext, context_limits);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRender::DeleteRenderItem(m_Context, items[i]);
+    }
+
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    m_Context->m_GpuCullingContext.m_Program = 0;
+}
+
+// Reusing a render-item slot must not make an old or index-only handle GPU-driven.
+TEST_F(dmRenderTest, GpuRenderItemHandleGeneration)
+{
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    m_Context->m_GpuCullingContext.m_DrawEnabled = 1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::HRenderItem old_item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    dmRender::SetBoundingSphere(m_Context, old_item, Point3(0, 0, 0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Context, old_item, true);
+    dmRender::Enable(m_Context, old_item, true);
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, old_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+
+    dmRender::HRenderItem new_item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    ASSERT_EQ((uint32_t)old_item, (uint32_t)new_item);
+    dmRender::SetBoundingSphere(m_Context, new_item, Point3(0, 0, 0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Context, new_item, true);
+    dmRender::Enable(m_Context, new_item, true);
+    ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, new_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, old_item));
+    ASSERT_FALSE(dmRender::IsRenderItemGpuDriven(m_Context, (dmRender::HRenderItem)(uint32_t)new_item));
+
+    ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, new_item));
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    m_Context->m_GpuCullingContext.m_Program = 0;
+    m_Context->m_GpuCullingContext.m_DrawEnabled = 0;
+}
+
+// Depth, stencil and blend changes must reuse the ordered GPU candidates.
+TEST_F(dmRenderTest, GpuDrawStateChanges)
+{
+    m_Context->m_GpuCullingContext.m_Program = (dmGraphics::HProgram)1;
+    dmRender::HRenderItemDispatch dispatch = dmRender::RegisterRenderListDispatch(m_Context, GpuFallbackDispatch, 0, 0);
+    dmRender::Material            material;
+    material.m_RenderContext = m_Context;
+    dmhash_t tag = dmHashString64("model");
+    dmRender::SetMaterialTags(&material, 1, &tag);
+    dmRender::HRenderItem item = dmRender::NewRenderItem(m_Context, dispatch, 0);
+    dmRender::SetMaterial(m_Context, item, &material);
+    dmRender::SetOrder(m_Context, item, dmRender::RENDER_ORDER_BEFORE_WORLD, 0);
+    dmRender::SetBoundingSphere(m_Context, item, Point3(100, 0, 0), 0.1f);
+    dmRender::SetRenderItemGpuDriven(m_Context, item, true);
+    dmRender::Enable(m_Context, item, true);
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::identity();
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    uint64_t generation = 0;
+    for (uint32_t state = 0; state < 7; ++state)
+    {
+        dmGraphics::EnableState(m_GraphicsContext, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::SetDepthMask(m_GraphicsContext, true);
+        dmGraphics::SetDepthFunc(m_GraphicsContext, dmGraphics::COMPARE_FUNC_LEQUAL);
+        dmGraphics::DisableState(m_GraphicsContext, dmGraphics::STATE_BLEND);
+        dmGraphics::DisableState(m_GraphicsContext, dmGraphics::STATE_STENCIL_TEST);
+        if (state == 1)
+        {
+            dmGraphics::DisableState(m_GraphicsContext, dmGraphics::STATE_DEPTH_TEST);
+        }
+
+        if (state == 2)
+        {
+            dmGraphics::SetDepthMask(m_GraphicsContext, false);
+        }
+
+        if (state == 3)
+        {
+            dmGraphics::EnableState(m_GraphicsContext, dmGraphics::STATE_STENCIL_TEST);
+        }
+
+        if (state == 4)
+        {
+            dmGraphics::SetDepthFunc(m_GraphicsContext, dmGraphics::COMPARE_FUNC_ALWAYS);
+        }
+
+        if (state == 5)
+        {
+            dmGraphics::EnableState(m_GraphicsContext, dmGraphics::STATE_BLEND);
+        }
+
+        dmRender::RenderListBegin(m_Context);
+        dmRender::SubmitRenderListDispatch(m_Context, dispatch);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_NONE));
+        ASSERT_TRUE(dmRender::IsRenderItemGpuDriven(m_Context, item));
+        ASSERT_EQ(1u, m_Context->m_GpuCullingContext.m_DrawCaches.Size());
+        const dmRender::GpuRenderListCache& cache = *m_Context->m_GpuCullingContext.m_DrawCaches[0];
+        ASSERT_TRUE(cache.m_Prepared);
+        if (state == 0)
+        {
+            generation = cache.m_Generation;
+        }
+
+        ASSERT_EQ(generation, cache.m_Generation);
+        ASSERT_EQ(dmRender::VISIBILITY_FULL, m_Context->m_RenderList[(uint32_t)item].m_Visibility);
+    }
+
+    dmRender::DeleteRenderItem(m_Context, item);
+    dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
+    m_Context->m_GpuCullingContext.m_Program = 0;
 }
 
 extern "C" void dmExportedSymbols();

@@ -44,7 +44,7 @@ import com.dynamo.gameobject.proto.GameObject.PropertyDesc;
 import com.dynamo.properties.proto.PropertiesProto.PropertyDeclarations;
 
 @ProtoParams(srcClass = CollectionDesc.class, messageClass = CollectionDesc.class)
-@BuilderParams(name="Collection", inExts=".collection", outExt=".collectionc")
+@BuilderParams(name = "Collection", inExts = ".collection", outExt = ".collectionc")
 public class CollectionBuilder extends ProtoBuilder<CollectionDesc.Builder> {
     private Map<IResource, Integer> compCounterInputsCount = new HashMap<>();
 
@@ -59,7 +59,7 @@ public class CollectionBuilder extends ProtoBuilder<CollectionDesc.Builder> {
     }
 
     private void createGeneratedResources(Project project, CollectionDesc.Builder builder,
-        Map<Long, IResource> uniqueResources, Map<Long, IResource> allResources) throws IOException, CompileExceptionError {
+            Map<Long, IResource> uniqueResources, Map<Long, IResource> allResources) throws IOException, CompileExceptionError {
 
         for (EmbeddedInstanceDesc desc : builder.getEmbeddedInstancesList()) {
             byte[] data = desc.getData().getBytes();
@@ -90,10 +90,10 @@ public class CollectionBuilder extends ProtoBuilder<CollectionDesc.Builder> {
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()))
-                .addOutput(input.changeExt(ComponentsCounter.EXT_COL));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()))
+                    .addOutput(input.changeExt(ComponentsCounter.EXT_COL), Task.OutputFlags.BUILD_ONLY);
         CollectionDesc.Builder builder = getSrcBuilder(input);
         createSubTasks(builder, taskBuilder);
 
@@ -134,7 +134,7 @@ public class CollectionBuilder extends ProtoBuilder<CollectionDesc.Builder> {
             Task embedTask = createSubTask(genResource, taskBuilder);
             // if embeded objects have factories, they should be in input for our collection
             Set<IResource> counterInputs = ComponentsCounter.getCounterInputs(embedTask);
-            for(IResource res : counterInputs) {
+            for (IResource res : counterInputs) {
                 taskBuilder.addInput(res);
                 compCounterInputsCount.put(res, ComponentsCounter.DYNAMIC_VALUE);
             }
@@ -410,8 +410,8 @@ public class CollectionBuilder extends ProtoBuilder<CollectionDesc.Builder> {
 
         // Sort instances by children/parent hierarchy
         List<InstanceDesc.Builder> sortedInstanceBuilders = sortInstancesByHierarchy(resource, messageBuilder.getInstancesList().stream()
-                .map(InstanceDesc::newBuilder)
-                .collect(Collectors.toList()));
+                    .map(InstanceDesc::newBuilder)
+                    .collect(Collectors.toList()));
 
         messageBuilder.clearInstances();
         for (InstanceDesc.Builder builder : sortedInstanceBuilders) {

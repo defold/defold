@@ -170,14 +170,22 @@
 (defn- gen-font-render-data
   [^GL3 gl user-data renderables render-args material-shader]
   (let [font-data (get-in user-data [:text-data :font-data])
-        text-entries (mapv (fn [r] (let [text-data (get-in r [:user-data :text-data])
-                                         alpha (get-in (:user-data r) [:color 3])]
-                                     (-> text-data
-                                         (assoc :world-transform (:world-transform r))
-                                         (update-in [:color 3] * alpha)
-                                         (update-in [:outline 3] * alpha)
-                                         (update-in [:shadow 3] * alpha))))
-                           renderables)
+
+        text-entries
+        (mapv (fn [renderable]
+                (let [text-data (get-in renderable [:user-data :text-data])
+                      alpha (get-in renderable [:user-data :color 3])
+
+                      animation-time
+                      (get-in renderable [:updatable :state :t] 0.0)]
+                  (-> text-data
+                      (assoc :world-transform (:world-transform renderable)
+                             :animation-time animation-time)
+                      (update-in [:color 3] * alpha)
+                      (update-in [:outline 3] * alpha)
+                      (update-in [:shadow 3] * alpha))))
+              renderables)
+
         node-ids (into #{} (map :node-id) renderables)]
     (font/request-render-data gl node-ids font-data text-entries render-args material-shader)))
 
@@ -1673,7 +1681,7 @@
   (output gpu-texture TextureLifecycle (g/constantly nil))
   (output scene-renderable-user-data g/Any (g/constantly nil))
   (output scene-renderable g/Any :cached
-          (g/fnk [_node-id child-index layer-index blend-mode inherit-alpha gpu-texture material-shader scene-renderable-user-data visible enabled]
+          (g/fnk [child-index layer-index blend-mode inherit-alpha gpu-texture material-shader scene-renderable-user-data visible enabled]
             (let [clipping-state (:clipping-state scene-renderable-user-data)
                   page-index (or (:page-index scene-renderable-user-data) 0)
                   gpu-texture (or gpu-texture (:gpu-texture scene-renderable-user-data))
@@ -1692,7 +1700,6 @@
                            :blend-mode blend-mode
                            :gpu-texture gpu-texture
                            :material-shader material-shader}
-               :select-batch-key _node-id
                :child-index child-index
                :layer-index layer-index
                :topmost? true
@@ -1701,13 +1708,12 @@
                :pass-overrides {pass/outline {:batch-key ::outline}}})))
 
   (output scene-outline-renderable g/Any :cached
-          (g/fnk [_node-id child-index layer-index scene-renderable-user-data visible enabled]
+          (g/fnk [child-index layer-index scene-renderable-user-data visible enabled]
             {:render-fn render-lines
              :tags (set/union #{:gui :outline} (:renderable-tags scene-renderable-user-data))
              :passes [pass/outline]
              :user-data (select-keys scene-renderable-user-data [:line-data :selected-line-data])
              :batch-key nil
-             :select-batch-key _node-id
              :child-index child-index
              :layer-index layer-index
              :topmost? true
@@ -2265,6 +2271,9 @@
 
   ;; Overloaded outputs
   (output node-msg g/Any :cached produce-text-node-msg)
+  (output scene-updatable g/Any :cached
+          (g/fnk [_node-id text-layout]
+            (font/make-text-animation-updatable _node-id "Text" text-layout)))
   (output gpu-texture TextureLifecycle (g/fnk [font-data] (:texture font-data)))
   (output scene-renderable-user-data g/Any :cached
           (g/fnk [costly-gui-scene-info manual-size font material material-shader pivot text-data color+alpha arc-data arc-active]

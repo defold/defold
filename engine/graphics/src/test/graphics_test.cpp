@@ -47,9 +47,19 @@ namespace dmGraphics
         context->m_Height = height;
     }
 
+    uint32_t TestGetContextFeatures(HContext context)
+    {
+        return context->m_ContextFeatureSupport;
+    }
+
     void TestSetContextFeatures(HContext context, uint32_t features)
     {
         context->m_ContextFeatureSupport = features;
+    }
+
+    void TestSetContextLimits(HContext context, const GraphicsContextLimits& limits)
+    {
+        context->m_Limits = limits;
     }
 
     uint64_t TestGetTextureFormats(HContext context)
@@ -67,6 +77,13 @@ namespace dmGraphics
         ((NullContext*)context)->m_UseAsyncTextureLoad = enabled;
     }
 
+    void TestSetBufferCreationFailures(HContext context, bool vertex, bool index)
+    {
+        NullContext* null_context = (NullContext*)context;
+        null_context->m_FailVertexBufferCreation = vertex;
+        null_context->m_FailIndexBufferCreation = index;
+    }
+
     uint32_t TestGetBeginFrameCount(HContext context)
     {
         return ((NullContext*)context)->m_BeginFrameCount;
@@ -75,6 +92,16 @@ namespace dmGraphics
     uint32_t TestGetFlipCount(HContext context)
     {
         return ((NullContext*)context)->m_FlipCount;
+    }
+
+    uint32_t TestGetAssetCount(HContext context)
+    {
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < context->m_AssetHandleContainer.Capacity(); ++i)
+        {
+            count += context->m_AssetHandleContainer.GetByIndex(i) != 0;
+        }
+        return count;
     }
 
     const void* TestGetMainFrameBufferData(HContext context, BufferType type)
@@ -174,6 +201,14 @@ namespace dmGraphics
         uint32_t binding = UNIFORM_LOCATION_GET_OP1(location);
         uint32_t offset = UNIFORM_LOCATION_GET_OP2(location);
         return ((NullProgram*)program)->m_UniformData + ((Program*)program)->m_ResourceBindings[set][binding].m_UniformBufferOffset + offset;
+    }
+
+    const uint8_t* TestGetPerDrawUniformData(HContext context, HProgram program, HUniformLocation location)
+    {
+        uint32_t set = UNIFORM_LOCATION_GET_OP0(location);
+        uint32_t binding = UNIFORM_LOCATION_GET_OP1(location);
+        uint32_t offset = UNIFORM_LOCATION_GET_OP2(location);
+        return ((NullContext*)context)->m_PerDrawUniformData.Begin() + ((Program*)program)->m_ResourceBindings[set][binding].m_UniformBufferOffset + offset;
     }
 
     const ShaderResourceTypeInfo* TestGetShaderTypes(HProgram program, uint32_t* count)

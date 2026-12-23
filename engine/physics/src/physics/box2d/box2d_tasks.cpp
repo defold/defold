@@ -86,9 +86,8 @@ namespace dmPhysics
             // The full barrier pairs with waiter registration to prevent a missed completion.
             if (dmAtomicGet32(&context->m_Waiting))
             {
-                dmMutex::Lock(context->m_Mutex);
+                DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
                 dmConditionVariable::Signal(context->m_Completion);
-                dmMutex::Unlock(context->m_Mutex);
             }
             return true;
         }
@@ -113,14 +112,13 @@ namespace dmPhysics
                 continue;
             }
             // Checking the predicate under this mutex prevents a missed wakeup.
-            dmMutex::Lock(context->m_Mutex);
+            DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
             dmAtomicIncrement32(&context->m_Sleepers);
             while (!HasPending(context) && !dmAtomicLoadAcquire32(&context->m_Stop))
             {
                 dmConditionVariable::Wait(context->m_Work, context->m_Mutex);
             }
             dmAtomicDecrement32(&context->m_Sleepers);
-            dmMutex::Unlock(context->m_Mutex);
         }
     }
 
@@ -145,10 +143,11 @@ namespace dmPhysics
 
     void DeleteBox2DTaskContext(Box2DTaskContext* context)
     {
-        dmMutex::Lock(context->m_Mutex);
-        dmAtomicIncrement32(&context->m_Stop);
-        dmConditionVariable::Broadcast(context->m_Work);
-        dmMutex::Unlock(context->m_Mutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
+            dmAtomicIncrement32(&context->m_Stop);
+            dmConditionVariable::Broadcast(context->m_Work);
+        }
         for (uint32_t i = 0; i < context->m_WorkerCount; ++i)
         {
             dmThread::Join(context->m_Workers[i]);
@@ -181,9 +180,8 @@ namespace dmPhysics
         // Order task publication before checking the registered sleepers.
         if (dmAtomicGet32(&context->m_Sleepers))
         {
-            dmMutex::Lock(context->m_Mutex);
+            DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
             dmConditionVariable::Signal(context->m_Work);
-            dmMutex::Unlock(context->m_Mutex);
         }
         return task;
     }
@@ -205,14 +203,13 @@ namespace dmPhysics
             }
             else if (dmTime::GetMonotonicTime() - start >= WORKER_SPIN_MICROSECONDS)
             {
-                dmMutex::Lock(context->m_Mutex);
+                DM_MUTEX_SCOPED_LOCK(context->m_Mutex);
                 dmAtomicIncrement32(&context->m_Waiting);
                 while (dmAtomicLoadAcquire32(&task->m_Status) != TASK_COMPLETE)
                 {
                     dmConditionVariable::Wait(context->m_Completion, context->m_Mutex);
                 }
                 dmAtomicDecrement32(&context->m_Waiting);
-                dmMutex::Unlock(context->m_Mutex);
             }
         }
     }

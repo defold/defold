@@ -9,7 +9,14 @@ The Defold CI jobs are divided into separate GitHub Actions workflows:
 * [PR - Release notes](/.github/workflows/check-release-notes.yml) - Checks release notes metadata for pull requests without building the engine or editor.
 * [Engine Nightly](/.github/workflows/engine-nightly.yml) - Runs desktop, Android emulator and web jobs against `dev`. Sanitizer coverage varies by target and includes AddressSanitizer(ASAN), UndefinedBehaviorSanitizer(UBSAN), ThreadSanitizer(TSAN) and MemorySanitizer(MSAN).
 
-The workflow files listed above sets up the jobs and distributes them to multiple workers to build, test and release the engine and/or editor. The bulk of the work is done in the [ci.py](/ci/ci.py) script.
+[Main](/.github/workflows/main-ci.yml) defines the job dependencies, platform matrix,
+permissions and build commands. The [local actions](/.github/actions/) handle toolchain
+setup, dependency caches and artifact transfers. [ci.py](/ci/ci.py) runs the builds.
+
+When a repository dispatch builds an older commit, the engine, Bob and editor
+jobs load only `.github/actions/` from the workflow revision after checkout.
+This makes new actions available while keeping HEAD and the build scripts at the
+requested commit. Keep helpers that must match the workflow in that directory.
 
 `Main` uses the event's commit for every public build, test, release-note, and
 publication job; private builds receive it as `public_sha`. Push and manual workflow
@@ -23,6 +30,36 @@ unmerged feature commits and failed ancestry checks stop the job before checkout
 Branch names still select release channels. Publication checks that all editor
 download bundles exist for that commit and channel before changing tags or channel
 pointers.
+
+## Editor-only pushes
+
+On every feature branch push, including the first, [`select-engine`](/ci/editor_only.py)
+looks for the nearest compatible full build in the last 50 commits of Git
+history. For example, a branch created from `dev` can reuse the engine built
+at the branch point even after `dev` advances. A later push can reuse a newer
+full build from the feature branch.
+
+CI compares the entire tree at the candidate commit with the pushed commit.
+Only changes to the listed editor sources, tests, resources, styling, bundle
+assets and READMEs qualify. Changes to shared build inputs or the editor
+extension documentation used by the engine trigger a full build.
+
+The candidate must have a successful **CI - Main** push in this repository
+with successful Bob build, Bob test and SDK jobs. Each archived input must
+resolve to the expected channel and carry the same GitHub run ID and attempt
+as that successful build. Missing metadata or files replaced by another run
+disqualify the candidate. CI excludes external contributions and stable
+builds. Stable Bob uses the production build server by default.
+
+When the archived inputs are available, CI builds, signs and tests the new
+editor with that commit's engine, Bob and SDK. The workflow summary shows the
+engine commit. All four desktop bundles are archived under the new editor
+commit. The editor and engine commit IDs can therefore differ.
+
+Missing history, an unavailable archive or an inconclusive check selects the
+full build. Release branches, manual builds and external contributions never
+use this shortcut. To force a full build on a feature branch, run **CI - Main**
+manually on that branch.
 
 ## Pull request release notes check
 

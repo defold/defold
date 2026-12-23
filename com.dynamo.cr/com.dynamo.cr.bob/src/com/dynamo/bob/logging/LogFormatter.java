@@ -26,7 +26,7 @@ import java.util.logging.Formatter;
  */
 public class LogFormatter extends Formatter {
     private String format = null;
-    
+
     public LogFormatter() {
         this("%1$tF %1$tT %4$-7s %5$s %n");
     }

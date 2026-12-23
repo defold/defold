@@ -60,6 +60,9 @@ struct ResourceMemberJNI {
     jfieldID nameHash;
     jfieldID type;
     jfieldID offset;
+    jfieldID arrayStride;
+    jfieldID matrixStride;
+    jfieldID rowMajor;
 };
 struct ResourceTypeInfoJNI {
     jclass cls;
@@ -98,6 +101,8 @@ struct HLSLResourceMappingJNI {
     jfieldID rootParameterIndex;
     jfieldID shaderResourceSet;
     jfieldID shaderResourceBinding;
+    jfieldID srvDimension;
+    jfieldID srvReturnType;
 };
 struct MSLResourceMappingJNI {
     jclass cls;

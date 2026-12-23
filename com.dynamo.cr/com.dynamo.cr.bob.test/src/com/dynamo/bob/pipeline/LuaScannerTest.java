@@ -205,9 +205,9 @@ public class LuaScannerTest {
         assertProperty(properties, "prop4", Double.valueOf(-1.0E2), 3);
 
         properties = getPropertiesFromString(
-                "go.property(\"hex\", 0x1)\n" +
-                "go.property(\"hex_float\", 0x1.8)\n" +
-                "go.property(\"negative_hex\", -0x1)");
+                "go.property(\"hex\", 0x1)\n"
+                + "go.property(\"hex_float\", 0x1.8)\n"
+                + "go.property(\"negative_hex\", -0x1)");
         assertEquals(3, properties.size());
         assertProperty(properties, "hex", Double.valueOf(1.0), 0);
         assertProperty(properties, "hex_float", Double.valueOf(1.5), 1);
@@ -238,15 +238,15 @@ public class LuaScannerTest {
     @Test
     public void testPropsText() throws Exception {
         var result = LuaScanner.parse(
-                "go.property(\"pattern\", \".*\")\n" +
-                "go.property(\"name\", 'Player')\n" +
-                "go.property(\"escaped\", \"line\\n\\t\\\\\\\"\\'end\")\n" +
-                "go.property(\"long\", [[\nhello\nworld]])\n" +
-                "go.property(\"long_equals\", [=[hello ] inside]=])\n" +
-                "go.property(\"utf8\", \"Spelare \u00e5\u00e4\u00f6\")\n" +
-                "go.property(\"unicode_escape\", \"\\u{1F600}\")\n" +
-                "go.property(\"hex_utf8_escape\", \"\\xC3\\xA5\")\n" +
-                "go.property(\"decimal_utf8_escape\", \"\\195\\165\")");
+                "go.property(\"pattern\", \".*\")\n"
+                + "go.property(\"name\", 'Player')\n"
+                + "go.property(\"escaped\", \"line\\n\\t\\\\\\\"\\'end\")\n"
+                + "go.property(\"long\", [[\nhello\nworld]])\n"
+                + "go.property(\"long_equals\", [=[hello ] inside]=])\n"
+                + "go.property(\"utf8\", \"Spelare \u00e5\u00e4\u00f6\")\n"
+                + "go.property(\"unicode_escape\", \"\\u{1F600}\")\n"
+                + "go.property(\"hex_utf8_escape\", \"\\xC3\\xA5\")\n"
+                + "go.property(\"decimal_utf8_escape\", \"\\195\\165\")");
 
         assertEquals(0, result.errors().size());
         List<Property> properties = result.properties();
@@ -265,11 +265,11 @@ public class LuaScannerTest {
     @Test
     public void testPropsTextFail() throws Exception {
         var result = LuaScanner.parse(
-                "local value = \"text\"\n" +
-                "go.property(\"variable\", value)\n" +
-                "go.property(\"concat\", \"a\" .. \"b\")\n" +
-                "go.property(\"nul\", \"\\0\")\n" +
-                "go.property(\"invalid_utf8\", \"\\xE5\")");
+                "local value = \"text\"\n"
+                + "go.property(\"variable\", value)\n"
+                + "go.property(\"concat\", \"a\" .. \"b\")\n"
+                + "go.property(\"nul\", \"\\0\")\n"
+                + "go.property(\"invalid_utf8\", \"\\xE5\")");
 
         List<Property> properties = result.properties();
         assertEquals(4, properties.size());
@@ -373,69 +373,69 @@ public class LuaScannerTest {
     public void testCommentRemoving() throws Exception {
         // few comments
         String luaCode =
-            "local var = 1\n" +
-            "-- comment 1\n" +
-            "-- comment 2\n" +
-            "-- comment 3\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "-- comment 1\n"
+                + "-- comment 2\n"
+                + "-- comment 3\n"
+                + "local var2 = 2\n";
         String expected =
-            "local var = 1\n" +
-            "\n" +
-            "\n" +
-            "\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "\n"
+                + "\n"
+                + "\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // Function with comment
         luaCode =
-            "local function run(self)\n" +
-            "self.temp = 1" +
-            "-- Some comment\n" +
-            "end\n";
+                "local function run(self)\n"
+                + "self.temp = 1"
+                + "-- Some comment\n"
+                + "end\n";
 
         expected =
-            "local function run(self)\n" +
-            "self.temp = 1" +
-            "\n" +
-            "end\n";
+                "local function run(self)\n"
+                + "self.temp = 1"
+                + "\n"
+                + "end\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With comment
         luaCode =
-            "local var = 2 -- Some comment\n";
+                "local var = 2 -- Some comment\n";
 
         expected =
-            "local var = 2 \n";
+                "local var = 2 \n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With multiline comment
         luaCode =
-            "local var = 2 --[[Some multiline comment\n" +
-            "line two]]--\n";
+                "local var = 2 --[[Some multiline comment\n"
+                + "line two]]--\n";
 
         expected =
-            "local var = 2 \n" +
-            "\n";
+                "local var = 2 \n"
+                + "\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With multiline comment
         luaCode =
-            "--[[Some comment\n" +
-            "line two]]--\n";
+                "--[[Some comment\n"
+                + "line two]]--\n";
 
         expected =
-            "\n" +
-            "\n";
+                "\n"
+                + "\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With multiline comment
         luaCode =
-            "--[[Some comment\n" +
-            "line two]]local var = 2\n";
+                "--[[Some comment\n"
+                + "line two]]local var = 2\n";
 
         expected =
-            "\n" +
-            "local var = 2\n";
+                "\n"
+                + "local var = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
     }
 
@@ -443,107 +443,107 @@ public class LuaScannerTest {
     public void testRemoveEmptyLifecycleFunctions() {
         // Basic
         String luaCode =
-            "local var = 1\n" +
-            "function update(self, dt)\n" +
-            "\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "function update(self, dt)\n"
+                + "\n"
+                + "end\n"
+                + "local var2 = 2\n";
         String expected =
-            "local var = 1\n" +
-            "  \n" +
-            "\n" +
-            "\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "  \n"
+                + "\n"
+                + "\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With comment
         luaCode =
-            "local var = 1\n" +
-            "function on_reload(self)\n" +
-            "-- Some comment\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "function on_reload(self)\n"
+                + "-- Some comment\n"
+                + "end\n"
+                + "local var2 = 2\n";
 
         expected =
-            "local var = 1\n" +
-            " \n" +
-            "\n" +
-            "\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + " \n"
+                + "\n"
+                + "\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With multiline comment
         luaCode =
-            "function on_message(self)\n" +
-            "--[[Some comment\n" +
-            "next line]]--\n" +
-            "end\n";
+                "function on_message(self)\n"
+                + "--[[Some comment\n"
+                + "next line]]--\n"
+                + "end\n";
 
         expected =
-            " \n" +
-            "\n" +
-            "\n" +
-            "\n";
+                " \n"
+                + "\n"
+                + "\n"
+                + "\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // With _G
         luaCode =
-            "function _G.final(self)\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "function _G.final(self)\n"
+                + "end\n"
+                + "local var2 = 2\n";
 
         expected =
-            " \n" +
-            "\n" +
-            "local var2 = 2\n";
+                " \n"
+                + "\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // local function
         luaCode =
-            "local var = 1\n" +
-            "local init = function(self)\n" +
-            "\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local init = function(self)\n"
+                + "\n"
+                + "end\n"
+                + "local var2 = 2\n";
 
         expected =
-            "local var = 1\n" +
-            "local init = function(self)\n" +
-            "\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local init = function(self)\n"
+                + "\n"
+                + "end\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // local function 2
         luaCode =
-            "local var = 1\n" +
-            "local function init(self)\n" +
-            "\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local function init(self)\n"
+                + "\n"
+                + "end\n"
+                + "local var2 = 2\n";
 
         expected =
-            "local var = 1\n" +
-            "local function init(self)\n" +
-            "\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local function init(self)\n"
+                + "\n"
+                + "end\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
         // not empty
         luaCode =
-            "local var = 1\n" +
-            "local function fixed_update(self)\n" +
-            "self.var = 1\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local function fixed_update(self)\n"
+                + "self.var = 1\n"
+                + "end\n"
+                + "local var2 = 2\n";
 
         expected =
-            "local var = 1\n" +
-            "local function fixed_update(self)\n" +
-            "self.var = 1\n" +
-            "end\n" +
-            "local var2 = 2\n";
+                "local var = 1\n"
+                + "local function fixed_update(self)\n"
+                + "self.var = 1\n"
+                + "end\n"
+                + "local var2 = 2\n";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
     }
 
@@ -576,7 +576,7 @@ public class LuaScannerTest {
         expected = "  ";
         assertEquals(expected, LuaScanner.parse(luaCode).code());
 
-        luaCode  = "go.property(\"hash3\", hash \"value\")";
+        luaCode = "go.property(\"hash3\", hash \"value\")";
         expected = "                     hash \"value\" ";
         assertEquals(expected, LuaScanner.parse(luaCode, true).code());
 

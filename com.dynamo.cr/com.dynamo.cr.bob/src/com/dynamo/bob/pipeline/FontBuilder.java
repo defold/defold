@@ -54,19 +54,19 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
     }
 
     private static boolean isVectorFont(FontDesc fontDesc) {
-        return isTrueTypeFont(fontDesc) &&
-               fontDesc.getVectorFontMode() == VectorFontMode.VECTOR_FONT_MODE_VECTOR;
+        return isTrueTypeFont(fontDesc)
+            && fontDesc.getVectorFontMode() == VectorFontMode.VECTOR_FONT_MODE_VECTOR;
     }
 
     private static boolean hasOutline(FontDesc fontDesc) {
-        return fontDesc.getOutlineAlpha() > 0.0f &&
-               (isBitmapFont(fontDesc) || fontDesc.getOutlineWidth() > 0.0f);
+        return fontDesc.getOutlineAlpha() > 0.0f
+            && (isBitmapFont(fontDesc) || fontDesc.getOutlineWidth() > 0.0f);
     }
 
     private static boolean hasShadow(FontDesc fontDesc) {
-        return fontDesc.getShadowAlpha() > 0.0f &&
-               (isBitmapFont(fontDesc) || fontDesc.getShadowBlur() > 0 ||
-                fontDesc.getShadowX() != 0.0f || fontDesc.getShadowY() != 0.0f);
+        return fontDesc.getShadowAlpha() > 0.0f
+            && (isBitmapFont(fontDesc) || fontDesc.getShadowBlur() > 0
+            || fontDesc.getShadowX() != 0.0f || fontDesc.getShadowY() != 0.0f);
     }
 
     private static boolean useRuntimeGeneration(FontDesc fontDesc) {
@@ -124,9 +124,9 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
         }
     }
 
-    static FontDesc withInferredBitmapSize(FontDesc fontDesc, IResource fontResource) throws IOException, CompileExceptionError {
+    static BMFont readBitmapFont(FontDesc fontDesc, IResource fontResource) throws IOException, CompileExceptionError {
         if (!isBitmapFont(fontDesc)) {
-            return fontDesc;
+            return null;
         }
 
         BMFont bitmapFont = new BMFont();
@@ -136,11 +136,14 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
             throw new CompileExceptionError(fontResource, 0, e.getMessage());
         }
 
-        int size = Math.round(bitmapFont.size);
-        if (size <= 0) {
-            throw new CompileExceptionError(fontResource, 0, "BMFont info.size must be positive");
+        if (Math.round(bitmapFont.size) <= 0) {
+            throw new CompileExceptionError(fontResource, 0, "BMFont info.size must round to a non-zero pixel size");
         }
-        return fontDesc.toBuilder().setSize(size).build();
+        return bitmapFont;
+    }
+
+    static FontDesc withInferredBitmapSize(FontDesc fontDesc, BMFont bitmapFont) {
+        return bitmapFont == null ? fontDesc : fontDesc.toBuilder().setSize(Math.round(bitmapFont.size)).build();
     }
 
     @Override
@@ -151,28 +154,24 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
             throw new CompileExceptionError(input, 0, "Vector fonts with outline or shadow effects require a positive Size in the .font resource.");
         }
         IResource fontResource = input.getResource(fontDesc.getFont());
-        fontDesc = withInferredBitmapSize(fontDesc, fontResource);
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addOutput(input.changeExt(params.outExt()));
 
         // input(0)
         taskBuilder.addInput(input);
 
         // input(1)
-        createSubTask(fontDesc.getMaterial(),"material", taskBuilder);
+        createSubTask(fontDesc.getMaterial(), "material", taskBuilder);
 
         Task subTask = null;
-        if (useRuntimeGeneration(fontDesc))
-        {
+        if (useRuntimeGeneration(fontDesc)) {
             // Invalidate outputs that still reference the unminified source font path.
             taskBuilder.addExtraCacheKey("runtime-font-output-path-v1");
             // input(2)
             Class<? extends Builder> fontBuilderClass = project.getBuilderFromExtension(fontResource);
             subTask = createSubTask(fontResource, fontBuilderClass, taskBuilder);
-        }
-        else
-        {
+        } else {
             // input(2)
             taskBuilder.addInput(fontResource);
             // input(3)
@@ -189,30 +188,24 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
         FontDesc.Builder builder = getSrcBuilder(task.firstInput());
         FontDesc fontDesc = getEffectiveFontDesc(builder.build());
         IResource fontResource = task.firstInput().getResource(fontDesc.getFont());
-        fontDesc = withInferredBitmapSize(fontDesc, fontResource);
+        fontDesc = withInferredBitmapSize(fontDesc, readBitmapFont(fontDesc, fontResource));
         FontMap.Builder fontMapBuilder = FontMap.newBuilder();
 
         BuilderUtil.checkResource(this.project, task.input(1), "material", fontDesc.getMaterial());
         validateMaterialMode(task.firstInput(), fontDesc, task.firstInput().getResource(fontDesc.getMaterial()));
-        if (useRuntimeGeneration(fontDesc))
-        {
+        if (useRuntimeGeneration(fontDesc)) {
             BuilderUtil.checkResource(this.project, task.firstInput(), "font", fontDesc.getFont());
             // leave glyphbank field empty, as we use that to check at runtime (to toggle runtime generation or not)
             fontMapBuilder.setFont(BuilderUtil.getRelativePath(this.project, task.input(2))); // Keep the suffix as-is (i.e. ".ttf" or ".otf")
-        }
-        else
-        {
-            String glyphBankPath   = BuilderUtil.getRelativePath(this.project, task.input(3));
+        } else {
+            String glyphBankPath = BuilderUtil.getRelativePath(this.project, task.input(3));
             fontMapBuilder.setGlyphBank(glyphBankPath);
         }
 
         fontMapBuilder.setMaterial(ResourceUtil.minifyPathAndReplaceExt(fontDesc.getMaterial(), ".material", ".materialc"));
-        if (fontDesc.getAllChars())
-        {
+        if (fontDesc.getAllChars()) {
             fontMapBuilder.setAllChars(true); // 0x000000 - 0x10FFFF
-        }
-        else if (useRuntimeGeneration(fontDesc))
-        {
+        } else if (useRuntimeGeneration(fontDesc)) {
             fontMapBuilder.setCharacters(fontDesc.getCharacters());
         }
 
@@ -235,8 +228,7 @@ public class FontBuilder extends ProtoBuilder<FontDesc.Builder> {
         fontMapBuilder.setCacheWidth(fontDesc.getCacheWidth());
         fontMapBuilder.setCacheHeight(fontDesc.getCacheHeight());
 
-        if (fontDesc.getOutputFormat() == FontTextureFormat.TYPE_DISTANCE_FIELD)
-        {
+        if (fontDesc.getOutputFormat() == FontTextureFormat.TYPE_DISTANCE_FIELD) {
             fontMapBuilder.setSdfSpread(Fontc.GetFontMapSdfSpread(fontDesc));
             fontMapBuilder.setSdfOutline(Fontc.GetFontMapSdfOutline(fontDesc));
             fontMapBuilder.setSdfShadow(Fontc.GetFontMapSdfShadow(fontDesc));

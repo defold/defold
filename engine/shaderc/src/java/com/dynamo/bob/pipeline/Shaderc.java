@@ -318,6 +318,9 @@ public class Shaderc {
         public long nameHash = 0;
         public ResourceType type;
         public int offset = 0;
+        public int arrayStride = 0;
+        public int matrixStride = 0;
+        public boolean rowMajor = false;
     };
     public static class ResourceTypeInfo {
         public String name;
@@ -352,6 +355,8 @@ public class Shaderc {
         public int rootParameterIndex = 0;
         public byte shaderResourceSet = 0;
         public byte shaderResourceBinding = 0;
+        public byte srvDimension = 0;
+        public byte srvReturnType = 0;
     };
     public static class MSLResourceMapping {
         public String name;

@@ -179,8 +179,14 @@ Result RegisterTypes(HFactory factory, dmHashTable64<void*>* contexts)
     return RESULT_OK;
 }
 
+void SetResourceDestroyOwner(HResourceType type, FResourceDestroyOwner is_owner)
+{
+    type->m_IsDestroyOwner = is_owner;
+}
+
 Result DeregisterTypes(HFactory factory, dmHashTable64<void*>* contexts)
 {
+    ReleaseDeferredResources(factory);
     const TypeCreatorDesc* desc = GetFirstTypeCreatorDesc();
     while (desc)
     {

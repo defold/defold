@@ -31,9 +31,11 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -76,7 +78,29 @@ public class ArchiveBuilder {
     private ManifestBuilder manifestBuilder = null;
     private byte[] archiveIndexMD5 = new byte[MD5_HASH_DIGEST_BYTE_LENGTH];
     private int resourcePadding = 4;
+    private int compressionLevel = 9;
     private boolean forceCompression = false; // for building unit tests to create test content
+
+    @FunctionalInterface
+    public interface PreparedResourceConsumer {
+        void accept(ArchiveEntry entry, byte[] payload) throws IOException;
+    }
+
+    private PreparedResourceConsumer preparedResourceConsumer;
+
+    @FunctionalInterface
+    public interface CompiledResourceValidator {
+        /** Null content reports an output that is missing or is no longer a regular file. */
+        void validate(String path, byte[] content) throws CompileExceptionError;
+    }
+
+    private final CompiledResourceValidator compiledResourceValidator;
+
+    public void setPreparedResourceConsumer(PreparedResourceConsumer consumer) {
+        preparedResourceConsumer = consumer;
+        // Package placement owns publication, including when export is disabled.
+        publisher = null;
+    }
 
     private Project project;
     private Publisher publisher;
@@ -85,12 +109,18 @@ public class ArchiveBuilder {
     private byte[] archiveEntryPadding = new byte[11];
 
     public ArchiveBuilder(String root, ManifestBuilder manifestBuilder, int resourcePadding, Project project) {
+        this(root, manifestBuilder, resourcePadding, project, null);
+    }
+
+    public ArchiveBuilder(String root, ManifestBuilder manifestBuilder, int resourcePadding, Project project,
+            CompiledResourceValidator compiledResourceValidator) {
         this.root = new File(root).getAbsolutePath();
         this.manifestBuilder = manifestBuilder;
         this.resourcePadding = resourcePadding;
         this.project = project;
+        this.compiledResourceValidator = compiledResourceValidator;
         this.publisher = project.getPublisher();
-        Arrays.fill(archiveEntryPadding, (byte)0xED);
+        Arrays.fill(archiveEntryPadding, (byte) 0xED);
     }
 
     public int getResourcePadding() {
@@ -118,7 +148,12 @@ public class ArchiveBuilder {
     }
 
     public byte[] compressResourceData(byte[] buffer) {
-        return LZ4.compress(buffer);
+        return LZ4.compress(buffer, compressionLevel);
+    }
+
+    /** Selects the LZ4 level for Base archive workers before preparation starts. */
+    public void setCompressionLevel(int compressionLevel) {
+        this.compressionLevel = compressionLevel;
     }
 
     public void setForceCompression(boolean forceCompression) {
@@ -144,24 +179,43 @@ public class ArchiveBuilder {
     public List<ArchiveEntry> getExcludedEntries() {
         return excludedEntries;
     }
+
     public List<ArchiveEntry> getIncludedEntries() {
         return includedEntries;
     }
 
-    private void writeArchiveEntry(RandomAccessFile archiveData, ArchiveEntry entry, Set<String> excludedResources, ConcurrentHashMap<String, ArchiveEntry> writtenIntoArcd) throws IOException, CompileExceptionError {
-        byte[] buffer = this.loadResourceData(entry.getFilename());
+    /** Prepares one compression/encryption variant, including its hash and Live Update header. */
+    public byte[] prepareResource(ArchiveEntry entry) throws IOException, CompileExceptionError {
+        return prepareResource(entry, compressionLevel);
+    }
 
-        int resourceEntryFlags = 0;
+    /** Prepares a package variant without changing the Base archive's compression level. */
+    public byte[] prepareResource(ArchiveEntry entry, int level) throws IOException, CompileExceptionError {
+        if (project.isBuildCanceled()) {
+            throw new CompileExceptionError("Canceled");
+        }
+        byte[] buffer;
+        try {
+            buffer = this.loadResourceData(entry.getFilename());
+        } catch (IOException e) {
+            if (compiledResourceValidator != null && !new File(entry.getFilename()).isFile()) {
+                compiledResourceValidator.validate(entry.getRelativeFilename(), null);
+            }
+            throw e;
+        }
+        if (compiledResourceValidator != null) {
+            compiledResourceValidator.validate(entry.getRelativeFilename(), buffer);
+        }
+        entry.setSize(buffer.length);
 
         if (entry.isCompressed()) {
             // Compress data
-            byte[] compressed = this.compressResourceData(buffer);
+            byte[] compressed = LZ4.compress(buffer, level);
             if (this.shouldUseCompressedResourceData(buffer, compressed)) {
                 // Note, when forced, the compressed size may be larger than the original size (For unit tests)
                 buffer = compressed;
                 entry.setCompressedSize(compressed.length);
                 entry.setFlag(ArchiveEntry.FLAG_COMPRESSED);
-                resourceEntryFlags |= ResourceEntryFlag.COMPRESSED.getNumber();
             } else {
                 entry.setCompressedSize(ArchiveEntry.FLAG_UNCOMPRESSED);
             }
@@ -170,10 +224,7 @@ public class ArchiveBuilder {
         // we need to do this last or the compression won't work as well
         if (entry.isEncrypted()) {
             buffer = this.encryptResourceData(buffer);
-            resourceEntryFlags |= ResourceEntryFlag.ENCRYPTED.getNumber();
         }
-
-        String normalisedPath = FilenameUtils.separatorsToUnix(entry.getRelativeFilename());
 
         // Calculate hash digest values for resource
         String hexDigest = null;
@@ -187,17 +238,34 @@ public class ArchiveBuilder {
         }
 
         entry.setHexDigest(hexDigest);
+        byte[] header = ByteBuffer.allocate(16)
+                    .putInt(entry.getSize())
+                    .put((byte) (entry.getFlags() | ArchiveEntry.FLAG_LIVEUPDATE))
+                    .put(archiveEntryPadding)
+                    .array();
+        entry.setHeader(header);
+        return buffer;
+    }
+
+    private void writeArchiveEntry(RandomAccessFile archiveData, ArchiveEntry entry, Set<String> excludedResources, ConcurrentHashMap<String, ArchiveEntry> writtenIntoArcd) throws IOException, CompileExceptionError {
+        byte[] buffer = prepareResource(entry);
+        String normalisedPath = FilenameUtils.separatorsToUnix(entry.getRelativeFilename());
+        String hexDigest = entry.getHexDigest();
         hexDigestCache.put(entry.getRelativeFilename(), hexDigest);
+        int resourceEntryFlags = 0;
+        if (entry.isCompressed()) {
+            resourceEntryFlags |= ResourceEntryFlag.COMPRESSED.getNumber();
+        }
+        if (entry.isEncrypted()) {
+            resourceEntryFlags |= ResourceEntryFlag.ENCRYPTED.getNumber();
+        }
+        if (preparedResourceConsumer != null) {
+            preparedResourceConsumer.accept(entry, buffer);
+        }
 
         // Write resource to resource pack or data archive
         if (excludedResources.contains(normalisedPath)) {
             if (this.publisher != null) {
-                byte[] header = ByteBuffer.allocate(16)
-                    .putInt(entry.getSize()) // 4 bytes
-                    .put((byte)entry.getFlags()) // 1 byte
-                    .put(archiveEntryPadding) // 11 bytes
-                    .array();
-                entry.setHeader(header);
                 this.publisher.publish(entry, buffer);
             }
             resourceEntryFlags |= ResourceEntryFlag.EXCLUDED.getNumber();
@@ -211,8 +279,7 @@ public class ArchiveBuilder {
                     entry.setResourceOffset(archiveData.getFilePointer());
                     archiveData.write(buffer, 0, buffer.length);
                 }
-            }
-            else {
+            } else {
                 entry.setDuplicatedDataBlob(true);
             }
             resourceEntryFlags |= ResourceEntryFlag.BUNDLED.getNumber();
@@ -244,7 +311,7 @@ public class ArchiveBuilder {
 
         // Write sorted hashes to index file
         int hashOffset = (int) archiveIndex.getFilePointer();
-        for(ArchiveEntry entry : archiveEntries) {
+        for (ArchiveEntry entry : archiveEntries) {
             archiveIndex.write(entry.getHash());
         }
 
@@ -333,7 +400,8 @@ public class ArchiveBuilder {
         ConcurrentHashMap<String, ArchiveEntry> writtenIntoArcd = new ConcurrentHashMap<>();
 
         // create archive entry write tasks
-        List<Future<ArchiveEntry>> futures = new ArrayList<>(entries.size());
+        AtomicBoolean failed = new AtomicBoolean();
+        var completed = new ExecutorCompletionService<Void>(executorService);
         for (int i = entries.size() - 1; i >= 0; --i) {
             ArchiveEntry entry = entries.get(i);
             String normalisedPath = FilenameUtils.separatorsToUnix(entry.getRelativeFilename());
@@ -341,28 +409,42 @@ public class ArchiveBuilder {
             if (excluded) {
                 entry.setFlag(ArchiveEntry.FLAG_LIVEUPDATE);
                 excludedEntries.add(entry);
-            }
-            else {
+            } else {
                 includedEntries.add(entry);
             }
-            Future<ArchiveEntry> future = executorService.submit(() -> {
-                writeArchiveEntry(archiveData, entry, excludedResources, writtenIntoArcd);
-                return entry;
+            completed.submit(() -> {
+                if (!failed.get()) {
+                    try {
+                        writeArchiveEntry(archiveData, entry, excludedResources, writtenIntoArcd);
+                    } catch (Exception | Error e) {
+                        failed.set(true);
+                        throw e;
+                    }
+                }
+                return null;
             });
-            futures.add(future);
         }
 
         // wait for all tasks to finish
         try {
-            for (Future<ArchiveEntry> future : futures) {
-                ArchiveEntry entry = future.get();
+            for (int i = 0; i < entries.size(); ++i) {
+                completed.take().get();
             }
-        }
-        catch (Exception e) {
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof CompileExceptionError error) {
+                throw error;
+            }
+            if (project.isBuildCanceled()) {
+                throw new CompileExceptionError("Canceled", e.getCause());
+            }
             throw new CompileExceptionError("Error while writing archive", e);
-        }
-        finally {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CompileExceptionError("Canceled", e);
+        } finally {
             executorService.shutdownNow();
+            // Running workers must release the archive and package staging files before cleanup.
+            executorService.close();
             archiveData.close();
         }
 
@@ -415,12 +497,12 @@ public class ArchiveBuilder {
             printUsageAndTerminate("Too few arguments");
         }
 
-        File dirpathRoot            = new File(args[0]);
-        File filepathArchiveIndex   = new File(args[1] + ".arci");
-        File filepathArchiveData    = new File(args[1] + ".arcd");
-        File filepathManifest       = new File(args[1] + ".dmanifest");
-        File filepathManifestHash   = new File(args[1] + ".manifest_hash");
-        File filepathZipArchive     = new File(args[1] + ".zip");
+        File dirpathRoot = new File(args[0]);
+        File filepathArchiveIndex = new File(args[1] + ".arci");
+        File filepathArchiveData = new File(args[1] + ".arcd");
+        File filepathManifest = new File(args[1] + ".dmanifest");
+        File filepathManifestHash = new File(args[1] + ".manifest_hash");
+        File filepathZipArchive = new File(args[1] + ".zip");
 
         if (!dirpathRoot.isDirectory()) {
             printUsageAndTerminate("root does not exist: " + dirpathRoot.getAbsolutePath());
@@ -452,7 +534,6 @@ public class ArchiveBuilder {
 
         ManifestBuilder manifestBuilder = new ManifestBuilder(doOutputManifestHashFile);
         manifestBuilder.setProjectIdentifier("<anonymous project>");
-        manifestBuilder.addSupportedEngineVersion(EngineVersion.sha1);
         manifestBuilder.setResourceHashAlgorithm(HashAlgorithm.HASH_SHA1);
         manifestBuilder.setSignatureHashAlgorithm(HashAlgorithm.HASH_SHA256);
         manifestBuilder.setSignatureSignAlgorithm(SignAlgorithm.SIGN_RSA);
@@ -480,11 +561,11 @@ public class ArchiveBuilder {
             archiveBuilder.setForceCompression(doCompress);
             for (File currentInput : inputs) {
                 String absolutePath = currentInput.getAbsolutePath();
-                boolean encrypt = ( absolutePath.endsWith("luac") ||
-                                    absolutePath.endsWith("scriptc") ||
-                                    absolutePath.endsWith("gui_scriptc") ||
-                                    absolutePath.endsWith("render_scriptc"));
-                if (currentInput.getName().startsWith("liveupdate.")){
+                boolean encrypt = (absolutePath.endsWith("luac")
+                        || absolutePath.endsWith("scriptc")
+                        || absolutePath.endsWith("gui_scriptc")
+                        || absolutePath.endsWith("render_scriptc"));
+                if (currentInput.getName().startsWith("liveupdate.")) {
                     archiveBuilder.add(absolutePath, doCompress, encrypt, true);
 
                     String relativePath = currentInput.getAbsolutePath().substring(dirpathRootString.length());
@@ -500,7 +581,7 @@ public class ArchiveBuilder {
             System.out.println("Added " + Integer.toString(archivedEntries + excludedResources.size()) + " entries to archive (" + Integer.toString(excludedResources.size()) + " entries tagged as 'liveupdate' in archive).");
 
             RandomAccessFile archiveIndex = new RandomAccessFile(filepathArchiveIndex, "rw");
-            RandomAccessFile archiveData  = new RandomAccessFile(filepathArchiveData, "rw");
+            RandomAccessFile archiveData = new RandomAccessFile(filepathArchiveData, "rw");
             archiveIndex.setLength(0);
             archiveData.setLength(0);
 
@@ -530,7 +611,6 @@ public class ArchiveBuilder {
                 File luManifestFile = new File(dirpathRoot, liveupdateManifestFilename);
                 FileUtils.copyFile(filepathManifest, luManifestFile);
                 publisher.publish(new ArchiveEntry(dirpathRoot.getAbsolutePath(), luManifestFile.getAbsolutePath()), luManifestFile);
-
             } finally {
                 try {
                     publisher.stop();

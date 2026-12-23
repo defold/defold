@@ -64,6 +64,7 @@
 #include <hid/hid.h>
 #include <sound/sound.h>
 #include <render/render.h>
+#include <render/render_script.h>
 #include <render/render_ddf.h>
 #include <profiler/profiler.h>
 #include <platform/window.hpp>
@@ -157,12 +158,14 @@ namespace dmEngine
 
 #define SYSTEM_SOCKET_NAME "@system"
 
-    // Policy rate used when swap-interval pacing is requested but presentation
-    // cannot currently pace the frame, such as when rendering is disabled.
+    // Fallback rate for throttled input polling and for swap-interval pacing
+    // when presentation cannot pace the frame, such as when rendering is disabled.
     // Headless engines remain unpaced unless an explicit update frequency is set.
     // This is deliberately independent of display refresh-rate discovery, which
     // may be unavailable, stale, or ambiguous for windowed and variable-refresh output.
     static const uint32_t DEFAULT_TIMER_PACING_FREQUENCY = 60;
+    // HID compares snapshots, so a short click can disappear between slow polls.
+    static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
     dmEngineService::HEngineService g_EngineService = 0;
@@ -257,6 +260,11 @@ namespace dmEngine
     };
 
 
+    static bool IsDrawable(Engine* engine)
+    {
+        return engine->m_WindowDrawable;
+    }
+
     static void UpdateGuiSafeAreaAdjust(Engine* engine, uint32_t window_width, uint32_t window_height)
     {
         HWindow window = dmGraphics::GetWindow(engine->m_GraphicsContext);
@@ -312,12 +320,23 @@ namespace dmEngine
     void OnWindowResize(void* user_data, uint32_t width, uint32_t height)
     {
         Engine* engine = (Engine*)user_data;
+        engine->m_WindowDrawable = width != 0 && height != 0;
         // The graphics adapter may resize the window before @render exists.
         // Coalesce startup events and deliver the latest size once it is ready.
         engine->m_PendingWindowResizeWidth = width;
         engine->m_PendingWindowResizeHeight = height;
         engine->m_HasPendingWindowResize = true;
         FlushPendingWindowResize(engine);
+        if (engine->m_InputContext)
+        {
+            dmInput::SetWindowSize(engine->m_InputContext, width, height);
+        }
+
+        if (engine->m_RenderContext)
+        {
+            dmRender::SetCameraWindowSize(engine->m_RenderContext, width, height);
+        }
+
         // update gui context if it exists
         if (engine->m_GuiContext)
         {
@@ -489,6 +508,7 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_PendingWindowResizeWidth(0)
 , m_PendingWindowResizeHeight(0)
 , m_HasPendingWindowResize(false)
+, m_WindowDrawable(false)
 , m_ThrottleCooldownMax(0.0f)
 , m_ThrottleCooldown(0.0f)
 , m_ThrottleEnabled(false)
@@ -539,12 +559,17 @@ namespace dmEngine
     void Delete(HEngine engine)
     {
         if (engine->m_EngineService)
+        {
             dmEngineService::OnEngineDelete(engine->m_EngineService);
+        }
 
         {
             dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
         }
+
+        // Let producers stop first, then finish callbacks before deleting their data.
+        dmRender::DrainGraphicsService(engine->m_RenderContext);
 
         if (engine->m_MainCollectionResource)
             dmResource::Release(engine->m_Factory, engine->m_MainCollectionResource);
@@ -586,16 +611,21 @@ namespace dmEngine
         ContextRegistrySet(engine->m_ContextRegistry, GAMEOBJECT_CONTEXT_NAME, 0);
 
         UnloadBootstrapContent(engine);
+        // Resource teardown can queue more work after the first drain. Finish it
+        // while renderer subsystems and Lua are still available.
+        dmRender::DrainGraphicsService(engine->m_RenderContext);
 
         dmSound::Finalize();
 
         if (engine->m_InputContext)
+        {
             dmInput::DeleteContext(engine->m_InputContext);
+            engine->m_InputContext = 0;
+        }
 
         if (engine->m_RenderContext)
         {
-            dmRender::DeleteRenderContext(engine->m_RenderContext, engine->m_ScriptContext);
-            engine->m_RenderContext = 0;
+            dmRender::FinalizeRenderer(engine->m_RenderContext, engine->m_ScriptContext);
             ContextRegistrySet(engine->m_ContextRegistry, RENDER_CONTEXT_NAME, 0);
         }
 
@@ -619,6 +649,9 @@ namespace dmEngine
             extension_params.SetLuaContext(engine->m_ScriptContext);
             dmExtension::Finalize(extension_params);
 
+            // Extension cleanup may enqueue callbacks that still need Lua or the factory.
+            dmRender::DrainGraphicsService(engine->m_RenderContext);
+
             dmScript::Finalize(engine->m_ScriptContext);
             dmScript::DeleteContext(engine->m_ScriptContext);
             engine->m_ScriptContext = 0;
@@ -628,14 +661,24 @@ namespace dmEngine
 
         if (engine->m_Factory)
         {
+            dmRender::DrainGraphicsService(engine->m_RenderContext);
             dmResource::DeleteFactory(engine->m_Factory);
             engine->m_Factory = 0;
             ContextRegistrySet(engine->m_ContextRegistry, RESOURCE_FACTORY_CONTEXT_NAME, 0);
         }
 
-        // Resource type contexts remain alive until factory teardown completes.
+        // Finish factory-submitted graphics cleanup before freeing gamesys callback data.
+        if (engine->m_RenderContext)
+        {
+            dmRender::DeleteRenderContext(engine->m_RenderContext, 0);
+            engine->m_RenderContext = 0;
+        }
+
+        // Resource type contexts remain alive until factory and graphics cleanup finish.
         if (engine->m_GameSystem)
+        {
             dmGameSystem::DeleteContext(engine->m_GameSystem);
+        }
 
         if (engine->m_GraphicsContext)
         {
@@ -681,17 +724,8 @@ namespace dmEngine
             DataStoreDestroy(engine->m_DataStore);
         }
 
-        // TODO: Job-system shutdown on threaded platforms was disabled because it hung.
-        // Resolve the hang and graphics teardown ordering before enabling it.
-        // if (engine->m_JobThreadContext)
-        // {
-        //     JobSystemDestroy(engine->m_JobThreadContext);
-        // }
-#if !defined(DM_HAS_THREADS)
-        // Single-threaded builds have no workers to join. Keep the job context alive
-        // through graphics and extension shutdown, then release its queues.
+        // Keep the shared job context alive through graphics and extension shutdown.
         JobSystemDestroy(engine->m_JobThreadContext);
-#endif
 
         ContextRegistryDestroy(engine->m_ContextRegistry);
         engine->m_ContextRegistry = 0;
@@ -978,49 +1012,41 @@ namespace dmEngine
         }
     }
 
-    static WindowsGraphicsApi AdapterFamilyToGraphicsAPI(dmGraphics::AdapterFamily family)
-    {
-        switch(family)
-        {
-            case dmGraphics::ADAPTER_FAMILY_NULL:     return WINDOW_GRAPHICS_API_NULL;
-            case dmGraphics::ADAPTER_FAMILY_OPENGL:   return WINDOW_GRAPHICS_API_OPENGL;
-            case dmGraphics::ADAPTER_FAMILY_OPENGLES: return WINDOW_GRAPHICS_API_OPENGLES;
-            case dmGraphics::ADAPTER_FAMILY_VULKAN:   return WINDOW_GRAPHICS_API_VULKAN;
-            case dmGraphics::ADAPTER_FAMILY_VENDOR:   return WINDOW_GRAPHICS_API_VENDOR;
-            case dmGraphics::ADAPTER_FAMILY_WEBGPU:   return WINDOW_GRAPHICS_API_WEBGPU;
-            case dmGraphics::ADAPTER_FAMILY_DIRECTX:  return WINDOW_GRAPHICS_API_DIRECTX;
-            case dmGraphics::ADAPTER_FAMILY_METAL:    return WINDOW_GRAPHICS_API_METAL;
-            default:break;
-        }
-        assert(0);
-        return (WindowsGraphicsApi) -1;
-    }
-
     // TODO: Can this be moved from engine.cpp to res_sound_data.cpp?
     // Probably need to allow access to HConfigFile first
-    static void SetupStreamingResourceTypes(HEngine engine)
+    bool SetupStreamingResourceTypes(dmResource::HFactory factory, dmConfigFile::HConfig config)
     {
         // Setup streaming if wanted
-        int32_t sound_streaming_enabled = dmConfigFile::GetInt(engine->m_Config, "sound.stream_enabled", 0);
+        int32_t sound_streaming_enabled = dmConfigFile::GetInt(config, "sound.stream_enabled", 0);
         if (sound_streaming_enabled)
         {
             // We currently use size (as opposed to time), as that doesn't require us to know anything about the sound file itself
-            int32_t sound_streaming_preload_size = dmConfigFile::GetInt(engine->m_Config, "sound.stream_preload_size", 0);
+            int32_t sound_streaming_preload_size = dmConfigFile::GetInt(config, "sound.stream_preload_size", 0);
 
-            const char* extensions[] = {"oggc", "wavc"};
+            const char* extensions[] = { "oggc", "wavc", "opusc" };
+            bool has_streaming_types = false;
             for (int i = 0; i < DM_ARRAY_SIZE(extensions); ++i)
             {
                 dmResource::HResourceType type;
-                dmResource::Result result = dmResource::GetTypeFromExtension(engine->m_Factory, extensions[i], &type);
+                dmResource::Result result = dmResource::GetTypeFromExtension(factory, extensions[i], &type);
                 if (dmResource::RESULT_OK != result)
                 {
-                    dmLogWarning("Failed to find resource type %s, couldn't enable for streaming", extensions[i]);
+                    // Sound formats can be excluded from the build through an app manifest.
                     continue;
                 }
 
                 ResourceTypeSetStreaming(type, sound_streaming_preload_size);
+                has_streaming_types = true;
+            }
+
+            if (!has_streaming_types)
+            {
+                dmLogWarning("Sound streaming is enabled, but no supported sound resource types are registered. Include a sound format in the app manifest or disable 'sound.stream_enabled'.");
+                return false;
             }
         }
+
+        return true;
     }
 
     static void SetupPhysicsContextParams(dmGameSystem::PhysicsContext* physics, dmConfigFile::HConfig config)
@@ -1065,7 +1091,7 @@ namespace dmEngine
       the project if not overridden in project-file
       (resource.uri)
     */
-    bool Init(HEngine engine, int argc, char* argv[])
+    bool Init(HEngine engine, int argc, char* argv[], bool allow_graphics_fallback)
     {
         engine->m_Ready = false;
         if (engine->m_EngineService)
@@ -1406,20 +1432,22 @@ namespace dmEngine
         window_params.m_IconifyCallbackUserData = engine;
         window_params.m_Width                   = engine->m_Width;
         window_params.m_Height                  = engine->m_Height;
+        window_params.m_DisableDepthStencil     = dmConfigFile::GetInt(engine->m_Config, "graphics.depth_stencil_enable", 1) == 0;
         window_params.m_Samples                 = dmConfigFile::GetInt(engine->m_Config, "display.samples", 0);
         window_params.m_Title                   = instance_index ? window_title : project_title;
         window_params.m_Fullscreen              = (bool) dmConfigFile::GetInt(engine->m_Config, "display.fullscreen", 0);
         window_params.m_HighDPI                 = (bool) dmConfigFile::GetInt(engine->m_Config, "display.high_dpi", 0);
         window_params.m_FocusOnShow             = (bool) dmConfigFile::GetInt(engine->m_Config, "display.focus_on_show", 1);
+        window_params.m_Hidden                  = true; // Show the player after bootstrap content and display profiles are ready.
+        window_params.m_StorePlacement          = true;
         window_params.m_BackgroundColor         = clear_color;
-        window_params.m_GraphicsApi             = AdapterFamilyToGraphicsAPI(dmGraphics::GetInstalledAdapterFamily());
 #if defined(__EMSCRIPTEN__)
         window_params.m_ContextAlphabits        = dmConfigFile::GetInt(engine->m_Config, "html5.transparent_graphics_context", 0) == 0 ? 0 : 8;
 #else
         window_params.m_ContextAlphabits        = 8;
 #endif
 
-        if (window_params.m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL)
+        if (IsGraphicsAdapterInstalled(WINDOW_GRAPHICS_API_OPENGL))
         {
             window_params.m_GraphicsApiVersionHint   = (uint8_t) dmConfigFile::GetInt(engine->m_Config, "graphics.opengl_version_hint", 33);
             window_params.m_OpenGLUseCoreProfileHint = (bool) dmConfigFile::GetInt(engine->m_Config, "graphics.opengl_core_profile_hint", 1);
@@ -1430,20 +1458,6 @@ namespace dmEngine
 #endif
 
         engine->m_Window = dmPlatform::NewWindow();
-
-        WindowResult platform_result = dmPlatform::OpenWindow(engine->m_Window, window_params);
-        if (platform_result != WINDOW_RESULT_OK)
-        {
-            dmLogFatal("Could not open window (%d).", platform_result);
-            return false;
-        }
-
-#if defined(DM_PLATFORM_IOS)
-        dmPlatform::SetiOSHomeIndicatorMode(dmConfigFile::GetString(engine->m_Config, "ios.home_indicator_mode", "deferred"));
-        // Reset the rate a previous engine instance may have requested before a reboot
-        engine->m_UseHighRefreshRate = dmConfigFile::GetInt(engine->m_Config, "ios.use_high_refresh_rate", 0) != 0;
-        dmPlatform::SetiOSFrameRate(engine->m_UseHighRefreshRate, 0);
-#endif
 
         bool setting_vsync     = dmConfigFile::GetInt(engine->m_Config, "display.vsync", true); // Deprecated
         uint32_t swap_interval = dmConfigFile::GetInt(engine->m_Config, "display.swap_interval", 1);
@@ -1458,6 +1472,7 @@ namespace dmEngine
         graphics_context_params.m_VerifyGraphicsCalls     = verify_graphics_calls;
         graphics_context_params.m_UseValidationLayers     = use_validation_layers || dmConfigFile::GetInt(engine->m_Config, "graphics.use_validationlayers", 0) != 0;
         graphics_context_params.m_GraphicsMemorySize      = dmConfigFile::GetInt(engine->m_Config, "graphics.memory_size", 0) * 1024*1024; // MB -> bytes
+        graphics_context_params.m_DisableDepthStencil     = window_params.m_DisableDepthStencil;
         graphics_context_params.m_Window                  = engine->m_Window;
         graphics_context_params.m_Width                   = engine->m_Width;
         graphics_context_params.m_Height                  = engine->m_Height;
@@ -1465,28 +1480,69 @@ namespace dmEngine
         graphics_context_params.m_JobContext              = engine->m_JobThreadContext;
         graphics_context_params.m_SwapInterval            = swap_interval;
 
-        if (window_params.m_GraphicsApi == WINDOW_GRAPHICS_API_VULKAN)
+        if (IsGraphicsAdapterInstalled(WINDOW_GRAPHICS_API_VULKAN))
         {
             graphics_context_params.m_GraphicsApiVersionMajorHint = dmConfigFile::GetInt(engine->m_Config, "graphics.vulkan_version_major", 1);
             graphics_context_params.m_GraphicsApiVersionMinorHint = dmConfigFile::GetInt(engine->m_Config, "graphics.vulkan_version_minor", 0);
         }
 
-        engine->m_GraphicsContext = dmGraphics::NewContext(graphics_context_params);
+        engine->m_GraphicsContext = InitializeGraphics(engine->m_Window, window_params, graphics_context_params, allow_graphics_fallback);
         if (engine->m_GraphicsContext == 0x0)
         {
             dmLogFatal("Unable to create the graphics context.");
             return false;
         }
 
+#if defined(DM_PLATFORM_IOS)
+        dmPlatform::SetiOSHomeIndicatorMode(dmConfigFile::GetString(engine->m_Config, "ios.home_indicator_mode", "deferred"));
+        // Reset the rate a previous engine instance may have requested before a reboot
+        engine->m_UseHighRefreshRate = dmConfigFile::GetInt(engine->m_Config, "ios.use_high_refresh_rate", 0) != 0;
+        dmPlatform::SetiOSFrameRate(engine->m_UseHighRefreshRate, 0);
+#endif
+
         SetSwapInterval(engine, swap_interval);
 
         uint32_t physical_dpi = dmGraphics::GetDisplayDpi(engine->m_GraphicsContext);
         uint32_t physical_width = dmGraphics::GetWindowWidth(engine->m_GraphicsContext);
         uint32_t physical_height = dmGraphics::GetWindowHeight(engine->m_GraphicsContext);
+        engine->m_WindowDrawable = physical_width != 0 && physical_height != 0;
 
 #if defined(__MACH__) || defined(__linux__) || defined(_WIN32)
         engine->m_RunWhileIconified = dmConfigFile::GetInt(engine->m_Config, "engine.run_while_iconified", 0);
 #endif
+
+        // Establish the core context and graphics service before loading or extension setup.
+        // Lua, text and debug rendering are initialized once the script context exists.
+        dmRender::ExecutionMode render_execution_mode = dmRender::EXECUTION_MODE_INLINE;
+
+        // TODO: Replace the development build selector with a render.use_thread project setting.
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
+        render_execution_mode = dmRender::EXECUTION_MODE_THREADED;
+#endif
+
+        dmRender::RenderContextParams render_params;
+        render_params.m_MaxRenderTypes    = 16;
+        render_params.m_MaxInstances      = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_draw_calls", 1024);
+        render_params.m_MaxRenderTargets  = 32;
+        render_params.m_MaxCharacters     = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_characters", 2048 * 4);
+        render_params.m_MaxBatches        = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_font_batches", 128);
+        render_params.m_VectorFontBands   = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "render.vector_font_bands", 8);
+        render_params.m_CommandBufferSize = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_render_commands", 1024);
+        render_params.m_GpuDrivenInstancingEnabled = dmConfigFile::GetInt(engine->m_Config, "render.gpu_driven_instancing", 1) != 0;
+
+#if !defined(DM_RELEASE)
+        render_params.m_ShaderProgramDesc     = ::DEBUG_SPC;
+        render_params.m_ShaderProgramDescSize = ::DEBUG_SPC_SIZE;
+        render_params.m_MaxDebugVertexCount   = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_debug_vertices", 10000);
+#else
+        render_params.m_MaxDebugVertexCount = 0;
+#endif
+
+        engine->m_RenderContext = dmRender::NewRenderContext(engine->m_GraphicsContext, render_params, render_execution_mode, engine->m_RunWhileIconified);
+        if (!engine->m_RenderContext)
+        {
+            return false;
+        }
 
         engine->m_FixedUpdateFrequency = dmConfigFile::GetInt(engine->m_Config, "engine.fixed_update_frequency", 60);
         engine->m_MaxTimeStep = dmConfigFile::GetFloat(engine->m_Config, "engine.max_time_step", 1.0f / 30);
@@ -1525,6 +1581,18 @@ namespace dmEngine
         {
             return false;
         }
+
+        // Let loading and extensions service graphics before the other systems exist.
+        dmGameSystem::ContextParams gamesys_params;
+        gamesys_params.m_Factory = engine->m_Factory;
+        gamesys_params.m_Register = engine->m_Register;
+        gamesys_params.m_RenderContext = engine->m_RenderContext;
+        engine->m_GameSystem = dmGameSystem::NewContext(gamesys_params);
+        if (!engine->m_GameSystem)
+        {
+            return false;
+        }
+
         LoadDependencyJson(engine);
 
         dmScript::ClearLuaRefCount(); // Reset the debug counter to 0
@@ -1551,7 +1619,7 @@ namespace dmEngine
 
         dmSound::InitializeParams sound_params;
         sound_params.m_OutputDevice = "default";
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(DM_HAS_THREADS)
         sound_params.m_UseThread = false;
 #else
         sound_params.m_UseThread = dmConfigFile::GetInt(engine->m_Config, "sound.use_thread", 1) != 0;
@@ -1570,30 +1638,11 @@ namespace dmEngine
             dmLogFatal("Failed to set '%s' %d for collections (%d)", dmGameObject::COLLECTION_MAX_INSTANCES_KEY, max_instance_count, go_result);
             return false;
         }
+
         dmGameObject::SetInputStackDefaultCapacity(engine->m_Register, dmConfigFile::GetInt(engine->m_Config, dmGameObject::COLLECTION_MAX_INPUT_STACK_ENTRIES_KEY, dmGameObject::DEFAULT_MAX_INPUT_STACK_CAPACITY));
 
-        dmRender::RenderContextParams render_params;
-        // TODO: Replace the development build selector with a render.use_thread project setting.
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING
-        render_params.m_UseThread = true;
-#endif
-        render_params.m_MaxRenderTypes = 16;
-        render_params.m_MaxInstances = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_draw_calls", 1024);
-        render_params.m_MaxRenderTargets = 32;
-        render_params.m_MaxCharacters = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_characters", 2048 * 4);
-        render_params.m_CommandBufferSize = 1024;
         render_params.m_ScriptContext = engine->m_ScriptContext;
-#if !defined(DM_RELEASE)
-        render_params.m_ShaderProgramDesc = ::DEBUG_SPC;
-        render_params.m_ShaderProgramDescSize = ::DEBUG_SPC_SIZE;
-        render_params.m_MaxDebugVertexCount = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_debug_vertices", 10000);
-#else
-        render_params.m_MaxDebugVertexCount = 0;
-#endif
-        render_params.m_MaxBatches = (uint32_t) dmConfigFile::GetInt(engine->m_Config, "graphics.max_font_batches", 128);
-        engine->m_RenderContext = dmRender::NewRenderContext(engine->m_GraphicsContext, render_params);
-        if (!engine->m_RenderContext)
-            return false;
+        dmRender::InitializeRenderer(engine->m_RenderContext, render_params);
         FlushPendingWindowResize(engine);
         PopulateContextRegistry(engine);
 
@@ -1605,6 +1654,7 @@ namespace dmEngine
         input_params.m_RepeatInterval = dmConfigFile::GetFloat(engine->m_Config, "input.repeat_interval", 0.2f);
         input_params.m_GamepadDeadZone = dmConfigFile::GetFloat(engine->m_Config, "input.gamepad_deadzone", 0.2f);
         engine->m_InputContext = dmInput::NewContext(input_params);
+        dmInput::SetWindowSize(engine->m_InputContext, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
 
         dmHID::SetGamepadConnectivityCallback(engine->m_HidContext, dmInput::GamepadConnectivityCallback, engine->m_InputContext);
 
@@ -1728,19 +1778,6 @@ namespace dmEngine
         // Variables need to be declared up here due to the goto's
         bool has_host_mount = dmSys::GetEnv("DM_HOSTFS") != 0;
 
-        {
-            dmGameSystem::ContextParams params;
-            params.m_Factory = engine->m_Factory;
-            params.m_Register = engine->m_Register;
-            params.m_RenderContext = engine->m_RenderContext;
-            params.m_ScriptContext = engine->m_ScriptContext;
-            params.m_InputContext = engine->m_InputContext;
-            params.m_PhysicsContext = physics_context;
-            engine->m_GameSystem = dmGameSystem::NewContext(params);
-            if (!engine->m_GameSystem)
-                goto bail;
-        }
-
         engine->m_ResourceTypeContexts.Put(dmHashString64("goc"), engine->m_Register);
         engine->m_ResourceTypeContexts.Put(dmHashString64("collectionc"), engine->m_Register);
         engine->m_ResourceTypeContexts.Put(dmHashString64("luac"), &engine->m_ModuleContext);
@@ -1758,8 +1795,17 @@ namespace dmEngine
         if (fact_result != dmResource::RESULT_OK)
             goto bail;
 
-        if (!dmGameSystem::Initialize(engine->m_GameSystem, engine->m_Config))
-            goto bail;
+        {
+            dmGameSystem::InitializeParams params;
+            params.m_Config = engine->m_Config;
+            params.m_ScriptContext = engine->m_ScriptContext;
+            params.m_InputContext = engine->m_InputContext;
+            params.m_PhysicsContext = physics_context;
+            if (!dmGameSystem::Initialize(engine->m_GameSystem, params))
+            {
+                goto bail;
+            }
+        }
 
         // register the component extensions
 
@@ -1785,15 +1831,21 @@ namespace dmEngine
         dmPlatform::ShowWindow(engine->m_Window);
 
         // clear it a couple of times, due to initialization of extensions might stall the updates
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 3 && IsDrawable(engine); ++i)
+        {
             dmGraphics::BeginFrame(engine->m_GraphicsContext);
-            dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
-            dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
-                                        (float)((engine->m_ClearColor>> 0)&0xFF),
-                                        (float)((engine->m_ClearColor>> 8)&0xFF),
-                                        (float)((engine->m_ClearColor>>16)&0xFF),
-                                        (float)((engine->m_ClearColor>>24)&0xFF),
-                                        1.0f, 0);
+            // BeginFrame can discover a canvas resize before acquiring the backbuffer.
+            if (IsDrawable(engine))
+            {
+                dmGraphics::SetViewport(engine->m_GraphicsContext, 0, 0, dmGraphics::GetWindowWidth(engine->m_GraphicsContext), dmGraphics::GetWindowHeight(engine->m_GraphicsContext));
+                dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
+                                  (float)((engine->m_ClearColor >> 0) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 8) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 16) & 0xFF),
+                                  (float)((engine->m_ClearColor >> 24) & 0xFF),
+                                  1.0f, 0);
+            }
+
             dmGraphics::Flip(engine->m_GraphicsContext);
         }
 
@@ -1822,7 +1874,7 @@ namespace dmEngine
         dmEngine::ScriptSysEngineInitialize(script_lib_context.m_LuaState, engine);
 
         // setup streaming for resource types, before we load the first collection
-        SetupStreamingResourceTypes(engine);
+        SetupStreamingResourceTypes(engine->m_Factory, engine->m_Config);
 
         fact_result = dmResource::Get(engine->m_Factory, dmConfigFile::GetString(engine->m_Config, "bootstrap.main_collection", "/logic/main.collectionc"), (void**)&engine->m_MainCollectionResource);
         if (fact_result != dmResource::RESULT_OK)
@@ -1964,6 +2016,12 @@ bail:
         engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
     }
 
+    // A zero cooldown still allows one update before throttling starts.
+    static bool IsFrameThrottled(HEngine engine)
+    {
+        return engine->m_ThrottleEnabled && engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
+    }
+
     // Return true if the frame should be skipped
     static bool UpdateFrameThrottle(HEngine engine, float dt, bool has_input)
     {
@@ -1984,9 +2042,7 @@ bail:
             return false;
         }
 
-        // If cooldown max is 0, we want 1 frame of update
-        bool skip = engine->m_ThrottleCooldown > engine->m_ThrottleCooldownMax;
-
+        bool skip = IsFrameThrottled(engine);
         engine->m_ThrottleCooldown += dt;
 
         return skip;
@@ -2027,12 +2083,13 @@ bail:
             }
         }
 
-        HProfile profile = ProfileFrameBegin();
+        HProfile profile = dmProfiler::BeginFrame();
         {
             DM_PROFILE("Frame");
 
             bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
             bool frame_rendered = false;
+            bool frame_begun = false;
 
             {
                 DM_PROFILE("Sim");
@@ -2046,7 +2103,7 @@ bail:
                 // Check if we should skip this frame
                 if (UpdateFrameThrottle(engine, dt, has_input))
                 {
-                    ProfileFrameEnd(profile);
+                    dmProfiler::EndFrame(profile);
                     return;
                 }
 
@@ -2056,7 +2113,7 @@ bail:
                         // NOTE: This is a bit ugly but os event are polled in dmHID::Update and an iOS application
                         // might have entered background at this point and OpenGL calls are not permitted and will
                         // crash the application
-                        ProfileFrameEnd(profile);
+                        dmProfiler::EndFrame(profile);
                         return;
                     }
                 }
@@ -2094,7 +2151,7 @@ bail:
                     dmGameSystem::UpdateScriptLibs(script_lib_context);
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
-                    dmExtension::Update(extension_params, dt);
+                    dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
                 }
 
                 bool esc_pressed = false;
@@ -2156,6 +2213,16 @@ bail:
 
                 dmSound::Update();
 
+                bool window_size_valid = IsDrawable(engine);
+                if (do_render && !window_size_valid && engine->m_RenderScriptPrototype)
+                {
+                    dmRender::HRenderScriptInstance script = engine->m_RenderScriptPrototype->m_Instance;
+                    dmRender::DispatchRenderScriptInstance(script);
+                    dmRender::UpdateRenderScriptTimers(script, dt);
+                }
+
+                do_render = do_render && window_size_valid;
+
                 // Don't render while iconified
                 if (!dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED) && do_render)
                 {
@@ -2163,7 +2230,7 @@ bail:
                     if (engine->m_EngineService)
                         dmEngineService::BeginFrame(engine->m_EngineService);
 
-                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt);
+                    dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
                     // Call pre render functions for extensions, if available.
                     // We do it here before we render rest of the frame
@@ -2186,17 +2253,31 @@ bail:
                     // Inline extensions can issue graphics calls from render-script update.
                     // Begin before recording, even on failure, to keep BeginFrame/Flip balanced.
                     // The threaded executor begins graphics on its consumer instead.
-                    dmGraphics::BeginFrame(engine->m_GraphicsContext);
-                    if (captured)
+                    // Resize messages can invalidate the surface before the graphics frame begins.
+                    do_render = IsDrawable(engine);
+                    if (do_render)
+                    {
+                        dmGraphics::BeginFrame(engine->m_GraphicsContext);
+                        frame_begun = true;
+                        do_render = IsDrawable(engine);
+                    }
+
+                    if (do_render && captured)
                     {
                         dmGameSystem::SubmitRender(engine->m_GameSystem, script, dt, engine->m_ClearColor);
+                    }
+                    else if (!do_render && script)
+                    {
+                        dmRender::UpdateRenderScriptTimers(script, dt);
                     }
                 }
 
                 if (!dmGameSystem::PostUpdate(engine->m_GameSystem, GetMainCollection(engine)))
+                {
                     Exit(engine, 1);
+                }
 
-                if (do_render)
+                if (do_render || frame_rendered || !window_size_valid)
                 {
                     dmGameSystem::EndRender(engine->m_GameSystem);
                 }
@@ -2222,6 +2303,7 @@ bail:
                 service_updated = true;
             }
 
+            do_render = do_render && frame_begun && IsDrawable(engine);
             if (do_render)
             {
 #if !defined(DM_RELEASE)
@@ -2236,17 +2318,38 @@ bail:
                     ScopedExtensionParams ext_params(engine);
                     dmExtension::PostRender(ext_params);
                 }
+            }
 
-                dmGraphics::Flip(engine->m_GraphicsContext);
+            if (frame_rendered)
+            {
+                // A resize can invalidate the surface before or after BeginFrame.
+                dmGameSystem::PresentFrame(engine->m_GameSystem, frame_begun);
+            }
 
-                if (engine->m_EngineService && frame_rendered)
-                    dmEngineService::EndFrame(engine->m_EngineService);
+            if (engine->m_EngineService && frame_rendered)
+            {
+                dmEngineService::EndFrame(engine->m_EngineService);
             }
         }
-        ProfileFrameEnd(profile);
+        dmProfiler::EndFrame(profile);
 
         ++engine->m_Stats.m_FrameCount;
         engine->m_Stats.m_TotalTime += dt;
+    }
+
+    uint32_t CalcVariableFramePacingFrequency(HEngine engine, bool can_vsync)
+    {
+        // Throttling skips Flip(). Pace input polling even if active frames
+        // normally run uncapped with a swap interval of zero.
+        bool throttled = IsFrameThrottled(engine);
+        if (!throttled && (can_vsync || engine->m_SwapInterval == 0))
+        {
+            return 0;
+        }
+
+        uint32_t interval = dmMath::Max(1U, engine->m_SwapInterval);
+        uint32_t min_frequency = throttled ? MIN_THROTTLED_POLL_FREQUENCY : 1U;
+        return dmMath::Max(min_frequency, DEFAULT_TIMER_PACING_FREQUENCY / interval);
     }
 
     /**
@@ -2254,7 +2357,7 @@ bail:
      * update frequency set via SetUpdateFrequency() always wins. With a
      * variable update frequency, Flip() normally provides the wait through
      * vsync. Headless engines with a variable update frequency remain unpaced so
-     * they can run as fast as possible. When rendering is temporarily disabled
+     * they can run as fast as possible. When rendering is disabled or throttled
      * on a graphical backend, the engine uses its fallback timer policy adjusted
      * by the requested swap interval instead of relying on platform refresh-rate
      * discovery.
@@ -2274,19 +2377,11 @@ bail:
             return 0;
         }
 
-        if (engine->m_SwapInterval == 0)
-        {
-            return 0;
-        }
-
-        bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext);
+        bool do_render = g_EngineRenderEnabled && !dmRender::IsRenderPaused(engine->m_RenderContext) && IsDrawable(engine);
         bool supports_vsync = dmGraphics::IsContextFeatureSupported(engine->m_GraphicsContext, dmGraphics::CONTEXT_FEATURE_VSYNC);
-        if (do_render && supports_vsync)
-        {
-            return 0;
-        }
-
-        return dmMath::Max(1U, DEFAULT_TIMER_PACING_FREQUENCY / engine->m_SwapInterval);
+        // StepFrame sleeps while minimized unless simulation continues without Flip().
+        bool running_iconified = engine->m_RunWhileIconified && dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED);
+        return CalcVariableFramePacingFrequency(engine, do_render && supports_vsync && !running_iconified);
     }
 
     /**
@@ -2506,6 +2601,9 @@ bail:
                 break;
             }
         }
+
+        // Progress graphics requests and game callbacks even when no frame was rendered.
+        dmRender::UpdateGraphicsService(engine->m_RenderContext);
 
         // Throttling, iconification and callback pacing can skip every simulation
         // step. Keep the owning-thread service responsive without rendering or a profile.
@@ -2828,7 +2926,7 @@ dmEngine::HEngine dmEngineCreate(int argc, char *argv[])
     }
 
     dmEngine::HEngine engine = dmEngine::New(dmEngine::g_EngineService);
-    bool initialized = dmEngine::Init(engine, argc, argv);
+    bool initialized = dmEngine::Init(engine, argc, argv, arg_adapter_name == 0);
 
     if (!initialized)
     {

@@ -53,7 +53,7 @@ public class FolderPublisher extends Publisher {
     public void start() throws CompileExceptionError {
         try {
             PublisherSettings settings = this.getPublisherSettings();
-            
+
             // Determine output directory name
             String destDirName = "defold_resources_" + this.platform + String.valueOf(System.currentTimeMillis() / 1000);
             if (this.directoryName != null) {
@@ -63,7 +63,7 @@ public class FolderPublisher extends Publisher {
             if (folderName != null && !folderName.isEmpty()) {
                 destDirName = folderName;
             }
-            
+
             // Use output directory setting as base directory
             String outputDirectoryPath = settings.getOutputDirectory();
             if (outputDirectoryPath != null && !outputDirectoryPath.isEmpty()) {
@@ -71,7 +71,7 @@ public class FolderPublisher extends Publisher {
             } else {
                 this.outputDirectory = new File(destDirName);
             }
-            
+
             // Make path absolute if it's relative
             if (!this.outputDirectory.isAbsolute()) {
                 File cwd = new File(this.projectRoot);
@@ -88,7 +88,6 @@ public class FolderPublisher extends Publisher {
             }
 
             writtenFiles.clear();
-            entries.clear();
 
             logger.info("FolderPublisher initialized with output directory: %s", this.outputDirectory.getAbsolutePath());
         } catch (IOException exception) {
@@ -110,9 +109,7 @@ public class FolderPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String fileName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        
-        entries.put(archiveEntryName, entry);
-        
+
         // Skip if file already written (duplicate entry)
         if (!writtenFiles.add(fileName)) {
             return;
@@ -127,7 +124,7 @@ public class FolderPublisher extends Publisher {
                 data.transferTo(outputStream);
                 outputStream.flush();
             }
-            
+
             logger.info("Wrote file: %s", outputFile.getAbsolutePath());
         } catch (FileNotFoundException exception) {
             throw new CompileExceptionError("Unable to create file for liveupdate resource: " + exception.getMessage(), exception);
@@ -141,9 +138,7 @@ public class FolderPublisher extends Publisher {
         final String archiveEntryHexdigest = entry.getHexDigest();
         final String archiveEntryName = entry.getName();
         final String fileName = (archiveEntryHexdigest != null) ? archiveEntryHexdigest : archiveEntryName;
-        
-        entries.put(archiveEntryName, entry);
-        
+
         // Skip if file already written (duplicate entry)
         if (!writtenFiles.add(fileName)) {
             entry.setDuplicatedDataBlob(true);
@@ -159,7 +154,7 @@ public class FolderPublisher extends Publisher {
                 outputStream.write(data);
                 outputStream.flush();
             }
-            
+
             logger.fine("Wrote file: %s", outputFile.getAbsolutePath());
         } catch (FileNotFoundException exception) {
             throw new CompileExceptionError("Unable to create file for liveupdate resource: " + exception.getMessage(), exception);
@@ -167,4 +162,4 @@ public class FolderPublisher extends Publisher {
             throw new CompileExceptionError("Unable to write file for liveupdate resource: " + exception.getMessage(), exception);
         }
     }
-} 
+}

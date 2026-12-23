@@ -60,6 +60,8 @@
             [util.fn :as fn]
             [util.thread-util :as thread-util])
   (:import [clojure.lang ArityException]
+           [com.dynamo.bob ClassLoaderScanner]
+           [com.dynamo.bob.archive.packages PackageProviders]
            [java.io File FileNotFoundException]
            [java.util.concurrent.atomic AtomicLong]
            [org.apache.commons.io FilenameUtils]))
@@ -1559,13 +1561,50 @@
                :resource-metrics @resource-metrics
                :transaction-metrics @transaction-metrics}))))
 
+(defn- describe-package-providers []
+  (try
+    (into {} (PackageProviders/describe (ClassLoaderScanner. java/class-loader)))
+    (catch Exception error
+      (g/error-fatal (ex-message error)))
+    (catch LinkageError error
+      (g/error-fatal (or (ex-message error)
+                         (some-> error ex-cause ex-message)
+                         (str error))))))
+
+(defn- reload-package-provider-schemas! [project]
+  (let [request (Object.)
+        publish! (fn publish! [schemas]
+                   (when (identical? request (g/user-data project ::package-provider-request))
+                     (g/transact {:undoable false}
+                       (g/set-property project :live-update-provider-schemas schemas))))]
+    (g/user-data! project ::package-provider-request request)
+    (if-not (ui/on-ui-thread?)
+      (publish! (describe-package-providers))
+      (future
+        (let [schemas (describe-package-providers)]
+          (ui/run-later (publish! schemas)))))))
+
 (defn reload-plugins! [project touched-resources]
   (g/let-ec [basis (:basis evaluation-context)
              workspace (workspace project evaluation-context)
              localization (workspace/localization workspace evaluation-context)
              code-preprocessors (workspace/code-preprocessors workspace evaluation-context)
-             code-transpilers (code-transpilers basis)]
-    (workspace/unpack-editor-plugins! basis workspace touched-resources)
+             code-transpilers (code-transpilers basis)
+             provider-schemas (g/node-value project :live-update-provider-schemas evaluation-context)
+             resources (g/node-value project :resources evaluation-context)]
+    (let [plugins-touched (workspace/unpack-editor-plugins! basis workspace touched-resources)]
+      (when plugins-touched
+        (g/invalidate-outputs! [(g/endpoint code-transpilers :build-output)]))
+      (when (or plugins-touched (nil? provider-schemas))
+        (if (coll/any? #(and (= :file (resource/source-type %))
+                             (= "archivemanifest" (resource/type-ext %)))
+                       (if plugins-touched resources touched-resources))
+          (reload-package-provider-schemas! project)
+          (when plugins-touched
+            (g/user-data! project ::package-provider-request nil)
+            (when provider-schemas
+              (g/transact {:undoable false}
+                (g/set-property project :live-update-provider-schemas nil)))))))
     (code.preprocessors/reload-lua-preprocessors! code-preprocessors java/class-loader localization)
     (code.transpilers/reload-lua-transpilers! code-transpilers workspace java/class-loader localization)
     (texture.engine/reload-texture-compressors! java/class-loader localization)
@@ -1583,8 +1622,15 @@
    (g/with-auto-evaluation-context evaluation-context
      (project-dependencies project evaluation-context)))
   ([project evaluation-context]
-   (when-let [settings (settings project evaluation-context)]
-     (settings ["project" "dependencies"]))))
+   (let [game-project
+         (get-resource-node project "/game.project" evaluation-context)]
+     ;; Default settings would discard libraries recovered at startup.
+     (if (and game-project (g/defective? (:basis evaluation-context) game-project))
+       (workspace/dependencies
+         (workspace project evaluation-context)
+         evaluation-context)
+       (when-let [settings (settings project evaluation-context)]
+         (settings ["project" "dependencies"]))))))
 
 (defn update-fetch-libraries-notification
   "Create transaction steps for showing or hiding a 'Fetch Libraries' suggestion
@@ -1684,6 +1730,7 @@
 
 (g/defnode Project
   (property workspace g/Any)
+  (property live-update-provider-schemas g/Any)
 
   (property all-selections g/Any)
   (property all-sub-selections g/Any)
@@ -1982,7 +2029,7 @@
 
 (defn read-dependencies [game-project-resource]
   (with-open [game-project-reader (io/reader game-project-resource)]
-    (-> (settings-core/parse-settings game-project-reader)
+    (-> (settings-core/parse-settings game-project-reader :on-error :skip)
         (settings-core/get-setting ["project" "dependencies"])
         (library/parse-uris))))
 
@@ -1996,23 +2043,44 @@
     (some? (resource/abs-path resource))
     false))
 
+(defn- drawable-scene-view? [basis node-id]
+  (and (g/node-kw-instance? basis :editor.scene/SceneView node-id)
+       (some? (g/raw-property-value basis node-id :drawable))))
+
+(defn- retain-node-outline? [basis node-id]
+  ;; For complex scenes, the :scene and :node-outline evaluations can saturate
+  ;; the LRU cache, which ends up causing thrashing. This output can actually be
+  ;; rather expensive to produce for nodes that highlight when their properties
+  ;; are overridden. In an attempt to mitigate the situation, we retain cached
+  ;; :node-outline outputs for resources that may override properties on
+  ;; referenced resources.
+  ;; TODO: Revisit our LRU caching strategy.
+  (case (g/node-type-kw basis node-id)
+    (:editor.collection/CollectionNode :editor.game-object/GameObjectNode :editor.gui/GuiSceneNode) true
+    false))
+
 (defn cache-retain?
   ([endpoint]
    (case (g/endpoint-label endpoint)
-     (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
+     (:repaint-info :scene-view-ids :tick-info) true
      (:build-targets) (project-resource-node? (g/now) (g/endpoint-node-id endpoint))
+     (:node-outline) (retain-node-outline? (g/now) (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? (g/now) (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? (g/now) (g/endpoint-node-id endpoint))
      false))
   ([basis endpoint]
    (case (g/endpoint-label endpoint)
-     (:repaint-info :right-split-desc :scene-view-ids :tick-info) true
+     (:repaint-info :scene-view-ids :tick-info) true
      (:build-targets) (project-resource-node? basis (g/endpoint-node-id endpoint))
+     (:node-outline) (retain-node-outline? basis (g/endpoint-node-id endpoint))
      (:save-data :save-value) (project-file-resource-node? basis (g/endpoint-node-id endpoint))
+     (:world-space-scene) (drawable-scene-view? basis (g/endpoint-node-id endpoint))
      false)))
 
 (defn- cached-build-target-output? [node-id label evaluation-context]
   (case label
     (:build-targets) (project-resource-node? (:basis evaluation-context) node-id)
+    :build-output (= node-id (code-transpilers (:basis evaluation-context)))
     false))
 
 (defn- cached-save-data-output? [node-id label evaluation-context]

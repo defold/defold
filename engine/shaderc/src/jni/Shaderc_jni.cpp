@@ -79,6 +79,9 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD_TYPESTR(nameHash, "J");
         GET_FLD(type, "ResourceType");
         GET_FLD_TYPESTR(offset, "I");
+        GET_FLD_TYPESTR(arrayStride, "I");
+        GET_FLD_TYPESTR(matrixStride, "I");
+        GET_FLD_TYPESTR(rowMajor, "Z");
     }
     {
         SETUP_CLASS(ResourceTypeInfoJNI, "ResourceTypeInfo");
@@ -117,6 +120,8 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD_TYPESTR(rootParameterIndex, "I");
         GET_FLD_TYPESTR(shaderResourceSet, "B");
         GET_FLD_TYPESTR(shaderResourceBinding, "B");
+        GET_FLD_TYPESTR(srvDimension, "B");
+        GET_FLD_TYPESTR(srvReturnType, "B");
     }
     {
         SETUP_CLASS(MSLResourceMappingJNI, "MSLResourceMapping");
@@ -210,6 +215,9 @@ jobject C2J_CreateResourceMember(JNIEnv* env, TypeInfos* types, const ResourceMe
     dmJNI::SetULong(env, obj, types->m_ResourceMemberJNI.nameHash, src->m_NameHash);
     dmJNI::SetObjectDeref(env, obj, types->m_ResourceMemberJNI.type, C2J_CreateResourceType(env, types, &src->m_Type));
     dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.offset, src->m_Offset);
+    dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.arrayStride, src->m_ArrayStride);
+    dmJNI::SetUInt(env, obj, types->m_ResourceMemberJNI.matrixStride, src->m_MatrixStride);
+    dmJNI::SetBoolean(env, obj, types->m_ResourceMemberJNI.rowMajor, src->m_RowMajor);
     return obj;
 }
 
@@ -260,6 +268,8 @@ jobject C2J_CreateHLSLResourceMapping(JNIEnv* env, TypeInfos* types, const HLSLR
     dmJNI::SetUInt(env, obj, types->m_HLSLResourceMappingJNI.rootParameterIndex, src->m_RootParameterIndex);
     dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceSet, src->m_ShaderResourceSet);
     dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceBinding, src->m_ShaderResourceBinding);
+    dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvDimension, src->m_SrvDimension);
+    dmJNI::SetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvReturnType, src->m_SrvReturnType);
     return obj;
 }
 
@@ -548,6 +558,9 @@ bool J2C_CreateResourceMember(JNIEnv* env, TypeInfos* types, jobject obj, Resour
         }
     }
     out->m_Offset = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.offset);
+    out->m_ArrayStride = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.arrayStride);
+    out->m_MatrixStride = dmJNI::GetUInt(env, obj, types->m_ResourceMemberJNI.matrixStride);
+    out->m_RowMajor = dmJNI::GetBoolean(env, obj, types->m_ResourceMemberJNI.rowMajor);
     return true;
 }
 
@@ -656,6 +669,8 @@ bool J2C_CreateHLSLResourceMapping(JNIEnv* env, TypeInfos* types, jobject obj, H
     out->m_RootParameterIndex = dmJNI::GetUInt(env, obj, types->m_HLSLResourceMappingJNI.rootParameterIndex);
     out->m_ShaderResourceSet = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceSet);
     out->m_ShaderResourceBinding = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.shaderResourceBinding);
+    out->m_SrvDimension = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvDimension);
+    out->m_SrvReturnType = dmJNI::GetUByte(env, obj, types->m_HLSLResourceMappingJNI.srvReturnType);
     return true;
 }
 

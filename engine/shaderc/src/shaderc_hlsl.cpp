@@ -53,9 +53,19 @@ namespace dmShaderc
         return str == 0 || str[0] == '\0';
     }
 
+    FILE* OpenHLSLTempFile(const char* path, bool write)
+    {
+#if defined(_WIN32)
+        // A compiler launched by another thread can inherit the handle and keep the file locked.
+        return fopen(path, write ? "wbN" : "rbN");
+#else
+        return fopen(path, write ? "wb" : "rb");
+#endif
+    }
+
     static bool WriteBytesToFile(const char* path, const void* data, uint32_t data_size)
     {
-        FILE* file = fopen(path, "wb");
+        FILE* file = OpenHLSLTempFile(path, true);
         if (!file)
         {
             return false;
@@ -76,7 +86,7 @@ namespace dmShaderc
             return false;
         }
 
-        FILE* file = fopen(path, "rb");
+        FILE* file = OpenHLSLTempFile(path, false);
         if (!file)
         {
             return false;
@@ -243,16 +253,7 @@ namespace dmShaderc
             return false;
         }
 
-        int written = 0;
-        if (args[0] != '\0')
-        {
-            // Use one cmd layer via system(); "call" handles quoted executable paths with spaces.
-            written = dmSnPrintf(out_command, out_command_size, "call \"%s\" %s", options->m_ExternalCompilerPath, args);
-        }
-        else
-        {
-            written = dmSnPrintf(out_command, out_command_size, "call \"%s\"", options->m_ExternalCompilerPath);
-        }
+        int written = dmSnPrintf(out_command, out_command_size, "\"%s\" %s", options->m_ExternalCompilerPath, args);
         return written > 0 && (uint32_t)written < out_command_size;
     }
 
@@ -406,6 +407,11 @@ namespace dmShaderc
             resource_entries[i].m_Name = strdup(bindDesc.Name);
             resource_entries[i].m_NameHash = resource_name_hash;
             resource_entries[i].m_RootParameterIndex = i;
+            if (bindDesc.Type == D3D_SIT_TEXTURE)
+            {
+                resource_entries[i].m_SrvDimension = (uint8_t) bindDesc.Dimension;
+                resource_entries[i].m_SrvReturnType = (uint8_t) bindDesc.ReturnType;
+            }
 
             // 1. try to find the resource by name hash
             const ShaderResource* resource = FindShaderResourceUniform(context, resource_name_hash);
@@ -1296,7 +1302,84 @@ namespace dmShaderc
         return true;
     }
 
-    static bool CompileShaderToolPath(const ShaderCompilerOptions* options, const dmArray<char>& source, const char* profile, ShaderStage stage, int version, dmArray<uint8_t>& out_blob)
+#if defined(_WIN32)
+    // Launch executables without cmd.exe parsing the arguments or opening the capture file.
+    // Only the standard streams for this invocation may be inherited by the compiler.
+    static bool RunExternalCompilerWin32(char* command, const char* stdout_path, int* command_result)
+    {
+        STARTUPINFOEXA startup = {};
+        PROCESS_INFORMATION process = {};
+        SECURITY_ATTRIBUTES security = { sizeof(security), 0, TRUE };
+        HANDLE handles[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+        DWORD exit_code = 0;
+        bool success = false;
+
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(0, 1, 0, &size);
+        dmArray<uint8_t> storage;
+        storage.SetCapacity((uint32_t)size);
+        startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)storage.Begin();
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size))
+        {
+            dmLogError("Failed to initialize external HLSL compiler attributes (Windows error %lu)", GetLastError());
+            return false;
+        }
+
+        handles[0] = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, 0);
+        if (handles[0] == INVALID_HANDLE_VALUE)
+        {
+            dmLogError("Failed to open external HLSL compiler stdin (Windows error %lu)", GetLastError());
+            goto cleanup;
+        }
+
+        handles[1] = CreateFileA(stdout_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, &security, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, 0);
+        if (handles[1] == INVALID_HANDLE_VALUE)
+        {
+            dmLogError("Failed to open external HLSL compiler log '%s' (Windows error %lu)", stdout_path, GetLastError());
+            goto cleanup;
+        }
+
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[1];
+        if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), 0, 0) ||
+            !CreateProcessA(0, command, 0, 0, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, 0, 0, &startup.StartupInfo, &process))
+        {
+            dmLogError("Failed to launch external HLSL compiler (Windows error %lu). Command: %s", GetLastError(), command);
+            goto cleanup;
+        }
+
+        CloseHandle(process.hThread);
+        if (WaitForSingleObject(process.hProcess, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, &exit_code))
+        {
+            dmLogError("Failed to get external HLSL compiler exit code (Windows error %lu)", GetLastError());
+        }
+        else
+        {
+            *command_result = (int)exit_code;
+            success = true;
+        }
+
+        CloseHandle(process.hProcess);
+
+    cleanup:
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(handles); ++i)
+        {
+            if (handles[i] != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(handles[i]);
+            }
+        }
+
+        return success;
+    }
+
+#endif
+
+    static bool CompileShaderToolPath(const ShaderCompilerOptions* options, const dmArray<char>& source, const char* profile, ShaderStage stage, int version, dmArray<uint8_t>& out_blob, dmArray<uint8_t>& diagnostic)
     {
         if (IsNullOrEmpty(options->m_ExternalCompilerPath) || IsNullOrEmpty(options->m_ExternalCompilerArgs))
         {
@@ -1310,9 +1393,11 @@ namespace dmShaderc
         char output_path[TEMP_PATH_BUFFER_SIZE] = { 0 };
         char stdout_path[TEMP_PATH_BUFFER_SIZE] = { 0 };
         char command[COMMAND_BUFFER_SIZE] = { 0 };
-        char command_with_redirect[COMMAND_BUFFER_SIZE] = { 0 };
         bool success = false;
-        int redirect_written = 0, command_result = 0;
+        int command_result = 0;
+#if defined(_WIN32)
+        const char* extension = strrchr(options->m_ExternalCompilerPath, '.');
+#endif
         uint32_t output_file_size = 0;
 
         if (!CreateTempFilePath("dmh", input_path, sizeof(input_path)) ||
@@ -1335,20 +1420,44 @@ namespace dmShaderc
             goto cleanup;
         }
 
-        redirect_written = dmSnPrintf(command_with_redirect, sizeof(command_with_redirect), "%s > \"%s\" 2>&1", command, stdout_path);
-        if (redirect_written <= 0 || redirect_written >= (int)sizeof(command_with_redirect))
+        dmLogDebug("External HLSL tool command: %s", command);
+#if defined(_WIN32)
+        if (extension && dmStrCaseCmp(extension, ".exe") == 0)
         {
-            dmLogError("Failed to build external HLSL compiler command with stdout/stderr capture");
-            goto cleanup;
+            if (!RunExternalCompilerWin32(command, stdout_path, &command_result))
+            {
+                goto cleanup;
+            }
         }
+        else
+#endif
+        {
+            // Keep the command interpreter for compiler scripts with quoted paths.
+            char command_with_redirect[COMMAND_BUFFER_SIZE];
+            int written = dmSnPrintf(command_with_redirect, sizeof(command_with_redirect), "call %s > \"%s\" 2>&1", command, stdout_path);
+            if (written <= 0 || written >= (int)sizeof(command_with_redirect))
+            {
+                dmLogError("Failed to build external HLSL compiler command with stdout/stderr capture");
+                goto cleanup;
+            }
 
-        dmLogDebug("External HLSL tool command: %s", command_with_redirect);
-        // TODO: Do we need a better mechanism of doing this?
-        command_result = system(command_with_redirect);
+            command_result = system(command_with_redirect);
+        }
 
         if (command_result != 0)
         {
             dmLogError("External HLSL compiler failed with code %d. Command: %s", command_result, command);
+            if (!ReadBytesFromFile(stdout_path, diagnostic) || diagnostic.Size() == UINT32_MAX)
+            {
+                dmLogError("Failed to read external HLSL compiler log '%s'.", stdout_path);
+                diagnostic.SetSize(0);
+            }
+            else if (!diagnostic.Empty())
+            {
+                diagnostic.OffsetCapacity(1);
+                diagnostic.Push(0);
+            }
+
             goto cleanup;
         }
 
@@ -1372,14 +1481,6 @@ namespace dmShaderc
         success = true;
 
     cleanup:
-        if (!success && stdout_path[0] != '\0')
-        {
-            uint32_t stdout_file_size = 0;
-            if (GetFileSize(stdout_path, &stdout_file_size))
-            {
-                dmLogError("External HLSL compiler stdout/stderr file size: %u (%s)", stdout_file_size, stdout_path);
-            }
-        }
         if (input_path[0] != '\0')
         {
             dmSys::Unlink(input_path);
@@ -1597,6 +1698,7 @@ namespace dmShaderc
         ShaderCompileResult* result = 0;
         const char* failure_reason = "Failed to compile or reflect HLSL shader";
 
+        dmArray<uint8_t> external_diagnostic;
         dmArray<uint8_t> output_blob;
         dmArray<uint8_t> root_signature_data;
         dmArray<char> binary_source;
@@ -1666,9 +1768,9 @@ namespace dmShaderc
         // Step 3: Compile final shader blob using the platform toolchain or DXC.
         if (use_external_compiler)
         {
-            if (!CompileShaderToolPath(options, binary_source, profile, context->m_Stage, version, output_blob))
+            if (!CompileShaderToolPath(options, binary_source, profile, context->m_Stage, version, output_blob, external_diagnostic))
             {
-                failure_reason = "External HLSL compiler failed";
+                failure_reason = external_diagnostic.Empty() ? "External HLSL compiler failed" : (const char*)external_diagnostic.Begin();
                 goto cleanup;
             }
         }

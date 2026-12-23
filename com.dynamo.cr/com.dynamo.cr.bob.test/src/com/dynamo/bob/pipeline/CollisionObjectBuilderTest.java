@@ -47,9 +47,9 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
         ByteBuffer buffer = ByteBuffer.allocate(86).order(ByteOrder.LITTLE_ENDIAN);
 
         float[] positions = {
-                0.0f, 0.0f, 0.0f,
-                1.0f, 0.0f, 0.0f,
-                0.0f, 0.0f, 1.0f,
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 1.0f,
         };
         for (float position : positions) {
             buffer.putFloat(position);
@@ -60,9 +60,9 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
         buffer.position(44);
 
         float[] secondPositions = {
-                1.0f, 0.0f, 0.0f,
-                1.0f, 0.0f, 1.0f,
-                0.0f, 0.0f, 1.0f,
+            1.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 1.0f,
+            0.0f, 0.0f, 1.0f,
         };
         for (float position : secondPositions) {
             buffer.putFloat(position);
@@ -76,7 +76,7 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
     private static byte[] makeLargeUint32MeshBuffer() {
         int positionsByteLength = LARGE_MESH_VERTEX_COUNT * 3 * Float.BYTES;
         ByteBuffer buffer = ByteBuffer.allocate(positionsByteLength + 3 * Integer.BYTES)
-                .order(ByteOrder.LITTLE_ENDIAN);
+                    .order(ByteOrder.LITTLE_ENDIAN);
 
         buffer.position(3 * Float.BYTES);
         buffer.putFloat(10.0f).putFloat(0.0f).putFloat(0.0f);
@@ -93,43 +93,43 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
     private static String makeLargeUint32Gltf(String bufferUri) {
         int positionsByteLength = LARGE_MESH_VERTEX_COUNT * 3 * Float.BYTES;
         int bufferByteLength = positionsByteLength + 3 * Integer.BYTES;
-        return "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"buffers\":[{\"uri\":\"" + bufferUri + "\",\"byteLength\":" + bufferByteLength + "}]," +
-                "\"bufferViews\":[" +
-                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + positionsByteLength + "}," +
-                "{\"buffer\":0,\"byteOffset\":" + positionsByteLength + ",\"byteLength\":12}]," +
-                "\"accessors\":[" +
-                "{\"bufferView\":0,\"componentType\":5126,\"count\":" + LARGE_MESH_VERTEX_COUNT + ",\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[10,0,1]}," +
-                "{\"bufferView\":1,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\",\"min\":[0],\"max\":[" + (LARGE_MESH_VERTEX_COUNT - 1) + "]}]," +
-                "\"meshes\":[{\"name\":\"Large\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]," +
-                "\"nodes\":[{\"mesh\":0}]," +
-                "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+        return "{"
+            + "\"asset\":{\"version\":\"2.0\"},"
+            + "\"buffers\":[{\"uri\":\"" + bufferUri + "\",\"byteLength\":" + bufferByteLength + "}],"
+            + "\"bufferViews\":["
+            + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + positionsByteLength + "},"
+            + "{\"buffer\":0,\"byteOffset\":" + positionsByteLength + ",\"byteLength\":12}],"
+            + "\"accessors\":["
+            + "{\"bufferView\":0,\"componentType\":5126,\"count\":" + LARGE_MESH_VERTEX_COUNT + ",\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[10,0,1]},"
+            + "{\"bufferView\":1,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\",\"min\":[0],\"max\":[" + (LARGE_MESH_VERTEX_COUNT - 1) + "]}],"
+            + "\"meshes\":[{\"name\":\"Large\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+            + "\"nodes\":[{\"mesh\":0}],"
+            + "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
     }
 
     private static String makeGltf(String bufferUri, boolean duplicateName) {
         String secondMeshName = duplicateName ? "\"name\":\"Ground\"," : "\"name\":\"Other\",";
-        return "{" +
-                "\"asset\":{\"version\":\"2.0\"}," +
-                "\"buffers\":[{\"uri\":\"" + bufferUri + "\",\"byteLength\":86}]," +
-                "\"bufferViews\":[" +
-                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
-                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}," +
-                "{\"buffer\":0,\"byteOffset\":44,\"byteLength\":36}," +
-                "{\"buffer\":0,\"byteOffset\":80,\"byteLength\":6}]," +
-                "\"accessors\":[" +
-                "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,0,1]}," +
-                "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}," +
-                "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,0,1]}," +
-                "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]," +
-                "\"meshes\":[" +
-                "{\"name\":\"Ground\",\"primitives\":[" +
-                "{\"attributes\":{\"POSITION\":0},\"indices\":1}," +
-                "{\"attributes\":{\"POSITION\":2},\"indices\":3}]}," +
-                "{" + secondMeshName + "\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}," +
-                "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]," +
-                "\"nodes\":[{\"mesh\":0},{\"mesh\":1},{\"mesh\":2}]," +
-                "\"scenes\":[{\"nodes\":[0,1,2]}],\"scene\":0}";
+        return "{"
+            + "\"asset\":{\"version\":\"2.0\"},"
+            + "\"buffers\":[{\"uri\":\"" + bufferUri + "\",\"byteLength\":86}],"
+            + "\"bufferViews\":["
+            + "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            + "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},"
+            + "{\"buffer\":0,\"byteOffset\":44,\"byteLength\":36},"
+            + "{\"buffer\":0,\"byteOffset\":80,\"byteLength\":6}],"
+            + "\"accessors\":["
+            + "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,0,1]},"
+            + "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+            + "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,0,1]},"
+            + "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+            + "\"meshes\":["
+            + "{\"name\":\"Ground\",\"primitives\":["
+            + "{\"attributes\":{\"POSITION\":0},\"indices\":1},"
+            + "{\"attributes\":{\"POSITION\":2},\"indices\":3}]},"
+            + "{" + secondMeshName + "\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]},"
+            + "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+            + "\"nodes\":[{\"mesh\":0},{\"mesh\":1},{\"mesh\":2}],"
+            + "\"scenes\":[{\"nodes\":[0,1,2]}],\"scene\":0}";
     }
 
     private static String embeddedBufferUri() {
@@ -138,7 +138,7 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
 
     private static byte[] makeGlb(boolean duplicateName) {
         String json = makeGltf("", duplicateName)
-                .replace("\"uri\":\"\",\"byteLength\":86", "\"byteLength\":86");
+                    .replace("\"uri\":\"\",\"byteLength\":86", "\"byteLength\":86");
         byte[] jsonBytes = json.getBytes(StandardCharsets.UTF_8);
         byte[] meshBuffer = makeMeshBuffer();
         int paddedJsonLength = (jsonBytes.length + 3) & ~3;
@@ -172,25 +172,25 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
         StringBuilder shapes = new StringBuilder();
         for (int i = 0; i < shapeCount; ++i) {
             shapes.append("shapes {\n")
-                    .append("  shape_type: ").append(shapeType).append("\n")
-                    .append("  id: \"ground_").append(i).append("\"\n")
-                    .append("  position { x: 0 y: 0 z: 0 }\n")
-                    .append("  rotation { x: 0 y: 0 z: 0 w: 1 }\n")
-                    .append("  index: 0\n")
-                    .append("  count: 0\n")
-                    .append("  mesh_scene: \"/mesh.gltf\"\n")
-                    .append("  mesh_name: \"").append(meshName).append("\"\n");
+                .append("  shape_type: ").append(shapeType).append("\n")
+                .append("  id: \"ground_").append(i).append("\"\n")
+                .append("  position { x: 0 y: 0 z: 0 }\n")
+                .append("  rotation { x: 0 y: 0 z: 0 w: 1 }\n")
+                .append("  index: 0\n")
+                .append("  count: 0\n")
+                .append("  mesh_scene: \"/mesh.gltf\"\n")
+                .append("  mesh_name: \"").append(meshName).append("\"\n");
             if (meshIndex != null) {
                 shapes.append("  mesh_index: ").append(meshIndex).append("\n");
             }
             shapes.append("}\n");
         }
-        return "type: COLLISION_OBJECT_TYPE_STATIC\n" +
-                "mass: 0\n" +
-                "friction: 0.5\n" +
-                "restitution: 0\n" +
-                "group: \"default\"\n" +
-                "embedded_collision_shape {\n" + shapes + "}\n";
+        return "type: COLLISION_OBJECT_TYPE_STATIC\n"
+            + "mass: 0\n"
+            + "friction: 0.5\n"
+            + "restitution: 0\n"
+            + "group: \"default\"\n"
+            + "embedded_collision_shape {\n" + shapes + "}\n";
     }
 
     private CollisionObjectDesc buildCollisionObject(String source) throws Exception {
@@ -347,7 +347,7 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testNonTrianglePrimitiveIsRejected() throws Exception {
         String gltf = makeGltf(embeddedBufferUri(), false)
-                .replace("\"indices\":1}", "\"indices\":1,\"mode\":1}");
+                    .replace("\"indices\":1}", "\"indices\":1,\"mode\":1}");
         addFile("/mesh.gltf", gltf);
         try {
             buildCollisionObject(makeCollisionObject("Ground", 0, 1));
@@ -424,7 +424,7 @@ public class CollisionObjectBuilderTest extends AbstractProtoBuilderTest {
     public void testBinaryGltfScene() throws Exception {
         addFile("/mesh.glb", makeGlb(false));
         String source = makeCollisionObject("Ground", 0, 1)
-                .replace("/mesh.gltf", "/mesh.glb");
+                    .replace("/mesh.gltf", "/mesh.glb");
         CollisionObjectDesc collisionObject = buildCollisionObject(source);
         assertEquals(18, collisionObject.getEmbeddedCollisionShape().getDataCount());
         assertEquals(6, collisionObject.getEmbeddedCollisionShape().getIndicesCount());

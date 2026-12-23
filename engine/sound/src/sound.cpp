@@ -30,7 +30,7 @@
 #include "sound.h"
 #include "sound_codec.h"
 #include "sound_private.h"
-#include "sound_dsp.h"
+#include "dsp/sound_dsp.h"
 
 #include <math.h>
 
@@ -52,8 +52,11 @@ namespace dmSound
 
     static void SoundThread(void* ctx);
 
-    // SSE DSP paths cast these buffers to __m128, which requires 16-byte alignment on 32-bit MSVC.
-    static const uint32_t SOUND_DSP_BUFFER_ALIGNMENT = 16;
+    // Align buffers for the widest SIMD backend, including 256-bit and 512-bit kernels.
+    static const uint32_t SOUND_DSP_BUFFER_ALIGNMENT = 64;
+    // Keep the first decoded sample aligned after the resampler's history prefix.
+    static const uint32_t SOUND_DECODER_PREFIX_FRAMES = SOUND_DSP_BUFFER_ALIGNMENT / sizeof(float);
+    static const uint32_t SOUND_DECODER_PADDING_BYTES = (SOUND_DECODER_PREFIX_FRAMES - SOUND_MAX_HISTORY) * sizeof(float);
 
     static void* AllocBuffer(uint32_t size)
     {
@@ -200,6 +203,8 @@ namespace dmSound
         Value       m_ScaleR[SOUND_MAX_DECODE_CHANNELS];
         float       m_Speed;    // 1.0 = normal speed, 0.5 = half speed, 2.0 = double speed
         uint64_t    m_FrameFraction;
+        uint64_t    m_StartFramesToSkip;
+        float       m_StartTime;
 
         uint16_t    m_Index;
         uint16_t    m_SoundDataIndex;
@@ -208,7 +213,8 @@ namespace dmSound
         uint8_t     m_Playing : 1;
         uint8_t     m_ScaleDirty : 1;
         uint8_t     m_ScaleInit : 1;
-        uint8_t     : 3;
+        uint8_t     m_WaitingForInfo : 1;
+        uint8_t : 2;
         int8_t      m_Loopcounter; // if set to 3, there will be 3 loops effectively playing the sound 4 times.
     };
 
@@ -227,6 +233,7 @@ namespace dmSound
 
     struct SoundSystem
     {
+        DSPContext                    m_DSP;
         dmSoundCodec::HCodecContext   m_CodecContext;
         DeviceType*                   m_DeviceType;
         HDevice                       m_Device;
@@ -252,6 +259,7 @@ namespace dmSound
         uint32_t                m_FrameCount; // Updated for each available buffer
         uint32_t                m_PlayCounter;
         uint32_t                m_PlayingInstanceCount;
+        uint32_t                m_NextStartInstance;
 
         void*                   m_DecoderTempOutput;
         float*                  m_DecoderOutput[SOUND_MAX_DECODE_CHANNELS];
@@ -272,7 +280,12 @@ namespace dmSound
         bool                    m_UseLinearGain;
         bool                    m_DeviceResetPending;
 
-        float* GetDecoderBufferBase(uint8_t channel) const { assert(channel < SOUND_MAX_DECODE_CHANNELS); return (float*)((uintptr_t)m_DecoderOutput[channel] + SOUND_MAX_HISTORY * sizeof(float)); }
+        float* GetDecoderBufferBase(uint8_t channel) const
+        {
+            assert(channel < SOUND_MAX_DECODE_CHANNELS);
+            return m_DecoderOutput[channel] + SOUND_DECODER_PREFIX_FRAMES;
+        }
+
     };
 
     SoundSystem* g_SoundSystem = 0;
@@ -390,6 +403,16 @@ namespace dmSound
         return RESULT_OK;
     }
 
+    static void AllocateGroupMixBuffers(SoundGroup* group, uint32_t frame_count)
+    {
+        uint32_t size = frame_count * sizeof(float);
+        for (uint32_t c = 0; c < SOUND_MAX_MIX_CHANNELS; ++c)
+        {
+            group->m_MixBuffer[c] = (float*)AllocBuffer(size);
+            memset(group->m_MixBuffer[c], 0, size);
+        }
+    }
+
     static int GetOrCreateGroup(const char* group_name)
     {
         dmhash_t group_hash = dmHashString64(group_name);
@@ -410,11 +433,9 @@ namespace dmSound
         group->m_Gain.Reset(GainToScale(group->m_GainParameter));
         group->m_IsMuted = false;
 
-        for(uint32_t c=0; c<SOUND_MAX_MIX_CHANNELS; ++c)
+        if (sound->m_DeviceFrameCount)
         {
-            size_t mix_buffer_size = sound->m_DeviceFrameCount * sizeof(float);
-            group->m_MixBuffer[c] = (float*)AllocBuffer((uint32_t)mix_buffer_size);
-            memset(group->m_MixBuffer[c], 0, mix_buffer_size);
+            AllocateGroupMixBuffers(group, sound->m_DeviceFrameCount);
         }
         sound->m_GroupMap.Put(group_hash, index);
         return index;
@@ -422,12 +443,13 @@ namespace dmSound
 
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params)
     {
-        dmAtomicStore32(&g_DeviceResetRequested, 0);
-        Result r = PlatformInitialize(config, params);
-        if (r != RESULT_OK) {
-            return r;
+        SoundSystem* sound = g_SoundSystem;
+        if (sound && sound->m_DeviceType)
+        {
+            return RESULT_OK;
         }
 
+        dmAtomicStore32(&g_DeviceResetRequested, 0);
         float    master_gain = params->m_MasterGain;
         uint32_t max_sound_data = params->m_MaxSoundData;
         uint32_t max_sources = params->m_MaxSources;
@@ -445,36 +467,61 @@ namespace dmSound
             use_linear_gain = dmConfigFile::GetInt(config, "sound.use_linear_gain", (int32_t) use_linear_gain) != 0;
         }
 
-        HDevice device = 0;
-        OpenDeviceParams device_params;
+        // Resources and group settings remain usable while the output device is unavailable.
+        if (!sound)
+        {
+            Result result = PlatformInitialize(config, params);
+            if (result != RESULT_OK)
+            {
+                return result;
+            }
 
-        bool use_thread = params->m_UseThread;
+            g_SoundSystem = new SoundSystem();
+            sound = g_SoundSystem;
+            sound->m_HasWindowFocus = true; // Assume we startup with the window focused
+            sound->m_UseLinearGain = use_linear_gain;
+            sound->m_SoundData.SetCapacity(max_sound_data);
+            sound->m_SoundData.SetSize(max_sound_data);
+            sound->m_SoundDataPool.SetCapacity(max_sound_data);
+            for (uint32_t i = 0; i < max_sound_data; ++i)
+            {
+                sound->m_SoundData[i].m_Index = 0xffff;
+            }
+
+            sound->m_GroupMap.SetCapacity(MAX_GROUPS * 2 + 1, MAX_GROUPS);
+            int master_index = GetOrCreateGroup("master");
+            SoundGroup* master = &sound->m_Groups[master_index];
+            master->m_GainParameter = master_gain;
+            master->m_Gain.Reset(GainToScale(master_gain));
+            DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
+            DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
+        }
+
+        bool use_thread = params->m_UseThread && dmThread::PlatformHasThreadSupport();
+        if (use_thread && !sound->m_Mutex)
+        {
+            sound->m_Mutex = dmMutex::New();
+        }
 
         // Configure number of buffers lower if we are running on a thread (we can guarantee more frequent and more reliable updates)
         // TODO: m_BufferCount configurable?
         const uint16_t num_outbuffers = use_thread ? SOUND_OUTBUFFER_COUNT : SOUND_OUTBUFFER_COUNT_NO_THREADS;
         assert(num_outbuffers <= SOUND_OUTBUFFER_MAX_COUNT);
 
+        HDevice device = 0;
+        OpenDeviceParams device_params;
         device_params.m_BufferCount = num_outbuffers;
         device_params.m_FrameCount = sample_frame_count; // May be 0
         DeviceType* device_type;
-        DeviceInfo device_info = {0};
-        r = OpenDevice(params->m_OutputDevice, &device_params, &device_type, &device);
-        if (r != RESULT_OK) {
-            dmLogError("Failed to open device '%s'", params->m_OutputDevice);
-            device_info.m_MixRate = 44100;
-            device_type = 0;
-        }
-        else
+        Result r = OpenDevice(params->m_OutputDevice, &device_params, &device_type, &device);
+        if (r != RESULT_OK)
         {
-            device_type->m_DeviceInfo(device, &device_info);
+            dmLogError("Failed to open sound device '%s': %s", params->m_OutputDevice, ResultToString(r));
+            return r;
         }
 
-        g_SoundSystem = new SoundSystem();
-        SoundSystem* sound = g_SoundSystem;
-        sound->m_IsDeviceStarted = false;
-        sound->m_IsAudioInterrupted = false;
-        sound->m_HasWindowFocus = true; // Assume we startup with the window focused
+        DeviceInfo device_info = { 0 };
+        device_type->m_DeviceInfo(device, &device_info);
         sound->m_DeviceType = device_type;
         sound->m_Device = device;
         sound->m_DeviceParams = device_params; // Stash frame and buffer count for potential device reset
@@ -483,7 +530,6 @@ namespace dmSound
         dmSoundCodec::NewCodecContextParams codec_params;
         codec_params.m_MaxDecoders = params->m_MaxInstances;
         sound->m_CodecContext = dmSoundCodec::New(&codec_params);
-        sound->m_UseLinearGain = use_linear_gain;
 
         // The device wanted to provide the count (e.g. Wasapi)
         if (device_info.m_FrameCount)
@@ -502,12 +548,7 @@ namespace dmSound
             }
         }
 
-        // note: this will be an NoOp if the build target has DM_SOUND_EXPECTED_SIMD defined (compile-time implementation selection)
-        DSPImplType dsp_impl = params->m_DSPImplementation;
-        if (dsp_impl == DSPIMPL_TYPE_DEFAULT) {
-            dsp_impl = device_info.m_DSPImplementation;
-        }
-        SelectDSPImpl(dsp_impl);
+        SelectDSPImpl(&sound->m_DSP, params->m_DSPImplementation);
 
         sound->m_FrameCount = sound->m_DeviceFrameCount;
         sound->m_MixRate = device_info.m_MixRate;
@@ -530,13 +571,6 @@ namespace dmSound
             instance->m_FrameCount = 0;
             instance->m_Speed = 1.0f;
         }
-        sound->m_SoundData.SetCapacity(max_sound_data);
-        sound->m_SoundData.SetSize(max_sound_data);
-        sound->m_SoundDataPool.SetCapacity(max_sound_data);
-        for (uint32_t i = 0; i < max_sound_data; ++i)
-        {
-            sound->m_SoundData[i].m_Index = 0xffff;
-        }
 
         for (uint32_t i = 0; i < SOUND_MAX_DECODE_CHANNELS; ++i)
         {
@@ -547,8 +581,6 @@ namespace dmSound
         sound->m_DecoderTempOutputCapacity = 0;
 
         DM_PROPERTY_SET_U32(rmtp_InstanceCount, 0);
-        DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
-        DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
         DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, 0);
         DM_PROPERTY_SET_U32(rmtp_InstanceBufferSize, max_instances * initial_instance_frame_capacity * sizeof(float) * SOUND_MAX_DECODE_CHANNELS);
 
@@ -561,34 +593,27 @@ namespace dmSound
         }
         sound->m_NextOutBuffer = 0;
 
-        sound->m_GroupMap.SetCapacity(MAX_GROUPS * 2 + 1, MAX_GROUPS);
-        for (uint32_t i = 0; i < MAX_GROUPS; ++i) {
-            memset(&sound->m_Groups[i], 0, sizeof(SoundGroup));
+        for (uint32_t i = 0; i < sound->m_GroupMap.Size(); ++i)
+        {
+            AllocateGroupMixBuffers(&sound->m_Groups[i], sound->m_DeviceFrameCount);
         }
-
-        int master_index = GetOrCreateGroup("master");
-        SoundGroup* master = &sound->m_Groups[master_index];
-        master->m_GainParameter = master_gain;
-        master->m_Gain.Reset(GainToScale(master->m_GainParameter));
-        master->m_IsMuted = false;
 
         dmAtomicStore32(&sound->m_IsRunning, 1);
         dmAtomicStore32(&sound->m_IsPaused, 0);
         dmAtomicStore32(&sound->m_Status, (int)RESULT_NOTHING_TO_PLAY);
 
-        sound->m_Thread = 0;
-        sound->m_Mutex = 0;
+        dmLogInfo("Installed sound device '%s' (mixer %u channels, %u Hz, %s, %u frames/buffer), DSP %s (%u lanes), %s thread.",
+                  device_type->m_Name, (uint32_t)SOUND_MAX_MIX_CHANNELS, sound->m_MixRate,
+                  sound->m_UseFloatOutput ? "32-bit float" : "16-bit PCM", sound->m_DeviceFrameCount,
+                  SimdGetVersionName(sound->m_DSP.m_Version), sound->m_DSP.m_Impl.m_Lanes,
+                  use_thread ? "worker" : "main");
+
         if (use_thread)
         {
-            sound->m_Mutex = dmMutex::New();
             sound->m_Thread = dmThread::New((dmThread::ThreadStart)SoundThread, 0x80000, sound, "sound");
         }
 
-        dmLogInfo("Sound");
-        dmLogInfo("  nSamplesPerSec:   %d", device_info.m_MixRate);
-        dmLogInfo("       useThread:   %d", use_thread);
-
-        return r;
+        return RESULT_OK;
     }
 
     Result Finalize()
@@ -601,6 +626,10 @@ namespace dmSound
         if (sound->m_Thread)
         {
             dmThread::Join(sound->m_Thread);
+        }
+
+        if (sound->m_Mutex)
+        {
             dmMutex::Delete(sound->m_Mutex);
         }
 
@@ -610,7 +639,10 @@ namespace dmSound
 
         if (sound)
         {
-            dmSoundCodec::Delete(sound->m_CodecContext);
+            if (sound->m_CodecContext)
+            {
+                dmSoundCodec::Delete(sound->m_CodecContext);
+            }
 
             for (uint32_t i = 0; i < sound->m_Instances.Size(); ++i)
             {
@@ -720,8 +752,11 @@ namespace dmSound
     static Result EnsureDecoderScratchBufferSize(SoundSystem* sound, const dmSoundCodec::Info& info, uint32_t required_frame_capacity)
     {
         const uint64_t required_temp_output_capacity = (uint64_t)required_frame_capacity * GetDecoderOutputStrideBytes(info);
-        if (required_temp_output_capacity > 0xffffffffU)
+        const uint64_t required_decoder_output_size = (uint64_t)required_frame_capacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES;
+        if (required_temp_output_capacity > 0xffffffffU || required_decoder_output_size > 0xffffffffU)
+        {
             return RESULT_OUT_OF_MEMORY;
+        }
 
         const bool grow_decoder_buffers = required_frame_capacity > sound->m_DecoderBufferFrameCapacity;
         const bool grow_temp_buffer = required_temp_output_capacity > sound->m_DecoderTempOutputCapacity;
@@ -731,8 +766,8 @@ namespace dmSound
 
         if (grow_decoder_buffers)
         {
-            const uint32_t old_decoder_output_size = sound->m_DecoderBufferFrameCapacity * sizeof(float);
-            const uint32_t new_decoder_output_size = required_frame_capacity * sizeof(float);
+            const uint32_t old_decoder_output_size = sound->m_DecoderBufferFrameCapacity ? sound->m_DecoderBufferFrameCapacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES : 0;
+            const uint32_t new_decoder_output_size = (uint32_t)required_decoder_output_size;
             for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
             {
                 float* new_decoder_output = (float*)ReallocBuffer(sound->m_DecoderOutput[c], old_decoder_output_size, new_decoder_output_size);
@@ -755,7 +790,7 @@ namespace dmSound
             sound->m_DecoderTempOutputCapacity = (uint32_t)required_temp_output_capacity;
         }
 
-        DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, sound->m_DecoderBufferFrameCapacity * sizeof(float) * SOUND_MAX_DECODE_CHANNELS + sound->m_DecoderTempOutputCapacity);
+        DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, (sound->m_DecoderBufferFrameCapacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES) * SOUND_MAX_DECODE_CHANNELS + sound->m_DecoderTempOutputCapacity);
 
         return RESULT_OK;
     }
@@ -784,6 +819,8 @@ namespace dmSound
     static void ResetInstanceMixState(SoundInstance* instance)
     {
         instance->m_FrameFraction = 0;
+        instance->m_StartFramesToSkip = 0;
+        instance->m_StartTime = 0;
         instance->m_EndOfStream = 0;
 
         for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
@@ -912,6 +949,11 @@ namespace dmSound
         return RESULT_OK;
     }
 
+    bool IsSoundDataStreaming(HSoundData sound_data)
+    {
+        return sound_data->m_DataCallbacks.m_GetData != 0;
+    }
+
     // Called by the decoders in the context of a dmSound update loop (MixInstances), the the mutex acquired
     Result SoundDataRead(HSoundData sound_data, uint32_t offset, uint32_t size, void* out, uint32_t* out_size)
     {
@@ -946,6 +988,11 @@ namespace dmSound
     Result NewSoundInstance(HSoundData sound_data, HSoundInstance* sound_instance)
     {
         SoundSystem* ss = g_SoundSystem;
+        if (!ss->m_DeviceType)
+        {
+            *sound_instance = 0;
+            return RESULT_DEVICE_NOT_FOUND;
+        }
 
         dmSoundCodec::HDecoder decoder;
 
@@ -961,6 +1008,7 @@ namespace dmSound
         }
 
         uint16_t index;
+        bool waiting_for_info = false;
         {
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(ss->m_Mutex);
 
@@ -972,8 +1020,21 @@ namespace dmSound
             }
 
             dmSoundCodec::Result r = dmSoundCodec::NewDecoder(ss->m_CodecContext, codec_format, sound_data, &decoder);
-            if (r != dmSoundCodec::RESULT_OK) {
-                if (r == dmSoundCodec::RESULT_UNSUPPORTED) {
+            if (r == dmSoundCodec::RESULT_OK && IsSoundDataStreaming(sound_data))
+            {
+                dmSoundCodec::Info info;
+                r = dmSoundCodec::GetInfo(ss->m_CodecContext, decoder, &info);
+                waiting_for_info = r == dmSoundCodec::RESULT_NO_DATA;
+                if (r != dmSoundCodec::RESULT_OK && !waiting_for_info)
+                {
+                    dmSoundCodec::DeleteDecoder(ss->m_CodecContext, decoder);
+                }
+            }
+
+            if (r != dmSoundCodec::RESULT_OK && !waiting_for_info)
+            {
+                if (r == dmSoundCodec::RESULT_UNSUPPORTED)
+                {
                     const char* name = dmHashReverseSafe64(sound_data->m_NameHash);
                     const char* format_str = dmSoundCodec::FormatToString(codec_format);
                     dmLogError("Sound '%s' uses %s, but no decoder was found. Ensure the codec is included in your App Manifest.", name, format_str);
@@ -1014,6 +1075,7 @@ namespace dmSound
         si->m_EndOfStream = 0;
         si->m_Playing = 0;
         si->m_Decoder = decoder;
+        si->m_WaitingForInfo = waiting_for_info;
         si->m_Group = MASTER_GROUP_HASH;
         ResetInstanceMixState(si);
 
@@ -1374,59 +1436,99 @@ namespace dmSound
         return RESULT_OK;
     }
 
-    static inline uint32_t GetSkipStrideBytes(const dmSoundCodec::Info& info)
+    static bool HasPendingStartOffset(const SoundInstance* instance)
     {
-        return GetDecoderOutputStrideBytes(info);
+        return instance->m_StartFramesToSkip || instance->m_StartTime > 0;
     }
 
-    static Result SkipToStartFrameNoLock(HSoundInstance sound_instance, uint64_t start_frame)
+    static bool HasPendingStart(const SoundInstance* instance)
+    {
+        return instance->m_WaitingForInfo || HasPendingStartOffset(instance);
+    }
+
+    static dmSoundCodec::Result SkipToStartFrameNoLock(HSoundInstance sound_instance, const dmSoundCodec::Info& info, uint64_t frame_limit, uint64_t deadline)
     {
         DM_PROFILE(__FUNCTION__);
-        dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
-
-        uint64_t total_bytes = start_frame * (uint64_t)GetSkipStrideBytes(info);
-        while (total_bytes > 0)
+        if (sound_instance->m_StartTime > 0)
         {
+            sound_instance->m_StartFramesToSkip = (uint64_t)((double)sound_instance->m_StartTime * info.m_Rate);
+            sound_instance->m_StartTime = 0;
+        }
+
+        uint32_t stride = GetDecoderOutputStrideBytes(info);
+        if (stride == 0)
+        {
+            return dmSoundCodec::RESULT_INVALID_FORMAT;
+        }
+
+        uint32_t chunk_frames = deadline ? 1024 : UINT32_MAX / stride;
+        uint64_t frames_left = dmMath::Min(frame_limit, sound_instance->m_StartFramesToSkip);
+        while (frames_left)
+        {
+            uint32_t frames = (uint32_t)dmMath::Min(frames_left, (uint64_t)chunk_frames);
             uint32_t skipped = 0;
-            dmSoundCodec::Result r = dmSoundCodec::Skip(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, total_bytes, &skipped);
+            dmSoundCodec::Result r = dmSoundCodec::Skip(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, frames * stride, &skipped);
             if (r == dmSoundCodec::RESULT_END_OF_STREAM)
             {
+                sound_instance->m_StartFramesToSkip = 0;
                 break;
             }
             if (r != dmSoundCodec::RESULT_OK)
             {
-                return RESULT_INVALID_STREAM_DATA;
+                return r;
             }
-            if (skipped == 0)
+
+            uint32_t frames_skipped = skipped / stride;
+            if (frames_skipped == 0)
+            {
+                return dmSoundCodec::RESULT_NO_DATA;
+            }
+
+            sound_instance->m_StartFramesToSkip -= frames_skipped;
+            frames_left -= frames_skipped;
+            if (deadline && dmTime::GetMonotonicTime() >= deadline)
             {
                 break;
             }
-            total_bytes -= skipped;
         }
-        return RESULT_OK;
+
+        return dmSoundCodec::RESULT_OK;
+    }
+
+    static Result SetStartOffset(HSoundInstance sound_instance, uint32_t frames, float seconds)
+    {
+        if (!g_SoundSystem)
+        {
+            return RESULT_OK;
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
+        sound_instance->m_StartFramesToSkip = frames;
+        sound_instance->m_StartTime = seconds;
+        dmSoundCodec::Info info;
+        dmSoundCodec::Result result = dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
+        sound_instance->m_WaitingForInfo = result == dmSoundCodec::RESULT_NO_DATA;
+        if (result == dmSoundCodec::RESULT_OK)
+        {
+            result = SkipToStartFrameNoLock(sound_instance, info, UINT64_MAX, 0);
+        }
+
+        return result == dmSoundCodec::RESULT_OK || result == dmSoundCodec::RESULT_NO_DATA ? RESULT_OK : RESULT_INVALID_STREAM_DATA;
     }
 
     Result SetStartFrame(HSoundInstance sound_instance, uint32_t start_frame)
     {
-        if (!g_SoundSystem)
-            return RESULT_OK;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
-        return SkipToStartFrameNoLock(sound_instance, (uint64_t)start_frame);
+        return SetStartOffset(sound_instance, start_frame, 0);
     }
 
     Result SetStartTime(HSoundInstance sound_instance, float start_time_seconds)
     {
-        if (!g_SoundSystem)
-            return RESULT_OK;
         if (start_time_seconds <= 0.0f)
+        {
             return RESULT_OK;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_SoundSystem->m_Mutex);
+        }
 
-        dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(g_SoundSystem->m_CodecContext, sound_instance->m_Decoder, &info);
-        uint64_t start_frame = (uint64_t)((double)start_time_seconds * (double)info.m_Rate);
-        return SkipToStartFrameNoLock(sound_instance, start_frame);
+        return SetStartOffset(sound_instance, 0, start_time_seconds);
     }
 
     static inline void PrepTempBufferState(SoundInstance* instance, uint32_t channels)
@@ -1475,13 +1577,13 @@ namespace dmSound
 
         if (channels == 1)
         {
-            MixScaledMonoToStereo(mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), mix_buffer_count, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0]);
+            MixScaledMonoToStereo(g_SoundSystem->m_DSP, mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), mix_buffer_count, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0]);
         }
         else
         {
             assert(channels == 2);
-            MixScaledStereoToStereo(mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), g_SoundSystem->GetDecoderBufferBase(1), mix_buffer_count, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0],
-                                                                                                                                                  scale_l[1], scale_r[1], scale_dl[1], scale_dr[1]);
+            MixScaledStereoToStereo(g_SoundSystem->m_DSP, mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), g_SoundSystem->GetDecoderBufferBase(1), mix_buffer_count, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0],
+                                    scale_l[1], scale_r[1], scale_dl[1], scale_dr[1]);
         }
 
         SaveTempBufferState(instance, avail_framecount, mix_buffer_count, channels);
@@ -1503,13 +1605,13 @@ namespace dmSound
 
         if (channels == 1)
         {
-            frac = MixAndResampleMonoToStereo_Polyphase(mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), mix_buffer_count, frac, delta, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0]);
+            frac = MixAndResampleMonoToStereo_Polyphase(g_SoundSystem->m_DSP, mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), mix_buffer_count, frac, delta, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0]);
         }
         else
         {
             assert(channels == 2);
-            frac = MixAndResampleStereoToStereo_Polyphase(mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), g_SoundSystem->GetDecoderBufferBase(1), mix_buffer_count, frac, delta, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0],
-                                                                                                                                                                                    scale_l[1], scale_r[1], scale_dl[1], scale_dr[1]);
+            frac = MixAndResampleStereoToStereo_Polyphase(g_SoundSystem->m_DSP, mix_buffer, g_SoundSystem->GetDecoderBufferBase(0), g_SoundSystem->GetDecoderBufferBase(1), mix_buffer_count, frac, delta, scale_l[0], scale_r[0], scale_dl[0], scale_dr[0],
+                                                          scale_l[1], scale_r[1], scale_dl[1], scale_dr[1]);
         }
 
         uint32_t next_index = (uint32_t)(frac >> RESAMPLE_FRACTION_BITS);
@@ -1518,7 +1620,7 @@ namespace dmSound
         SaveTempBufferState(instance, avail_framecount, next_index, channels);
     }
 
-    static inline void MixResample(const MixContext* mix_context, SoundInstance* instance, const dmSoundCodec::Info* info, uint64_t delta, float* mix_buffer[], uint32_t mix_buffer_count, uint32_t avail_framecount)
+    static inline void MixResample(const MixContext* mix_context, SoundInstance* instance, const dmSoundCodec::Info* info, uint64_t delta, float* mix_buffer[], uint32_t mix_buffer_count, uint32_t avail_framecount, bool is_muted)
     {
         DM_PROFILE(__FUNCTION__);
         // Make sure to update the mixing scale values...
@@ -1548,6 +1650,30 @@ namespace dmSound
             }
         }
 
+        bool skip_mixing = is_muted;
+        if (is_muted)
+        {
+            // Retained samples can still be audible through a pending fade or a group mute.
+            for (uint32_t c = 0; c < info->m_Channels; ++c)
+            {
+                if (!instance->m_ScaleL[c].IsZero() || !instance->m_ScaleR[c].IsZero())
+                {
+                    skip_mixing = false;
+                    break;
+                }
+            }
+        }
+
+        if (skip_mixing)
+        {
+            // Keep the same source position and FIR history without filtering or adding silence.
+            PrepTempBufferState(instance, info->m_Channels);
+            uint64_t frac = instance->m_FrameFraction + mix_buffer_count * delta;
+            instance->m_FrameFraction = frac & ((1U << RESAMPLE_FRACTION_BITS) - 1U);
+            SaveTempBufferState(instance, avail_framecount, (uint32_t)(frac >> RESAMPLE_FRACTION_BITS), info->m_Channels);
+            return;
+        }
+
         // 1:1 output only if:
         // - rate is mixrate (including speed factor!) -> delta = 1.0
         // - sampling is not at a fractional position
@@ -1562,14 +1688,14 @@ namespace dmSound
         }
     }
 
-    static inline void Mix(const MixContext* mix_context, SoundInstance* instance, uint64_t delta, uint32_t avail_frames, const dmSoundCodec::Info* info, SoundGroup* group)
+    static inline void Mix(const MixContext* mix_context, SoundInstance* instance, uint64_t delta, uint32_t avail_frames, const dmSoundCodec::Info* info, SoundGroup* group, bool is_muted)
     {
         DM_PROFILE(__FUNCTION__);
 
         uint32_t avail_mix_count = ((avail_frames << RESAMPLE_FRACTION_BITS) - instance->m_FrameFraction) / delta;
         uint32_t mix_count = dmMath::Min(mix_context->m_FrameCount, avail_mix_count);
 
-        MixResample(mix_context, instance, info, delta, group->m_MixBuffer, mix_count, avail_frames);
+        MixResample(mix_context, instance, info, delta, group->m_MixBuffer, mix_count, avail_frames, is_muted);
     }
 
     static bool IsMuted(SoundInstance* instance) {
@@ -1602,13 +1728,85 @@ namespace dmSound
         return false;
     }
 
+    static void PreparePendingStarts(SoundSystem* sound, uint32_t frame_count)
+    {
+        uint32_t instances = sound->m_Instances.Size();
+        uint32_t pending = 0;
+        for (uint32_t i = 0; i < instances; ++i)
+        {
+            if (sound->m_Instances[i].m_Playing && HasPendingStart(&sound->m_Instances[i]))
+            {
+                ++pending;
+            }
+        }
+
+        // Spend at most a quarter of this buffer period on headers and seeks together.
+        // Bound work on coarse clocks too. Resume at the next voice when a limit is reached.
+        uint64_t time_budget = 250000ULL * frame_count / sound->m_MixRate;
+        uint64_t time_per_voice = time_budget / pending;
+        uint64_t frames_per_voice = dmMath::Max((uint64_t)1, (uint64_t)512 * frame_count / pending);
+        uint32_t headers_left = dmMath::Max(1U, frame_count / 32);
+        uint64_t now = dmTime::GetMonotonicTime();
+        uint64_t deadline = now + time_budget;
+        for (uint32_t i = 0; i < instances; ++i)
+        {
+            SoundInstance* instance = &sound->m_Instances[sound->m_NextStartInstance];
+            if (++sound->m_NextStartInstance == instances)
+            {
+                sound->m_NextStartInstance = 0;
+            }
+
+            if (!instance->m_Playing || !HasPendingStart(instance))
+            {
+                continue;
+            }
+
+            dmSoundCodec::Info info;
+            dmSoundCodec::Result result = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+            if (instance->m_WaitingForInfo && result == dmSoundCodec::RESULT_OK)
+            {
+                --headers_left;
+                now = dmTime::GetMonotonicTime();
+            }
+
+            instance->m_WaitingForInfo = result == dmSoundCodec::RESULT_NO_DATA;
+            if (result == dmSoundCodec::RESULT_OK && HasPendingStartOffset(instance) && now < deadline)
+            {
+                result = SkipToStartFrameNoLock(instance, info, frames_per_voice, dmMath::Min(deadline, now + time_per_voice));
+            }
+
+            if (result != dmSoundCodec::RESULT_OK && result != dmSoundCodec::RESULT_NO_DATA)
+            {
+                dmLogWarning("Unable to start sound '%s': %s", GetSoundName(sound, instance), dmSoundCodec::ResultToString(result));
+                SetInstancePlaying(sound, instance, false);
+            }
+
+            now = dmTime::GetMonotonicTime();
+            if (now >= deadline || headers_left == 0)
+            {
+                break;
+            }
+        }
+    }
+
     static inline void MixInstance(const MixContext* mix_context, SoundInstance* instance)
     {
         DM_PROFILE(__FUNCTION__);
         SoundSystem* sound = g_SoundSystem;
-
         dmSoundCodec::Info info;
-        dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+        dmSoundCodec::Result r = dmSoundCodec::GetInfo(sound->m_CodecContext, instance->m_Decoder, &info);
+        if (r == dmSoundCodec::RESULT_NO_DATA)
+        {
+            instance->m_WaitingForInfo = true;
+            return;
+        }
+
+        if (r != dmSoundCodec::RESULT_OK)
+        {
+            dmLogWarning("Unable to start sound '%s': %s", GetSoundName(sound, instance), dmSoundCodec::ResultToString(r));
+            SetInstancePlaying(sound, instance, false);
+            return;
+        }
 
         // TODO: Move this check to the NewSoundInstance
         bool correct_bit_depth = info.m_BitsPerSample == 32 || info.m_BitsPerSample == 16 || info.m_BitsPerSample == 8;
@@ -1629,8 +1827,6 @@ namespace dmSound
         }
 
         bool is_muted = dmSound::IsMuted(instance);
-
-        dmSoundCodec::Result r = dmSoundCodec::RESULT_OK;
 
         // Compute how many input samples we will need to produce the requested output samples
         uint64_t delta = GetResampleDelta(info, sound->m_MixRate, instance->m_Speed);
@@ -1718,12 +1914,6 @@ namespace dmSound
                 else
                 {
                     r = dmSoundCodec::Skip(sound->m_CodecContext, instance->m_Decoder, buffer_size, &decoded);
-//TODO: COULD WE NOT AVOID MIXING ANYTHING IN THIS CASE?
-                    uint32_t nc = info.m_IsInterleaved ? 1 : info.m_Channels;
-                    for(uint32_t c=0; c<nc; ++c)
-                    {
-                        memset(buffer[c], 0x00, decoded);
-                    }
                 }
 
                 if (r == dmSoundCodec::RESULT_OK)
@@ -1778,8 +1968,16 @@ namespace dmSound
             //
             if (new_frame_count > 0)
             {
+                if (is_muted)
+                {
+                    // Skipped samples become silent history for a subsequent unmute.
+                    for (uint32_t c = 0; c < info.m_Channels; ++c)
+                    {
+                        memset(sound->GetDecoderBufferBase(c) + initial_frame_count, 0, new_frame_count * sizeof(float));
+                    }
+                }
                 // Yes. Interleaved?
-                if (!info.m_IsInterleaved)
+                else if (!info.m_IsInterleaved)
                 {
                     // No...
 
@@ -1793,30 +1991,38 @@ namespace dmSound
                     const uint32_t nc = info.m_Channels;
                     if (info.m_BitsPerSample == 8)
                     {
+                        // WAV PCM8 is unsigned. Center it for the signed mixer conversion.
+                        uint8_t* pcm = (uint8_t*)decoder_temp;
+                        const uint32_t sample_count = new_frame_count * nc;
+                        for (uint32_t i = 0; i < sample_count; ++i)
+                        {
+                            pcm[i] ^= 0x80;
+                        }
+
                         if (nc == 1)
                         {
-                            ConvertFromS8(sound->GetDecoderBufferBase(0) + initial_frame_count, (int8_t*)decoder_temp, new_frame_count);
+                            ConvertFromS8(sound->m_DSP, sound->GetDecoderBufferBase(0) + initial_frame_count, (const int8_t*)pcm, new_frame_count);
                         }
                         else
                         {
                             assert(nc == 2);
                             float* out[] = {sound->GetDecoderBufferBase(0) + initial_frame_count,
                                             sound->GetDecoderBufferBase(1) + initial_frame_count};
-                            DeinterleaveFromS8(out, (int8_t*)decoder_temp, new_frame_count);
+                            DeinterleaveFromS8(sound->m_DSP, out, (const int8_t*)pcm, new_frame_count);
                         }
                     }
                     else if (info.m_BitsPerSample == 16)
                     {
                         if (nc == 1)
                         {
-                            ConvertFromS16(sound->GetDecoderBufferBase(0) + initial_frame_count, (int16_t*)decoder_temp, new_frame_count);
+                            ConvertFromS16(sound->m_DSP, sound->GetDecoderBufferBase(0) + initial_frame_count, (int16_t*)decoder_temp, new_frame_count);
                         }
                         else
                         {
                             assert(nc == 2);
                             float* out[] = {sound->GetDecoderBufferBase(0) + initial_frame_count,
                                             sound->GetDecoderBufferBase(1) + initial_frame_count};
-                            DeinterleaveFromS16(out, (int16_t*)decoder_temp, new_frame_count);
+                            DeinterleaveFromS16(sound->m_DSP, out, (int16_t*)decoder_temp, new_frame_count);
                         }
                     }
                     else
@@ -1828,7 +2034,7 @@ namespace dmSound
                             assert(nc == 2);
                             float* out[] = {sound->GetDecoderBufferBase(0) + initial_frame_count,
                                             sound->GetDecoderBufferBase(1) + initial_frame_count};
-                            Deinterleave(out, (float*)decoder_temp, new_frame_count);
+                            Deinterleave(sound->m_DSP, out, (float*)decoder_temp, new_frame_count);
                         }
                     }
                 }
@@ -1860,7 +2066,7 @@ namespace dmSound
             // Mix the data
             //
             assert(frame_count > SOUND_MAX_FUTURE);
-            Mix(mix_context, instance, delta, frame_count - SOUND_MAX_FUTURE, &info, group);
+            Mix(mix_context, instance, delta, frame_count - SOUND_MAX_FUTURE, &info, group, is_muted);
         }
 
         if (instance->m_EndOfStream) {
@@ -1882,7 +2088,7 @@ namespace dmSound
                 float sum_sq_right;
                 float max_sq_left;
                 float max_sq_right;
-                GatherPowerData(g->m_MixBuffer, frame_count, g->m_Gain.m_Current, sum_sq_left, sum_sq_right, max_sq_left, max_sq_right);
+                GatherPowerData(sound->m_DSP, g->m_MixBuffer, frame_count, g->m_Gain.m_Current, sum_sq_left, sum_sq_right, max_sq_left, max_sq_right);
                 int memory_slot = g->m_NextMemorySlot;
                 g->m_FrameCounts[memory_slot] = frame_count;
                 g->m_SumSquaredMemory[2 * memory_slot + 0] = sum_sq_left;
@@ -1897,12 +2103,30 @@ namespace dmSound
         }
 
         uint32_t instances = sound->m_Instances.Size();
+        bool prepare_starts = mix_context->m_CurrentBuffer == 0;
         for (uint32_t i = 0; i < instances; ++i) {
             SoundInstance* instance = &sound->m_Instances[i];
-            if (instance->m_Playing)
+            if (!instance->m_Playing)
             {
-                MixInstance(mix_context, instance);
+                continue;
             }
+
+            if (HasPendingStart(instance))
+            {
+                if (!prepare_starts)
+                {
+                    continue;
+                }
+
+                PreparePendingStarts(sound, frame_count);
+                prepare_starts = false;
+                if (!instance->m_Playing || HasPendingStart(instance))
+                {
+                    continue;
+                }
+            }
+
+            MixInstance(mix_context, instance);
         }
     }
 
@@ -1942,13 +2166,13 @@ namespace dmSound
             }
             float gain;
             float gaind = GetRampDelta(mix_context, &g->m_Gain, n, gain);
-            ApplyClampedGain(mix_buffer, g->m_MixBuffer, n, gain, gaind);
+            ApplyClampedGain(sound->m_DSP, mix_buffer, g->m_MixBuffer, n, gain, gaind);
         }
 
         float gain;
         float gaind = GetRampDelta(mix_context, &master->m_Gain, n, gain);
         if (sound->m_UseFloatOutput == 0 && sound->m_NonInterleavedOutput == 0) {
-            ApplyGainAndInterleaveToS16((int16_t*)out, mix_buffer, n, gain, gaind);
+            ApplyGainAndInterleaveToS16(sound->m_DSP, (int16_t*)out, mix_buffer, n, gain, gaind);
         }
         else {
             assert(sound->m_UseFloatOutput == 1 && sound->m_NonInterleavedOutput == 1);
@@ -1957,7 +2181,7 @@ namespace dmSound
                 gaind *= 1.0f / 32768.0f;
             }
             float* ob[] = {(float*)out, (float*)out + n};
-            ApplyGain(ob, mix_buffer, n, gain, gaind);
+            ApplyGain(sound->m_DSP, ob, mix_buffer, n, gain, gaind);
         }
     }
 
@@ -2192,7 +2416,7 @@ namespace dmSound
     {
         DM_PROFILE("Sound");
         SoundSystem* sound = g_SoundSystem;
-        if (!sound)
+        if (!sound || !sound->m_DeviceType)
         {
             return RESULT_OK;
         }

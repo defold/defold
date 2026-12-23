@@ -78,6 +78,7 @@ struct ResourceType
     FResourcePostCreate m_PostCreateFunction;
     FResourceDestroy    m_DestroyFunction;
     FResourceRecreate   m_RecreateFunction;
+    dmResource::FResourceDestroyOwner m_IsDestroyOwner;
     uint32_t            m_PreloadSize;
     uint8_t             m_Index;
 };
@@ -90,6 +91,9 @@ struct ResourceTypeContext
 
 namespace dmResource
 {
+    // Call the factory's optional service callback once.
+    // The caller must not hold the loader lock.
+    void RunFactoryService(HFactory factory);
     struct LoadContext;
     struct RecreateContext;
 } // namespace dmResource
@@ -141,6 +145,8 @@ namespace dmResource
     // The caller must already retain the descriptor through a load hold or reference.
     void* AcquireResourceReference(HFactory factory, dmhash_t path);
     void ReleaseResourceReference(HFactory factory, dmhash_t path);
+    void DestroyUnpublishedResource(HFactory factory, HResourceDescriptor descriptor);
+    void ReleaseDeferredResources(HFactory factory);
     // Recreate owns callback scheduling until End. Commit replaces dependencies
     // on success and restores the previous graph on failure, under the factory
     // table lock before notifications, allowing pending PostCreate to proceed.

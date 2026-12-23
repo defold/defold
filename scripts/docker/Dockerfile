@@ -1,4 +1,4 @@
-FROM ubuntu:22.04
+FROM ubuntu:24.04
 
 ARG TARGETARCH
 
@@ -42,7 +42,6 @@ RUN \
     libopenal-dev \
     libgl1-mesa-dev \
     libglw1-mesa-dev \
-    freeglut3-dev \
     libx11-xcb-dev \
     libxkbcommon-dev \
     libwayland-dev \

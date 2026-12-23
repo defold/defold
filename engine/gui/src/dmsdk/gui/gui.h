@@ -299,6 +299,47 @@ namespace dmGui
     HNode GetNextNode(HScene scene, HNode node);
 
     /*#
+     * Get the enabled state of a GUI node.
+     * @name GetNodeEnabled
+     * @param scene [type:dmGui::HScene] the GUI scene
+     * @param node [type:dmGui::HNode] the GUI node
+     * @param recursive [type:bool] false to check only this node, true to include all ancestors
+     * @return enabled [type:bool] true if every checked node is enabled
+     */
+    bool GetNodeEnabled(HScene scene, HNode node, bool recursive);
+
+    /*#
+     * Enable or disable a GUI node.
+     * Disabling a node pauses animations and rendering for the entire subtree.
+     * Descendants keep their own enabled flags.
+     * @name SetNodeEnabled
+     * @param scene [type:dmGui::HScene] the GUI scene
+     * @param node [type:dmGui::HNode] the GUI node
+     * @param enabled [type:bool] true to enable the node, false to disable it
+     */
+    void SetNodeEnabled(HScene scene, HNode node, bool enabled);
+
+    /*#
+     * Get a GUI node's visibility flag.
+     * This flag is independent of the node's enabled state.
+     * @name GetNodeVisible
+     * @param scene [type:dmGui::HScene] the GUI scene
+     * @param node [type:dmGui::HNode] the GUI node
+     * @return visible [type:bool] true if the node's visibility flag is set
+     */
+    bool GetNodeVisible(HScene scene, HNode node);
+
+    /*#
+     * Show or hide a GUI node.
+     * Hiding a node leaves its animations and the visibility of its children unchanged.
+     * @name SetNodeVisible
+     * @param scene [type:dmGui::HScene] the GUI scene
+     * @param node [type:dmGui::HNode] the GUI node
+     * @param visible [type:bool] true to show the node, false to hide it
+     */
+    void SetNodeVisible(HScene scene, HNode node, bool visible);
+
+    /*#
      * Query if the node is a bone
      * @name GetNodeIsBone
      * @param scene [type:dmGui::HScene] the gui scene

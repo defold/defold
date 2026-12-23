@@ -53,11 +53,11 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /*
-// For debugging image output
-import java.io.IOException;
-import java.io.File;
-import javax.imageio.ImageIO;
-*/
+   // For debugging image output
+   import java.io.IOException;
+   import java.io.File;
+   import javax.imageio.ImageIO;
+ */
 
 public class TextureSetGenerator {
 
@@ -66,6 +66,7 @@ public class TextureSetGenerator {
             this.left = left;
             this.right = right;
         }
+
         public L left;
         public R right;
     }
@@ -242,24 +243,24 @@ public class TextureSetGenerator {
         if (points == null || points.length > hullVertexCount) {
             // Generates a CCW rect (vertices go BL -> TL -> TR -> BR)
             points = new ConvexHull2D.PointF[4];
-            points[0] = new ConvexHull2D.PointF(-0.5,-0.5);
+            points[0] = new ConvexHull2D.PointF(-0.5, -0.5);
             points[1] = new ConvexHull2D.PointF(-0.5, 0.5);
-            points[2] = new ConvexHull2D.PointF( 0.5, 0.5);
-            points[3] = new ConvexHull2D.PointF( 0.5,-0.5);
+            points[2] = new ConvexHull2D.PointF(0.5, 0.5);
+            points[3] = new ConvexHull2D.PointF(0.5, -0.5);
         }
 
         for (int i = 0; i < points.length; ++i) {
-            geometryBuilder.addVertices((float)points[i].getX());
-            geometryBuilder.addVertices((float)points[i].getY());
+            geometryBuilder.addVertices((float) points[i].getX());
+            geometryBuilder.addVertices((float) points[i].getY());
 
             geometryBuilder.addUvs(0); // need to calculate these later
             geometryBuilder.addUvs(0);
         }
 
         // CCW winding order (OpenGL front-face default)
-        for (int v = 1; v <= points.length-2; ++v) {
+        for (int v = 1; v <= points.length - 2; ++v) {
             geometryBuilder.addIndices(0);
-            geometryBuilder.addIndices(v+1);
+            geometryBuilder.addIndices(v + 1);
             geometryBuilder.addIndices(v);
         }
 
@@ -291,8 +292,8 @@ public class TextureSetGenerator {
         {
             // Convert from texel coords to unit coords [-0.5, 0.5]
             // (it may actually extend outside of its original image space)
-            float x = (pivot.x / (float)originalImageWidth) - 0.5f;
-            float y = (pivot.y / (float)originalImageHeight) - 0.5f;
+            float x = (pivot.x / (float) originalImageWidth) - 0.5f;
+            float y = (pivot.y / (float) originalImageHeight) - 0.5f;
 
             builder.setPivotX(x);
             builder.setPivotY(y);
@@ -304,8 +305,8 @@ public class TextureSetGenerator {
         // Also convert from image space (texels) to local UV space
         int index = 0;
         for (TextureSetLayout.Pointi vertex : rect.getVertices()) {
-            float localX = vertex.x / (float)originalImageWidth - 0.5f;
-            float localY = vertex.y / (float)originalImageHeight - 0.5f;
+            float localX = vertex.x / (float) originalImageWidth - 0.5f;
+            float localY = vertex.y / (float) originalImageHeight - 0.5f;
             builder.addVertices(localX);
             builder.addVertices(localY);
             index += 2;
@@ -362,8 +363,7 @@ public class TextureSetGenerator {
 
             // A rotated image is stored with a 90 deg CW rotation in the final texture
             // so we need to convert the vertices into the uv space of that texture
-            if (rotated) // rotate 90 degrees CW
-            {
+            if (rotated) { // rotate 90 degrees CW
                 float tmp = localX;
                 localX = -localY;
                 localY = tmp;
@@ -393,22 +393,22 @@ public class TextureSetGenerator {
      * 3. Shrink rects by previous extrusion
      */
     public static LayoutResult calculateLayoutResult(List<Rect> images, int margin, int innerPadding, int extrudeBorders,
-                                                    boolean rotate, boolean useTileGrid, Grid gridSize, float maxPageSizeW, float maxPageSizeH) throws CompileExceptionError {
+            boolean rotate, boolean useTileGrid, Grid gridSize, float maxPageSizeW, float maxPageSizeH) throws CompileExceptionError {
         TimeProfiler.start("calculateLayoutResult");
 
         int totalSizeIncrease = 2 * (innerPadding + extrudeBorders);
 
         // Store rectangle order as the AnimIterator interface relies on stable frame indices.
-        for(int i = 0; i < images.size(); i++) {
+        for (int i = 0; i < images.size(); i++) {
             images.get(i).setIndex(i);
         }
 
         List<Rect> resizedImages = images.stream()
-                .map(i -> new Rect(i.getId(), i.getIndex(), i.getWidth() + totalSizeIncrease, i.getHeight() + totalSizeIncrease))
-                .collect(Collectors.toList());
+                    .map(i -> new Rect(i.getId(), i.getIndex(), i.getWidth() + totalSizeIncrease, i.getHeight() + totalSizeIncrease))
+                    .collect(Collectors.toList());
 
         // Store rectangle order as the AnimIterator interface relies on stable frame indices.
-        for(int i = 0; i < resizedImages.size(); i++) {
+        for (int i = 0; i < resizedImages.size(); i++) {
             resizedImages.get(i).setIndex(i);
         }
 
@@ -447,8 +447,8 @@ public class TextureSetGenerator {
      * the original one-geometry-per-rectangle behaviour.
      */
     public static TextureSetResult calculateTextureSetResult(LayoutResult layout, List<SpriteGeometry> imageHulls,
-                                                             List<Integer> geometryToRectIndex, int useGeometries,
-                                                             AnimIterator iterator) {
+            List<Integer> geometryToRectIndex, int useGeometries,
+            AnimIterator iterator) {
 
         TimeProfiler.start("calculateTextureSetResult");
 
@@ -503,11 +503,11 @@ public class TextureSetGenerator {
 
     // Deprecated
     public static TextureSetResult calculateLayout(List<Rect> images, List<SpriteGeometry> imageHulls, List<Integer> geometryToRectIndex,
-                                                    int useGeometries, AnimIterator iterator, int margin, int innerPadding, int extrudeBorders,
-                                                    boolean rotate, boolean useTileGrid, Grid gridSize, float maxPageSizeW, float maxPageSizeH) throws CompileExceptionError {
+            int useGeometries, AnimIterator iterator, int margin, int innerPadding, int extrudeBorders,
+            boolean rotate, boolean useTileGrid, Grid gridSize, float maxPageSizeW, float maxPageSizeH) throws CompileExceptionError {
 
         LayoutResult layout = calculateLayoutResult(images, margin, innerPadding, extrudeBorders, rotate,
-                                                    useTileGrid, gridSize, maxPageSizeW, maxPageSizeH);
+                useTileGrid, gridSize, maxPageSizeW, maxPageSizeH);
 
         return calculateTextureSetResult(layout, imageHulls, geometryToRectIndex, useGeometries, iterator);
     }
@@ -635,11 +635,11 @@ public class TextureSetGenerator {
 
         // The layout step will expand the rect, and possibly rotate them
         TextureSetResult result = calculateLayout(imageRects, imageHulls, geometryToRectIndex, useGeometries, iterator,
-            margin, innerPadding, extrudeBorders, rotate, useTileGrid, gridSize, maxPageSizeW, maxPageSizeH);
+                margin, innerPadding, extrudeBorders, rotate, useTileGrid, gridSize, maxPageSizeW, maxPageSizeH);
 
         for (Layout layout : result.layoutResult.layouts) {
             List<BufferedImage> layoutImages = new ArrayList<>();
-            List<Rect> layoutRects           = layout.getRectangles();
+            List<Rect> layoutRects = layout.getRectangles();
 
             for (Rect rect : layoutRects) {
                 BufferedImage image = layoutSourceImages.get(rect.getIndex());
@@ -660,16 +660,16 @@ public class TextureSetGenerator {
             BufferedImage imgOut = composite(layoutImages, layout.getWidth(), layout.getHeight(), layoutRects);
             result.images.add(imgOut);
             /*
-            // For debugging page generation
-            try {
+               // For debugging page generation
+               try {
                 File outputfile = new File(String.format("image%d.png", debugImageCount));
-                ++debugImageCount;
+             ++debugImageCount;
                 ImageIO.write(imgOut, "png", outputfile);
                 System.out.println(String.format("Wrote image to %s", outputfile.getAbsolutePath()));
-            } catch (IOException e) {
+               } catch (IOException e) {
                 System.out.println(String.format("Unable to write debug image due to:\n%s", e.getMessage()));
-            }
-            */
+               }
+             */
         }
 
         return result;
@@ -683,7 +683,7 @@ public class TextureSetGenerator {
 
         AffineTransform tx = new AffineTransform();
         // Centre on canvas
-        tx.translate(height/2.0, width/2.0);
+        tx.translate(height / 2.0, width / 2.0);
         // Rotation about image centre
         tx.rotate(Math.PI / 2.0);
         tx.translate(-width / 2.0, -height / 2.0);
@@ -695,11 +695,11 @@ public class TextureSetGenerator {
         return rotated;
     }
 
-    private static Color paddingColour = new Color(0,0,0,0);
+    private static Color paddingColour = new Color(0, 0, 0, 0);
 
     private static List<BufferedImage> createInnerPadding(List<BufferedImage> images, int amount) {
         if (0 < amount) {
-            images = TextureUtil.createPaddedImages(images,  amount, paddingColour);
+            images = TextureUtil.createPaddedImages(images, amount, paddingColour);
         }
         return images;
     }
@@ -826,21 +826,21 @@ public class TextureSetGenerator {
             }
 
             TextureSetAnimation anim = TextureSetAnimation.newBuilder()
-                    .setId(animDesc.getId())
-                    .setStart(startIndex)
-                    .setEnd(endIndex)
-                    .setPlayback(animDesc.getPlayback())
-                    .setFps(animDesc.getFps())
-                    .setFlipHorizontal(animDesc.isFlipHorizontally() ? 1 : 0)
-                    .setFlipVertical(animDesc.isFlipVertically() ? 1 : 0)
-                    .setWidth(animWidth)
-                    .setHeight(animHeight)
-                    .build();
+                        .setId(animDesc.getId())
+                        .setStart(startIndex)
+                        .setEnd(endIndex)
+                        .setPlayback(animDesc.getPlayback())
+                        .setFps(animDesc.getFps())
+                        .setFlipHorizontal(animDesc.isFlipHorizontally() ? 1 : 0)
+                        .setFlipVertical(animDesc.isFlipVertically() ? 1 : 0)
+                        .setWidth(animWidth)
+                        .setHeight(animHeight)
+                        .build();
 
             textureSet.addAnimations(anim);
         }
 
-        assert(textureSet.getFrameIndicesList().size() == textureSet.getImageNameHashesList().size());
+        assert (textureSet.getFrameIndicesList().size() == textureSet.getImageNameHashesList().size());
 
         texCoordsBuffer.rewind();
         texDimsBuffer.rewind();
@@ -891,7 +891,7 @@ public class TextureSetGenerator {
         putTexCoord(texCoordsBuffer, x1 * xs, 1.0f - y1 * ys);
     }
 
-    private static void putRotatedQuad(ByteBuffer texCoordsBuffer, Rect r,float xs, float ys) {
+    private static void putRotatedQuad(ByteBuffer texCoordsBuffer, Rect r, float xs, float ys) {
         float width = r.getWidth();
         float height = r.getHeight();
         float x0 = r.getX();

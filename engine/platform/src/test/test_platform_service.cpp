@@ -15,7 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <test/http_service_test.h>
-#include "../platform_service.h"
+#include "../service/platform_service.h"
 #include "../window.hpp"
 #include <dlib/json.hpp>
 #include <dlib/math.h>
@@ -135,7 +135,7 @@ class PlatformServiceTest : public HttpServiceTest
         g_ServiceTime = 1;
         m_Service = dmPlatformService::New(m_Server, ServiceTime);
         ASSERT_NE((dmPlatformService::HService)0, m_Service);
-        dmWebServer::HandlerParams handler;
+        dmWebServer::HandlerParams handler = {};
         handler.m_Handler = Ping;
         ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::AddHandler(m_Server, "/ping", &handler));
         m_RequestInstance = "platform-test-instance";

@@ -40,6 +40,7 @@ namespace dmGraphics
         void*            m_Data;
         TextureSampler   m_Sampler;
         int32_t*         m_LastBoundUnit; // testing
+        uint16_t         m_AllocatedMipMapMask; // Mips defined by full uploads, like OpenGL.
     };
 
     struct VertexStreamBuffer
@@ -160,6 +161,8 @@ namespace dmGraphics
         uint32_t                           m_AsyncProcessingSupport : 1;
         uint32_t                           m_UseAsyncTextureLoad    : 1;
         uint32_t                           m_RequestWindowClose     : 1;
+        uint32_t                           m_FailVertexBufferCreation : 1;
+        uint32_t                           m_FailIndexBufferCreation  : 1;
     };
 }
 

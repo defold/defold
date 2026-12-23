@@ -222,6 +222,9 @@ message TextureImage
         TEXTURE_FORMAT_RGBA_ASTC_10X10   = 36;
         TEXTURE_FORMAT_RGBA_ASTC_12X10   = 37;
         TEXTURE_FORMAT_RGBA_ASTC_12X12   = 38;
+
+        TEXTURE_FORMAT_R32UI             = 39;
+        TEXTURE_FORMAT_RGBA32UI          = 40;
     }
 
     message Image
@@ -459,6 +462,10 @@ message ShaderDesc
         // Slot in the compiled HLSL root signature, after merging shared stage bindings.
         // Resource reflection order can differ from root parameter order.
         required uint32 root_parameter_index = 4;
+        // DXC's D3D_SRV_DIMENSION and D3D_RESOURCE_RETURN_TYPE for texture SRVs.
+        // Older binaries omit these fields (dimension zero is D3D_SRV_DIMENSION_UNKNOWN).
+        optional uint32 srv_dimension = 5;
+        optional uint32 srv_return_type = 6;
     }
 
     message HLSLShaderOutput
@@ -507,4 +514,15 @@ message ShaderDesc
     optional string vertex_program       = 4;
     optional string fragment_program     = 5;
     optional string compute_program      = 6;
+    // Bob packages this optional compiled ShaderDesc with the shared shader
+    // resource, so materials using that resource do not each carry a copy.
+    // Both programs use the same material; the variant fetches world matrices
+    // by visible ID from a storage buffer. Compute can write 4-byte IDs
+    // instead of 64-byte matrices. Bytes defer decoding and GPU program creation
+    // until a compatible material is initialized or reloaded.
+    optional bytes visible_instance_program = 7;
+    // Hash of the original matrix input, including custom names. Only use the
+    // variant if this is the material's instanced world matrix. Otherwise
+    // compute writes matrices and the draw uses the original program.
+    optional uint64 visible_instance_attribute = 8;
 }

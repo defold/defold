@@ -23,11 +23,13 @@
 
 #include <dlib/opaque_handle_container.h>
 #include <dlib/array.h>
+#include <dlib/atomic.h>
 #include <dlib/message.h>
 #include <dlib/hashtable.h>
 #include <dlib/index_pool.h>
 
 #include "render.h"
+#include <dmsdk/dlib/intersection.h>
 
 extern "C"
 {
@@ -78,6 +80,15 @@ namespace dmRender
         uint16_t m_ValueCount;
     };
 
+    struct MaterialUniformBufferBinding
+    {
+        dmGraphics::UniformBufferLayout m_Layout;
+        uint32_t                        m_Size;
+        uint16_t                        m_Set;
+        uint16_t                        m_Binding;
+        uint8_t                         m_Valid : 1;
+    };
+
     struct Material
     {
         Material()
@@ -86,19 +97,23 @@ namespace dmRender
             m_VertexSpace = dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
         }
 
-        dmRender::HRenderContext                    m_RenderContext;
-        dmGraphics::HProgram                        m_Program;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
-        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
-        dmGraphics::VertexAttributeInfoMetadata     m_VertexAttributeInfoMetadata;
         dmHashTable64<dmGraphics::HUniformLocation> m_NameHashToLocation;
+        dmHashTable64<MaterialUniformBufferBinding> m_UniformBufferBindings;
+        dmHashTable64<dmhash_t>                     m_ConstantUniformBuffers;
         dmArray<dmGraphics::VertexAttributeInfo>    m_VertexAttributeInfos;
         dmArray<MaterialAttribute>                  m_MaterialAttributes;
         dmArray<uint8_t>                            m_MaterialAttributeValues;
         dmArray<RenderConstant>                     m_Constants;
         dmArray<Sampler>                            m_Samplers;
+        dmGraphics::VertexAttributeInfoMetadata     m_VertexAttributeInfoMetadata;
         dmRenderDDF::MaterialDesc::PbrParameters    m_PbrParameters;
+        uint64_t                                    m_UniformBufferProgramVersion;
+        dmRender::HRenderContext                    m_RenderContext;
+        dmGraphics::HProgram                        m_Program;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerVertex;
+        dmGraphics::HVertexDeclaration              m_VertexDeclarationPerInstance;
+        uint32_t                                    m_VertexLayoutVersion;
         uint32_t                                    m_TagListKey; // the key to use with GetMaterialTagList()
         dmRenderDDF::MaterialDesc::VertexSpace      m_VertexSpace;
         uint16_t                                    m_LightBufferSet;
@@ -286,6 +301,7 @@ namespace dmRender
         dmArray<RenderListRange>     m_SortedRanges;
         dmArray<RenderListSpan>      m_Spans;
         dmArray<RenderListRange>     m_Ranges;
+        dmHashTable64<uint32_t>      m_BatchEnds;
     };
 
     struct RenderItemRange
@@ -303,17 +319,21 @@ namespace dmRender
         uint32_t m_TagListKey; // Key in the cached ranges, before the first edit
     };
 
-    // Renderer-owned persistent registration for items sharing callbacks and user data,
-    // normally one component type in a collection/world. Lives from registration until
-    // unregistration. Enabled membership and material-tag groups survive across frames,
-    // avoiding a rebuild of every item's render-list entry on each submission.
-    // m_EnabledItems, m_SortIndices and m_Changes store persistent item slot indices,
-    // not generation-checked handles. The sorted cache is reconciled before drawing.
+    // A component type normally registers one dispatch per world. It keeps the
+    // callbacks and borrowed user data until unregistration.
+    //
+    // Enabled item slots and tag-sorted ranges persist across frames. Changes
+    // to membership or tags update that cache before drawing, so unchanged
+    // items do not need to be rebuilt on every submission.
+    //
+    // m_EnabledItems, m_SortIndices and m_Changes contain slot indices, not
+    // generation-checked render item handles.
     struct RenderItemDispatch
     {
-        // Callback metadata copied into the frame's RenderListDispatch table on submission.
-        // Owns neither the callbacks nor their user data.
-        RenderListDispatch m_Dispatch;
+        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
+        // the tag key from before its first edit so an old cached entry can be found,
+        // including after deletion or slot reuse. Small edits patch the caches in place.
+        RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
 
         // Current enabled slots, densely packed and unsorted. Enable appends; disable
         // swaps out the slot using PersistentRenderItem::m_EnabledIndex for constant-time removal.
@@ -327,10 +347,14 @@ namespace dmRender
         // ranges directly, so unchanged item indices do not need copying each frame.
         dmArray<RenderItemRange> m_Ranges;
 
-        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
-        // the tag key from before its first edit so an old cached entry can be found,
-        // including after deletion or slot reuse. Small edits patch the caches in place.
-        RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
+        // Callback metadata copied into the frame's RenderListDispatch table on submission.
+        // Owns neither the callbacks nor their user data.
+        RenderListDispatch m_Dispatch;
+
+        // Change this when the list of GPU batches changes, even if the item count
+        // stays the same. Moving an item only updates its transform buffer.
+        uint64_t m_GpuBatchRevision;
+
         // Number of valid m_Changes records; cleared after patching or a full rebuild.
         uint32_t m_NumChanges;
 
@@ -373,8 +397,9 @@ namespace dmRender
 
         RenderCameraData m_Data;
         uint8_t          m_UseFrustum : 1;
-        uint8_t          m_Dirty      : 1;
-        uint8_t          m_Enabled    : 1;
+        uint8_t          m_Dirty : 1;
+        uint8_t          m_Enabled : 1;
+        uint8_t          m_ProjectionValid : 1;
     };
 
     struct LightPrototype
@@ -412,6 +437,9 @@ namespace dmRender
     };
 
     static const dmhash_t FRUSTUM_HASH_UNINITIALIZED = 0;
+    // GPU candidates have no CPU visibility result. Retain their classification
+    // in the hot render-list entry so batching need not fetch persistent bounds.
+    static const uint32_t FRUSTUM_HASH_GPU_CULLING = 0xffffffffu;
 
     enum BoundingVolumeType
     {
@@ -427,9 +455,13 @@ namespace dmRender
     struct PersistentRenderItem
     {
         dmVMath::Matrix4 m_WorldTransform;
+        // Last transform or bounds edit. Each camera's batch checks this independently.
+        uint64_t         m_GpuRevision;
         // Sphere: center xyz and radius squared. Boxes: min xyz and max xyz.
-        float    m_Bounds[6];
-        uint32_t m_Generation;
+        float            m_Bounds[6];
+        uint32_t         m_Generation;
+        // Index in the dense GPU buffers, or ~0u when the item is not GPU-driven.
+        uint32_t         m_GpuSlot;
         union
         {
             uint32_t m_NextFree;     // Deleted slot
@@ -439,8 +471,140 @@ namespace dmRender
         uint32_t m_Alive : 1;
         uint32_t m_Enabled : 1;
         uint32_t m_BoundingVolumeType : 2;
-        uint32_t : 4;
+        uint32_t m_GpuBoundsDirty : 1;
+        uint32_t m_GpuWorldDirty : 1;
+        uint32_t : 2;
     };
+
+    // Scalar SSBO layout: eight four-byte words per item. Sphere/AABB data is
+    // world-space; OBB center/extents are local and reuse the world buffer.
+    struct GpuCullingBounds
+    {
+        uint32_t m_Type;
+        float    m_Data[7];
+    };
+
+    // A dispatch revision is unique across registrations. Together with the tag
+    // it identifies a span without retaining a pointer into the dispatch's indices.
+    struct GpuRenderListSource
+    {
+        uint64_t            m_Revision;
+        uint32_t            m_TagListKey;
+        HRenderListDispatch m_FrameDispatch;
+        uint8_t             m_Eligible;
+    };
+
+    struct GpuRenderListBatch
+    {
+        uint32_t            m_End;
+        HRenderListDispatch m_Dispatch;
+    };
+
+    // One cache per draw position. Only draws consisting entirely of eligible,
+    // depth-independent GPU instances can reuse the sorted candidates and batches.
+    struct GpuRenderListCache
+    {
+        dmArray<GpuRenderListSource> m_Sources;
+        dmArray<uint32_t>            m_Indices;
+        dmArray<GpuRenderListBatch>  m_Batches;
+        uint64_t                     m_Generation;
+        HMaterial                    m_OverrideMaterial; // Only compared between draws in the same frame.
+        SortOrder                    m_SortOrder;
+        bool                         m_Prepared;
+        bool                         m_CheckBatchVisibility;
+    };
+
+    typedef struct GpuRenderBatch* HGpuRenderBatch;
+
+    struct GpuRenderBatch
+    {
+        dmIntersection::Frustum          m_Frustum;
+        dmVMath::Matrix4                 m_View;
+        // Membership uses renderer slots; the GPU buffer stores dense model slots.
+        dmArray<uint32_t>                m_Slots;
+        dmGraphics::HVertexBuffer        m_FallbackBuffer;
+        dmGraphics::HStorageBuffer       m_SlotBuffer;
+        dmGraphics::HStorageBuffer       m_InstanceBuffer;
+        dmGraphics::HProgram             m_VisibleInstanceProgram;
+        dmGraphics::HStorageBuffer       m_ArgumentBuffer;
+        dmGraphics::HAsyncBufferReadback m_Readback;
+        uint64_t                         m_Revision;
+        uint64_t                         m_SlotRevision;
+        // Borrows the renderer's immutable candidate list during this draw.
+        GpuRenderListCache*              m_ListCache;
+        const uint32_t*                  m_CachedSlots;
+        uint64_t                         m_ListGeneration;
+        uint32_t                         m_ReadbackCandidates;
+        uint32_t                         m_ReadbackFrame;
+        uint32_t                         m_StatisticsFrame;
+        uint32_t                         m_StatisticsCandidates;
+        uint32_t                         m_StatisticsVisible;
+        InstanceTransformLayout          m_Layout;
+        uint32_t                         m_IndexCount;
+        uint32_t                         m_FirstIndex;
+        uint8_t                          m_Computed;
+        uint8_t                          m_StatisticsDirty;
+
+        bool HasFrustum(const dmIntersection::Frustum& frustum) const
+        {
+            return m_Frustum.m_NumPlanes == frustum.m_NumPlanes &&
+                   memcmp(m_Frustum.m_Planes, frustum.m_Planes, frustum.m_NumPlanes * sizeof(dmVMath::Vector4)) == 0;
+        }
+
+    };
+
+    struct GpuCullingContext
+    {
+        dmIntersection::Frustum      m_Frustum;
+        dmArray<dmVMath::Matrix4>    m_Worlds;
+        dmArray<GpuCullingBounds>    m_Bounds;
+        // Queues retain renderer slots until upload so slot moves resolve current ownership.
+        dmArray<uint32_t>            m_DirtyWorldSlots;
+        dmArray<uint32_t>            m_DirtyBoundsSlots;
+        // Dense GPU slot -> renderer slot. Items retain the reverse mapping.
+        dmArray<uint32_t>            m_RenderSlots;
+        dmArray<uint32_t>            m_UploadSlots;
+        // Distinct views retain outputs in GPU submission order. A repeated
+        // draw of the same view can reuse the preceding draw's outputs.
+        dmArray<HGpuRenderBatch>     m_Batches;
+        // Indexed by render object, populated only up to the last indirect draw.
+        dmArray<HGpuRenderBatch>     m_RenderBatches;
+        dmArray<GpuRenderListCache*> m_DrawCaches;
+        GpuRenderListCache*          m_DrawCache;
+        dmGraphics::HStorageBuffer   m_WorldBuffer;
+        dmGraphics::HStorageBuffer   m_BoundsBuffer;
+        dmGraphics::HProgram         m_Program;
+        dmGraphics::HUniformLocation m_PlanesLocation;
+        dmGraphics::HUniformLocation m_ParamsLocation;
+        dmGraphics::HUniformLocation m_InstanceParamsLocation;
+        dmGraphics::HUniformLocation m_ViewLocation;
+        uint64_t                     m_Revision;
+        uint64_t                     m_SlotRevision;
+        uint64_t                     m_BatchRevision;
+        uint32_t                     m_DrawCursor;
+        uint32_t                     m_BatchCursor;
+        uint32_t                     m_Frame;
+        uint8_t                      m_DrawEnabled;
+        uint8_t                      m_StatisticsEnabled;
+
+        HGpuRenderBatch GetRenderBatch(uint32_t index) const
+        {
+            return index < m_RenderBatches.Size() ? m_RenderBatches[index] : 0;
+        }
+
+    };
+
+    // Borrows the parent program's companion for a world-instance material.
+    dmGraphics::HProgram GetMaterialVisibleInstanceProgram(HMaterial material);
+
+    bool                 TestRenderItemBoundingVolume(const dmIntersection::Frustum& frustum, const PersistentRenderItem& item);
+
+    // Persistent GPU inputs used only by eligible model draws.
+    void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params);
+    void FinalizeGpuIndirect(HRenderContext context);
+    void TrimGpuRenderBatches(HRenderContext context, uint32_t count);
+    void MarkGpuWorldDirty(HRenderContext context, uint32_t slot);
+    void MarkGpuBoundsDirty(HRenderContext context, uint32_t slot);
 
     // Game-owner state. Lua and camera edits never belong to the consumer.
     // All render-script commands snapshot their inputs into frame storage.
@@ -464,8 +628,10 @@ namespace dmRender
         RenderRecordingContext      m_Recording;
         RenderListScratch           m_RenderListScratch;
         DebugRenderer               m_DebugRenderer;
+        GpuCullingContext           m_GpuCullingContext;
         TextContext                 m_TextContext;
         HRenderExecution            m_Execution;
+        HGraphicsService            m_GraphicsService;
         dmArray<RenderObject*>      m_RenderObjects;
 
         dmArray<RenderListEntry>    m_RenderList;
@@ -496,6 +662,7 @@ namespace dmRender
         dmVMath::Vector3                       m_AmbientLight;
 
         HFontMap                    m_SystemFontMap;
+        uint32_t                    m_VectorFontBands;
         Matrix4                     m_View;
         Matrix4                     m_Projection;
         Matrix4                     m_ViewProj;
@@ -504,12 +671,17 @@ namespace dmRender
         float                       m_Time;
         float                       m_Dt;
         dmGraphics::HContext        m_GraphicsContext;
+        uint32_t                    m_LastWindowWidth;
+        uint32_t                    m_LastWindowHeight;
         HMaterial                   m_Material;
         HComputeProgram             m_ComputeProgram;
         dmMessage::HSocket          m_Socket;
 
         uint32_t                    m_LightBufferInfoWriteStart;
         uint32_t                    m_LightBufferDataWriteStart;
+        // Full type for atomic access between context events and the graphics owner.
+        int32_atomic_t              m_IsContextLost;
+        int32_atomic_t              m_NextVertexLayoutVersion;
         uint16_t                    m_MaxLightCount;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;
@@ -518,6 +690,9 @@ namespace dmRender
         uint16_t                    m_UseAdjustedNDC               : 1;
         uint16_t                    m_CurrentRenderCameraUseFrustum : 1;
         uint16_t                    m_IsRenderPaused                : 1;
+        uint16_t                    m_RendererInitialized           : 1;
+        uint16_t                    m_OwnsGraphicsService           : 1;
+        uint16_t                    m_RunWhileIconified             : 1;
     };
 
     struct BufferedRenderBuffer
@@ -565,6 +740,12 @@ namespace dmRender
     void    DispatchCompute(HRenderContext render_context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z, HNamedConstantBuffer constant_buffer);
     void    ApplyComputeProgramConstants(HRenderContext render_context, HComputeProgram compute_program);
     int32_t GetComputeProgramSamplerIndex(HComputeProgram program, dmhash_t name_hash);
+
+    // Render object uniform buffers
+    bool ValidateRenderObjectUniformBuffers(HMaterial material, const RenderObject* render_object);
+    bool IsRenderObjectUniformBufferConstant(HMaterial material, const RenderObject* render_object, dmhash_t name_hash);
+    void EnableRenderObjectUniformBuffers(HRenderContext render_context, HMaterial material, const RenderObject* render_object);
+    void DisableRenderObjectUniformBuffers(HRenderContext render_context, const RenderObject* render_object);
 
     // Render constants
     void                 CopyNamedConstantBuffer(HNamedConstantBuffer destination, HNamedConstantBuffer source);

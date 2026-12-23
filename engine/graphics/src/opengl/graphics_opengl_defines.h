@@ -19,14 +19,12 @@
 
 #if defined(DM_GRAPHICS_USE_OPENGLES)
 #define GL_GLEXT_PROTOTYPES
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #define GL_BGRA GL_BGRA_EXT
 #else
 #define GL_HAS_RENDERDOC_SUPPORT
 #include <GL/gl.h>
-#include <GL/glu.h>
-#include <GL/glut.h>
 #endif
 
 #elif defined (__MACH__)
@@ -65,6 +63,18 @@
 #endif
 #ifndef GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
 #define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 0x90DD
+#endif
+#ifndef GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+#define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS  0x90DB
+#endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER               0x8F3F
+#endif
+#ifndef GL_COMMAND_BARRIER_BIT
+#define GL_COMMAND_BARRIER_BIT                0x00000040
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+#define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT    0x00000001
 #endif
 #elif defined (__EMSCRIPTEN__)
 #include <GL/gl.h>

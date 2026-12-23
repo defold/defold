@@ -24,7 +24,7 @@ public enum PlatformArchitectures {
     iOSSimulator(new String[] {"arm64_sim-ios"}, new String[] {"arm64_sim-ios"}),
     // x86_64-android is available but opt-in. It is mainly useful for Android emulators,
     // ChromeOS and Windows Subsystem for Android, so it isn't bundled by default.
-    Android(new String[] {"arm64-android", "armv7-android", "x86_64-android"}, new String[] {"armv7-android","arm64-android"}),
+    Android(new String[] {"arm64-android", "armv7-android", "x86_64-android"}, new String[] {"armv7-android", "arm64-android"}),
     Web(new String[] {"wasm-web", "wasm_pthread-web"}, new String[] {"wasm-web", "wasm_pthread-web"}),
     NX64(new String[] {"arm64-nx64"}, new String[] {"arm64-nx64"}),
     PS4(new String[] {"x86_64-ps4"}, new String[] {"x86_64-ps4"}),

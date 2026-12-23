@@ -23,6 +23,7 @@
 #include <dlib/profile.h>
 #include <dlib/utf8.h>
 #include <dlib/zlib.h>
+#include <dmsdk/dlib/static_assert.h>
 
 #include <font/text_layout.h>
 #include <font/fontcollection.h>
@@ -37,7 +38,6 @@ namespace dmRender
     static const dmhash_t CURVE_TEXTURE_HASH = dmHashString64("curve_texture");
     static const dmhash_t PAINT_TEXTURE_HASH = dmHashString64("paint_texture");
     static const uint32_t VECTOR_SLUG_TEXTURE_HEIGHT = 8;
-    static const uint32_t VECTOR_SLUG_BANDS = 8;
 
     static void ResetVectorCache(HFontMap font_map);
 
@@ -269,6 +269,11 @@ namespace dmRender
         font_map->m_VectorBandTexture = 0;
     }
 
+    // A band header texel is stored in CacheGlyph and passed to the vertex shader as a float.
+    // Both must hold every texel of the largest band atlas.
+    DM_STATIC_ASSERT((uint64_t)FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT <= ((uint64_t)1 << (8 * sizeof(CacheGlyph::m_VectorCurveTexel))), Vector_Curve_Texel_Too_Small);
+    DM_STATIC_ASSERT((uint64_t)FONT_VECTOR_SLUG_WIDTH * FONT_VECTOR_SLUG_MAX_HEIGHT <= ((uint64_t)1 << 24), Vector_Curve_Texel_Not_Exact_In_Float);
+
     static void ResizeSlugTextures(HFontMap font_map, uint32_t height)
     {
         FontVectorSlugData* data = font_map->m_SlugData;
@@ -347,6 +352,7 @@ namespace dmRender
         font_map->m_IsMonospaced = params.m_IsMonospaced;
         font_map->m_IsDynamic = params.m_IsDynamic;
         font_map->m_VectorBitmapEffects = params.m_VectorBitmapEffects;
+        font_map->m_VectorFontBands = render_context->m_VectorFontBands;
         font_map->m_Padding = params.m_Padding;
 
         font_map->m_OnGlyphCacheMiss = params.m_OnGlyphCacheMiss;
@@ -1175,7 +1181,7 @@ namespace dmRender
     {
         FontVectorSlugData* data = font_map->m_SlugData;
         FontVectorSlugGlyph glyph;
-        if (!FontVectorSlugAddFontGlyph(data, source, VECTOR_SLUG_BANDS, &glyph))
+        if (!FontVectorSlugAddFontGlyph(data, source, font_map->m_VectorFontBands, &glyph))
         {
             if (!data->m_Overflow)
                 return false;

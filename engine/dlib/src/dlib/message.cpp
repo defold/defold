@@ -65,14 +65,19 @@ namespace dmMessage
 
     static Result GetSocketNoLock(dmhash_t name_hash, HSocket* out_socket);
 
-    static void AllocateNewPage(MemoryAllocator* allocator)
+    static void FinishCurrentPage(MemoryAllocator* allocator)
     {
         if (allocator->m_CurrentPage)
         {
-            // Link current page to full pages
             allocator->m_CurrentPage->m_NextPage = allocator->m_FullPages;
             allocator->m_FullPages = allocator->m_CurrentPage;
+            allocator->m_CurrentPage = 0;
         }
+    }
+
+    static void AllocateNewPage(MemoryAllocator* allocator)
+    {
+        FinishCurrentPage(allocator);
 
         MemoryPage* new_page = 0;
 
@@ -462,48 +467,51 @@ namespace dmMessage
             return RESULT_SOCKET_NOT_FOUND;
         }
 
-        dmMutex::Lock(s->m_Mutex);
+        {
+            DM_MUTEX_SCOPED_LOCK(s->m_Mutex);
+            MemoryAllocator* allocator = &s->m_Allocator;
+            uint32_t data_size = sizeof(Message) + message_data_size;
+            Message* new_message = (Message*) AllocateMessage(allocator, data_size);
+            if (sender != 0x0)
+            {
+                new_message->m_Sender = *sender;
+            }
+            else
+            {
+                ResetURL(&new_message->m_Sender);
+            }
 
-        MemoryAllocator* allocator = &s->m_Allocator;
-        uint32_t data_size = sizeof(Message) + message_data_size;
-        Message *new_message = (Message *) AllocateMessage(allocator, data_size);
-        if (sender != 0x0)
-        {
-            new_message->m_Sender = *sender;
-        }
-        else
-        {
-            ResetURL(&new_message->m_Sender);
-        }
-        new_message->m_Receiver = *receiver;
-        new_message->m_Id = message_id;
-        new_message->m_UserData1 = user_data1;
-        new_message->m_UserData2 = user_data2;
-        new_message->m_Descriptor = descriptor;
-        new_message->m_DataSize = message_data_size;
-        new_message->m_Next = 0;
-        new_message->m_DestroyCallback = destroy_callback;
-        if (message_data_size)
-            memcpy(&new_message->m_Data[0], message_data, message_data_size);
+            new_message->m_Receiver = *receiver;
+            new_message->m_Id = message_id;
+            new_message->m_UserData1 = user_data1;
+            new_message->m_UserData2 = user_data2;
+            new_message->m_Descriptor = descriptor;
+            new_message->m_DataSize = message_data_size;
+            new_message->m_Next = 0;
+            new_message->m_DestroyCallback = destroy_callback;
+            if (message_data_size)
+            {
+                memcpy(&new_message->m_Data[0], message_data, message_data_size);
+            }
 
-        bool is_first_message = !s->m_Header;
+            bool is_first_message = !s->m_Header;
 
-        if (!s->m_Header)
-        {
-            s->m_Header = new_message;
-            s->m_Tail = new_message;
-        }
-        else
-        {
-            s->m_Tail->m_Next = new_message;
-            s->m_Tail = new_message;
-        }
+            if (!s->m_Header)
+            {
+                s->m_Header = new_message;
+                s->m_Tail = new_message;
+            }
+            else
+            {
+                s->m_Tail->m_Next = new_message;
+                s->m_Tail = new_message;
+            }
 
-        if (is_first_message)
-        {
-            dmConditionVariable::Signal(s->m_Condition);
+            if (is_first_message)
+            {
+                dmConditionVariable::Signal(s->m_Condition);
+            }
         }
-        dmMutex::Unlock(s->m_Mutex);
 
         ReleaseSocket(s);
 
@@ -566,23 +574,24 @@ namespace dmMessage
             }
         }
 
-
         char buffer[128];
         const char* profiler_string = GetProfilerString(s->m_Name, buffer, sizeof(buffer));
-        DM_PROFILE_DYN(profiler_string, 0);
-
-        uint32_t dispatch_count = 0;
 
         Message *message_object = s->m_Header;
         s->m_Header = 0;
         s->m_Tail = 0;
 
-        // Unlink full pages
-        MemoryPage* full_pages = allocator->m_FullPages;
+        // A nested dispatch must not recycle the page holding the end of this batch.
+        FinishCurrentPage(allocator);
+        MemoryPage* batch_pages = allocator->m_FullPages;
         allocator->m_FullPages = 0;
 
         dmMutex::Unlock(s->m_Mutex);
 
+        // Profiler listeners can post to this socket while holding the profiler lock.
+        DM_PROFILE_DYN(profiler_string, 0);
+
+        uint32_t dispatch_count = 0;
         while (message_object)
         {
             dispatch_callback(message_object, user_ptr);
@@ -593,17 +602,18 @@ namespace dmMessage
             dispatch_count++;
         }
 
-        // Reclaim all full pages active when dispatch started
-        dmMutex::Lock(s->m_Mutex);
-        MemoryPage* p = full_pages;
-        while (p)
+        // Recycle the batch's pages after all message and destroy callbacks have returned.
         {
-            MemoryPage* next = p->m_NextPage;
-            p->m_NextPage = allocator->m_FreePages;
-            allocator->m_FreePages = p;
-            p = next;
+            DM_MUTEX_SCOPED_LOCK(s->m_Mutex);
+            MemoryPage* p = batch_pages;
+            while (p)
+            {
+                MemoryPage* next = p->m_NextPage;
+                p->m_NextPage = allocator->m_FreePages;
+                allocator->m_FreePages = p;
+                p = next;
+            }
         }
-        dmMutex::Unlock(s->m_Mutex);
 
         ReleaseSocket(s);
 

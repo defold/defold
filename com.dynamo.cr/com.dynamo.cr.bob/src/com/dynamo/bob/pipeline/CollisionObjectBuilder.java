@@ -40,28 +40,28 @@ import java.util.Map;
 import java.util.Set;
 
 @ProtoParams(srcClass = CollisionObjectDesc.class, messageClass = CollisionObjectDesc.class)
-@BuilderParams(name="CollisionObject", inExts=".collisionobject", outExt=".collisionobjectc", paramsForSignature = {"physics-type-2D"})
+@BuilderParams(name = "CollisionObject", inExts = ".collisionobject", outExt = ".collisionobjectc", paramsForSignature = {"physics-type-2D"})
 public class CollisionObjectBuilder extends ProtoBuilder<CollisionObjectDesc.Builder> {
 
     private static boolean isSourceMeshShape(Shape shape) {
-        return shape.getShapeType() == Type.TYPE_MESH ||
-                shape.getShapeType() == Type.TYPE_HULL &&
-                (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
+        return shape.getShapeType() == Type.TYPE_MESH
+            || shape.getShapeType() == Type.TYPE_HULL
+            && (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
     }
 
     private static boolean isSourceMeshShape(Shape.Builder shape) {
-        return shape.getShapeType() == Type.TYPE_MESH ||
-                shape.getShapeType() == Type.TYPE_HULL &&
-                (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
+        return shape.getShapeType() == Type.TYPE_MESH
+            || shape.getShapeType() == Type.TYPE_HULL
+            && (shape.hasMeshScene() || shape.hasMeshName() || shape.hasMeshIndex() || shape.getCount() == 0);
     }
 
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {
         CollisionObjectDesc.Builder sourceBuilder = getSrcBuilder(input);
         Task.TaskBuilder taskBuilder = Task.newBuilder(this)
-                .setName(params.name())
-                .addInput(input)
-                .addOutput(input.changeExt(params.outExt()));
+                    .setName(params.name())
+                    .addInput(input)
+                    .addOutput(input.changeExt(params.outExt()));
 
         if (sourceBuilder.hasCollisionShape() && !sourceBuilder.getCollisionShape().isEmpty()) {
             createSubTask(sourceBuilder.getCollisionShape(), "collision_shape", taskBuilder);
@@ -124,15 +124,15 @@ public class CollisionObjectBuilder extends ProtoBuilder<CollisionObjectDesc.Bui
     }
 
     private void ValidateShapeTypes(List<CollisionShape.Shape> shapeList, IResource resource, boolean isPhysics2D) throws IOException, CompileExceptionError {
-        for(Shape shape : shapeList) {
-            if(isPhysics2D && shape.getShapeType() == Type.TYPE_CAPSULE) {
-                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Capsule", "2D" ));
+        for (Shape shape : shapeList) {
+            if (isPhysics2D && shape.getShapeType() == Type.TYPE_CAPSULE) {
+                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Capsule", "2D"));
             }
-            if(isPhysics2D && shape.getShapeType() == Type.TYPE_MESH) {
-                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Mesh", "2D" ));
+            if (isPhysics2D && shape.getShapeType() == Type.TYPE_MESH) {
+                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Mesh", "2D"));
             }
-            if(isPhysics2D && shape.getShapeType() == Type.TYPE_HULL && isSourceMeshShape(shape)) {
-                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Hull", "2D" ));
+            if (isPhysics2D && shape.getShapeType() == Type.TYPE_HULL && isSourceMeshShape(shape)) {
+                throw new CompileExceptionError(resource, 0, BobNLS.bind(Messages.CollisionObjectBuilder_MISMATCHING_SHAPE_PHYSICS_TYPE, "Hull", "2D"));
             }
         }
     }
@@ -147,7 +147,7 @@ public class CollisionObjectBuilder extends ProtoBuilder<CollisionObjectDesc.Bui
 
         // Merge convex shape resource with collision object
         // NOTE: Special case for tilegrid resources. They are left as is
-        if(messageBuilder.hasEmbeddedCollisionShape()) {
+        if (messageBuilder.hasEmbeddedCollisionShape()) {
             ValidateShapeTypes(messageBuilder.getEmbeddedCollisionShape().getShapesList(), resource, isPhysics2D);
         }
         if (messageBuilder.hasCollisionShape() && !messageBuilder.getCollisionShape().isEmpty() && !(messageBuilder.getCollisionShape().endsWith(".tilegrid") || messageBuilder.getCollisionShape().endsWith(".tilemap"))) {
@@ -157,11 +157,11 @@ public class CollisionObjectBuilder extends ProtoBuilder<CollisionObjectDesc.Bui
             CollisionShape.Builder eb = CollisionShape.newBuilder().mergeFrom(messageBuilder.getEmbeddedCollisionShape());
             ValidateShapeTypes(eb.getShapesList(), shapeResource, isPhysics2D);
             Shape.Builder sb = Shape.newBuilder()
-                    .setShapeType(CollisionShape.Type.forNumber(cb.getShapeType().getNumber()))
-                    .setPosition(Point3.newBuilder())
-                    .setRotation(Quat.newBuilder().setW(1))
-                    .setIndex(eb.getDataCount())
-                    .setCount(cb.getDataCount());
+                        .setShapeType(CollisionShape.Type.forNumber(cb.getShapeType().getNumber()))
+                        .setPosition(Point3.newBuilder())
+                        .setRotation(Quat.newBuilder().setW(1))
+                        .setIndex(eb.getDataCount())
+                        .setCount(cb.getDataCount());
             eb.addShapes(sb);
             eb.addAllData(cb.getDataList());
             messageBuilder.setEmbeddedCollisionShape(eb);
@@ -172,7 +172,7 @@ public class CollisionObjectBuilder extends ProtoBuilder<CollisionObjectDesc.Bui
 
         compileMeshes(embeddedShapesBuilder, resource);
 
-        for (int i=0; i < embeddedShapesBuilder.getShapesCount(); i++) {
+        for (int i = 0; i < embeddedShapesBuilder.getShapesCount(); i++) {
             CollisionShape.Shape.Builder shapeBuilder = embeddedShapesBuilder.getShapesBuilder(i);
             shapeBuilder.setIdHash(MurmurHash.hash64(shapeBuilder.getId()));
         }

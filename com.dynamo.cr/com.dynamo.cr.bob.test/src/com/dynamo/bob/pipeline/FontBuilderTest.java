@@ -36,6 +36,7 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 
@@ -94,12 +95,12 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         src.append("fragment_program: \"/test2.fp\"\n");
         addFile("/test2.material", src.toString());
 
-        String runtimeMaterial = "name: \"runtime_font_material\"\n" +
-                                 "tags: \"text\"\n" +
-                                 "vertex_program: \"/test.vp\"\n" +
-                                 "fragment_program: \"/test.fp\"\n";
-        String vectorRuntimeMaterial = runtimeMaterial +
-            "samplers { name: \"curve_texture\" wrap_u: WRAP_MODE_CLAMP_TO_EDGE wrap_v: WRAP_MODE_CLAMP_TO_EDGE filter_min: FILTER_MODE_MIN_DEFAULT filter_mag: FILTER_MODE_MAG_DEFAULT }\n";
+        String runtimeMaterial = "name: \"runtime_font_material\"\n"
+                + "tags: \"text\"\n"
+                + "vertex_program: \"/test.vp\"\n"
+                + "fragment_program: \"/test.fp\"\n";
+        String vectorRuntimeMaterial = runtimeMaterial
+                + "samplers { name: \"curve_texture\" wrap_u: WRAP_MODE_CLAMP_TO_EDGE wrap_v: WRAP_MODE_CLAMP_TO_EDGE filter_min: FILTER_MODE_MIN_DEFAULT filter_mag: FILTER_MODE_MAG_DEFAULT }\n";
         vectorRuntimeMaterial += "samplers { name: \"band_texture\" wrap_u: WRAP_MODE_CLAMP_TO_EDGE wrap_v: WRAP_MODE_CLAMP_TO_EDGE filter_min: FILTER_MODE_MIN_NEAREST filter_mag: FILTER_MODE_MAG_NEAREST }\n";
         addFile("/builtins/fonts/font-df.material", runtimeMaterial);
         addFile("/builtins/fonts/font-vector.material", vectorRuntimeMaterial);
@@ -223,7 +224,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         FontDesc.Builder font = FontDesc.newBuilder().setFont("/Tuffy.ttf").setMaterial("/test.material").setSize(16);
         font.addStyles(com.dynamo.render.proto.Font.StyleDesc.newBuilder().setName("default"));
         font.addStyles(com.dynamo.render.proto.Font.StyleDesc.newBuilder().setName("gradient").setMarkup(
-            "<gradient type=linear fit=block angle=45 color0=#FF0000 color1=#00FF00 color2=#0000FF color3=#FFFF00 stop1=0.2 stop2=0.8>"));
+                "<gradient type=linear fit=block angle=45 color0=#FF0000 color1=#00FF00 color2=#0000FF color3=#FFFF00 stop1=0.2 stop2=0.8>"));
         com.dynamo.render.proto.Font.CompiledStyle compiled = com.dynamo.bob.font.FontStyles.compileStyles(font.build()).get(1);
         compiled = com.dynamo.render.proto.Font.CompiledStyle.parseFrom(compiled.toByteArray());
         com.dynamo.bob.font.FontRenderer.StyleEffect effect = com.dynamo.bob.font.FontStyles.toNativeStyle(compiled).effects[0];
@@ -245,7 +246,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         FontDesc.Builder font = FontDesc.newBuilder().setFont("/Tuffy.ttf").setMaterial("/test.material").setSize(16);
         font.addStyles(com.dynamo.render.proto.Font.StyleDesc.newBuilder().setName("default"));
         font.addStyles(com.dynamo.render.proto.Font.StyleDesc.newBuilder().setName("ellipse").setMarkup(
-            "<gradient type=radial fit=block pivot-x=0.3 pivot-y=0.7 radius=0.6 radius-y=0.25 angle=45 color0=#FF0000 color1=#0000FF>"));
+                "<gradient type=radial fit=block pivot-x=0.3 pivot-y=0.7 radius=0.6 radius-y=0.25 angle=45 color0=#FF0000 color1=#0000FF>"));
         com.dynamo.render.proto.Font.CompiledStyle compiled = com.dynamo.bob.font.FontStyles.compileStyles(font.build()).get(1);
         compiled = com.dynamo.render.proto.Font.CompiledStyle.parseFrom(compiled.toByteArray());
         FontRenderer.StyleEffect effect = com.dynamo.bob.font.FontStyles.toNativeStyle(compiled).effects[0];
@@ -311,7 +312,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
             assertTrue(exception.getMessage().contains("Font style 'ellipse'"));
             assertTrue(exception.getMessage().contains("gradient radius must be greater than zero"));
             com.dynamo.bob.font.FontRenderer.MarkupException cause =
-                    (com.dynamo.bob.font.FontRenderer.MarkupException)exception.getCause();
+                    (com.dynamo.bob.font.FontRenderer.MarkupException) exception.getCause();
             assertEquals(15, cause.error.errorType);
             assertEquals(1, cause.error.line);
             assertEquals(32, cause.error.column);
@@ -329,7 +330,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
             boolean found = false;
             for (Message result : build("/selection.label", label)) {
                 if (result instanceof com.dynamo.gamesys.proto.Label.LabelDesc) {
-                    com.dynamo.gamesys.proto.Label.LabelDesc compiled = (com.dynamo.gamesys.proto.Label.LabelDesc)result;
+                    com.dynamo.gamesys.proto.Label.LabelDesc compiled = (com.dynamo.gamesys.proto.Label.LabelDesc) result;
                     assertEquals(expectedStyle, compiled.getStyle());
                     assertEquals(expectedStyle.isEmpty() ? 0 : MurmurHash.hash64(expectedStyle), compiled.getStyleHash());
                     found = true;
@@ -364,7 +365,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
             boolean found = false;
             for (Message result : build("/arc.label", label + (authored ? controls : ""))) {
                 if (result instanceof com.dynamo.gamesys.proto.Label.LabelDesc) {
-                    com.dynamo.gamesys.proto.Label.LabelDesc compiled = (com.dynamo.gamesys.proto.Label.LabelDesc)result;
+                    com.dynamo.gamesys.proto.Label.LabelDesc compiled = (com.dynamo.gamesys.proto.Label.LabelDesc) result;
                     assertEquals(authored ? -200.0f : 100.0f, compiled.getArcRadius(), 0.0f);
                     assertEquals(authored ? 120.0f : 0.0f, compiled.getArcAngle(), 0.0f);
                     found = true;
@@ -429,12 +430,12 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
             assertTrue(result.getMessage(), result.isOk());
             for (IResource output : result.getTask().getOutputs()) {
                 assertTrue("Static vector font copied source font to build output: " + output.getPath(),
-                           !output.getPath().endsWith(".ttf"));
+                        !output.getPath().endsWith(".ttf"));
                 Message message = ParseUtil.parse(output);
                 if (message instanceof FontMap)
-                    fontMap = (FontMap)message;
+                    fontMap = (FontMap) message;
                 else if (message instanceof GlyphBank)
-                    glyphBank = (GlyphBank)message;
+                    glyphBank = (GlyphBank) message;
             }
         }
 
@@ -445,17 +446,17 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(Fontc.VECTOR_REFERENCE_SIZE, fontMap.getSize());
         assertTrue(glyphBank != null);
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_VECTOR,
-                     glyphBank.getImageFormat());
+                glyphBank.getImageFormat());
         assertEquals(1, glyphBank.getGlyphsCount());
         assertTrue(glyphBank.getGlyphData().isEmpty());
 
         GlyphBank.Glyph glyph = glyphBank.getGlyphs(0);
         assertEquals(0, glyph.getGlyphDataSize());
-        assertEquals((int)'A', glyph.getCharacter());
+        assertEquals((int) 'A', glyph.getCharacter());
         assertEquals(11 * 8 * Float.BYTES, glyph.getVectorDataSize());
         ByteBuffer curves = ByteBuffer.wrap(glyphBank.getVectorData().toByteArray())
-            .order(ByteOrder.nativeOrder());
-        curves.position((int)glyph.getVectorDataOffset());
+                    .order(ByteOrder.nativeOrder());
+        curves.position((int) glyph.getVectorDataOffset());
         float[] expectedFirstCurve = {
             0.49957448f, 0.83379120f,
             0.41276595f, 0.63015109f,
@@ -470,21 +471,21 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testGlyphBankHashNormalizesDefaults() {
         FontDesc implicit = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf")
-            .setMaterial("/test.material")
-            .setSize(16)
-            .build();
+                    .setFont("/Tuffy.ttf")
+                    .setMaterial("/test.material")
+                    .setSize(16)
+                    .build();
         FontDesc explicit = implicit.toBuilder()
-            .setAntialias(1)
-            .setOutlineWidth(0.0f)
-            .setShadowBlur(0)
-            .setAllChars(false)
-            .setCacheWidth(0)
-            .setCacheHeight(0)
-            .setCharacters("")
-            .setExtraCharacters("")
-            .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_BITMAP)
-            .build();
+                    .setAntialias(1)
+                    .setOutlineWidth(0.0f)
+                    .setShadowBlur(0)
+                    .setAllChars(false)
+                    .setCacheWidth(0)
+                    .setCacheHeight(0)
+                    .setCharacters("")
+                    .setExtraCharacters("")
+                    .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_BITMAP)
+                    .build();
 
         assertEquals(Fontc.FontDescToHash(implicit), Fontc.FontDescToHash(explicit));
     }
@@ -493,20 +494,20 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testGlyphBankHashSharesRenderPropertyVariants() throws Exception {
         FontDesc desc = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf")
-            .setMaterial("/test-vector.material")
-            .setSize(36)
-            .setCharacters("AB")
-            .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
-            .setRenderMode(FontRenderMode.MODE_MULTI_LAYER)
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
-            .setOutlineWidth(2.0f)
-            .setOutlineAlpha(1.0f)
-            .setShadowBlur(2)
-            .setShadowAlpha(1.0f)
-            .setShadowX(2.0f)
-            .setShadowY(-2.0f)
-            .build();
+                    .setFont("/Tuffy.ttf")
+                    .setMaterial("/test-vector.material")
+                    .setSize(36)
+                    .setCharacters("AB")
+                    .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
+                    .setRenderMode(FontRenderMode.MODE_MULTI_LAYER)
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
+                    .setOutlineWidth(2.0f)
+                    .setOutlineAlpha(1.0f)
+                    .setShadowBlur(2)
+                    .setShadowAlpha(1.0f)
+                    .setShadowX(2.0f)
+                    .setShadowY(-2.0f)
+                    .build();
         FontDesc variant = desc.toBuilder()
             .setMaterial("/other.material")
             .setRuntime(true)
@@ -531,18 +532,18 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     public void testGlyphBankHashSharesNonVectorEffectVariants() {
         for (String font : new String[] { "/Tuffy.ttf", "/bmfont.fnt" }) {
             FontDesc desc = FontDesc.newBuilder()
-                .setFont(font)
-                .setMaterial("/test.material")
-                .setSize(16)
-                .setOutlineWidth(2.0f)
-                .setShadowBlur(2)
-                .build();
+                        .setFont(font)
+                        .setMaterial("/test.material")
+                        .setSize(16)
+                        .setOutlineWidth(2.0f)
+                        .setShadowBlur(2)
+                        .build();
             FontDesc variant = desc.toBuilder()
-                .setOutlineAlpha(0.5f)
-                .setShadowAlpha(0.5f)
-                .setShadowX(2.0f)
-                .setShadowY(-2.0f)
-                .build();
+                        .setOutlineAlpha(0.5f)
+                        .setShadowAlpha(0.5f)
+                        .setShadowX(2.0f)
+                        .setShadowY(-2.0f)
+                        .build();
 
             assertEquals(Fontc.FontDescToHash(desc), Fontc.FontDescToHash(variant));
         }
@@ -552,10 +553,10 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testGlyphBankHashRetainsRenderMode() {
         FontDesc singleLayer = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf")
-            .setMaterial("/test.material")
-            .setSize(16)
-            .build();
+                    .setFont("/Tuffy.ttf")
+                    .setMaterial("/test.material")
+                    .setSize(16)
+                    .build();
         FontDesc multiLayer = singleLayer.toBuilder().setRenderMode(FontRenderMode.MODE_MULTI_LAYER).build();
 
         assertNotEquals(Fontc.FontDescToHash(singleLayer), Fontc.FontDescToHash(multiLayer));
@@ -577,15 +578,15 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testVectorAndSdfFontsHaveDifferentGlyphBankHashes() {
         FontDesc sdf = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf")
-            .setMaterial("/test.material")
-            .setSize(Fontc.VECTOR_REFERENCE_SIZE)
-            .setCharacters("A")
-            .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_SDF)
-            .build();
+                    .setFont("/Tuffy.ttf")
+                    .setMaterial("/test.material")
+                    .setSize(Fontc.VECTOR_REFERENCE_SIZE)
+                    .setCharacters("A")
+                    .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_SDF)
+                    .build();
         FontDesc vector = sdf.toBuilder()
-            .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
-            .build();
+                    .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
+                    .build();
 
         assertNotEquals(Fontc.FontDescToHash(sdf), Fontc.FontDescToHash(vector));
     }
@@ -594,36 +595,36 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testStaticVectorEffectChangesGlyphBankHash() {
         FontDesc withoutEffectImage = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf")
-            .setMaterial("/test-vector.material")
-            .setSize(Fontc.VECTOR_REFERENCE_SIZE)
-            .setCharacters("A")
-            .setOutlineWidth(2.0f)
-            .setOutlineAlpha(0.0f)
-            .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
-            .setRuntime(false)
-            .build();
+                    .setFont("/Tuffy.ttf")
+                    .setMaterial("/test-vector.material")
+                    .setSize(Fontc.VECTOR_REFERENCE_SIZE)
+                    .setCharacters("A")
+                    .setOutlineWidth(2.0f)
+                    .setOutlineAlpha(0.0f)
+                    .setVectorFontMode(VectorFontMode.VECTOR_FONT_MODE_VECTOR)
+                    .setRuntime(false)
+                    .build();
         FontDesc withEffectImage = withoutEffectImage.toBuilder()
-            .setOutlineAlpha(1.0f)
-            .build();
+                    .setOutlineAlpha(1.0f)
+                    .build();
 
         assertNotEquals(Fontc.FontDescToHash(withoutEffectImage),
-                        Fontc.FontDescToHash(withEffectImage));
+                Fontc.FontDescToHash(withEffectImage));
         assertEquals(Fontc.FontDescToHash(withEffectImage),
-                     Fontc.FontDescToHash(withEffectImage.toBuilder().setOutlineAlpha(0.5f).build()));
+                Fontc.FontDescToHash(withEffectImage.toBuilder().setOutlineAlpha(0.5f).build()));
 
         FontDesc withoutShadowImage = withoutEffectImage.toBuilder()
-            .setOutlineWidth(0.0f)
-            .setShadowAlpha(1.0f)
-            .setShadowX(0.0f)
-            .build();
+                    .setOutlineWidth(0.0f)
+                    .setShadowAlpha(1.0f)
+                    .setShadowX(0.0f)
+                    .build();
         FontDesc withShadowImage = withoutShadowImage.toBuilder()
-            .setShadowX(1.0f)
-            .build();
+                    .setShadowX(1.0f)
+                    .build();
         assertNotEquals(Fontc.FontDescToHash(withoutShadowImage),
-                        Fontc.FontDescToHash(withShadowImage));
+                Fontc.FontDescToHash(withShadowImage));
         assertEquals(Fontc.FontDescToHash(withShadowImage),
-                     Fontc.FontDescToHash(withShadowImage.toBuilder().setShadowAlpha(0.5f).build()));
+                Fontc.FontDescToHash(withShadowImage.toBuilder().setShadowAlpha(0.5f).build()));
 
         FontDesc shadowWithOutline = withShadowImage.toBuilder().setOutlineWidth(4.0f).setOutlineAlpha(1.0f).build();
         FontDesc shadowWithoutOutline = shadowWithOutline.toBuilder().setOutlineAlpha(0.0f).build();
@@ -658,7 +659,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(glyphBank.getVectorBitmapEffects());
         assertTrue(glyphBank != null);
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_VECTOR,
-                     glyphBank.getImageFormat());
+                glyphBank.getImageFormat());
         assertTrue(!glyphBank.getVectorData().isEmpty());
         assertTrue(!glyphBank.getGlyphData().isEmpty());
         assertTrue(glyphBank.getGlyphs(0).getVectorDataSize() > 0);
@@ -692,7 +693,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(glyphBank.getVectorBitmapEffects());
         assertTrue(glyphBank != null);
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_VECTOR,
-                     glyphBank.getImageFormat());
+                glyphBank.getImageFormat());
         assertTrue(!glyphBank.getVectorData().isEmpty());
         assertTrue(!glyphBank.getGlyphData().isEmpty());
         assertTrue(glyphBank.getGlyphs(0).getVectorDataSize() > 0);
@@ -733,10 +734,10 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
                 addFile(fontPath, fontBytes);
                 for (String mode : new String[] { "SDF", "VECTOR" }) {
                     String material = mode.equals("VECTOR") ? "/test-vector.material" : "/test.material";
-                    String source = "font: \"" + fontPath + "\"\n" +
-                            "material: \"" + material + "\"\n" +
-                            "vector_font_mode: VECTOR_FONT_MODE_" + mode + "\n" +
-                            "runtime: true\n";
+                    String source = "font: \"" + fontPath + "\"\n"
+                            + "material: \"" + material + "\"\n"
+                            + "vector_font_mode: VECTOR_FONT_MODE_" + mode + "\n"
+                            + "runtime: true\n";
                     String fontFile = "/runtime-" + extension + "-" + mode + ".font";
                     FontMap fontMap = getFontMap(build(fontFile, source));
 
@@ -771,9 +772,9 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     // Invisible vector effects do not allocate unnecessary baked bitmap data.
     @Test
     public void testInvisibleVectorEffectsDoNotBakeSdf() throws Exception {
-        String font = "font: \"/Tuffy.ttf\"\nmaterial: \"/test-vector.material\"\n" +
-            "vector_font_mode: VECTOR_FONT_MODE_VECTOR\nruntime: false\ncharacters: \"A\"\n" +
-            "outline_width: 2\noutline_alpha: 0\nshadow_blur: 3\nshadow_x: 2\nshadow_alpha: 0\n";
+        String font = "font: \"/Tuffy.ttf\"\nmaterial: \"/test-vector.material\"\n"
+                + "vector_font_mode: VECTOR_FONT_MODE_VECTOR\nruntime: false\ncharacters: \"A\"\n"
+                + "outline_width: 2\noutline_alpha: 0\nshadow_blur: 3\nshadow_x: 2\nshadow_alpha: 0\n";
         List<Message> results = build("/invisible-effects.font", font);
         FontMap fontMap = getFontMap(results);
         GlyphBank glyphBank = getGlyphBank(results);
@@ -787,8 +788,8 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     public void testVectorEffectsUseAuthoredSizeForStaticAndDynamic() throws Exception {
         for (boolean runtime : new boolean[] {false, true}) {
             for (String effect : new String[] {"outline_width: 2\noutline_alpha: 1\n", "shadow_x: 2\nshadow_alpha: 1\n", "shadow_blur: 3\nshadow_alpha: 1\n"}) {
-                String source = "font: \"/Tuffy.ttf\"\nmaterial: \"/test-vector.material\"\n" +
-                    "vector_font_mode: VECTOR_FONT_MODE_VECTOR\ncharacters: \"A\"\nruntime: " + runtime + "\n" + effect;
+                String source = "font: \"/Tuffy.ttf\"\nmaterial: \"/test-vector.material\"\n"
+                        + "vector_font_mode: VECTOR_FONT_MODE_VECTOR\ncharacters: \"A\"\nruntime: " + runtime + "\n" + effect;
                 try {
                     build("/effect.font", source);
                     fail("Vector effects must not infer a generation size from consumers");
@@ -830,8 +831,8 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
             String source = "font: \"/Tuffy.ttf\"\nmaterial: \"" + material + "\"\ncharacters: \"A\"\n" + mode;
             String size = mode.isEmpty() ? "size: 16\n" : "";
             FontMap omitted = getFontMap(build("/default.font", source + size));
-            FontMap explicit = getFontMap(build("/default.font", source + size + "runtime: false\n" +
-                (mode.isEmpty() ? "vector_font_mode: VECTOR_FONT_MODE_BITMAP\n" : "size: 0\n")));
+            FontMap explicit = getFontMap(build("/default.font", source + size + "runtime: false\n"
+                    + (mode.isEmpty() ? "vector_font_mode: VECTOR_FONT_MODE_BITMAP\n" : "size: 0\n")));
             assertEquals(omitted, explicit);
             assertTrue(omitted.getFont().isEmpty());
             assertTrue(!omitted.getGlyphBank().isEmpty());
@@ -851,18 +852,18 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
                 for (Boolean runtime : runtimeOptions) {
                     for (boolean allChars : booleans) {
                         FontDesc.Builder builder = FontDesc.newBuilder()
-                            .setFont("/source." + extension)
-                            .setMaterial("/test.material")
-                            .setSize(24)
-                            .setCharacters("A")
-                            .setAllChars(allChars)
-                            .setVectorFontMode(mode);
+                                    .setFont("/source." + extension)
+                                    .setMaterial("/test.material")
+                                    .setSize(24)
+                                    .setCharacters("A")
+                                    .setAllChars(allChars)
+                                    .setVectorFontMode(mode);
                         if (runtime != null)
                             builder.setRuntime(runtime);
 
                         FontDesc effective = FontBuilder.getEffectiveFontDesc(builder.build());
-                        String context = extension + ", " + mode + ", runtime=" + runtime +
-                            ", allChars=" + allChars;
+                        String context = extension + ", " + mode + ", runtime=" + runtime
+                                + ", allChars=" + allChars;
                         boolean bitmap = extension.equals("fnt") || mode == VectorFontMode.VECTOR_FONT_MODE_BITMAP;
                         boolean vector = !bitmap && mode == VectorFontMode.VECTOR_FONT_MODE_VECTOR;
                         boolean dynamic = !bitmap && Boolean.TRUE.equals(runtime);
@@ -870,9 +871,9 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
                         assertEquals(context, dynamic, effective.getRuntime());
                         assertEquals(context, !dynamic && allChars, effective.getAllChars());
                         assertEquals(context, bitmap ? FontTextureFormat.TYPE_BITMAP : FontTextureFormat.TYPE_DISTANCE_FIELD,
-                                     effective.getOutputFormat());
+                                effective.getOutputFormat());
                         assertEquals(context, vector ? FontRenderMode.MODE_MULTI_LAYER : FontRenderMode.MODE_SINGLE_LAYER,
-                                     effective.getRenderMode());
+                                effective.getRenderMode());
                         assertEquals(context, vector, effective.getVectorFontMode() == VectorFontMode.VECTOR_FONT_MODE_VECTOR);
                         assertEquals(context, vector ? Fontc.VECTOR_REFERENCE_SIZE : 24, effective.getSize());
                     }
@@ -902,7 +903,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
                 if (message instanceof com.dynamo.gamesys.proto.Label.LabelDesc) {
                     foundLabel = true;
                     assertEquals(ResourceUtil.minifyPath("/builtins/fonts/label.materialc"),
-                        ((com.dynamo.gamesys.proto.Label.LabelDesc)message).getMaterial());
+                            ((com.dynamo.gamesys.proto.Label.LabelDesc) message).getMaterial());
                 }
             }
             assertTrue("The build must produce the compiled Label", foundLabel);
@@ -972,28 +973,28 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         byte[] distanceFieldGlyphBank = new byte[] { 0x50, 0x01 };
 
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_BITMAP,
-                     GlyphBank.parseFrom(bitmapGlyphBank).getImageFormat());
+                GlyphBank.parseFrom(bitmapGlyphBank).getImageFormat());
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_DISTANCE_FIELD,
-                     GlyphBank.parseFrom(distanceFieldGlyphBank).getImageFormat());
-        byte[] unsignedCacheAscent = new byte[] { (byte)0x90, 0x01, 0x66 };
+                GlyphBank.parseFrom(distanceFieldGlyphBank).getImageFormat());
+        byte[] unsignedCacheAscent = new byte[] { (byte) 0x90, 0x01, 0x66 };
         assertEquals(102, GlyphBank.parseFrom(unsignedCacheAscent).getCacheCellMaxAscent());
     }
 
     // Building all characters must preserve the complete glyph bank regardless of runner speed.
     @Test
     public void testTTFAllCharsBuild() throws Exception {
-        String src = "font: \"/Tuffy.ttf\"\n" +
-                "material: \"/test.material\"\n" +
-                "size: 16\n" +
-                "output_format: TYPE_DISTANCE_FIELD\n" +
-                "all_chars: true\n";
+        String src = "font: \"/Tuffy.ttf\"\n"
+                + "material: \"/test.material\"\n"
+                + "size: 16\n"
+                + "output_format: TYPE_DISTANCE_FIELD\n"
+                + "all_chars: true\n";
 
         List<Message> buildResults = build("/all-chars.font", src);
         FontMap fontMap = getFontMap(buildResults);
         GlyphBank glyphBank = null;
         for (Message message : buildResults) {
             if (message instanceof GlyphBank) {
-                glyphBank = (GlyphBank)message;
+                glyphBank = (GlyphBank) message;
                 break;
             }
         }
@@ -1011,11 +1012,11 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         getProject().setOption("font-runtime-generation", "true");
         addFile("/Test.otf", getFile("/Tuffy.ttf"));
 
-        String src = "font: \"/Test.otf\"\n" +
-                "material: \"/test.material\"\n" +
-                "size: 16\n" +
-                "output_format: TYPE_DISTANCE_FIELD\n" +
-                "runtime: true\n";
+        String src = "font: \"/Test.otf\"\n"
+                + "material: \"/test.material\"\n"
+                + "size: 16\n"
+                + "output_format: TYPE_DISTANCE_FIELD\n"
+                + "runtime: true\n";
 
         addFile("/test.font", src);
         getProject().setInputs(Collections.singletonList("/test.font"));
@@ -1078,6 +1079,36 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(3, glyphBank.getGlyphsCount());
     }
 
+    // BMFont's "Match char height" option exports a negative size for the baked glyphs.
+    @Test
+    public void testFNTWithNegativeSize() throws Exception {
+        String fnt = new String(getFile("/bmfont.fnt"), StandardCharsets.UTF_8);
+        addFile("/em-height.fnt", fnt.replace("size=32", "size=-41"));
+        FontMap fontMap = getFontMap(build("/test.font", "font: \"/em-height.fnt\"\nmaterial: \"/test.material\"\n"));
+        assertEquals(41, fontMap.getSize());
+    }
+
+    // Re-exporting the .fnt or its atlas must update the existing glyph bank on an incremental build.
+    @Test
+    public void testFNTRebuildsGlyphBankWhenSourceOrAtlasChanges() throws Exception {
+        String fnt = new String(getFile("/bmfont.fnt"), StandardCharsets.UTF_8);
+        addFile("/fonts/bmfont.fnt", fnt);
+        addFile("/fonts/bmfont.png", getFile("/bmfont.png"));
+        String font = "font: \"/fonts/bmfont.fnt\"\nmaterial: \"/test.material\"\ncharacters: \"!\"\n";
+        FontMap fontMap = getFontMap(build("/test.font", font));
+        IResource output = getProject().getResource(fontMap.getGlyphBank()).output();
+        assertEquals(25.0f, GlyphBank.parseFrom(output.getContent()).getGlyphs(0).getAdvance(), 0.0f);
+
+        addFile("/fonts/bmfont.fnt", fnt.replace("size=32", "size=-32").replace("xadvance=25 ", "xadvance=26 "));
+        build("/test.font", font);
+        GlyphBank reexported = GlyphBank.parseFrom(output.getContent());
+        assertEquals(26.0f, reexported.getGlyphs(0).getAdvance(), 0.0f);
+
+        addImage("/fonts/bmfont.png", 512, 1024);
+        build("/test.font", font);
+        assertNotEquals(reexported.getGlyphData(), GlyphBank.parseFrom(output.getContent()).getGlyphData());
+    }
+
     // BMFont resources ignore stale vector and dynamic settings after switching font type.
     @Test
     public void testFNTIgnoresStaleVectorAndDynamicSettings() throws Exception {
@@ -1095,7 +1126,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         assertTrue(fontMap.getFont().isEmpty());
         assertTrue(!fontMap.getGlyphBank().isEmpty());
         assertEquals(com.dynamo.font.proto.GlyphBankProto.FontTextureFormat.TYPE_BITMAP,
-                     glyphBank.getImageFormat());
+                glyphBank.getImageFormat());
     }
 
     // BMFont all-chars builds include glyphs beyond the explicitly authored characters.
@@ -1122,7 +1153,7 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         GlyphBank glyphBank = null;
         for (Message message : results) {
             if (message instanceof GlyphBank)
-                glyphBank = (GlyphBank)message;
+                glyphBank = (GlyphBank) message;
         }
         assertNotNull(glyphBank);
         assertEquals(-3, glyphBank.getCacheCellMaxAscent());
@@ -1155,15 +1186,15 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
 
         FontDesc desc = FontDesc.newBuilder().setFont("/above.fnt").setMaterial("/test.material").setSize(10).build();
         try (ByteArrayInputStream input = new ByteArrayInputStream(getProject().getResource("/above.fnt").getContent());
-             ByteArrayInputStream bitmap = new ByteArrayInputStream(getProject().getResource("/bmfont.png").getContent())) {
+        ByteArrayInputStream bitmap = new ByteArrayInputStream(getProject().getResource("/bmfont.png").getContent())) {
             GlyphBank previewBank = new Fontc().compileForEditor(input, desc, "bmfont.png", bitmap).glyphBank;
             GlyphBank.Glyph glyph = previewBank.getGlyphs(0);
             FontRenderer.GlyphBankGlyph[] glyphs = {
                 new FontRenderer.GlyphBankGlyph(glyph.getCharacter(), glyph.getWidth(), glyph.getAdvance(), glyph.getLeftBearing(),
-                        glyph.getAscent(), glyph.getDescent(), (int)glyph.getGlyphDataOffset(), (int)glyph.getGlyphDataSize())
+                        glyph.getAscent(), glyph.getDescent(), (int) glyph.getGlyphDataOffset(), (int) glyph.getGlyphDataSize())
             };
             FontRenderer.GlyphBank nativeBank = new FontRenderer.GlyphBank(glyphs, previewBank.getGlyphData().toByteArray(),
-                    (int)previewBank.getGlyphPadding(), previewBank.getGlyphChannels(), previewBank.getMaxAscent(), previewBank.getMaxDescent());
+                    (int) previewBank.getGlyphPadding(), previewBank.getGlyphChannels(), previewBank.getMaxAscent(), previewBank.getMaxDescent());
             FontRenderer.Params params = new FontRenderer.Params();
             params.size = 10.0f;
             params.cacheWidth = 16;
@@ -1189,9 +1220,9 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     public void testInvalidFNTReportsCompileException() throws Exception {
         addFile("/invalid.fnt", "invalid");
 
-        String src = "font: \"/invalid.fnt\"\n" +
-                "material: \"/test.material\"\n" +
-                "size: 16\n";
+        String src = "font: \"/invalid.fnt\"\n"
+                + "material: \"/test.material\"\n"
+                + "size: 16\n";
         addFile("/invalid.font", src);
 
         try {
@@ -1204,15 +1235,28 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // A missing atlas page must report a compile error on the .fnt that should declare it.
+    @Test
+    public void testFNTWithoutPageReportsSource() throws Exception {
+        addFile("/missing-page.fnt", "info size=32 padding=0,0,0,0 spacing=1,1\ncommon pages=1\n");
+        try {
+            build("/test.font", "font: \"/missing-page.fnt\"\nmaterial: \"/test.material\"\n");
+            fail("Expected a compile error for the missing BMFont page");
+        } catch (CompileExceptionError e) {
+            assertEquals(getProject().getResource("/missing-page.fnt"), e.getResource());
+            assertEquals("BMFont is missing an atlas page entry", e.getMessage());
+        }
+    }
+
     @Test
     public void testFNTSubDir() throws Exception {
         byte[] toff_file = getFile("/bmfont.png");
         assertNotNull(toff_file);
         addFile("/subdir/bmfont.png", toff_file);
 
-        String src = "font: \"/bmfont.fnt\"\n" +
-                "material: \"/test.material\"\n" +
-                "size: 16\n";
+        String src = "font: \"/bmfont.fnt\"\n"
+                + "material: \"/test.material\"\n"
+                + "size: 16\n";
         FontMap fontMap = getFontMap(build("/subdir/test.font", src));
 
         assertEquals(fontMap.getMaterial(), ResourceUtil.minifyPath("/test.materialc"));
@@ -1252,21 +1296,21 @@ public class FontBuilderTest extends AbstractProtoBuilderTest {
     @Test
     public void testFNTGlpyBankPath() throws Exception {
 
-        String srcOne = "font: \"/bmfont.fnt\"\n" +
-                "material: \"/test.material\"\n" +
-                "size: 16\n";
+        String srcOne = "font: \"/bmfont.fnt\"\n"
+                + "material: \"/test.material\"\n"
+                + "size: 16\n";
 
-        String srcTwo = "font: \"/bmfont.fnt\"\n" +
-                "material: \"/test2.material\"\n" +
-                "size: 16\n";
+        String srcTwo = "font: \"/bmfont.fnt\"\n"
+                + "material: \"/test2.material\"\n"
+                + "size: 16\n";
 
-        String srcThree = "font: \"/bmfont.fnt\"\n" +
-                "material: \"/test2.material\"\n" +
-                "size: 16\n" +
-                "shadow_x: 1337.0\n";
+        String srcThree = "font: \"/bmfont.fnt\"\n"
+                + "material: \"/test2.material\"\n"
+                + "size: 16\n"
+                + "shadow_x: 1337.0\n";
 
-        FontMap fontMapOne   = getFontMap(build("/test1.font", srcOne));
-        FontMap fontMapTwo   = getFontMap(build("/test2.font", srcTwo));
+        FontMap fontMapOne = getFontMap(build("/test1.font", srcOne));
+        FontMap fontMapTwo = getFontMap(build("/test2.font", srcTwo));
         FontMap fontMapThree = getFontMap(build("/test3.font", srcThree));
 
         assertEquals(fontMapOne.getGlyphBank(), fontMapTwo.getGlyphBank());

@@ -100,7 +100,8 @@ var CUSTOM_PARAMETERS = {
         var dpi = Module["getPixelRatio"]({{display.high_dpi}});
         var fullscreen = !!(document.fullscreenElement || document.fullScreen || document.mozFullScreen ||
                             document.webkitIsFullScreen || document.msIsFullScreen);
-        if (innerWidth <= 0 || innerHeight <= 0) {
+        if (!Number.isFinite(innerWidth) || !Number.isFinite(innerHeight) || !Number.isFinite(dpi) ||
+            innerWidth <= 0 || innerHeight <= 0 || dpi <= 0) {
             return;
         }
         if (CUSTOM_PARAMETERS.resize_window_prev_inner_width == innerWidth &&
@@ -110,12 +111,10 @@ var CUSTOM_PARAMETERS = {
         {
             return;
         }
-        CUSTOM_PARAMETERS.resize_window_prev_inner_width = innerWidth;
-        CUSTOM_PARAMETERS.resize_window_prev_inner_height = innerHeight;
-        CUSTOM_PARAMETERS.resize_window_prev_pixel_ratio = dpi;
-        CUSTOM_PARAMETERS.resize_window_prev_fullscreen = fullscreen;
         var width = {{display.width}};
         var height = {{display.height}};
+        var margin_left;
+        var margin_top;
         var targetRatio = width / height;
         var actualRatio = innerWidth / innerHeight;
     {{#DEFOLD_SCALE_MODE_IS_DOWNSCALE_FIT}}
@@ -124,19 +123,19 @@ var CUSTOM_PARAMETERS = {
             if (actualRatio > targetRatio) {
                 width = innerHeight * targetRatio;
                 height = innerHeight;
-                app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-                app_container.style.marginTop = "0px";
+                margin_left = (innerWidth - width) / 2;
+                margin_top = 0;
             }
             else {
                 width = innerWidth;
                 height = innerWidth / targetRatio;
-                app_container.style.marginLeft = "0px";
-                app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+                margin_left = 0;
+                margin_top = (innerHeight - height) / 2;
             }
         }
         else {
-            app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-            app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+            margin_left = (innerWidth - width) / 2;
+            margin_top = (innerHeight - height) / 2;
         }
     {{/DEFOLD_SCALE_MODE_IS_DOWNSCALE_FIT}}
     {{#DEFOLD_SCALE_MODE_IS_STRETCH}}
@@ -149,30 +148,39 @@ var CUSTOM_PARAMETERS = {
         if (actualRatio > targetRatio) {
             width = innerHeight * targetRatio;
             height = innerHeight;
-            app_container.style.marginLeft = ((innerWidth - width) / 2) + "px";
-            app_container.style.marginTop = "0px";
+            margin_left = (innerWidth - width) / 2;
+            margin_top = 0;
         }
         else {
             width = innerWidth;
             height = innerWidth / targetRatio;
-            app_container.style.marginLeft = "0px";
-            app_container.style.marginTop = ((innerHeight - height) / 2) + "px";
+            margin_left = 0;
+            margin_top = (innerHeight - height) / 2;
         }
     {{/DEFOLD_SCALE_MODE_IS_FIT}}
     {{#DEFOLD_SCALE_MODE_IS_NO_SCALE}}
         //No scale
-        var margin_left = ((innerWidth - width) / 2);
+        margin_left = ((innerWidth - width) / 2);
         margin_left = margin_left > 0 ? margin_left : 0;
-        var margin_top = ((innerHeight - height) / 2);
+        margin_top = ((innerHeight - height) / 2);
         margin_top = margin_top > 0 ? margin_top : 0;
-        app_container.style.marginLeft = margin_left + "px";
-        app_container.style.marginTop = margin_top + "px";
     {{/DEFOLD_SCALE_MODE_IS_NO_SCALE}}
+        // Fullscreen uses the whole viewport, matching the browser backend.
+        var canvasWidth = Math.floor((fullscreen ? window.innerWidth : width) * dpi);
+        var canvasHeight = Math.floor((fullscreen ? window.innerHeight : height) * dpi);
+        if (!Number.isFinite(canvasWidth) || !Number.isFinite(canvasHeight) || canvasWidth <= 0 || canvasHeight <= 0) {
+            return;
+        }
+        if (margin_left !== undefined) {
+            app_container.style.marginLeft = margin_left + "px";
+            app_container.style.marginTop = margin_top + "px";
+        }
+        CUSTOM_PARAMETERS.resize_window_prev_inner_width = innerWidth;
+        CUSTOM_PARAMETERS.resize_window_prev_inner_height = innerHeight;
+        CUSTOM_PARAMETERS.resize_window_prev_pixel_ratio = dpi;
+        CUSTOM_PARAMETERS.resize_window_prev_fullscreen = fullscreen;
         app_container.style.width = width + "px";
         app_container.style.height = height + buttonHeight + "px";
-        // Fullscreen uses the whole viewport, matching the browser backend.
-        var canvasWidth = Math.max(1, Math.floor((fullscreen ? window.innerWidth : width) * dpi));
-        var canvasHeight = Math.max(1, Math.floor((fullscreen ? window.innerHeight : height) * dpi));
         if (game_canvas.width != canvasWidth) game_canvas.width = canvasWidth;
         if (game_canvas.height != canvasHeight) game_canvas.height = canvasHeight;
     }
@@ -779,7 +787,8 @@ var GameStartup = {
 // finishes a destination. Disposing an unfinished DMFS file removes partial data.
 var ArchiveStorage = {
     readCached: async function(file, scope) {
-        if (!Module['isDMFSSupported']) return false;
+        // Equal size does not identify cached content from a previous build.
+        if (!Module['isDMFSSupported'] || !file.sha1) return false;
         const path = `${DMSYS.GetUserPersistentDataRoot()}/${file.name}`;
         var stream = null;
         var valid = false;
@@ -794,10 +803,6 @@ var ArchiveStorage = {
             {{#html5.verify_downloaded_file_size}}
             if (stat.size != file.size) return false;
             {{/html5.verify_downloaded_file_size}}
-            {{^html5.verify_downloaded_file_size}}
-            if (!file.sha1) return false;
-            {{/html5.verify_downloaded_file_size}}
-            if (!file.sha1) return true;
             stream = FS.open(path, "r");
             const data = FS.mmap(stream, stat.size, 0, 0x01, 0x01); // PROT_READ, MAP_SHARED
             if (data) {
@@ -1350,6 +1355,29 @@ var Module = {
         return Module.canvas;
     },
 
+    onCanvasContextLost: function(event) {
+        event.preventDefault();
+        dmRenderer.rendererContextEvent(dmRenderer.CONTEXT_LOST_EVENT);
+    },
+
+    onCanvasContextRestored: function(event) {
+        dmRenderer.rendererContextEvent(dmRenderer.CONTEXT_RESTORED_EVENT);
+    },
+
+    onCanvasContextMenu: function(event) {
+        event.preventDefault();
+    },
+
+    // The native browser backend rebinds these when graphics fallback replaces the canvas.
+    setCanvasEventListeners: function(canvas, enabled) {
+        var method = enabled ? 'addEventListener' : 'removeEventListener';
+        canvas[method]("webglcontextlost", Module.onCanvasContextLost, false);
+        canvas[method]("webglcontextrestored", Module.onCanvasContextRestored, false);
+        if (CUSTOM_PARAMETERS["disable_context_menu"]) {
+            canvas.oncontextmenu = enabled ? Module.onCanvasContextMenu : null;
+        }
+    },
+
 
     /**
     * Module.runApp - Starts the application given a canvas element id
@@ -1375,20 +1403,7 @@ var Module = {
             if (Module.hasWebGLSupport(){{#DEFOLD_HAS_WEBGPU}} || Module.hasWebGPUSupport(){{/DEFOLD_HAS_WEBGPU}}) {
                 Module.canvas.focus();
 
-                Module.canvas.addEventListener("webglcontextlost", function(event) {
-                    event.preventDefault();
-                    dmRenderer.rendererContextEvent(dmRenderer.CONTEXT_LOST_EVENT);
-                }, false);
-                Module.canvas.addEventListener("webglcontextrestored", function(event) {
-                    dmRenderer.rendererContextEvent(dmRenderer.CONTEXT_RESTORED_EVENT);
-                }, false);
-                // Add context menu hide-handler if requested
-                if (CUSTOM_PARAMETERS["disable_context_menu"])
-                {
-                    Module.canvas.oncontextmenu = function(e) {
-                        e.preventDefault();
-                    };
-                }
+                Module.setCanvasEventListeners(Module.canvas, true);
                 if (session) session.runtime.resolve();
             } else {
                 // "Unable to start game, WebGL not supported"
@@ -1517,11 +1532,26 @@ var Module = {
                 // previously saved data before boot.
                 FS.mount(IDBFS, {}, dir);
             }
-            // Patch FS.close so it will try to sync MEM->IDB
+            // Patch FS.close so it will try to sync MEM->IDB. Atomic saves write a temporary file and rename it into
+            // place, so defer their sync until the rename: IDBFS reads file contents asynchronously after the initial
+            // close-triggered sync starts, and the temporary path no longer exists by then.
+            var isSaveTemporaryPath = function(path) {
+                return typeof path === "string" && /\.defoldtmp_[0-9a-f]+_\d+$/.test(path);
+            };
             var _close = FS.close;
             FS.close = function(stream) {
                 var r = _close(stream);
-                Module.persistentSync();
+                if (!isSaveTemporaryPath(stream.path)) {
+                    Module.persistentSync();
+                }
+                return r;
+            };
+            var _rename = FS.rename;
+            FS.rename = function(oldPath, newPath) {
+                var r = _rename(oldPath, newPath);
+                if (isSaveTemporaryPath(oldPath)) {
+                    Module.persistentSync();
+                }
                 return r;
             };
         }

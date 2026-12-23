@@ -83,29 +83,30 @@ namespace dmGameSystem
 
     bool BuildVertexDeclaration(BufferResource* buffer_resource, dmGraphics::HVertexDeclaration* out_vert_decl)
     {
-        #define CHECK_BUFFER_RESULT_OR_RETURN(res) \
-            if (res != dmBuffer::RESULT_OK) \
-                return false;
-
         assert(buffer_resource);
 
         dmBuffer::HBuffer buffer = buffer_resource->m_Buffer;
 
         uint32_t stream_count;
-        dmBuffer::Result buffer_res = dmBuffer::GetNumStreams(buffer, &stream_count);
-        CHECK_BUFFER_RESULT_OR_RETURN(buffer_res);
+        if (dmBuffer::GetNumStreams(buffer, &stream_count) != dmBuffer::RESULT_OK)
+            return false;
+
+        dmArray<uint32_t> offsets;
+        offsets.EnsureSize(stream_count);
         dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(g_GraphicsContext);
 
         for (uint32_t i = 0; i < stream_count; ++i)
         {
             dmhash_t stream_name;
-            buffer_res = dmBuffer::GetStreamName(buffer, i, &stream_name);
-            CHECK_BUFFER_RESULT_OR_RETURN(buffer_res);
-
             dmBuffer::ValueType stream_value_type;
             uint32_t stream_value_count;
-            buffer_res = dmBuffer::GetStreamType(buffer, stream_name, &stream_value_type, &stream_value_count);
-            CHECK_BUFFER_RESULT_OR_RETURN(buffer_res);
+            if (dmBuffer::GetStreamName(buffer, i, &stream_name) != dmBuffer::RESULT_OK ||
+                dmBuffer::GetStreamType(buffer, stream_name, &stream_value_type, &stream_value_count) != dmBuffer::RESULT_OK ||
+                dmBuffer::GetStreamOffset(buffer, i, &offsets[i]) != dmBuffer::RESULT_OK)
+            {
+                dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
+                return false;
+            }
 
             if (!IsBufferTypeSupportedGraphicsType(stream_value_type)) {
                 dmLogError("Value type for stream %s is not supported.", dmHashReverseSafe64(stream_name));
@@ -116,27 +117,10 @@ namespace dmGameSystem
             dmGraphics::AddVertexStream(stream_declaration, stream_name, stream_value_count, BufferValueTypeToGraphicsType(stream_value_type), false);
         }
 
-        // Get correct "struct stride/size", since dmBuffer might align the structs etc.
-        uint32_t stride = dmBuffer::GetStructSize(buffer);
-
-        // Init vertex declaration
-        *out_vert_decl = dmGraphics::NewVertexDeclaration(g_GraphicsContext, stream_declaration, stride);
+        // A buffer may include padding between streams and at the end of each vertex.
+        *out_vert_decl = dmGraphics::NewVertexDeclaration(g_GraphicsContext, stream_declaration, dmBuffer::GetStructSize(buffer), offsets.Begin());
         dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
-
-        // Update vertex declaration with exact offsets (since streams in buffers can be aligned).
-        for (uint32_t i = 0; i < stream_count; ++i)
-        {
-            uint32_t offset = 0;
-            buffer_res = dmBuffer::GetStreamOffset(buffer, i, &offset);
-            CHECK_BUFFER_RESULT_OR_RETURN(buffer_res)
-
-            bool b2 = dmGraphics::SetStreamOffset(*out_vert_decl, i, offset);
-            assert(b2);
-        }
-
-        #undef CHECK_BUFFER_RESULT_OR_RETURN
-
-        return true;
+        return *out_vert_decl != 0;
     }
 
     static bool BuildVertices(MeshResource* mesh_resource)
@@ -177,83 +161,54 @@ namespace dmGameSystem
         return true;
     }
 
+    // The caller releases all acquired dependencies if loading fails.
     dmResource::Result AcquireResources(dmGraphics::HContext context, dmResource::HFactory factory, MeshResource* resource, const char* filename)
     {
         dmResource::Result result = dmResource::Get(factory, resource->m_MeshDDF->m_Material, (void**) &resource->m_Material);
         if (result != dmResource::RESULT_OK)
-            return result;
-
-        result = dmResource::Get(factory, resource->m_MeshDDF->m_Vertices, (void**) &resource->m_BufferResource);
-        if (result != dmResource::RESULT_OK) {
-            dmResource::Release(factory, (void*) resource->m_MeshDDF->m_Material);
+        {
+            dmLogError("Failed to load mesh dependency '%s': %s", resource->m_MeshDDF->m_Material, dmResource::ResultToString(result));
             return result;
         }
 
-        TextureResource* textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
-        memset(textures, 0, dmRender::RenderObject::MAX_TEXTURE_COUNT * sizeof(TextureResource*));
-
-        RenderTargetResource* render_targets[dmRender::RenderObject::MAX_TEXTURE_COUNT];
-        memset(render_targets, 0, dmRender::RenderObject::MAX_TEXTURE_COUNT * sizeof(RenderTargetResource*));
+        result = dmResource::Get(factory, resource->m_MeshDDF->m_Vertices, (void**) &resource->m_BufferResource);
+        if (result != dmResource::RESULT_OK)
+        {
+            dmLogError("Failed to load mesh dependency '%s': %s", resource->m_MeshDDF->m_Vertices, dmResource::ResultToString(result));
+            return result;
+        }
 
         for (uint32_t i = 0; i < resource->m_MeshDDF->m_Textures.m_Count && i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
             const char* texture_path = resource->m_MeshDDF->m_Textures[i];
             if (*texture_path != 0)
             {
-                TextureResource* texture_res;
-                dmResource::Result r = dmResource::Get(factory, texture_path, (void**) &texture_res);
-
-                dmRender::RenderResourceType render_res_type = ResourcePathToRenderResourceType(texture_path);
-
-                if (render_res_type == dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET)
+                TextureResource* texture;
+                result = dmResource::Get(factory, texture_path, (void**) &texture);
+                if (result != dmResource::RESULT_OK)
                 {
-                    render_targets[i] = (RenderTargetResource*) texture_res;
-                    textures[i]       = render_targets[i]->m_ColorAttachmentResources[0];
+                    dmLogError("Failed to load mesh dependency '%s': %s", texture_path, dmResource::ResultToString(result));
+                    return result;
+                }
+
+                if (ResourcePathToRenderResourceType(texture_path) == dmRender::RENDER_RESOURCE_TYPE_RENDER_TARGET)
+                {
+                    resource->m_RenderTargets[i] = (RenderTargetResource*) texture;
+                    resource->m_Textures[i] = resource->m_RenderTargets[i]->m_ColorAttachmentResources[0];
                 }
                 else
                 {
-                    textures[i] = texture_res;
+                    resource->m_Textures[i] = texture;
                 }
 
-                if (r != dmResource::RESULT_OK)
+                result = dmResource::GetPath(factory, resource->m_Textures[i], &resource->m_TexturePaths[i]);
+                if (result != dmResource::RESULT_OK)
                 {
-                    if (result == dmResource::RESULT_OK)
-                    {
-                        result = r;
-                    }
-                }
-                else
-                {
-                    r = dmResource::GetPath(factory, textures[i], &resource->m_TexturePaths[i]);
-                    if (r != dmResource::RESULT_OK)
-                    {
-                       result = r;
-                    }
+                    dmLogError("Failed to resolve mesh dependency '%s': %s", texture_path, dmResource::ResultToString(result));
+                    return result;
                 }
             }
         }
-        if (result != dmResource::RESULT_OK)
-        {
-            dmResource::Release(factory, (void*) resource->m_MeshDDF->m_Material);
-            dmResource::Release(factory, (void*) resource->m_MeshDDF->m_Vertices);
-            for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
-            {
-                if (textures[i])
-                {
-                    if (render_targets[i])
-                    {
-                        dmResource::Release(factory, (void*) render_targets[i]);
-                    }
-                    else
-                    {
-                        dmResource::Release(factory, (void*) textures[i]);
-                    }
-                }
-            }
-            return result;
-        }
-        memcpy(resource->m_Textures, textures, sizeof(TextureResource*) * dmRender::RenderObject::MAX_TEXTURE_COUNT);
-        memcpy(resource->m_RenderTargets, render_targets, sizeof(RenderTargetResource*) * dmRender::RenderObject::MAX_TEXTURE_COUNT);
 
         // Buffer resources can be created with zero elements, in such case
         // the buffer will be null and we cannot create vertices.
@@ -272,7 +227,7 @@ namespace dmGameSystem
         if (dmBuffer::GetStreamType(buffer, resource->m_NormalStreamId, &stream_type, &stream_count) == dmBuffer::RESULT_OK)
             resource->m_NormalStreamType = (dmBufferDDF::ValueType)stream_type;
 
-        return result;
+        return dmResource::RESULT_OK;
     }
 
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params)
@@ -314,16 +269,13 @@ namespace dmGameSystem
 
         for (uint32_t i = 0; i < dmRender::RenderObject::MAX_TEXTURE_COUNT; ++i)
         {
-            if (resource->m_Textures[i])
+            if (resource->m_RenderTargets[i])
             {
-                if (resource->m_RenderTargets[i])
-                {
-                    dmResource::Release(factory, (void*)resource->m_RenderTargets[i]);
-                }
-                else
-                {
-                    dmResource::Release(factory, (void*)resource->m_Textures[i]);
-                }
+                dmResource::Release(factory, resource->m_RenderTargets[i]);
+            }
+            else if (resource->m_Textures[i])
+            {
+                dmResource::Release(factory, resource->m_Textures[i]);
             }
         }
     }
@@ -360,17 +312,15 @@ namespace dmGameSystem
         dmResource::Result r = AcquireResources((dmGraphics::HContext) params->m_Context, params->m_Factory, mesh_resource, params->m_Filename);
         if (r == dmResource::RESULT_OK)
         {
+            mesh_resource->m_BufferVersion = mesh_resource->m_BufferResource->m_Version;
             dmResource::SetResource(params->m_Resource, mesh_resource);
+            dmResource::RegisterResourceReloadedCallback(params->m_Factory, ResourceReloadedCallback, mesh_resource);
         }
         else
         {
             ReleaseResources(params->m_Factory, mesh_resource);
             delete mesh_resource;
         }
-
-        mesh_resource->m_BufferVersion = mesh_resource->m_BufferResource->m_Version;
-
-        dmResource::RegisterResourceReloadedCallback(params->m_Factory, ResourceReloadedCallback, mesh_resource);
         return r;
     }
 
@@ -385,15 +335,24 @@ namespace dmGameSystem
 
     dmResource::Result ResMeshRecreate(const dmResource::ResourceRecreateParams* params)
     {
-        dmMeshDDF::MeshDesc* ddf;
-        dmDDF::Result e = dmDDF::LoadMessage(params->m_Buffer, params->m_BufferSize, &dmMeshDDF_MeshDesc_DESCRIPTOR, (void**) &ddf);
+        MeshResource replacement = {};
+        dmDDF::Result e = dmDDF::LoadMessage(params->m_Buffer, params->m_BufferSize, &dmMeshDDF_MeshDesc_DESCRIPTOR, (void**) &replacement.m_MeshDDF);
         if (e != dmDDF::RESULT_OK)
         {
             return dmResource::RESULT_DDF_ERROR;
         }
+
+        dmResource::Result result = AcquireResources((dmGraphics::HContext) params->m_Context, params->m_Factory, &replacement, params->m_Filename);
+        if (result != dmResource::RESULT_OK)
+        {
+            ReleaseResources(params->m_Factory, &replacement);
+            return result;
+        }
+
         MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, mesh_resource);
-        mesh_resource->m_MeshDDF = ddf;
-        return AcquireResources((dmGraphics::HContext) params->m_Context, params->m_Factory, mesh_resource, params->m_Filename);
+        replacement.m_BufferVersion = mesh_resource->m_BufferVersion;
+        *mesh_resource = replacement;
+        return dmResource::RESULT_OK;
     }
 }

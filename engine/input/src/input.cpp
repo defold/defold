@@ -59,6 +59,8 @@ namespace dmInput
         context->m_RepeatInterval = params.m_RepeatInterval;
         context->m_PressedThreshold = 0.9f;
         context->m_GamepadDeadZone = params.m_GamepadDeadZone;
+        context->m_LastWindowWidth = 0;
+        context->m_LastWindowHeight = 0;
         return context;
     }
 
@@ -99,6 +101,15 @@ namespace dmInput
     {
         context->m_RepeatDelay = delay;
         context->m_RepeatInterval = interval;
+    }
+
+    void SetWindowSize(HContext context, uint32_t width, uint32_t height)
+    {
+        if (width != 0 && height != 0)
+        {
+            context->m_LastWindowWidth = width;
+            context->m_LastWindowHeight = height;
+        }
     }
 
     HBinding NewBinding(HContext context)
@@ -1031,10 +1042,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < text_packet->m_Size; ++i) {
-                                action->m_Text[i] = text_packet->m_Text[i];
-                            }
-                            action->m_Count = text_packet->m_Size;
+                            action->m_Count = dmMath::Min(text_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, text_packet->m_Text, action->m_Count);
                             action->m_HasText = action->m_Count > 0;
                             if (action->m_HasText)
                             {
@@ -1057,10 +1066,8 @@ namespace dmInput
                         Action* action = binding->m_Actions.Get(trigger.m_ActionId);
                         if (action != 0x0)
                         {
-                            for (uint32_t i = 0; i < marked_packet->m_Size; ++i) {
-                                action->m_Text[i] = marked_packet->m_Text[i];
-                            }
-                            action->m_Count = marked_packet->m_Size;
+                            action->m_Count = dmMath::Min(marked_packet->m_Size, dmHID::MAX_CHAR_COUNT - 1);
+                            memcpy(action->m_Text, marked_packet->m_Text, action->m_Count);
                             action->m_HasText = marked_packet->m_HasText || action->m_Count > 0;
                             if (action->m_HasText)
                             {
@@ -1577,7 +1584,16 @@ namespace dmInput
         action.m_Consumed = 0;
         action.m_Source = source->m_Source;
         action.m_GamepadNameHash = source->m_IsGamepad ? GetGamepadNameHash(data->m_Binding, source->m_GamepadIndex) : 0;
-        if (source->m_HasText && source->m_Count > 0)
+        if (source->m_HasGamepadPacket)
+        {
+            action.m_GamepadPacket = source->m_GamepadPacket;
+            if (source->m_GamepadConnected)
+            {
+                action.m_Count = source->m_Count;
+                memcpy(action.m_GamepadName, source->m_Text, action.m_Count + 1);
+            }
+        }
+        else if (source->m_HasText && source->m_Count > 0)
         {
             action.m_Count = dmMath::Min((uint32_t)source->m_Count, (uint32_t)dmHID::MAX_CHAR_COUNT);
             memcpy(action.m_Text, source->m_Text, action.m_Count);
@@ -1600,10 +1616,7 @@ namespace dmInput
                 touch.m_ScreenDY = position.m_ScreenDY;
             }
         }
-        if (source->m_HasGamepadPacket)
-        {
-            action.m_GamepadPacket = source->m_GamepadPacket;
-        }
+
         if (source->m_GamepadConnected)
         {
             action.m_GamepadGuid = source->m_GamepadGuid;
@@ -1618,10 +1631,19 @@ namespace dmInput
         data.m_ConvertPosition = window_metrics != 0;
         if (window_metrics)
         {
-            data.m_WidthRatio = (1.0f / window_metrics->m_PhysicalWidth) * window_metrics->m_LogicalWidth;
-            data.m_HeightRatio = (1.0f / window_metrics->m_PhysicalHeight) * window_metrics->m_LogicalHeight;
+            SetWindowSize(binding->m_Context, window_metrics->m_PhysicalWidth, window_metrics->m_PhysicalHeight);
+            uint32_t physical_width = binding->m_Context->m_LastWindowWidth;
+            uint32_t physical_height = binding->m_Context->m_LastWindowHeight;
+            if (physical_width == 0)
+            {
+                physical_width = dmMath::Max(1u, window_metrics->m_LogicalWidth);
+                physical_height = dmMath::Max(1u, window_metrics->m_LogicalHeight);
+            }
+
+            data.m_WidthRatio = (1.0f / physical_width) * window_metrics->m_LogicalWidth;
+            data.m_HeightRatio = (1.0f / physical_height) * window_metrics->m_LogicalHeight;
             data.m_Height = window_metrics->m_LogicalHeight;
-            data.m_ScreenHeight = (float)window_metrics->m_PhysicalHeight - 1.0f; // mouse position uses [0; size - 1] instead of [1, size]
+            data.m_ScreenHeight = (float)physical_height - 1.0f; // mouse position uses [0; size - 1] instead of [1, size]
         }
         ForEachActive(binding, CollectInputAction, &data);
     }

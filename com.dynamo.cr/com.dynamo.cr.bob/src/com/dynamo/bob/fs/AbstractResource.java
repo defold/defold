@@ -34,9 +34,9 @@ public abstract class AbstractResource<F extends IFileSystem> implements IResour
         this.fileSystem = fileSystem;
         this.path = path;
 
-        this.isOutput = fileSystem != null &&
-                     (path.startsWith(fileSystem.getBuildDirectory() + "/")
-                     || path.startsWith(fileSystem.getBuildDirectory() + "\\"));
+        this.isOutput = fileSystem != null
+                && (path.startsWith(fileSystem.getBuildDirectory() + "/")
+                || path.startsWith(fileSystem.getBuildDirectory() + "\\"));
     }
 
     @Override
@@ -50,11 +50,10 @@ public abstract class AbstractResource<F extends IFileSystem> implements IResour
         String newPath = ResourceUtil.changeExt(path, ext);
         boolean isBuildOutputPath = isOutput();
 
-        if (minifyEnabled)
-        {
+        if (minifyEnabled) {
             String buildDirectory = fileSystem.getBuildDirectory();
             if (isBuildOutputPath)
-                newPath = newPath.substring(buildDirectory.length()+1);
+                newPath = newPath.substring(buildDirectory.length() + 1);
 
             newPath = ResourceUtil.minifyPath(newPath);
 

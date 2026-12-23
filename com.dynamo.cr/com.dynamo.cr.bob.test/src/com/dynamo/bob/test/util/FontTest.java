@@ -63,7 +63,7 @@ public class FontTest {
         // Compile the compressed offline glyph bank through Bob's real font
         // compiler. Native-only glyph-bank snapshots skip this encoding step.
         FontDesc desc = FontDesc.newBuilder().setFont("Tuffy.ttf").setMaterial("/builtins/fonts/font-df.material")
-                .setSize(32).setCharacters("H").setOutlineWidth(outlineWidth).setOutlineAlpha(0).setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
+                    .setSize(32).setCharacters("H").setOutlineWidth(outlineWidth).setOutlineAlpha(0).setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
         GlyphBank bank;
         try (InputStream input = getClass().getResourceAsStream(desc.getFont())) {
             bank = new Fontc().compileForEditorBuild(input, desc, null, null);
@@ -71,8 +71,8 @@ public class FontTest {
         assertEquals(1, bank.getGlyphsCount());
         assertEquals(1, bank.getGlyphChannels());
         GlyphBank.Glyph glyph = bank.getGlyphs(0);
-        byte[] payload = bank.getGlyphData().substring((int)glyph.getGlyphDataOffset(),
-                (int)(glyph.getGlyphDataOffset() + glyph.getGlyphDataSize())).toByteArray();
+        byte[] payload = bank.getGlyphData().substring((int) glyph.getGlyphDataOffset(),
+                (int) (glyph.getGlyphDataOffset() + glyph.getGlyphDataSize())).toByteArray();
         byte[] pixels;
         if (payload[0] == 1) {
             try (InflaterInputStream input = new InflaterInputStream(new ByteArrayInputStream(payload, 1, payload.length - 1))) {
@@ -84,8 +84,8 @@ public class FontTest {
             assertEquals(0, payload[0]);
             pixels = java.util.Arrays.copyOfRange(payload, 1, payload.length);
         }
-        int width = (int)glyph.getWidth() + 2 * (int)bank.getGlyphPadding();
-        int height = glyph.getAscent() + glyph.getDescent() + 2 * (int)bank.getGlyphPadding();
+        int width = (int) glyph.getWidth() + 2 * (int) bank.getGlyphPadding();
+        int height = glyph.getAscent() + glyph.getDescent() + 2 * (int) bank.getGlyphPadding();
         assertEquals(width * height, pixels.length);
         // The H's straight left stem gives a measured distance slope, avoiding
         // an assumption about which compiler encoding is in use.
@@ -107,7 +107,7 @@ public class FontTest {
             new FontRenderer.GlyphBankGlyph(glyph.getCharacter(), glyph.getWidth(), glyph.getAdvance(), glyph.getLeftBearing(),
                     glyph.getAscent(), glyph.getDescent(), 0, pixels.length)
         };
-        FontRenderer.GlyphBank nativeBank = new FontRenderer.GlyphBank(glyphs, pixels, (int)bank.getGlyphPadding(),
+        FontRenderer.GlyphBank nativeBank = new FontRenderer.GlyphBank(glyphs, pixels, (int) bank.getGlyphPadding(),
                 bank.getGlyphChannels(), bank.getMaxAscent(), bank.getMaxDescent());
         FontRenderer.Params params = new FontRenderer.Params();
         params.size = desc.getSize();
@@ -163,7 +163,7 @@ public class FontTest {
         return outputPath;
     }
 
-    private static void assertBMFontFormatException( BMFont bmFont, InputStream in ) throws Exception {
+    private static void assertBMFontFormatException(BMFont bmFont, InputStream in) throws Exception {
 
         boolean success = true;
         try {
@@ -175,32 +175,32 @@ public class FontTest {
         assertFalse(success);
     }
 
-    private static void assertEntryParse(HashMap<String,String> expected, String entries) throws Exception {
-        HashMap<String,String> res = BMFont.splitEntries( entries );
+    private static void assertEntryParse(HashMap<String, String> expected, String entries) throws Exception {
+        HashMap<String, String> res = BMFont.splitEntries(entries);
 
-        for (HashMap.Entry<String,String> expectedEntry : expected.entrySet()) {
+        for (HashMap.Entry<String, String> expectedEntry : expected.entrySet()) {
             String key = expectedEntry.getKey();
             String expectedValue = expectedEntry.getValue();
             assertTrue(res.containsKey(key));
 
             String actualValue = res.get(key);
-            assertEquals( expectedValue, actualValue );
+            assertEquals(expectedValue, actualValue);
         }
 
-        for (HashMap.Entry<String,String> resEntry : res.entrySet()) {
+        for (HashMap.Entry<String, String> resEntry : res.entrySet()) {
             String key = resEntry.getKey();
             String resValue = resEntry.getValue();
             assertTrue(expected.containsKey(key));
 
             String actualValue = expected.get(key);
-            assertEquals( resValue, actualValue );
+            assertEquals(resValue, actualValue);
         }
     }
 
     @Test
     public void testCompiledSdfEdgeWithFractionalOutline() throws Exception {
-        for (float outlineWidth : new float[]{.5f, 1.5f}) {
-            for (float scale : new float[]{.5f, 1.0f, 2.0f}) {
+        for (float outlineWidth : new float[] {.5f, 1.5f}) {
+            for (float scale : new float[] {.5f, 1.0f, 2.0f}) {
                 assertCompiledSdfEdgeWidth(scale, outlineWidth);
             }
         }
@@ -209,7 +209,7 @@ public class FontTest {
     @Test
     public void testBMFontEntryParse() throws Exception {
 
-        HashMap<String,String> entries = new HashMap<String,String>();
+        HashMap<String, String> entries = new HashMap<String, String>();
         entries.clear();
         entries.put("a", "32");
         entries.put("bcd", "0");
@@ -237,7 +237,6 @@ public class FontTest {
         assertEntryParse(entries, "a= bcd=0 asd aasd");
 
         assertBMFontFormatException(new BMFont(), new ByteArrayInputStream("info a=\"asdasdas".getBytes(StandardCharsets.UTF_8)));
-
     }
 
     @Test
@@ -251,6 +250,15 @@ public class FontTest {
 
         input = getClass().getResourceAsStream("invalid3.fnt");
         assertBMFontFormatException(bmfont, input);
+    }
+
+    // A non-finite BMFont size must fail parsing before it can be rounded to a pixel size.
+    @Test
+    public void testBMFontRejectsNonFiniteSizes() throws Exception {
+        for (String size : new String[] { "-1e100", "Infinity", "NaN" }) {
+            String fnt = "info size=" + size + " padding=0,0,0,0 spacing=1,1\npage id=0 file=\"bmfont.png\"\n";
+            assertBMFontFormatException(new BMFont(), new ByteArrayInputStream(fnt.getBytes(StandardCharsets.UTF_8)));
+        }
     }
 
     @Test
@@ -295,12 +303,10 @@ public class FontTest {
         assertEquals(96, bmfont.chars);
         assertEquals(96, bmfont.charArray.size());
 
-        for (int i = 0; i < bmfont.chars; i++)
-        {
+        for (int i = 0; i < bmfont.chars; i++) {
             Char c = bmfont.charArray.get(i);
-            assertTrue( (c.id <= 126 && c.id >= 32) || c.id == 9 );
+            assertTrue((c.id <= 126 && c.id >= 32) || c.id == 9);
         }
-
     }
 
     @Test
@@ -315,10 +321,9 @@ public class FontTest {
 
         // verify that the characters have been sorted
         int previousId = -1;
-        for (int i = 0; i < bmfont.chars; i++)
-        {
+        for (int i = 0; i < bmfont.chars; i++) {
             Char c = bmfont.charArray.get(i);
-            assertTrue( c.id > previousId);
+            assertTrue(c.id > previousId);
             previousId = c.id;
         }
     }
@@ -328,11 +333,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setExtraCharacters("åäöÅÄÖ")
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setExtraCharacters("åäöÅÄÖ")
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("glyph-bank-output.glyph_bankc");
@@ -364,11 +369,11 @@ public class FontTest {
     @Test
     public void testCompileForEditorReturnsUncompressedFontData() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("Ag ")
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("Ag ")
+                    .build();
 
         EditorFontMap editorFontMap;
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -388,9 +393,9 @@ public class FontTest {
         int maxDescent = 0;
         for (int i = 0; i < glyphBank.getGlyphsCount(); ++i) {
             Glyph glyph = glyphBank.getGlyphs(i);
-            long expectedSize = glyph.getWidth() == 0 ? 0 : (long)(glyph.getWidth() + 2)
-                              * (glyph.getAscent() + glyph.getDescent() + 2)
-                              * glyphBank.getGlyphChannels();
+            long expectedSize = glyph.getWidth() == 0 ? 0 : (long) (glyph.getWidth() + 2)
+                    * (glyph.getAscent() + glyph.getDescent() + 2)
+                    * glyphBank.getGlyphChannels();
             assertEquals(expectedOffset, glyph.getGlyphDataOffset());
             assertEquals(expectedSize, glyph.getGlyphDataSize());
             expectedOffset += expectedSize;
@@ -404,11 +409,11 @@ public class FontTest {
     @Test
     public void testCompileForEditorBuildReturnsCompressedGlyphData() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("Ag ")
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("Ag ")
+                    .build();
 
         GlyphBank glyphBank;
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -419,7 +424,7 @@ public class FontTest {
         for (Glyph glyph : glyphBank.getGlyphsList()) {
             assertEquals(expectedOffset, glyph.getGlyphDataOffset());
             if (glyph.getGlyphDataSize() > 0) {
-                byte compressionHeader = glyphBank.getGlyphData().byteAt((int)expectedOffset);
+                byte compressionHeader = glyphBank.getGlyphData().byteAt((int) expectedOffset);
                 assertTrue(compressionHeader == 0 || compressionHeader == 1);
             }
             expectedOffset += glyph.getGlyphDataSize();
@@ -430,12 +435,12 @@ public class FontTest {
     @Test
     public void testCompileForEditorDistanceFieldReturnsMetadataOnly() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("Ag ")
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("Ag ")
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
+                    .build();
 
         EditorFontMap editorFontMap;
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -471,12 +476,12 @@ public class FontTest {
     @Test
     public void testCompileForEditorAllCharsReturnsSupportedGlyphMetrics() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setAllChars(true)
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setAllChars(true)
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
+                    .build();
 
         EditorFontMap editorFontMap;
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -497,14 +502,14 @@ public class FontTest {
     @Test
     public void testCompileForEditorAllCharsPreservesShadowBlurCapacityChannels() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setAllChars(true)
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
-            .setShadowAlpha(0.0f)
-            .setShadowBlur(4)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setAllChars(true)
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
+                    .setShadowAlpha(0.0f)
+                    .setShadowBlur(4)
+                    .build();
 
         EditorFontMap editorFontMap;
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -518,14 +523,14 @@ public class FontTest {
     @Test
     public void testBitmapOutlineWidthReservesGlyphChannelsWhenAlphaIsZero() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("A")
-            .setOutputFormat(FontTextureFormat.TYPE_BITMAP)
-            .setOutlineWidth(2.0f)
-            .setOutlineAlpha(0.0f)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("A")
+                    .setOutputFormat(FontTextureFormat.TYPE_BITMAP)
+                    .setOutlineWidth(2.0f)
+                    .setOutlineAlpha(0.0f)
+                    .build();
 
         Fontc fontc = new Fontc();
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -543,11 +548,11 @@ public class FontTest {
     @Test
     public void testCompiledFontLayoutPaddingPreservesFractionalMetrics() throws Exception {
         FontDesc baseDesc = FontDesc.newBuilder()
-            .setFont("/builtins/fonts/vera_mo_bd.ttf")
-            .setMaterial("font.material")
-            .setSize(14)
-            .setCharacters(" L")
-            .build();
+                    .setFont("/builtins/fonts/vera_mo_bd.ttf")
+                    .setMaterial("font.material")
+                    .setSize(14)
+                    .setCharacters(" L")
+                    .build();
         FontDesc[] descriptions = {
             baseDesc.toBuilder().setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build(),
             baseDesc.toBuilder().setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).setOutlineWidth(1.5f).setShadowBlur(2).build(),
@@ -565,7 +570,7 @@ public class FontTest {
             params.useTextShaping = false;
             float expectedWidth;
             try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont());
-                 FontRenderer renderer = new FontRenderer(fontDesc.getFont(), input.readAllBytes(), params)) {
+            FontRenderer renderer = new FontRenderer(fontDesc.getFont(), input.readAllBytes(), params)) {
                 expectedWidth = renderer.measure("L", false, 0, 1, 0).width;
             }
             Fontc fontc = new Fontc();
@@ -604,7 +609,7 @@ public class FontTest {
     @Test
     public void testCompiledProportionalFontLayoutMetrics() throws Exception {
         FontDesc desc = FontDesc.newBuilder().setFont("Tuffy.ttf").setMaterial("font.material")
-            .setSize(15).setCharacters("Wi").setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
+                    .setSize(15).setCharacters("Wi").setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
         GlyphBank bank;
         try (InputStream input = getClass().getResourceAsStream(desc.getFont())) {
             bank = new Fontc().compileForEditorBuild(input, desc, null, null);
@@ -621,9 +626,9 @@ public class FontTest {
         params.cacheWidth = params.cacheHeight = 1;
         params.useTextShaping = false;
         try (InputStream input = getClass().getResourceAsStream(desc.getFont());
-             FontRenderer renderer = new FontRenderer(desc.getFont(), input.readAllBytes(), params)) {
+        FontRenderer renderer = new FontRenderer(desc.getFont(), input.readAllBytes(), params)) {
             assertEquals(renderer.measure("Wi", false, 0, 1, 0).width,
-                wide.getAdvance() + (narrow.getLayoutLeftBearing() + narrow.getLayoutWidth()), EPSILON);
+                    wide.getAdvance() + (narrow.getLayoutLeftBearing() + narrow.getLayoutWidth()), EPSILON);
         }
     }
 
@@ -634,10 +639,10 @@ public class FontTest {
             java.nio.file.Files.copy(input, new File(root, "Tuffy.ttf").toPath());
         }
         FontDesc desc = FontDesc.newBuilder()
-            .setFont("/Tuffy.ttf").setMaterial("/font-df.material")
-            .setSize(24).setCharacters("H")
-            .setOutlineWidth(0.5f).setShadowBlur(3)
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
+                    .setFont("/Tuffy.ttf").setMaterial("/font-df.material")
+                    .setSize(24).setCharacters("H")
+                    .setOutlineWidth(0.5f).setShadowBlur(3)
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD).build();
         java.nio.file.Files.writeString(new File(root, "font-df.material").toPath(), "");
         File input = new File(root, "test.font");
         File output = new File(root, "test.fontc");
@@ -659,12 +664,12 @@ public class FontTest {
     @Test
     public void testNativeDistanceFieldSingleChannelGlyphBank() throws Exception {
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("A")
-            .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("A")
+                    .setOutputFormat(FontTextureFormat.TYPE_DISTANCE_FIELD)
+                    .build();
 
         Fontc fontc = new Fontc();
         try (InputStream input = getClass().getResourceAsStream(fontDesc.getFont())) {
@@ -688,11 +693,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setCharacters("szktg6TDJ0eN$SM1ZGaIldyRjCxQWv42B7mUOV3Kfhb9cXEu5r8PYFALqHnwo!ip")
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setCharacters("szktg6TDJ0eN$SM1ZGaIldyRjCxQWv42B7mUOV3Kfhb9cXEu5r8PYFALqHnwo!ip")
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("glyph-bank-output.glyph_bankc");
@@ -714,8 +719,7 @@ public class FontTest {
         glyphBank = GlyphBank.newBuilder().mergeFrom(glyphBankCStream).build();
 
         StringBuilder actual = new StringBuilder();
-        for (int i=0; i < glyphBank.getGlyphsCount(); i++)
-        {
+        for (int i = 0; i < glyphBank.getGlyphsCount(); i++) {
             actual.append(new String(Character.toChars(glyphBank.getGlyphs(i).getCharacter())));
         }
         assertEquals("!$0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", actual.toString());
@@ -726,11 +730,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("DroidSansJapanese.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setAllChars(true)
-            .build();
+                    .setFont("DroidSansJapanese.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setAllChars(true)
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("glyph-bank-output.glyph_bankc");
@@ -761,11 +765,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(24)
-            .setAllChars(true)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setAllChars(true)
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("glyph-bank-output.glyph_bankc");
@@ -795,11 +799,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("Tuffy.ttf")
-            .setMaterial("font.material")
-            .setSize(32)
-            .setAllChars(true)
-            .build();
+                    .setFont("Tuffy.ttf")
+                    .setMaterial("font.material")
+                    .setSize(32)
+                    .setAllChars(true)
+                    .build();
 
         // compile font
         Fontc fontc = new Fontc();
@@ -829,10 +833,10 @@ public class FontTest {
     public void testBinaryFNT() throws Exception {
 
         FontDesc fontDesc = FontDesc.newBuilder()
-                .setFont("binary.fnt")
-                .setMaterial("font.material")
-                .setSize(24)
-                .build();
+                    .setFont("binary.fnt")
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .build();
 
         File outfile = temporaryFolder.newFile("font-output.fontc");
 
@@ -868,11 +872,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont(tmpFnt)
-            .setMaterial("font.material")
-            .setSize(24)
-            .setAllChars(true) // Include the tab glyph outside the default printable ASCII range.
-            .build();
+                    .setFont(tmpFnt)
+                    .setMaterial("font.material")
+                    .setSize(24)
+                    .setAllChars(true) // Include the tab glyph outside the default printable ASCII range.
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("font-output.fontc");
@@ -905,11 +909,11 @@ public class FontTest {
 
         // create "font file"
         FontDesc fontDesc = FontDesc.newBuilder()
-            .setFont("monogram.ttf")
-            .setMaterial("font.material")
-            .setSize(16)
-            .setAllChars(false)
-            .build();
+                    .setFont("monogram.ttf")
+                    .setMaterial("font.material")
+                    .setSize(16)
+                    .setAllChars(false)
+                    .build();
 
         // temp output file
         File outfile = temporaryFolder.newFile("font-output.fontc");
@@ -924,9 +928,9 @@ public class FontTest {
         int glyphCount = glyphBank.getGlyphsCount();
         for (int i = 0; i < glyphCount; i++) {
             Glyph g = glyphBank.getGlyphs(i);
-            if ((char)g.getCharacter() == '.') {
-                int glyphDataSize = (int)g.getGlyphDataSize();
-                int glyphDataOffset = (int)g.getGlyphDataOffset();
+            if ((char) g.getCharacter() == '.') {
+                int glyphDataSize = (int) g.getGlyphDataSize();
+                int glyphDataOffset = (int) g.getGlyphDataOffset();
                 assertTrue(glyphDataSize > 1);
                 assertTrue(glyphData[glyphDataOffset] == 0 || glyphData[glyphDataOffset] == 1);
                 return;
@@ -935,5 +939,4 @@ public class FontTest {
         // we should not get here unless the '.' glyph wasn't found
         fail();
     }
-
 }

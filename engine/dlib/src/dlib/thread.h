@@ -17,16 +17,6 @@
 
 #include <dmsdk/dlib/thread.h>
 
-#if !defined(__EMSCRIPTEN__)
-    #define DM_HAS_THREADS
-#endif
-
-#if defined(DM_USE_SINGLE_THREAD)
-    #if defined(DM_HAS_THREADS)
-        #undef DM_HAS_THREADS
-    #endif
-#endif
-
 namespace dmThread
 {
     /*# check for threading support

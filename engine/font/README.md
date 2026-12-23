@@ -1,5 +1,23 @@
 # Font library image tests
 
+## Build the local tools
+
+Use the usual engine build directory configured with `BUILD_TESTS=ON`. From
+the repository root, build the target for the task you want to run.
+
+```sh
+cmake --build engine/build/arm64-macos --target fontviewer
+cmake --build engine/build/arm64-macos --target run_test_fontviewer_color
+cmake --build engine/build/arm64-macos --target generate_font_test_images
+cmake --build engine/build/arm64-macos --target benchmark_text_layout benchmark_text_layout_null
+```
+
+Replace `arm64-macos` with your configured platform. The test commands
+build the viewer or generators they need. In main CI, both Linux jobs
+run the generator CLI checks. Linux x64 also runs the viewer color check,
+and Linux ARM64 runs the full image matrix. The benchmarks are built
+when requested.
+
 ## Fontviewer rendering modes and color emojis
 
 Select **SDF**, **Bitmap**, or **Vector** under Properties → Render mode.
@@ -45,9 +63,9 @@ bounded Slug atlas; it does not invalidate geometry already submitted in a frame
 Prebaked font banks and editor previews continue to use their existing monochrome
 payload; they do not yet serialize COLR paint graphs.
 
-The focused rendering checks require Pillow and a desktop OpenGL context.
-They run through `run_test_fontviewer_color` and the normal `run_tests` target
-on local desktops and native Linux CI. They export PNG frames, so no external
+The focused rendering checks require Pillow. They run through
+`run_test_fontviewer_color` and the normal `run_tests` target on local desktops
+and on native Linux and Windows CI. They export PNG frames, so no external
 WebP encoder is required. Run from `engine/font` in the build shell:
 
 ```sh
@@ -123,8 +141,12 @@ supported font matrix by default, sharing one graphics context. The ordinary
 `test_font` unit tests remain independent and require no graphics context.
 The matrix is enumerated in `src/test/make_report.py`.
 
-The tests use fontviewer's direct graphics approach: glyph atlas, font-library
-layout/vertex packing, and font shaders. One hidden OpenGL context per process
+Windows CI runs the image matrix, font effects and viewer color tests on DirectX 12
+using WARP. Configure with `-DDEFOLD_RUN_DX12_TESTS=ON` to reproduce this locally
+on Windows. Other desktop builds use OpenGL.
+
+The tests use fontviewer's glyph atlas, font-library layout and vertex packing,
+and font shaders compiled with Bob. One hidden graphics context per process
 renders directly into off-screen targets. Vector cases use the production
 render library cache, vertex backend, and Slug shader. There is no engine
 executable, generated project, component, frame delay or process per image. PNG output is normalized
@@ -151,12 +173,14 @@ closing/reopening preview contexts. Run it
 from `editor` with `lein test integration.vector-font-test` after rebuilding Bob's
 font renderer library and Java bindings.
 
-Vector contributes 145 captures across the four configurations:
+Vector contributes 167 captures across the four configurations:
 
 | Sources | Scenarios | Layout/parser configurations |
 | --- | --- | --- |
 | TTF and OTF runtime glyphs | Face only; face + outline + shadow; 2× font size | All four |
 | TTF and OTF Fontc glyph banks | Same three scenarios | All four |
+| All four Vector sources | Bottom-edge coverage of a 24 px O at 1.5× scale and a half-pixel offset (#14000) | All four |
+| All four Vector sources | Four-stop linear and radial gradients | Legacy/full with rich text |
 | All four Vector sources | Rich text color and 150% size override | Legacy/full with rich text |
 | All four Vector sources | Overlapping text at different world depths | All four |
 | All four Vector sources | Solid and dashed underline/strikethrough | Legacy/full with rich text |
@@ -230,7 +254,7 @@ This writes `build/font-manual/legacy-rich/manual.png`. Use `--help` for all
 options. Manual options cannot be combined with `--case`. Layout/parser support
 is chosen by executable: `test_font_bitmap_gen_skribidi`,
 `test_font_bitmap_gen_plain`, or `test_font_bitmap_gen_skribidi_plain`.
-The CMake target runs all four (625 images) and then generates the report.
+The CMake target runs all four (641 images) and then generates the report.
 
 Rendered reference PNGs belong under
 `src/test/data/reference/<configuration>/`. They require visual

@@ -46,11 +46,14 @@ import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.pipeline.ExtenderUtil;
 import com.dynamo.bob.pipeline.GuiCustomTypeRegistry;
 import com.dynamo.bob.pipeline.GamepadBuilder;
+import com.dynamo.bob.pipeline.GameProjectBuilder;
+import com.dynamo.bob.pipeline.graph.BuildGraph;
 import com.dynamo.bob.pipeline.IShaderCompiler;
 import com.dynamo.bob.pipeline.ShaderCompilers;
 import com.dynamo.bob.pipeline.TextureGenerator;
 import com.dynamo.bob.plugin.IPlugin;
 import com.dynamo.bob.plugin.PluginScanner;
+import com.dynamo.bob.util.AppManifestMigration;
 import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.BobTempDirectory;
 import com.dynamo.bob.util.BuildInputDataCollector;
@@ -71,7 +74,6 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
@@ -99,6 +101,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
@@ -121,10 +124,14 @@ public class Project implements AutoCloseable {
     public final static String CACHE_DIR = ".internal/cache";
     public final static String PLUGINS_DIR = "./build/plugins";
     private static ClassLoaderScanner scanner = null;
+    // Compiler registries and parameter digests are shared within the JVM.
+    // Editor conversion must use the same gate as ordinary Bob builds.
+    private static final java.util.concurrent.locks.ReentrantLock buildLock = new java.util.concurrent.locks.ReentrantLock(true);
 
     private ExecutorService executor = Executors.newCachedThreadPool();
     private ResourceCache resourceCache = new ResourceCache();
     private IFileSystem fileSystem;
+    private GltfMountPoint gltfMountPoint;
     private final ProjectResourceWalker resourceWalker;
     private Map<String, Class<? extends Builder>> extToBuilder = new HashMap<String, Class<? extends Builder>>();
     private List<String> inputs = new ArrayList<String>();
@@ -138,6 +145,7 @@ public class Project implements AutoCloseable {
     private Map<String, String> options = new HashMap<String, String>();
     private List<URI> libUrls = new ArrayList<URI>();
     private List<String> propertyFiles = new ArrayList<>();
+    private final Map<String, String> projectRelativeSettingsPaths = new HashMap<>();
     private List<String> buildServerHeaders = new ArrayList<>();
     private List<String> engineBuildDirs = new ArrayList<>();
     private BobProjectProperties projectProperties;
@@ -353,7 +361,7 @@ public class Project implements AutoCloseable {
     public static Class<?> getClass(String className) {
         try {
             return Class.forName(className, true, scanner.getClassLoader());
-        } catch(ClassNotFoundException e) {
+        } catch (ClassNotFoundException e) {
             return null;
         }
     }
@@ -376,18 +384,17 @@ public class Project implements AutoCloseable {
             resEnum = Thread.currentThread().getContextClassLoader().getResources(JarFile.MANIFEST_NAME);
             while (resEnum.hasMoreElements()) {
                 try {
-                    URL url = (URL)resEnum.nextElement();
+                    URL url = (URL) resEnum.nextElement();
                     InputStream is = url.openStream();
                     if (is != null) {
                         Manifest manifest = new Manifest(is);
                         Attributes mainAttribs = manifest.getMainAttributes();
                         String value = mainAttribs.getValue(attribute);
-                        if(value != null) {
+                        if (value != null) {
                             return value;
                         }
                     }
-                }
-                catch (Exception e) {
+                } catch (Exception e) {
                     // Silently ignore wrong manifests on classpath?
                 }
             }
@@ -397,25 +404,30 @@ public class Project implements AutoCloseable {
         return null;
     }
 
+    // Builder and plugin discovery must exclude the same unavailable classes in Bob Light.
+    public static List<String> filterClassNames(Set<String> classNames) {
+        boolean is_bob_light = getManifestInfo("is-bob-light") != null;
+        return classNames.stream()
+                .filter(className ->
+                        // classes with static initializers we don't want to initialize on this stage
+                        !className.startsWith("com.dynamo.bob.pipeline.TexcLibrary")
+                        && !className.startsWith("com.dynamo.bob.pipeline.Shaderc")
+                        && !className.startsWith("com.dynamo.bob.pipeline.ModelImporter")
+                        && !className.startsWith("com.dynamo.bob.font.FontRenderer")
+                        && !className.startsWith("com.dynamo.bob.font.generated.")
+                        && !className.equals("com.dynamo.bob.util.LZ4")
+                        // namespaces we don't need to scan
+                        && !className.startsWith("com.dynamo.bob.pipeline.antlr")
+                        // classes we don't need to bob light
+                        && !(is_bob_light && className.startsWith("com.dynamo.bob.pipeline.ExtenderUtil"))
+                        && !(is_bob_light && className.startsWith("com.dynamo.bob.bundle.BundleHelper")))
+                .toList();
+    }
+
     @SuppressWarnings("unchecked")
     private void doScan(IClassScanner scanner, Set<String> classNames) {
         TimeProfiler.start("doScan");
-        boolean is_bob_light = getManifestInfo("is-bob-light") != null;
-        List<String> filteredClassNames = classNames.stream()
-                .filter(className ->
-                        // classes with static initializers we don't want to initialize on this stage
-                        !className.startsWith("com.dynamo.bob.pipeline.TexcLibrary") &&
-                        !className.startsWith("com.dynamo.bob.pipeline.Shaderc") &&
-                        !className.startsWith("com.dynamo.bob.pipeline.ModelImporter") &&
-                        !className.startsWith("com.dynamo.bob.font.FontRenderer") &&
-                        !className.startsWith("com.dynamo.bob.font.generated.") &&
-                        // namespaces we don't need to scan
-                        !className.startsWith("com.dynamo.bob.pipeline.antlr") &&
-                        // classes we don't need to bob light
-                        !(is_bob_light && className.startsWith("com.dynamo.bob.pipeline.ExtenderUtil")) &&
-                        !(is_bob_light && className.startsWith("com.dynamo.bob.bundle.BundleHelper")))
-                .toList();
-        for (String className : filteredClassNames) {
+        for (String className : filterClassNames(classNames)) {
             try {
                 TimeProfiler.start(className);
                 Class<?> klass = Class.forName(className, true, scanner.getClassLoader());
@@ -534,7 +546,7 @@ public class Project implements AutoCloseable {
      */
     public Task createTask(IResource inputResource, Class<? extends Builder> builderClass) throws CompileExceptionError {
         // It's possible to build the same resource using different builders
-        String key = inputResource.getPath()+" "+builderClass;
+        String key = inputResource.getPath() + " " + builderClass;
         if (!circularDependencyChecker.add(key)) {
             throw new CompileExceptionError(generateCircularDependencyErrorMessage(key), null);
         }
@@ -601,7 +613,7 @@ public class Project implements AutoCloseable {
             builder = new GamepadBuilder();
             builder.setProject(this);
             Task.TaskBuilder taskBuilder = Task.newBuilder(builder)
-                    .setName(builder.getParams().name());
+                        .setName(builder.getParams().name());
             if (gamepadDbInput != null) {
                 taskBuilder.addInput(gamepadDbInput);
             }
@@ -610,8 +622,8 @@ public class Project implements AutoCloseable {
             }
             IResource outputAnchor = gamepadsInput != null ? gamepadsInput : gamepadDbInput;
             task = taskBuilder
-                    .addOutput(outputAnchor.changeExt(builder.getParams().outExt()))
-                    .build();
+                        .addOutput(outputAnchor.changeExt(builder.getParams().outExt()))
+                        .build();
             if (task != null) {
                 TimeProfiler.addData("output", StringUtil.truncate(task.getOutputsString(), 1000));
                 TimeProfiler.addData("name", task.getName());
@@ -626,30 +638,66 @@ public class Project implements AutoCloseable {
         }
     }
 
+    private GameProjectBuilder gameProjectBuilder;
+
     private void createTasks() throws CompileExceptionError {
+        gameProjectBuilder = null;
         circularDependencyChecker = new LinkedHashSet<>();
         tasks = new HashMap<String, Task>();
-        if(this.inputs == null || this.inputs.isEmpty()) {
-            createTask(getGameProjectResource());
+        boolean defaultInputs = inputs == null || inputs.isEmpty();
+        if (!defaultInputs && hasOption("package")) {
+            throw new CompileExceptionError("--package cannot be combined with --build-input or --build-input-file");
         }
-        else {
-            for (String input : this.inputs) {
-                createTask(getResource(input));
+        for (String input : defaultInputs ? List.of("/game.project") : inputs) {
+            Task task = createTask(getResource(input));
+            if (task != null && task.getBuilder() instanceof GameProjectBuilder builder) {
+                gameProjectBuilder = builder;
             }
         }
+    }
+
+    /** Effective compiler options recorded with the graph, using the builders' existing signature declarations. */
+    public Map<String, String> getCompilationOptions() throws CompileExceptionError {
+        Map<String, String> result = new java.util.TreeMap<>();
+        for (Class<? extends Builder> builder : extToBuilder.values()) {
+            BuilderParams params = builder.getAnnotation(BuilderParams.class);
+            for (String name : params.paramsForSignature()) {
+                if (hasOption(name)) {
+                    result.put(name, option(name, ""));
+                }
+            }
+        }
+        result.put("platform", getPlatform().getPair());
+        result.put("architectures", option("architectures", ""));
+        result.put("variant", option("variant", Bob.VARIANT_RELEASE));
+        result.put("experimental-path-minification", Boolean.toString(hasOption("experimental-path-minification")));
+        return result;
     }
 
     private void logWarning(String fmt, Object... args) {
         System.err.printf((fmt) + "%n", args);
     }
+
     private void logInfo(String fmt, Object... args) {
         System.out.printf((fmt) + "%n", args);
     }
 
+    private volatile IProgress buildProgress;
+
+    public boolean isBuildCanceled() {
+        return buildProgress != null && buildProgress.isCanceled();
+    }
+
     public void createPublisher() throws CompileExceptionError {
-        boolean shouldPublish = this.option("liveupdate", "false").equals("true");
+        boolean shouldPublish = com.dynamo.bob.archive.packages.PackageBuilder.splitPackages(this)
+                && (!hasOption("package") || Arrays.stream(option("package", "").split(",")).anyMatch(name -> !name.equals("base")));
+        boolean manifestMode = !com.dynamo.bob.archive.packages.PackageBuilder.manifestPath(this).isEmpty();
         try {
             String settingsPath = this.getProjectProperties().getStringValue("liveupdate", "settings", "/liveupdate.settings"); // if no value set use old hardcoded path (backward compatability)
+            if (manifestMode) {
+                this.publisher = new NullPublisher(new PublisherSettings());
+                return;
+            }
             IResource publisherSettings = this.fileSystem.get(settingsPath);
             if (!publisherSettings.exists()) {
                 if (shouldPublish) {
@@ -687,7 +735,7 @@ public class Project implements AutoCloseable {
         ByteArrayInputStream is = new ByteArrayInputStream(data);
         try {
             properties.load(is, isMeta);
-        } catch(ParseException e) {
+        } catch (ParseException e) {
             throw new IOException("Could not parse: " + filepath);
         }
     }
@@ -702,7 +750,8 @@ public class Project implements AutoCloseable {
     // Loads the properties from a game project settings file
     // Also adds any properties specified with the "--settings" flag
     public static BobProjectProperties loadProperties(Project project, IResource projectFile, List<String> settingsFiles, boolean scanProjectPropertyFiles) throws IOException {
-        if (!projectFile.exists()) {
+        boolean hasProjectFile = projectFile.exists();
+        if (!hasProjectFile && settingsFiles.isEmpty()) {
             throw new IOException(String.format("Project file not found: %s", projectFile.getAbsPath()));
         }
 
@@ -717,8 +766,8 @@ public class Project implements AutoCloseable {
                 project.findResourcePaths("", resourcePaths);
                 String propertiesSuffix = "/" + BobProjectProperties.PROPERTIES_FILE;
                 for (String resourcePath : resourcePaths) {
-                    if (resourcePath.equals(BobProjectProperties.PROPERTIES_FILE) ||
-                            resourcePath.endsWith(propertiesSuffix)) {
+                    if (resourcePath.equals(BobProjectProperties.PROPERTIES_FILE)
+                            || resourcePath.endsWith(propertiesSuffix)) {
                         IResource resource = project.getResource(resourcePath);
                         if (resource.exists()) {
                             // resources from extensions in ZIP files can't be read as files, but getContent() works fine
@@ -730,11 +779,12 @@ public class Project implements AutoCloseable {
             // load property file from the project
             IResource gameProjectProperties = projectFile.getResource(BobProjectProperties.PROPERTIES_PROJECT_FILE);
             if (gameProjectProperties.exists()) {
-               loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
+                loadPropertiesFile(properties, gameProjectProperties.getAbsPath(), true);
             }
-            // load game.project file
-            Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
-        } catch(ParseException e) {
+            if (hasProjectFile) {
+                Project.loadPropertiesFile(properties, projectFile.getAbsPath(), false);
+            }
+        } catch (ParseException e) {
             throw new IOException("Could not parse: " + projectFile.getAbsPath());
         }
         // load settings file specified in `--settings` for bob.jar
@@ -747,7 +797,8 @@ public class Project implements AutoCloseable {
 
     public void loadProjectFile(boolean scanProjectPropertyFiles) throws IOException {
         IResource gameProject = getGameProjectResource();
-        if (gameProject.exists()) {
+        // Explicit build inputs can use --settings without a root game.project.
+        if (gameProject.exists() || (!inputs.isEmpty() && !propertyFiles.isEmpty())) {
             projectProperties = Project.loadProperties(this, gameProject, this.getPropertyFiles(), scanProjectPropertyFiles);
         }
     }
@@ -791,10 +842,8 @@ public class Project implements AutoCloseable {
                 Path settingsFile = path.normalize().toAbsolutePath();
                 Path relativePath = rootDir.relativize(settingsFile);
                 resources.add(fileSystem.get(relativePath.toString()));
-            }
-            else
-            {
-                resources.add(fileSystem.get(path.getFileName().toString()));
+            } else {
+                resources.add(fileSystem.get(projectRelativeSettingsPaths.getOrDefault(propertyFile, path.getFileName().toString())));
             }
         }
         return resources;
@@ -808,7 +857,17 @@ public class Project implements AutoCloseable {
      * @throws CompileExceptionError
      */
     public List<TaskResult> build(IProgress progress, String... commands) throws IOException, CompileExceptionError, MultipleCompileException {
+        boolean locked = false;
         try (progress) {
+            do {
+                BundleHelper.throwIfCanceled(progress);
+                locked = buildLock.tryLock(100, TimeUnit.MILLISECONDS);
+            } while (!locked);
+            BundleHelper.throwIfCanceled(progress);
+            buildProgress = progress;
+            if (gltfMountPoint != null) {
+                gltfMountPoint.beginBuild();
+            }
             if (Arrays.asList(commands).contains("bundle")) {
                 File bundleDir = getBundleOutputDirectory();
                 validateBundleOutputDirectory(bundleDir);
@@ -820,6 +879,12 @@ public class Project implements AutoCloseable {
             String title = projectProperties.getStringValue("project", "title");
             if (title != null && title.isEmpty()) {
                 throw new Exception("`project.title` in `game.project` must be non-empty.");
+            }
+            if (!projectProperties.getStringValue("archive", "manifest", "").isBlank()
+                    && !projectProperties.getStringValue("liveupdate", "settings", "").isBlank()
+                    && !projectProperties.isDefault("liveupdate", "settings")) {
+                throw new CompileExceptionError(getGameProjectResource(), 0,
+                        "archive.manifest and liveupdate.settings cannot both be set. Clear one of these settings in game.project.");
             }
             return doBuild(progress, commands);
         } catch (CompileExceptionError e) {
@@ -835,8 +900,19 @@ public class Project implements AutoCloseable {
         } catch (MultipleCompileException e) {
             // Pass on unmodified
             throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException("Build cancelled while waiting for another Bob build");
         } catch (Throwable e) {
             throw new CompileExceptionError(null, 0, e.getMessage(), e);
+        } finally {
+            if (locked) {
+                if (gltfMountPoint != null) {
+                    gltfMountPoint.endBuild();
+                }
+                buildProgress = null;
+                buildLock.unlock();
+            }
         }
     }
 
@@ -852,22 +928,22 @@ public class Project implements AutoCloseable {
         this.fileSystem.clearMountPoints();
         this.fileSystem.addMountPoint(new ClassLoaderMountPoint(this.fileSystem, "builtins/**", resourceScanner));
 
-        // This code is a quick way to allow for settings files from outside of a project
-        // Those settings files are required to be using absolute paths.
-        // Caveat is that we're mounting the folder, which may contain other files
-        // TODO: Add way to insert specific (or virtual) files into the file system
-        Set<String> mounts = new HashSet<>();
+        // External settings directories can supply manifests and other shared project resources.
+        Path projectRoot = new File(getRootDirectory()).getCanonicalFile().toPath();
+        Set<Path> settingsDirectories = new HashSet<>();
+        projectRelativeSettingsPaths.clear();
         for (String propertyFile : propertyFiles) {
-            Path path = Paths.get(propertyFile);
-            if (path.isAbsolute()) {
-                String normalizedRoot = path.getParent().normalize().toString();
-                // do not add the same mount twice if multiple settings are passed on commandline in same directory
-                if (!mounts.contains(normalizedRoot)) {
-                    DefaultFileSystem fs = new DefaultFileSystem();
-                    fs.setRootDirectory(normalizedRoot);
-                    this.fileSystem.addMountPoint(new FileSystemMountPoint(this.fileSystem, fs));
-                    mounts.add(normalizedRoot);
-                }
+            File settings = new File(propertyFile);
+            if (!settings.isAbsolute() || settings.getParentFile() == null) {
+                continue;
+            }
+            Path directory = settings.getParentFile().getCanonicalFile().toPath();
+            if (directory.startsWith(projectRoot)) {
+                projectRelativeSettingsPaths.put(propertyFile, projectRoot.relativize(directory.resolve(settings.getName())).toString());
+            } else if (settingsDirectories.add(directory)) {
+                DefaultFileSystem disk = new DefaultFileSystem();
+                disk.setRootDirectory(directory.toString());
+                fileSystem.addMountPoint(new FileSystemMountPoint(fileSystem, disk));
             }
         }
 
@@ -883,7 +959,8 @@ public class Project implements AutoCloseable {
             }
         }
 
-        this.fileSystem.addMountPoint(new GltfMountPoint(this.fileSystem));
+        gltfMountPoint = new GltfMountPoint(fileSystem);
+        fileSystem.addMountPoint(gltfMountPoint);
 
         var problematicResults = dependencies.stream().filter(x -> x.problem() != null).toList();
         if (!problematicResults.isEmpty()) {
@@ -924,11 +1001,11 @@ public class Project implements AutoCloseable {
             return inputs2.get(0);
         }
         IResource resource = getMatchingResourceByName(output, inputs1);
-        if(resource != null){
+        if (resource != null) {
             return resource;
         }
         resource = getMatchingResourceByName(output, inputs2);
-        if(resource != null){
+        if (resource != null) {
             return resource;
         }
         return inputs1.get(0);
@@ -999,16 +1076,39 @@ public class Project implements AutoCloseable {
     private void bundle(IProgress progress) throws IOException, CompileExceptionError {
         try (progress) {
             progress.message(IProgress.Message.Bundling.INSTANCE);
+            boolean includeBase = !hasOption("package") || Arrays.asList(option("package", "").split(",")).contains("base");
+            if (includeBase) {
+                com.dynamo.bob.archive.packages.PackageWriter.validateApplicationOutputs(this);
+            }
+            boolean includeArchive = BundleHelper.isArchiveIncluded(this);
+            byte[] minifiedPaths = null;
+            if (includeArchive) {
+                createPublisher();
+                BuildGraph graph = BuildGraph.load(this);
+                if (includeBase && ResourceUtil.isMinificationEnabled()) {
+                    IResource buildGraph = BuildGraph.resource(this);
+                    minifiedPaths = MinifyPathCollector.readAndValidate(getMinifiedPathsResource(), buildGraph);
+                    if (minifiedPaths == null) {
+                        minifiedPaths = MinifyPathCollector.toJson(graph.minifiedPaths(),
+                                Map.of(FilenameUtils.getName(buildGraph.getPath()), buildGraph.getContent()));
+                    }
+                }
+                graph.validateConfiguration(this);
+                outputs.clear();
+                outputs.putAll(graph.outputFlags(this));
+                if (!GameProjectBuilder.bundle(this, graph)) {
+                    return;
+                }
+            } else if (hasOption("package")
+                    && !new com.dynamo.bob.archive.packages.PackageBuilder(this).selectedPackages(this).contains("base")) {
+                return;
+            }
 
             Platform platform = getPlatform();
             IBundler bundler = createBundler(platform);
 
             File bundleDir = getBundleOutputDirectory();
             BundleHelper.throwIfCanceled(progress);
-            boolean includeArchive = BundleHelper.isArchiveIncluded(this);
-            byte[] minifiedPaths = includeArchive
-                    ? MinifyPathCollector.readAndValidate(getMinifiedPathsResource(), getMinifiedPathsBuildArtifacts())
-                    : null;
             bundleDir.mkdirs();
             bundler.bundleApplication(this, platform, bundleDir, progress);
             String defoldSdk = this.option("defoldsdk", EngineVersion.sha1);
@@ -1028,12 +1128,8 @@ public class Project implements AutoCloseable {
         return fileSystem.get(FilenameUtils.concat(buildDirectory, MinifyPathCollector.DATA_FILE_NAME));
     }
 
-    private IResource[] getMinifiedPathsBuildArtifacts() {
-        IResource gameProject = getGameProjectResource().disableMinifyPath();
-        return new IResource[] {gameProject.changeExt(".graph.json"), gameProject.changeExt(".dmanifest")};
-    }
-
-    private File getBundleOutputDirectory() throws CompileExceptionError {
+    /** Returns the application bundle root selected by the command line, or the build directory by default. */
+    public File getBundleOutputDirectory() throws CompileExceptionError {
         String bundleOutput = option("bundle-output", null);
         File bundleDir = null;
         if (bundleOutput != null) {
@@ -1118,14 +1214,11 @@ public class Project implements AutoCloseable {
         if (pair != null) {
             // backwards compatibility.
             // TODO: remove in some future update
-            if (pair.equals("x86_64-darwin"))
-            {
+            if (pair.equals("x86_64-darwin")) {
                 String deprecatedPair = pair;
                 pair = Platform.X86_64MacOS.getPair();
                 System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
-            }
-            else if (pair.equals("arm64-darwin"))
-            {
+            } else if (pair.equals("arm64-darwin")) {
                 String deprecatedPair = pair;
                 pair = Platform.Arm64Ios.getPair();
                 System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
@@ -1144,24 +1237,21 @@ public class Project implements AutoCloseable {
         Platform p = getPlatform();
         PlatformArchitectures platformArchs = p.getArchitectures();
         String[] platformStrings;
-        if (p == Platform.Arm64Ios || p == Platform.WasmWeb || p == Platform.WasmPthreadWeb || p == Platform.Armv7Android || p == Platform.Arm64Android)
-        {
+        if (p == Platform.Arm64Ios || p == Platform.WasmWeb || p == Platform.WasmPthreadWeb || p == Platform.Armv7Android || p == Platform.Arm64Android) {
             // Here we'll get a list of all associated architectures (armv7, arm64) and build them at the same time
             platformStrings = platformArchs.getArchitectures();
-        }
-        else
-        {
+        } else {
             platformStrings = new String[1];
             platformStrings[0] = p.getPair();
         }
         return platformStrings;
     }
 
-    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
         buildEnginePlatform(buildDir, cacheDir, appmanifestOptions, platform, Progress.discarding());
     }
 
-    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildEnginePlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
 
         // Get SHA1 and create log file
         final String sdkVersion = this.option("defoldsdk", EngineVersion.sha1);
@@ -1223,11 +1313,11 @@ public class Project implements AutoCloseable {
         }
     }
 
-    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform) throws IOException, CompileExceptionError, MultipleCompileException {
         buildLibraryPlatform(buildDir, cacheDir, appmanifestOptions, platform, Progress.discarding());
     }
 
-    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String,String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
+    public void buildLibraryPlatform(File buildDir, File cacheDir, Map<String, String> appmanifestOptions, Platform platform, IProgress progress) throws IOException, CompileExceptionError, MultipleCompileException {
 
         // Get SHA1 and create log file
         final String sdkVersion = this.option("defoldsdk", EngineVersion.sha1);
@@ -1297,7 +1387,7 @@ public class Project implements AutoCloseable {
         }
     }
 
-    public void buildEngine(IProgress progress, String[] architectures, Map<String,String> appmanifestOptions) throws CompileExceptionError, MultipleCompileException {
+    public void buildEngine(IProgress progress, String[] architectures, Map<String, String> appmanifestOptions) throws CompileExceptionError, MultipleCompileException {
         try (progress) {
             // Store the build one level above the content build since that folder gets removed during a distclean
             String internalDir = FilenameUtils.concat(rootDirectory, ".internal");
@@ -1496,18 +1586,17 @@ public class Project implements AutoCloseable {
 
             try {
                 buildEngine(progress, architectures, appmanifestOptions);
-            }
-            catch (Exception e) {
-                if ((e instanceof MultipleCompileException) ||
-                    (e instanceof CompileExceptionError)) {
+            } catch (Exception e) {
+                if ((e instanceof MultipleCompileException)
+                || (e instanceof CompileExceptionError)) {
                     remoteBuildFailed.set(true);
                 }
                 throw  e;
             }
 
             long tend = System.currentTimeMillis();
-            logger.info("Engine build took %f s", (tend-tstart)/1000.0);
-            return (Void)null;
+            logger.info("Engine build took %f s", (tend - tstart) / 1000.0);
+            return (Void) null;
         });
     }
 
@@ -1553,36 +1642,10 @@ public class Project implements AutoCloseable {
         }
     }
 
-    private static boolean usesGlesShaderLanguages(Platform platform) {
-        return platform.matchesOS(OS.OS_ID_ANDROID) ||
-               platform.matchesOS(OS.OS_ID_WEB) ||
-               platform.matchesOS(OS.OS_ID_IOS) ||
-               (platform.isLinux() && platform.getArch().equals("arm64"));
-    }
-
     private static boolean isDesktopOpenGLPlatform(Platform platform) {
-        return platform.isWindows() ||
-               platform.isMacOS() ||
-               (platform.isLinux() && !usesGlesShaderLanguages(platform));
-    }
-
-    private static LinkedHashSet<String> getDefaultShaderAdapters(Platform platform) {
-        LinkedHashSet<String> adapters = new LinkedHashSet<>();
-        if (platform.isMacOS() || platform == Platform.Arm64IosSim) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_METAL);
-        } else if (platform.matchesOS(OS.OS_ID_ANDROID)) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_VULKAN);
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_OPENGLES);
-        } else if (platform.matchesOS(OS.OS_ID_SWITCH)) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_VULKAN);
-        } else if (platform.matchesOS(OS.OS_ID_XBOX)) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_DX12);
-        } else if (usesGlesShaderLanguages(platform)) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_OPENGLES);
-        } else if (isDesktopOpenGLPlatform(platform)) {
-            adapters.add(ShaderCompilers.SHADER_ADAPTER_OPENGL);
-        }
-        return adapters;
+        return platform.isWindows()
+            || platform.isMacOS()
+            || (platform.isLinux() && !ShaderCompilers.usesGlesShaderLanguages(platform));
     }
 
     @SuppressWarnings("unchecked")
@@ -1618,7 +1681,9 @@ public class Project implements AutoCloseable {
             case "GraphicsAdapterOpenGLES":
                 return ShaderCompilers.SHADER_ADAPTER_OPENGLES;
             case "GraphicsAdapterOpenGL":
-                return usesGlesShaderLanguages(platform) ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
+                // Linux registers OpenGL and OpenGLES separately; excluding one must not exclude the other.
+                return !platform.isLinux() && ShaderCompilers.usesGlesShaderLanguages(platform)
+                    ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
             case "GraphicsAdapterMetal":
                 return ShaderCompilers.SHADER_ADAPTER_METAL;
             case "GraphicsAdapterWebGPU":
@@ -1636,8 +1701,14 @@ public class Project implements AutoCloseable {
         }
 
         switch (normalized) {
+            case "graphics":
+                // Match the library names in Extender's platform defaults.
+                if (platform.matchesOS(OS.OS_ID_WEB) || platform == Platform.Arm64Ios) {
+                    return ShaderCompilers.SHADER_ADAPTER_OPENGLES;
+                }
+                return isDesktopOpenGLPlatform(platform) ? ShaderCompilers.SHADER_ADAPTER_OPENGL : null;
             case "graphics_opengl":
-                return usesGlesShaderLanguages(platform) ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
+                return ShaderCompilers.usesGlesShaderLanguages(platform) ? ShaderCompilers.SHADER_ADAPTER_OPENGLES : ShaderCompilers.SHADER_ADAPTER_OPENGL;
             case "graphics_vulkan":
                 return ShaderCompilers.SHADER_ADAPTER_VULKAN;
             case "graphics_metal":
@@ -1666,7 +1737,7 @@ public class Project implements AutoCloseable {
     }
 
     public static String getShaderAdaptersOption(Platform platform, List<Map<String, Object>> platformsSettings) {
-        LinkedHashSet<String> adapters = getDefaultShaderAdapters(platform);
+        LinkedHashSet<String> adapters = new LinkedHashSet<>(ShaderCompilers.getDefaultShaderAdapters(platform));
         if (platform == Platform.Arm64IosSim) {
             return String.join(",", adapters);
         }
@@ -1674,6 +1745,21 @@ public class Project implements AutoCloseable {
         LinkedHashSet<String> adaptersToRemove = new LinkedHashSet<>();
         for (Map<String, Object> platformSettings : platformsSettings) {
             collectManifestShaderAdapters(platform, adaptersToAdd, adaptersToRemove, platformSettings);
+        }
+        if (platform == Platform.X86_64Win32) {
+            List<String> enabled = new ArrayList<>();
+            List<String> excluded = new ArrayList<>();
+            for (Map<String, Object> settings : platformsSettings) {
+                for (String key : List.of("libs", "engineLibs", "symbols")) {
+                    enabled.addAll(getManifestContextList(settings, key));
+                }
+                for (String key : List.of("excludeLibs", "excludeSymbols")) {
+                    excluded.addAll(getManifestContextList(settings, key));
+                }
+            }
+            if (AppManifestMigration.isLegacyWindowsVulkanSelection(enabled, excluded)) {
+                adaptersToRemove.add(ShaderCompilers.SHADER_ADAPTER_DX12);
+            }
         }
         adapters.addAll(adaptersToAdd);
         adapters.removeAll(adaptersToRemove);
@@ -1709,12 +1795,12 @@ public class Project implements AutoCloseable {
         }
         architectureSet.addAll(Arrays.asList(currentPlatform.getExtenderPaths()));
         List<Map<String, Object>> platformsSettings = new ArrayList<>();
-        for(String arch : architectureSet) {
+        for (String arch : architectureSet) {
             platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
         }
         this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
 
-        for(GameProjectBuildOption option:options) {
+        for (GameProjectBuildOption option : options) {
             this.setOption(option.outputOption, option.getValue(this));
         }
 
@@ -1873,48 +1959,6 @@ public class Project implements AutoCloseable {
 
     private List<TaskResult> createAndRunTasks(IProgress progress, AtomicBoolean remoteBuildFailed) throws IOException, CompileExceptionError {
         try (progress) {
-            // Do early test if report files are writable before we start building
-            boolean generateReport = this.hasOption("build-report-json") || this.hasOption("build-report-html");
-            FileWriter resourceReportJSONWriter = null;
-            FileWriter resourceReportHTMLWriter = null;
-            FileWriter excludedResourceReportJSONWriter = null;
-            FileWriter excludedResourceReportHTMLWriter = null;
-
-            if (this.hasOption("build-report-json")) {
-                String resourceReportJSONPath = this.option("build-report-json", "report.json");
-
-                File resourceReportJSONFile = new File(resourceReportJSONPath);
-                File resourceReportJSONFolder = resourceReportJSONFile.getParentFile();
-                if (resourceReportJSONFolder != null && !resourceReportJSONFolder.exists()) {
-                    boolean success = resourceReportJSONFolder.mkdirs();
-                    if (!success) {
-                        throw new IOException("Failed to create directories for path: " + resourceReportJSONFolder.getAbsolutePath());
-                    }
-                }
-                resourceReportJSONWriter = new FileWriter(resourceReportJSONFile);
-
-                String excludedResourceReportJSONName = "excluded_" + resourceReportJSONFile.getName();
-                File excludedResourceReportJSONFile = new File(resourceReportJSONFolder, excludedResourceReportJSONName);
-                excludedResourceReportJSONWriter = new FileWriter(excludedResourceReportJSONFile);
-            }
-            if (this.hasOption("build-report-html")) {
-                String resourceReportHTMLPath = this.option("build-report-html", "report.html");
-                File resourceReportHTMLFile = new File(resourceReportHTMLPath);
-                File parentDir = resourceReportHTMLFile.getParentFile();
-                if (parentDir != null && !parentDir.exists()) {
-                    boolean success = parentDir.mkdirs();
-                    if (!success) {
-                        throw new IOException("Failed to create directories for path: " + parentDir.getAbsolutePath());
-                    }
-                }
-                File resourceReportHTMLFolder = resourceReportHTMLFile.getParentFile();
-                resourceReportHTMLWriter = new FileWriter(resourceReportHTMLFile);
-
-                String excludedResourceReportHTMLName = "excluded_" + resourceReportHTMLFile.getName();
-                File excludedResourceReportHTMLFile = new File(resourceReportHTMLFolder, excludedResourceReportHTMLName);
-                excludedResourceReportHTMLWriter = new FileWriter(excludedResourceReportHTMLFile);
-            }
-
             var split = progress.split(3);
 
             try (var readTasksProgress = split.subtask()) {
@@ -1939,37 +1983,43 @@ public class Project implements AutoCloseable {
 
             BundleHelper.throwIfCanceled(progress, remoteBuildFailed);
 
-            // Generate and save build report
-            TimeProfiler.start("Generating build size report");
             try (var reportProgress = split.subtask()) {
-                if (generateReport && !anyFailing(result)) {
+                if ((hasOption("build-report-json") || hasOption("build-report-html")) && !anyFailing(result)) {
                     reportProgress.message(IProgress.Message.GeneratingReport.INSTANCE);
-                    ReportGenerator rg = new ReportGenerator(this);
-                    String resourceReportJSON = rg.generateResourceReportJSON();
-                    String excludedResourceReportJSON = rg.generateExcludedResourceReportJSON();
-
-                    // Save JSON report
-                    if (this.hasOption("build-report-json")) {
-                        resourceReportJSONWriter.write(resourceReportJSON);
-                        resourceReportJSONWriter.close();
-                        excludedResourceReportJSONWriter.write(excludedResourceReportJSON);
-                        excludedResourceReportJSONWriter.close();
-                    }
-
-                    // Save HTML report
-                    if (this.hasOption("build-report-html")) {
-                        String resourceReportHTML = rg.generateHTML(resourceReportJSON);
-                        String excludedResourceReportHTML = rg.generateHTML(excludedResourceReportJSON);
-                        resourceReportHTMLWriter.write(resourceReportHTML);
-                        resourceReportHTMLWriter.close();
-                        excludedResourceReportHTMLWriter.write(excludedResourceReportHTML);
-                        excludedResourceReportHTMLWriter.close();
+                    TimeProfiler.start("Generating build size report");
+                    try {
+                        generateBuildReports();
+                    } finally {
+                        TimeProfiler.stop();
                     }
                 }
             }
-            TimeProfiler.stop();
+
             return result;
         }
+    }
+
+    private void generateBuildReports() throws IOException {
+        ReportGenerator report = new ReportGenerator(this);
+        String resources = report.generateResourceReportJSON();
+        for (String format : List.of("json", "html")) {
+            String option = "build-report-" + format;
+            if (!hasOption(option)) continue;
+            Path destination = Path.of(option(option, "report." + format)).toAbsolutePath();
+            Files.createDirectories(destination.getParent());
+            Files.writeString(destination, format.equals("html") ? report.generateHTML(resources) : resources);
+        }
+        if (!com.dynamo.bob.archive.packages.PackageBuilder.manifestPath(this).isEmpty()) {
+            com.dynamo.bob.archive.packages.PackageArtifacts.recordReportOutputs(this, ReportGenerator.outputPaths(this));
+        }
+    }
+
+    private void generateBundleReport() throws IOException {
+        ReportGenerator report = new ReportGenerator(this, true);
+        Path destination = Path.of(option("bundle-report-html", "bundle-report.html")).toAbsolutePath();
+        Files.createDirectories(destination.getParent());
+        Files.writeString(destination, report.generateHTML(report.generateResourceReportJSON()));
+        com.dynamo.bob.archive.packages.PackageArtifacts.recordReportOutputs(this, List.of(destination, TimeProfiler.outputPath(destination)));
     }
 
     private void clean(IProgress progress, State state) {
@@ -2031,7 +2081,9 @@ public class Project implements AutoCloseable {
             BundleHelper.throwIfCanceled(progress);
 
             progress.message(IProgress.Message.Working.INSTANCE);
-            var split = progress.split(commands.length + 1L); // + 1 for reading classes
+            boolean generateBundleReport = hasOption("bundle-report-html")
+                    && BundleHelper.isArchiveIncluded(this) && Arrays.asList(commands).contains("bundle");
+            var split = progress.split(commands.length + 1L + (generateBundleReport ? 1L : 0L));
             // it should be done before scanJavaClasses to have updated options
             configurePreBuildProjectOptions();
             {
@@ -2141,8 +2193,8 @@ public class Project implements AutoCloseable {
                                         remoteBuildFuture.get();
                                     } catch (ExecutionException | InterruptedException e) {
                                         Throwable cause = e.getCause();
-                                        if ((cause instanceof MultipleCompileException) ||
-                                                (cause instanceof CompileExceptionError)) {
+                                        if ((cause instanceof MultipleCompileException)
+                                                || (cause instanceof CompileExceptionError)) {
                                             throw cause;
                                         } else {
                                             throw new CompileExceptionError(cause);
@@ -2154,14 +2206,16 @@ public class Project implements AutoCloseable {
                                 }
                             }
                             if (shouldBuildProject) {
-                                if (experimental_path_minification) {
-                                    // Partial builds may leave graph and manifest files from an earlier archive build.
-                                    IResource[] buildArtifacts = Arrays.stream(getMinifiedPathsBuildArtifacts())
-                                            .filter(resource -> outputs.containsKey(resource.getAbsPath()))
-                                            .toArray(IResource[]::new);
-                                    MinifyPathCollector.saveAsJson(getMinifiedPathsResource(), buildArtifacts);
-                                } else {
-                                    getMinifiedPathsResource().remove();
+                                IResource mapping = getMinifiedPathsResource();
+                                if (!experimental_path_minification) {
+                                    mapping.remove();
+                                }
+                                if (gameProjectBuilder != null) {
+                                    BundleHelper.throwIfCanceled(progress);
+                                    gameProjectBuilder.saveBuildGraph(experimental_path_minification ? mapping : null);
+                                } else if (experimental_path_minification) {
+                                    // A partial build has no graph to certify its new mappings.
+                                    mapping.setContent(MinifyPathCollector.toJson(ResourceUtil.snapshotMinifiedPaths(), Map.of()));
                                 }
                             }
                             break;
@@ -2183,7 +2237,19 @@ public class Project implements AutoCloseable {
                     }
                     TimeProfiler.stop();
                 }
+            }
 
+            if (generateBundleReport && !anyFailing(result)) {
+                try (var reportProgress = split.subtask()) {
+                    BundleHelper.throwIfCanceled(reportProgress);
+                    reportProgress.message(IProgress.Message.GeneratingReport.INSTANCE);
+                    TimeProfiler.start("Generating bundle size report");
+                    try {
+                        generateBundleReport();
+                    } finally {
+                        TimeProfiler.stop();
+                    }
+                }
             }
 
             for (IPlugin plugin : plugins) {
@@ -2209,11 +2275,15 @@ public class Project implements AutoCloseable {
             // to use all the cores just for texture generation
             TextureGenerator.maxThreads = getHalfThreads();
 
-            TaskBuilder taskBuilder = new TaskBuilder(getTasks(), this);
+            List<Task> selectedTasks = getTasks();
+            TaskBuilder taskBuilder = new TaskBuilder(selectedTasks, this);
 
-            // Collect declared flags before execution, including for skipped and cached tasks.
+            // Retain flags for earlier package builds and refresh declarations for every selected task, including cached ones.
             outputs.clear();
-            for (Task task : getTasks()) {
+            if (gameProjectBuilder != null) {
+                outputs.putAll(gameProjectBuilder.previousOutputFlags());
+            }
+            for (Task task : selectedTasks) {
                 List<IResource> taskOutputs = task.getOutputs();
                 for (int outputIndex = 0; outputIndex < taskOutputs.size(); ++outputIndex) {
                     IResource res = taskOutputs.get(outputIndex);
@@ -2351,7 +2421,7 @@ public class Project implements AutoCloseable {
         }
         if (mustExist) {
             if (resource == null) {
-                throw new IOException(String.format("Resource is null: %s.%s = '%s'", category, key, val==null?"null":val));
+                throw new IOException(String.format("Resource is null: %s.%s = '%s'", category, key, val == null ? "null" : val));
             }
             if (!resource.exists()) {
                 throw new IOException(String.format("Resource does not exist: %s.%s = '%s'", category, key, resource.getPath()));
@@ -2425,8 +2495,7 @@ public class Project implements AutoCloseable {
         int availableProcessors = Runtime.getRuntime().availableProcessors();
         if (availableProcessors > 4) {
             maxThreads = availableProcessors - 2;
-        }
-        else if (availableProcessors > 1) {
+        } else if (availableProcessors > 1) {
             maxThreads = availableProcessors - 1;
         }
         return maxThreads;
@@ -2445,4 +2514,8 @@ public class Project implements AutoCloseable {
         return Collections.unmodifiableList(new ArrayList(this.tasks.values()));
     }
 
+    /** Remove a redundant task during discovery, before task validation and execution. */
+    public void removeTask(Task task) {
+        tasks.values().remove(task);
+    }
 }

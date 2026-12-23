@@ -17,8 +17,10 @@ and upstream tests are disabled. `patch.cmake` makes upstream honor its SPIR-V
 option on Unix and fixes deallocation of variable-sized `CGFunctionInfo`,
 `AttributeSetImpl`, and `AttributeSetNode` objects. The latter pairs the raw
 allocation with explicit destruction and unsized deletion, avoiding ASAN's
-`new-delete-type-mismatch` error when DXC finishes compiling a shader. Version
-stamping uses the source archive's fixed version.
+`new-delete-type-mismatch` error when DXC finishes compiling a shader. On Unix,
+the patch also skips file cleanup registration for in-memory output so shader
+compilation preserves the JVM's signal handlers. See [DXC issue #8999](https://github.com/microsoft/DirectXShaderCompiler/issues/8999).
+Version stamping uses the source archive's fixed version.
 Windows uses the static CRT, matching the other Defold tools.
 
 Installed files under the SDK's `ext` directory:
@@ -68,7 +70,7 @@ Both packages target the repository's macOS minimum (currently 12.0).
 
 ### Linux packages
 
-Use the repository's Ubuntu 22.04 Dockerfile; see
+Use the repository's Ubuntu 24.04 Dockerfile; see
 [`scripts/docker/README.md`](../../scripts/docker/README.md) for background.
 From the repository root, build and load each architecture under a separate tag.
 Separate tags also support Docker installations whose image store cannot load
@@ -157,7 +159,7 @@ root-signature tests use Windows SDK validation and run on Windows.
 
 ## Linux compatibility
 
-Use the Ubuntu 22.04 baseline from the documented Docker image for both x86_64
+Use the Ubuntu 24.04 baseline from the documented Docker image for both x86_64
 and arm64. Build within a matching Linux architecture, either directly or in an
 emulated container. The source wrapper checks the build environment's OS and
 architecture to prevent installing a binary under the wrong platform name.

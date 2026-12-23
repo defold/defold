@@ -238,6 +238,12 @@ static int LuaCheckTable(lua_State* L) {
   return 0;
 }
 
+static int LuaCheckTableSize(lua_State* L)
+{
+    dmScript::CheckTableSize(L, 1);
+    return 0;
+}
+
 #define abs_index(L, i) ((i) > 0 || (i) <= LUA_REGISTRYINDEX ? (i) : \
              lua_gettop(L) + (i) + 1)
 
@@ -419,6 +425,34 @@ TEST_F(LuaTableTest, NestedTableSizeCheck)
     ASSERT_EQ(calculated_table_size, actual_table_size);
 }
 
+// Verifies that sizing and writing agree for mixed userdata and preserve every value on load.
+TEST_F(LuaTableTest, MixedUserdataSizeCheck)
+{
+    const int top = lua_gettop(L);
+    const char* source =
+        "return { vmath.vector3(1, 2, 3), vmath.vector4(4, 5, 6, 7), vmath.quat(1, 0, 0, 0), "
+        "vmath.matrix4_translation(vmath.vector3(1, 2, 3)), hash('id'), "
+        "msg.url(hash('collection'), hash('/path'), hash('component')) }";
+    ASSERT_EQ(0, luaL_dostring(L, source));
+    const int original = lua_gettop(L);
+    const uint32_t estimated = dmScript::CheckTableSize(L, original);
+    const uint32_t written = dmScript::CheckTable(L, g_Buf, sizeof(g_Buf), original);
+    ASSERT_EQ(estimated, written);
+
+    dmScript::PushTable(L, g_Buf, written);
+    const int decoded = lua_gettop(L);
+    for (int i = 1; i <= 6; ++i)
+    {
+        lua_rawgeti(L, original, i);
+        lua_rawgeti(L, decoded, i);
+        EXPECT_TRUE(lua_equal(L, -2, -1));
+        lua_pop(L, 2);
+    }
+
+    lua_pop(L, 2);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
 TEST_F(LuaTableTest, KeyTypesTableSizeCheck)
 {
     // create table
@@ -449,6 +483,604 @@ TEST_F(LuaTableTest, KeyTypesTableSizeCheck)
     lua_pop(L, 1);
 
     ASSERT_EQ(calculated_table_size, actual_table_size);
+}
+
+// Both serialization passes must preserve the value above a relative table index during recursion.
+TEST_F(LuaTableTest, NestedHashKeyAtRelativeIndex)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local id = hash('outer')\n"
+                               "return {[id] = {value = 42}}, function(t) assert(t[id].value == 42) end"));
+    const uint32_t estimated = dmScript::CheckTableSize(L, -2);
+    const uint32_t written = dmScript::CheckTable(L, g_Buf, sizeof(g_Buf), -2);
+    ASSERT_EQ(estimated, written);
+    ASSERT_EQ(top + 2, lua_gettop(L));
+    dmScript::PushTable(L, g_Buf, written);
+    ASSERT_EQ(0, lua_pcall(L, 1, 0, 0));
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// sys.serialize must report an invalid root argument.
+TEST_F(LuaTableTest, SerializeRequiresTable)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local ok, err = pcall(sys.serialize, 123)\n"
+                          "assert(not ok and err:find('table expected, got number', 1, true))"));
+}
+
+// A bounded write must fit every supported type at its encoded size and stop safely at smaller capacities.
+TEST_F(LuaTableTest, TryWriteTableUsesExactCapacity)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "return {false, 0.5, 'abc', vmath.vector3(), vmath.vector4(), vmath.quat(), "
+                               "vmath.matrix4(), hash('id'), msg.url(hash('collection'), hash('/path'), hash('component')), "
+                               "label = 'value', [hash('key')] = {}}"));
+    char DM_ALIGNED(16) expected[512];
+    char DM_ALIGNED(16) buffer[sizeof(expected)];
+    const uint32_t size = dmScript::CheckTable(L, expected, sizeof(expected), -1);
+    for (uint32_t capacity = 0; capacity < size; ++capacity)
+    {
+        memset(buffer, 0x5a, sizeof(buffer));
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false, 0, 0));
+        ASSERT_EQ(0x5a, buffer[capacity]);
+        ASSERT_EQ(top + 1, lua_gettop(L));
+
+        uint32_t required = 0;
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -1, false, &required, 0));
+        ASSERT_EQ(size, required);
+        ASSERT_EQ(0x5a, buffer[capacity]);
+        ASSERT_EQ(top + 1, lua_gettop(L));
+    }
+
+    ASSERT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1, false, 0, 0));
+    ASSERT_EQ(0, memcmp(expected, buffer, size));
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Measure from a partly written nested value without losing later siblings or a relative index.
+TEST_F(LuaTableTest, SerializeMeasuresUnfinishedEntries)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local t = {}\n"
+                               "for i = 1, 255 do t[i] = i end\n"
+                               "t[256], t[257] = {false, {1, 'tail', 2}}, vmath.vector3(1, 2, 3)\n"
+                               "return t, 'keep'"));
+    const uint32_t size = dmScript::CheckTableSize(L, -2);
+    char DM_ALIGNED(16) buffer[dmScript::SERIALIZE_SCRATCH_SIZE + 128];
+    ASSERT_LT(size, sizeof(buffer));
+    for (uint32_t capacity = dmScript::SERIALIZE_SCRATCH_SIZE - 16; capacity < size; ++capacity)
+    {
+        uint32_t required = 0;
+        ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, capacity, -2, false, &required, 0));
+        ASSERT_EQ(size, required);
+        ASSERT_EQ(top + 2, lua_gettop(L));
+        ASSERT_STREQ("keep", lua_tostring(L, -1));
+    }
+
+    lua_pop(L, 2);
+}
+
+// Verify that nested tables use the full sys.serialize scratch buffer and unwind when one byte over.
+TEST_F(LuaTableTest, SerializeAcrossBufferBoundary)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local overhead = #sys.serialize({{''}})\n"
+                               "return function(size)\n"
+                               "  local value = string.rep('x', size - overhead)\n"
+                               "  local t = {{value}}\n"
+                               "  local bytes = sys.serialize(t)\n"
+                               "  assert(#bytes == size and sys.deserialize(bytes)[1][1] == value)\n"
+                               "  return t, bytes\n"
+                               "end"));
+    const int make_table = lua_gettop(L);
+    char DM_ALIGNED(16) scratch[dmScript::SERIALIZE_SCRATCH_SIZE];
+    const uint32_t capacity = sizeof(scratch);
+    for (uint32_t size = capacity - 1; size <= capacity + 1; ++size)
+    {
+        lua_pushvalue(L, make_table);
+        lua_pushinteger(L, size);
+        ASSERT_EQ(0, lua_pcall(L, 1, 2, 0));
+
+        // Keep the serialized string above the table while the bounded writer walks the child.
+        const char* bytes = lua_tostring(L, -1);
+        const uint32_t used = dmScript::TryWriteTable(L, scratch, capacity, -2, false, 0, 0);
+        ASSERT_EQ(size <= capacity ? size : 0U, used);
+        ASSERT_EQ(make_table + 2, lua_gettop(L));
+        ASSERT_TRUE(bytes == lua_tostring(L, -1));
+        if (used)
+        {
+            ASSERT_EQ(0, memcmp(bytes, scratch, used));
+        }
+
+        lua_pop(L, 2);
+    }
+
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Large nested tables must round-trip around the former 512 KiB limit and still validate later siblings.
+TEST_F(LuaTableTest, SerializeLargeNestedTables)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local size = 512 * 1024\n"
+                          "local overhead = #sys.serialize({{''}})\n"
+                          "for delta = -1, 1 do\n"
+                          "  local value = string.rep('x', size - overhead + delta)\n"
+                          "  local bytes = sys.serialize({{value}})\n"
+                          "  assert(#bytes == size + delta and sys.deserialize(bytes)[1][1] == value)\n"
+                          "end\n"
+                          "local nested = {{}, hash('tail')}\n"
+                          "for i = 1, 512 do nested[1][i] = i end\n"
+                          "local copy = sys.deserialize(sys.serialize(nested))\n"
+                          "assert(copy[2] == nested[2] and #copy[1] == 512)\n"
+                          "for i = 1, 512 do assert(copy[1][i] == i) end\n"
+                          "local invalid = {{string.rep('x', size)}, function() end}\n"
+                          "local ok, err = pcall(sys.serialize, invalid)\n"
+                          "assert(not ok and err:find('unsupported value type', 1, true))\n"
+                          "assert(sys.deserialize(sys.serialize({42}))[1] == 42)"));
+}
+
+static void CheckSerializeBufferReuse(lua_State* L, const char* script, uint32_t appends, uint32_t max_allocations)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L, script));
+    const int append = lua_gettop(L);
+    ASSERT_TRUE(lua_getupvalue(L, append - 1, 1) != 0);
+    const int cache = lua_gettop(L);
+    uint32_t allocations = 0;
+    lua_pushnil(L);
+    for (uint32_t i = 0; i < appends; ++i)
+    {
+        lua_pushvalue(L, append);
+        ASSERT_EQ(0, lua_pcall(L, 0, 0, 0));
+        lua_rawgeti(L, cache, 1);
+        ASSERT_TRUE(lua_isuserdata(L, -1));
+        if (!lua_rawequal(L, -1, -2))
+        {
+            ++allocations;
+        }
+
+        // Pin the weakly cached buffer until the next call so collection cannot affect the count.
+        lua_remove(L, -2);
+    }
+
+    EXPECT_LE(allocations, max_allocations);
+    lua_settop(L, top);
+}
+
+// A Lua error while sizing or writing must leave the native buffer available to the next call.
+TEST_F(LuaTableTest, SerializeReusesBufferAfterError)
+{
+    lua_gc(L, LUA_GCSTOP, 0);
+    CheckSerializeBufferReuse(L,
+                              "local value = string.rep('x', 513 * 1024)\n"
+                              "local valid, invalid = {value}, {value, function() end}\n"
+                              "return sys.serialize, function()\n"
+                              "  local ok, err = pcall(sys.serialize, invalid)\n"
+                              "  assert(not ok and err:find('unsupported value type', 1, true))\n"
+                              "  assert(sys.deserialize(sys.serialize(valid))[1] == value)\n"
+                              "end", 3U, 1U);
+    lua_gc(L, LUA_GCRESTART, 0);
+}
+
+// Small appends to a large table must not allocate a new serialization buffer on every call.
+TEST_F(LuaTableTest, SerializeGrowingTableReusesBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 8192)}\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = #t\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 32U, 2U);
+}
+
+// A 64 KiB string plus its key and type tags used to exceed the growth limit on every append.
+TEST_F(LuaTableTest, SerializeLargeAppendsReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 64 * 1024)\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 32U, 8U);
+}
+
+// Appends larger than the normal growth step must leave room for the next chunk and its metadata.
+TEST_F(LuaTableTest, SerializeAppendsBeyondGrowthLimitReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 512 * 1024)\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  return sys.serialize(t)\n"
+                              "end", 10U, 6U);
+}
+
+// Serializing a smaller table between large appends must preserve the buffer's growth history.
+TEST_F(LuaTableTest, SerializeInterleavedAppendsReuseBuffer)
+{
+    CheckSerializeBufferReuse(L,
+                              "local t = {string.rep('x', 256 * 1024)}\n"
+                              "local chunk = string.rep('y', 512 * 1024)\n"
+                              "local other = {string.rep('s', 8192)}\n"
+                              "return sys.serialize, function()\n"
+                              "  t[#t + 1] = chunk\n"
+                              "  sys.serialize(t)\n"
+                              "  return sys.serialize(other)\n"
+                              "end", 10U, 6U);
+}
+
+// A predicted overflow must keep the numeric prefix and skip the large copy only when the table will not fit.
+TEST_F(LuaTableTest, SerializeDefersOnlyLargeStrings)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local t = {}\n"
+                               "for i = 1, 512 do t[i] = i end\n"
+                               "return t"));
+    char DM_ALIGNED(16) buffer[4 * dmScript::SERIALIZE_SCRATCH_SIZE];
+    const uint32_t prefix = dmScript::CheckTableSize(L, -1);
+    ASSERT_GT(prefix, dmScript::SERIALIZE_SCRATCH_SIZE);
+    uint32_t required = 0;
+    ASSERT_EQ(prefix, dmScript::TryWriteTable(L, buffer, sizeof(buffer), -1, true, &required, 0));
+
+    ASSERT_EQ(0, luaL_loadstring(L, "return {string.rep('x', ...)}"));
+    lua_pushinteger(L, dmScript::SERIALIZE_SCRATCH_SIZE);
+    ASSERT_EQ(0, lua_pcall(L, 1, 1, 0));
+    lua_rawseti(L, -2, 513);
+    const uint32_t size = dmScript::CheckTableSize(L, -1);
+    ASSERT_LE(size, sizeof(buffer));
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -1, true, &required, 0));
+    ASSERT_EQ(size, required);
+    ASSERT_EQ(0, buffer[size - 1]);
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -1, true, &required, 0));
+    EXPECT_EQ('x', buffer[size - 1]);
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+}
+
+// Deferring a nested string key must preserve the header version, entry count and alignment of later values.
+TEST_F(LuaTableTest, SerializeDeferredStringKey)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local key = string.rep('k', ...)\n"
+                                 "return {{[hash('id')] = 7}, {false, {[key] = key}}, 3.5, vmath.vector3()}, 'keep'"));
+    lua_pushinteger(L, dmScript::SERIALIZE_SCRATCH_SIZE);
+    ASSERT_EQ(0, lua_pcall(L, 1, 2, 0));
+    char DM_ALIGNED(16) expected[2 * dmScript::SERIALIZE_SCRATCH_SIZE + 256];
+    char DM_ALIGNED(16) buffer[sizeof(expected)];
+    const uint32_t size = dmScript::CheckTable(L, expected, sizeof(expected), -2);
+    uint32_t required = 0;
+    memset(buffer, 0, sizeof(buffer));
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -2, true, &required, 0));
+    ASSERT_EQ(size, required);
+    ASSERT_EQ(0, buffer[dmScript::SERIALIZE_SCRATCH_SIZE]);
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -2, true, &required, 0));
+    EXPECT_EQ(0, memcmp(expected, buffer, size));
+    ASSERT_EQ(top + 2, lua_gettop(L));
+    ASSERT_STREQ("keep", lua_tostring(L, -1));
+    lua_pop(L, 2);
+}
+
+// A deferred string in a child must not force a second sizing pass over the already written array.
+TEST_F(LuaTableTest, SerializeNestedArrayWithLargeStrings)
+{
+    const int top = lua_gettop(L);
+    const uint32_t chunk_size = dmScript::SERIALIZE_SCRATCH_SIZE;
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local child = {}\n"
+                                 "for i = 1, 256 do child[i] = i end\n"
+                                 "child[257] = string.rep('x', ...)\n"
+                                 "local key = string.rep('y', ...)\n"
+                                 "return {{items = child}, {[key] = 'end'}, 1.5}, 'keep'"));
+    lua_pushinteger(L, chunk_size);
+    ASSERT_EQ(0, lua_pcall(L, 1, 2, 0));
+    char DM_ALIGNED(16) expected[4 * chunk_size];
+    char DM_ALIGNED(16) buffer[sizeof(expected)];
+    const uint32_t size = dmScript::CheckTable(L, expected, sizeof(expected), -2);
+
+    // The scratch buffer fills inside the numeric array. Count the remaining
+    // child values and the siblings without disturbing the caller's stack.
+    uint32_t required = 0;
+    ASSERT_EQ(0U, dmScript::TryWriteTable(L, buffer, chunk_size, -2, false, &required, 0));
+    ASSERT_EQ(size, required);
+    ASSERT_EQ(top + 2, lua_gettop(L));
+
+    required = 0;
+    EXPECT_EQ(size, dmScript::TryWriteTable(L, buffer, size, -2, true, &required, 0));
+    EXPECT_EQ(0U, required);
+    EXPECT_EQ(0, memcmp(expected, buffer, size));
+    EXPECT_EQ(top + 2, lua_gettop(L));
+    EXPECT_STREQ("keep", lua_tostring(L, -1));
+
+    // The final number no longer fits. Neither string should have been copied.
+    memset(buffer, 0, sizeof(buffer));
+    EXPECT_EQ(0U, dmScript::TryWriteTable(L, buffer, size - 1, -2, true, &required, 0));
+    EXPECT_EQ(size, required);
+    const uint32_t value_offset = chunk_size + chunk_size / 2;
+    const uint32_t key_offset = value_offset + chunk_size;
+    ASSERT_EQ('x', expected[value_offset]);
+    ASSERT_EQ('y', expected[key_offset]);
+    EXPECT_EQ(0, buffer[value_offset]);
+    EXPECT_EQ(0, buffer[key_offset]);
+    EXPECT_EQ(top + 2, lua_gettop(L));
+    EXPECT_STREQ("keep", lua_tostring(L, -1));
+    lua_pop(L, 2);
+}
+
+// Predictable growth must skip the partial write into the buffer that will be replaced.
+TEST_F(LuaTableTest, SerializePredictedGrowthSkipsPartialWrite)
+{
+    const int top = lua_gettop(L);
+    const int table_count = 5;
+    const size_t chunk_size = 2 * dmScript::SERIALIZE_SCRATCH_SIZE;
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local size = ...\n"
+                                 "local x = string.rep('x', size)\n"
+                                 "local y = string.rep('y', size)\n"
+                                 "local pair = {x, x}\n"
+                                 "return sys.serialize, {x}, pair, pair, {x}, {y, y, y}"));
+    lua_pushinteger(L, chunk_size);
+    ASSERT_EQ(0, lua_pcall(L, 1, table_count + 1, 0));
+    const int serialize = top + 1;
+    ASSERT_TRUE(lua_getupvalue(L, serialize, 1) != 0);
+    const int cache = lua_gettop(L);
+
+    // The first two calls establish a one-chunk increase. Repeating the second
+    // save and writing a smaller table must both preserve that prediction.
+    // Pin the buffers so we can inspect them after the final append.
+    for (int i = 1; i <= table_count; ++i)
+    {
+        lua_pushvalue(L, serialize);
+        lua_pushvalue(L, serialize + i);
+        ASSERT_EQ(0, lua_pcall(L, 1, 0, 0));
+        lua_rawgeti(L, cache, 1);
+        ASSERT_TRUE(lua_isuserdata(L, -1));
+        ASSERT_GT(lua_objlen(L, -1), chunk_size);
+    }
+
+    // A failed probe would overwrite the old buffer with 'y' before running out of space.
+    const char* previous = (const char*)lua_touserdata(L, -2);
+    const char* current = (const char*)lua_touserdata(L, -1);
+    EXPECT_EQ('x', previous[chunk_size / 2]);
+    EXPECT_EQ('y', current[chunk_size / 2]);
+    lua_settop(L, top);
+}
+
+// A predicted overflow must still reuse the cached buffer when the next table shrinks.
+TEST_F(LuaTableTest, SerializeShrinkingTableAfterLargeAppend)
+{
+    CheckSerializeBufferReuse(L,
+                              "local chunk = string.rep('x', 8192)\n"
+                              "local t = {chunk}\n"
+                              "local i = 0\n"
+                              "return sys.serialize, function()\n"
+                              "  i = i + 1\n"
+                              "  t[2] = i % 2 == 0 and chunk or nil\n"
+                              "  local copy = sys.deserialize(sys.serialize(t))\n"
+                              "  assert(copy[1] == chunk and copy[2] == t[2])\n"
+                              "end", 4U, 2U);
+}
+
+// Growing across the inline storage limit must release each workspace exactly once.
+TEST_F(LuaTableTest, SerializeAcrossLargeBufferBoundary)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local overhead = #sys.serialize({''})\n"
+                          "local limit = 512 * 1024\n"
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('stop')\n"
+                          "for _, size in ipairs({limit, limit + 1, limit + 64, 2 * limit, 8192}) do\n"
+                          "  local value = string.rep('x', size - overhead - 2) .. '\\0y'\n"
+                          "  local bytes = sys.serialize({value})\n"
+                          "  assert(#bytes == size and sys.deserialize(bytes)[1] == value)\n"
+                          "end\n"
+                          "collectgarbage('restart')\n"
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('collect')"));
+}
+
+// Measuring unfinished entries and deferring strings must fit in the stack space for one traversal.
+TEST_F(LuaTableTest, SerializeNestedTableWithLimitedStack)
+{
+    const int top = lua_gettop(L);
+    ASSERT_EQ(0, luaL_dostring(L,
+                               "local t = {string.rep('x', 4096)}\n"
+                               "for i = 1, 16 do t = {t} end\n"
+                               "return sys.serialize(t), sys.serialize, t"));
+
+    // Keep the expected string on the stack but collect the weakly cached buffer to force sizing.
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCSTOP, 0);
+
+    // Each level needs two slots. Leave room for one traversal and the Lua API calls it makes.
+    const int nargs = LUAI_MAXCSTACK - LUA_MINSTACK - 48;
+    ASSERT_TRUE(lua_checkstack(L, nargs + 1));
+    for (int i = 0; i < 2; ++i)
+    {
+        if (i == 1)
+        {
+            // A large save makes the next call defer copying the nested string.
+            ASSERT_EQ(0, luaL_dostring(L, "sys.serialize({string.rep('x', 513 * 1024)})"));
+        }
+
+        lua_pushvalue(L, -2);
+        lua_pushvalue(L, -2);
+        lua_settop(L, lua_gettop(L) + nargs - 1);
+        EXPECT_EQ(0, lua_pcall(L, nargs, 1, 0));
+        EXPECT_TRUE(lua_rawequal(L, -1, top + 1));
+        lua_pop(L, 1);
+    }
+
+    lua_gc(L, LUA_GCRESTART, 0);
+    lua_settop(L, top);
+}
+
+// Serializing during a load must preserve the bytes the file reader still owns.
+TEST_F(LuaTableTest, SerializePreservesSaveLoadBuffer)
+{
+    const char pending[] = "save data still being read";
+    char* buffer = dmScript::Sys_SetupTableSerializationBuffer(sizeof(pending));
+    ASSERT_NE((char*)0, buffer);
+    memcpy(buffer, pending, sizeof(pending));
+    EXPECT_TRUE(RunString(L,
+                          "for _, size in ipairs({1, 8192, 513 * 1024}) do\n"
+                          "  local value = string.rep('x', size)\n"
+                          "  local bytes = sys.serialize({value})\n"
+                          "  assert(sys.deserialize(bytes)[1] == value)\n"
+                          "end"));
+    EXPECT_EQ(0, memcmp(pending, buffer, sizeof(pending)));
+    dmScript::Sys_FreeTableSerializationBuffer(buffer);
+}
+
+struct SerializeOnCloseResult
+{
+    bool m_RoundTrip;
+    bool m_Cached;
+};
+
+static int RecordSerializeOnClose(lua_State* L)
+{
+    SerializeOnCloseResult* result = (SerializeOnCloseResult*)lua_touserdata(L, lua_upvalueindex(1));
+    if (!lua_getupvalue(L, 1, 1))
+    {
+        return luaL_error(L, "Missing serializer cache");
+    }
+
+    lua_rawgeti(L, -1, 1);
+    result->m_RoundTrip = lua_toboolean(L, 2);
+    result->m_Cached = lua_isuserdata(L, -1);
+    lua_pop(L, 2);
+    return 0;
+}
+
+static void CheckSerializeOnClose(bool warm)
+{
+    dmScript::ContextParams params = {};
+    dmScript::HContext context = dmScript::NewContext(params);
+    dmScript::Initialize(context);
+    lua_State* L = dmScript::GetLuaState(context);
+    SerializeOnCloseResult result = {};
+    ASSERT_EQ(0, luaL_loadstring(L,
+                                 "local record, warm = ...\n"
+                                 "collectgarbage('stop')\n"
+                                 "local serialize, deserialize = sys.serialize, sys.deserialize\n"
+                                 "local t = {string.rep('x', 513 * 1024)}\n"
+                                 "on_close = newproxy(true)\n"
+                                 "getmetatable(on_close).__gc = function()\n"
+                                 "  local copy = deserialize(serialize(t))\n"
+                                 "  record(serialize, copy[1] == t[1])\n"
+                                 "end\n"
+                                 "if warm then\n"
+                                 "  serialize(t)\n"
+                                 "  serialize(t)\n"
+                                 "end"));
+    lua_pushlightuserdata(L, &result);
+    lua_pushcclosure(L, RecordSerializeOnClose, 1);
+    lua_pushboolean(L, warm);
+    ASSERT_EQ(0, lua_pcall(L, 2, 0, 0));
+    dmScript::Finalize(context);
+    dmScript::DeleteContext(context);
+    EXPECT_TRUE(result.m_RoundTrip);
+    EXPECT_FALSE(result.m_Cached);
+}
+
+// Lua 5.1 has already queued its finalizers at close, so a new native buffer would never be released.
+TEST(LuaTableCloseTest, SerializeFirstLargeTable)
+{
+    CheckSerializeOnClose(false);
+}
+
+// The buffer created after the proxy can finalize first, leaving a zero-capacity handle in the cache.
+TEST(LuaTableCloseTest, SerializeAfterBufferFinalized)
+{
+    CheckSerializeOnClose(true);
+}
+
+// A finalizer running during the result copy must not overwrite the outer call's cached bytes.
+TEST_F(LuaTableTest, SerializeFromFinalizerPreservesResult)
+{
+    ASSERT_TRUE(RunString(L,
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('stop')\n"
+                          "local outer = {string.rep('x', 8192)}\n"
+                          "local inner = {string.rep('y', 8192)}\n"
+                          "sys.serialize(inner)\n"
+                          "local proxy, nested = newproxy(true)\n"
+                          "getmetatable(proxy).__gc = function() nested = sys.serialize(inner) end\n"
+                          "proxy = nil\n"
+                          "collectgarbage('setstepmul', 100000)\n"
+                          "collectgarbage('restart')\n"
+                          "local bytes = sys.serialize(outer)\n"
+                          "assert(nested and sys.deserialize(nested)[1] == inner[1])\n"
+                          "assert(sys.deserialize(bytes)[1] == outer[1])"));
+}
+
+// Growth beyond the first buffer's alignment padding must force sys.serialize to allocate and retry.
+TEST_F(LuaTableTest, SerializeTableGrownByFinalizer)
+{
+    ASSERT_TRUE(RunString(L,
+                          "collectgarbage('collect')\n"
+                          "collectgarbage('stop')\n"
+                          "local payload = string.rep('x', 5000)\n"
+                          "local extra = string.rep('y', 64)\n"
+                          "local t = {payload}\n"
+                          "local proxy = newproxy(true)\n"
+                          "getmetatable(proxy).__gc = function() t[2] = extra end\n"
+                          "proxy = nil\n"
+                          "collectgarbage('setstepmul', 100000)\n"
+                          "collectgarbage('restart')\n"
+                          "local bytes = sys.serialize(t)\n"
+                          "assert(t[2] == extra)\n"
+                          "local copy = sys.deserialize(bytes)\n"
+                          "assert(copy[1] == payload and copy[2] == extra)"));
+}
+
+// Padding in serialized numbers and userdata must be independent of prior buffer contents.
+TEST_F(LuaTableTest, SerializeInitializesPadding)
+{
+    char DM_ALIGNED(16) first[128];
+    char DM_ALIGNED(16) second[128];
+    memset(first, 0, sizeof(first));
+    memset(second, 0xff, sizeof(second));
+    ASSERT_EQ(0, luaL_dostring(L, "return {1, vmath.vector3(2, 3, 4)}"));
+    uint32_t size = dmScript::CheckTable(L, first, sizeof(first), -1);
+    ASSERT_EQ(size, dmScript::CheckTable(L, second, sizeof(second), -1));
+    EXPECT_EQ(0, memcmp(first, second, size));
+    lua_pop(L, 1);
+}
+
+// Sizing and independently writing a table must both reject userdata keys of another type.
+TEST_F(LuaTableTest, RejectNonHashUserdataKey)
+{
+    ASSERT_EQ(0, luaL_dostring(L, "return {[hash('valid')] = 1, [vmath.vector3()] = 2}"));
+    lua_pushcfunction(L, LuaCheckTableSize);
+    lua_pushvalue(L, -2);
+    ASSERT_EQ(LUA_ERRRUN, lua_pcall(L, 1, 0, 0));
+    ASSERT_STREQ("keys in table must be of type number, string or hash (found userdata)", lua_tostring(L, -1));
+    lua_pop(L, 1);
+    ASSERT_EQ(LUA_ERRRUN, PCallCheckTable(L, g_Buf, sizeof(g_Buf), -1, false));
+    lua_pop(L, 1);
+}
+
+// A child reached through two different branches must serialize at both locations.
+TEST_F(LuaTableTest, SharedChildTable)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local child = {value = 42}\n"
+                          "local copy = sys.deserialize(sys.serialize({left = {child}, right = {child}}))\n"
+                          "assert(copy.left[1].value == 42 and copy.right[1].value == 42)"));
 }
 
 static int g_CustomPanicFunctionCalled = 0;
@@ -1002,6 +1634,22 @@ TEST_F(LuaTableTest, MixedKeys)
     lua_pop(L, 1);
 }
 
+// Decode on a fresh coroutine so the reader has to grow its own Lua stack.
+TEST_F(LuaTableTest, DeserializeNestedTableOnFreshStack)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local value = 'leaf'\n"
+                          "for i = 1, 64 do value = {child = value, level = i} end\n"
+                          "local bytes = sys.serialize(value)\n"
+                          "local read = coroutine.wrap(function() return sys.deserialize(bytes) end)\n"
+                          "local copy = read()\n"
+                          "for i = 64, 1, -1 do\n"
+                          "  assert(copy.level == i)\n"
+                          "  copy = copy.child\n"
+                          "end\n"
+                          "assert(copy == 'leaf')"));
+}
+
 static int ParseTruncatedTable(lua_State* L)
 {
     size_t buffer_len = 0;
@@ -1009,6 +1657,145 @@ static int ParseTruncatedTable(lua_State* L)
     int buffer_size = luaL_checknumber(L, -1);
     dmScript::PushTable(L, buffer, buffer_size);
     return 0;
+}
+
+struct TableDecodeAllocationLimit
+{
+    lua_Alloc m_Allocator;
+    void*     m_UserData;
+    size_t    m_Peak;
+    uint32_t  m_RejectedAllocations;
+};
+
+static void* AllocateLimitedTableDecode(void* user_data, void* ptr, size_t old_size, size_t new_size)
+{
+    TableDecodeAllocationLimit* limit = (TableDecodeAllocationLimit*)user_data;
+    limit->m_Peak = dmMath::Max(limit->m_Peak, new_size);
+    if (new_size > 1024 * 1024)
+    {
+        ++limit->m_RejectedAllocations;
+        return 0;
+    }
+
+    return limit->m_Allocator(limit->m_UserData, ptr, old_size, new_size);
+}
+
+static void MeasureDecodeAllocation(lua_State* L, uint32_t count, uint32_t payload_size, size_t* peak)
+{
+    int top = lua_gettop(L);
+    const uint32_t count_offset = sizeof(dmScript::TableHeader);
+    const uint32_t header_size = count_offset + sizeof(count);
+    char DM_ALIGNED(16) buffer[header_size + 16384];
+    memset(buffer, 0, sizeof(buffer));
+    lua_newtable(L);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "a");
+    const uint32_t second_key = dmScript::CheckTable(L, buffer, sizeof(buffer), -1);
+    lua_pop(L, 1);
+
+    // The four zero bytes after the tags encode an empty string key.
+    // Fail on the second value so we measure the initial reservation before Lua can rehash.
+    const uint32_t value_offset = second_key + 2 + sizeof(uint32_t);
+    const uint32_t value_size = sizeof(buffer);
+    ASSERT_GE(header_size + payload_size, value_offset + sizeof(value_size));
+    ASSERT_LE(header_size + payload_size, sizeof(buffer));
+    memcpy(&buffer[count_offset], &count, sizeof(count));
+    buffer[second_key] = LUA_TSTRING;
+    buffer[second_key + 1] = LUA_TSTRING;
+    memcpy(&buffer[value_offset], &value_size, sizeof(value_size));
+    lua_pushcfunction(L, ParseTruncatedTable);
+    lua_pushlstring(L, buffer, header_size + payload_size);
+    lua_pushnumber(L, header_size + payload_size);
+
+    // Collect earlier errors and tables before measuring allocations for this input.
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    TableDecodeAllocationLimit limit = {};
+    limit.m_Allocator = lua_getallocf(L, &limit.m_UserData);
+    lua_setallocf(L, AllocateLimitedTableDecode, &limit);
+    int result = lua_pcall(L, 2, 0, 0);
+    lua_setallocf(L, limit.m_Allocator, limit.m_UserData);
+
+    ASSERT_EQ(LUA_ERRRUN, result);
+    ASSERT_EQ(0u, limit.m_RejectedAllocations);
+    lua_pop(L, 1);
+    ASSERT_EQ(top, lua_gettop(L));
+    *peak = limit.m_Peak;
+}
+
+// An implausible count at the cap must not reserve more than a two-field control.
+TEST_F(LuaTableTest, TruncatedTableDoesNotPreallocate)
+{
+    size_t control = 0;
+    size_t truncated = 0;
+    size_t oversized = 0;
+    MeasureDecodeAllocation(L, 2, 24, &control);
+    MeasureDecodeAllocation(L, 4096, 24, &truncated);
+    MeasureDecodeAllocation(L, 1024 * 1024, 24, &oversized);
+    // Allow small differences in the formatted Lua errors across runtimes.
+    ASSERT_LE(truncated, 2 * control);
+    ASSERT_LE(oversized, 2 * control);
+}
+
+// Both counts fit the input byte budget. The hash reservation must stop at 1024 slots.
+TEST_F(LuaTableTest, LargeTablePreallocationIsCapped)
+{
+    size_t control = 0;
+    size_t at_cap = 0;
+    size_t above_cap = 0;
+    MeasureDecodeAllocation(L, 2, 8192, &control);
+    MeasureDecodeAllocation(L, 4096, 8192, &at_cap);
+    MeasureDecodeAllocation(L, 8192, 16384, &above_cap);
+    ASSERT_GT(at_cap, 2 * control);
+    ASSERT_LE(above_cap, at_cap);
+}
+
+// One or two leading fields must not keep a dense array in hash storage after a complete decode.
+TEST_F(LuaTableTest, MixedTableWithLeadingFieldsUsesArrayStorage)
+{
+    // Each boolean field occupies eight bytes, so moving it preserves number alignment.
+    // Measure a batch to keep one-off Lua allocations small relative to the 16-key case.
+    ASSERT_TRUE(RunString(L,
+                          "local header_size = #sys.serialize({})\n"
+                          "local function retained(bytes, n, fields)\n"
+                          "  local copies = {}\n"
+                          "  for i = 1, 16 do copies[i] = false end\n"
+                          "  collectgarbage('collect')\n"
+                          "  local before = collectgarbage('count')\n"
+                          "  for i = 1, #copies do copies[i] = sys.deserialize(bytes) end\n"
+                          "  local size = (collectgarbage('count') - before) * 1024 / #copies\n"
+                          "  local copy = copies[1]\n"
+                          "  assert(copy.a and copy.b == fields.b)\n"
+                          "  for i = 1, n do assert(copy[i] == i) end\n"
+                          "  return size\n"
+                          "end\n"
+                          "for _, n in ipairs({16, 512}) do\n"
+                          "  local t = {}\n"
+                          "  for i = 1, n do t[i] = i end\n"
+                          "  local numbers = sys.serialize(t):sub(header_size + 1)\n"
+                          "  for _, fields in ipairs({{a = true}, {a = true, b = true}}) do\n"
+                          "    local named = sys.serialize(fields):sub(header_size + 1)\n"
+                          "    t.a, t.b = fields.a, fields.b\n"
+                          "    local header = sys.serialize(t):sub(1, header_size)\n"
+                          "    local control = retained(header .. numbers .. named, n, fields)\n"
+                          "    local mixed = retained(header .. named .. numbers, n, fields)\n"
+                          "    assert(mixed <= 2 * control, string.format('%d keys, %.0f vs %.0f bytes', n, mixed, control))\n"
+                          "  end\n"
+                          "end"));
+}
+
+// An unknown key tag must raise a Lua error before inserting a value into the root or a nested table.
+TEST_F(LuaTableTest, DeserializeRejectsUnknownKeyType)
+{
+    ASSERT_TRUE(RunString(L,
+                          "local function check(t, empty)\n"
+                          "  local bytes = sys.serialize(t)\n"
+                          "  local offset = #sys.serialize(empty)\n"
+                          "  local invalid = bytes:sub(1, offset) .. string.char(0) .. bytes:sub(offset + 2)\n"
+                          "  local ok, err = pcall(sys.deserialize, invalid)\n"
+                          "  assert(not ok and err:find('invalid key type (0)', 1, true))\n"
+                          "end\n"
+                          "check({true}, {})\n"
+                          "check({{true}}, {{}})"));
 }
 
 TEST_F(LuaTableTest, CorruptedTables)

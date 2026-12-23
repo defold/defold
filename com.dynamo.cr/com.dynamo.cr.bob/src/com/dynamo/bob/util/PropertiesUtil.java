@@ -41,71 +41,71 @@ public class PropertiesUtil {
         List<String> items = Arrays.asList(desc.getValue().split("\\s*,\\s*"));
         try {
             switch (desc.getType()) {
-            case PROPERTY_TYPE_NUMBER:
-                entryBuilder.setIndex(builder.getFloatValuesCount());
-                builder.addFloatValues(Float.parseFloat(desc.getValue()));
-                builder.addNumberEntries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_HASH:
-                String value = desc.getValue();
-                if (isResourceProperty(project, desc.getType(), desc.getValue())) {
-                    value = transformResourcePropertyValue(null, value);
-                    propertyResources.add(value);
-                }
-                entryBuilder.setIndex(builder.getHashValuesCount());
-                builder.addHashValues(MurmurHash.hash64(value));
-                builder.addHashEntries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_URL:
-                entryBuilder.setIndex(builder.getStringValuesCount());
-                builder.addStringValues(desc.getValue());
-                builder.addUrlEntries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_TEXT:
-                entryBuilder.setIndex(builder.getStringValuesCount());
-                entryBuilder.setValueLength(desc.getValue().getBytes(StandardCharsets.UTF_8).length);
-                builder.addStringValues(desc.getValue());
-                builder.addTextEntries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_VECTOR3:
-                entryBuilder.setIndex(builder.getFloatValuesCount());
-                if (items.size() != 3) {
+                case PROPERTY_TYPE_NUMBER:
+                    entryBuilder.setIndex(builder.getFloatValuesCount());
+                    builder.addFloatValues(Float.parseFloat(desc.getValue()));
+                    builder.addNumberEntries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_HASH:
+                    String value = desc.getValue();
+                    if (isResourceProperty(project, desc.getType(), desc.getValue())) {
+                        value = transformResourcePropertyValue(null, value);
+                        propertyResources.add(value);
+                    }
+                    entryBuilder.setIndex(builder.getHashValuesCount());
+                    builder.addHashValues(MurmurHash.hash64(value));
+                    builder.addHashEntries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_URL:
+                    entryBuilder.setIndex(builder.getStringValuesCount());
+                    builder.addStringValues(desc.getValue());
+                    builder.addUrlEntries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_TEXT:
+                    entryBuilder.setIndex(builder.getStringValuesCount());
+                    entryBuilder.setValueLength(desc.getValue().getBytes(StandardCharsets.UTF_8).length);
+                    builder.addStringValues(desc.getValue());
+                    builder.addTextEntries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_VECTOR3:
+                    entryBuilder.setIndex(builder.getFloatValuesCount());
+                    if (items.size() != 3) {
+                        return false;
+                    }
+                    builder.addFloatValues(Float.parseFloat(items.get(0)));
+                    builder.addFloatValues(Float.parseFloat(items.get(1)));
+                    builder.addFloatValues(Float.parseFloat(items.get(2)));
+                    builder.addVector3Entries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_VECTOR4:
+                    entryBuilder.setIndex(builder.getFloatValuesCount());
+                    if (items.size() != 4) {
+                        return false;
+                    }
+                    builder.addFloatValues(Float.parseFloat(items.get(0)));
+                    builder.addFloatValues(Float.parseFloat(items.get(1)));
+                    builder.addFloatValues(Float.parseFloat(items.get(2)));
+                    builder.addFloatValues(Float.parseFloat(items.get(3)));
+                    builder.addVector4Entries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_QUAT:
+                    entryBuilder.setIndex(builder.getFloatValuesCount());
+                    if (items.size() != 4) {
+                        return false;
+                    }
+                    builder.addFloatValues(Float.parseFloat(items.get(0)));
+                    builder.addFloatValues(Float.parseFloat(items.get(1)));
+                    builder.addFloatValues(Float.parseFloat(items.get(2)));
+                    builder.addFloatValues(Float.parseFloat(items.get(3)));
+                    builder.addQuatEntries(entryBuilder);
+                    break;
+                case PROPERTY_TYPE_BOOLEAN:
+                    entryBuilder.setIndex(builder.getFloatValuesCount());
+                    builder.addFloatValues(Boolean.parseBoolean(desc.getValue()) ? 1.0f : 0.0f);
+                    builder.addBoolEntries(entryBuilder);
+                    break;
+                default:
                     return false;
-                }
-                builder.addFloatValues(Float.parseFloat(items.get(0)));
-                builder.addFloatValues(Float.parseFloat(items.get(1)));
-                builder.addFloatValues(Float.parseFloat(items.get(2)));
-                builder.addVector3Entries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_VECTOR4:
-                entryBuilder.setIndex(builder.getFloatValuesCount());
-                if (items.size() != 4) {
-                    return false;
-                }
-                builder.addFloatValues(Float.parseFloat(items.get(0)));
-                builder.addFloatValues(Float.parseFloat(items.get(1)));
-                builder.addFloatValues(Float.parseFloat(items.get(2)));
-                builder.addFloatValues(Float.parseFloat(items.get(3)));
-                builder.addVector4Entries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_QUAT:
-                entryBuilder.setIndex(builder.getFloatValuesCount());
-                if (items.size() != 4) {
-                    return false;
-                }
-                builder.addFloatValues(Float.parseFloat(items.get(0)));
-                builder.addFloatValues(Float.parseFloat(items.get(1)));
-                builder.addFloatValues(Float.parseFloat(items.get(2)));
-                builder.addFloatValues(Float.parseFloat(items.get(3)));
-                builder.addQuatEntries(entryBuilder);
-                break;
-            case PROPERTY_TYPE_BOOLEAN:
-                entryBuilder.setIndex(builder.getFloatValuesCount());
-                builder.addFloatValues(Boolean.parseBoolean(desc.getValue()) ? 1.0f : 0.0f);
-                builder.addBoolEntries(entryBuilder);
-                break;
-            default:
-                return false;
             }
         } catch (NumberFormatException e) {
             return false;
@@ -129,6 +129,7 @@ public class PropertiesUtil {
         }
         return false;
     }
+
     public static IResource getResourceProperty(Project project, PropertyType type, String value) {
         if (type == PropertyType.PROPERTY_TYPE_HASH) {
             IResource resource = project.getResource(value);
@@ -146,8 +147,7 @@ public class PropertiesUtil {
         value = ResourceUtil.replaceExt(value, ".buffer", ".bufferc");
         value = ProtoBuilders.replaceTextureName(value);
         try {
-            if (TextureUtil.isAtlasFileType(ext))
-            {
+            if (TextureUtil.isAtlasFileType(ext)) {
                 value = ProtoBuilders.replaceTextureSetName(value);
             }
         } catch (Exception e) {
@@ -166,5 +166,4 @@ public class PropertiesUtil {
         }
         return resources;
     }
-
 }

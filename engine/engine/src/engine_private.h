@@ -28,6 +28,8 @@
 
 #include <resource/resource.h>
 
+#include <graphics/graphics.h>
+#include <platform/window.hpp>
 #include <render/render.h>
 
 #include <hid/hid.h>
@@ -161,6 +163,7 @@ struct Engine
     uint32_t                                    m_PendingWindowResizeWidth;
     uint32_t                                    m_PendingWindowResizeHeight;
     bool                                        m_HasPendingWindowResize;
+    bool                                        m_WindowDrawable;
     float                                       m_MaxTimeStep;
 
     float                                       m_ThrottleCooldownMax;
@@ -179,10 +182,21 @@ namespace dmEngine
     HEngine New(dmEngineService::HEngineService engine_service);
     void Delete(HEngine engine);
     bool GetProjectFile(int argc, char *argv[], char* resources_path, char* project_file, uint32_t project_file_size);
-    bool Init(HEngine engine, int argc, char *argv[]);
+    bool Init(HEngine engine, int argc, char *argv[], bool allow_graphics_fallback);
+    // Returns false only when streaming is enabled and no supported sound formats are registered.
+    bool SetupStreamingResourceTypes(dmResource::HFactory factory, dmConfigFile::HConfig config);
     void OnWindowResize(void* user_data, uint32_t width, uint32_t height);
     void FlushPendingWindowResize(HEngine engine);
     void Step(HEngine engine);
+
+    // Check whether an adapter is registered, regardless of runtime support or current selection.
+    bool IsGraphicsAdapterInstalled(WindowsGraphicsApi graphics_api);
+
+    // Open the window and create its context using the installed adapter. Automatic
+    // selection retries the remaining registered adapters in priority order.
+    // Window params carry the OpenGL hints, and context params carry the Vulkan hints.
+    dmGraphics::HContext InitializeGraphics(HWindow window, const WindowCreateParams& window_params,
+                                            const dmGraphics::ContextParams& context_params, bool allow_fallback);
 
     void ReloadResources(HEngine engine, const char* extension);
     bool LoadBootstrapContent(HEngine engine, HConfigFile config);
@@ -243,6 +257,10 @@ namespace dmEngine
     // Applies a requested update frequency. Exposed for deterministic unit testing
     // without advancing the frame pacer or depending on wall-clock deadlines.
     void SetUpdateFrequency(HEngine engine, int32_t frequency);
+
+    // Selects the fallback timer rate for variable-rate graphical engines.
+    // Returns zero when presentation paces the frame or the loop is uncapped.
+    uint32_t CalcVariableFramePacingFrequency(HEngine engine, bool can_vsync);
 
     // Advances a deadline by one rational frame period without accumulating
     // integer microsecond rounding error. Exposed here for unit testing.
