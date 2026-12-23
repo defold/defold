@@ -1593,7 +1593,7 @@ TEST_F(WindowResizeTest, StorageBufferCapabilityAndAllocation)
     DeleteStorageBuffer(m_Context, buffer);
 }
 
-// Guards DX12's swap-chain recreation while commands for a frame are recorded.
+// Verify DX12 readback uses the replacement swap-chain bounds and origin before Flip.
 TEST_F(WindowResizeTest, ResizeDuringFrame)
 {
     BeginFrame(m_Context);
@@ -1602,6 +1602,30 @@ TEST_F(WindowResizeTest, ResizeDuringFrame)
     ResizeWindow(m_Context, 480, 320);
     CheckSize(480, 320);
     Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 149, 73, 31, 255, 1.0f, 0);
+
+    const TextureInfo info = GetTextureInfo(m_Context, DM_TEXTURE_BACKBUFFER);
+    ASSERT_EQ(480u, info.m_Width);
+    ASSERT_EQ(320u, info.m_Height);
+
+    // Mark the new bottom-left texel so using the old height to invert Y fails.
+    DX12Context* context = (DX12Context*) m_Context;
+    const D3D12_RECT bottom_left = { 0, 319, 1, 320 };
+    const float red[] = { 1.0f, 0.0f, 0.0f, 1.0f };
+    context->m_CommandList->ClearRenderTargetView(context->m_RtvHandle, red, 1, &bottom_left);
+
+    ReadbackParams region;
+    region.m_Width = region.m_Height = 1;
+    region.m_X = 479;
+    region.m_Y = 319;
+    uint8_t pixel[4];
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, DM_TEXTURE_BACKBUFFER, region, pixel, sizeof(pixel)));
+    const uint8_t clear_bgra[] = { 31, 73, 149, 255 };
+    ASSERT_EQ(0, memcmp(clear_bgra, pixel, sizeof(pixel)));
+
+    region.m_X = region.m_Y = 0;
+    ASSERT_EQ(RESULT_OK, ReadTexture(m_Context, DM_TEXTURE_BACKBUFFER, region, pixel, sizeof(pixel)));
+    const uint8_t red_bgra[] = { 0, 0, 255, 255 };
+    ASSERT_EQ(0, memcmp(red_bgra, pixel, sizeof(pixel)));
     Flip(m_Context);
     DrawFrame();
     CheckSize(480, 320);

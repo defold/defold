@@ -21,6 +21,7 @@
 #include <dlib/math.h>
 #include <dlib/mutex.h>
 #include <dlib/opaque_handle_container.h>
+#include <dlib/time.h>
 #include <platform/window.h>
 
 #include <dmsdk/vectormath/cpp/vectormath_aos.h>
@@ -76,7 +77,6 @@ namespace dmGraphics
         ID3D12Resource*                m_Resource;
         D3D12_RESOURCE_DESC            m_ResourceDesc;
         dmArray<D3D12_RESOURCE_STATES> m_ResourceStates;
-        uint16_t                       m_LayerCount;
         uint16_t                       m_TextureSamplerIndex;
     };
 
@@ -348,6 +348,8 @@ namespace dmGraphics
         ID3D12DescriptorHeap*              m_DsvDescriptorHeap;
         ID3D12GraphicsCommandList*         m_CommandList;
         ID3D12CommandSignature*            m_DrawIndexedSignature;
+        ID3D12Resource*                    m_PendingReadback;
+        ID3D12CommandAllocator*            m_PendingReadbackAllocator;
         HANDLE                             m_FenceEvent;
         DX12FrameResource                  m_FrameResources[MAX_FRAMEBUFFERS];
         CD3DX12_CPU_DESCRIPTOR_HANDLE      m_RtvHandle;
@@ -393,10 +395,31 @@ namespace dmGraphics
         uint32_t                           m_MSAASampleCount      : 8;
     };
 
+    // Call only after a successful queue signal. Event registration can fail while the GPU is still working.
+    template <typename TFence>
+    bool WaitForDX12Fence(TFence* fence, uint64_t value)
+    {
+        const HRESULT hr = fence->SetEventOnCompletion(value, NULL);
+        if (FAILED(hr))
+        {
+            dmLogWarning("Cannot register the DX12 fence wait (0x%08x). Checking completion directly.", hr);
+        }
+
+        uint64_t completed = fence->GetCompletedValue();
+        while (completed < value)
+        {
+            dmTime::Sleep(1000);
+            completed = fence->GetCompletedValue();
+        }
+
+        // Device removal ends the wait without making the copy readable.
+        return completed != UINT64_MAX;
+    }
+
     bool            CommonInitialize(DX12Context* context);
     void            SetupSupportedTextureFormats(DX12Context* context);
     void            SetupIndirectDraw(DX12Context* context);
-    void            WaitForDX12Idle(DX12Context* context);
+    bool            WaitForDX12Idle(DX12Context* context);
     void            ResizeSwapChain(DX12Context* context, uint32_t width, uint32_t height);
     int32_t         CreateTextureSampler(DX12Context* context, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, uint8_t maxLod, float max_anisotropy);
     void            FlushResourcesToDestroy(DX12FrameResource& current_frame_resource);
