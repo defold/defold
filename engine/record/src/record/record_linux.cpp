@@ -376,8 +376,7 @@ namespace dmRecorder
         {
             Fail(recording, "recording requires a framebuffer of at least 16x16 pixels");
         }
-        else if (recording->m_CaptureWidth > UINT16_MAX || recording->m_CaptureHeight > UINT16_MAX ||
-                 (uint64_t)recording->m_CaptureWidth * recording->m_CaptureHeight > MAX_CAPTURE_PIXELS)
+        else if ((uint64_t)recording->m_CaptureWidth * recording->m_CaptureHeight > MAX_CAPTURE_PIXELS)
         {
             Fail(recording, "framebuffer exceeds the recording readback size limit");
         }
@@ -507,18 +506,9 @@ namespace dmRecorder
             frame->m_Capacity = bytes;
         }
         frame->m_Time = now;
-        dmGraphics::ReadbackParams params;
-        params.m_Origin = dmGraphics::READBACK_ORIGIN_TOP_LEFT;
-        params.m_Width = (uint16_t)width;
-        params.m_Height = (uint16_t)height;
-        params.m_Y = (uint16_t)(recording->m_CaptureHeight - height); // Preserve the bottom-aligned I420 crop.
-        if (dmGraphics::ReadTexture(recording->m_Context, dmGraphics::DM_TEXTURE_BACKBUFFER, params, frame->m_Pixels, bytes) != dmGraphics::RESULT_OK)
-        {
-            Fail(recording, "failed to read the recording backbuffer");
-            recording->m_Stop = true;
-            dmConditionVariable::Signal(recording->m_Condition);
-            return;
-        }
+        dmGraphics::RenderTargetBindingParams params = {};
+        dmGraphics::SetRenderTarget(recording->m_Context, 0, params);
+        dmGraphics::ReadPixels(recording->m_Context, 0, 0, width, height, frame->m_Pixels, bytes);
         recording->m_Write = (recording->m_Write + 1) % FRAME_QUEUE_SIZE;
         ++recording->m_Count;
         dmConditionVariable::Signal(recording->m_Condition);

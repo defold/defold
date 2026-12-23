@@ -1148,7 +1148,6 @@ namespace dmGraphics
         rt->m_Extent                   = context->m_SwapChain->m_ImageExtent;
         RenderTarget* brt              = &rt->m_Base;
         brt->m_ColorAttachmentCount    = 1;
-        rt->m_ColorAttachmentBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
 
         SetBackbufferReadbackSupport(&context->m_BaseContext, context->m_SwapChainCapabilities.m_SurfaceCapabilities.supportedUsageFlags,
                                      context->m_SwapChain->m_SurfaceFormat.format);
@@ -2965,6 +2964,13 @@ namespace dmGraphics
 
         VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
 
+        const BufferType color_buffers[] = {
+            BUFFER_TYPE_COLOR0_BIT,
+            BUFFER_TYPE_COLOR1_BIT,
+            BUFFER_TYPE_COLOR2_BIT,
+            BUFFER_TYPE_COLOR3_BIT,
+        };
+
         float r = ((float)red)/255.0f;
         float g = ((float)green)/255.0f;
         float b = ((float)blue)/255.0f;
@@ -3032,7 +3038,7 @@ namespace dmGraphics
 
         for (int i = 0; i < current_rt->m_Base.m_ColorAttachmentCount; ++i)
         {
-            if (clear_all_colors || (flags & current_rt->m_ColorAttachmentBufferTypes[i]))
+            if (clear_all_colors || (flags & color_buffers[i]))
             {
                 VkClearAttachment& vk_color_attachment          = vk_clear_attachments[attachment_count++];
                 vk_color_attachment.aspectMask                  = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -6795,32 +6801,57 @@ namespace dmGraphics
         texture_out->m_PendingUpload = DestroyFenceResourcesDeferred(context, pending_upload);
     }
 
+    // RGB uploads are repacked before the copy. Compare the format of the resulting image.
+    static VkFormat GetTextureUploadFormat(TextureFormat format)
+    {
+        return format == TEXTURE_FORMAT_RGB ? VK_FORMAT_R8G8B8A8_UNORM : GetVulkanFormatFromTextureFormat(format);
+    }
+
+    static bool CanUploadTexture(const VulkanTexture* texture, const TextureParams& params)
+    {
+        const VkFormat format = GetTextureUploadFormat(params.m_Format);
+        if (format == VK_FORMAT_UNDEFINED)
+        {
+            return false;
+        }
+        if (!params.m_SubUpdate && params.m_MipMap == 0)
+        {
+            return true;
+        }
+        if (texture->m_Destroyed || texture->m_Handle.m_Image == VK_NULL_HANDLE)
+        {
+            // A full mip may be the first upload to a texture created with a mip chain.
+            return !params.m_SubUpdate && params.m_MipMap < texture->m_Base.m_MipMapCount;
+        }
+        return texture->m_Format == format && params.m_MipMap < texture->m_Handle.m_MipMapCount;
+    }
+
     static bool VulkanIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         VulkanContext* context = (VulkanContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (!tex->m_Destroyed && tex->m_Handle.m_Image != VK_NULL_HANDLE && params.m_MipMap < tex->m_Handle.m_MipMapCount);
+        return CanUploadTexture(tex, params);
+    }
+
+    static void UpdateTextureUploadFormat(VulkanTexture* texture, const TextureParams& params)
+    {
+        // The first upload establishes the logical format. Only a full base
+        // upload can change it, even when RGB and RGBA reuse the same image.
+        if (!params.m_SubUpdate && (params.m_MipMap == 0 || texture->m_Destroyed || texture->m_Handle.m_Image == VK_NULL_HANDLE))
+        {
+            texture->m_Base.m_Format = params.m_Format;
+        }
     }
 
     static void VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
-        // Same as graphics_opengl.cpp
-        switch (params.m_Format)
-        {
-            case TEXTURE_FORMAT_DEPTH:
-            case TEXTURE_FORMAT_STENCIL:
-                dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(params.m_Format));
-                return;
-            default:break;
-        }
-
         assert(params.m_Width  <= context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D);
         assert(params.m_Height <= context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D);
 
-        if (texture->m_Base.m_MipMapCount == 1 && params.m_MipMap > 0)
+        if (!CanUploadTexture(texture, params))
         {
+            dmLogError("Cannot upload %s to Vulkan texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
             return;
         }
 
@@ -6829,13 +6860,7 @@ namespace dmGraphics
         uint8_t tex_layer_count         = GetTextureUploadLayerCount(texture, params);
         uint16_t tex_depth              = dmMath::Max(texture->m_Base.m_Depth, params_depth);
         void*  tex_data_ptr             = (void*)params.m_Data;
-        VkFormat vk_format              = GetVulkanFormatFromTextureFormat(params.m_Format);
-
-        if (vk_format == VK_FORMAT_UNDEFINED)
-        {
-            dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(format_orig));
-            return;
-        }
+        VkFormat vk_format              = GetTextureUploadFormat(params.m_Format);
 
         // For future reference, we could validate ASTC buffer sizes by using these calculations:
         // https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
@@ -6852,12 +6877,11 @@ namespace dmGraphics
             temp_data                 = new uint8_t[data_pixel_count * 4]; // RGBA => 4 bytes per pixel
 
             RepackRGBToRGBA(data_pixel_count, (uint8_t*) tex_data_ptr, temp_data);
-            vk_format     = VK_FORMAT_R8G8B8A8_UNORM;
-            tex_data_ptr  = temp_data;
+            tex_data_ptr = temp_data;
         }
 
-        texture->m_Base.m_Format = params.m_Format;
-        texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
+        UpdateTextureUploadFormat(texture, params);
+        texture->m_Base.m_MipMapCount = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap + 1));
 
         VulkanSetTextureParamsInternal(context, texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 
@@ -7287,7 +7311,8 @@ namespace dmGraphics
 
     static void PrepareTextureForUploading(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
-        VkFormat vk_format = GetVulkanFormatFromTextureFormat(params.m_Format);
+        UpdateTextureUploadFormat(texture, params);
+        VkFormat vk_format = GetTextureUploadFormat(params.m_Format);
         uint16_t params_depth      = dmMath::Max((uint16_t) 1, params.m_Depth);
         uint8_t tex_layer_count    = GetTextureUploadLayerCount(texture, params);
         if (!params.m_SubUpdate && params.m_MipMap == 0)
@@ -7325,11 +7350,6 @@ namespace dmGraphics
             VkFormatFeatureFlags vk_format_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
             VkMemoryPropertyFlags vk_memory_type    = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             uint16_t tex_depth                      = dmMath::Max(texture->m_Base.m_Depth, params_depth);
-            TextureFormat format_orig               = params.m_Format;
-            if (format_orig == TEXTURE_FORMAT_RGB)
-            {
-                vk_format = VK_FORMAT_R8G8B8A8_UNORM;
-            }
 
             if (!UseTextureStagingBuffer(vk_format))
             {
@@ -7373,7 +7393,6 @@ namespace dmGraphics
                 texture);
             CHECK_VK_ERROR(res);
 
-            texture->m_Base.m_Format = params.m_Format;
             texture->m_Base.m_MipMapCount    = dmMath::Max(texture->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
 
             // Not thread safe, but no-one should be touching the texture right now anyway
@@ -7388,9 +7407,14 @@ namespace dmGraphics
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
-            if (!dmAtomicGet32(&context->m_DeleteContextRequested))
+            VulkanTexture* tex = dmAtomicGet32(&context->m_DeleteContextRequested) ? 0 :
+                GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+            if (tex && !CanUploadTexture(tex, params))
             {
-                VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+                dmLogError("Cannot upload %s to Vulkan texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
+            }
+            else if (tex)
+            {
                 PrepareTextureForUploading(context, tex, params);
 
                 int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);

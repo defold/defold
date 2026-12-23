@@ -25,6 +25,12 @@ class ScriptBitopTest : public dmScriptTest::ScriptTest
 {
 };
 
+// Verify that standalone BitOp does not shadow LuaJIT's built-in bit operations.
+TEST_F(ScriptBitopTest, LuaJITBuiltins)
+{
+    EXPECT_TRUE(RunString(L, "assert(not jit or tostring(bit.bxor):find('builtin#'), tostring(bit.bxor))"));
+}
+
 TEST_F(ScriptBitopTest, TestBitop)
 {
     int top = lua_gettop(L);

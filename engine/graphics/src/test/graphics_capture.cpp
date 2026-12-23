@@ -169,6 +169,16 @@ static void CaptureTextureUploadComplete(HTexture, void* user_data)
     *(bool*)user_data = true;
 }
 
+static void UploadCaptureTextureAsync(HContext context, HJobContext jobs, HTexture texture, const TextureParams& upload)
+{
+    bool complete = false;
+    SetTextureAsync(context, texture, upload, CaptureTextureUploadComplete, &complete);
+    while (!complete)
+    {
+        JobSystemUpdate(jobs, 0);
+    }
+}
+
 static HTexture CreateCaptureTexture(HContext context, const CaptureTextureFormat& format, HJobContext jobs)
 {
     char path[1024];
@@ -211,13 +221,7 @@ static HTexture CreateCaptureTexture(HContext context, const CaptureTextureForma
             // Keep the native fixture bytes alive until the upload completes.
             if (jobs)
             {
-                bool complete = false;
-                SetTextureAsync(context, texture, params, CaptureTextureUploadComplete, &complete);
-                while (!complete)
-                {
-                    JobSystemUpdate(jobs, 0);
-                    dmTime::Sleep(100);
-                }
+                UploadCaptureTextureAsync(context, jobs, texture, params);
             }
             else
             {
@@ -1369,8 +1373,119 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
-// A desktop GL RGB sub-upload must preserve the RGBA layout and untouched alpha values.
-static bool CheckGLSubUpdateFormat(HContext context)
+// Both upload paths must leave the resident single-channel mip intact on a format mismatch.
+static bool CheckIncompatibleMipUpload(HContext context, HJobContext jobs)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 4;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 4;
+    upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+    upload.m_Data = bytes;
+    upload.m_DataSize = sizeof(bytes);
+    SetTexture(context, texture, upload);
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Data = bytes + 12;
+    upload.m_DataSize = 4;
+    SetTexture(context, texture, upload);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    uint8_t pixels[4] = {};
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = bytes;
+    upload.m_DataSize = sizeof(bytes);
+    bool valid = !IsTextureUploadValid(context, texture, upload);
+    const LogSeverity log_level = dmLogGetLevel();
+    dmLogSetLevel(LOG_SEVERITY_FATAL);
+    SetTexture(context, texture, upload);
+    dmLogSetLevel(log_level);
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK && !memcmp(pixels, bytes + 12, 4);
+    upload.m_SubUpdate = true;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_DataSize = 4;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    dmLogSetLevel(LOG_SEVERITY_FATAL);
+    UploadCaptureTextureAsync(context, jobs, texture, upload);
+    dmLogSetLevel(log_level);
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK && !memcmp(pixels, bytes + 12, 4);
+    valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_LUMINANCE;
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("An incompatible upload was accepted or changed a single-channel mip.");
+    }
+    return valid;
+}
+
+// A compatible base redefinition must preserve the other levels, even on the upload worker.
+static bool CheckBaseUploadPreservesMip(HContext context, HJobContext jobs, TextureFormat rgb, TextureFormat rgba)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    uint8_t base[64] = {};
+    uint8_t mip[16];
+    memset(mip, 63, sizeof(mip));
+
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = rgba;
+    upload.m_Data = base;
+    upload.m_DataSize = GetTextureFormatDataSize(rgba, 2, 2);
+    SetTexture(context, texture, upload);
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Data = mip;
+    upload.m_DataSize = GetTextureFormatDataSize(rgba, 1, 1);
+    SetTexture(context, texture, upload);
+
+    bool valid = true;
+    upload.m_MipMap = 0;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Data = base;
+    const TextureFormat formats[] = { rgb, rgb, rgba };
+    for (uint32_t i = 0; i < 2 * DM_ARRAY_SIZE(formats); ++i)
+    {
+        upload.m_Format = formats[i % DM_ARRAY_SIZE(formats)];
+        upload.m_DataSize = GetTextureFormatDataSize(upload.m_Format, 2, 2);
+        memset(base, 10 + i, sizeof(base));
+        if (i < DM_ARRAY_SIZE(formats))
+        {
+            SetTexture(context, texture, upload);
+        }
+        else
+        {
+            UploadCaptureTextureAsync(context, jobs, texture, upload);
+        }
+
+        const TextureInfo info = GetTextureInfo(context, texture);
+        ReadbackParams region;
+        uint8_t pixels[sizeof(base)] = {};
+        valid &= info.m_Format == upload.m_Format && info.m_MipMapCount == 2;
+        valid &= ReadTexture(context, texture, region, pixels, upload.m_DataSize) == RESULT_OK;
+        valid &= !memcmp(pixels, base, upload.m_DataSize);
+        region.m_MipMap = 1;
+        valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+        valid &= !memcmp(pixels, mip, GetTextureFormatDataSize(upload.m_Format, 1, 1));
+        if (!valid)
+        {
+            dmLogError("Base upload %u (%s) changed the mip chain.", i, GetTextureFormatLiteral(upload.m_Format));
+            break;
+        }
+    }
+
+    DeleteTexture(context, texture);
+    return valid;
+}
+
+// An RGB sub-upload must preserve the RGBA layout. Only full base uploads can change it.
+static bool CheckRGBSubUpdateFormat(HContext context, HJobContext jobs)
 {
     TextureCreationParams creation;
     creation.m_Width = creation.m_Height = 2;
@@ -1402,12 +1517,78 @@ static bool CheckGLSubUpdateFormat(HContext context)
     upload.m_SubUpdate = false;
     SetTexture(context, texture, upload);
     valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGB;
-    DeleteTexture(context, texture);
     if (!valid)
     {
-        dmLogError("OpenGL sub-update changed the texture format or untouched alpha values.");
+        dmLogError("Incorrect readback format or alpha values after an RGB upload.");
     }
 
+    // A compatible full upload must update the format even if the native image is reused.
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = rgba;
+    upload.m_DataSize = 4;
+    UploadCaptureTextureAsync(context, jobs, texture, upload);
+    const TextureInfo updated = GetTextureInfo(context, texture);
+    if (updated.m_Format != TEXTURE_FORMAT_RGBA || ReadTexture(context, texture, region, pixels, 4) != RESULT_OK || memcmp(pixels, rgba, 4))
+    {
+        dmLogError("Incorrect RGBA readback after asynchronous base upload. Reported format was %s.", GetTextureFormatLiteral(updated.m_Format));
+        valid = false;
+    }
+
+    DeleteTexture(context, texture);
+    return valid;
+}
+
+// Desktop GL converts packed and floating-point sub-updates without redefining RGBA8 storage.
+static bool CheckGLSubUpdateConversions(HContext context)
+{
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 2;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 2;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    const uint16_t red = 0xf00f;
+    TextureParams upload;
+    upload.m_SubUpdate = true;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA_16BPP;
+    upload.m_Data = &red;
+    upload.m_DataSize = sizeof(red);
+    bool valid = IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const float green[] = { 0.0f, 1.0f, 0.0f, 1.0f };
+    upload.m_X = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA32F;
+    upload.m_Data = green;
+    upload.m_DataSize = sizeof(green);
+    valid &= IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const uint8_t expected[] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255 };
+    uint8_t pixels[sizeof(expected)] = {};
+    valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGBA;
+    valid &= ReadTexture(context, texture, ReadbackParams(), pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, expected, sizeof(expected));
+
+    upload.m_Format = TEXTURE_FORMAT_R32UI;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    upload.m_Format = TEXTURE_FORMAT_DEPTH;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    upload.m_Format = TEXTURE_FORMAT_RGB_BC1;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("OpenGL sub-update conversion failed for RGBA8 storage.");
+    }
     return valid;
 }
 
@@ -1500,7 +1681,7 @@ static bool CheckGLDepthStencilInfo(HContext context)
     return valid;
 }
 
-// Full uploads select the allocated array size, including a worker reallocation.
+// Growing an array needs new storage even when RGB and RGBA share a native format.
 // Updating a single layer must leave the other layers and the page count intact.
 static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
 {
@@ -1508,34 +1689,49 @@ static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
     creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
     creation.m_Width = creation.m_Height = 1;
     HTexture texture = NewTexture(context, creation);
-    const uint32_t data[] = { 1, 2, 3, 4 };
+    const uint8_t rgb[] = { 11, 12, 13 };
     TextureParams upload;
     upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    upload.m_Data = rgb;
+    upload.m_DataSize = sizeof(rgb);
+    upload.m_LayerCount = 1;
+    SetTexture(context, texture, upload);
+
+    const uint32_t data[] = { 0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00 };
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
     upload.m_Data = data;
     upload.m_DataSize = sizeof(data[0]);
-    upload.m_LayerCount = 3;
-    SetTexture(context, texture, upload);
     ReadbackParams region;
-    region.m_Slice = 2;
-    uint32_t pixel = 0;
-    bool valid = GetTextureInfo(context, texture).m_PageCount == 3;
-    valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[2];
-
-    upload.m_LayerCount = 4;
-    bool complete = false;
-    SetTextureAsync(context, texture, upload, CaptureTextureUploadComplete, &complete);
-    while (!complete)
+    bool valid = true;
+    for (uint32_t layers = 3; layers <= 4; ++layers)
     {
-        JobSystemUpdate(jobs, 0);
+        upload.m_LayerCount = layers;
+        if (layers == 3)
+        {
+            SetTexture(context, texture, upload);
+        }
+        else
+        {
+            UploadCaptureTextureAsync(context, jobs, texture, upload);
+        }
+        const TextureInfo info = GetTextureInfo(context, texture);
+        region.m_LayerCount = layers;
+        uint32_t pixels[4] = {};
+        valid &= info.m_Format == TEXTURE_FORMAT_RGBA && info.m_PageCount == layers;
+        valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+        valid &= !memcmp(pixels, data, layers * sizeof(data[0]));
     }
 
-    valid &= GetTextureInfo(context, texture).m_PageCount == 4;
     if (valid)
     {
         upload.m_SubUpdate = 1;
         upload.m_Slice = 2;
         upload.m_LayerCount = 1;
         SetTexture(context, texture, upload);
+        region.m_LayerCount = 1;
+        region.m_Slice = 2;
+        uint32_t pixel = 0;
         valid &= GetTextureInfo(context, texture).m_PageCount == 4;
         valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[0];
         region.m_Slice = 3;
@@ -1929,6 +2125,19 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
     if (format)
     {
         uint32_t verified_lower_mips = CountVerifiedLowerMips(context, resources, *format);
+        // Reading each level separately can succeed even when a mixed-format chain samples black.
+        if (format->m_Format == TEXTURE_FORMAT_RGBA)
+        {
+            TextureParams upload;
+            upload.m_Format = TEXTURE_FORMAT_RGB;
+            upload.m_MipMap = CAPTURE_MIP_COUNT - 1;
+            upload.m_Width = upload.m_Height = 1;
+            const uint8_t rgb[] = { (CAPTURE_MIP_COUNT - 1) * 28, 0, 0 };
+            upload.m_Data = rgb;
+            upload.m_DataSize = sizeof(rgb);
+            SetTexture(context, resources.m_Texture, upload);
+            verified_lower_mips = dmMath::Min(verified_lower_mips, CountVerifiedLowerMips(context, resources, *format));
+        }
         if (format->m_Format == TEXTURE_FORMAT_RGB_PVRTC_4BPPV1 || format->m_Format == TEXTURE_FORMAT_RGBA_PVRTC_4BPPV1)
         {
             // For PVRTC a level must pass both the synchronous and worker uploads.
@@ -1966,14 +2175,32 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_METAL)
+        {
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB32F, TEXTURE_FORMAT_RGBA32F);
+        }
+
+        if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL)
+        {
+            valid &= CheckIncompatibleMipUpload(context, jobs);
+        }
+
+        if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
+        {
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
+            valid &= CheckRGBSubUpdateFormat(context, jobs);
+        }
+
         if (family == ADAPTER_FAMILY_OPENGL)
         {
+            valid &= CheckGLSubUpdateConversions(context);
             valid &= CheckGLReadPixelsConversion(context);
-            valid &= CheckGLSubUpdateFormat(context);
             valid &= CheckGLDepthStencilInfo(context);
         }
 
-        if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN) && IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
+        if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL) &&
+            IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
         {
             valid &= CheckArrayUploadReadback(context, jobs);
         }

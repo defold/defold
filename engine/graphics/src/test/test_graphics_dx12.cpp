@@ -675,6 +675,7 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     params.m_Format = TEXTURE_FORMAT_RGB;
     params.m_Data = rgb;
     params.m_DataSize = sizeof(rgb);
+    ASSERT_TRUE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
 
     const uint32_t staged = GetFrame().m_ResourcesToDestroy.Size();
@@ -684,12 +685,14 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     params.m_Data = block;
     params.m_DataSize = sizeof(block);
     params.m_SubUpdate = 0;
+    ASSERT_FALSE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
 
     params.m_SubUpdate = 1;
     params.m_MipMap = 0;
     params.m_X = 4;
     params.m_Width = params.m_Height = 2;
+    ASSERT_FALSE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
     ASSERT_EQ(staged, GetFrame().m_ResourcesToDestroy.Size());
     ASSERT_EQ(TEXTURE_FORMAT_RGBA, GetTextureData(texture)->m_Base.m_Format);
@@ -786,6 +789,7 @@ TEST_F(DX12Test, PromotedRenderTargetTextureUploads)
         params.m_Data = cases[i].m_Pixels;
         params.m_DataSize = cases[i].m_Size;
         params.m_SubUpdate = 1;
+        ASSERT_TRUE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         dmArray<uint8_t> bytes;
         ReadTexture(color, 0, 0, bytes);
@@ -814,8 +818,10 @@ TEST_F(DX12Test, PromotedRenderTargetTextureUploads)
         params.m_Data = zeros;
         params.m_DataSize = GetTextureFormatDataSize(params.m_Format, params.m_Width, params.m_Height);
         params.m_SubUpdate = 1;
+        ASSERT_FALSE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         params.m_SubUpdate = 0;
+        ASSERT_FALSE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         ASSERT_EQ(attachment, GetTextureData(color)->m_Resource);
         ASSERT_EQ(cases[i].m_Format, GetTextureData(color)->m_Base.m_Format);

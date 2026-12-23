@@ -59,13 +59,103 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
-// GL and WebGPU may use RGBA storage for RGB uploads. Charge for the storage
+// Uploading a compatible format to mip 1 must preserve mip 0 and its readback layout.
+static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format, bool declare_mips)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = declare_mips ? 2 : 1;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t base[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const uint32_t pixel_size = GetTextureFormatDataSize(base_format, 1, 1);
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = base_format;
+    upload.m_Data = base;
+    upload.m_DataSize = 4 * pixel_size;
+    SetTexture(context, texture, upload);
+
+    const uint8_t mip[] = { 21, 22, 23, 255, 25, 26, 0, 60 };
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = mip_format;
+    upload.m_Data = mip;
+    upload.m_DataSize = GetTextureFormatDataSize(mip_format, 1, 1);
+    bool valid = IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const TextureInfo info = GetTextureInfo(context, texture);
+    ReadbackParams region;
+    uint8_t pixels[sizeof(base)] = {};
+    valid &= info.m_Format == base_format && GetTextureReadbackSize(info, region) == 4 * pixel_size;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, base, 4 * pixel_size);
+    region.m_MipMap = 1;
+    valid &= GetTextureReadbackSize(info, region) == pixel_size;
+    const Result status = ReadTexture(context, texture, region, pixels, sizeof(pixels));
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    const bool gles2 = (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && major < 3;
+    if (gles2 && !IsExtensionSupported(context, "GL_OES_fbo_render_mipmap"))
+    {
+        valid &= status == RESULT_NOT_SUPPORTED;
+    }
+    else
+    {
+        valid &= status == RESULT_OK && !memcmp(pixels, mip, pixel_size);
+    }
+
+    // Sub-updates on GLES require the source channels to match the allocated format.
+    upload.m_MipMap = 0;
+    upload.m_SubUpdate = true;
+    valid &= IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+    region.m_MipMap = 0;
+    valid &= GetTextureInfo(context, texture).m_Format == base_format;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, mip, pixel_size) && !memcmp(pixels + pixel_size, base + pixel_size, 3 * pixel_size);
+    upload.m_MipMap = 1;
+    upload.m_SubUpdate = false;
+
+    // A single-channel mip would need different storage and lose the base.
+    upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+    upload.m_DataSize = 1;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+
+    // In GL the old mip still exists in the driver after a real format change.
+    // It must be defined again before a sub-update can use the new layout.
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
+    {
+        upload.m_MipMap = 0;
+        upload.m_Width = upload.m_Height = 2;
+        upload.m_DataSize = 4;
+        SetTexture(context, texture, upload);
+        valid &= GetTextureInfo(context, texture).m_MipMapCount == 1;
+        upload.m_MipMap = 1;
+        upload.m_Width = upload.m_Height = 1;
+        upload.m_DataSize = 1;
+        upload.m_SubUpdate = true;
+        valid &= !IsTextureUploadValid(context, texture, upload);
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Mixed mip upload changed the base image or readback format for %s.", GetTextureFormatLiteral(base_format));
+    }
+
+    return valid;
+}
+
+// Some adapters use RGBA storage for RGB uploads. Charge for the storage
 // but return only the three requested channels, even for odd-width rows.
 static bool CheckRGBReadback(dmGraphics::HContext context)
 {
     using namespace dmGraphics;
     const AdapterFamily family = GetInstalledAdapterFamily();
-    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES && family != ADAPTER_FAMILY_WEBGPU)
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES && family != ADAPTER_FAMILY_WEBGPU && family != ADAPTER_FAMILY_DIRECTX)
     {
         return true;
     }
@@ -83,7 +173,7 @@ static bool CheckRGBReadback(dmGraphics::HContext context)
     upload.m_DataSize = sizeof(data);
     SetTexture(context, texture, upload);
     const TextureInfo info = GetTextureInfo(context, texture);
-    if (family == ADAPTER_FAMILY_WEBGPU)
+    if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_DIRECTX)
     {
         const uint8_t rgba[24] = {};
         HTexture reference = NewTexture(context, creation);
@@ -96,7 +186,7 @@ static bool CheckRGBReadback(dmGraphics::HContext context)
         DeleteTexture(context, reference);
         if (rgb_size != rgba_size)
         {
-            dmLogError("WebGPU reported %u bytes for RGB and %u bytes for equivalent RGBA storage.", rgb_size, rgba_size);
+            dmLogError("Adapter reported %u bytes for RGB and %u bytes for equivalent RGBA storage.", rgb_size, rgba_size);
             DeleteTexture(context, texture);
             return false;
         }
@@ -197,6 +287,43 @@ static bool SupportsFloatReadback(dmGraphics::HContext context, dmGraphics::Text
            IsExtensionSupported(context, "GL_EXT_color_buffer_float") ||
            IsExtensionSupported(context, "EXT_color_buffer_float") ||
            (format == TEXTURE_FORMAT_RGBA32F && IsExtensionSupported(context, "WEBGL_color_buffer_float"));
+}
+
+// The first upload establishes the readback format even when mip 0 has not been defined yet.
+static bool CheckGLFirstMipFormat(dmGraphics::HContext context, dmGraphics::TextureFormat format, const void* pixel, uint32_t size)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = format;
+    upload.m_Data = pixel;
+    upload.m_DataSize = size;
+    SetTexture(context, texture, upload);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    const TextureInfo info = GetTextureInfo(context, texture);
+    bool valid = info.m_Format == format && GetTextureReadbackSize(info, region) == size;
+    // GLES 2 cannot restrict the framebuffer to a partially defined mip chain.
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major >= 3)
+    {
+        uint8_t result[4] = {};
+        valid &= ReadTexture(context, texture, region, result, size) == RESULT_OK && !memcmp(result, pixel, size);
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Incorrect %s readback after uploading mip 1 first.", GetTextureFormatLiteral(format));
+    }
+    return valid;
 }
 
 // Check native float precision and tight packing of an odd-width texture crop.
@@ -304,8 +431,8 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
 
     SetRenderTargetSize(context, target, 16, 16);
     SetRenderTarget(context, target, RenderTargetBindingParams());
-    Clear(context, flags, 0, 0, 255, 255, 1.0f, 0);
-    Clear(context, BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
+    // Clear all outputs together. The distinct formats identify the two sparse slots.
+    Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
     const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR2_BIT);
     HTexture bound = 0;
     bool valid = GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT, &bound, 0) == RESULT_OK;
@@ -321,10 +448,11 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
     valid &= pixel[0] == 1 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 1;
     if (with_color0)
     {
-        uint8_t blue[4] = {};
+        uint8_t rgba[4] = {};
         const HTexture color0 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
-        valid &= ReadTexture(context, color0, region, blue, sizeof(blue)) == RESULT_OK;
-        valid &= blue[0] == 0 && blue[1] == 0 && blue[2] == 255 && blue[3] == 255;
+        valid &= color0 != texture && GetTextureInfo(context, color0).m_Format == TEXTURE_FORMAT_RGBA;
+        valid &= ReadTexture(context, color0, region, rgba, sizeof(rgba)) == RESULT_OK;
+        valid &= rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255;
     }
     SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
     DeleteRenderTarget(context, target);
@@ -381,6 +509,159 @@ static bool CheckActivePassReadback(dmGraphics::HContext context, bool msaa)
     {
         dmLogError("Active pass readback failed with %u samples and usage flags %u.", samples, info.m_UsageHintFlags);
     }
+    return valid;
+}
+
+static void UploadSquareMip(dmGraphics::HContext context, dmGraphics::HTexture texture, uint8_t level, uint16_t size, const uint32_t* pixels)
+{
+    dmGraphics::TextureParams upload;
+    upload.m_MipMap = level;
+    upload.m_Width = upload.m_Height = size;
+    upload.m_Data = pixels;
+    upload.m_DataSize = dmGraphics::GetTextureFormatDataSize(upload.m_Format, size, size);
+    dmGraphics::SetTexture(context, texture, upload);
+}
+
+// Defining mip 2 after a resize must not make the old mip 1 readable again.
+static bool CheckGLMipGapAfterResize(dmGraphics::HContext context)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 8;
+    creation.m_MipMapCount = 4;
+    HTexture texture = NewTexture(context, creation);
+    const uint32_t base[8 * 8] = {};
+    const uint32_t old_mip[4 * 4] = { 0xff000022 };
+    UploadSquareMip(context, texture, 0, 8, base);
+    UploadSquareMip(context, texture, 1, 4, old_mip);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    region.m_Width = region.m_Height = 1;
+    uint32_t pixel = 0xdeadbeef;
+    UploadSquareMip(context, texture, 0, 4, base);
+    bool valid = ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_INVALID_ARGUMENT && pixel == 0xdeadbeef;
+
+    UploadSquareMip(context, texture, 2, 1, base);
+    valid &= GetTextureInfo(context, texture).m_MipMapCount == 3;
+    valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_INVALID_ARGUMENT && pixel == 0xdeadbeef;
+
+    const uint32_t new_mip[2 * 2] = { 0xff000055 };
+    UploadSquareMip(context, texture, 1, 2, new_mip);
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major >= 3 || IsExtensionSupported(context, "GL_OES_fbo_render_mipmap"))
+    {
+        valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == new_mip[0];
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("OpenGL mip 1 readback failed after resizing a texture and defining mip 2.");
+    }
+    return valid;
+}
+
+// The first array mip establishes the layer count. A matching base upload must preserve its pixels.
+static bool CheckArrayMipFirst(dmGraphics::HContext context, bool declare_layers)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    if (declare_layers)
+    {
+        creation.m_LayerCount = 3;
+    }
+    HTexture texture = NewTexture(context, creation);
+    const uint32_t mip[] = { 0xff000011, 0xff000022, 0xff0000ff };
+    const uint32_t base[3 * 2 * 2] = {};
+    TextureParams upload;
+    upload.m_LayerCount = 3;
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    region.m_Slice = 2;
+    bool valid = true;
+    for (int level = 1; level >= 0; --level)
+    {
+        upload.m_MipMap = level;
+        upload.m_Width = upload.m_Height = 2 >> level;
+        upload.m_Data = level ? mip : base;
+        upload.m_DataSize = GetTextureFormatDataSize(upload.m_Format, upload.m_Width, upload.m_Height);
+        SetTexture(context, texture, upload);
+
+        const TextureInfo info = GetTextureInfo(context, texture);
+        uint32_t pixel = 0;
+        const Result result = ReadTexture(context, texture, region, &pixel, sizeof(pixel));
+        if (info.m_PageCount != 3 || GetTextureReadbackSize(info, region) != sizeof(pixel) || result != RESULT_OK || pixel != mip[2])
+        {
+            dmLogError("Array mip 1, slice 2 %s base upload (initial layer count %u) returned layer count %u, result %d and pixel %08x.",
+                       level ? "before" : "after", creation.m_LayerCount, info.m_PageCount, result, pixel);
+            valid = false;
+        }
+    }
+    DeleteTexture(context, texture);
+    return valid;
+}
+
+// GLES expands RGB for a declared mip chain and drops alpha for an RGBA update
+// to native RGB. Both conversions must skip the padding between cube faces.
+static bool CheckCubemapFaceStride(dmGraphics::HContext context, dmGraphics::TextureFormat format)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_CUBE_MAP;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_LayerCount = CUBEMAP_FACE_COUNT;
+    creation.m_MipMapCount = format == TEXTURE_FORMAT_RGB ? 2 : 1;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_LayerCount = CUBEMAP_FACE_COUNT;
+    upload.m_MinFilter = TEXTURE_FILTER_NEAREST;
+    uint8_t data[CUBEMAP_FACE_COUNT * (4 * 4 + 4)] = {};
+    upload.m_Data = data;
+    if (format == TEXTURE_FORMAT_RGBA)
+    {
+        upload.m_Format = TEXTURE_FORMAT_RGB;
+        upload.m_DataSize = 4 * 3;
+        SetTexture(context, texture, upload);
+        upload.m_SubUpdate = true;
+    }
+
+    const uint32_t channels = format == TEXTURE_FORMAT_RGB ? 3 : 4;
+    upload.m_Format = format;
+    upload.m_DataSize = 4 * channels + 4;
+    memset(data, 0xee, sizeof(data));
+    uint8_t expected[CUBEMAP_FACE_COUNT][4 * 3];
+    for (uint32_t face = 0; face < CUBEMAP_FACE_COUNT; ++face)
+    {
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            const uint8_t rgb[] = { (uint8_t)(face + 1), (uint8_t)(i + 11), 37 };
+            memcpy(data + face * upload.m_DataSize + i * channels, rgb, sizeof(rgb));
+            memcpy(expected[face] + i * 3, rgb, sizeof(rgb));
+        }
+    }
+    SetTexture(context, texture, upload);
+
+    bool valid = GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGB;
+    for (uint32_t face = 0; face < CUBEMAP_FACE_COUNT; ++face)
+    {
+        ReadbackParams region;
+        region.m_CubeMapFace = (CubeMapFace) face;
+        uint8_t pixels[4 * 3] = {};
+        const Result result = ReadTexture(context, texture, region, pixels, sizeof(pixels));
+        if (result != RESULT_OK || memcmp(pixels, expected[face], sizeof(pixels)))
+        {
+            dmLogError("Cubemap %s face %u with stride %u returned %d and first pixel (%u, %u, %u).",
+                       GetTextureFormatLiteral(format), face, upload.m_DataSize, result, pixels[0], pixels[1], pixels[2]);
+            valid = false;
+        }
+    }
+    DeleteTexture(context, texture);
     return valid;
 }
 
@@ -500,8 +781,40 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     using namespace dmGraphics;
     const uint32_t size = 16;
     bool valid = CheckRGBReadback(context);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES || family == ADAPTER_FAMILY_WEBGPU)
+    {
+        valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGB);
+        valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGBA);
+    }
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, true);
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB, true);
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
+    {
+        // GL also accepts levels added to an existing native RGB texture.
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, false);
+        valid &= CheckGLMipGapAfterResize(context);
+        const uint8_t rgb[] = { 12, 78, 201 };
+        valid &= CheckGLFirstMipFormat(context, TEXTURE_FORMAT_RGB, rgb, sizeof(rgb));
+        if (SupportsFloatReadback(context, TEXTURE_FORMAT_R32F))
+        {
+            const float value = 0.25f;
+            valid &= CheckGLFirstMipFormat(context, TEXTURE_FORMAT_R32F, &value, sizeof(value));
+        }
+    }
+    if (family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+    {
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F, true);
+    }
     valid &= CheckTextureReadback(context);
     valid &= CheckFloatTargetReadback(context);
+    if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES ||
+         family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN) &&
+        IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
+    {
+        valid &= CheckArrayMipFirst(context, false);
+        valid &= CheckArrayMipFirst(context, true);
+    }
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D_ARRAY);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_3D);
@@ -555,9 +868,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 1)
             {
                 if (draw_mrt)
+                {
                     draw_mrt(context, size, user_data);
-                else
+                }
+                else if (family == ADAPTER_FAMILY_DIRECTX)
+                {
                     Clear(context, BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+                }
             }
         }
         for (uint32_t face = 0; face < faces; ++face)
@@ -576,8 +893,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 1)
             {
                 const HTexture color1 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT);
-                valid &= ReadTexture(context, color1, sample, pixel, sizeof(pixel)) == RESULT_OK;
-                valid &= pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pixel[3] == 255;
+                // Without a shader, GL clears both draw buffers to the same color.
+                const uint8_t green[] = { 0, 255, 0, 255 };
+                const uint8_t* expected = draw_mrt || family == ADAPTER_FAMILY_DIRECTX ? green : pixel;
+                uint8_t secondary[4] = {};
+                valid &= color1 != color;
+                valid &= ReadTexture(context, color1, sample, secondary, sizeof(secondary)) == RESULT_OK;
+                valid &= memcmp(secondary, expected, sizeof(secondary)) == 0;
             }
             SetRenderTarget(context, target, binding);
 

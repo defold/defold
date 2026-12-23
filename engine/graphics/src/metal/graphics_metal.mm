@@ -728,7 +728,6 @@ namespace dmGraphics
         rt->m_ColorFormat[0]              = MTL::PixelFormatBGRA8Unorm;
         rt->m_DepthStencilFormat          = context->m_BaseContext.m_DisableDepthStencil ? MTL::PixelFormatInvalid : MTL::PixelFormatDepth32Float_Stencil8;
         rt->m_ColorAttachmentCount        = 1;
-        rt->m_ColorBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
         rt->m_ColorBufferLoadOps[0] = ATTACHMENT_OP_CLEAR;
         rt->m_ColorBufferStoreOps[0] = ATTACHMENT_OP_STORE;
         rt->m_ColorAttachmentClearValue[0][0] = 0.0f;
@@ -1042,21 +1041,30 @@ namespace dmGraphics
     // only exist for the clear operation that needs them. We therefore compile and cache the
     // small set of output permutations here, while GetOrCreateClearPipeline handles the larger
     // set of render-target-dependent pipeline variants such as formats, sample count and masks.
-    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, uint32_t color_mask, bool clear_depth)
+    static const MetalClearData::ClearShader* GetOrCreateClearShader(MetalContext* context, bool clear_color, bool clear_depth)
     {
         for (int i = 0; i < context->m_ClearData.m_ClearShaderPermutations.Size(); ++i)
         {
             MetalClearData::ClearShader* shader = &context->m_ClearData.m_ClearShaderPermutations[i];
 
-            if (shader->m_ColorWriteMaskBits == color_mask &&
+            if (shader->m_ClearColor == clear_color &&
                 shader->m_ClearDepth == clear_depth)
             {
                 return shader;
             }
         }
 
-        char header[128];
-        dmSnPrintf(header, sizeof(header), "#define CLEAR_COLOR_MASK %u\n%s", color_mask, clear_depth ? "#define CLEAR_DEPTH\n" : "");
+        char header[512] = {};
+        uint32_t header_offset = 0;
+
+        if (clear_color)
+        {
+            header_offset += dmStrlCat(header, "#define CLEAR_COLOR\n", sizeof(header) - header_offset);
+        }
+        if (clear_depth)
+        {
+            header_offset += dmStrlCat(header, "#define CLEAR_DEPTH\n", sizeof(header) - header_offset);
+        }
 
         static const char* body = R"(
             #include <metal_stdlib>
@@ -1086,20 +1094,11 @@ namespace dmGraphics
                 float  clearDepth;
             };
 
-            #if CLEAR_COLOR_MASK || defined(CLEAR_DEPTH)
+            #if defined(CLEAR_COLOR) || defined(CLEAR_DEPTH)
             struct ClearFSOutput
             {
-            #if CLEAR_COLOR_MASK & 1
-                float4 color0 [[color(0)]];
-            #endif
-            #if CLEAR_COLOR_MASK & 2
-                float4 color1 [[color(1)]];
-            #endif
-            #if CLEAR_COLOR_MASK & 4
-                float4 color2 [[color(2)]];
-            #endif
-            #if CLEAR_COLOR_MASK & 8
-                float4 color3 [[color(3)]];
+            #ifdef CLEAR_COLOR
+                float4 color [[color(0)]];
             #endif
 
             #ifdef CLEAR_DEPTH
@@ -1110,17 +1109,8 @@ namespace dmGraphics
             fragment ClearFSOutput ClearFS(constant ClearParams& params [[buffer(0)]])
             {
                 ClearFSOutput out;
-            #if CLEAR_COLOR_MASK & 1
-                out.color0 = params.clearColor;
-            #endif
-            #if CLEAR_COLOR_MASK & 2
-                out.color1 = params.clearColor;
-            #endif
-            #if CLEAR_COLOR_MASK & 4
-                out.color2 = params.clearColor;
-            #endif
-            #if CLEAR_COLOR_MASK & 8
-                out.color3 = params.clearColor;
+            #ifdef CLEAR_COLOR
+                out.color = params.clearColor;
             #endif
 
             #ifdef CLEAR_DEPTH
@@ -1152,7 +1142,7 @@ namespace dmGraphics
             return 0;
         }
         MetalClearData::ClearShader shader = {};
-        shader.m_ColorWriteMaskBits = color_mask;
+        shader.m_ClearColor   = clear_color;
         shader.m_ClearDepth   = clear_depth;
         shader.m_VsFunction   = library->newFunction(NS::String::string("ClearVS", NS::StringEncoding::UTF8StringEncoding));
         shader.m_FsFunction   = library->newFunction(NS::String::string("ClearFS", NS::StringEncoding::UTF8StringEncoding));
@@ -1177,7 +1167,7 @@ namespace dmGraphics
             return cached_pipeline;
         }
 
-        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ColorWriteMaskBits, key.m_ClearDepth);
+        const MetalClearData::ClearShader* clear_shader = GetOrCreateClearShader(context, key.m_ClearColor, key.m_ClearDepth);
         if (!clear_shader)
         {
             return 0;
@@ -1675,6 +1665,7 @@ namespace dmGraphics
     static void EndRenderPass(MetalContext* context, bool suspend = false)
     {
         MetalFrameResource& frame = GetCurrentFrameResource(context);
+
         if (!frame.m_RenderCommandEncoder)
         {
             return;
@@ -1866,7 +1857,7 @@ namespace dmGraphics
             }
             else if (rt->m_Base.m_SampleCount > 1)
             {
-                const uint32_t slot = GetBufferTypeIndex(rt->m_ColorBufferTypes[i]);
+                const uint32_t slot = rt->m_ColorAttachmentSlots[i];
                 MetalTexture* resolve_tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, rt->m_Base.m_TextureColorResolve[slot]);
                 assert(resolve_tex && resolve_tex->m_Texture);
                 colorAttachment->setTexture(tex->m_Texture);
@@ -2157,11 +2148,23 @@ namespace dmGraphics
         context->m_FrameBegun = 0;
     }
 
+    static const BufferType* MetalColorBufferBits()
+    {
+        static const BufferType color_buffers[] = {
+            BUFFER_TYPE_COLOR0_BIT,
+            BUFFER_TYPE_COLOR1_BIT,
+            BUFFER_TYPE_COLOR2_BIT,
+            BUFFER_TYPE_COLOR3_BIT,
+        };
+        return color_buffers;
+    }
+
     static bool MetalClearRequestsAllColorAttachments(const MetalRenderTarget* rt, uint32_t flags)
     {
+        const BufferType* color_buffers = MetalColorBufferBits();
         for (uint32_t i = 0; i < rt->m_ColorAttachmentCount; ++i)
         {
-            if (!(flags & rt->m_ColorBufferTypes[i]))
+            if (!(flags & color_buffers[i]))
             {
                 return false;
             }
@@ -2241,6 +2244,7 @@ namespace dmGraphics
 
         // Build cache key
         MetalClearData::CacheKey key = {};
+        key.m_ClearColor             = want_color;
         key.m_DepthStencilFormat     = current_rt->m_DepthStencilFormat;
         key.m_ColorAttachmentCount   = current_rt->m_ColorAttachmentCount;
         key.m_ClearDepth             = clear_depth;
@@ -2248,11 +2252,12 @@ namespace dmGraphics
         key.m_ColorWriteMaskBits     = 0;
         key.m_SampleCount            = current_rt->m_Id == DM_RENDERTARGET_BACKBUFFER_ID ? context->m_MSAASampleCount : current_rt->m_Base.m_SampleCount;
 
+        const BufferType* color_buffers = MetalColorBufferBits();
         for (uint32_t i = 0; i < key.m_ColorAttachmentCount; ++i)
         {
             key.m_ColorFormats[i] = current_rt->m_ColorFormat[i];
 
-            if (flags & current_rt->m_ColorBufferTypes[i])
+            if (flags & color_buffers[i])
             {
                 key.m_ColorWriteMaskBits |= (1 << i);
             }
@@ -4712,9 +4717,9 @@ namespace dmGraphics
             MetalTexture* new_texture_color = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, new_texture_color_handle);
             assert(new_texture_color);
 
-            rt->m_Base.m_TextureColor[i]       = new_texture_color_handle;
-            rt->m_TextureColor[color_index]     = new_texture_color_handle;
-            rt->m_ColorBufferTypes[color_index] = GetBufferTypeFromIndex(i);
+            rt->m_Base.m_TextureColor[i]            = new_texture_color_handle;
+            rt->m_TextureColor[color_index]         = new_texture_color_handle;
+            rt->m_ColorAttachmentSlots[color_index] = (uint8_t)i;
 
             // Render-pass metadata uses the same packed indices as the textures.
             rt->m_ColorBufferLoadOps[color_index]  = params.m_ColorBufferLoadOps[i];
@@ -5469,6 +5474,15 @@ namespace dmGraphics
         uploadBuffer->release();
     }
 
+    static bool CanUploadTexture(const MetalTexture* texture, const TextureParams& params)
+    {
+        const MTL::PixelFormat format = GetMetalPixelFormat(params.m_Format);
+        return format != MTL::PixelFormatInvalid &&
+               ((!params.m_SubUpdate && params.m_MipMap == 0) ||
+                (!texture->m_Destroyed && texture->m_Texture && params.m_MipMap < texture->m_Texture->mipmapLevelCount() &&
+                 texture->m_Texture->pixelFormat() == format));
+    }
+
     static bool MetalPrepareTextureForUploading(MetalContext* context, MetalTexture* texture, const TextureParams& params)
     {
         if (!texture)
@@ -5476,10 +5490,9 @@ namespace dmGraphics
             return false;
         }
 
-        // Reject unsupported formats
-        if (params.m_Format == TEXTURE_FORMAT_DEPTH || params.m_Format == TEXTURE_FORMAT_STENCIL)
+        if (!CanUploadTexture(texture, params))
         {
-            dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(params.m_Format));
+            dmLogError("Cannot upload %s to Metal texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
             return false;
         }
 
@@ -5492,13 +5505,17 @@ namespace dmGraphics
 
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
-            if (texture->m_Base.m_Format != params.m_Format ||
+            // RGB uploads expand to RGBA. Reuse compatible storage only if it can hold all layers.
+            const bool is_array = texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY || texture->m_Base.m_Type == TEXTURE_TYPE_TEXTURE_2D_ARRAY;
+            if ((texture->m_Texture && texture->m_Texture->pixelFormat() != GetMetalPixelFormat(params.m_Format)) ||
                 texture->m_Base.m_Width != params.m_Width ||
                 texture->m_Base.m_Height != params.m_Height ||
+                (is_array && params.m_LayerCount > texture->m_LayerCount) ||
                 (IsTextureType3D(texture->m_Base.m_Type) && (texture->m_Base.m_Depth != params.m_Depth)))
             {
                 DestroyResourceDeferred(context, texture);
             }
+            texture->m_Base.m_Format = params.m_Format;
         }
 
         if (texture->m_Destroyed || texture->m_Texture == 0x0)
@@ -5580,8 +5597,7 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*)_context;
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const MetalTexture* tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (!tex->m_Destroyed && tex->m_Texture && params.m_MipMap < tex->m_Texture->mipmapLevelCount());
+        return CanUploadTexture(tex, params);
     }
 
     static void MetalSetTexture(HContext _context, HTexture texture, const TextureParams& params)
