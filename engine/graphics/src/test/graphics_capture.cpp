@@ -2051,6 +2051,19 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
     if (format)
     {
         uint32_t verified_lower_mips = CountVerifiedLowerMips(context, resources, *format);
+        // Reading each level separately can succeed even when a mixed-format chain samples black.
+        if (format->m_Format == TEXTURE_FORMAT_RGBA)
+        {
+            TextureParams upload;
+            upload.m_Format = TEXTURE_FORMAT_RGB;
+            upload.m_MipMap = CAPTURE_MIP_COUNT - 1;
+            upload.m_Width = upload.m_Height = 1;
+            const uint8_t rgb[] = { (CAPTURE_MIP_COUNT - 1) * 28, 0, 0 };
+            upload.m_Data = rgb;
+            upload.m_DataSize = sizeof(rgb);
+            SetTexture(context, resources.m_Texture, upload);
+            verified_lower_mips = dmMath::Min(verified_lower_mips, CountVerifiedLowerMips(context, resources, *format));
+        }
         if (format->m_Format == TEXTURE_FORMAT_RGB_PVRTC_4BPPV1 || format->m_Format == TEXTURE_FORMAT_RGBA_PVRTC_4BPPV1)
         {
             // For PVRTC a level must pass both the synchronous and worker uploads.
@@ -2097,11 +2110,11 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL)
         {
             valid &= CheckIncompatibleMipUpload(context, jobs);
-            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
         }
 
         if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
         {
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
             valid &= CheckRGBSubUpdateFormat(context, jobs);
         }
 

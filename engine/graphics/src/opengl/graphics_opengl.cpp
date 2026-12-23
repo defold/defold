@@ -5760,6 +5760,8 @@ static void LogFrameBufferError(GLenum status)
 
         tex->m_Base.m_MipMapCount    = 0;
         tex->m_AllocatedMipMapMask   = 0;
+        // A declared mip chain must remain complete across RGB and RGBA base uploads.
+        tex->m_UseRGBAForRGB         = params.m_MipMapCount > 1;
         tex->m_Base.m_OriginalDepth  = params.m_OriginalDepth;
         tex->m_Base.m_Format         = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&tex->m_Base.m_DataState, 0);
@@ -6012,18 +6014,102 @@ static void LogFrameBufferError(GLenum status)
         return HANDLE_RESULT_OK;
     }
 
+    static TextureFormat GetTextureStorageFormat(const OpenGLTexture* texture, TextureFormat format)
+    {
+        return texture->m_UseRGBAForRGB && format == TEXTURE_FORMAT_RGB ? TEXTURE_FORMAT_RGBA : format;
+    }
+
+    static TextureFormat GetUploadStorageFormat(const OpenGLTexture* texture, const TextureParams& params)
+    {
+        if (params.m_SubUpdate && (params.m_MipMap >= 16 || !(texture->m_AllocatedMipMapMask & (1u << params.m_MipMap))))
+        {
+            return TEXTURE_FORMAT_COUNT;
+        }
+
+        // GL defines each mip separately, but sampling requires a single internal format.
+        TextureFormat format = params.m_Format;
+        if (texture->m_AllocatedMipMapMask && (params.m_SubUpdate || params.m_MipMap))
+        {
+            format = texture->m_Base.m_Format;
+            if (format != params.m_Format &&
+                !(format == TEXTURE_FORMAT_RGB && params.m_Format == TEXTURE_FORMAT_RGBA) &&
+                !(format == TEXTURE_FORMAT_RGBA && params.m_Format == TEXTURE_FORMAT_RGB))
+            {
+                return TEXTURE_FORMAT_COUNT;
+            }
+        }
+        return GetTextureStorageFormat(texture, format);
+    }
+
+    // GLES requires matching source and internal formats. Desktop GL converts RGB and RGBA itself.
+    static bool RepackTextureUpload(const OpenGLTexture* texture, TextureFormat storage, TextureParams& params, dmArray<uint8_t>& data)
+    {
+        uint32_t slices = texture->m_Base.m_NumTextureIds;
+        if (texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP)
+        {
+            slices = CUBEMAP_FACE_COUNT;
+        }
+        else if (texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
+        {
+            slices = params.m_LayerCount;
+        }
+        else if (IsTextureType3D(texture->m_Base.m_Type))
+        {
+            slices = dmMath::Max(1u, (uint32_t) params.m_Depth);
+        }
+
+        const uint64_t count = (uint64_t) params.m_Width * params.m_Height * slices;
+        if (count > UINT32_MAX / 4)
+        {
+            return false;
+        }
+        if (params.m_Data && count)
+        {
+            const uint8_t* src = (const uint8_t*) params.m_Data;
+            data.SetCapacity((uint32_t) count * (storage == TEXTURE_FORMAT_RGBA ? 4 : 3));
+            data.SetSize(data.Capacity());
+            if (storage == TEXTURE_FORMAT_RGBA)
+            {
+                RepackRGBToRGBA((uint32_t) count, (uint8_t*) src, data.Begin());
+            }
+            else
+            {
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    memcpy(data.Begin() + 3 * i, src + 4 * i, 3);
+                }
+            }
+            params.m_Data = data.Begin();
+        }
+        params.m_Format = storage;
+        params.m_DataSize = GetTextureFormatDataSize(storage, params.m_Width, params.m_Height);
+        return true;
+    }
+
     static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return !params.m_SubUpdate || (tex->m_AllocatedMipMapMask & (1u << params.m_MipMap));
+        return GetUploadStorageFormat(tex, params) != TEXTURE_FORMAT_COUNT;
     }
 
-    static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
+    static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& upload)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         DM_PROFILE(__FUNCTION__);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+
+        TextureParams params = upload;
+        dmArray<uint8_t> data;
+        const TextureFormat storage = GetUploadStorageFormat(tex, upload);
+        if (storage == TEXTURE_FORMAT_COUNT ||
+            (context->m_IsShaderLanguageGles && storage != upload.m_Format && !RepackTextureUpload(tex, storage, params, data)))
+        {
+            dmLogError("Cannot upload %s to OpenGL texture mip %u.", GetTextureFormatLiteral(upload.m_Format), upload.m_MipMap);
+            return;
+        }
 
         // Stencil textures are not supported
         assert(params.m_Format != TEXTURE_FORMAT_STENCIL);
@@ -6055,11 +6141,6 @@ static void LogFrameBufferError(GLenum status)
             CHECK_GL_ERROR;
         }
 
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-
-        tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
-
         GLenum type              = GetOpenGLTextureType(tex->m_Base.m_Type);
         GLenum gl_format         = 0;
         GLenum gl_type           = GL_UNSIGNED_BYTE; // only used of uncompressed formats
@@ -6067,21 +6148,27 @@ static void LogFrameBufferError(GLenum status)
 
         GetOpenGLSetTextureParams(context, params.m_Format, gl_internal_format, gl_format, gl_type);
 
-        tex->m_Params = params;
+        if (storage != params.m_Format)
+        {
+            gl_internal_format = storage == TEXTURE_FORMAT_RGBA ? GL_RGBA : GL_RGB;
+        }
+
+        tex->m_Params = upload;
 
         if (!params.m_SubUpdate)
         {
             if (params.m_MipMap == 0)
             {
-                // Old higher levels may no longer match the new base dimensions.
-                if (tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height ||
+                // Only levels with matching storage still belong to this chain.
+                if (GetTextureStorageFormat(tex, tex->m_Base.m_Format) != storage ||
+                    tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height ||
+                    (type == GL_TEXTURE_3D && tex->m_Base.m_Depth != params.m_Depth) ||
                     (type == GL_TEXTURE_2D_ARRAY && tex->m_Base.m_PageCount != params.m_LayerCount))
                 {
                     tex->m_AllocatedMipMapMask = 0;
+                    tex->m_Base.m_MipMapCount = 0;
                 }
 
-                // Sub-uploads may use a different input format without redefining storage.
-                tex->m_Base.m_Format = params.m_Format;
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
@@ -6091,7 +6178,13 @@ static void LogFrameBufferError(GLenum status)
                 }
             }
 
-            SetTextureResourceSize(&tex->m_Base, sizeof(OpenGLTexture), params.m_MipMap == 0 ? params.m_DataSize : 0, true);
+            if (!params.m_MipMap || !tex->m_AllocatedMipMapMask)
+            {
+                tex->m_Base.m_Format = upload.m_Format;
+            }
+            tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap + 1));
+            const uint32_t size = storage == upload.m_Format ? upload.m_DataSize : GetTextureFormatDataSize(storage, upload.m_Width, upload.m_Height);
+            SetTextureResourceSize(&tex->m_Base, sizeof(OpenGLTexture), storage, params.m_MipMap == 0 ? size : 0, true);
         }
 
         SetSampler(context, &tex->m_SamplerDirty, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);

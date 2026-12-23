@@ -59,13 +59,13 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
     return true;
 }
 
-// RGB and RGBA share storage. Uploading the other format to mip 1 must preserve mip 0 and its readback layout.
-static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format)
+// Uploading a compatible format to mip 1 must preserve mip 0 and its readback layout.
+static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format, bool declare_mips = true)
 {
     using namespace dmGraphics;
     TextureCreationParams creation;
     creation.m_Width = creation.m_Height = 2;
-    creation.m_MipMapCount = 2;
+    creation.m_MipMapCount = declare_mips ? 2 : 1;
     HTexture texture = NewTexture(context, creation);
     const uint8_t base[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
     const uint32_t pixel_size = GetTextureFormatDataSize(base_format, 1, 1);
@@ -93,13 +93,52 @@ static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::Textu
     valid &= !memcmp(pixels, base, 4 * pixel_size);
     region.m_MipMap = 1;
     valid &= GetTextureReadbackSize(info, region) == pixel_size;
+    const Result status = ReadTexture(context, texture, region, pixels, sizeof(pixels));
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    const bool gles2 = (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES) && major < 3;
+    if (gles2 && !IsExtensionSupported(context, "GL_OES_fbo_render_mipmap"))
+    {
+        valid &= status == RESULT_NOT_SUPPORTED;
+    }
+    else
+    {
+        valid &= status == RESULT_OK && !memcmp(pixels, mip, pixel_size);
+    }
+
+    // Sub-updates on GLES require the source channels to match the allocated format.
+    upload.m_MipMap = 0;
+    upload.m_SubUpdate = true;
+    valid &= IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+    region.m_MipMap = 0;
+    valid &= GetTextureInfo(context, texture).m_Format == base_format;
     valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
-    valid &= !memcmp(pixels, mip, pixel_size);
+    valid &= !memcmp(pixels, mip, pixel_size) && !memcmp(pixels + pixel_size, base + pixel_size, 3 * pixel_size);
+    upload.m_MipMap = 1;
+    upload.m_SubUpdate = false;
 
     // A single-channel mip would need different storage and lose the base.
     upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
     upload.m_DataSize = 1;
     valid &= !IsTextureUploadValid(context, texture, upload);
+
+    // In GL the old mip still exists in the driver after a real format change.
+    // It must be defined again before a sub-update can use the new layout.
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
+    {
+        upload.m_MipMap = 0;
+        upload.m_Width = upload.m_Height = 2;
+        upload.m_DataSize = 4;
+        SetTexture(context, texture, upload);
+        valid &= GetTextureInfo(context, texture).m_MipMapCount == 1;
+        upload.m_MipMap = 1;
+        upload.m_Width = upload.m_Height = 1;
+        upload.m_DataSize = 1;
+        upload.m_SubUpdate = true;
+        valid &= !IsTextureUploadValid(context, texture, upload);
+    }
 
     DeleteTexture(context, texture);
     if (!valid)
@@ -552,10 +591,12 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     const uint32_t size = 16;
     bool valid = CheckRGBReadback(context);
     const AdapterFamily family = GetInstalledAdapterFamily();
-    if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB);
+    if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
     {
-        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
-        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB);
+        // GL also accepts levels added to an existing native RGB texture.
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, false);
     }
     if (family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
     {
