@@ -826,7 +826,7 @@ static void InitializeNativeShader(dmGraphics::WebGPUContext* context, dmGraphic
     WebGPUCreateShaderModuleFromDDF(context, shader, &ddf);
 }
 
-// The checked compute path must own the WGSL after loading, then release the module before a cache hit.
+// Both a new compute pipeline and a cache hit after reloading the same shader must release the WGSL.
 TEST_F(WebGPUTextureLayoutTest, NativeComputeShaderLifetime)
 {
     InitializeNativeDevice(this);
@@ -835,20 +835,50 @@ TEST_F(WebGPUTextureLayoutTest, NativeComputeShaderLifetime)
         SKIP();
     }
 
+    dmGraphics::DestroyProgram(&m_Program.m_BaseProgram);
     m_Context->m_ComputePipelineCache.SetCapacity(8);
-    char source[] = "@compute @workgroup_size(1) fn main() {}";
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        char source[] = "@compute @workgroup_size(1) fn main() {}";
+        dmGraphics::WebGPUShaderModule* shader = new dmGraphics::WebGPUShaderModule;
+        InitializeNativeShader(m_Context, shader, source);
+        memset(source, 0, sizeof(source));
+        WebGPUCreateComputeProgram(m_Context, &m_Program, shader);
+        ASSERT_TRUE(shader->m_Source != NULL);
+        ASSERT_EQ(i, g_ShaderModuleCount);
+
+        WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, true);
+        ASSERT_NE((WGPUComputePipeline)0, pipeline);
+        ASSERT_TRUE(shader->m_Source == NULL);
+        ASSERT_EQ(pipeline, WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, false));
+        ASSERT_EQ(1u, g_ShaderModuleCount);
+        ASSERT_EQ(1u, g_ReleasedShaderModuleCount);
+        WebGPUDestroyProgram(m_Context, &m_Program);
+    }
+
+    AssertNoNativeValidationErrors(this);
+}
+
+// A rejected compute pipeline must release its temporary module but keep the WGSL for a retry.
+TEST_F(WebGPUTextureLayoutTest, NativeComputeShaderRejection)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::DestroyProgram(&m_Program.m_BaseProgram);
+    m_Context->m_ComputePipelineCache.SetCapacity(8);
+    const char* source = "@compute @workgroup_size(1) fn missing() {}";
     dmGraphics::WebGPUShaderModule* shader = new dmGraphics::WebGPUShaderModule;
     InitializeNativeShader(m_Context, shader, source);
-    memset(source, 0, sizeof(source));
     WebGPUCreateComputeProgram(m_Context, &m_Program, shader);
-    ASSERT_EQ(0u, g_ShaderModuleCount);
-
-    WGPUComputePipeline pipeline = WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, true);
-    ASSERT_NE((WGPUComputePipeline)0, pipeline);
+    ASSERT_EQ((WGPUComputePipeline)0, WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, true));
+    ASSERT_STREQ(source, shader->m_Source);
+    ASSERT_EQ(0u, m_Context->m_ComputePipelineCache.Size());
     ASSERT_EQ(1u, g_ShaderModuleCount);
     ASSERT_EQ(1u, g_ReleasedShaderModuleCount);
-    ASSERT_EQ(pipeline, WebGPUGetOrCreateComputePipeline(m_Context, &m_Program, false));
-    ASSERT_EQ(1u, g_ShaderModuleCount);
     AssertNoNativeValidationErrors(this);
 }
 

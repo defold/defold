@@ -1023,6 +1023,18 @@ static void WebGPUReleaseShaderModule(WGPUShaderModule module)
 #endif
 }
 
+static void WebGPUFreeShaderSource(WebGPUShaderModule* shader)
+{
+#if defined(DM_GRAPHICS_WEBGPU2)
+    if (shader->m_Source)
+    {
+        free(shader->m_Source);
+        shader->m_Source = NULL;
+    }
+
+#endif
+}
+
 static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* context, WebGPUProgram* program, bool verify)
 {
     HashState64 pipeline_hash_state;
@@ -1032,7 +1044,11 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
 
     const uint64_t pipeline_hash = dmHashFinal64(&pipeline_hash_state);
     if (WGPUComputePipeline* cached_pipeline = context->m_ComputePipelineCache.Get(pipeline_hash))
+    {
+        // A reloaded program can have fresh WGSL for an already cached pipeline.
+        WebGPUFreeShaderSource(program->m_ComputeModule);
         return *cached_pipeline;
+    }
 
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUComputePipelineDescriptor desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -1061,6 +1077,9 @@ static WGPUComputePipeline WebGPUGetOrCreateComputePipeline(WebGPUContext* conte
     if (context->m_ComputePipelineCache.Full())
         context->m_ComputePipelineCache.SetCapacity(32, context->m_ComputePipelineCache.Capacity() + 4);
     context->m_ComputePipelineCache.Put(pipeline_hash, pipeline);
+
+    // A compute program has one layout, so the cached pipeline covers all later dispatches.
+    WebGPUFreeShaderSource(program->m_ComputeModule);
     return pipeline;
 }
 
@@ -4240,8 +4259,9 @@ static bool WebGPUCreateShaderModuleFromDDF(WebGPUContext* context, WebGPUShader
         }
 
 #if defined(DM_GRAPHICS_WEBGPU2)
-        // A live shader module can retain Tint's parsed program. Keep the WGSL
-        // for future pipeline variants and create modules only on cache misses.
+        // The loader frees the ShaderDesc. We release the module after pipeline
+        // creation because it can retain Tint's parsed program. Keep the WGSL so
+        // we can recreate the module for a different render state or vertex layout.
         shader->m_Source = tmpMemoryBuffer;
 #else
         WGPUShaderModuleDescriptor shader_desc = {};
@@ -4266,8 +4286,7 @@ static void WebGPUDestroyShader(WebGPUShaderModule* shader)
 {
     TRACE_CALL;
 #if defined(DM_GRAPHICS_WEBGPU2)
-    free(shader->m_Source);
-    shader->m_Source = NULL;
+    WebGPUFreeShaderSource(shader);
 #else
     wgpuShaderModuleRelease(shader->m_Module);
     shader->m_Module = NULL;
