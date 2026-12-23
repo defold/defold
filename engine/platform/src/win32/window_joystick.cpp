@@ -14,6 +14,7 @@
 
 #include "window_win32.h"
 #include "platform_context.h"
+#include "../joystick_filter.h"
 
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
@@ -515,10 +516,8 @@ namespace dmPlatform
 
     static BOOL CALLBACK OpenDirectInput(const DIDEVICEINSTANCEW* instance, void* data)
     {
-        // The ROG Pugio II mouse advertises multiple gamepads over USB and its wireless receiver.
         const DWORD product = instance->guidProduct.Data1;
-        if (HasVendorProductId(instance->guidProduct) &&
-            (product == MAKELONG(0x0b05, 0x1906) || product == MAKELONG(0x0b05, 0x1908)))
+        if (HasVendorProductId(instance->guidProduct) && ShouldIgnoreJoystick(LOWORD(product), HIWORD(product)))
         {
             return DIENUM_CONTINUE;
         }

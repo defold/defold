@@ -766,6 +766,23 @@ TEST_F(Win32JoystickDiscovery, IgnoreRogPugioII)
     EXPECT_EQ(0U, m_Events.m_Connected[1]);
 }
 
+// Skip the nonfunctional Huntsman V2 and Mini interfaces so the mapped V3 Pro gets the first slot.
+TEST_F(Win32JoystickDiscovery, IgnoreHuntsmanAnalogKeyboards)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x1532, 0x0266);
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x1532, 0x0282);
+    g_Mock.m_DirectProducts[2] = MAKELONG(0x1532, 0x02a6);
+    Open();
+
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_STREQ("0300000032150000a602000000000000", packet ? packet->m_Guid : 0);
+    EXPECT_EQ(1U, g_Mock.m_CreateAttempts);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+}
+
 // A matching Data1 field only identifies the mouse when the product GUID carries the PIDVID marker.
 TEST_F(Win32JoystickDiscovery, KeepJoystickWithoutPidVid)
 {
