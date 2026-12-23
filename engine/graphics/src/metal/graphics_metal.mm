@@ -5492,13 +5492,15 @@ namespace dmGraphics
 
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
-            if (texture->m_Base.m_Format != params.m_Format ||
+            // RGB uploads expand to RGBA. Reuse compatible storage to keep the other mip levels.
+            if ((texture->m_Texture && texture->m_Texture->pixelFormat() != GetMetalPixelFormat(params.m_Format)) ||
                 texture->m_Base.m_Width != params.m_Width ||
                 texture->m_Base.m_Height != params.m_Height ||
                 (IsTextureType3D(texture->m_Base.m_Type) && (texture->m_Base.m_Depth != params.m_Depth)))
             {
                 DestroyResourceDeferred(context, texture);
             }
+            texture->m_Base.m_Format = params.m_Format;
         }
 
         if (texture->m_Destroyed || texture->m_Texture == 0x0)

@@ -1425,6 +1425,68 @@ static bool CheckMixedFormatMips(HContext context, TextureFormat base_format)
     return valid;
 }
 
+// A compatible base redefinition must preserve the other levels, even on the upload worker.
+static bool CheckBaseUploadPreservesMip(HContext context, HJobContext jobs, TextureFormat rgb, TextureFormat rgba)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    uint8_t base[64] = {};
+    uint8_t mip[16];
+    memset(mip, 63, sizeof(mip));
+
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = rgba;
+    upload.m_Data = base;
+    upload.m_DataSize = GetTextureFormatDataSize(rgba, 2, 2);
+    SetTexture(context, texture, upload);
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Data = mip;
+    upload.m_DataSize = GetTextureFormatDataSize(rgba, 1, 1);
+    SetTexture(context, texture, upload);
+
+    bool valid = true;
+    upload.m_MipMap = 0;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Data = base;
+    const TextureFormat formats[] = { rgb, rgb, rgba };
+    for (uint32_t i = 0; i < 2 * DM_ARRAY_SIZE(formats); ++i)
+    {
+        upload.m_Format = formats[i % DM_ARRAY_SIZE(formats)];
+        upload.m_DataSize = GetTextureFormatDataSize(upload.m_Format, 2, 2);
+        memset(base, 10 + i, sizeof(base));
+        if (i < DM_ARRAY_SIZE(formats))
+        {
+            SetTexture(context, texture, upload);
+        }
+        else
+        {
+            UploadCaptureTextureAsync(context, jobs, texture, upload);
+        }
+
+        const TextureInfo info = GetTextureInfo(context, texture);
+        ReadbackParams region;
+        uint8_t pixels[sizeof(base)] = {};
+        valid &= info.m_Format == upload.m_Format && info.m_MipMapCount == 2;
+        valid &= ReadTexture(context, texture, region, pixels, upload.m_DataSize) == RESULT_OK;
+        valid &= !memcmp(pixels, base, upload.m_DataSize);
+        region.m_MipMap = 1;
+        valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+        valid &= !memcmp(pixels, mip, GetTextureFormatDataSize(upload.m_Format, 1, 1));
+        if (!valid)
+        {
+            dmLogError("Base upload %u (%s) changed the mip chain.", i, GetTextureFormatLiteral(upload.m_Format));
+            break;
+        }
+    }
+
+    DeleteTexture(context, texture);
+    return valid;
+}
+
 // An RGB sub-upload must preserve the RGBA layout. Only full base uploads can change it.
 static bool CheckRGBSubUpdateFormat(HContext context, HJobContext jobs)
 {
@@ -2029,13 +2091,20 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
-        if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN)
+        if (family == ADAPTER_FAMILY_METAL)
+        {
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
+            valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB32F, TEXTURE_FORMAT_RGBA32F);
+        }
+
+        if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL)
         {
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB);
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA);
         }
 
-        if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU)
+        if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_METAL)
         {
             valid &= CheckRGBSubUpdateFormat(context, jobs);
         }
