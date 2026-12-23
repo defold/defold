@@ -6801,13 +6801,31 @@ namespace dmGraphics
         return format == TEXTURE_FORMAT_RGB ? VK_FORMAT_R8G8B8A8_UNORM : GetVulkanFormatFromTextureFormat(format);
     }
 
+    static bool CanUploadTexture(const VulkanTexture* texture, const TextureParams& params)
+    {
+        const VkFormat format = GetTextureUploadFormat(params.m_Format);
+        if (format == VK_FORMAT_UNDEFINED)
+        {
+            return false;
+        }
+        if (!params.m_SubUpdate && params.m_MipMap == 0)
+        {
+            return true;
+        }
+        if (texture->m_Destroyed || texture->m_Handle.m_Image == VK_NULL_HANDLE)
+        {
+            // A full mip may be the first upload to a texture created with a mip chain.
+            return !params.m_SubUpdate && params.m_MipMap < texture->m_Base.m_MipMapCount;
+        }
+        return texture->m_Format == format && params.m_MipMap < texture->m_Handle.m_MipMapCount;
+    }
+
     static bool VulkanIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         VulkanContext* context = (VulkanContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (!tex->m_Destroyed && tex->m_Handle.m_Image != VK_NULL_HANDLE && params.m_MipMap < tex->m_Handle.m_MipMapCount);
+        return CanUploadTexture(tex, params);
     }
 
     static void UpdateTextureUploadFormat(VulkanTexture* texture, const TextureParams& params)
@@ -6822,21 +6840,12 @@ namespace dmGraphics
 
     static void VulkanSetTextureInternal(VulkanContext* context, VulkanTexture* texture, const TextureParams& params)
     {
-        // Same as graphics_opengl.cpp
-        switch (params.m_Format)
-        {
-            case TEXTURE_FORMAT_DEPTH:
-            case TEXTURE_FORMAT_STENCIL:
-                dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(params.m_Format));
-                return;
-            default:break;
-        }
-
         assert(params.m_Width  <= context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D);
         assert(params.m_Height <= context->m_PhysicalDevice.m_Properties.limits.maxImageDimension2D);
 
-        if (texture->m_Base.m_MipMapCount == 1 && params.m_MipMap > 0)
+        if (!CanUploadTexture(texture, params))
         {
+            dmLogError("Cannot upload %s to Vulkan texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
             return;
         }
 
@@ -6846,12 +6855,6 @@ namespace dmGraphics
         uint16_t tex_depth              = dmMath::Max(texture->m_Base.m_Depth, params_depth);
         void*  tex_data_ptr             = (void*)params.m_Data;
         VkFormat vk_format              = GetTextureUploadFormat(params.m_Format);
-
-        if (vk_format == VK_FORMAT_UNDEFINED)
-        {
-            dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(format_orig));
-            return;
-        }
 
         // For future reference, we could validate ASTC buffer sizes by using these calculations:
         // https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
@@ -7398,9 +7401,14 @@ namespace dmGraphics
         {
             DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
 
-            if (!dmAtomicGet32(&context->m_DeleteContextRequested))
+            VulkanTexture* tex = dmAtomicGet32(&context->m_DeleteContextRequested) ? 0 :
+                GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+            if (tex && !CanUploadTexture(tex, params))
             {
-                VulkanTexture* tex = GetAssetFromContainer<VulkanTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+                dmLogError("Cannot upload %s to Vulkan texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
+            }
+            else if (tex)
+            {
                 PrepareTextureForUploading(context, tex, params);
 
                 int32_t data_state = dmAtomicGet32(&tex->m_Base.m_DataState);

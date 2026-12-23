@@ -2142,13 +2142,13 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         const AdapterFamily family = GetInstalledAdapterFamily();
         if (family == ADAPTER_FAMILY_METAL)
         {
-            valid &= CheckIncompatibleMipUpload(context, jobs);
             valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
             valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB32F, TEXTURE_FORMAT_RGBA32F);
         }
 
         if (family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL)
         {
+            valid &= CheckIncompatibleMipUpload(context, jobs);
             valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB);
             valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA);
