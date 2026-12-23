@@ -402,6 +402,28 @@
     invalidate-counters
     (throw (IllegalArgumentException. "The argument is not a valid system."))))
 
+(defn- stale-materialization-endpoints
+  [{:keys [initial-basis basis-ref changes-atom initial-invalidate-counters]} invalidate-counters]
+  ;; An edit to the project's texture filter cannot invalidate a material's
+  ;; samplers before the material is connected to the project. Follow such
+  ;; edits through the connections in the graph that produced the cache entries,
+  ;; even if another evaluation has already committed the materialization.
+  (let [basis @basis-ref
+
+        invalidated-sources
+        (coll/into-> (it/materialization-source-endpoints basis @changes-atom) #{}
+          (filter
+            (fn [endpoint]
+              (if (ig/node-by-id-at initial-basis (gt/endpoint-node-id endpoint))
+                (ic/endpoint-invalidated-since?
+                  endpoint initial-invalidate-counters invalidate-counters)
+                ;; A shared materialization can add the same child to both
+                ;; graphs. Check for invalidations since its creation.
+                (ic/counter invalidate-counters endpoint)))))]
+    (when (coll/not-empty invalidated-sources)
+      ;; The path to a cached value can pass through newly created children.
+      (set (ig/dependencies basis invalidated-sources)))))
+
 (defn- update-cache-from-evaluation-context
   [system evaluation-context]
   {:pre [(some? system)]}
@@ -409,8 +431,8 @@
   ;; the system, but they may have diverged, making some cache
   ;; hits/misses invalid.
   ;; Track invalidations with a full-invalidation generation, node lifetimes,
-  ;; and per-output counters. A hit/miss is safe if its node is still in the
-  ;; same lifetime and its output counter has not changed since evaluation.
+  ;; and per-output counters. Also check for invalidations that could not
+  ;; propagate through connections established during this evaluation.
   ;; If the evaluation context was created with an explicit basis
   ;; that differed from the system basis at the time, there is no
   ;; initial-invalidate-counters to compare with, and we don't
@@ -428,11 +450,25 @@
 
               (coll/not-empty evaluation-context-misses)
               (update :cache c/cache-encache evaluation-context-misses @(:basis-ref evaluation-context)))
-            (let [invalidated-during-node-value? #(ic/endpoint-invalidated-since? % initial-invalidate-counters invalidate-counters)
-                  safe-cache-hits (coll/into-> evaluation-context-hits []
-                                    (remove invalidated-during-node-value?))
-                  safe-cache-misses (coll/into-> evaluation-context-misses []
-                                      (remove (comp invalidated-during-node-value? first)))]
+            (let [stale-endpoints
+                  (when (and (coll/not-empty @(:changes-atom evaluation-context))
+                             (or (coll/not-empty evaluation-context-hits)
+                                 (coll/not-empty evaluation-context-misses)))
+                    (stale-materialization-endpoints evaluation-context invalidate-counters))
+
+                  invalidated-during-node-value?
+                  (fn invalidated-during-node-value? [endpoint]
+                    (or (ic/endpoint-invalidated-since?
+                          endpoint initial-invalidate-counters invalidate-counters)
+                        (contains? stale-endpoints endpoint)))
+
+                  safe-cache-hits
+                  (coll/into-> evaluation-context-hits []
+                    (remove invalidated-during-node-value?))
+
+                  safe-cache-misses
+                  (coll/into-> evaluation-context-misses []
+                    (remove (comp invalidated-during-node-value? first)))]
               (cond-> system
                 (coll/not-empty safe-cache-hits)
                 (update :cache c/cache-hit safe-cache-hits)

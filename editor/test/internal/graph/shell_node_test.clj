@@ -2109,6 +2109,77 @@
         (g/clear-system-cache!)
         (is (= 20 (g/node-value consumer :result)))))))
 
+;; An edit cannot invalidate a shell's result through an input that has yet
+;; to be connected. Whether the old evaluation loads the shell first or
+;; replays a shared materialization, only its unaffected output may be cached.
+(deftest materialization-cache-after-source-edit-test
+  (doseq [newer-evaluation [:none :materialize :cache-result]]
+    (with-clean-system
+      (let [source (g/make-node! ShellTestNode :value 2)
+            [shell consumer] (g/take-node-ids 2)]
+        (g/transact
+          [(g/add-node
+             (g/construct-shell ShellTestNode {:_node-id shell}
+               (fn materialize-shell [self _evaluation-context]
+                 {:tx-data (g/connect source :result self :dependency)})))
+           (g/add-node
+             (g/construct-shell ShellReadCacheNode {:_node-id consumer :identity "unaffected"}
+               (fn materialize-consumer [self _evaluation-context]
+                 {:tx-data (g/connect shell :result self :dependency)})))])
+        (g/with-evaluation-context [older-evaluation-context (g/make-evaluation-context)]
+          (g/set-property! source :value 5)
+          (case newer-evaluation
+            :none nil
+            :materialize (g/materialize-node! shell)
+            :cache-result (is (= 5 (g/node-value shell :result))))
+
+          (is (= 2 (g/node-value consumer :result older-evaluation-context)))
+          (is (= "unaffected" (g/node-value consumer :cached-identity older-evaluation-context)))
+          (g/update-system-from-evaluation-context! older-evaluation-context))
+
+        (is (not (g/shell-node? (g/node-by-id consumer))))
+        (is (= "unaffected" (get (g/cache) (g/endpoint consumer :cached-identity))))
+        (is (not (contains? (g/cache) (g/endpoint consumer :result))))
+        (is (= (when (= :cache-result newer-evaluation) 5)
+               (get (g/cache) (g/endpoint shell :result))))
+        (is (= 5 (g/node-value consumer :result)))))))
+
+;; The new child carries the source value through two new connections. Sharing
+;; the child alone must preserve the cached result. Editing either the source
+;; before loading or the shared child before connecting it must reject it.
+(deftest materialization-cache-through-new-child-test
+  (doseq [edit [:unrelated :source :child]]
+    (with-clean-system
+      (let [source (g/make-node! ShellTestNode :value 2)
+            [parent child consumer] (g/take-node-ids 3)]
+        (g/transact
+          [(g/add-node
+             (g/construct-shell ShellTestNode {:_node-id parent}
+               (fn materialize-parent [_self _evaluation-context]
+                 {:tx-data [(g/add-node (g/construct ShellTestNode :_node-id child))
+                            (g/connect source :result child :dependency)]})))
+           (g/add-node
+             (g/construct-shell ShellTestNode {:_node-id consumer}
+               (fn materialize-consumer [self _evaluation-context]
+                 {:tx-data (g/connect child :result self :dependency)})))])
+        (g/with-evaluation-context [older-evaluation-context (g/make-evaluation-context)]
+          (when (= :source edit)
+            (g/set-property! source :value 5))
+          (g/materialize-node! parent)
+          (case edit
+            :unrelated (g/set-property! source :identity "unrelated")
+            :source nil
+            :child (g/set-property! child :value 3))
+
+          (g/materialize-node! parent older-evaluation-context)
+          (is (= 2 (g/node-value consumer :result older-evaluation-context)))
+          (g/update-system-from-evaluation-context! older-evaluation-context))
+
+        (is (= (when (= :unrelated edit) 2)
+               (get (g/cache) (g/endpoint consumer :result))))
+        (is (= (if (= :unrelated edit) 2 5)
+               (g/node-value consumer :result)))))))
+
 ;; Replay preserves contributions realized against different bases.
 ;; Materialization invalidates cache snapshots and local totals, including
 ;; through derived evaluation-contexts, without affecting independent

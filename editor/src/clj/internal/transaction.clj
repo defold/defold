@@ -1934,7 +1934,10 @@
   [{:keys [tx-data-context-atom] :as ctx}]
   (-> (select-keys ctx tx-report-keys)
       (assoc :status (if (zero? (long (:completed-action-count ctx))) :empty :ok)
-             :tx-data-context (deref tx-data-context-atom))))
+             :tx-data-context (deref tx-data-context-atom))
+      (cond->
+        (:realized-changes ctx)
+        (assoc :successors-changed (:successors-changed ctx)))))
 
 (defn new-transaction-context
   [basis node-id-generator override-id-generator tx-data-context metrics-collector full-invalidation shared-materialization-registry-atom materialization-results]
@@ -2158,7 +2161,9 @@
         (assoc-in (reduce perform-change ctx changes)
                   [:materialization-results node-id] materialize-info)))))
 
-(defonce/type MaterializationTXC [materialize-info]
+;; The same materialization can change different successors in each evaluation
+;; context. Keep them on the local change, separate from the shared result.
+(defonce/type MaterializationTXC [materialize-info successors-changed]
   TransactionChange
   (perform [_ ctx]
     (perform-materialization ctx materialize-info))
@@ -2186,6 +2191,25 @@
 (defn evaluation-context-change? [change]
   (or (instance? MaterializationTXC change)
       (instance? InitializeShellPropertiesTXC change)))
+
+(defn materialization-source-endpoints
+  "Returns the outputs whose successors may have changed during materialization.
+
+  A nil label set covers all outputs on the node."
+  [basis changes]
+  (coll/into-> changes :eduction
+    (mapcat
+      (fn [change]
+        (when (instance? MaterializationTXC change)
+          (.-successors-changed ^MaterializationTXC change))))
+    (mapcat
+      (fn [[node-id labels]]
+        (let [labels
+              (or labels
+                  (some-> (ig/node-by-id-at basis node-id)
+                          gt/node-type
+                          in/output-labels))]
+          (e/map #(gt/endpoint node-id %) labels))))))
 
 (defn- apply-evaluation-context-changes! [ctx evaluation-context]
   (let [changes-atom (:changes-atom evaluation-context)
@@ -2237,7 +2261,7 @@
               (assoc :basis basis
                      :initial-basis basis
                      :materialization-results materialization-results)
-              (perform-change (->MaterializationTXC materialize-info))
+              (perform-materialization materialize-info)
               (assoc :completed-action-count 1)
               finalize-replayed-changes
               (assoc :materialize-info materialize-info))]
@@ -2443,7 +2467,7 @@
 
         (apply-evaluation-result!
           evaluation-context
-          (->MaterializationTXC materialize-info)
+          (->MaterializationTXC materialize-info (:successors-changed result))
           (assoc-in result [:materialization-results node-id] materialize-info))
         ;; These values describe the finalized node, after invalidation.
         (swap! (:local-atom evaluation-context) into (:cache-entries materialize-info))
@@ -2530,7 +2554,10 @@
                     (if-not replayed-materializations
                       (recur (conj rejected-promises result-promise))
                       (doseq [{:keys [materialize-info] :as result} replayed-materializations]
-                        (apply-evaluation-result! evaluation-context (->MaterializationTXC materialize-info) result)
+                        (apply-evaluation-result!
+                          evaluation-context
+                          (->MaterializationTXC materialize-info (:successors-changed result))
+                          result)
                         (swap! (:local-atom evaluation-context) into (:cache-entries materialize-info))))))))))))))
 
 (extend-type ShellNode
