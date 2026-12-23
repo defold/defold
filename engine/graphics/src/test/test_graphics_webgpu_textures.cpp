@@ -762,6 +762,7 @@ static void InitializeNativeDevice(WebGPUTextureLayoutTest* fixture)
     wait.future = wgpuAdapterRequestDevice(fixture->m_Adapter, &device_desc, device_callback);
     ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(fixture->m_Instance, 1, &wait, UINT64_MAX));
     ASSERT_NE((WGPUDevice)0, context->m_Device);
+    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(context->m_Device, &context->m_DeviceLimits));
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(fixture->m_Textures); ++i)
     {
@@ -1022,6 +1023,47 @@ TEST_F(WebGPUTextureLayoutTest, ReadbackRespectsStagingBufferLimit)
     AssertNoNativeValidationErrors(this);
 }
 
+// A readback splits the native pass. Only switching targets should repeat the load clear.
+TEST_F(WebGPUTextureLayoutTest, RebindAfterReadbackPreservesColor)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    dmGraphics::RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+    params.m_ColorBufferLoadOps[0] = dmGraphics::ATTACHMENT_OP_CLEAR;
+    params.m_ColorBufferStoreOps[0] = dmGraphics::ATTACHMENT_OP_STORE;
+    params.m_ColorBufferClearValue[0][1] = params.m_ColorBufferClearValue[0][3] = 1.0f;
+    dmGraphics::HRenderTarget target = WebGPUNewRenderTarget(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((dmGraphics::HRenderTarget)0, target);
+    const dmGraphics::RenderTargetBindingParams binding = {};
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUClear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    const dmGraphics::PixelReadback color = SinglePixelReadback(m_Context->m_CurrentRenderTarget->m_TextureColor[0]);
+    uint8_t pixel[4];
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, SinglePixelReadback(m_Target.m_TextureColor[0]), pixel));
+
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUBeginRenderPass(m_Context, 0, 0, 0, 0);
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, color, pixel));
+    const uint8_t blue[] = { 0, 0, 255, 255 };
+    ASSERT_EQ(0, memcmp(blue, pixel, sizeof(blue)));
+
+    WebGPUSetRenderTarget(context, 0, binding);
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUBeginRenderPass(m_Context, 0, 0, 0, 0);
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, color, pixel));
+    const uint8_t green[] = { 0, 255, 0, 255 };
+    ASSERT_EQ(0, memcmp(green, pixel, sizeof(green)));
+    WebGPUDeleteRenderTarget(context, target);
+    AssertNoNativeValidationErrors(this);
+}
+
 // Bypass shared metadata validation to verify that a copy crossing the native
 // mip depth or array boundary is rejected before it can end the active pass.
 TEST_F(WebGPUTextureLayoutTest, RejectsOutOfBoundsReadbackSlices)
@@ -1073,7 +1115,6 @@ TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
         SKIP();
     }
 
-    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(m_Context->m_Device, &m_Context->m_DeviceLimits));
     dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
     m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[0].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
     m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[1].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;

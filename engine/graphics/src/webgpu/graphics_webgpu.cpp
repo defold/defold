@@ -5651,7 +5651,8 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     WebGPURenderTarget* rt         = GetAssetFromContainer<WebGPURenderTarget>(context->m_BaseContext.m_AssetHandleContainer, _rt);
     WebGPURenderTarget* next_target = rt ? rt : context->m_MainRenderTarget;
     const bool face_changed = next_target->m_Base.m_CubeMapFace != params.m_CubeMapFace;
-    const bool starts_new_activation = context->m_CurrentRenderPass.m_Target != next_target || face_changed;
+    // Readback can end the native pass without changing the bound target.
+    const bool starts_new_activation = context->m_CurrentRenderTarget != next_target || face_changed;
 
     // A render-target switch is also a resource-usage transition. End the
     // producer pass immediately so subsequent commands may safely bind its
