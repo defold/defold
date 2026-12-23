@@ -72,6 +72,6 @@ The following third party software has licenses which does not require inclusion
     * Box2D - Erin Catto
     * Bullet Physics - Erwin Coumans
     * bindgen (Sokol) - Andre Weissflog
-    * SDL - Sam Lantinga (slouken@libsdl.org)
+    * [SDL](/licenses/NOTICE-sdl) - Sam Lantinga (slouken@libsdl.org). Defold uses SDL's USB device IDs and adapts its joystick exclusion list.
 
 For binary-only releases, crediting zlib-licensed software is optional. Source distributions must retain the original notice and identify modified versions.
