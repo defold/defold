@@ -14,6 +14,7 @@
 
 #include "window_win32.h"
 #include "platform_context.h"
+#include "../joystick_filter.h"
 
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
@@ -305,6 +306,11 @@ namespace dmPlatform
         return Win32GetJoystickInterfaceType(path.wszPath);
     }
 
+    static bool HasVendorProductId(const GUID& guid)
+    {
+        return memcmp(guid.Data4 + 2, "PIDVID", 6) == 0;
+    }
+
     static bool PrepareDirectInput(const DIDEVICEINSTANCEW& instance, Win32Joystick& device)
     {
         if (FAILED(device.m_Direct->SetDataFormat(&c_dfDIJoystick2)) ||
@@ -315,7 +321,7 @@ namespace dmPlatform
             return false;
         }
 
-        if (memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) == 0)
+        if (HasVendorProductId(instance.guidProduct))
         {
             device.m_HidProduct = instance.guidProduct.Data1;
             HardwareGuid(device.m_Guid, LOWORD(device.m_HidProduct), HIWORD(device.m_HidProduct));
@@ -434,7 +440,7 @@ namespace dmPlatform
 
         Win32JoystickInterface type = GetJoystickInterface(direct, instance.dwDevType);
         if (type == JOYSTICK_INTERFACE_DIRECTINPUT ||
-            (type == JOYSTICK_INTERFACE_PATHLESS && memcmp(instance.guidProduct.Data4 + 2, "PIDVID", 6) != 0))
+            (type == JOYSTICK_INTERFACE_PATHLESS && !HasVendorProductId(instance.guidProduct)))
         {
             return ConnectDirectInput(instance, direct, slot);
         }
@@ -510,9 +516,15 @@ namespace dmPlatform
 
     static BOOL CALLBACK OpenDirectInput(const DIDEVICEINSTANCEW* instance, void* data)
     {
+        const DWORD product = instance->guidProduct.Data1;
+        if (HasVendorProductId(instance->guidProduct) && ShouldIgnoreJoystick(LOWORD(product), HIWORD(product)))
+        {
+            return DIENUM_CONTINUE;
+        }
+
         Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
         DirectInputScan& scan = *(DirectInputScan*)data;
-        DirectInputModel& model = GetDirectInputModel(scan, instance->guidProduct.Data1);
+        DirectInputModel& model = GetDirectInputModel(scan, product);
         ++model.m_Total;
         for (unsigned i = 0; i < DM_ARRAY_SIZE(joysticks.m_Devices); ++i)
         {

@@ -18,6 +18,7 @@
 
 #include <dlib/array.h>
 #include <dlib/log.h>
+#include "../joystick_filter.h"
 #include "../window.hpp"
 #include "../window_desktop.h"
 #include "../platform_app.h"
@@ -33,6 +34,19 @@
 #define APP_TITLE "PlatformTest"
 #define WIDTH 8u
 #define HEIGHT 4u
+
+// Match both USB IDs so unrelated devices and peripherals with working sticks remain usable.
+TEST(dmPlatform, JoystickDeviceFilter)
+{
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0x009d)); // Microsoft Wireless Desktop
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x056a, 0x0010)); // Wacom Graphire
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x1b1c, 0x1b3c)); // Corsair Harpoon RGB
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x3434, 0xd030)); // Keychron Link
+
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0x028e)); // Xbox 360
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0xd030)); // Same product ID, different vendor
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x0b05, 0x18e3)); // ROG Chakram
+}
 
 TEST(dmPlatform, WindowCreateParamsInitialize)
 {
