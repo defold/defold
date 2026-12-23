@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "window_macos.h"
+#include "../joystick_filter.h"
 #import <IOKit/hid/IOHIDManager.h>
 #include <dlib/dstrings.h>
 #include <stdlib.h>
@@ -120,7 +121,7 @@ namespace dmPlatform
         return number;
     }
 
-    static void ReadIdentity(RawJoystick* joystick)
+    static void ReadIdentity(RawJoystick* joystick, uint32_t vendor, uint32_t product)
     {
         IOHIDDeviceRef device = joystick->m_Device;
         CFTypeRef name = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductKey));
@@ -134,8 +135,6 @@ namespace dmPlatform
         const uint8_t guid_bus_usb = 3;
         const uint8_t guid_bus_bluetooth = 5;
         uint8_t bytes[16] = {};
-        uint32_t vendor = Property(device, CFSTR(kIOHIDVendorIDKey));
-        uint32_t product = Property(device, CFSTR(kIOHIDProductIDKey));
         uint32_t version = Property(device, CFSTR(kIOHIDVersionNumberKey));
         if (vendor && product)
         {
@@ -181,6 +180,13 @@ namespace dmPlatform
             return;
         }
 
+        uint32_t vendor = Property(device, CFSTR(kIOHIDVendorIDKey));
+        uint32_t product = Property(device, CFSTR(kIOHIDProductIDKey));
+        if (ShouldIgnoreJoystick(vendor, product))
+        {
+            return;
+        }
+
         CFArrayRef elements = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
         if (!elements)
         {
@@ -190,7 +196,7 @@ namespace dmPlatform
         RawJoystick* joystick = new RawJoystick();
         joystick->m_Elements = elements;
         joystick->m_Device = (IOHIDDeviceRef)CFRetain(device);
-        ReadIdentity(joystick);
+        ReadIdentity(joystick, vendor, product);
         for (CFIndex i = 0; i < CFArrayGetCount(elements); ++i)
         {
             IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(elements, i);

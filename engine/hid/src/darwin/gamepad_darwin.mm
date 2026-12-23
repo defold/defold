@@ -25,6 +25,7 @@
 
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
+#include <platform/joystick_filter.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDKeys.h>
 #include <IOKit/hid/IOHIDManager.h>
@@ -547,7 +548,7 @@ static bool GetDeviceNumberProperty(IOHIDDeviceRef device_ref, CFStringRef key, 
     return CFNumberGetValue((CFNumberRef) property, kCFNumberSInt32Type, value);
 }
 
-// Extracts the raw USB identity fields from a HID device for GUID generation.
+// Only use joystick identities eligible for both raw input and GCController GUID matching.
 static bool GetDeviceIdentity(IOHIDDeviceRef device_ref, uint32_t* vendor, uint32_t* product, uint32_t* version)
 {
     *vendor = 0;
@@ -558,7 +559,7 @@ static bool GetDeviceIdentity(IOHIDDeviceRef device_ref, uint32_t* vendor, uint3
     GetDeviceNumberProperty(device_ref, CFSTR(kIOHIDProductIDKey), product);
     GetDeviceNumberProperty(device_ref, CFSTR(kIOHIDVersionNumberKey), version);
 
-    return *vendor != 0 && *product != 0;
+    return *vendor != 0 && *product != 0 && !dmPlatform::ShouldIgnoreJoystick(*vendor, *product);
 }
 
 // Checks whether a candidate HID device identity is plausible for the supplied

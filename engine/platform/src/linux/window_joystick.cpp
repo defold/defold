@@ -14,6 +14,7 @@
 
 #include "window_linux.h"
 #include "joystick_linux.h"
+#include "../joystick_filter.h"
 #include <dmsdk/dlib/align.h>
 #include <dlib/time.h>
 #include <dirent.h>
@@ -271,7 +272,8 @@ namespace dmPlatform
         if (ioctl(fd, EVIOCGBIT(0, sizeof(events)), events) < 0 || !Bit(events, EV_ABS) ||
             (Bit(events, EV_KEY) && ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) ||
             ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absolute)), absolute) < 0 ||
-            ioctl(fd, EVIOCGID, &id) < 0 || !HasJoystickControls(fd, absolute, keys, Bit(events, EV_KEY)))
+            ioctl(fd, EVIOCGID, &id) < 0 || ShouldIgnoreJoystick(id.vendor, id.product) ||
+            !HasJoystickControls(fd, absolute, keys, Bit(events, EV_KEY)))
         {
             close(fd);
             return;

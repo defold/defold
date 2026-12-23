@@ -66,8 +66,8 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$
 endif()
 defold_target_link_libraries(hid "${TARGET_PLATFORM}" SCOPE PUBLIC ${HID_DEPENDENCIES})
 defold_target_link_platform(hid "${TARGET_PLATFORM}" SCOPE PUBLIC)
-if(TARGET_PLATFORM_OS MATCHES "^(win32|linux)$" AND TARGET platform_sdk_headers)
-    # HID consumes the native joystick packet from the staged platform header.
+if(TARGET_PLATFORM_OS MATCHES "^(win32|linux|macos)$" AND TARGET platform_sdk_headers)
+    # HID uses the staged platform headers for native joystick packets and device filtering.
     add_dependencies(hid platform_sdk_headers)
 endif()
 if(DEFOLD_PLATFORM_HID_LIBS)

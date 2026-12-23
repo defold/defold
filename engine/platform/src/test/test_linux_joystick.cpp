@@ -31,6 +31,7 @@ static const char DIRECTORY_TEMPLATE[] = "/tmp/defold-evdev-XXXXXX";
 static char g_Directory[sizeof(DIRECTORY_TEMPLATE)];
 static char g_Fifo[128];
 static int g_DeviceFd = -1;
+static input_id g_DeviceId;
 static unsigned g_DeviceReads;
 static unsigned g_Connected, g_Disconnected;
 static bool g_HatOnly;
@@ -159,7 +160,7 @@ extern "C"
             }
             case _IOC_NR(EVIOCGID):
             {
-                *(input_id*)value = { BUS_USB, 0x045e, 0x028e, 0x0114 };
+                *(input_id*)value = g_DeviceId;
                 break;
             }
             case _IOC_NR(EVIOCGNAME(0)):
@@ -211,6 +212,7 @@ class LinuxJoystick : public jc_test_base_class
         ASSERT_NE((char*)0, mkdtemp(g_Directory));
         snprintf(g_Fifo, sizeof(g_Fifo), "%s/event5", g_Directory);
         g_DeviceFd = -1;
+        g_DeviceId = { BUS_USB, 0x045e, 0x028e, 0x0114 };
         g_Connected = g_Disconnected = 0;
         g_HatOnly = false;
         g_Property = -1;
@@ -341,6 +343,32 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         dmPlatform::LinuxPollJoysticks();
         ASSERT_EQ(3u + i, g_Disconnected);
     }
+}
+
+// A mouse with joystick controls must leave slot zero free when a working stick reuses the event node.
+TEST_F(LinuxJoystick, IgnoreMouseAndKeepJoystick)
+{
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    g_DeviceId = { BUS_USB, 0x0b05, 0x1908, 0 }; // Pugio II receiver without a version
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(0u, g_Connected);
+    EXPECT_FALSE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+    close(writer);
+    ASSERT_EQ(0, unlink(g_Fifo));
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(0u, g_Disconnected);
+
+    g_DeviceId.product = 0x18e3; // ROG Chakram
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+    close(writer);
 }
 
 // Touchscreens and trackpads report absolute axes and buttons. A gamepad may also include a touchpad.
