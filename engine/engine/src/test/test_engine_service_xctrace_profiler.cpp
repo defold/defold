@@ -140,11 +140,11 @@ class NativeProfilerTest : public jc_test_base_class
         }
     }
 
-    const NativeEvent* FindEvent(const char* name, const char* text, uint32_t occurrence = 0)
+    const NativeEvent* FindEvent(const char* name, const char* text)
     {
         for (uint32_t i = 0; i < g_EventCount; ++i)
         {
-            if (strcmp(g_Events[i].m_Name, name) == 0 && strcmp(g_Events[i].m_Text, text) == 0 && occurrence-- == 0)
+            if (strcmp(g_Events[i].m_Name, name) == 0 && strcmp(g_Events[i].m_Text, text) == 0)
             {
                 return &g_Events[i];
             }
@@ -261,9 +261,11 @@ TEST_F(NativeProfilerTest, StartupResourceText)
 {
     const char* record = "INFO:RESOURCE: /some/resource.texturec took 12.300ms (pre: 4.500ms, read: 1.200ms, create: 3.000ms, post: 0.100ms [2 calls], queue: 0.500ms, wait: 3.000ms, result: OK)";
     DM_PROFILE_TEXT("%s", record);
+    ASSERT_EQ(1u, g_EventCount);
     ASSERT_NE((void*)0, FindEvent("Log", record));
+    g_EventCount = 0;
     ProfileFrameEnd(ProfileFrameBegin());
-    ASSERT_EQ((void*)0, FindEvent("Log", record, 1));
+    ASSERT_EQ((void*)0, FindEvent("Log", record));
 }
 
 // Recursive and deeply nested scopes retain unique IDs and reverse closing order.
