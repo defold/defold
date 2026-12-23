@@ -4111,9 +4111,11 @@ namespace dmGraphics
         PixelReadback read = {};
         TextureInfo info;
         const bool gl = IsOpenGLAdapter();
+        // GL converts on read. DX12 checks the native format of promoted attachments.
+        const bool check_format = !gl && GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX;
         if (GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &read.m_Texture, &read.m_Params.m_CubeMapFace) != RESULT_OK ||
             GetTextureInfo(context, read.m_Texture, &info) != RESULT_OK ||
-            (!gl && info.m_Format != TEXTURE_FORMAT_RGBA && info.m_Format != TEXTURE_FORMAT_BGRA8U))
+            (check_format && info.m_Format != TEXTURE_FORMAT_RGBA && info.m_Format != TEXTURE_FORMAT_BGRA8U))
         {
             return;
         }

@@ -705,6 +705,48 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     ASSERT_EQ(0, memcmp(rgba, bytes.Begin(), bytes.Size()));
 }
 
+// Legacy ReadPixels uses native RGBA8 storage, while ReadTexture keeps the declared channels.
+TEST_F(DX12Test, ReadPixelsFromPromotedColorAttachments)
+{
+    const TextureFormat formats[] = { TEXTURE_FORMAT_LUMINANCE, TEXTURE_FORMAT_LUMINANCE_ALPHA, TEXTURE_FORMAT_R32UI };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats); ++i)
+    {
+        RenderTargetCreationParams params;
+        params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+        params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+        params.m_ColorBufferParams[0].m_Format = formats[i];
+        HRenderTarget target = NewRenderTarget(GetContext(), BUFFER_TYPE_COLOR0_BIT, params);
+        SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 17, 53, 101, 211, 1.0f, 0);
+
+        const uint8_t sentinel[] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+        uint8_t pixel[4];
+        memcpy(pixel, sentinel, sizeof(pixel));
+        ReadPixels(GetContext(), 0, 0, 1, 1, pixel, sizeof(pixel));
+        if (formats[i] == TEXTURE_FORMAT_R32UI)
+        {
+            // Four bytes per pixel alone do not make a resource BGRA8-compatible.
+            ASSERT_EQ(0, memcmp(sentinel, pixel, sizeof(pixel)));
+        }
+        else
+        {
+            const uint8_t bgra[] = { 101, 53, 17, 211 };
+            ASSERT_EQ(0, memcmp(bgra, pixel, sizeof(pixel)));
+            HTexture color = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR0_BIT);
+            const TextureInfo info = GetTextureInfo(GetContext(), color);
+            const uint32_t size = formats[i] == TEXTURE_FORMAT_LUMINANCE ? 1 : 2;
+            ASSERT_EQ(formats[i], info.m_Format);
+            ASSERT_EQ(size, GetTextureReadbackSize(info, ReadbackParams()));
+            ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), color, ReadbackParams(), pixel, size));
+            const uint8_t channels[] = { 17, 53 };
+            ASSERT_EQ(0, memcmp(channels, pixel, size));
+        }
+
+        SubmitAndWait();
+        DeleteRenderTarget(GetContext(), target);
+    }
+}
+
 // Verifies writes in a color attachment's declared format preserve texel spacing and the render target resource.
 TEST_F(DX12Test, PromotedRenderTargetTextureUploads)
 {

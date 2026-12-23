@@ -5688,7 +5688,8 @@ namespace dmGraphics
 
         const bool is_rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         const bool is_bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        if (!read.m_Texture && !is_rgba && !is_bgra)
+        // Legacy ReadPixels requests BGRA8 even when the logical format is luminance.
+        if (read.m_Format == TEXTURE_FORMAT_BGRA8U && !is_rgba && !is_bgra)
         {
             return RESULT_NOT_SUPPORTED;
         }
