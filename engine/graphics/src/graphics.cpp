@@ -3050,8 +3050,8 @@ namespace dmGraphics
 
         if (texture == DM_TEXTURE_BACKBUFFER)
         {
-            // A resize changes the window immediately, but the acquired image
-            // keeps its dimensions until Flip. GL reads the live framebuffer.
+            // Use the acquired image dimensions until the adapter replaces it.
+            // GL reads the live framebuffer.
             uint32_t width = context->m_AcquiredBackbufferWidth;
             uint32_t height = context->m_AcquiredBackbufferHeight;
             if (!width)

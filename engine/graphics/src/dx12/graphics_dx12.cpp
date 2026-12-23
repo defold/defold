@@ -766,6 +766,9 @@ namespace dmGraphics
 
         if (context->m_FrameBegun)
         {
+            // Resume with the dimensions of the buffers acquired after ResizeBuffers.
+            context->m_BaseContext.m_AcquiredBackbufferWidth = context->m_BackBufferWidth;
+            context->m_BaseContext.m_AcquiredBackbufferHeight = context->m_BackBufferHeight;
             DX12FrameResource& frame = context->m_FrameResources[context->m_CurrentFrameIndex];
             ++frame.m_FenceValue;
             frame.m_CommandAllocator->Reset();
