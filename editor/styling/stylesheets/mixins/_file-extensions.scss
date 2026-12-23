@@ -16,6 +16,17 @@
                 @include colorize-image-view($active-color);
             }
         }
+    } @else if $element == "tree-view" {
+        & > .image-view,
+        & > .tree-find-cell-graphic > .image-view {
+            @include colorize-image-view($color);
+        }
+        &:selected, &:hover {
+            & > .image-view,
+            & > .tree-find-cell-graphic > .image-view {
+                @include colorize-image-view($active-color);
+            }
+        }
     } @else {
         & > .image-view {
             @include colorize-image-view($color);

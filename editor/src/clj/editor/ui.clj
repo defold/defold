@@ -53,7 +53,6 @@
            [com.sun.javafx.event DirectEvent]
            [com.sun.javafx.scene NodeHelper]
            [com.sun.javafx.scene.control ContextMenuContent ContextMenuContent$MenuItemContainer]
-           [com.sun.javafx.scene.control.skin Utils]
            [java.awt Desktop Desktop$Action]
            [java.io File IOException]
            [java.net URI]
@@ -70,7 +69,7 @@
            [javafx.fxml FXMLLoader]
            [javafx.geometry Point2D]
            [javafx.scene Cursor Group Node Parent Scene]
-           [javafx.scene.control ButtonBase Cell CheckBox CheckMenuItem ChoiceBox ColorPicker ComboBox ComboBoxBase ContextMenu Control CustomMenuItem Label Labeled ListView Menu MenuBar MenuButton MenuItem MultipleSelectionModel ProgressBar SelectionMode SelectionModel SeparatorMenuItem Tab TabPane TabPane$TabDragPolicy TableView TextArea TextField TextInputControl Tooltip TreeItem TreeTableView TreeView]
+           [javafx.scene.control ButtonBase Cell CheckBox CheckMenuItem ChoiceBox ColorPicker ComboBox ComboBoxBase ContextMenu Control CustomMenuItem IndexedCell Label Labeled ListView Menu MenuBar MenuButton MenuItem MultipleSelectionModel ProgressBar SelectionMode SelectionModel SeparatorMenuItem Tab TabPane TabPane$TabDragPolicy TableView TextArea TextField TextInputControl Tooltip TreeItem TreeTableView TreeView]
            [javafx.scene.image Image ImageView]
            [javafx.scene.input Clipboard ContextMenuEvent DragEvent KeyCode KeyCombination KeyEvent MouseButton MouseEvent]
            [javafx.scene.layout AnchorPane GridPane HBox Pane Priority]
@@ -758,16 +757,19 @@
     (catch Exception e
       (empty-svg))))
 
-(defn load-svg-path
+(defn load-svg-path-content
   "Loads the path data from a simple .svg file. Assumes the scene contains a
   single path, but is useful for things like monochrome vector icons."
-  ^SVGPath [path]
+  ^String [path]
   (let [svg (load-svg-xml path)
         content (:content svg)
-        path (util/first-where #(= :path (:tag %)) content)
-        path-data (get-in path [:attrs :d])]
-    (doto (SVGPath.)
-      (.setContent path-data))))
+        path (util/first-where #(= :path (:tag %)) content)]
+    (get-in path [:attrs :d])))
+
+(defn load-svg-path
+  ^SVGPath [path]
+  (doto (SVGPath.)
+    (.setContent (load-svg-path-content path))))
 
 (extend-type Window
   HasUserData
@@ -1091,12 +1093,6 @@
       item)
     []))
 
-(defn select-indices!
-  [^TreeView tree-view indices]
-  (let [selection-model (.getSelectionModel tree-view)]
-    (doseq [^long index indices]
-      (.select selection-model index))))
-
 (extend-type TreeView
   CollectionView
   (selection [this] (->> this
@@ -1195,39 +1191,62 @@
 (defn succeeding-selection [tree-view root-items]
   [(.getValue (succeeding-selection-item tree-view root-items))])
 
+(defn- cell-index
+  ^long [^IndexedCell cell]
+  (if cell (.getIndex cell) -1))
+
 (defn scroll-tree-view-to-encompass-selection!
   "Scrolls tree-view to show all items between first-index and last-index,
   with optional padding cells above and below."
   ([^TreeView tree-view]
    (scroll-tree-view-to-encompass-selection! tree-view 2))
   ([^TreeView tree-view ^long scroll-padding-cells]
-   (Utils/executeOnceWhenPropertyIsNonNull
-     (.skinProperty tree-view)
-     (fn [^ExtendedTreeViewSkin skin]
-       {:pre [(instance? ExtendedTreeViewSkin skin)]}
-       (let [selected-indices (.getSelectedIndices (.getSelectionModel tree-view))
-             first-index (int (first selected-indices))
-             last-index (int (last selected-indices))
-             flow (.getVirtualFlowInstance skin)
-             last-visible-idx (int (or (some-> flow .getLastVisibleCell .getIndex) 0))]
-         (when (and (>= last-index first-index 0) (.shouldScrollTo skin first-index))
-           (run-later
-             (if (> last-index last-visible-idx)
-               (let [fixed-cell-size (.getHeight (.getCell flow first-index))
-                     cells-to-scroll (+ scroll-padding-cells (- last-index last-visible-idx))]
-                 (.scrollPixels flow (* cells-to-scroll fixed-cell-size)))
-               ;; NOTE: We don't have to do any bounds checking because JavaFX clamps if we are out
-               ;; of bounds and will scroll to the min/max values
-               (.scrollTo tree-view (dec first-index))))))))))
+   (let [selected-indices (.getSelectedIndices (.getSelectionModel tree-view))
+         first-index (int (first selected-indices))
+         last-index (int (last selected-indices))
+
+         ;; A retained tree can have a skin while it is offscreen.
+         ^ExtendedTreeViewSkin skin
+         (when (.getScene tree-view) (.getSkin tree-view))
+
+         flow (some-> skin .getVirtualFlowInstance)
+         first-visible (cell-index (some-> flow .getFirstVisibleCell))
+         last-visible (cell-index (some-> flow .getLastVisibleCell))]
+     (cond
+       (or (neg? first-visible) (neg? last-visible))
+       ;; scrollTo waits for the skin. An index past the last row
+       ;; puts the scrollbar at the bottom before the first layout.
+       (let [item-count (.getExpandedItemCount tree-view)]
+         (.scrollTo tree-view (if (= first-index (dec item-count)) item-count first-index)))
+
+       (not (<= first-visible first-index last-visible))
+       (run-later
+         (if (> last-index last-visible)
+           (let [fixed-cell-size (.getHeight (.getCell flow first-index))
+                 distance (- last-index last-visible)
+                 cells-to-scroll (+ scroll-padding-cells distance)]
+             (.scrollPixels flow (* cells-to-scroll fixed-cell-size)))
+           ;; NOTE: We don't have to do any bounds checking because JavaFX
+           ;; clamps if we are out of bounds and will scroll to the min/max
+           ;; values
+           (.scrollTo tree-view (dec first-index))))))))
 
 (defn scroll-tree-view-to-center-item! [^TreeView tree-view ^long index]
   {:pre [(instance? ExtendedTreeViewSkin (.getSkin tree-view))]}
-  (let [skin ^ExtendedTreeViewSkin (.getSkin tree-view)]
-    (when (.shouldScrollTo skin index)
-      (let [flow (.getVirtualFlowInstance skin)
-            first-visible (.getIndex (.getFirstVisibleCell flow))
-            last-visible (.getIndex (.getLastVisibleCell flow))
-            visible-count (- last-visible first-visible)
+  (let [skin ^ExtendedTreeViewSkin (.getSkin tree-view)
+        flow (.getVirtualFlowInstance skin)
+        first-visible (cell-index (.getFirstVisibleCell flow))
+        last-visible (cell-index (.getLastVisibleCell flow))]
+    (cond
+      (or (neg? first-visible) (neg? last-visible))
+      (.scrollTo tree-view index)
+
+      (<= first-visible index last-visible)
+      ;; Reveal the clipped portion of a partially visible edge cell.
+      (.scrollTo flow (int index))
+
+      :else
+      (let [visible-count (- last-visible first-visible)
             center-offset (quot visible-count 2)
             scroll-target (max 0 (- index center-offset))]
         (.scrollTo tree-view scroll-target)))))

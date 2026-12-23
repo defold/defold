@@ -14,8 +14,10 @@
 
 (ns editor.asset-browser
   (:require [cljfx.api :as fx]
-            [cljfx.fx.tree-cell :as fx.tree-cell]
-            [cljfx.fx.tree-view :as fx.tree-view]
+            [cljfx.composite :as fx.composite]
+            [cljfx.fx.tree-item :as fx.tree-item]
+            [cljfx.lifecycle :as fx.lifecycle]
+            [cljfx.mutator :as fx.mutator]
             [clojure.java.io :as io]
             [clojure.string :as string]
             [dynamo.graph :as g]
@@ -24,6 +26,8 @@
             [editor.disk-availability :as disk-availability]
             [editor.error-reporting :as error-reporting]
             [editor.fs :as fs]
+            [editor.fxui :as fxui]
+            [editor.fxui.tree-view :as fxui.tree-view]
             [editor.handler :as handler]
             [editor.icons :as icons]
             [editor.localization :as localization]
@@ -39,14 +43,15 @@
             [util.eduction :as e]
             [util.fn :as fn]
             [util.path :as path])
-  (:import [com.defold.control ExtendedTreeViewSkin LazyTreeItem]
-           [editor.resource FileResource]
+  (:import [com.defold.control LazyTreeItem]
+           [editor.resource EmbeddedResource FileResource]
            [java.io File]
            [java.nio.file Path Paths]
            [javafx.application Platform]
+           [javafx.event EventHandler]
            [javafx.scene Node]
-           [javafx.scene.control SelectionMode TreeCell TreeItem TreeView]
-           [javafx.scene.input Clipboard ClipboardContent DragEvent KeyCode KeyEvent MouseEvent TransferMode]
+           [javafx.scene.control TreeCell TreeItem TreeItem$TreeModificationEvent TreeView]
+           [javafx.scene.input Clipboard ClipboardContent ContextMenuEvent DragEvent KeyCode KeyCombination KeyEvent MouseEvent TransferMode]
            [javafx.stage Stage]
            [org.apache.commons.io FilenameUtils]))
 
@@ -77,8 +82,8 @@
       (resource/children asset-group-or-resource))))
 
 (defn tree-item
-  ^TreeItem [asset-group-or-resource]
-  (LazyTreeItem. asset-group-or-resource list-children))
+  ^TreeItem [asset-group-or-resource initially-expanded?]
+  (LazyTreeItem. asset-group-or-resource list-children initially-expanded?))
 
 (handler/register-menu! ::resource-menu
   [menu-items/open-selected
@@ -193,26 +198,59 @@
   (run [selection]
     (copy (fileify-resources! (roots (filterv resource/resource? selection))))))
 
-(defn- select-resource!
-  ^TreeItem [asset-browser resource]
-  ;; This is a hack!
-  ;; The reason is that the FileResource 'next' fetched prior to the deletion
-  ;; may have changed after the deletion, due to the 'children' field in the
-  ;; record. This is why we can't use ui/select! directly, but do our own
-  ;; implementation based on path.
-  (let [^TreeView tree-view (g/node-value asset-browser :tree-view)
-        tree-items (ui/tree-item-seq (.getRoot tree-view))
-        path (resource/resource->proj-path resource)]
-    (when-let [tree-item (coll/first-where
-                           (fn [^TreeItem tree-item]
-                             (let [item (.getValue tree-item)]
-                               (and (resource/resource? item)
-                                    (= path (resource/proj-path item)))))
-                           tree-items)]
-      (doto (.getSelectionModel tree-view)
-        (.clearSelection)
-        (.select tree-item))
-      tree-item)))
+(defn- asset-group-or-resource->id [asset-group-or-resource]
+  {:post [(some? %)]}
+  (if (asset-group? asset-group-or-resource)
+    (:message asset-group-or-resource)
+    (resource/proj-path asset-group-or-resource)))
+
+(defn- tree-item->id [^TreeItem tree-item]
+  (-> tree-item .getValue asset-group-or-resource->id))
+
+(defn- add-ancestor-paths [paths id]
+  (if-not (string? id)
+    paths
+    (loop [paths paths
+           path (resource/parent-proj-path id)]
+      (if (or (coll/empty? path) (contains? paths path))
+        paths
+        (recur (conj paths path) (resource/parent-proj-path path))))))
+
+(defn- collect-selection [items ^TreeItem item ids ancestor-paths]
+  (let [id (tree-item->id item)
+        items (cond-> items (contains? ids id) (conj item))]
+    ;; Project paths omit the Assets and Dependencies groups.
+    (if (and (string? id) (not= "/" id) (not (contains? ancestor-paths id)))
+      items
+      (reduce (fn collect-child [items child]
+                (collect-selection items child ids ancestor-paths))
+              items
+              (.getChildren item)))))
+
+(defn- select-ids! [^TreeView tree-view ids focused-id]
+  (when (coll/not-empty ids)
+    (let [ancestor-paths (reduce add-ancestor-paths #{} ids)
+          items (collect-selection [] (.getRoot tree-view) ids ancestor-paths)]
+      (when (coll/not-empty items)
+        (let [focused-index
+              (when focused-id
+                (coll/first-index-where #(= focused-id (tree-item->id %)) items))]
+          (fxui.tree-view/select-items! tree-view items (or focused-index (dec (count items))))
+          true)))))
+
+(defn- request-selection! [asset-browser ids]
+  (when-let [^TreeView tree-view (g/user-data asset-browser ::tree-view)]
+    ;; File commands can finish before the refreshed root is installed.
+    (if (not= (some-> tree-view .getRoot .getValue) (g/node-value asset-browser :asset-tree))
+      (ui/user-data! tree-view ::pending-selection ids)
+      (when (select-ids! tree-view ids nil)
+        (ui/scroll-tree-view-to-encompass-selection! tree-view)))))
+
+(defn- select-resource! [asset-browser resource]
+  ;; A folder's children can change during a workspace refresh, but its
+  ;; project path still identifies the same row.
+  (when-let [path (resource/proj-path resource)]
+    (request-selection! asset-browser #{path})))
 
 (defn delete? [selection]
   (and (disk-availability/available?)
@@ -294,9 +332,12 @@
       (when-let [strategy (dialogs/make-resolve-file-conflicts-dialog conflicts localization)]
         (into non-conflicts (resolve-conflicts strategy conflicts))))))
 
-(defn- select-files! [workspace tree-view files]
-  (let [selected-paths (mapv (partial resource/file->proj-path (workspace/project-directory workspace)) files)]
-    (ui/user-data! tree-view ::pending-selection selected-paths)))
+(defn- select-files! [workspace asset-browser files]
+  (let [directory (workspace/project-directory workspace)
+
+        paths
+        (coll/into-> files #{} (map #(resource/file->proj-path directory %)))]
+    (request-selection! asset-browser paths)))
 
 (defn- reserved-project-file [^File project-path ^File f]
   ;; The project-path is assumed to be canonical.
@@ -367,14 +408,13 @@
         (let [pairs (ensure-unique-dest-files (fn [_ basename] (str basename "_copy")) prospect-pairs)]
           (doseq [[^File src-file ^File tgt-file] pairs]
             (fs/copy! src-file tgt-file {:target :merge}))
-          (select-files! (mapv second pairs))
-          (workspace/resource-sync! workspace))))))
+          (workspace/resource-sync! workspace)
+          (select-files! (mapv second pairs)))))))
 
 (handler/defhandler :edit.paste :asset-browser
   (enabled? [selection] (paste? (.hasFiles (Clipboard/getSystemClipboard)) selection))
   (run [selection workspace asset-browser localization]
-    (let [tree-view (g/node-value asset-browser :tree-view)
-          resource (first selection)
+    (let [resource (first selection)
           src-files (.getFiles (Clipboard/getSystemClipboard))
           dest-path (.toPath (io/file (resource/abs-path resource)))]
       (if-let [conflicting-file (coll/first-where
@@ -393,7 +433,7 @@
                         "notification.asset-browser.circular-paste.error"
                         {"source" dest-proj-path
                          "target" res-proj-path})}))
-        (paste! workspace resource src-files (partial select-files! workspace tree-view) localization)))))
+        (paste! workspace resource src-files (partial select-files! workspace asset-browser) localization)))))
 
 (defn- moved-files
   [^File src-file ^File dest-file files]
@@ -658,49 +698,6 @@
   (or (handler/adapt-single selection resource/Resource evaluation-context)
       active-resource))
 
-(handler/defhandler :file.show-in-assets :global
-  (active? [active-resource selection evaluation-context] (selected-or-active-resource selection active-resource evaluation-context))
-  (enabled? [active-resource selection evaluation-context]
-    (when-let [r (selected-or-active-resource selection active-resource evaluation-context)]
-      (resource/exists? r)))
-  (run [active-resource asset-browser selection main-stage]
-    (when-let [r (g/with-auto-evaluation-context evaluation-context
-                   (selected-or-active-resource selection active-resource evaluation-context))]
-      (let [scene (.getScene ^Stage main-stage)]
-        (app-view/show-panes! scene [:assets] :user-selection true)
-        (when-let [tree-item (select-resource! asset-browser r)]
-          (let [^TreeView tree-view (g/node-value asset-browser :raw-tree-view)
-                selection-model (.getSelectionModel tree-view)]
-            (.addPostLayoutPulseListener
-              scene
-              (fn after-layout []
-                (.removePostLayoutPulseListener scene after-layout)
-                (when (and (identical? scene (.getScene tree-view))
-                           (identical? tree-item (.getSelectedItem selection-model)))
-                  (let [row (.getRow tree-view tree-item)]
-                    (when (<= 0 row)
-                      (if (= (inc row) (.getExpandedItemCount tree-view))
-                        (.scrollTo tree-view (inc row))
-                        (ui/scroll-tree-view-to-center-item! tree-view row)))))))
-            (Platform/requestNextPulse)))))))
-
-(defn- asset-group-or-resource->id [asset-group-or-resource]
-  {:post [(some? %)]}
-  (if (asset-group? asset-group-or-resource)
-    (:message asset-group-or-resource)
-    (resource/proj-path asset-group-or-resource)))
-
-(defn- tree-item->id [^TreeItem tree-item]
-  (-> tree-item .getValue asset-group-or-resource->id))
-
-(defn- sync-tree! [old-root new-root]
-  (let [expanded (->> old-root
-                      ui/tree-item-seq
-                      (coll/pair-map-by tree-item->id TreeItem/.isExpanded))]
-    (doseq [^TreeItem item (ui/tree-item-seq new-root)]
-      (when (get expanded (tree-item->id item))
-        (.setExpanded item true)))))
-
 (def ^:private assets-message (localization/message "pane.assets"))
 (def ^:private dependencies-message (localization/message "assets.dependencies"))
 
@@ -715,85 +712,73 @@
             (conj (->AssetGroup dependencies-message dep-resources)))
           (conj (assoc resource-tree :children file-resources))))))
 
-(defn- apply-default-expansion! [^TreeItem root]
-  (run!
-    (fn [^TreeItem child]
-      (when (resource/resource? (.getValue child))
-        (.setExpanded child true)))
-    (.getChildren root)))
+(defn- reset-expansion [{:keys [expanded-ids]} {:keys [resource-map] :as state}]
+  (assoc state :expanded-ids
+         (coll/into-> expanded-ids #{}
+           (filter #(or (not (string? %)) (contains? resource-map %))))))
 
-(g/defnk produce-tree-root
-  [^TreeView raw-tree-view resource-tree]
-  (let [old-root (.getRoot raw-tree-view)
-        new-root (tree-item (with-dependencies-subtree resource-tree))]
-    (sync-tree! old-root new-root)
-    (when-not old-root (apply-default-expansion! new-root))
-    new-root))
+(defn- make-asset-root [asset-tree swap-state]
+  (let [expanded-ids (:expanded-ids (swap-state))
 
-(defn- auto-expand [items selected-ids]
-  (not-every? false?
-              (map (fn [^TreeItem item]
-                     (let [id (tree-item->id item)
-                           selected (boolean (selected-ids id))
-                           expanded (auto-expand (.getChildren item) selected-ids)]
-                       (when expanded (.setExpanded item expanded))
-                       (or selected expanded)))
-                   items)))
+        initially-expanded?
+        (fn initially-expanded? [item]
+          (contains? expanded-ids (asset-group-or-resource->id item)))
 
-(defn- sync-selection!
-  [^TreeView tree-view selected-ids old-tree-view-ids]
-  (let [root (.getRoot tree-view)
-        selection-model (.getSelectionModel tree-view)]
-    (.clearSelection selection-model)
-    (when (and root (seq selected-ids))
-      (let [selected-ids (set selected-ids)]
-        (auto-expand (.getChildren root) selected-ids)
-        (let [count (.getExpandedItemCount tree-view)
-              selected-indices (filterv #(selected-ids (tree-item->id (.getTreeItem tree-view %))) (range count))]
-          (when (not (coll/empty? selected-indices))
-            (ui/select-indices! tree-view selected-indices)
-            (when-not (= old-tree-view-ids selected-ids)
-              (ui/scroll-tree-view-to-encompass-selection! tree-view))))))))
+        ^EventHandler expansion-changed
+        (fn expansion-changed [^TreeItem$TreeModificationEvent event]
+          (swap-state update :expanded-ids
+                      (if (.wasExpanded event) conj disj)
+                      (tree-item->id (.getTreeItem event))))]
+    (doto (tree-item asset-tree initially-expanded?)
+      (.setExpanded true)
+      ;; JavaFX counts lazy children during expansion. Processing their
+      ;; insertion as well shifts selected rows below the branch twice.
+      (.addEventFilter (TreeItem/childrenModificationEvent) ui/ignore-event-filter)
+      (.addEventHandler (TreeItem/branchExpandedEvent) expansion-changed)
+      (.addEventHandler (TreeItem/branchCollapsedEvent) expansion-changed))))
 
-(defn- update-tree-view-selection!
-  [^TreeView tree-view selected-ids old-tree-view-ids]
-  (sync-selection! tree-view selected-ids old-tree-view-ids)
-  tree-view)
-
-(defn- update-tree-view-root!
-  [^TreeView tree-view ^TreeItem root selected-ids old-tree-view-ids]
-  (when root
-    (.setExpanded root true)
-    (.setRoot tree-view root))
-  (sync-selection! tree-view selected-ids old-tree-view-ids)
-  tree-view)
+(def ^:private lazy-tree-item
+  (fx.composite/lifecycle
+    {:ctor make-asset-root
+     :args [:value :swap-state]
+     :props (assoc fx.tree-item/props
+              :swap-state (fx/make-prop fx.mutator/forbidden fx.lifecycle/scalar))}))
 
 (defn track-active-tab? [prefs]
   (prefs/get prefs [:asset-browser :track-active-tab]))
 
-(g/defnk produce-tree-view
-  [^TreeView raw-tree-view ^TreeItem root active-resource prefs]
-  (let [old-tree-view-ids (into #{}
-                                (comp
-                                  (remove nil?)
-                                  (map tree-item->id))
-                                (.getSelectedItems (.getSelectionModel raw-tree-view)))
-        selected-ids (or (ui/user-data raw-tree-view ::pending-selection)
-                         (when (and (track-active-tab? prefs) active-resource)
-                           [(asset-group-or-resource->id active-resource)])
-                         (mapv asset-group-or-resource->id (ui/selection raw-tree-view)))]
-    (ui/user-data! raw-tree-view ::pending-selection nil)
-    (cond
-      ;; different roots?
-      (not (identical? (.getRoot raw-tree-view) root))
-      (update-tree-view-root! raw-tree-view root selected-ids old-tree-view-ids)
+(defn- center-selection-after-layout! [^TreeView tree-view]
+  (let [selection-model (.getSelectionModel tree-view)
+        item (.getSelectedItem selection-model)]
+    (when item
+      (ui/do-run-later
+        (fn schedule-centering! []
+          (when-let [scene (.getScene tree-view)]
+            (let [after-layout
+                  (fn after-layout []
+                    (.removePostLayoutPulseListener scene after-layout)
+                    (when (and (identical? scene (.getScene tree-view))
+                               (identical? item (.getSelectedItem selection-model)))
+                      (let [row (.getRow tree-view item)]
+                        (when (<= 0 row)
+                          (if (= (inc row) (.getExpandedItemCount tree-view))
+                            (.scrollTo tree-view (inc row))
+                            (ui/scroll-tree-view-to-center-item! tree-view row))))))]
+              (.addPostLayoutPulseListener scene after-layout)
+              (Platform/requestNextPulse))))))))
 
-      ;; same root, different selection?
-      (not (= (set selected-ids) (into #{} (map asset-group-or-resource->id) (ui/selection raw-tree-view))))
-      (update-tree-view-selection! raw-tree-view selected-ids old-tree-view-ids)
-
-      :else
-      raw-tree-view)))
+(handler/defhandler :file.show-in-assets :global
+  (active? [active-resource selection evaluation-context] (selected-or-active-resource selection active-resource evaluation-context))
+  (enabled? [active-resource selection evaluation-context]
+    (when-let [r (selected-or-active-resource selection active-resource evaluation-context)]
+      (resource/exists? r)))
+  (run [active-resource asset-browser selection main-stage]
+    (when-let [resource (g/with-auto-evaluation-context evaluation-context
+                          (selected-or-active-resource selection active-resource evaluation-context))]
+      (app-view/show-panes! (.getScene ^Stage main-stage) [:assets] :user-selection true)
+      (when-let [tree-view (g/user-data asset-browser ::tree-view)]
+        (when (select-ids! tree-view #{(resource/proj-path resource)} nil)
+          (center-selection-after-layout! tree-view))))))
 
 (defn- drag-detected [^MouseEvent e selection]
   (let [resources (roots (filterv resource/resource? selection))
@@ -869,7 +854,7 @@
                     (drag-copy-files dragged-pairs))]
         moved))))
 
-(defn- drag-dropped [^DragEvent e localization]
+(defn- drag-dropped [asset-browser localization ^DragEvent e]
   (let [db (.getDragboard e)]
     (when (.hasFiles db)
       (let [target (-> e (.getTarget) ^TreeCell (target))
@@ -889,31 +874,55 @@
                        (vec))]
         (when (seq pairs)
           (let [moved (drop-files! workspace pairs move?)]
-            (select-files! workspace tree-view (mapv second pairs))
-            (workspace/resource-sync! workspace moved))))))
+            ;; Moving the active file changes the path used by Track Active Tab.
+            (workspace/resource-sync! workspace moved)
+            (select-files! workspace asset-browser (mapv second pairs)))))))
   (.setDropCompleted e true)
   (.consume e))
 
 (defonce/record SelectionProvider [asset-browser]
   handler/SelectionProvider
-  (selection [_this evaluation-context]
-    (ui/selection (g/node-value asset-browser :tree-view evaluation-context)))
-  (succeeding-selection [_this evaluation-context]
-    (let [tree-view (g/node-value asset-browser :tree-view evaluation-context)]
+  (selection [_this _evaluation-context]
+    (if-let [tree-view (g/user-data asset-browser ::tree-view)]
+      (ui/selection tree-view)
+      []))
+  (succeeding-selection [_this _evaluation-context]
+    (if-let [tree-view (g/user-data asset-browser ::tree-view)]
       (->> (ui/selection-root-items tree-view asset-group-or-resource->id)
-           (ui/succeeding-selection tree-view))))
+           (ui/succeeding-selection tree-view))
+      []))
   (alt-selection [_this _evaluation-context] []))
 
-(defn- describe-tree-cell [localization-state on-drag-dropped item]
-  (cond
-    (nil? item)
-    {}
+(handler/defhandler :edit.find :asset-browser
+  (run [find!] (find!)))
 
-    (asset-group? item)
-    {:text (localization-state (:message item))
+(defn- item-text [item _evaluation-context]
+  (if (asset-group? item)
+    (:message item)
+    (resource/resource-name item)))
+
+(def ^:private ext-label (localization/message "assets.search.ext"))
+(def ^:private source-label (localization/message "assets.search.source"))
+
+(defn- item-fields [item _evaluation-context]
+  (when-not (asset-group? item)
+    (let [source (if (instance? EmbeddedResource item) (:source item) item)
+          origin (if (resource/file-resource? source) "project" "dependency")
+
+          ext
+          (when (= :file (resource/source-type item))
+            (coll/not-empty (resource/type-ext item)))]
+      (cond-> {"source" {:value origin :label source-label}}
+        ext (assoc "ext" {:value ext :label ext-label})))))
+
+(defn- on-drag-dropped [asset-browser localization event]
+  (error-reporting/catch-all! (drag-dropped asset-browser localization event)))
+
+(defn- describe-tree-cell [on-drag-dropped item]
+  (if (asset-group? item)
+    {:text (:message item)
      :graphic {:fx/type ui/image-icon :path "icons/32/Icons_03-Builtins.png" :size 16.0}}
 
-    :else
     {:text (resource/resource-name item)
      :style-class (into ["cell" "indexed-cell" "tree-cell"] (resource/style-classes item))
      :on-drag-over drag-over
@@ -922,78 +931,150 @@
      :on-drag-dropped on-drag-dropped
      :graphic {:fx/type ui/image-icon :path (workspace/resource-icon item) :size 16.0}}))
 
-(def ^:private ext-with-tree-view-props
-  (fx/make-ext-with-props fx.tree-view/props))
+(defn- asset-command-context [workspace asset-browser localization _tree-view]
+  (handler/->context :asset-browser
+                     {:workspace workspace :asset-browser asset-browser :localization localization}
+                     (->SelectionProvider asset-browser)))
 
-(ui/defc asset-tree-view
-  {:compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
-  [{:keys [tree-view localization-state on-drag-dropped]}]
-  {:fx/type ext-with-tree-view-props
-   :desc {:fx/type ui/ext-value :value tree-view}
-   :props {:cell-factory {:fx/cell-type fx.tree-cell/lifecycle
-                          :describe (fn/partial #'describe-tree-cell localization-state on-drag-dropped)}}})
+(def ^:private open-selected-shortcut (KeyCombination/keyCombination "Enter"))
+(def ^:private prop-filter-mouse-clicked (fxui/make-event-filter-prop MouseEvent/MOUSE_CLICKED))
 
-(defn- setup-asset-browser [asset-browser workspace ^TreeView tree-view localization]
-  (.setSelectionMode (.getSelectionModel tree-view) SelectionMode/MULTIPLE)
-  (let [selection-provider (SelectionProvider. asset-browser)
-        detected-handler (ui/event-handler e (drag-detected e (g/with-auto-evaluation-context evaluation-context (handler/selection selection-provider evaluation-context))))
-        original-dispatcher (.getEventDispatcher tree-view)]
-    (fx/create-component
-      {:fx/type asset-tree-view
-       :tree-view tree-view
-       :localization localization
-       :on-drag-dropped #(error-reporting/catch-all! (drag-dropped % localization))})
-    (doto tree-view
-      (.setShowRoot false)
-      (.setSkin (ExtendedTreeViewSkin. tree-view))
-      (ui/customize-tree-view! {:double-click-expand true})
-      (ui/bind-double-click! :file.open-selected)
-      (ui/bind-key-commands! {"Enter" :file.open-selected})
-      (.addEventFilter DragEvent/DRAG_OVER (ui/event-handler e (ui/handle-tree-view-scroll-on-drag! tree-view e)))
-      (.setEventDispatcher
-        (ui/event-dispatcher event tail
-          ;; by default, TreeView handles F2 as an edit operation. We override
-          ;; the dispatcher here to bubble up the F2 key presses so they are
-          ;; still handled upstream (e.g. if we use F2 shortcut for rename,
-          ;; which is a default)
-          (if (instance? KeyEvent event)
-            (let [^KeyEvent event event]
-              (if (and (= KeyCode/F2 (.getCode event))
+(def ^:private prop-pass-f2
+  (fx/make-binding-prop
+    (fn bind-f2-dispatcher [^TreeView tree-view _]
+      (let [original (.getEventDispatcher tree-view)
+
+            ;; by default, TreeView handles F2 as an edit operation. We override
+            ;; the dispatcher here to bubble up the F2 key presses so they are
+            ;; still handled upstream (e.g. if we use F2 shortcut for rename,
+            ;; which is a default)
+            dispatcher
+            (ui/event-dispatcher event tail
+              (if (and (instance? KeyEvent event)
+                       (identical? tree-view (.getTarget event))
+                       (= KeyCode/F2 (.getCode ^KeyEvent event))
                        (or (= KeyEvent/KEY_PRESSED (.getEventType event))
                            (= KeyEvent/KEY_RELEASED (.getEventType event))))
                 event
-                (.dispatchEvent original-dispatcher event tail)))
-            (.dispatchEvent original-dispatcher event tail))))
-      (.setOnDragDetected detected-handler)
-      (ui/register-context-menu ::resource-menu)
-      (ui/context! :asset-browser {:workspace workspace :asset-browser asset-browser :localization localization} selection-provider))))
+                (.dispatchEvent original event tail)))]
+        (.setEventDispatcher tree-view dispatcher)
+        #(.setEventDispatcher tree-view original)))
+    fx.lifecycle/scalar))
+
+(defn- update-asset-tree! [^TreeView tree-view previous-path [root active-path]]
+  (let [replace-root (not (identical? root (.getRoot tree-view)))
+        pending (when replace-root (ui/user-data tree-view ::pending-selection))
+
+        requested-ids
+        (or pending
+            (when (and active-path (not= previous-path active-path))
+              #{active-path}))]
+    (when (or replace-root requested-ids)
+      (let [selected-ids
+            (coll/into-> (ui/selection tree-view) #{} (map asset-group-or-resource->id))
+
+            focused-id
+            (some-> tree-view .getFocusModel .getFocusedItem tree-item->id)]
+        (when replace-root
+          (ui/user-data! tree-view ::pending-selection nil)
+          (.setRoot tree-view root))
+        (when root
+          (cond
+            (and requested-ids
+                 (not= selected-ids requested-ids)
+                 (select-ids! tree-view requested-ids nil))
+            (ui/scroll-tree-view-to-encompass-selection! tree-view)
+
+            replace-root
+            (select-ids! tree-view selected-ids focused-id)))))))
+
+(def ^:private prop-asset-tree
+  (fx/make-prop
+    (reify fx.mutator/Mutator
+      (assign! [_ tree-view _ value]
+        (update-asset-tree! tree-view nil value))
+      (replace! [_ tree-view _ [_ previous-path] value]
+        (update-asset-tree! tree-view previous-path value))
+      (retract! [_ _ _ _]))
+    (fxui/tuple-lifecycle fx.lifecycle/dynamic fx.lifecycle/scalar)))
+
+(ui/defc asset-tree-view
+  {:compose [{:fx/type fx/ext-state
+              :initial-state {:expanded-ids #{"/"}
+                              :resource-map (:resource-map props)}
+              :reset reset-expansion}
+             {:fx/type fx/ext-on-instance-lifecycle
+              :on-created (fn register-tree! [tree-view]
+                            (g/user-data! (:asset-browser props) ::tree-view tree-view))
+              :on-deleted (fn unregister-tree! [_]
+                            (g/user-data! (:asset-browser props) ::tree-view nil))}
+             {:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}]}
+  [{:keys [workspace asset-browser localization localization-state asset-tree swap-state active-path]}]
+  {:fx/type fxui.tree-view/view
+   :id "assets"
+   :pref-width 200.0
+   :pref-height 200.0
+   :show-root false
+   :selection-mode :multiple
+   ;; Restore expansion before installing the root. A temporarily
+   ;; collapsed tree makes JavaFX reset the viewport to the top.
+   prop-asset-tree
+   [(when asset-tree
+      {:fx/type fx/ext-recreate-on-key-changed
+       :key asset-tree
+       :desc {:fx/type lazy-tree-item
+              :value asset-tree
+              :swap-state swap-state}})
+    active-path]
+   :localization-state localization-state
+   :context (fn/partial asset-command-context workspace asset-browser localization)
+   :cell-factory {:describe (fn/partial describe-tree-cell
+                                        (fn/partial on-drag-dropped asset-browser localization))}
+   :search {:item-text item-text
+            :item-children list-children
+            :item-fields item-fields}
+   prop-pass-f2 true
+   :filter-key-pressed
+   (fn filter-key-pressed [^KeyEvent event]
+     (when (.match ^KeyCombination open-selected-shortcut event)
+       (ui/run-command (.getSource event) :file.open-selected {} true #(.consume event))))
+   fxui/prop-filter-drag-over (fn filter-drag-over [^DragEvent event]
+                                (ui/handle-tree-view-scroll-on-drag! (.getSource event) event))
+   :on-drag-detected (fn on-drag-detected [^MouseEvent event]
+                       (drag-detected event (ui/selection (.getSource event))))
+   prop-filter-mouse-clicked
+   (fn open-on-double-click [^MouseEvent event]
+     (when (ui/double-click-event? event)
+       (ui/run-command (.getSource event) :file.open-selected {} false #(.consume event))))
+   :on-context-menu-requested (fn show-assets-context-menu [^ContextMenuEvent event]
+                                (ui/show-context-menu! ::resource-menu event))})
 
 (g/defnode AssetBrowser
-  (property raw-tree-view TreeView)
-  (property prefs g/Any)
-
   (input resource-tree FileResource)
   (input active-resource resource/Resource :substitute nil)
 
-  (output root TreeItem :cached produce-tree-root)
-  (output tree-view TreeView :cached produce-tree-view))
+  (output asset-tree g/Any :cached
+          (g/fnk [resource-tree] (some-> resource-tree with-dependencies-subtree)))
+  (output active-path g/Str :cached (g/fnk [active-resource] (some-> active-resource resource/proj-path))))
 
 (defn make-asset-browser [workspace prefs localization]
-  (let [tree-view
-        (doto (TreeView.)
-          (.setId "assets")
-          (.setPrefSize 200.0 200.0))
-
-        asset-browser
+  (let [asset-browser
         (first
           (g/tx-nodes-added
             (g/transact
               {:undoable false}
-              (g/make-nodes [asset-browser [AssetBrowser :raw-tree-view tree-view :prefs prefs]]
+              (g/make-nodes [asset-browser AssetBrowser]
                 (g/connect workspace :resource-tree asset-browser :resource-tree)))))]
-    (setup-asset-browser asset-browser workspace tree-view localization)
     [asset-browser
      {:id :assets
       :title (localization/message "pane.assets")
       :location :left-top
-      :content (constantly {:fx/type ui/ext-value :value tree-view})}]))
+      :content (fn describe-assets [{:keys [evaluation-context]}]
+                 {:fx/type asset-tree-view
+                  :workspace workspace
+                  :asset-browser asset-browser
+                  :localization localization
+                  :asset-tree (g/node-value asset-browser :asset-tree evaluation-context)
+                  :resource-map (g/raw-property-value (:basis evaluation-context) workspace :resource-map)
+                  :active-path (when (track-active-tab? prefs)
+                                 (g/node-value asset-browser :active-path evaluation-context))})}]))

@@ -81,14 +81,10 @@
       -fx-background-color: transparent;
     }
 
-    .h-box {
-      -fx-padding: 0 22px 0 0;
-    }
-
     .visibility-toggle {
       visibility: hidden;
       -fx-padding: 0 4px;
-      -fx-background-color: -df-background-light;
+      -fx-background-color: -df-tree-cell-background;
       -fx-border-width: 0;
       -fx-min-height: 16px;
 
@@ -100,12 +96,6 @@
         SVGPath {
           -fx-fill: -df-text-light;
         }
-      }
-    }
-
-    &:selected {
-      .visibility-toggle {
-        -fx-background-color: -df-background-lighter;
       }
     }
 

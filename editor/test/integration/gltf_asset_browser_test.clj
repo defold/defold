@@ -144,8 +144,12 @@
                 (is (some? meshes-resource))
                 (when (and source-resource meshes-resource)
                   (let [mesh-resources (resource/children meshes-resource)
-                        ^TreeItem source-tree-item (asset-browser/tree-item source-resource)
-                        ^TreeItem meshes-tree-item (asset-browser/tree-item meshes-resource)]
+
+                        ^TreeItem source-tree-item
+                        (asset-browser/tree-item source-resource nil)
+
+                        ^TreeItem meshes-tree-item
+                        (asset-browser/tree-item meshes-resource nil)]
                     (is (false? (.isLeaf source-tree-item)))
                     (is (= (expected-tree-proj-paths source-proj-path material-resource-name)
                            (tree-item-proj-paths source-tree-item)))
