@@ -1620,6 +1620,71 @@ var Module = {
     },
 };
 
+{{#DEFOLD_EDITOR_LOG_TOKEN}}
+// Mirror engine output to the launching editor, keeping the browser console intact.
+(function forwardEditorLogs() {
+    // Another device can open the same build using the editor's LAN address.
+    if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
+    const url = window.location.origin + "/console/html5";
+
+    let pending = "";
+    let busy = false;
+    let enabled = true;
+    let failures = 0;
+    let dropped = 0;
+
+    // Keep only one request in flight so stdout and stderr stay in order.
+    function scheduleFlush() {
+        if (busy) return;
+        busy = true;
+        setTimeout(flush, failures ? FileLoader.options.retryInterval : 50);
+    }
+
+    async function flush() {
+        const body = pending + (dropped ? "WARNING:ENGINE: Skipped " + dropped + " messages in the editor console.\n" : "");
+        pending = "";
+        dropped = 0;
+        try {
+            const response = await fetch(url, {
+                method: "POST",
+                mode: "same-origin",
+                headers: { "X-Defold-Log-Token": "{{DEFOLD_EDITOR_LOG_TOKEN}}" },
+                body
+            });
+            // Finish the response before sending the next batch.
+            await response.text();
+            enabled = response.ok;
+            failures = 0;
+        } catch {
+            // The editor may have received this batch. Only send new messages.
+            enabled = ++failures <= FileLoader.options.retryCount;
+        }
+        busy = false;
+        if (!enabled) pending = "";
+        else if (pending || dropped) scheduleFlush();
+    }
+
+    function mirror(print) {
+        return function(text) {
+            print(text);
+            if (!enabled || typeof text !== "string") return;
+            let line = text;
+            if (!line.endsWith("\n")) line += "\n";
+            // Bound the queue if the editor cannot keep up.
+            if (pending.length + line.length > 64 * 1024) {
+                ++dropped;
+            } else {
+                pending += line;
+            }
+            scheduleFlush();
+        };
+    }
+
+    Module.print = mirror(Module.print);
+    Module.printErr = mirror(Module.printErr);
+})();
+{{/DEFOLD_EDITOR_LOG_TOKEN}}
+
 // common engine setup
 Module['persistentStorage'] = (typeof window !== 'undefined') && !!(window.indexedDB || window.mozIndexedDB || window.webkitIndexedDB || window.msIndexedDB);
 

@@ -1583,9 +1583,9 @@
       (build-handler project workspace prefs web-server build-errors-view main-stage true true))))
 
 (defn- start-new-log-pipe!
-  ^PipedOutputStream []
+  ^PipedOutputStream [stream-id]
   (let [in (PipedInputStream.)]
-    (console/pipe-log-stream-to-console! in)
+    (console/pipe-log-stream-to-console! in (or stream-id in))
     (PipedOutputStream. in)))
 
 (defn invoke-bob! [app-view project changes-view build-errors-view prefs options commands]
@@ -1609,9 +1609,12 @@
             _ (ui/run-now
                 (g/update-cache-from-evaluation-context! evaluation-context)
                 (build-errors-view/clear-build-errors build-errors-view))
-            build-results (with-open [out (start-new-log-pipe!)]
-                            (disk/bob-build! render-reload-progress! render-save-progress! render-build-progress!
-                                             out build-task-cancelled? commands options project changes-view))]
+
+            ;; HTML5 keeps logging to Bob's console after the pipe closes.
+            build-results
+            (with-open [out (start-new-log-pipe! (:editor-log-token options))]
+              (disk/bob-build! render-reload-progress! render-save-progress! render-build-progress!
+                               out build-task-cancelled? commands options project changes-view))]
         (when-let [error (:error build-results)]
           (ui/run-now (render-build-error! error)))
         build-results)
@@ -1623,10 +1626,16 @@
     (let [{:keys [error] :as build-results}
           (invoke-bob! app-view project changes-view build-errors-view prefs (bob/build-html5-bob-options project prefs) bob-commands)]
       (when-not error
-        (let [url (str (http-server/local-url web-server) "/html5")]
+        (let [url (str (http-server/local-url web-server) "/html5")
+
+              print-url!
+              (fn print-url! [url]
+                (console/append-console-line! (format "INFO: The game is available at %s" url)))]
           (if (prefs/get prefs [:build :open-html5-build])
             (ui/open-url url)
-            (console/append-console-entry! nil (format "INFO: The game is available at %s" url)))))
+            (print-url! url))
+          (doseq [address (targets/lan-addresses)]
+            (print-url! (format "http://%s:%d/html5" address (http-server/port web-server))))))
       build-results)))
 
 (handler/defhandler :project.clean-build-html5 :global

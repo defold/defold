@@ -402,7 +402,7 @@ function testPunctuationPhysicalKeyCodes() {
     }
 }
 
-function loadLoaderEnvironment(hasWebGPU = false, verifySize = true, parameters = {}) {
+function loadLoaderEnvironment(hasWebGPU = false, verifySize = true, parameters = {}, origin = "http://localhost") {
     const loaderPath = path.resolve(__dirname,
         "../../../../com.dynamo.cr/com.dynamo.cr.bob/src/com/dynamo/bob/bundle/resources/web/dmloader.js");
     const values = { "html5.verify_downloaded_file_size": verifySize, DEFOLD_HAS_WASM_ENGINE: true,
@@ -413,10 +413,99 @@ function loadLoaderEnvironment(hasWebGPU = false, verifySize = true, parameters 
             (_, kind, name, content) => (kind === "#" ? !!values[name] : !values[name]) ? content : "")
         .replace(/\{\{([^}]+)\}\}/g, (_, name) => String(values[name.trim()] ?? 0));
     const context = loadEnvironment();
+    context.window.location = new URL(origin);
     context.setTimeout = setTimeout;
     context.clearTimeout = clearTimeout;
     vm.runInContext(loader, context, { filename: loaderPath });
     return context;
+}
+
+// The same editor build must send logs to the page's origin when opened from another device.
+async function testLoaderEditorLogOrigin() {
+    const parameters = { DEFOLD_EDITOR_LOG_TOKEN: "launch-token" };
+    for (const origin of ["http://192.168.1.23:53121", "http://127.0.0.1:53122", "https://[2001:db8::1]:8443"]) {
+        const context = loadLoaderEnvironment(false, true, parameters, origin + "/html5/index.html");
+        const timers = [], destinations = [];
+        context.console = { log() {} };
+        context.setTimeout = callback => timers.push(callback);
+        context.fetch = async url => {
+            destinations.push(url);
+            return new Response(null, { status: 204 });
+        };
+        context.Module.print("message");
+        await timers.shift()();
+        assert.deepStrictEqual(destinations, [origin + "/console/html5"]);
+    }
+}
+
+// Preserve browser output, batch stdout and stderr in order, and retire stale launches.
+async function testLoaderEditorLogging() {
+    const context = loadLoaderEnvironment(false, true, {
+        DEFOLD_EDITOR_LOG_TOKEN: "launch-token"
+    }, "http://localhost:53121");
+    const output = [], timers = [], requests = [];
+    context.console = { log: text => output.push(["log", text]), error: text => output.push(["error", text]) };
+    context.setTimeout = callback => timers.push(callback);
+    context.fetch = (destination, options) => {
+        const result = deferred();
+        requests.push({ destination, options, result });
+        return result.promise;
+    };
+
+    context.Module.print("first\n");
+    context.Module.printErr("error\ntrace");
+    assert.strictEqual(timers.length, 1);
+    const first = timers.shift()();
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0].destination, "http://localhost:53121/console/html5");
+    assert.strictEqual(requests[0].options.method, "POST");
+    assert.strictEqual(requests[0].options.mode, "same-origin");
+    assert.strictEqual(requests[0].options.headers["X-Defold-Log-Token"], "launch-token");
+    assert.strictEqual(requests[0].options.body, "first\nerror\ntrace\n");
+
+    context.Module.print("second");
+    assert.strictEqual(timers.length, 0);
+    requests[0].result.reject(new Error("Temporary network interruption"));
+    await first;
+    const second = timers.shift()();
+    assert.strictEqual(requests[1].options.body, "second\n");
+    requests[1].result.resolve(new Response(null, { status: 204 }));
+    await second;
+    context.Module.print("stale");
+    const third = timers.shift()();
+    requests[2].result.resolve(new Response("Forbidden", { status: 403 }));
+    await third;
+    context.Module.printErr("after rebuild");
+    assert.strictEqual(timers.length, 0);
+    assert.strictEqual(requests.length, 3);
+    assert.deepStrictEqual(output, [["log", "first\n"], ["error", "error\ntrace"],
+                                   ["log", "second"], ["log", "stale"], ["error", "after rebuild"]]);
+}
+
+// A noisy game or disconnected editor must not block or break browser logging.
+async function testLoaderEditorLogLimits() {
+    const parameters = { DEFOLD_EDITOR_LOG_TOKEN: "launch-token" };
+    const timers = [], requests = [], output = [];
+    const context = loadLoaderEnvironment(false, true, parameters);
+    context.FileLoader.options.retryCount = 1;
+    context.console = { log: text => output.push(text) };
+    context.setTimeout = (callback, delay) => timers.push({ callback, delay });
+    context.fetch = async (destination, options) => {
+        requests.push(options.body);
+        throw new Error("Editor closed");
+    };
+    context.Module.print("message");
+    context.Module.print("x".repeat(65536));
+    await timers.shift().callback();
+    assert.strictEqual(requests.length, 1);
+    assert.match(requests[0], /^message\nWARNING:ENGINE: .*1 .*\n$/);
+    context.Module.print("next");
+    assert.strictEqual(timers[0].delay, context.FileLoader.options.retryInterval);
+    await timers.shift().callback();
+    assert.strictEqual(requests[1], "next\n");
+    context.Module.print("browser only");
+    assert.strictEqual(timers.length, 0);
+    assert.deepStrictEqual(output, ["message", "x".repeat(65536), "next", "browser only"]);
 }
 
 function loadResizeEnvironment(settings = {}, scaleMode = "stretch") {
@@ -3401,6 +3490,7 @@ function testMixedTouchAndMouseSources() {
 async function runTests() {
     for (const test of [testWindowCloseAndReopen, testWebGLContextCreationFailure, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testGamepadCapabilitiesAndInput, testLoaderFullscreenToggle,
+                       testLoaderEditorLogOrigin, testLoaderEditorLogging, testLoaderEditorLogLimits,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testKeyboardMappingFallbacks,
                        testRemappedModifierKeys,
                        testPunctuationPhysicalKeyCodes,
