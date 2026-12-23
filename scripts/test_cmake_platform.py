@@ -394,6 +394,53 @@ add_subdirectory("${DEFOLD_HOME}/engine/render/src/test" render)
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
 
+    # MSVC needs the HID consumers before hid_null or it loads Win32 joystick and window code.
+    def test_win32_capture_tests_use_null_backends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(capture_link_test LANGUAGES C CXX)
+set(DEFOLD_CMAKE_INCLUDED ON)
+set(DEFOLD_LANGUAGE_LIST C CXX)
+set(HOST_PLATFORM "${TARGET_PLATFORM}")
+set(BUILD_TESTS ON)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+add_custom_target(build_tests)
+add_custom_target(run_tests)
+# Model the native backends inherited from gamesys without building the engine.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stub.cpp" "")
+foreach(lib platform platform_null hid hid_null graphics graphics_null input gameobject gamesys record_script)
+    add_library(${lib} STATIC "${CMAKE_CURRENT_BINARY_DIR}/stub.cpp")
+endforeach()
+target_link_libraries(hid PUBLIC platform)
+target_link_libraries(hid_null PUBLIC platform_null)
+target_link_libraries(graphics PUBLIC platform)
+target_link_libraries(input PUBLIC hid)
+target_link_libraries(gameobject PUBLIC hid input)
+target_link_libraries(gamesys PUBLIC gameobject input graphics)
+set(RECORD_ROOT "${DEFOLD_HOME}/engine/record")
+add_subdirectory("${RECORD_ROOT}/src/test" record-tests)
+add_subdirectory("${DEFOLD_HOME}/engine/screenshot" screenshot)
+''')
+            result = self.configure_project(root, TARGET_PLATFORM='x86_64-win32')
+            self.assertEqual(0, result.returncode, result.stdout)
+            for name in ('screenshot_test_host', 'test_record_script'):
+                with self.subTest(target=name):
+                    target = self.read_target(root, name)
+                    libraries = ' '.join(fragment['fragment'] for fragment in target['link']['commandFragments']
+                                         if fragment['role'] == 'libraries')
+                    archives = re.findall(r'\b(?:lib)?(gamesys|gameobject|input|hid(?:_null)?|platform(?:_null)?)\.(?:a|lib)\b', libraries)
+                    for backend in ('hid', 'platform'):
+                        self.assertIn(backend + '_null', archives)
+                        if backend in archives:
+                            self.assertLess(archives.index(backend + '_null'), archives.index(backend), archives)
+                    for consumer in ('gameobject', 'input'):
+                        self.assertLess(archives.index('gamesys'), archives.index(consumer), archives)
+                        self.assertLess(archives.index(consumer), archives.index('hid_null'), archives)
+
     def build_extender(self, root, platform, disabled):
         (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
