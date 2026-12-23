@@ -5469,6 +5469,15 @@ namespace dmGraphics
         uploadBuffer->release();
     }
 
+    static bool CanUploadTexture(const MetalTexture* texture, const TextureParams& params)
+    {
+        const MTL::PixelFormat format = GetMetalPixelFormat(params.m_Format);
+        return format != MTL::PixelFormatInvalid &&
+               ((!params.m_SubUpdate && params.m_MipMap == 0) ||
+                (!texture->m_Destroyed && texture->m_Texture && params.m_MipMap < texture->m_Texture->mipmapLevelCount() &&
+                 texture->m_Texture->pixelFormat() == format));
+    }
+
     static bool MetalPrepareTextureForUploading(MetalContext* context, MetalTexture* texture, const TextureParams& params)
     {
         if (!texture)
@@ -5476,10 +5485,9 @@ namespace dmGraphics
             return false;
         }
 
-        // Reject unsupported formats
-        if (params.m_Format == TEXTURE_FORMAT_DEPTH || params.m_Format == TEXTURE_FORMAT_STENCIL)
+        if (!CanUploadTexture(texture, params))
         {
-            dmLogError("Unable to upload texture data, unsupported type (%s).", GetTextureFormatLiteral(params.m_Format));
+            dmLogError("Cannot upload %s to Metal texture mip %u.", GetTextureFormatLiteral(params.m_Format), params.m_MipMap);
             return false;
         }
 
@@ -5582,8 +5590,7 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*)_context;
         DM_MUTEX_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const MetalTexture* tex = GetAssetFromContainer<MetalTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (!tex->m_Destroyed && tex->m_Texture && params.m_MipMap < tex->m_Texture->mipmapLevelCount());
+        return CanUploadTexture(tex, params);
     }
 
     static void MetalSetTexture(HContext _context, HTexture texture, const TextureParams& params)

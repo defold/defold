@@ -1425,6 +1425,55 @@ static bool CheckMixedFormatMips(HContext context, TextureFormat base_format)
     return valid;
 }
 
+// Both upload paths must leave the resident single-channel mip intact on a format mismatch.
+static bool CheckIncompatibleMipUpload(HContext context, HJobContext jobs)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 4;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 4;
+    upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+    upload.m_Data = bytes;
+    upload.m_DataSize = sizeof(bytes);
+    SetTexture(context, texture, upload);
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Data = bytes + 12;
+    upload.m_DataSize = 4;
+    SetTexture(context, texture, upload);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    uint8_t pixels[4] = {};
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = bytes;
+    upload.m_DataSize = sizeof(bytes);
+    bool valid = !IsTextureUploadValid(context, texture, upload);
+    const LogSeverity log_level = dmLogGetLevel();
+    dmLogSetLevel(LOG_SEVERITY_FATAL);
+    SetTexture(context, texture, upload);
+    dmLogSetLevel(log_level);
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK && !memcmp(pixels, bytes + 12, 4);
+    upload.m_SubUpdate = true;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_DataSize = 4;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    dmLogSetLevel(LOG_SEVERITY_FATAL);
+    UploadCaptureTextureAsync(context, jobs, texture, upload);
+    dmLogSetLevel(log_level);
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK && !memcmp(pixels, bytes + 12, 4);
+    valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_LUMINANCE;
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("An incompatible upload was accepted or changed a single-channel mip.");
+    }
+    return valid;
+}
+
 // A compatible base redefinition must preserve the other levels, even on the upload worker.
 static bool CheckBaseUploadPreservesMip(HContext context, HJobContext jobs, TextureFormat rgb, TextureFormat rgba)
 {
@@ -2093,6 +2142,7 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         const AdapterFamily family = GetInstalledAdapterFamily();
         if (family == ADAPTER_FAMILY_METAL)
         {
+            valid &= CheckIncompatibleMipUpload(context, jobs);
             valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
             valid &= CheckBaseUploadPreservesMip(context, jobs, TEXTURE_FORMAT_RGB32F, TEXTURE_FORMAT_RGBA32F);
         }
