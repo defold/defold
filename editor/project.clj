@@ -89,7 +89,7 @@
 
                      [com.github.ben-manes.caffeine/caffeine "3.1.2"]
 
-                     [cljfx "1.10.363"
+                     [cljfx "2.0.371"
                       :exclusions [org.clojure/clojure
                                    org.openjfx/javafx-base
                                    org.openjfx/javafx-graphics
@@ -212,10 +212,14 @@
   ;; Skip native extensions tests:
   ;; lein test :no-native-extensions
   ;;
+  ;; Skip tests that need the engine SDK to be archived on S3:
+  ;; lein test :no-archived-engine
+  ;;
   ;; Skip specific tests or test namespaces:
   ;; lein test :skip integration.lsp-test \
   ;;   integration.library-test/fetch-libraries
   :test-selectors {:no-native-extensions (complement :native-extensions)
+                   :no-archived-engine (complement :archived-engine)
                    :skip [(fn include-test-namespace? [test-ns-symbol & symbol-args]
                             ;; Returning false from this first predicate allows
                             ;; the test runner to completely skip loading a
@@ -407,7 +411,7 @@
                                                     [criterium "0.4.3"]
                                                     [lambdaisland/deep-diff2 "2.10.211"]
                                                     [io.github.cljfx/dev "1.10.6.42"]
-                                                    [io.github.cljfx/plorer "1.31" :exclusions [org.openjfx/javafx-controls org.openjfx/javafx-graphics]]
+                                                    [io.github.cljfx/plorer "1.32" :exclusions [org.openjfx/javafx-controls org.openjfx/javafx-graphics]]
                                                     [org.clojure/test.check "1.1.1"]
                                                     [org.clojure/tools.trace "0.7.9"]]
                                 :source-paths      ["src/dev"]

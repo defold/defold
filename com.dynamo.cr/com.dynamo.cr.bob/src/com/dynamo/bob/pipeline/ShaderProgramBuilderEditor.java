@@ -179,6 +179,8 @@ public class ShaderProgramBuilderEditor {
             }
 
             compileResult.shaderBuildResults = shaderBuildResults;
+            ShaderProgramBuilder.buildVisibleInstanceProgram(resourceOutputPath, shaderModuleDescsArrayList, options,
+                    pipeline, Arrays.asList(shaderLanguages), shaderTypes, compileResult);
             return buildResultsToShaderDescBuildResults(compileResult);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);

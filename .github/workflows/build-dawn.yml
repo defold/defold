@@ -30,9 +30,9 @@ jobs:
           - platform: arm64-macos
             runner: macos-26
           - platform: arm64-linux
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
           - platform: x86_64-linux
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - platform: x86_64-win32
             runner: windows-2025-vs2026
     runs-on: ${{ matrix.runner }}
@@ -113,7 +113,7 @@ jobs:
   push-packages:
     if: ${{ github.ref_type == 'branch' && (github.event_name == 'push' || inputs.push_changes) }}
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

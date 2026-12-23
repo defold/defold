@@ -63,6 +63,7 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
+        uint8_t       m_UseRGBAForRGB : 1;
     };
 
     struct OpenGLTextureBinding
@@ -119,12 +120,6 @@ namespace dmGraphics
     struct OpenGLUniformBuffer
     {
         UniformBuffer m_BaseUniformBuffer;
-        HOpenglID     m_Id;
-    };
-
-    struct OpenGLStorageBuffer
-    {
-        StorageBuffer m_BaseStorageBuffer;
         HOpenglID     m_Id;
     };
 
@@ -195,7 +190,7 @@ namespace dmGraphics
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
-        OpenGLStorageBuffer*    m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
+        OpenGLBuffer*           m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         OpenGLTextureBinding    m_CurrentTextures[DM_MAX_TEXTURE_UNITS];
         HRenderTarget           m_CurrentRenderTarget;
 

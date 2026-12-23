@@ -21,14 +21,17 @@
 #include <gamesys/components/comp_collision_object.h>
 #include <gamesys/physics_ddf.h>
 
+#include "components/box2d/comp_collision_object_box2d.h"
 #include "components/bullet3d/comp_collision_object_bullet3d.h"
 #include "gamesys_private.h"
 #include "scripts/bullet3d/script_bullet3d.h"
 #include "test_gamesys.h"
 
 #if defined(DM_PHYSICS_BOX2D_V3)
-#include <box2d/box2d.h>
-#include "components/box2d/comp_collision_object_box2d.h"
+#include <physics/box2d/box2d_physics.h>
+#else
+#include <Box2D/Box2D.h>
+#include <physics/box2d_defold/box2d_defold_physics.h>
 #endif
 
 using namespace dmVMath;
@@ -837,7 +840,6 @@ TEST_F(ComponentTest, PhysicsListenerFixedTimestepTest)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-#if defined(DM_PHYSICS_BOX2D_V3)
 class PhysicsWorkerListenerTest : public ScriptBaseTest
 {
     const char* GetContentFolder() const override
@@ -848,54 +850,229 @@ class PhysicsWorkerListenerTest : public ScriptBaseTest
     void SetUp() override
     {
         m_projectOptions.m_PhysicsWorkerCount = (uint32_t)atoi(GetParam());
+        m_projectOptions.m_TriggerOverlapCapacity = 1;
         ScriptBaseTest::SetUp();
+        if (jc_test_get_fixture()->fatal)
+        {
+            return;
+        }
+
+        m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
+        m_UpdateContext.m_FixedUpdateFrequency = 30;
+        m_UpdateContext.m_DT = 1.0f / 30.0f;
+
+        dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+        ASSERT_NE((dmGameObject::HInstance)0, floor);
+
+#if defined(DM_PHYSICS_BOX2D_V3)
+        uint32_t component_type = 0;
+        dmGameObject::HComponent component = 0;
+        dmGameObject::HComponentWorld component_world = 0;
+        ASSERT_EQ(dmGameObject::RESULT_OK,
+                  dmGameObject::GetComponent(floor, dmHashString64("collisionobject"), &component_type, &component, &component_world));
+        b2WorldId world = *(b2WorldId*)dmGameSystem::CompCollisionObjectGetBox2DWorld(component_world);
+        uint32_t expected_workers = 1;
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+        if (dmThread::PlatformHasThreadSupport())
+        {
+            expected_workers += m_projectOptions.m_PhysicsWorkerCount;
+        }
+
+#endif
+        ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
+#endif
+    }
+
+    protected:
+    void SpawnListener()
+    {
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
     }
 };
 
+#if defined(DM_PHYSICS_BOX2D_V3)
+// Queued messages must follow Box2D contact events and allow on_message to change the next physics step.
+TEST_P(PhysicsWorkerListenerTest, BufferedContactMessages)
+{
+    RunPhysicsScriptTest(m_Factory, m_Collection, &m_UpdateContext, m_ScriptContext,
+                         "/collision_object/callback_messages.goc", "/body");
+}
+
 // Verify real worker-backed steps flush Lua events before the next fixed tick, and listener mutations
 // are immediately queryable and affect the following tick, including two physics ticks per game update.
+// Native handle lookups and post-step notifications must keep the buffered contacts available to the listener.
 TEST_P(PhysicsWorkerListenerTest, FixedTicksWithMutationAndRaycast)
 {
-    m_PhysicsContextBox2D.m_BaseContext.m_UseFixedTimestep = true;
-    m_UpdateContext.m_FixedUpdateFrequency = 30;
+    SpawnListener();
     m_UpdateContext.m_DT = 2.0f / 30.0f;
-
-    dmGameObject::HInstance floor = Spawn(m_Factory, m_Collection, "/collision_object/bullet3d_static.goc", dmHashString64("/floor"), 0, Point3(0, -9.99f, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
-    ASSERT_NE((dmGameObject::HInstance)0, floor);
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/body")));
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/query_target"), 0, Point3(100, 100, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1)));
-
-    uint32_t component_type = 0;
-    dmGameObject::HComponent component = 0;
-    dmGameObject::HComponentWorld component_world = 0;
-    ASSERT_EQ(dmGameObject::RESULT_OK,
-              dmGameObject::GetComponent(floor, dmHashString64("collisionobject"), &component_type, &component, &component_world));
-    b2WorldId world = *(b2WorldId*)dmGameSystem::CompCollisionObjectGetBox2DWorld(component_world);
-    uint32_t expected_workers = 1;
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
-    if (dmThread::PlatformHasThreadSupport())
-    {
-        expected_workers += m_projectOptions.m_PhysicsWorkerCount;
-    }
-#endif
-    ASSERT_EQ(expected_workers, (uint32_t)b2World_GetWorkerCount(world));
-
-    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/collision_object/callback_workers.goc", dmHashString64("/listener")));
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
     lua_State* L = dmScript::GetLuaState(m_ScriptContext);
     for (uint32_t frame = 0; frame < 3; ++frame)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+        ASSERT_GT(physics_world->m_TouchingContacts.Size(), 0u);
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
         lua_getglobal(L, "worker_callbacks");
         ASSERT_EQ(2 * (frame + 1), (uint32_t)lua_tointeger(L, -1));
         lua_pop(L, 1);
     }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+#endif
+
+#if !defined(DM_PHYSICS_BOX2D_V3)
+static int CountTouchingContacts(b2Body* body)
+{
+    int touching = 0;
+    for (b2ContactEdge* edge = body->GetContactList(); edge; edge = edge->next)
+    {
+        if (edge->contact->IsTouching())
+        {
+            ++touching;
+        }
+    }
+
+    return touching;
+}
+
+#endif
+
+// Native shapes on a Defold body must not send contact points or trigger events using the body's user data.
+TEST_P(PhysicsWorkerListenerTest, NativeShapesOnDefoldBody)
+{
+    SpawnListener();
+    // Only the two extra circles on this body touch the floor. The listener expects just /body and /floor.
+    dmGameObject::HInstance visitor = Spawn(m_Factory, m_Collection, "/collision_object/body.goc", dmHashString64("/visitor"), 0,
+                                            Point3(30, 40, 0), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, visitor);
+    uint32_t component_type = 0;
+    dmGameObject::HComponent component = 0;
+    dmGameObject::HComponentWorld component_world = 0;
+    ASSERT_EQ(dmGameObject::RESULT_OK,
+              dmGameObject::GetComponent(visitor, dmHashString64("body-co"), &component_type, &component, &component_world));
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    const float scale = physics_world->m_Context->m_Scale;
+#if defined(DM_PHYSICS_BOX2D_V3)
+    b2BodyId body = ((dmPhysics::Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component))->m_BodyId;
+    b2Circle circle = { { 0.0f, -39.5f * scale }, scale };
+    b2ShapeDef def = b2DefaultShapeDef();
+    def.density = 0.0f;
+    def.enableSensorEvents = true;
+    b2ShapeId solid = b2CreateCircleShape(body, &def, &circle);
+    def.isSensor = true;
+    b2ShapeId sensor = b2CreateCircleShape(body, &def, &circle);
+#else
+    b2Body* body = (b2Body*)dmGameSystem::CompCollisionObjectGetBox2DBody(component);
+    b2CircleShape circle;
+    circle.m_p.Set(0.0f, -39.5f * scale);
+    circle.m_radius = scale;
+    b2Fixture* solid = body->CreateFixture(&circle, 0.0f);
+    b2Fixture* sensor = body->CreateFixture(&circle, 0.0f);
+    sensor->SetSensor(true);
+#endif
+
+    EXPECT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    EXPECT_TRUE(dmGameObject::PostUpdate(m_Collection));
+#if defined(DM_PHYSICS_BOX2D_V3)
+    b2ContactData contact;
+    b2ShapeId overlap;
+    EXPECT_EQ(1, b2Shape_GetContactData(solid, &contact, 1));
+    EXPECT_EQ(1, b2Shape_GetSensorData(sensor, &overlap, 1));
+#else
+    EXPECT_EQ(2, CountTouchingContacts(body));
+    // The fixtures borrow the stack-allocated circle.
+    body->DestroyFixture(sensor);
+    body->DestroyFixture(solid);
+#endif
+    EXPECT_EQ(0u, physics_world->m_TriggerOverlaps.m_OverlapCache.Size());
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    lua_getglobal(L, "worker_callbacks");
+    EXPECT_EQ(1, lua_tointeger(L, -1));
+    lua_pop(L, 1);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-static const char* physics_worker_counts[] = { "0", "3" };
-INSTANTIATE_TEST_CASE_P(Workers, PhysicsWorkerListenerTest, jc_test_values_in(physics_worker_counts));
+// Native bodies with null user data must not crash or interrupt the Lua listener's Defold contacts.
+TEST_P(PhysicsWorkerListenerTest, NativeContactsStayInBox2D)
+{
+    SpawnListener();
+    // The native dynamic circle touches both the native static circle and the Defold floor.
+    dmPhysics::HWorld2D physics_world = m_PhysicsContextBox2D.m_Context->m_Worlds[0];
+    const float scale = physics_world->m_Context->m_Scale;
+#if defined(DM_PHYSICS_BOX2D_V3)
+    b2WorldId world = physics_world->m_WorldId;
+    b2BodyDef body_def = b2DefaultBodyDef();
+    body_def.position.x = 30.0f * scale;
+    b2BodyId native_static = b2CreateBody(world, &body_def);
+    b2ShapeDef shape_def = b2DefaultShapeDef();
+    shape_def.enableContactEvents = true;
+    shape_def.enableSensorEvents = true;
+    b2Circle circle = { { 0.0f, 0.0f }, scale };
+    b2CreateCircleShape(native_static, &shape_def, &circle);
+    body_def.type = b2_dynamicBody;
+    body_def.position.y = 0.5f * scale;
+    b2BodyId native_dynamic = b2CreateBody(world, &body_def);
+    b2CreateCircleShape(native_dynamic, &shape_def, &circle);
+    shape_def.isSensor = true;
+    b2CreateCircleShape(native_static, &shape_def, &circle);
+#else
+    b2World& world = physics_world->m_World;
+    b2BodyDef body_def;
+    body_def.position.x = 30.0f * scale;
+    b2Body* native_static = world.CreateBody(&body_def);
+    b2CircleShape circle;
+    circle.m_radius = scale;
+    native_static->CreateFixture(&circle, 0.0f);
+    body_def.type = b2_dynamicBody;
+    body_def.position.y = 0.5f * scale;
+    b2Body* native_dynamic = world.CreateBody(&body_def);
+    native_dynamic->CreateFixture(&circle, 1.0f);
+    native_static->CreateFixture(&circle, 0.0f)->SetSensor(true);
 #endif
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    AssertLua(L, "assert(worker_callbacks == 1)");
+
+    // A native overlap must not take up a slot needed by a Defold trigger.
+    ASSERT_EQ(0u, physics_world->m_TriggerOverlaps.m_OverlapCache.Size());
+
+    // Separate the native bodies to exercise trigger exit as well as entry.
+    body_def.position.y = 10.0f * scale;
+#if defined(DM_PHYSICS_BOX2D_V3)
+    ASSERT_EQ(3, b2World_GetContactEvents(world).beginCount);
+    ASSERT_GT(b2World_GetSensorEvents(world).beginCount, 0);
+    b2Body_SetTransform(native_dynamic, body_def.position, b2Rot_identity);
+#else
+    // Box2D 2 includes the sensor in the body's contact list.
+    ASSERT_EQ(3, CountTouchingContacts(native_dynamic));
+    native_dynamic->SetTransform(body_def.position, 0.0f);
+#endif
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    AssertLua(L, "assert(worker_callbacks == 2)");
+
+#if defined(DM_PHYSICS_BOX2D_V3)
+    ASSERT_GT(b2World_GetSensorEvents(world).endCount, 0);
+    b2DestroyBody(native_dynamic);
+    b2DestroyBody(native_static);
+#else
+    world.DestroyBody(native_dynamic);
+    world.DestroyBody(native_static);
+#endif
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+#if defined(DM_PHYSICS_BOX2D_V3)
+static const char* physics_worker_counts[] = { "0", "3" };
+#else
+static const char* physics_worker_counts[] = { "0" };
+#endif
+INSTANTIATE_TEST_CASE_P(Workers, PhysicsWorkerListenerTest, jc_test_values_in(physics_worker_counts));
 
 TEST_F(ComponentTest, PhysicsDDFDecoderTest)
 {

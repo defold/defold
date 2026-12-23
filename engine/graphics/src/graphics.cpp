@@ -15,6 +15,7 @@
 #include "graphics.h"
 #include "graphics_private.h"
 #include "graphics_adapter.h"
+#include "graphics_util.h"
 #include <platform/window.hpp>
 
 #if defined(DM_PLATFORM_IOS)
@@ -40,6 +41,14 @@ DM_PROPERTY_U32(rmtp_DispatchCalls, 0, PROFILE_PROPERTY_FRAME_RESET, "# dispatch
 
 namespace dmGraphics
 {
+    struct VisibleInstanceProgram
+    {
+        HProgram m_Program;
+        dmhash_t m_Attribute;
+        uint8_t* m_Bytes;
+        uint32_t m_ByteCount;
+    };
+
     static GraphicsAdapter*             g_adapter_list = 0;
     static GraphicsAdapter*             g_adapter = 0;
     static GraphicsAdapterFunctionTable g_functions;
@@ -2791,8 +2800,75 @@ namespace dmGraphics
         return GetRenderTargetTexture(context, render_target, GetAttachmentBufferType(attachment));
     }
 
+    static HTexture GetColorTexture(const RenderTarget* rt, BufferType attachment)
+    {
+        if (!(rt->m_BufferTypes & attachment))
+        {
+            return 0;
+        }
+        const uint32_t slot = GetBufferTypeIndex(attachment);
+        return rt->m_TextureColorResolve[slot] ? rt->m_TextureColorResolve[slot] : rt->m_TextureColor[slot];
+    }
+
+    Result GetRenderTargetTexture(HContext context, HRenderTarget render_target, BufferType attachment, HTexture* texture_out, CubeMapFace* face_out)
+    {
+        if (!context || !texture_out || !IsColorBufferType(attachment))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        if (render_target == DM_RENDER_TARGET_CURRENTLY_BOUND)
+        {
+            render_target = context->m_BoundRenderTarget;
+        }
+
+        HTexture texture = DM_TEXTURE_BACKBUFFER;
+        CubeMapFace face = CUBEMAP_FACE_POSITIVE_X;
+        if (render_target == DM_RENDER_TARGET_BACKBUFFER)
+        {
+            if (attachment != BUFFER_TYPE_COLOR0_BIT)
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
+        }
+        else
+        {
+            if (render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
+
+            const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, render_target);
+            if (!rt || !(rt->m_BufferTypes & attachment))
+            {
+                return RESULT_INVALID_ARGUMENT;
+            }
+
+            texture = GetColorTexture(rt, attachment);
+            if (!texture)
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+
+            face = rt->m_CubeMapFace;
+        }
+
+        *texture_out = texture;
+        if (face_out)
+        {
+            *face_out = face;
+        }
+
+        return RESULT_OK;
+    }
+
     HTexture GetRenderTargetTexture(HContext context, HRenderTarget render_target, BufferType buffer_type)
     {
+        if (!context || render_target > MAX_ASSET_HANDLE_VALUE || GetAssetType(render_target) != ASSET_TYPE_RENDER_TARGET)
+        {
+            return 0;
+        }
         GraphicsContext* gc = (GraphicsContext*)context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
         const RenderTarget* rt = GetAssetFromContainer<RenderTarget>(gc->m_AssetHandleContainer, render_target);
@@ -2803,8 +2879,7 @@ namespace dmGraphics
 
         if (IsColorBufferType(buffer_type))
         {
-            uint32_t index = GetBufferTypeIndex(buffer_type);
-            return rt->m_TextureColorResolve[index] ? rt->m_TextureColorResolve[index] : rt->m_TextureColor[index];
+            return GetColorTexture(rt, buffer_type);
         }
         if (buffer_type == BUFFER_TYPE_DEPTH_BIT || buffer_type == BUFFER_TYPE_STENCIL_BIT)
         {
@@ -2966,24 +3041,76 @@ namespace dmGraphics
         return t ? (uint32_t)t->m_UsageHintFlags : 0;
     }
 
+    Result GetTextureInfo(HContext context, HTexture texture, TextureInfo* info_out)
+    {
+        if (!context || !info_out)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        if (texture == DM_TEXTURE_BACKBUFFER)
+        {
+            // Use the acquired image dimensions until the adapter replaces it.
+            // GL reads the live framebuffer.
+            uint32_t width = context->m_AcquiredBackbufferWidth;
+            uint32_t height = context->m_AcquiredBackbufferHeight;
+            if (!width)
+            {
+                width = context->m_Window ? GetWindowWidth(context) : context->m_Width;
+                height = context->m_Window ? GetWindowHeight(context) : context->m_Height;
+            }
+            if (width > UINT16_MAX || height > UINT16_MAX)
+            {
+                return RESULT_NOT_SUPPORTED;
+            }
+            TextureInfo info = {};
+            info.m_Type        = TEXTURE_TYPE_2D;
+            info.m_Format      = TEXTURE_FORMAT_BGRA8U;
+            info.m_Width       = (uint16_t)width;
+            info.m_Height      = (uint16_t)height;
+            info.m_Depth       = 1;
+            info.m_MipMapCount = 1;
+            info.m_PageCount   = 1;
+            *info_out = info;
+            return RESULT_OK;
+        }
+
+        if (texture > MAX_ASSET_HANDLE_VALUE || GetAssetType(texture) != ASSET_TYPE_TEXTURE)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        const Texture* t = GetAssetFromContainer<Texture>(context->m_AssetHandleContainer, texture);
+        if (!t)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        info_out->m_Type           = t->m_Type;
+        info_out->m_Format         = t->m_Format;
+        info_out->m_UsageHintFlags = t->m_UsageHintFlags;
+        info_out->m_Width          = t->m_Width;
+        info_out->m_Height         = t->m_Height;
+        info_out->m_Depth          = t->m_Depth;
+        info_out->m_PageCount      = t->m_PageCount;
+        info_out->m_MipMapCount    = t->m_MipMapCount;
+        return RESULT_OK;
+    }
+
     TextureInfo GetTextureInfo(HContext context, HTexture texture)
     {
-        GraphicsContext* gc = (GraphicsContext*)context;
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
-        const Texture* t = GetAssetFromContainer<Texture>(gc->m_AssetHandleContainer, texture);
-        TextureInfo info;
-        info.m_Type = t ? t->m_Type : TEXTURE_TYPE_2D;
-        info.m_UsageHintFlags = t ? (uint32_t)t->m_UsageHintFlags : 0;
-        info.m_Width = t ? t->m_Width : 0;
-        info.m_Height = t ? t->m_Height : 0;
-        info.m_Depth = t ? t->m_Depth : 0;
-        info.m_MipMapCount = t ? t->m_MipMapCount : 0;
-        info.m_PageCount = t ? t->m_PageCount : 0;
+        TextureInfo info = {};
+        GetTextureInfo(context, texture, &info);
         return info;
     }
 
     bool IsTextureUploadValid(HContext context, HTexture texture, const TextureParams& params)
     {
+        if (texture == DM_TEXTURE_BACKBUFFER)
+        {
+            return false;
+        }
         const TextureInfo info = GetTextureInfo(context, texture);
         if (info.m_Type != TEXTURE_TYPE_2D || info.m_Depth > 1 || info.m_PageCount > 1 || !info.m_Width || !info.m_Height)
         {
@@ -3099,6 +3226,8 @@ namespace dmGraphics
     void Flip(HContext context)
     {
         g_functions.m_Flip(context);
+        context->m_AcquiredBackbufferWidth = 0;
+        context->m_AcquiredBackbufferHeight = 0;
     }
 
     static void WarnBackbufferDepthStencilDisabled(HContext context)
@@ -3124,7 +3253,7 @@ namespace dmGraphics
 
     void Clear(HContext context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
-        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound)
+        if (context->m_DisableDepthStencil && !context->m_BoundRenderTarget)
         {
             flags = FilterBackbufferFlags(context, flags);
             if (!flags)
@@ -3271,6 +3400,118 @@ namespace dmGraphics
         g_functions.m_DispatchCompute(context, group_count_x, group_count_y, group_count_z);
     }
 
+    bool PrepareComputePipeline(HContext context, HProgram program)
+    {
+        // Adapters without a separate pipeline step are ready after NewProgram.
+        return !g_functions.m_PrepareComputePipeline || g_functions.m_PrepareComputePipeline(context, program);
+    }
+
+    static HProgram NewProgramWithStorageBufferLimits(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
+    {
+        GraphicsContextLimits limits;
+        GetGraphicsContextLimits(context, limits);
+        const uint32_t stages[] = { SHADER_STAGE_FLAG_VERTEX, SHADER_STAGE_FLAG_FRAGMENT, SHADER_STAGE_FLAG_COMPUTE };
+        const char* stage_names[] = { "vertex", "fragment", "compute" };
+        for (uint32_t stage = 0; stage < DM_ARRAY_SIZE(stages); ++stage)
+        {
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < ddf->m_Reflection.m_StorageBuffers.m_Count; ++i)
+            {
+                if (ddf->m_Reflection.m_StorageBuffers[i].m_StageFlags & stages[stage])
+                {
+                    ++count;
+                }
+            }
+
+            if (count > limits.m_MaxStorageBuffersPerStage)
+            {
+                if (error_buffer && error_buffer_size)
+                {
+                    dmSnPrintf(error_buffer, error_buffer_size, "%s shader requires %u storage buffers; device limit is %u.", stage_names[stage], count, limits.m_MaxStorageBuffersPerStage);
+                }
+
+                return 0;
+            }
+        }
+
+        return NewProgram(context, ddf, error_buffer, error_buffer_size);
+    }
+
+    static void CreateVisibleInstanceProgram(HProgram program, ShaderDesc* ddf)
+    {
+        Program* base = (Program*)program;
+        base->m_VisibleInstanceProgram = 0;
+        // DX12 uses compute culling and ExecuteIndirect with compacted matrices.
+        // Its visible-ID variant needs a separate HLSL root signature, so Bob
+        // emits the companion only for MSL, SPIR-V and WGSL.
+        AdapterFamily family = GetInstalledAdapterFamily();
+        if (!ddf->m_VisibleInstanceProgram.m_Count ||
+            (family != ADAPTER_FAMILY_METAL && family != ADAPTER_FAMILY_VULKAN && family != ADAPTER_FAMILY_WEBGPU))
+        {
+            return;
+        }
+
+        // The shader resource releases its ShaderDesc after loading. Keep a copy
+        // of the variant until a material requests it with a matching world matrix.
+        VisibleInstanceProgram* companion = new VisibleInstanceProgram;
+        companion->m_Program = 0;
+        companion->m_Attribute = ddf->m_VisibleInstanceAttribute;
+        companion->m_ByteCount = ddf->m_VisibleInstanceProgram.m_Count;
+        companion->m_Bytes = new uint8_t[companion->m_ByteCount];
+        memcpy(companion->m_Bytes, ddf->m_VisibleInstanceProgram.m_Data, companion->m_ByteCount);
+        base->m_VisibleInstanceProgram = companion;
+    }
+
+    static void DeleteVisibleInstanceProgram(HContext context, VisibleInstanceProgram* companion)
+    {
+        if (!companion)
+        {
+            return;
+        }
+
+        if (companion->m_Program)
+        {
+            DeleteProgram(context, companion->m_Program);
+        }
+
+        delete[] companion->m_Bytes;
+        delete companion;
+    }
+
+    void LoadVisibleInstanceProgram(HContext context, HProgram program, dmhash_t world_attribute)
+    {
+        VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
+        // A shared shader's matrix may have a different semantic in this material.
+        if (!companion || companion->m_Attribute != world_attribute || !companion->m_Bytes)
+        {
+            return;
+        }
+
+        ShaderDesc* variant = 0;
+        if (dmDDF::LoadMessage(companion->m_Bytes, companion->m_ByteCount, &variant) == dmDDF::RESULT_OK)
+        {
+            char error[512] = {};
+            companion->m_Program = NewProgramWithStorageBufferLimits(context, variant, error, sizeof(error));
+            if (!companion->m_Program)
+            {
+                dmLogWarning("Visible-instance shader unavailable; using matrix compaction: %s", error);
+            }
+
+            dmDDF::FreeMessage(variant);
+        }
+
+        // Discard the bytes even on failure so loading is attempted once per shader load.
+        // A null program selects matrix compaction on subsequent draws.
+        delete[] companion->m_Bytes;
+        companion->m_Bytes = 0;
+    }
+
+    HProgram GetVisibleInstanceProgram(HProgram program, dmhash_t world_attribute)
+    {
+        VisibleInstanceProgram* companion = ((Program*)program)->m_VisibleInstanceProgram;
+        return companion && companion->m_Attribute == world_attribute ? companion->m_Program : 0;
+    }
+
     HProgram NewProgram(HContext context, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
         HProgram program = g_functions.m_NewProgram(context, ddf, error_buffer, error_buffer_size);
@@ -3278,13 +3519,16 @@ namespace dmGraphics
         {
             GraphicsContext* gc = (GraphicsContext*) context;
             ((Program*) program)->m_Version = ++gc->m_ProgramVersion;
+            CreateVisibleInstanceProgram(program, ddf);
         }
+
         return program;
     }
 
     void DeleteProgram(HContext context, HProgram program)
     {
-        DestroyProgram((Program*) program);
+        DeleteVisibleInstanceProgram(context, ((Program*)program)->m_VisibleInstanceProgram);
+        DestroyProgram((Program*)program);
         g_functions.m_DeleteProgram(context, program);
     }
 
@@ -3310,15 +3554,33 @@ namespace dmGraphics
 
     bool ReloadProgram(HContext context, HProgram program, ShaderDesc* ddf, char* error_buffer, uint32_t error_buffer_size)
     {
+        VisibleInstanceProgram* visible_program = ((Program*)program)->m_VisibleInstanceProgram;
+        bool companion_requested = visible_program && !visible_program->m_Bytes;
+        dmhash_t world_attribute = visible_program ? visible_program->m_Attribute : 0;
         // DX12 constructs a replacement first, preserving the active program on a failed reload.
         if (GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX)
         {
-            DestroyProgram((Program*) program);
+            DestroyProgram((Program*)program);
         }
 
         bool result = g_functions.m_ReloadProgram(context, program, ddf, error_buffer, error_buffer_size);
         GraphicsContext* gc = (GraphicsContext*) context;
         ((Program*) program)->m_Version = ++gc->m_ProgramVersion;
+        if (result)
+        {
+            DeleteVisibleInstanceProgram(context, visible_program);
+            CreateVisibleInstanceProgram(program, ddf);
+            // Recreate a previously requested companion during shader reload.
+            if (companion_requested)
+            {
+                LoadVisibleInstanceProgram(context, program, world_attribute);
+            }
+        }
+        else
+        {
+            ((Program*)program)->m_VisibleInstanceProgram = visible_program;
+        }
+
         return result;
     }
 
@@ -3376,7 +3638,7 @@ namespace dmGraphics
 
     void EnableState(HContext context, State state)
     {
-        if (context->m_DisableDepthStencil && !context->m_OffscreenTargetBound && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
+        if (context->m_DisableDepthStencil && !context->m_BoundRenderTarget && (state == STATE_DEPTH_TEST || state == STATE_STENCIL_TEST))
         {
             WarnBackbufferDepthStencilDisabled(context);
         }
@@ -3472,12 +3734,23 @@ namespace dmGraphics
             return 0;
         }
 
-        return g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        HRenderTarget handle = g_functions.m_NewRenderTarget(context, buffer_type_flags, normalized_params);
+        if (handle)
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+            RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, handle);
+            rt->m_BufferTypes = buffer_type_flags;
+        }
+        return handle;
     }
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
         g_functions.m_DeleteRenderTarget(context, render_target);
+        if (context->m_BoundRenderTarget == render_target)
+        {
+            context->m_BoundRenderTarget = DM_RENDER_TARGET_BACKBUFFER;
+        }
     }
 
     void SetRenderTarget(HContext context, HRenderTarget render_target, const RenderTargetBindingParams& params)
@@ -3529,17 +3802,26 @@ namespace dmGraphics
 
     void DeleteTexture(HContext context, HTexture t)
     {
-        g_functions.m_DeleteTexture(context, t);
+        if (t != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_DeleteTexture(context, t);
+        }
     }
 
     void SetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
-        g_functions.m_SetTexture(context, texture, params);
+        if (texture != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_SetTexture(context, texture, params);
+        }
     }
 
     void SetTextureAsync(HContext context, HTexture texture, const TextureParams& params, SetTextureAsyncCallback callback, void* user_data)
     {
-        g_functions.m_SetTextureAsync(context, texture, params, callback, user_data);
+        if (texture != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_SetTextureAsync(context, texture, params, callback, user_data);
+        }
     }
 
     void SetTextureParams(HContext context, HTexture texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, float max_anisotropy)
@@ -3549,7 +3831,10 @@ namespace dmGraphics
 
     void SetTextureParams(HContext context, HTexture texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
     {
-        g_functions.m_SetTextureParams(context, texture, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
+        if (texture != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_SetTextureParams(context, texture, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
+        }
     }
 
     uint32_t GetTextureResourceSize(HContext context, HTexture texture)
@@ -3562,12 +3847,18 @@ namespace dmGraphics
 
     void EnableTexture(HContext context, uint32_t unit, uint8_t id_index, HTexture texture)
     {
-        g_functions.m_EnableTexture(context, unit, id_index, texture);
+        if (texture != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_EnableTexture(context, unit, id_index, texture);
+        }
     }
 
     void DisableTexture(HContext context, uint32_t unit, HTexture texture)
     {
-        g_functions.m_DisableTexture(context, unit, texture);
+        if (texture != DM_TEXTURE_BACKBUFFER)
+        {
+            g_functions.m_DisableTexture(context, unit, texture);
+        }
     }
 
     uint32_t GetMaxTextureSize(HContext context)
@@ -3575,29 +3866,290 @@ namespace dmGraphics
         return g_functions.m_GetMaxTextureSize(context);
     }
 
-    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    PixelReadbackLayout GetReadbackLayout(const PixelReadback& read, TextureFormat storage_format, uint32_t row_alignment, uint32_t slice_alignment)
     {
-        // Validate before any adapter can submit work or modify the destination.
-        if (!buffer || !width || !height || x < 0 || y < 0 ||
-            uint64_t(width) * height > buffer_size / 4)
+        assert(row_alignment && !(row_alignment & (row_alignment - 1)));
+        assert(slice_alignment && !(slice_alignment & (slice_alignment - 1)));
+        PixelReadbackLayout layout;
+        layout.m_Format     = storage_format;
+        layout.m_PixelSize  = GetTextureFormatBitsPerPixel(storage_format) / 8;
+        layout.m_RowPitch   = (read.m_Params.m_Width * layout.m_PixelSize + row_alignment - 1) & ~(row_alignment - 1);
+        layout.m_SlicePitch = ((uint64_t)layout.m_RowPitch * read.m_Params.m_Height + slice_alignment - 1) & ~(uint64_t)(slice_alignment - 1);
+        layout.m_BufferSize = layout.m_SlicePitch * read.m_SliceCount;
+        return layout;
+    }
+
+    static void CopyReadbackRow(const PixelReadback& read, const PixelReadbackLayout& layout, bool swizzle, const uint8_t* src, uint8_t* dst)
+    {
+        const uint32_t width = read.m_Params.m_Width;
+        const uint32_t bytes = read.m_RowSize / width;
+        if (swizzle)
         {
-            dmLogError("ReadPixels: invalid destination or region");
+            CopySwizzledPixels(src, dst, width);
+        }
+        else if (layout.m_Format == TEXTURE_FORMAT_RGBA32F &&
+                 (read.m_Format == TEXTURE_FORMAT_R16F || read.m_Format == TEXTURE_FORMAT_RG16F ||
+                  read.m_Format == TEXTURE_FORMAT_RGB16F || read.m_Format == TEXTURE_FORMAT_RGBA16F))
+        {
+            // GLES may expose half-float attachments only as four float32 components.
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                for (uint32_t c = 0; c < bytes / sizeof(uint16_t); ++c)
+                {
+                    float value;
+                    memcpy(&value, src + x * layout.m_PixelSize + c * sizeof(float), sizeof(value));
+                    const uint16_t half = dmMath::FloatToHalf(value);
+                    memcpy(dst + x * bytes + c * sizeof(half), &half, sizeof(half));
+                }
+            }
+        }
+        else if (layout.m_Format == TEXTURE_FORMAT_RGBA &&
+                 (read.m_Format == TEXTURE_FORMAT_RGB_16BPP || read.m_Format == TEXTURE_FORMAT_RGBA_16BPP))
+        {
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const uint8_t* p = src + x * 4;
+                const uint16_t pixel = read.m_Format == TEXTURE_FORMAT_RGB_16BPP
+                    ? ((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3)
+                    : ((p[0] >> 4) << 12) | ((p[1] >> 4) << 8) | ((p[2] >> 4) << 4) | (p[3] >> 4);
+                memcpy(dst + x * sizeof(pixel), &pixel, sizeof(pixel));
+            }
+        }
+        else if (layout.m_PixelSize == bytes)
+        {
+            if (src != dst)
+            {
+                memcpy(dst, src, read.m_RowSize);
+            }
+        }
+        else
+        {
+            // Some adapters store extra channels for RGB and single-channel formats.
+            assert(bytes < layout.m_PixelSize);
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                memcpy(dst + x * bytes, src + x * layout.m_PixelSize, bytes);
+            }
+        }
+    }
+
+    void CopyReadback(const PixelReadback& read, const PixelReadbackLayout& layout, const void* src, void* dst)
+    {
+        const uint32_t height = read.m_Params.m_Height;
+        const uint32_t slice_size = read.m_RowSize * height;
+        const bool swizzle = (layout.m_Format == TEXTURE_FORMAT_RGBA && read.m_Format == TEXTURE_FORMAT_BGRA8U) ||
+                             (layout.m_Format == TEXTURE_FORMAT_BGRA8U && read.m_Format == TEXTURE_FORMAT_RGBA);
+        const bool packed = layout.m_RowPitch == read.m_RowSize && layout.m_SlicePitch == slice_size;
+        if (packed && !read.m_FlipRows && !swizzle)
+        {
+            if (src != dst)
+            {
+                memcpy(dst, src, slice_size * read.m_SliceCount);
+            }
             return;
         }
 
-        g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
+        // GL writes directly into the caller's packed buffer. Save one row when flipping in place.
+        const bool swap_rows = src == dst && read.m_FlipRows;
+        assert(src != dst || packed);
+        dmArray<uint8_t> scratch;
+        if (swap_rows)
+        {
+            scratch.SetCapacity(read.m_RowSize);
+            scratch.SetSize(read.m_RowSize);
+        }
+        for (uint32_t i = 0; i < read.m_SliceCount; ++i)
+        {
+            const uint8_t* in = (const uint8_t*)src + i * layout.m_SlicePitch;
+            uint8_t* out = (uint8_t*)dst + i * slice_size;
+            const uint32_t row_count = swap_rows ? (height + 1) / 2 : height;
+            for (uint32_t row = 0; row < row_count; ++row)
+            {
+                const uint32_t y = read.m_FlipRows ? height - 1 - row : row;
+                uint8_t* to = out + row * read.m_RowSize;
+                if (swap_rows && y != row)
+                {
+                    memcpy(scratch.Begin(), to, read.m_RowSize);
+                }
+                CopyReadbackRow(read, layout, swizzle, in + (size_t)y * layout.m_RowPitch, to);
+                if (swap_rows && y != row)
+                {
+                    CopyReadbackRow(read, layout, swizzle, scratch.Begin(), out + y * read.m_RowSize);
+                }
+            }
+        }
     }
 
-    void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count)
+    static Result PrepareReadback(const TextureInfo& info, TextureFormat output_format, PixelReadback& read, uint32_t* size_out)
     {
-        uint8_t* pixels = (uint8_t*) buffer;
-        for (uint32_t i = 0; i < pixel_count; ++i)
+        ReadbackParams& p = read.m_Params;
+        const bool image = info.m_Type == TEXTURE_TYPE_2D || info.m_Type == TEXTURE_TYPE_IMAGE_2D || info.m_Type == TEXTURE_TYPE_TEXTURE_2D;
+        const bool cube = info.m_Type == TEXTURE_TYPE_CUBE_MAP || info.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
+        const bool array = info.m_Type == TEXTURE_TYPE_2D_ARRAY || info.m_Type == TEXTURE_TYPE_TEXTURE_2D_ARRAY;
+        const bool volume = IsTextureType3D(info.m_Type) || info.m_Type == TEXTURE_TYPE_TEXTURE_3D;
+        if (!(image || cube || array || volume) || (uint32_t)info.m_Format >= TEXTURE_FORMAT_COUNT ||
+            (p.m_Origin != READBACK_ORIGIN_TEXTURE && p.m_Origin != READBACK_ORIGIN_TOP_LEFT) ||
+            !info.m_Width || !info.m_Height || (volume && !info.m_Depth) || p.m_MipMap >= info.m_MipMapCount || p.m_MipMap >= 16 ||
+            (uint32_t)p.m_CubeMapFace >= (cube ? (uint32_t)CUBEMAP_FACE_COUNT : 1u))
         {
-            uint8_t red = pixels[0];
-            pixels[0] = pixels[2];
-            pixels[2] = red;
-            pixels += 4;
+            return RESULT_INVALID_ARGUMENT;
         }
+
+        const uint32_t w = dmMath::Max(1u, (uint32_t)info.m_Width >> p.m_MipMap);
+        const uint32_t h = dmMath::Max(1u, (uint32_t)info.m_Height >> p.m_MipMap);
+        const uint32_t d = volume ? dmMath::Max(1u, (uint32_t)info.m_Depth >> p.m_MipMap) : 1;
+        const uint32_t layers = array ? info.m_PageCount : 1;
+        if (p.m_X >= w || p.m_Y >= h || p.m_Z >= d || p.m_Slice >= layers ||
+            p.m_Width > w - p.m_X || p.m_Height > h - p.m_Y || !p.m_Depth || p.m_Depth > d - p.m_Z ||
+            !p.m_LayerCount || p.m_LayerCount > layers - p.m_Slice)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+        if (!p.m_Width)
+        {
+            p.m_Width = (uint16_t)(w - p.m_X);
+        }
+        if (!p.m_Height)
+        {
+            p.m_Height = (uint16_t)(h - p.m_Y);
+        }
+
+        if (IsTextureFormatCompressed(info.m_Format) || info.m_Format == TEXTURE_FORMAT_DEPTH || info.m_Format == TEXTURE_FORMAT_STENCIL ||
+            (info.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        read.m_Format = output_format;
+        read.m_RowSize = GetTextureFormatDataSize(output_format, p.m_Width, 1);
+        read.m_SliceCount = p.m_Depth * p.m_LayerCount;
+        const uint64_t size = (uint64_t)read.m_RowSize * p.m_Height * read.m_SliceCount;
+        if (size > UINT32_MAX)
+        {
+            return RESULT_BUFFER_TOO_SMALL;
+        }
+
+        if (cube)
+        {
+            p.m_Slice = (uint16_t)p.m_CubeMapFace;
+        }
+
+        *size_out = (uint32_t)size;
+        return RESULT_OK;
+    }
+
+    uint32_t GetTextureReadbackSize(const TextureInfo& info, const ReadbackParams& params)
+    {
+        PixelReadback read = {};
+        read.m_Params = params;
+        uint32_t size;
+        return PrepareReadback(info, info.m_Format, read, &size) == RESULT_OK ? size : 0;
+    }
+
+    static bool IsOpenGLAdapter()
+    {
+        const AdapterFamily family = GetInstalledAdapterFamily();
+        return family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES;
+    }
+
+    Result ReadTexture(HContext context, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t buffer_size)
+    {
+        if (!buffer)
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        TextureInfo info;
+        Result result = GetTextureInfo(context, texture, &info);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        const bool backbuffer = texture == DM_TEXTURE_BACKBUFFER;
+        if (backbuffer && !IsContextFeatureSupported(context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        PixelReadback read = {};
+        read.m_Texture = backbuffer ? 0 : texture;
+        read.m_Params = params;
+        uint32_t size;
+        result = PrepareReadback(info, info.m_Format, read, &size);
+        if (result != RESULT_OK)
+        {
+            return result;
+        }
+
+        if (buffer_size < size)
+        {
+            return RESULT_BUFFER_TOO_SMALL;
+        }
+
+        // Offscreen images and GL windows store the bottom row first. Translate
+        // both the crop and row order when the requested origin differs.
+        const bool top_down = backbuffer && !IsOpenGLAdapter();
+        read.m_FlipRows = top_down != (params.m_Origin == READBACK_ORIGIN_TOP_LEFT);
+        if (read.m_FlipRows)
+        {
+            const uint32_t height = dmMath::Max(1u, (uint32_t)info.m_Height >> params.m_MipMap);
+            read.m_Params.m_Y = (uint16_t)(height - params.m_Y - read.m_Params.m_Height);
+        }
+
+        return g_functions.m_ReadbackPixels(context, read, buffer);
+    }
+
+    void ReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    {
+        // Reject out-of-range values before narrowing the legacy arguments to ReadbackParams.
+        if (!buffer || x < 0 || y < 0 || !width || !height || x > UINT16_MAX || y > UINT16_MAX || width > UINT16_MAX || height > UINT16_MAX)
+        {
+            return;
+        }
+
+        PixelReadback read = {};
+        TextureInfo info;
+        const bool gl = IsOpenGLAdapter();
+        // GL converts on read. DX12 checks the native format of promoted attachments.
+        const bool check_format = !gl && GetInstalledAdapterFamily() != ADAPTER_FAMILY_DIRECTX;
+        if (GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR0_BIT, &read.m_Texture, &read.m_Params.m_CubeMapFace) != RESULT_OK ||
+            GetTextureInfo(context, read.m_Texture, &info) != RESULT_OK ||
+            (check_format && info.m_Format != TEXTURE_FORMAT_RGBA && info.m_Format != TEXTURE_FORMAT_BGRA8U))
+        {
+            return;
+        }
+
+        if (read.m_Texture == DM_TEXTURE_BACKBUFFER)
+        {
+            read.m_Texture = 0;
+        }
+
+        read.m_Params.m_X = (uint16_t)x;
+        read.m_Params.m_Y = (uint16_t)y;
+        read.m_Params.m_Width = (uint16_t)width;
+        read.m_Params.m_Height = (uint16_t)height;
+        uint32_t size;
+        // glReadPixels converts the attachment to unsigned bytes. Size the
+        // destination and its rows for the legacy BGRA8 output on every adapter.
+        if (PrepareReadback(info, TEXTURE_FORMAT_BGRA8U, read, &size) != RESULT_OK || buffer_size < size)
+        {
+            return;
+        }
+        if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_NULL)
+        {
+            memset(buffer, 0, size);
+            return;
+        }
+
+        // Preserve the original bottom-left crop and BGRA row order.
+        read.m_FlipRows = gl;
+        if (!read.m_FlipRows)
+        {
+            read.m_Params.m_Y = (uint16_t)(info.m_Height - y - height);
+        }
+
+        g_functions.m_ReadbackPixels(context, read, buffer);
     }
 
     void RunApplicationLoop(void* user_data, WindowStepMethod step_method, WindowIsRunning is_running)
@@ -3607,6 +4159,10 @@ namespace dmGraphics
 
     HandleResult GetTextureHandle(HTexture texture, void** out_handle)
     {
+        if (texture == DM_TEXTURE_BACKBUFFER)
+        {
+            return HANDLE_RESULT_NOT_AVAILABLE;
+        }
         return g_functions.m_GetTextureHandle(texture, out_handle);
     }
 
@@ -3642,7 +4198,7 @@ namespace dmGraphics
         return g_functions.m_GetPipelineState(context);
     }
 
-    uint8_t GetTexturePageCount(HTexture texture)
+    uint16_t GetTexturePageCount(HTexture texture)
     {
         GraphicsContext* gc = (GraphicsContext*) GetInstalledContext();
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(gc->m_AssetHandleContainerMutex);
@@ -3652,8 +4208,7 @@ namespace dmGraphics
 
     bool IsAssetHandleValid(HContext context, HAssetHandle asset_handle)
     {
-        assert(asset_handle <= MAX_ASSET_HANDLE_VALUE);
-        if (asset_handle == 0)
+        if (!asset_handle || asset_handle > MAX_ASSET_HANDLE_VALUE)
         {
             return false;
         }
@@ -3718,6 +4273,16 @@ namespace dmGraphics
         g_functions.m_DisableUniformBuffer(context, uniform_buffer);
     }
 
+    HUniformBuffer GetBoundUniformBuffer(HContext context, uint32_t set, uint32_t binding)
+    {
+        if (!g_functions.m_GetBoundUniformBuffer || set >= MAX_SET_COUNT || binding >= MAX_BINDINGS_PER_SET_COUNT)
+        {
+            return 0;
+        }
+
+        return g_functions.m_GetBoundUniformBuffer(context, set, binding);
+    }
+
     HStorageBuffer NewStorageBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         // Some backends expose storage buffers as 32-bit raw buffer elements, so
@@ -3771,6 +4336,28 @@ namespace dmGraphics
         }
     }
 
+    bool TrySetStorageBufferSubData(HContext context, HStorageBuffer storage_buffer, uint32_t offset, uint32_t size, const void* data)
+    {
+        if (!storage_buffer || !data || size == 0 || ((offset | size) & 3) != 0)
+        {
+            return false;
+        }
+
+        const uint32_t buffer_size = GetStorageBufferSize(context, storage_buffer);
+        if (offset > buffer_size || size > buffer_size - offset)
+        {
+            return false;
+        }
+
+        if (g_functions.m_TrySetStorageBufferSubData)
+        {
+            return g_functions.m_TrySetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        }
+
+        g_functions.m_SetStorageBufferSubData(context, storage_buffer, offset, size, data);
+        return true;
+    }
+
     uint32_t GetStorageBufferSize(HContext context, HStorageBuffer storage_buffer)
     {
         return g_functions.m_GetStorageBufferSize(context, storage_buffer);
@@ -3789,6 +4376,57 @@ namespace dmGraphics
     void DisableStorageBuffer(HContext context, HStorageBuffer storage_buffer)
     {
         g_functions.m_DisableStorageBuffer(context, storage_buffer);
+    }
+
+    HStorageBuffer GetBoundStorageBuffer(HContext context, uint32_t set, uint32_t binding)
+    {
+        if (!g_functions.m_GetBoundStorageBuffer || set >= MAX_SET_COUNT || binding >= MAX_BINDINGS_PER_SET_COUNT)
+        {
+            return 0;
+        }
+
+        return g_functions.m_GetBoundStorageBuffer(context, set, binding);
+    }
+
+    HVertexBuffer GetStorageBufferVertexView(HContext context, HStorageBuffer buffer)
+    {
+        return g_functions.m_GetStorageBufferVertexView ? g_functions.m_GetStorageBufferVertexView(context, buffer) : 0;
+    }
+
+    void DrawElementsIndirect(HContext context, PrimitiveType primitive, Type index_type, HIndexBuffer indices, HStorageBuffer arguments, uint32_t offset)
+    {
+        g_functions.m_DrawElementsIndirect(context, primitive, index_type, indices, arguments, offset);
+    }
+
+    HAsyncBufferReadback RequestStorageBufferReadback(HContext context, HStorageBuffer buffer, uint32_t offset, uint32_t size)
+    {
+        if (!g_functions.m_RequestStorageBufferReadback || size == 0 || ((offset | size) & 3) != 0)
+        {
+            return 0;
+        }
+
+        uint32_t buffer_size = GetStorageBufferSize(context, buffer);
+        if (offset > buffer_size || size > buffer_size - offset)
+        {
+            return 0;
+        }
+
+        return g_functions.m_RequestStorageBufferReadback(context, buffer, offset, size);
+    }
+
+    BufferReadbackStatus PollStorageBufferReadback(HAsyncBufferReadback request, void* data)
+    {
+        if (!request || !g_functions.m_PollStorageBufferReadback)
+        {
+            return BUFFER_READBACK_FAILED;
+        }
+
+        return g_functions.m_PollStorageBufferReadback(request, data);
+    }
+
+    void DeleteStorageBufferReadback(HAsyncBufferReadback request)
+    {
+        g_functions.m_DeleteStorageBufferReadback(request);
     }
 
 // TODO: Make graphics.cpp backend agnostic

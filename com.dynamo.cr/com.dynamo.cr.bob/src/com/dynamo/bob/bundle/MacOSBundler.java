@@ -16,10 +16,13 @@ package com.dynamo.bob.bundle;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.FilenameUtils;
 
 import com.dynamo.bob.Bob;
 import com.dynamo.bob.CompileExceptionError;
@@ -31,7 +34,6 @@ import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.util.BobProjectProperties;
 import com.dynamo.bob.util.Exec;
 import com.dynamo.bob.util.Exec.Result;
-import org.apache.commons.io.FilenameUtils;
 
 
 @BundlerParams(platforms = {"x86_64-macos", "arm64-macos"})
@@ -45,6 +47,22 @@ public class MacOSBundler implements IBundler {
             File inFile = new File(projectRoot, name);
             File outFile = new File(resourcesDir, ICON_NAME);
             FileUtils.copyFile(inFile, outFile);
+        }
+    }
+
+    static File createEntitlementsFile(Project project, String variant) throws IOException {
+        String defaults = Bob.VARIANT_DEBUG.equals(variant)
+                ? "resources/macos/entitlements-debug.plist"
+                : "resources/macos/entitlements-release.plist";
+        IResource custom = project.getResource("osx", "entitlements", false);
+        if (custom == null) {
+            return BundleHelper.copyResourceToTempFile(project, defaults);
+        }
+
+        try (InputStream input = MacOSBundler.class.getResourceAsStream(defaults)) {
+            return AppleEntitlements.createFile(project, input, AppleEntitlements.Source.DEFAULTS, custom);
+        } catch (ConfigurationException e) {
+            throw new IOException("Unable to merge osx.entitlements file '" + custom.getPath() + "'. " + e.getMessage(), e);
         }
     }
 
@@ -199,7 +217,7 @@ public class MacOSBundler implements IBundler {
 
         if (BundleHelper.isMacOS(Platform.getHostPlatform())) {
             logger.info("Adding entitlements");
-            File entitlementsFile = BundleHelper.copyResourceToTempFile(project, variant.equals(Bob.VARIANT_DEBUG) ? "resources/macos/entitlements-debug.plist" : "resources/macos/entitlements-release.plist");
+            File entitlementsFile = createEntitlementsFile(project, variant);
             Result r = Exec.execResult(
                     "codesign",
                     "--deep",

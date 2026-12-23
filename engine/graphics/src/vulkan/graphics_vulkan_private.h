@@ -36,6 +36,7 @@ namespace dmGraphics
     const static uint8_t              DM_MAX_FRAMES_IN_FLIGHT                  = 3; // In flight frames - number of concurrent frames being processed
     const static uint8_t              MAX_FENCE_RESOURCES_TO_DESTROY_PER_ENTRY = 2; // Increase if necessary (or make fully dynamic)
     static const VkPipelineStageFlags STORAGE_BUFFER_GRAPHICS_STAGES           = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    const VkDeviceSize                MAX_DEVICE_BUFFER_SIZE                   = 0x7fffffff;
     const uint64_t                    TEXTURE_UPLOAD_IDLE_BUDGET               = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_IDLE_BUDGET                = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_FRAME_CACHE_LIMIT          = 64 * 1024 * 1024;
@@ -107,6 +108,7 @@ namespace dmGraphics
         , m_Usage(usage)
         , m_StorageAccess(0)
         , m_StorageStages(0)
+        , m_StorageReadStages(0)
         , m_Destroyed(0)
         , m_HasPendingUpload(0)
         {
@@ -120,6 +122,8 @@ namespace dmGraphics
         VkBufferUsageFlags     m_Usage;
         VkAccessFlags          m_StorageAccess;
         VkPipelineStageFlags   m_StorageStages;
+        // Readers synchronized with the last write, grouped by pipeline stage.
+        VkPipelineStageFlags   m_StorageReadStages;
         uint32_t               m_Destroyed : 1;
         uint32_t               m_HasPendingUpload : 1;
 
@@ -660,6 +664,7 @@ namespace dmGraphics
         uint32_t                        m_NumFramesInFlight    : 2;
         uint32_t                        m_MainRTBegunThisFrame : 1;
         uint32_t                        m_RenderTargetBound    : 1;
+        uint32_t                        m_ComputeWritesPending : 1;
         uint32_t                        m_ViewportChanged      : 1;
         uint32_t                        m_CullFaceChanged      : 1;
         uint32_t                        m_PolygonOffsetChanged : 1;
@@ -750,6 +755,7 @@ namespace dmGraphics
     VkResult        QueueSubmit(LogicalDevice* logical_device, uint32_t submit_count, const VkSubmitInfo* submit_info, VkFence fence);
     VkResult        QueuePresent(LogicalDevice* logical_device, const VkPresentInfoKHR* present_info);
     VkResult        SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out);
+    VkResult        WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence);
     VkResult        EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd);
 
     // Implemented in graphics_vulkan_swap_chain.cpp

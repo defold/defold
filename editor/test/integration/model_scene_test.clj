@@ -26,6 +26,7 @@
             [editor.material :as material]
             [editor.math :as math]
             [editor.model-scene :as model-scene]
+            [editor.outline :as outline]
             [editor.outline-view :as outline-view]
             [editor.properties :as properties]
             [editor.protobuf :as protobuf]
@@ -292,23 +293,29 @@
             (testing source-proj-path
               (let [source-node-id (test-util/resource-node project source-proj-path)
                     preview-scene (g/node-value source-node-id :scene)
-                    decorated-outline (outline-view/decorate-outline
-                                        (g/node-value source-node-id :node-outline)
-                                        #{}
-                                        #{}
-                                        @test-util/localization
-                                        [])
-                    mesh-group-outline (get-in decorated-outline [:outline :children 0])
-                    mesh-outline (get-in mesh-group-outline [:children 0])
-                    mesh-node-id (:node-id mesh-outline)]
-                (doseq [[label selected-outline] [["Mesh" mesh-outline] ["Meshes group" mesh-group-outline]]]
+
+                    entry-tree
+                    (outline/make-entry-tree (g/node-value source-node-id :node-outline))
+
+                    decorated-outline
+                    (outline-view/decorate-outline entry-tree #{} #{} @test-util/localization [])
+
+                    mesh-group-row
+                    (-> decorated-outline :outline :children first)
+
+                    mesh-group (:value mesh-group-row)
+
+                    mesh (-> mesh-group-row :children first :value)
+
+                    mesh-node-id (-> mesh :item :node-id)]
+                (doseq [[label selected-row] [["Mesh" mesh] ["Meshes group" mesh-group]]]
                   (testing label
                     (doseq [hidden [false true false]]
                       (let [render-data (scene/produce-scene-render-data
                                           {:scene preview-scene
-                                           :selection [(:node-id selected-outline)]
+                                           :selection [(-> selected-row :item :node-id)]
                                            :hidden-renderable-tags #{}
-                                           :hidden-node-outline-key-paths (if hidden #{(:node-outline-key-path selected-outline)} #{})
+                                           :hidden-node-outline-key-paths (if hidden #{(:node-outline-key-path selected-row)} #{})
                                            :local-camera (camera/make-camera)})]
                         (doseq [render-pass [pass/opaque pass/opaque-selection]]
                           (is (= (if hidden 0 2)

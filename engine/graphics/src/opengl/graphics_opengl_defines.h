@@ -19,7 +19,7 @@
 
 #if defined(DM_GRAPHICS_USE_OPENGLES)
 #define GL_GLEXT_PROTOTYPES
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #define GL_BGRA GL_BGRA_EXT
 #else
@@ -34,6 +34,7 @@
 #include <OpenGLES/ES2/glext.h>
 #else
 #include <OpenGL/gl3.h>
+#include <OpenGL/gl3ext.h>
 #endif
 
 #elif defined (_WIN32)
@@ -63,6 +64,18 @@
 #endif
 #ifndef GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
 #define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 0x90DD
+#endif
+#ifndef GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+#define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS  0x90DB
+#endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER               0x8F3F
+#endif
+#ifndef GL_COMMAND_BARRIER_BIT
+#define GL_COMMAND_BARRIER_BIT                0x00000040
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+#define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT    0x00000001
 #endif
 #elif defined (__EMSCRIPTEN__)
 #include <GL/gl.h>
@@ -645,10 +658,69 @@
 #define GL_UNIFORM_BLOCK_INDEX                           0x8A3A
 #endif
 
+// GLES 2 headers omit the mip range and layered binding queries used on GLES 3.
+#ifndef GL_TEXTURE_BASE_LEVEL
+#define GL_TEXTURE_BASE_LEVEL                            0x813C
+#endif
+#ifndef GL_TEXTURE_MAX_LEVEL
+#define GL_TEXTURE_MAX_LEVEL                             0x813D
+#endif
+#ifndef GL_TEXTURE_BINDING_3D
+#define GL_TEXTURE_BINDING_3D                            0x806A
+#endif
+#ifndef GL_TEXTURE_BINDING_2D_ARRAY
+#define GL_TEXTURE_BINDING_2D_ARRAY                      0x8C1D
+#endif
+
+// GLES 2 headers omit these pixel pack enums. Use them only on desktop GL and GLES 3.
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH                               0x0D02
+#endif
+#ifndef GL_PACK_SKIP_ROWS
+#define GL_PACK_SKIP_ROWS                                0x0D03
+#endif
+#ifndef GL_PACK_SKIP_PIXELS
+#define GL_PACK_SKIP_PIXELS                              0x0D04
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER                             0x88EB
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER_BINDING
+#define GL_PIXEL_PACK_BUFFER_BINDING                     0x88ED
+#endif
+
+// Optional native pixel-store settings can reverse the order of the packed rows.
+#ifndef GL_PACK_INVERT_MESA
+#define GL_PACK_INVERT_MESA                              0x8758
+#endif
+#ifndef GL_PACK_REVERSE_ROW_ORDER_ANGLE
+#define GL_PACK_REVERSE_ROW_ORDER_ANGLE                  0x93A4
+#endif
+
+#ifndef GL_RGBA_INTEGER
+#define GL_RGBA_INTEGER                                  0x8D99
+#endif
+#ifndef GL_IMPLEMENTATION_COLOR_READ_FORMAT
+#define GL_IMPLEMENTATION_COLOR_READ_FORMAT              0x8B9B
+#endif
+#ifndef GL_IMPLEMENTATION_COLOR_READ_TYPE
+#define GL_IMPLEMENTATION_COLOR_READ_TYPE                0x8B9A
+#endif
+
 #ifndef GL_READ_BUFFER
 #define GL_READ_BUFFER                                   0x0C02
 #endif
 
+#ifndef GL_DRAW_BUFFER0
+#define GL_DRAW_BUFFER0                                  0x8825
+#endif
+
+#ifndef GL_READ_FRAMEBUFFER_BINDING
+#define GL_READ_FRAMEBUFFER_BINDING                      0x8CAA
+#endif
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING                           0x8CA6
+#endif
 #ifndef GL_READ_FRAMEBUFFER
 #define GL_READ_FRAMEBUFFER                              0x8CA8
 #endif
