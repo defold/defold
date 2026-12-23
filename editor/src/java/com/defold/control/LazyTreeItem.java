@@ -17,6 +17,7 @@ package com.defold.control;
 import clojure.lang.*;
 
 import java.util.ArrayList;
+import java.util.function.Predicate;
 import javafx.collections.ObservableList;
 import javafx.scene.control.TreeItem;
 
@@ -29,6 +30,7 @@ public class LazyTreeItem extends TreeItem<Object> {
 
     // invoked at most once, becomes null when getChildren is first invoked
     private IFn getChildrenIReduceInit;
+    private Predicate<Object> initiallyExpanded;
     // reduced at most twice:
     // - if isLeaf is invoked first, reduced to check if not empty
     // - when getChildren is invoked, reduced to compute children
@@ -57,10 +59,14 @@ public class LazyTreeItem extends TreeItem<Object> {
      *                               an array of children; the same function is
      *                               then will be used on those children to
      *                               continue building the tree
+     * @param initiallyExpanded optional predicate that sets each descendant's
+     *                          initial expansion before it joins the tree, so
+     *                          the parent expansion accounts for it only once
      */
-    public LazyTreeItem(Object value, IFn getChildrenIReduceInit) {
+    public LazyTreeItem(Object value, IFn getChildrenIReduceInit, Predicate<Object> initiallyExpanded) {
         super(value);
         this.getChildrenIReduceInit = getChildrenIReduceInit;
+        this.initiallyExpanded = initiallyExpanded;
     }
 
     @Override
@@ -101,13 +107,18 @@ public class LazyTreeItem extends TreeItem<Object> {
                 r.reduce(new AFn() {
                     @Override
                     public Object invoke(Object _acc, Object child) {
-                        items.add(new LazyTreeItem(child, f));
+                        var item = new LazyTreeItem(child, f, initiallyExpanded);
+                        if (initiallyExpanded != null && initiallyExpanded.test(child)) {
+                            item.setExpanded(true);
+                        }
+                        items.add(item);
                         return null;
                     }
                 }, null);
                 children.setAll(items);
             }
             getChildrenIReduceInit = null;
+            initiallyExpanded = null;
             childrenIReduceInit = null;
         }
         return children;

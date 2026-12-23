@@ -487,7 +487,7 @@
                          :debug-view          debug-view}
             dynamics {:active-resource [:app-view :active-resource]}]
         (ui/context! root :global context-env
-                     (ui/->selection-provider (g/node-value asset-browser :raw-tree-view)) dynamics)
+                     (asset-browser/->SelectionProvider asset-browser) dynamics)
         (ui/context! workbench :workbench context-env (app-view/->selection-provider app-view) dynamics))
       (g/transact
         {:undoable false}
@@ -509,7 +509,6 @@
           (for [label [:active-resource-node :active-outline :open-resource-nodes]]
             (g/connect app-view label outline-view label))
           (let [auto-pulls [[app-view :refresh-tab-panes]
-                            [asset-browser :tree-view]
                             [curve-view :update-list-view]
                             [debug-view :update-available-controls]
                             [debug-view :update-call-stack]

@@ -13,7 +13,8 @@
 ;; specific language governing permissions and limitations under the License.
 
 (ns integration.asset-browser-test
-  (:require [clojure.java.io :as io]
+  (:require [cljfx.api :as fx]
+            [clojure.java.io :as io]
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.asset-browser :as asset-browser]
@@ -21,6 +22,8 @@
             [editor.dialogs :as dialogs]
             [editor.fs :as fs]
             [editor.gl :as gl]
+            [editor.handler :as handler]
+            [editor.prefs :as prefs]
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
             [editor.resource-node :as resource-node]
@@ -28,7 +31,244 @@
             [editor.ui :as ui]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
-            [support.test-support :refer [with-clean-system]]))
+            [support.test-support :refer [with-clean-system]])
+  (:import [com.defold.control ExtendedTreeViewSkin]
+           [javafx.scene Scene]
+           [javafx.scene.control TreeView]
+           [javafx.stage Stage]))
+
+(defmacro ^:private with-assets
+  "Mounts Assets and binds tree, asset-browser and refresh! for the body."
+  [workspace options & body]
+  `(let [options# ~options
+         [~'asset-browser pane#]
+         (asset-browser/make-asset-browser ~workspace
+                                           (or (:prefs options#) (test-util/make-test-prefs))
+                                           test-util/localization)
+
+         describe#
+         (fn describe-assets# []
+           (g/with-auto-evaluation-context evaluation-context#
+             ((:content pane#) {:evaluation-context evaluation-context#})))]
+     (when-let [active-resource-node# (:active-resource-node options#)]
+       (g/transact (g/connect active-resource-node# :resource ~'asset-browser :active-resource)))
+     (let [component# (atom (ui/run-now (fx/create-component (describe#))))
+           ~'^TreeView tree (fx/instance @component#)
+
+           ~'refresh!
+           (fn refresh!# []
+             (ui/run-now (swap! component# fx/advance-component (describe#))))]
+       (try
+         ~@body
+         (finally
+           (ui/run-now (fx/delete-component @component#)))))))
+
+(defn- selected-paths [^TreeView tree]
+  (mapv resource/proj-path (ui/selection tree)))
+
+(defn- command-selection-paths [^TreeView tree]
+  (g/let-ec [provider (:selection-provider (ui/context tree))
+             selection (handler/selection provider evaluation-context)]
+    (mapv resource/proj-path selection)))
+
+;; Mounting Assets should select the open file only when tab tracking is on.
+(deftest track-active-tab-test
+  (test-util/with-temp-project-content {}
+    (let [prefs (test-util/make-test-prefs)
+
+          active-resource-node
+          (project/get-resource-node project "/game.project")]
+      (doseq [track [false true]]
+        (prefs/set! prefs [:asset-browser :track-active-tab] track)
+        (with-assets workspace {:prefs prefs :active-resource-node active-resource-node}
+          (ui/run-now
+            (is (= (if track ["/game.project"] [])
+                   (selected-paths tree)))))))))
+
+;; Tracking a file below the initial viewport must reveal it on first layout.
+(deftest track-active-tab-scroll-test
+  (test-util/with-temp-project-content {}
+    (doseq [i (range 10)]
+      (spit (io/file project-path (str i ".txt")) ""))
+    (workspace/resource-sync! workspace)
+    (let [prefs (test-util/make-test-prefs)
+
+          active-resource-node
+          (project/get-resource-node project "/game.project")]
+      (prefs/set! prefs [:asset-browser :track-active-tab] true)
+      (with-assets workspace {:prefs prefs :active-resource-node active-resource-node}
+        (ui/run-now
+          (.snapshot (Scene. tree 400 100) nil)
+          (let [^ExtendedTreeViewSkin skin (.getSkin tree)
+                flow (.getVirtualFlowInstance skin)]
+            (is (= ["/game.project"] (selected-paths tree)))
+            (is (= (.getSelectedIndex (.getSelectionModel tree))
+                   (.getIndex (.getLastVisibleCell flow))))))))))
+
+;; Tracking an already selected file must not clear and reselect it.
+(deftest track-active-tab-preserves-selection-test
+  (test-util/with-temp-project-content {}
+    (let [prefs (test-util/make-test-prefs)
+
+          active-resource-node
+          (project/get-resource-node project "/game.project")]
+      (prefs/set! prefs [:asset-browser :track-active-tab] false)
+      (with-assets workspace {:prefs prefs :active-resource-node active-resource-node}
+        (ui/run-now
+          (ui/select-index! tree (dec (.getExpandedItemCount tree)))
+          (let [changes (atom [])]
+            (ui/observe-selection tree (fn record-selection [_ items] (swap! changes conj items)))
+            (prefs/set! prefs [:asset-browser :track-active-tab] true)
+            (refresh!)
+            (is (= ["/game.project"] (selected-paths tree)))
+            (is (= [] @changes))))))))
+
+(defn- show-in-assets! [workspace asset-browser stage path]
+  (let [resource (workspace/resolve-workspace-resource workspace path)
+
+        context
+        (handler/->context :global
+                           {:asset-browser asset-browser
+                            :main-stage stage
+                            :active-resource resource})]
+    (test-util/handler-run :file.show-in-assets [context] {})))
+
+;; Expanding folders in Show in Assets must not move keyboard focus away
+;; from the selected file when JavaFX applies deferred focus adjustments.
+(deftest show-in-assets-focus-test
+  (test-util/with-temp-project-content {}
+    (fs/create-file! (io/file project-path "folder" "nested" "child.txt"))
+    (workspace/resource-sync! workspace)
+    (with-assets workspace {}
+      (ui/run-now
+        (let [stage (doto (Stage.) (.setScene (Scene. tree)))]
+          (ui/select-index! tree (dec (.getExpandedItemCount tree)))
+          (show-in-assets! workspace asset-browser stage "/folder/nested/child.txt")))
+      (ui/run-now
+        (is (= ["/folder/nested/child.txt"] (selected-paths tree)))
+        (is (identical? (.getSelectedItem (.getSelectionModel tree))
+                        (.getFocusedItem (.getFocusModel tree))))))))
+
+;; Show in Assets must preserve the previous selection when the requested
+;; file exists in the workspace but is excluded from Assets by .defunload.
+(deftest show-unloaded-resource-preserves-selection-test
+  (let [project-path
+        (test-util/make-temp-project-copy! "test/resources/empty_project")]
+    (with-open [_ (test-util/make-directory-deleter project-path)]
+      (test-util/write-defunload-patterns! project-path ["/unloaded.txt"])
+      (spit (io/file project-path "unloaded.txt") "")
+      (with-clean-system
+        (let [workspace (test-util/setup-workspace! project-path)]
+          (with-assets workspace {}
+            (ui/run-now
+              (let [stage (doto (Stage.) (.setScene (Scene. tree)))]
+                (show-in-assets! workspace asset-browser stage "/game.project")
+                (is (= ["/game.project"] (selected-paths tree)))
+                (show-in-assets! workspace asset-browser stage "/unloaded.txt")
+                (is (= ["/game.project"] (selected-paths tree)))))))))))
+
+;; Replacing the Assets root after an unrelated file addition must keep
+;; keyboard focus on the selected file instead of the first row.
+(deftest refresh-preserves-asset-focus-test
+  (test-util/with-temp-project-content {}
+    (with-assets workspace {}
+      (ui/run-now
+        (let [root (.getRoot tree)]
+          (ui/select-index! tree (dec (.getExpandedItemCount tree)))
+          (is (= ["/game.project"] (selected-paths tree)))
+          (spit (io/file project-path "another.txt") "")
+          (workspace/resource-sync! workspace)
+          (refresh!)
+          (is (not (identical? root (.getRoot tree))))
+          (is (= ["/game.project"] (selected-paths tree)))
+          (is (identical? (.getSelectedItem (.getSelectionModel tree))
+                          (.getFocusedItem (.getFocusModel tree))))
+          (ui/select-index! tree (dec (.getSelectedIndex (.getSelectionModel tree))))
+          (spit (io/file project-path "added.txt") "")
+          (workspace/resource-sync! workspace)
+          (refresh!)
+          (is (= ["/another.txt" "/game.project"]
+                 (selected-paths tree)))
+          (is (identical? (.getSelectedItem (.getSelectionModel tree))
+                          (.getFocusedItem (.getFocusModel tree))))
+          (is (= "/another.txt"
+                 (resource/proj-path (.getValue (.getFocusedItem (.getFocusModel tree)))))))))))
+
+;; Expanding a lazy folder above the selected file must keep commands
+;; targeting the same file when the children first appear.
+(deftest lazy-expansion-preserves-asset-selection-test
+  (test-util/with-temp-project-content {}
+    (fs/create-file! (io/file project-path "folder" "child.txt"))
+    (workspace/resource-sync! workspace)
+    (with-assets workspace {}
+      (ui/run-now
+        (let [row (dec (.getExpandedItemCount tree))
+              folder (.getTreeItem tree (dec row))]
+          (is (= "/folder" (resource/proj-path (.getValue folder))))
+          (ui/select-index! tree row)
+          (.setExpanded folder true)
+          (is (= (inc row) (.getSelectedIndex (.getSelectionModel tree))))
+          (is (= ["/game.project"] (command-selection-paths tree))))))))
+
+;; Reopening a folder after refresh must count an expanded subfolder only
+;; once, or selection and command targets shift to a different file.
+(deftest nested-expansion-preserves-asset-selection-test
+  (test-util/with-temp-project-content {}
+    (fs/create-file! (io/file project-path "folder" "nested" "child.txt"))
+    (workspace/resource-sync! workspace)
+    (with-assets workspace {}
+      (let [row (ui/run-now (dec (.getExpandedItemCount tree)))
+            folder-row (dec row)
+            folder (ui/run-now (.getTreeItem tree folder-row))]
+        (ui/run-now
+          (.setExpanded folder true)
+          (.setExpanded (.getTreeItem tree row) true)
+          (.setExpanded folder false)
+          (ui/select-index! tree row))
+        (spit (io/file project-path "other.txt") "")
+        (workspace/resource-sync! workspace)
+        (refresh!)
+        (ui/run-now
+          (let [new-folder (.getTreeItem tree folder-row)]
+            (is (not (identical? folder new-folder)))
+            (is (not (.isExpanded new-folder)))
+            (.setExpanded new-folder true)
+            (is (.isExpanded (.getTreeItem tree row)))))
+        ;; Check that no queued focus change overrides the restored row.
+        (ui/run-now
+          (is (= (+ row 2) (.getSelectedIndex (.getSelectionModel tree))))
+          (is (= (+ row 2) (.getFocusedIndex (.getFocusModel tree))))
+          (is (= ["/game.project"] (command-selection-paths tree))))))))
+
+;; A folder recreated after a refresh must not inherit the deleted folder's
+;; expansion, even if its parent was collapsed when it disappeared.
+(deftest recreated-asset-folder-starts-collapsed-test
+  (test-util/with-temp-project-content {}
+    (let [folder (io/file project-path "parent" "nested")
+          file (io/file folder "child.txt")]
+      (fs/create-file! file)
+      (workspace/resource-sync! workspace)
+      (with-assets workspace {}
+        (let [parent-row (ui/run-now (- (.getExpandedItemCount tree) 2))
+              nested-row (inc parent-row)]
+          (ui/run-now
+            (let [parent (.getTreeItem tree parent-row)]
+              (.setExpanded parent true)
+              (.setExpanded (.getTreeItem tree nested-row) true)
+              (.setExpanded parent false)))
+          (fs/delete-directory! folder)
+          (workspace/resource-sync! workspace)
+          (refresh!)
+          (fs/create-file! file)
+          (workspace/resource-sync! workspace)
+          (refresh!)
+          (ui/run-now
+            (let [parent (.getTreeItem tree parent-row)]
+              (is (not (.isExpanded parent)))
+              (.setExpanded parent true)
+              (let [nested (.getTreeItem tree nested-row)]
+                (is (= "/parent/nested" (resource/proj-path (.getValue nested))))
+                (is (not (.isExpanded nested)))))))))))
 
 (deftest workspace-tree
   (testing "The file system can be retrieved as a tree"

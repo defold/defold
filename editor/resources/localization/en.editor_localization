@@ -678,6 +678,8 @@ pane.debugger.variables = Variables
 # Assets
 
 assets.dependencies = Dependencies
+assets.search.ext = file extension
+assets.search.source = project or dependency
 
 # Console
 
@@ -1125,6 +1127,7 @@ code.find.next = Next
 code.replace.next = Replace
 code.replace.all = Replace All
 code.language-server.loading = Language server is loading…
+code.structure.search.kind = symbol kind
 
 # About dialog
 
@@ -1154,6 +1157,11 @@ gui.layout.default = Default
 ui.combo-box.filter-prompt = Type to filter
 ui.combo-box.no-items = No items available
 ui.combo-box.not-found = No items found
+
+ui.tree-find.prompt = Type to search
+ui.tree-find.searching = Searching…
+ui.tree-find.matches = {current}/{total}
+ui.tree-find.filters = {shortcut} for filters
 
 # Editing operations
 
@@ -1857,6 +1865,8 @@ outline.gui.textures = Textures
 outline.non-editable-collection = Non-Editable Collection
 outline.non-editable-game-object = Non-Editable Game Object
 outline.particlefx = ParticleFX
+outline.search.has = property name
+outline.search.type = node type
 outline.sound = Sound
 outline.tile-map = Tile Map
 outline.tile-source = Tile Source

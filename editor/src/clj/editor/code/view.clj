@@ -29,7 +29,6 @@
             [cljfx.fx.stack-pane :as fx.stack-pane]
             [cljfx.fx.svg-path :as fx.svg-path]
             [cljfx.fx.text-field :as fx.text-field]
-            [cljfx.fx.tree-cell :as fx.tree-cell]
             [cljfx.fx.tree-item :as fx.tree-item]
             [cljfx.fx.v-box :as fx.v-box]
             [cljfx.lifecycle :as fx.lifecycle]
@@ -48,6 +47,7 @@
             [editor.editor-extensions.node-types :as node-types]
             [editor.error-reporting :as error-reporting]
             [editor.fxui :as fxui]
+            [editor.fxui.tree-view :as fxui.tree-view]
             [editor.graph-util :as gu]
             [editor.handler :as handler]
             [editor.keymap :as keymap]
@@ -1566,19 +1566,26 @@
           (str "…"))
       (string/replace detail #"\R+" " "))))
 
-(defn- describe-document-symbol [document-symbol]
-  (if-not document-symbol
-    {}
-    (let [{:keys [name kind detail]} document-symbol]
-      {:graphic {:fx/type fxui/horizontal
-                 :alignment :left
-                 :spacing :small
-                 :children (cond-> [{:fx/type code-type-icon :type kind}
-                                    {:fx/type fxui/label :text name}]
-                             (not (coll/empty? detail))
-                             (conj {:fx/type fxui/label
-                                    :text (summarize-document-symbol-detail detail)
-                                    :color :hint}))}})))
+(def ^:private prop-filter-mouse-released (fxui/make-event-filter-prop MouseEvent/MOUSE_RELEASED))
+
+(defn- describe-document-symbol [{:keys [name kind detail]}]
+  {:text name
+   ;; Double-click focuses the code editor without toggling expansion.
+   prop-filter-mouse-released ui/ignore-event-filter
+   :graphic {:fx/type code-type-icon :type kind}
+   :suffix (when (coll/not-empty detail)
+             {:fx/type fxui/label
+              :text (summarize-document-symbol-detail detail)
+              :color :hint})})
+
+(defn- document-symbol-name [document-symbol _evaluation-context]
+  (:name document-symbol))
+
+(def ^:private symbol-kind-label (localization/message "code.structure.search.kind"))
+
+(defn- document-symbol-fields [{:keys [kind]} _evaluation-context]
+  (when kind
+    {"kind" {:value (name kind) :label symbol-kind-label}}))
 
 (defn- navigate-to-document-symbol! [view-node document-symbol]
   (when document-symbol
@@ -1606,15 +1613,20 @@
     (.consume e)))
 
 (ui/defc structure-pane
-  {:compose [{:fx/type fx.ext.tree-view/with-selection-props
+  {:compose [{:fx/type fx/ext-watcher :ref (:localization props) :key :localization-state}
+             {:fx/type fx.ext.tree-view/with-selection-props
               :props {:on-selected-item-changed #(navigate-to-document-symbol-tree-item! (:view-node props) %)}}]}
-  [{:keys [document-symbols view-node]}]
-  {:fx/type fxui/tree-view
+  [{:keys [document-symbols view-node localization-state]}]
+  {:fx/type fxui.tree-view/view
+   :id "structure"
+   :localization-state localization-state
+   :search {:item-text document-symbol-name
+            :item-fields document-symbol-fields
+            :on-reselect (fn/partial navigate-to-document-symbol! view-node)}
    :show-root false
    :on-key-pressed #(handle-structure-pane-key-pressed! view-node %)
    :on-mouse-clicked #(handle-structure-pane-mouse-clicked! view-node %)
-   :cell-factory {:fx/cell-type fx.tree-cell/lifecycle
-                  :describe describe-document-symbol}
+   :cell-factory {:describe describe-document-symbol}
    :root {:fx/type fx/ext-recreate-on-key-changed
           :key view-node
           :desc {:fx/type fx.tree-item/lifecycle
@@ -4890,4 +4902,5 @@
                 (when (g/node-instance? (:basis evaluation-context) CodeEditorView view-node)
                   {:fx/type structure-pane
                    :view-node view-node
+                   :localization (g/node-value view-node :localization evaluation-context)
                    :document-symbols (g/node-value view-node :document-symbols evaluation-context)})))})

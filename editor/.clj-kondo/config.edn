@@ -62,6 +62,8 @@
                         editor.gl.shader/defshader hooks.editor-gl-shader/defshader
                         editor.gl.vertex/defvertex hooks.editor-gl-vertex/defvertex
                         editor.gl.vertex2/defvertex hooks.editor-gl-vertex2/defvertex
+                        editor.fxui.tree-view-test/with-search hooks.editor-fxui-tree-view-test/with-search
+                        editor.fxui.tree-view-test/with-matched-tree hooks.editor-fxui-tree-view-test/with-matched-tree
                         editor.git-test/with-git hooks.editor-git-test/with-git
                         editor.pipeline-test/with-clean-system hooks.editor-pipeline-test/with-clean-system
                         editor.gui/gen-outline-fnk hooks.editor-gui/gen-outline-fnk
@@ -77,6 +79,7 @@
                         editor.ui/invalidation-listener hooks.editor-ui/invalidation-listener
                         editor.ui/with-controls hooks.editor-ui/with-controls
                         editor.ui/with-progress hooks.editor-ui/with-progress
+                        integration.asset-browser-test/with-assets hooks.integration-test-util/with-assets
                         integration.perf-test/measure hooks.integration-perf-test/measure
                         integration.build-test/with-build-results hooks.integration-build-test/with-build-results
                         integration.lsp-test/with-scratch-project hooks.integration-lsp-test/with-scratch-project

@@ -93,7 +93,7 @@
           (mapcat (fn [[sym value]]
                     (when (contains? body-symbols sym)
                       [(api/token-node sym)
-                       (api/token-node value)])))
+                       (api/coerce value)])))
           implicit-symbols)))
 
 (defn let-node [binding-nodes body]
@@ -153,3 +153,10 @@
      (let-node
        binding-nodes
        [(body-with-preserved-nodes [save-values-node] body)])}))
+
+(defn with-assets [{:keys [node]}]
+  (let [[_ workspace options & body] (:children node)
+
+        bindings
+        (implicit-binding-nodes '{tree nil asset-browser 0 refresh! (fn [])} body)]
+    {:node (let-node bindings [(body-with-preserved-nodes [workspace options] body)])}))

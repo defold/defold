@@ -4,7 +4,8 @@
 }
 
 .tree-cell {
-    -fx-background-color: -df-background-light;
+    -df-tree-cell-background: -df-background-light;
+    -fx-background-color: -df-tree-cell-background;
     -fx-font-weight: normal;
     .label {
         -fx-padding: 0;
@@ -18,7 +19,8 @@
 
         &:hover {
             -fx-text-fill: -df-text-selected;
-            & > .image-view {
+            & > .image-view,
+            & > .tree-find-cell-graphic > .image-view {
                 @include effect-bright-grey();
             }
             .label {
@@ -29,8 +31,9 @@
             -fx-border-width: 0 0 0 2;
             -fx-border-color: -df-defold-orange;
             -fx-text-fill: -df-text-selected;
-            -fx-background-color: -df-background-lighter;
-            & > .image-view {
+            -df-tree-cell-background: -df-background-lighter;
+            & > .image-view,
+            & > .tree-find-cell-graphic > .image-view {
                 @include effect-bright-grey();
             }
             .label {
@@ -38,7 +41,8 @@
             }
         }
 
-        & > .image-view {
+        & > .image-view,
+        & > .tree-find-cell-graphic > .image-view {
             @include effect-icon-grey();
         }
 
@@ -49,6 +53,85 @@
         }
 
         // Generate css for file extensions
-        @include extensions(tree);
+        @include extensions(tree-view);
+    }
+}
+
+.tree-find-panel > .tree-find-panel-background {
+    -fx-background-color: derive(-df-background-light, 5%);
+    -fx-border-radius: 3;
+    -fx-background-radius: 3;
+}
+
+.tree-find-panel > .tree-find-content {
+    -fx-padding: 7;
+    -fx-background-color: transparent;
+}
+
+.tree-find-content > .tree-find-query.selecting-completion:focused {
+    -fx-border-color: -df-component-light;
+    -fx-border-width: 1;
+    -fx-padding: 4 22 4 8;
+}
+
+.tree-find-content > .tree-find-footer {
+    -fx-font-size: 12px;
+    -fx-text-fill: -df-text;
+
+    &.tree-find-hint {
+        -fx-text-fill: -df-text-dark;
+    }
+}
+
+.tree-find-menu > .tree-find-menu-background {
+    -fx-border-color: -df-component-light;
+    -fx-border-width: 1;
+}
+
+.tree-find-menu > .tree-find-dropdown {
+    -fx-padding: 1;
+    -fx-border-width: 0;
+    -fx-background-color: transparent;
+}
+
+.tree-find-dropdown > .virtual-flow > .clipped-container > .sheet > .list-cell {
+    -fx-background-color: -df-background-light;
+    -fx-padding: 0 5 0 6;
+    -fx-border-width: 0 0 0 2;
+    -fx-border-color: transparent;
+    -fx-text-fill: -df-text;
+
+    > .tree-find-hint {
+        -fx-text-fill: -df-text-dark;
+    }
+
+    &:selected {
+        -fx-background-color: -df-background-lighter;
+        -fx-text-fill: -df-text-selected;
+
+        > .tree-find-hint {
+            -fx-text-fill: -df-text;
+        }
+    }
+}
+
+.tree-find-dropdown.selecting-completion > .virtual-flow > .clipped-container > .sheet > .list-cell:selected {
+    -fx-border-color: -df-defold-orange;
+}
+
+.tree-find-match-text > Text.matched {
+    -fx-fill: -df-defold-blue-lighter;
+}
+
+.tree-view:tree-find-preview > .virtual-flow > .clipped-container > .sheet > .tree-cell:filled {
+    &:selected {
+        -df-tree-cell-background: -df-background-light;
+        -fx-border-color: transparent;
+        -fx-text-fill: -df-text;
+    }
+
+    &:tree-find-current {
+        -df-tree-cell-background: -df-background-lighter;
+        -fx-border-color: -df-defold-orange;
     }
 }

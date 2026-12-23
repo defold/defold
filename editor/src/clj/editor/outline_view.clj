@@ -14,23 +14,27 @@
 
 (ns editor.outline-view
   (:require [cljfx.api :as fx]
-            [cljfx.composite :as fx.composite]
-            [cljfx.ext.multiple-selection-model :as fx.ext.multiple-selection-model]
             [cljfx.fx.region :as fx.region]
+            [cljfx.fx.svg-path :as fx.svg-path]
+            [cljfx.fx.text-field :as fx.text-field]
+            [cljfx.fx.toggle-button :as fx.toggle-button]
             [cljfx.fx.tree-item :as fx.tree-item]
-            [cljfx.fx.tree-view :as fx.tree-view]
             [cljfx.lifecycle :as fx.lifecycle]
             [cljfx.mutator :as fx.mutator]
+            [clojure.string :as string]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.editor-extensions.graph :as ext-graph]
             [editor.error-reporting :as error-reporting]
             [editor.fxui :as fxui]
+            [editor.fxui.tree-view :as fxui.tree-view]
             [editor.handler :as handler]
             [editor.icons :as icons]
             [editor.keymap :as keymap]
             [editor.localization :as localization]
             [editor.menu-items :as menu-items]
             [editor.outline :as outline]
+            [editor.properties :as properties]
             [editor.resource :as resource]
             [editor.scene-visibility :as scene-visibility]
             [editor.types :as types]
@@ -38,18 +42,14 @@
             [internal.util :as util]
             [util.coll :as coll]
             [util.defonce :as defonce]
-            [util.eduction :as e])
-  (:import [com.defold.control ExtendedTreeView TreeCell]
-           [editor.outline OutlineEntry]
-           [java.awt Toolkit]
+            [util.eduction :as e]
+            [util.fn :as fn])
+  (:import [editor.outline OutlineEntry]
            [javafx.collections ListChangeListener]
-           [javafx.geometry Orientation]
+           [javafx.event Event]
            [javafx.scene Node]
-           [javafx.scene.control Label ScrollBar TextField ToggleButton TreeItem TreeView]
-           [javafx.scene.image ImageView]
-           [javafx.scene.input Clipboard ContextMenuEvent DataFormat DragEvent KeyCode KeyCodeCombination KeyEvent MouseButton MouseEvent TransferMode]
-           [javafx.scene.layout AnchorPane HBox Priority]
-           [javafx.util Callback]))
+           [javafx.scene.control TreeCell TreeItem TreeView]
+           [javafx.scene.input Clipboard ContextMenuEvent DataFormat DragEvent KeyCode KeyCodeCombination KeyEvent MouseButton MouseEvent TransferMode]))
 
 (set! *warn-on-reflection* true)
 
@@ -90,6 +90,102 @@
       (some-> tree-item .getParent tree-item-entry)
       (.-item-id-path row)
       (.-node-outline-key-path row))))
+
+(defn- outline-label [{:keys [label link outline-reference? outline-show-link?]}]
+  (if (and link (or outline-reference? outline-show-link?))
+    (localization/join " - " [label (resource/proj-path link)])
+    label))
+
+(defn- search-item-text [row _evaluation-context]
+  (outline-label (:item row)))
+
+(defn- search-property-name [key]
+  (string/replace (name key) \- \_))
+
+(defn- search-property-fields [localization-state [key property]]
+  (when (keyword? key)
+    (let [value (first (properties/values property))
+          edit-type-id (properties/property-edit-type-id property)
+          field (search-property-name key)]
+      (cond
+        (= :choicebox edit-type-id)
+        (let [option
+              (coll/first-where #(= value (first %)) (get-in property [:edit-type :options]))]
+          [[field {:value (if option (localization-state (second option)) (str value))
+                   :label (properties/label property)}]])
+
+        (or (string? value) (boolean? value) (number? value))
+        [[field {:value value :label (properties/label property)}]]
+
+        (and (sequential? value)
+             (contains? #{types/Vec2 types/Vec3 types/Vec4} edit-type-id))
+        (let [label (properties/label property)
+              component-labels (get-in property [:edit-type :labels])]
+          (mapv
+            (fn [index axis component]
+              (let [component-label (get component-labels index)
+
+                    component-label
+                    (if (string/blank? component-label) axis component-label)]
+                [(str field "." (string/lower-case axis))
+                 {:value component :label (localization/join " " [label component-label])}]))
+            (range 4)
+            ["X" "Y" "Z" "W"]
+            value))))))
+
+(def ^:private type-label (localization/message "outline.search.type"))
+(def ^:private has-label (localization/message "outline.search.has"))
+
+(defn- script-type-name [project node-id property evaluation-context]
+  (when-let [getter (ext-graph/ext-value-getter node-id property project evaluation-context)]
+    (let [value (getter)]
+      (when (or (string? value) (keyword? value))
+        (name value)))))
+
+(defn- type-field [type-name label display-value]
+  {:label label
+   :value (if (and (string? display-value) (not= type-name display-value))
+            #{type-name display-value}
+            type-name)})
+
+(defn- search-item-fields [project localization-state row evaluation-context]
+  (let [{:keys [node-id properties]} (:item row)
+
+        node-properties
+        (or properties (g/maybe-node-value node-id :_properties evaluation-context))
+
+        visible-properties
+        (some-> node-properties vector properties/coalesce :properties)
+
+        fields
+        (coll/into-> visible-properties {}
+          ;; Coalesced :errors includes diagnostics on otherwise usable values.
+          (remove (fn [[key _]] (g/error? (get-in node-properties [:properties key :value]))))
+          (mapcat (partial search-property-fields localization-state)))
+
+        script-type (script-type-name project node-id "type" evaluation-context)
+        {display-type :value display-label :label} (get fields "type")
+
+        ;; On embedded collision objects, "type" names the component and
+        ;; "collision_type" names the physics setting shown as Type.
+        collision-type
+        (when display-type
+          (script-type-name project node-id "collision_type" evaluation-context))
+
+        type-display-value
+        (when (or (nil? collision-type) (= collision-type script-type))
+          display-type)
+
+        property-names
+        (cond-> (coll/into-> (coll/keys visible-properties) #{}
+                  (filter keyword?)
+                  (map search-property-name))
+          script-type (conj "type")
+          collision-type (conj "collision_type"))]
+    (cond-> fields
+      script-type (assoc "type" (type-field script-type type-label type-display-value))
+      collision-type (assoc "collision_type" (type-field collision-type display-label display-type))
+      (coll/not-empty property-names) (assoc "has" {:value property-names :label has-label}))))
 
 (defn- auto-expand [selected-node-id->node-id-paths]
   (->> selected-node-id->node-id-paths
@@ -256,6 +352,7 @@
             default-expanded (assoc active-resource-node selected-paths))
 
           :selection selection
+          :editing-node-id (when (= active-resource-node (:active-resource-node old)) (:editing-node-id old))
           :active-resource-node active-resource-node
           :open-resource-nodes open-resource-nodes)
 
@@ -531,50 +628,44 @@
 (defn- toggle-visibility! [node-outline-key-path ^MouseEvent event]
   (ui/run-command (.getSource event) :private/hide-toggle {:node-outline-key-path node-outline-key-path}))
 
-(defn add-scroll-listeners!
-  [visibility-button ^TreeView tree-view]
-  (when-let [^ScrollBar scrollbar
-             (coll/first-where
-               #(= (.getOrientation ^ScrollBar %) Orientation/HORIZONTAL)
-               (.lookupAll tree-view ".scroll-bar"))]
-    (ui/observe (.valueProperty scrollbar) (fn [_ _ new-v] (AnchorPane/setRightAnchor visibility-button (- (.getMax scrollbar) new-v))))
-    (ui/observe (.maxProperty scrollbar) (fn [_ _ new-v] (AnchorPane/setRightAnchor visibility-button (- new-v (.getValue scrollbar)))))
-    (ui/observe (.visibleProperty scrollbar) (fn [_ _ visible?] (if visible?
-                                                                  (AnchorPane/setRightAnchor visibility-button (.getMax scrollbar))
-                                                                  (AnchorPane/setRightAnchor visibility-button 0.0))))))
+(ui/defc ^:private rename-editor
+  {:compose [{:fx/type fx/ext-recreate-on-key-changed :key (:node-id props)}
+             {:fx/type fx/ext-state
+              :initial-state (g/node-value (:node-id props) :id)
+              :key :draft
+              :swap-key :swap-draft}
+             {:fx/type fxui/ext-focused-by-default}]}
+  [{:keys [node-id swap-state draft swap-draft]}]
+  (let [close!
+        (fn close-rename! []
+          ;; Enter and Escape also trigger blur when the tree regains focus.
+          (swap-draft fn/constantly-nil)
+          (swap-state update :editing-node-id
+                      (fn clear-editing-node [editing-node-id]
+                        (when-not (= node-id editing-node-id) editing-node-id))))
 
-(defn- set-editing-id!
-  [^TreeView tree-view node-id]
-  (let [editing-id (ui/user-data tree-view ::editing-id)]
-    (when (not= editing-id node-id)
-      (doto tree-view
-        (ui/user-data! ::editing-id node-id)
-        (.refresh)
-        (.requestFocus)))))
-
-(defn- activate-editing!
-  [^Label label ^TextField text-field]
-  (when-let [node-id (ui/user-data text-field ::node-id)]
-    (when-let [id (g/maybe-node-value node-id :id)]
-      (.setVisible label false)
-      (doto text-field
-        (.setText id)
-        (.setVisible true)
-        (.requestFocus)
-        (.selectAll)))))
-
-(defn- deactivate-editing!
-  [^Label label ^TextField text-field]
-  (.setVisible text-field false)
-  (.setVisible label true))
-
-(defn- commit-edit!
-  [^TreeView tree-view ^TextField text-field]
-  (let [new-text (.getText text-field)
-        node-id (ui/user-data text-field ::node-id)]
-    (when (coll/not-empty new-text)
-      (g/set-property! node-id :id new-text))
-    (set-editing-id! tree-view nil)))
+        commit!
+        (fn commit-rename! []
+          (when-let [text (swap-draft)]
+            (when (and (coll/not-empty text) (not= text (g/node-value node-id :id)))
+              (g/set-property! node-id :id text))
+            (close!)))]
+    {:fx/type fx.text-field/lifecycle
+     :id "outline-rename"
+     :text draft
+     :min-width 100
+     :pref-width 180
+     :on-text-changed (fn edit-name [text] (swap-draft (constantly text)))
+     :on-focused-changed (fn commit-on-blur [focused] (when-not focused (commit!)))
+     ;; We want to commit the rename on Enter, while editing.
+     :on-action (fn commit-on-enter [^Event event]
+                  (commit!)
+                  (.requestFocus (ui/closest-node-of-type TreeView (.getSource event))))
+     :on-key-pressed (fn cancel-on-escape [^KeyEvent event]
+                       (when (= KeyCode/ESCAPE (.getCode event))
+                         (close!)
+                         (.requestFocus (ui/closest-node-of-type TreeView (.getSource event)))
+                         (.consume event)))}))
 
 (defn- get-selected-node-id
   [^TreeView tree-view]
@@ -583,30 +674,15 @@
     (when-let [^TreeItem selected-item (first selected-items)]
       (-> selected-item .getValue :item :node-id))))
 
-(defn- cancel-rename!
-  [^TreeView tree-view]
-  (when (ui/user-data tree-view ::editing-id)
-    (set-editing-id! tree-view nil)))
+(handler/defhandler :edit.find :outline
+  (run [find!] (find!)))
 
-(defn- click-handler!
-  [^TreeView tree-view ^Label text-label ^MouseEvent event]
-  (let [current-click-time (System/currentTimeMillis)
-        last-click-time (or (ui/user-data text-label ::last-click-time) 0)
-        time-diff (- current-click-time last-click-time)
-
-        db-click-threshold
-        (or (-> (Toolkit/getDefaultToolkit)
-                (.getDesktopProperty "awt.multiClickInterval"))
-            500)]
-    (when (= MouseButton/PRIMARY (.getButton event))
-      (ui/user-data! text-label ::last-click-time current-click-time)
-      (cond
-        (< time-diff db-click-threshold)
-        (do
-          (cancel-rename! tree-view)
-          (ui/run-command (.getSource event) :file.open-selected {} false (fn [] (.consume event))))
-
-        :else nil))))
+(defn- click-handler! [swap-state ^MouseEvent event]
+  (when (and (= MouseButton/PRIMARY (.getButton event))
+             (= 2 (.getClickCount event))
+             (ui/closest-node-with-style "tree-view-title" (.getTarget event)))
+    (swap-state assoc :editing-node-id nil)
+    (ui/run-command (.getSource event) :file.open-selected {} false (fn [] (.consume event)))))
 
 (defn- editable-id?
   [node-id]
@@ -623,138 +699,47 @@
            (editable-id? node-id))))
   (enabled? [outline-view evaluation-context]
     (outline-active? outline-view evaluation-context))
-  (run [tree-view]
-    (set-editing-id! tree-view (get-selected-node-id tree-view))))
+  (run [tree-view swap-outline-state]
+    (swap-outline-state assoc :editing-node-id (get-selected-node-id tree-view))))
 
-(def eye-open-path (ui/load-svg-path "scene/images/eye_open.svg"))
-(def eye-closed-path (ui/load-svg-path "scene/images/eye_closed.svg"))
+(def ^:private eye-open-path (ui/load-svg-path-content "scene/images/eye_open.svg"))
+(def ^:private eye-closed-path (ui/load-svg-path-content "scene/images/eye_closed.svg"))
 
-(defn make-tree-cell
-  [^TreeView tree-view drag-entered-handler drag-exited-handler localization]
-  (let [eye-icon-open (icons/make-svg-icon-graphic eye-open-path)
-        eye-icon-closed (icons/make-svg-icon-graphic eye-closed-path)
-        image-view-icon (ImageView.)
+(defn- describe-tree-cell [on-mouse-pressed on-drag-entered editing-node-id swap-state ^OutlineViewRow row]
+  (let [{:keys [node-id icon color outline-error? outline-overridden? outline-reference?] :as item}
+        (.-item row)
 
-        visibility-button
-        (doto (ToggleButton.)
-          (ui/add-style! "visibility-toggle")
-          (AnchorPane/setRightAnchor 0.0))
-
-        text-label (Label.)
-        text-field (TextField.)
-        update-fn (fn [_] (commit-edit! tree-view text-field))
-
-        text-field
-        (doto text-field
-          (.setVisible false)
-          (AnchorPane/setLeftAnchor 0.0)
-          (AnchorPane/setRightAnchor 0.0)
-          (ui/on-action! update-fn)
-          (ui/on-cancel! identity)
-          (ui/auto-commit! update-fn)
-          (ui/on-focus! (fn [got-focus] (when-not got-focus
-                                          (set-editing-id! tree-view nil)))))
-
-        _ (.addEventFilter text-label MouseEvent/MOUSE_PRESSED (ui/event-handler e (click-handler! tree-view text-label e)))
-
-        label-pane
-        (doto (AnchorPane. (ui/node-array [text-label text-field]))
-          (ui/add-style! "anchor-pane")
-          (HBox/setHgrow Priority/ALWAYS))
-
-        h-box
-        (doto (HBox. 5 (ui/node-array [image-view-icon label-pane]))
-          (ui/add-style! "h-box")
-          (AnchorPane/setRightAnchor 0.0)
-          (AnchorPane/setLeftAnchor 0.0))
-
-        pane
-        (doto (AnchorPane. (ui/node-array [h-box visibility-button]))
-          (ui/add-style! "anchor-pane"))
-
-        _ (add-scroll-listeners! visibility-button tree-view)
-
-        cell
-        (proxy [TreeCell] []
-          (updateItem [row empty]
-            (let [this ^TreeCell this]
-              (proxy-super updateItem row empty)
-              (ui/update-tree-cell-style! this)
-              (if empty
-                (do
-                  (proxy-super setText nil)
-                  (proxy-super setGraphic nil)
-                  (proxy-super setContextMenu nil)
-                  (proxy-super setStyle nil))
-                (let [^OutlineViewRow row row
-                      node-outline-key-path (.-node-outline-key-path row)
-
-                      {:keys [node-id label icon link color outline-error?
-                              outline-overridden? outline-reference? outline-show-link?]}
-                      (.-item row)
-
-                      icon
-                      (if outline-error? "icons/32/Icons_E_02_error.png" icon)
-
-                      show-link
-                      (and (some? link)
-                           (or outline-reference? outline-show-link?))
-
-                      message
-                      (if-not show-link
-                        label
-                        (localization/join " - " [label (resource/resource->proj-path link)]))
-
-                      hidden (.-hidden row)
-
-                      visibility-icon
-                      (if hidden eye-icon-closed eye-icon-open)
-
-                      editing (= node-id (ui/user-data tree-view ::editing-id))]
-                  (.setImage image-view-icon (icons/get-image icon))
-                  (localization/localize! text-label localization message)
-                  (ui/user-data! text-field ::node-id node-id)
-                  (ui/user-data! text-label ::node-id node-id)
-                  (doto visibility-button
-                    (.setGraphic visibility-icon)
-                    (ui/on-click! (partial toggle-visibility! node-outline-key-path)))
-                  (proxy-super setGraphic pane)
-                  (.setStyle text-label
-                             (when-let [[r g b a] color]
-                               (format "-fx-text-fill: rgba(%d, %d, %d %d);" (int (* 255 r)) (int (* 255 g)) (int (* 255 b)) (int (* 255 a)))))
-                  (if (.-parent-reference row)
-                    (ui/add-style! this "parent-reference")
-                    (ui/remove-style! this "parent-reference"))
-                  (if outline-reference?
-                    (ui/add-style! this "reference")
-                    (ui/remove-style! this "reference"))
-                  (if outline-error?
-                    (ui/add-style! this "error")
-                    (ui/remove-style! this "error"))
-                  (if outline-overridden?
-                    (ui/add-style! this "overridden")
-                    (ui/remove-style! this "overridden"))
-                  (if (.-child-error row)
-                    (ui/add-style! this "child-error")
-                    (ui/remove-style! this "child-error"))
-                  (if (.-child-overridden row)
-                    (ui/add-style! this "child-overridden")
-                    (ui/remove-style! this "child-overridden"))
-                  (if (.-hideable row)
-                    (ui/add-style! this "hideable")
-                    (ui/remove-style! this "hideable"))
-                  (if (.-hidden-parent row)
-                    (ui/add-style! this "hidden-parent")
-                    (ui/remove-style! this "hidden-parent"))
-                  (if hidden
-                    (ui/add-style! this "scene-visibility-hidden")
-                    (ui/remove-style! this "scene-visibility-hidden"))
-                  (if editing
-                    (activate-editing! text-label text-field)
-                    (deactivate-editing! text-label text-field)))))))]
-    (doto cell
-      (.setOnDragEntered drag-entered-handler)
-      (.setOnDragExited drag-exited-handler))))
+        hidden (.-hidden row)]
+    (cond->
+      {:text (outline-label item)
+       :graphic-text-gap 5
+       :style-class (cond-> ["cell" "indexed-cell" "tree-cell"]
+                      (.-parent-reference row) (conj "parent-reference")
+                      outline-reference? (conj "reference")
+                      outline-error? (conj "error")
+                      outline-overridden? (conj "overridden")
+                      (.-child-error row) (conj "child-error")
+                      (.-child-overridden row) (conj "child-overridden")
+                      (.-hideable row) (conj "hideable")
+                      (.-hidden-parent row) (conj "hidden-parent")
+                      hidden (conj "scene-visibility-hidden"))
+       :style (if-let [[r g b a] color]
+                (format "-fx-text-fill: rgba(%d, %d, %d, %f);"
+                        (int (* 255 r)) (int (* 255 g)) (int (* 255 b)) (double a))
+                "")
+       fxui/prop-filter-mouse-pressed on-mouse-pressed
+       :on-drag-entered on-drag-entered
+       :on-drag-exited drag-exited
+       :graphic {:fx/type ui/image-icon
+                 :path (if outline-error? "icons/32/Icons_E_02_error.png" icon)
+                 :size 16}
+       :accessory {:fx/type fx.toggle-button/lifecycle
+                   :style-class ["toggle-button" "visibility-toggle"]
+                   :on-mouse-clicked (fn/partial toggle-visibility! (.-node-outline-key-path row))
+                   :graphic {:fx/type fx.svg-path/lifecycle
+                             :content (if hidden eye-closed-path eye-open-path)}}}
+      (= editing-node-id node-id)
+      (assoc :editor {:fx/type rename-editor :node-id node-id :swap-state swap-state}))))
 
 (defonce/record SelectionProvider [outline-view tree-view]
   handler/SelectionProvider
@@ -774,14 +759,12 @@
               entries)))))
 
 (defn key-pressed-handler!
-  [app-view ^TreeView tree-view ^KeyEvent event]
+  [app-view ^KeyEvent event]
   (let [keymap (g/node-value app-view :keymap)
-        rename-shortcuts (keymap/shortcuts keymap :edit.rename)
-        editing-id (ui/user-data tree-view ::editing-id)]
+        rename-shortcuts (keymap/shortcuts keymap :edit.rename)]
     (condp = (.getCode event)
       KeyCode/ENTER
-      ;; We want to commit the rename on Enter, while editing.
-      (when-not editing-id
+      (do
         (.consume event)
         (ui/run-command (.getSource event) :file.open-selected))
 
@@ -813,35 +796,14 @@
         #(.removeListener selected-items listener)))
     fx.lifecycle/scalar))
 
-(def ^:private prop-outline-command-context
-  (fx/make-prop
-    (fx.mutator/setter
-      (fn set-outline-command-context [^TreeView tree-view outline-view]
-        (ui/context! tree-view :outline
-                     {:outline-view outline-view :tree-view tree-view}
+(defn- outline-command-context [outline-view swap-state tree-view]
+  (handler/->context :outline
+                     {:outline-view outline-view
+                      :swap-outline-state swap-state}
                      (->SelectionProvider outline-view tree-view)
                      {}
                      {Long (comp :node-id outline/entry-item)
-                      resource/Resource (comp :link outline/entry-item)})))
-    fx.lifecycle/scalar))
-
-(def ^:private prop-outline-cell-factory
-  (fx/make-prop
-    (fx.mutator/setter
-      (fn set-outline-cell-factory [^TreeView tree-view [project outline-view localization]]
-        (let [drag-entered-handler
-              (ui/event-handler event (drag-entered project outline-view event))
-
-              drag-exited-handler (ui/event-handler event (drag-exited event))]
-          (.setCellFactory
-            tree-view
-            (reify Callback
-              (call [_ tree-view]
-                (make-tree-cell tree-view drag-entered-handler drag-exited-handler localization)))))))
-    fx.lifecycle/scalar))
-
-(def ^:private prop-on-selected-items-changed
-  (fx.ext.multiple-selection-model/on-selected-items-changed-prop TreeView/.getSelectionModel))
+                      resource/Resource (comp :link outline/entry-item)}))
 
 (def ^:private prop-selected-item-id-paths
   (fx/make-prop
@@ -854,41 +816,18 @@
                 (filter some?)
                 (map #(-> ^TreeItem % .getValue :item-id-path)))]
           (when-not (= old-selected-item-id-paths new-selected-item-id-paths)
-            (let [new-selected-indices
-                  (coll/into-> (range (.getExpandedItemCount tree-view)) []
-                    (filter (fn [index]
-                              (let [item-id-path
-                                    (-> tree-view
-                                        (.getTreeItem index)
-                                        .getValue
-                                        :item-id-path)]
-                                (contains? new-selected-item-id-paths item-id-path)))))]
-              (.clearSelection selection-model)
-              (when-not (coll/empty? new-selected-indices)
-                (let [first-index (new-selected-indices 0)]
-                  (.selectIndices selection-model
-                                  (peek new-selected-indices)
-                                  (into-array Integer/TYPE (pop new-selected-indices)))
-                  ;; A retained tree can have a skin while it is offscreen.
-                  (if (and (.getScene tree-view) (.getSkin tree-view))
-                    (ui/scroll-tree-view-to-encompass-selection! tree-view)
-                    ;; scrollTo waits for the skin. An index past the last row
-                    ;; puts the scrollbar at the bottom before the first layout.
-                    (let [item-count (.getExpandedItemCount tree-view)]
-                      (.scrollTo tree-view (if (= first-index (dec item-count)) item-count first-index))))
-                  (ui/run-later (.focus (.getFocusModel tree-view) first-index)))))))))
+            (let [rows
+                  (fxui.tree-view/matching-rows
+                    tree-view
+                    (fn [^TreeItem item]
+                      (contains? new-selected-item-id-paths (:item-id-path (.getValue item)))))]
+              (fxui.tree-view/select-rows! tree-view rows 0)
+              (when (coll/not-empty rows)
+                (ui/scroll-tree-view-to-encompass-selection! tree-view)))))))
     fx.lifecycle/scalar))
 
-(def ^:private extended-tree-view
-  (fx.composite/describe
-    ExtendedTreeView
-    :ctor []
-    :props fx.tree-view/props
-    ;; Apply selection after the root and selection mode.
-    :prop-order {prop-selected-item-id-paths 1}))
-
 (defn- outline-tree-control
-  [{:keys [project outline-view app-view localization active-resource-node state swap-state decorated-outline]}]
+  [{:keys [project outline-view app-view localization-state active-resource-node state swap-state decorated-outline]}]
   (let [{:keys [active-node-id->selected-node-id->node-id-paths active-node-id->node-id-path->expanded]}
         state
 
@@ -904,32 +843,39 @@
                                      (get active-node-id->node-id-path->expanded active-resource-node)
                                      swap-state
                                      active-resource-node)})]
-    {:fx/type extended-tree-view
-     :id "outline"
-     :pref-width 269
-     :pref-height 326
-     :root root
-     :selection-mode :multiple
+    {:fx/type fxui/ext-with-extra-props
+     ;; Apply selection after the root and selection mode.
+     ;; Restore selection after the tree has installed its selection listeners.
      ;; Reapply selection when the root changes, including after reordering.
-     prop-selected-item-id-paths (coll/pair selected-item-id-paths root)
-     prop-on-selected-items-changed #(update-selection! app-view swap-state active-resource-node %)
-     prop-outline-selection-paths outline-view
-     prop-outline-command-context outline-view
-     prop-outline-cell-factory [project outline-view localization]
-     fxui/prop-filter-key-pressed (fn filter-key-pressed [^KeyEvent event]
-                                    (ui/custom-tree-view-key-pressed! event)
-                                    (key-pressed-handler! app-view (.getSource event) event))
-     fxui/prop-filter-mouse-pressed ui/custom-tree-view-mouse-pressed!
-     fxui/prop-filter-drag-over (fn filter-drag-over [^DragEvent event]
-                                  (ui/handle-tree-view-scroll-on-drag! (.getSource event) event))
-     :on-drag-detected (fn on-drag-detected [^MouseEvent event]
-                         (drag-detected project outline-view event)
-                         (cancel-rename! (.getSource event)))
-     :on-drag-over #(drag-over project outline-view %)
-     :on-drag-dropped #(error-reporting/catch-all! (drag-dropped project app-view outline-view %))
-     :on-context-menu-requested (fn on-context-menu-requested [^ContextMenuEvent event]
-                                  (ui/show-context-menu! ::outline-menu event)
-                                  (cancel-rename! (.getSource event)))}))
+     :props {prop-selected-item-id-paths (coll/pair selected-item-id-paths root)}
+     :desc {:fx/type fxui.tree-view/view
+            :localization-state localization-state
+            :id "outline"
+            :pref-width 269
+            :pref-height 326
+            :root root
+            :selection-mode :multiple
+            :on-selected-items-changed #(update-selection! app-view swap-state active-resource-node %)
+            prop-outline-selection-paths outline-view
+            :context (fn/partial outline-command-context outline-view swap-state)
+            :cell-factory {:describe (fn/partial describe-tree-cell
+                                                 (fn/partial click-handler! swap-state)
+                                                 (fn/partial drag-entered project outline-view)
+                                                 (:editing-node-id state)
+                                                 swap-state)}
+            :search {:item-text search-item-text
+                     :item-fields (fn/partial search-item-fields project localization-state)}
+            :filter-key-pressed (fn/partial key-pressed-handler! app-view)
+            fxui/prop-filter-drag-over (fn filter-drag-over [^DragEvent event]
+                                         (ui/handle-tree-view-scroll-on-drag! (.getSource event) event))
+            :on-drag-detected (fn on-drag-detected [^MouseEvent event]
+                                (drag-detected project outline-view event)
+                                (swap-state assoc :editing-node-id nil))
+            :on-drag-over #(drag-over project outline-view %)
+            :on-drag-dropped #(error-reporting/catch-all! (drag-dropped project app-view outline-view %))
+            :on-context-menu-requested (fn on-context-menu-requested [^ContextMenuEvent event]
+                                         (ui/show-context-menu! ::outline-menu event)
+                                         (swap-state assoc :editing-node-id nil))}}))
 
 (ui/defc outline-tree-view
   {:compose [{:fx/type fx/ext-watcher

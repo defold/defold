@@ -27,17 +27,4 @@ public class ExtendedTreeViewSkin<T> extends TreeViewSkin<T> {
     public VirtualFlow<TreeCell<T>> getVirtualFlowInstance() {
         return getVirtualFlow();
     }
-
-    public boolean shouldScrollTo(int index) {
-        VirtualFlow<TreeCell<T>> flow = getVirtualFlow();
-        TreeCell<T> firstVisibleCell = flow.getFirstVisibleCell();
-        if (firstVisibleCell == null) {
-            return false;
-        }
-        TreeCell<T> lastVisibleCell = flow.getLastVisibleCell();
-        if (lastVisibleCell == null) {
-            return false;
-        }
-        return firstVisibleCell.getIndex() > index || lastVisibleCell.getIndex() < index;
-    }
 }
