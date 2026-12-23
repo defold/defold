@@ -49,6 +49,7 @@ import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.util.TextureUtil;
 import com.dynamo.bob.util.TimeProfiler;
 import com.dynamo.graphics.proto.Graphics.PlatformProfile;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.MipmapFilter;
 import com.dynamo.graphics.proto.Graphics.TextureImage;
 import com.dynamo.graphics.proto.Graphics.TextureImage.TextureFormat;
 import com.dynamo.graphics.proto.Graphics.TextureFormatAlternative;
@@ -86,6 +87,7 @@ public class TextureGenerator {
         public String compressorName;
         public String compressorPresetName;
         public boolean generateMipMaps;
+        public PlatformProfile profile = PlatformProfile.getDefaultInstance();
         public TexcLibraryJni.Ktx2Texture ktx2Encoder;
         public int maxTextureSize;
         public boolean premulAlpha;
@@ -392,6 +394,19 @@ public class TextureGenerator {
             }
         }
 
+        MipmapFilter filter = settings.generateMipMaps ? settings.profile.getMipmapFilter() : MipmapFilter.MIPMAP_FILTER_DEFAULT;
+        boolean normals = filter == MipmapFilter.MIPMAP_FILTER_NORMAL_MAP;
+        boolean srgb = filter == MipmapFilter.MIPMAP_FILTER_SRGB
+                || (filter == MipmapFilter.MIPMAP_FILTER_DEFAULT && source.srgbFiltering);
+        boolean filtered = settings.generateMipMaps && (filter != MipmapFilter.MIPMAP_FILTER_DEFAULT
+                || settings.profile.getPreserveAlphaCoverage());
+        if (source.hdr && filtered) {
+            throw new TextureGeneratorException("HDR textures require the default mipmap filter without alpha coverage.");
+        }
+        if (normals && source.componentCount < 3) {
+            throw new TextureGeneratorException("Normal maps require RGB or RGBA input.");
+        }
+
         ITextureCompressor textureCompressor = TextureCompression.getCompressor(settings.compressorName);
 
         if (textureCompressor == null) {
@@ -433,7 +448,7 @@ public class TextureGenerator {
 
             if (source.width != newWidth || source.height != newHeight) {
                 TimeProfiler.start("Resize");
-                long resizedTextureImage = TexcLibraryJni.Resize(textureImage, newWidth, newHeight, source.srgbFiltering, settings.premulAlpha);
+                long resizedTextureImage = TexcLibraryJni.Resize(textureImage, newWidth, newHeight, srgb, settings.premulAlpha);
                 if (resizedTextureImage == 0) {
                     throw new TextureGeneratorException(settings.resizeErrorMessage);
                 }
@@ -468,14 +483,17 @@ public class TextureGenerator {
             int offset = 0;
             int mipMapLevel = firstMipLevel;
 
-            List<Long> mipImages = GenerateImages(textureImage, newWidth, newHeight, settings.generateMipMaps, source.srgbFiltering, settings.premulAlpha);
+            List<byte[]> mipImages = filtered
+                    ? new MipmapGenerator(settings.profile, srgb, settings.premulAlpha)
+                            .generate(TexcLibraryJni.GetData(textureImage), newWidth, newHeight)
+                    : generateImages(textureImage, newWidth, newHeight, settings.generateMipMaps, srgb, settings.premulAlpha);
             TimeProfiler.start("textureCompressor.compress");
             TimeProfiler.addData("mips count", mipImages.size());
 
-            for (Long mipImage : mipImages) {
-                byte[] uncompressed = TexcLibraryJni.GetData(mipImage);
-                int mipWidth = TexcLibraryJni.GetWidth(mipImage);
-                int mipHeight = TexcLibraryJni.GetHeight(mipImage);
+            for (int level = 0; level < mipImages.size(); level++) {
+                byte[] uncompressed = mipImages.get(level);
+                int mipWidth = Math.max(1, newWidth >> level);
+                int mipHeight = Math.max(1, newHeight >> level);
                 String paramsName = "MipMap_" + mipMapLevel;
 
                 TextureCompressorParams params = new TextureCompressorParams(paramsName, mipMapLevel, mipWidth, mipHeight, 0, source.componentCount, settings.compressionInputPixelFormat, settings.outputPixelFormat, source.texcColorSpace);
@@ -507,12 +525,6 @@ public class TextureGenerator {
             TimeProfiler.stop();
             builder.setDataSize(offset);
             builder.setFormat(settings.textureFormat);
-
-            for (Long mipImage : mipImages) {
-                if (mipImage != textureImage) {
-                    TexcLibraryJni.DestroyImage(mipImage);
-                }
-            }
 
             return imageDatas;
         } finally {
@@ -645,6 +657,7 @@ public class TextureGenerator {
                 mipSettings.powerOfTwo = false;
                 mipSettings.alignToCompressor = false;
                 mipSettings.ktx2Encoder = settings.ktx2Encoder;
+                mipSettings.profile = settings.profile;
                 mipData = generateFromDecodedImage(mipBuilder, decodeKtx2Mip(source, level, settings.premulAlpha), mipSettings, flips, level - firstLevel);
             }
             for (int mip = 0; mip < mipData.size(); ++mip) {
@@ -662,6 +675,7 @@ public class TextureGenerator {
                 tailSettings.powerOfTwo = false;
                 tailSettings.alignToCompressor = false;
                 tailSettings.ktx2Encoder = settings.ktx2Encoder;
+                tailSettings.profile = settings.profile;
                 TextureImage.Image.Builder tail = TextureImage.Image.newBuilder();
                 List<byte[]> tailData = generateFromDecodedImage(tail, decodeKtx2Mip(source, level, settings.premulAlpha), tailSettings, flips, level - firstLevel);
                 for (int mip = 1; mip < tailData.size(); ++mip) {
@@ -678,47 +692,31 @@ public class TextureGenerator {
         return result;
     }
 
-    private static List<Long> GenerateImages(long image, int width, int height, boolean generateMipChain, boolean srgb, boolean premultiplied) throws TextureGeneratorException {
+    private static List<byte[]> generateImages(long image, int width, int height, boolean generateMipChain,
+            boolean srgb, boolean premultiplied) throws TextureGeneratorException {
         TimeProfiler.start("GenerateImages");
-        List<Long> images = new ArrayList<>();
-        int baseWidth = TexcLibraryJni.GetWidth(image);
-        int baseHeight = TexcLibraryJni.GetHeight(image);
-        boolean baseMatches = baseWidth == width && baseHeight == height;
-
-        // Use the provided image as mip0 if it matches the requested size; otherwise resize once to seed the chain.
-        if (baseMatches) {
-            images.add(image);
-        } else {
-            long resizedBase = TexcLibraryJni.Resize(image, width, height, srgb, premultiplied);
-            if (resizedBase == 0) {
-                throw new TextureGeneratorException("Failed to create mipmap 0");
+        List<byte[]> images = new ArrayList<>();
+        long current = image;
+        try {
+            images.add(TexcLibraryJni.GetData(image));
+            while (generateMipChain && (width > 1 || height > 1)) {
+                width = Math.max(1, width / 2);
+                height = Math.max(1, height / 2);
+                TimeProfiler.start("ResizeMipLevel" + images.size());
+                long next = TexcLibraryJni.Resize(current, width, height, srgb, premultiplied);
+                TimeProfiler.stop();
+                if (next == 0) {
+                    throw new TextureGeneratorException("Failed to create mipmap " + images.size());
+                }
+                if (current != image) TexcLibraryJni.DestroyImage(current);
+                current = next;
+                images.add(TexcLibraryJni.GetData(current));
             }
-            images.add(resizedBase);
-        }
-        if (!generateMipChain) {
-            TimeProfiler.stop();
             return images;
-        }
-
-        long prevImage = images.get(images.size() - 1);
-        for (int mipLevel = 1, nextWidth = width / 2, nextHeight = height / 2; nextWidth > 0 || nextHeight > 0; mipLevel++, nextWidth /= 2, nextHeight /= 2) {
-            int mipWidth = Math.max(nextWidth, 1);
-            int mipHeight = Math.max(nextHeight, 1);
-            long resizedImage;
-
-            TimeProfiler.start("ResizeMipLevel" + mipLevel);
-            resizedImage = TexcLibraryJni.Resize(prevImage, mipWidth, mipHeight, srgb, premultiplied);
-            if (resizedImage == 0) {
-                throw new TextureGeneratorException("Failed to create mipmap " + mipLevel);
-            }
+        } finally {
+            if (current != image) TexcLibraryJni.DestroyImage(current);
             TimeProfiler.stop();
-
-            images.add(resizedImage);
-
-            prevImage = resizedImage;
         }
-        TimeProfiler.stop();
-        return images;
     }
 
     private static DecodedImage createDecodedImage(BufferedImage image, ColorModel colorModel) {
@@ -844,13 +842,17 @@ public class TextureGenerator {
 
         if (texProfile != null) {
             for (PlatformProfile platformProfile : texProfile.getPlatformsList()) {
+                // The fourth channel of a normal map is independent data.
+                boolean premultiply = platformProfile.getPremultiplyAlpha()
+                        && !(platformProfile.getMipmaps() && platformProfile.getMipmapFilter() == MipmapFilter.MIPMAP_FILTER_NORMAL_MAP);
                 if (source.ktx2 != null && platformProfile.getKeepKtx2Format()) {
                     TextureImage.Image.Builder imageBuilder = TextureImage.Image.newBuilder();
                     TextureGenerationSettings settings = createTextureGenerationSettings(source,
                             pickOptimalFormat(source.componentCount, TextureFormat.TEXTURE_FORMAT_RGBA),
                             TextureCompressorUncompressed.TextureCompressorName,
                             TextureCompressorUncompressed.TextureCompressorUncompressedPresetName,
-                            platformProfile.getMipmaps(), platformProfile.getMaxTextureSize(), platformProfile.getPremultiplyAlpha());
+                            platformProfile.getMipmaps(), platformProfile.getMaxTextureSize(), premultiply);
+                    settings.profile = platformProfile;
                     settings.powerOfTwo = false;
                     settings.alignToCompressor = false;
                     TexcLibraryJni.Ktx2Texture texture = source.ktx2;
@@ -917,7 +919,8 @@ public class TextureGenerator {
                             textureCompressorPreset,
                             platformProfile.getMipmaps(),
                             platformProfile.getMaxTextureSize(),
-                            !source.hdr && platformProfile.getPremultiplyAlpha());
+                            !source.hdr && premultiply);
+                    settings.profile = platformProfile;
                     List<byte[]> imageDatas = generateFromDecodedImage(imageBuilder, source, settings, flipAxis, 0);
                     imageBuilder.setCompressionType(compressionType);
                     textureBuilder.addAlternatives(imageBuilder);

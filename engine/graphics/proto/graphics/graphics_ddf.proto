@@ -286,6 +286,13 @@ message PathSettings
 
 message PlatformProfile
 {
+    enum MipmapFilter
+    {
+        MIPMAP_FILTER_DEFAULT    = 0;
+        MIPMAP_FILTER_SRGB       = 1 [(displayName) = "sRGB"];
+        MIPMAP_FILTER_NORMAL_MAP = 2 [(displayName) = "Normal Map"];
+    }
+
     enum OS
     {
         OS_ID_GENERIC = 0;
@@ -308,6 +315,10 @@ message PlatformProfile
     optional bool premultiply_alpha             = 5 [default = true];
     // Use the source KTX2 compression format instead of the configured format alternatives.
     optional bool keep_ktx2_format               = 6 [default = false];
+    // Applied to generated levels before compression. Authored KTX2 levels are preserved.
+    optional MipmapFilter mipmap_filter          = 7 [default = MIPMAP_FILTER_DEFAULT];
+    optional bool preserve_alpha_coverage        = 8 [default = false];
+    optional float alpha_cutoff                  = 9 [default = 0.5];
 }
 
 message TextureProfile

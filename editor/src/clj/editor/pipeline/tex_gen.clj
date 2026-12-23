@@ -115,15 +115,12 @@
                           :texture-format-rgba32f)
                         (texture-format->editor-format (:format texture-format)))]
     (when (and platform-profile (or texture-format (:keep-ktx2-format platform-profile)))
-      {:name      "editor"
-       :platforms [{:os                :os-id-generic
-                    :formats           (cond-> []
-                                         texture-format
-                                         (conj (assoc texture-format :format editor-format)))
-                    :keep-ktx2-format  (:keep-ktx2-format platform-profile false)
-                    :mipmaps           (:mipmaps platform-profile)
-                    :max-texture-size  (:max-texture-size platform-profile)
-                    :premultiply-alpha (:premultiply-alpha platform-profile)}]})))
+      (let [formats
+            (if texture-format
+              [(assoc texture-format :format editor-format)]
+              [])]
+        {:name "editor"
+         :platforms [(assoc platform-profile :os :os-id-generic :formats formats)]}))))
 
 (defn make-ktx2-texture-image
   ^TextureGenerator$GenerateResult [^bytes data texture-profile compress preview]

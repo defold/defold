@@ -18,11 +18,13 @@ import com.defold.extension.pipeline.texture.TestTextureCompressor;
 import com.defold.extension.pipeline.texture.TextureCompression;
 import com.defold.extension.pipeline.texture.TextureCompressorASTC;
 import com.defold.extension.pipeline.texture.TextureCompressorBasisU;
+import com.defold.extension.pipeline.texture.TextureCompressorParams;
 import com.defold.extension.pipeline.texture.TextureCompressorPreset;
 import com.dynamo.bob.pipeline.Texc.FlipAxis;
 import com.dynamo.bob.util.TextureUtil;
 import com.dynamo.graphics.proto.Graphics;
 import com.dynamo.graphics.proto.Graphics.PlatformProfile;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.MipmapFilter;
 import com.dynamo.graphics.proto.Graphics.TextureFormatAlternative;
 import com.dynamo.graphics.proto.Graphics.TextureFormatAlternative.CompressionLevel;
 import com.dynamo.graphics.proto.Graphics.TextureImage.Image;
@@ -38,7 +40,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.EnumSet;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.fail;
 
@@ -71,6 +75,109 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         srcImage.setRGB(0, 1, pixelGreen);
         srcImage.setRGB(1, 1, pixelBlue);
         return srcImage;
+    }
+
+    private static PlatformProfile.Builder mipmapSettings(MipmapFilter filter) {
+        return PlatformProfile.newBuilder().setOs(PlatformProfile.OS.OS_ID_GENERIC)
+                .setMipmaps(true).setMipmapFilter(filter).setPremultiplyAlpha(false)
+                .addFormats(TextureFormatAlternative.newBuilder().setFormat(TextureFormat.TEXTURE_FORMAT_RGBA));
+    }
+
+    private static TextureGenerator.GenerateResult generateRow(PlatformProfile.Builder settings, boolean compress, int... pixels)
+            throws TextureGeneratorException {
+        BufferedImage row = new BufferedImage(pixels.length, 1, BufferedImage.TYPE_4BYTE_ABGR);
+        row.setRGB(0, 0, pixels.length, 1, pixels, 0, pixels.length);
+        TextureProfile profile = TextureProfile.newBuilder().setName("Mipmaps").addPlatforms(settings).build();
+        return TextureGenerator.generate(row, profile, compress, EnumSet.noneOf(FlipAxis.class));
+    }
+
+    // Both build modes filter sRGB in linear light and ignore invisible color.
+    @Test
+    public void srgbMipmapColors() throws Exception {
+        for (boolean compress : new boolean[] {false, true}) {
+            PlatformProfile.Builder settings = mipmapSettings(MipmapFilter.MIPMAP_FILTER_SRGB);
+            byte[] gray = generateRow(settings, compress, 0xff000000, 0xffffffff).imageDatas.get(1);
+            assertEquals(188, gray[0] & 255);
+            TextureGenerator.GenerateResult leaf = generateRow(settings, compress, 0xff00ff00, 0x00ff0000);
+            assertEquals(255, leaf.imageDatas.get(0)[4] & 255);
+            assertArrayEquals(new byte[] {0, -1, 0, -128}, leaf.imageDatas.get(1));
+            settings.setPremultiplyAlpha(true);
+            assertArrayEquals(new byte[] {0, -128, 0, -128},
+                    generateRow(settings, compress, 0xff00ff00, 0x00ff0000).imageDatas.get(1));
+        }
+    }
+
+    public static class MipmapTestCompressor extends TestTextureCompressor {
+        @Override
+        public String getName() {
+            return "MipmapTest";
+        }
+
+        @Override
+        public boolean supportsTextureCompressorPreset(TextureCompressorPreset preset) {
+            return true;
+        }
+
+        @Override
+        public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
+            return new byte[] {input[0]};
+        }
+    }
+
+    // An extension encoder should receive the filtered bytes without needing access to previous mips.
+    @Test
+    public void filterBeforeCustomCompression() throws Exception {
+        TestTextureCompressor encoder = new MipmapTestCompressor();
+        TextureCompression.registerCompressor(encoder);
+        TextureCompression.registerPreset(new TextureCompressorPreset("MipmapPreset", "Mipmaps", encoder.getName()));
+        PlatformProfile.Builder settings = mipmapSettings(MipmapFilter.MIPMAP_FILTER_SRGB);
+        settings.getFormatsBuilder(0).setCompressor(encoder.getName()).setCompressorPreset("MipmapPreset");
+        assertArrayEquals(new byte[] {(byte) 188}, generateRow(settings, true, 0xff000000, 0xffffffff).imageDatas.get(1));
+        assertEquals(4, generateRow(settings, false, 0xff000000, 0xffffffff).imageDatas.get(1).length);
+    }
+
+    // Ordinary averaging would reject both pairs at this cutoff. Equal samples must still stay equal.
+    @Test
+    public void preserveCutoutCoverage() throws Exception {
+        PlatformProfile.Builder settings = mipmapSettings(MipmapFilter.MIPMAP_FILTER_DEFAULT)
+                .setPreserveAlphaCoverage(true).setAlphaCutoff(0.75f);
+        byte[] mip = generateRow(settings, false, 0xff000000, 0x50000000, 0xff000000, 0).imageDatas.get(1);
+        assertTrue((mip[3] & 255) >= 192);
+        assertTrue((mip[7] & 255) < 192);
+        settings.setAlphaCutoff(0.5f);
+        byte[] tied = generateRow(settings, false, 0xff000000, 0, 0, 0xff000000).imageDatas.get(1);
+        assertEquals(tied[3], tied[7]);
+        for (int color : new int[] {0, 0xffffffff}) {
+            assertEquals((byte) color, generateRow(settings, false, color, color).imageDatas.get(1)[3]);
+        }
+    }
+
+    // A flat fallback for cancelling normals must not bias the next mip. Alpha is independent data.
+    @Test
+    public void normalMapMipmaps() throws Exception {
+        PlatformProfile.Builder settings = mipmapSettings(MipmapFilter.MIPMAP_FILTER_NORMAL_MAP).setPremultiplyAlpha(true);
+        TextureGenerator.GenerateResult result = generateRow(settings, false, 0xff008080, 0x00ff7f7f, 0xffff8080, 0xffff8080);
+        assertEquals(255, result.imageDatas.get(0)[4] & 255);
+        assertArrayEquals(new byte[] {-128, -128, -1, -128, -1, -128, -128, -1}, result.imageDatas.get(1));
+        assertArrayEquals(new byte[] {-1, -128, -128, -65}, result.imageDatas.get(2));
+        byte[] diagonal = generateRow(settings, true, 0xffff8080, 0xff80ff80).imageDatas.get(1);
+        assertEquals(218, diagonal[0] & 255);
+        assertEquals(diagonal[0], diagonal[1]);
+    }
+
+    // Validate cutoffs only when the profile requests coverage-preserving mips.
+    @Test
+    public void mipmapCutoffValidation() throws Exception {
+        PlatformProfile.Builder settings = mipmapSettings(MipmapFilter.MIPMAP_FILTER_DEFAULT).setPreserveAlphaCoverage(true);
+        for (float invalid : new float[] {0, -1, 1.1f, Float.NaN}) {
+            try {
+                generateRow(settings.setAlphaCutoff(invalid), false, 0, 0);
+                fail("Expected invalid alpha cutoff");
+            } catch (TextureGeneratorException e) {
+                assertTrue(e.getMessage().contains("cutoff"));
+            }
+        }
+        assertEquals(1, generateRow(settings.setMipmaps(false), false, 0, 0).imageDatas.size());
     }
 
     static TextureProfile createASTCTextureProfile(TextureFormat textureFormat, boolean mipmaps, int maxTextureSize) {

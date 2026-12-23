@@ -35,6 +35,36 @@
 
 (def ^:private project-path "test/resources/all_types_project")
 
+;; Editing and saving a profile must preserve the mip controls.
+(deftest mipmap-profile-edit
+  (test-util/with-loaded-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+          {:keys [sections form-ops]} (g/node-value node :form-data)
+
+          profiles-field
+          (coll/first-where #(= [:profiles] (:path %))
+                            (:fields (first sections)))
+
+          fields
+          (get-in profiles-field [:panel-form :sections 0 :fields 0
+                                  :panel-form :sections 0 :fields])
+
+          settings
+          {:mipmap-filter :mipmap-filter-srgb
+           :preserve-alpha-coverage true
+           :alpha-cutoff 0.75}]
+      (doseq [[key value] settings]
+        (is (coll/any? #(= [key] (:path %)) fields))
+        (g/transact ((:set form-ops) (:user-data form-ops)
+                                     [:profiles 0 :platforms 0 key] value)))
+      (let [saved
+            (->> (g/node-value node :save-value)
+                 (protobuf/map->pb Graphics$TextureProfiles)
+                 .toByteArray
+                 (protobuf/bytes->map-with-defaults Graphics$TextureProfiles))]
+        (doseq [[key value] settings]
+          (is (= value (get-in saved [:profiles 0 :platforms 0 key]))))))))
+
 ;; Keep KTX2 Format leaves Formats editable for other image types.
 ;; The flag survives serialization, and clearing it restores clean state.
 (deftest keep-ktx2-format-profile-edit

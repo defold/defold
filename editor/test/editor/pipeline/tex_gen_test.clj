@@ -19,8 +19,28 @@
             [editor.protobuf :as protobuf])
   (:import [com.dynamo.bob.pipeline TextureGenerator$GenerateResult]
            [com.dynamo.graphics.proto Graphics$TextureImage Graphics$TextureImage$CompressionType Graphics$TextureImage$TextureFormat Graphics$TextureProfiles]
+           [java.awt.image BufferedImage]
            [java.nio ByteBuffer ByteOrder]
            [javax.imageio ImageIO]))
+
+;; Preview and uncompressed builds must use the same normal filter.
+(deftest normal-mipmap-preview
+  (let [image (BufferedImage. 2 1 BufferedImage/TYPE_INT_RGB)
+
+        profile
+        {:name "Normals"
+         :platforms [{:os :os-id-generic
+                      :formats [{:format :texture-format-rgb}]
+                      :mipmaps true
+                      :mipmap-filter :mipmap-filter-normal-map}]}]
+    (.setRGB image 0 0 0xff8080)
+    (.setRGB image 1 0 0x80ff80)
+    (doseq [^TextureGenerator$GenerateResult result
+            [(tex-gen/make-preview-texture-image image profile)
+             (tex-gen/make-texture-image image profile false)]]
+      (let [^bytes mip (.get (.imageDatas result) 1)]
+        (is (= 218 (bit-and 255 (aget mip 0))))
+        (is (= (aget mip 0) (aget mip 1)))))))
 
 (deftest gen-bytes
   (let [img     (ImageIO/read (io/resource "test_project/graphics/ball.png"))

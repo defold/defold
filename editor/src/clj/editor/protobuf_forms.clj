@@ -20,7 +20,7 @@
             [editor.util :as util]
             [util.fn :as fn])
   (:import [com.defold.extension.pipeline.texture ITextureCompressor TextureCompression TextureCompressorUncompressed]
-           [com.dynamo.graphics.proto Graphics$PlatformProfile Graphics$PlatformProfile$OS Graphics$TextureImage$TextureFormat Graphics$TextureProfiles]
+           [com.dynamo.graphics.proto Graphics$PlatformProfile Graphics$PlatformProfile$MipmapFilter Graphics$PlatformProfile$OS Graphics$TextureImage$TextureFormat Graphics$TextureProfiles]
            [com.dynamo.input.proto Input$Gamepad Input$GamepadMaps Input$GamepadType Input$InputBinding Input$Key Input$Mouse Input$Text Input$Touch]))
 
 (set! *warn-on-reflection* true)
@@ -364,6 +364,22 @@
                               {:path [:mipmaps]
                                :type :boolean
                                :localization-key "texture-profiles.profiles.platforms.mipmaps"}
+                              {:path [:mipmap-filter]
+                               :type :choicebox
+                               :localization-key "texture-profiles.profiles.platforms.mipmap-filter"
+                               :options (make-enum-options Graphics$PlatformProfile$MipmapFilter)
+                               :default (protobuf/default Graphics$PlatformProfile :mipmap-filter)
+                               :optional true}
+                              {:path [:preserve-alpha-coverage]
+                               :type :boolean
+                               :localization-key "texture-profiles.profiles.platforms.preserve-alpha-coverage"
+                               :default (protobuf/default Graphics$PlatformProfile :preserve-alpha-coverage)
+                               :optional true}
+                              {:path [:alpha-cutoff]
+                               :type :number
+                               :localization-key "texture-profiles.profiles.platforms.alpha-cutoff"
+                               :default (protobuf/default Graphics$PlatformProfile :alpha-cutoff)
+                               :optional true}
                               {:path [:max-texture-size]
                                :type :integer
                                :localization-key "texture-profiles.profiles.platforms.max-texture-size"

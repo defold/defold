@@ -177,6 +177,20 @@ public class Ktx2TextureGeneratorTest {
         assertArrayEquals(generated.imageDatas.get(1), resized.imageDatas.get(0));
     }
 
+    // The filter should only generate the missing tail of an authored chain.
+    @Test
+    public void profileFilterPreservesAuthoredLevels() throws Exception {
+        byte[] base = solid(8, 32, 64, 96, 128);
+        byte[] authored = {0, 0, 0, -1, -1, -1, -1, -1};
+        byte[] source = raw(4, 2, 4, false, false, null, base, authored);
+        TextureProfile.Builder settings = profile(false, true, false, 0, false).toBuilder();
+        settings.getPlatformsBuilder(0).setMipmapFilter(PlatformProfile.MipmapFilter.MIPMAP_FILTER_SRGB);
+        TextureGenerator.GenerateResult result = generate(source, settings.build(), false);
+        assertArrayEquals(base, result.imageDatas.get(0));
+        assertArrayEquals(authored, result.imageDatas.get(1));
+        assertArrayEquals(solid(1, 188, 188, 188, 255), result.imageDatas.get(2));
+    }
+
     @Test
     public void srgbMipmapsFilterInLinearLight() throws Exception {
         byte[] pixels = {0, 0, 0, 0, -1, -1, -1, (byte) 128,

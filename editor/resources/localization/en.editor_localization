@@ -2683,6 +2683,12 @@ form.label.texture-profiles.profiles.platforms.formats.format = Format
 form.label.texture-profiles.profiles.platforms.formats.compressor = Compressor
 form.label.texture-profiles.profiles.platforms.formats.compressor-preset = Compressor Preset
 form.label.texture-profiles.profiles.platforms.mipmaps = Mipmaps
+form.label.texture-profiles.profiles.platforms.mipmap-filter = Mipmap Filter
+form.help.texture-profiles.profiles.platforms.mipmap-filter = Default keeps the source filtering behavior. sRGB averages colors in linear light. Normal Map averages RGB directions and normalizes each generated level, keeping alpha separate. Authored KTX2 levels are preserved.
+form.label.texture-profiles.profiles.platforms.preserve-alpha-coverage = Preserve Alpha Coverage
+form.help.texture-profiles.profiles.platforms.preserve-alpha-coverage = Adjust alpha in generated mipmaps to retain the visible area of cutouts such as leaves and fences. Leave off for blended transparency.
+form.label.texture-profiles.profiles.platforms.alpha-cutoff = Alpha Cutoff
+form.help.texture-profiles.profiles.platforms.alpha-cutoff = Texels with alpha at or above this value count as visible. Use the material's alpha test threshold, greater than 0 and at most 1.
 form.label.texture-profiles.profiles.platforms.max-texture-size = Max Texture Size
 form.label.texture-profiles.profiles.platforms.premultiply-alpha = Premultiply Alpha
 
