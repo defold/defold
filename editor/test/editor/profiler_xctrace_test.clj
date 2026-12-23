@@ -16,12 +16,12 @@
   (:require [cljfx.plorer :as p]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
-            [dynamo.graph :as g]
             [editor.defold-project :as project]
             [editor.editor-extensions :as extensions]
             [editor.editor-extensions.runtime :as rt]
             [editor.fs :as fs]
             [editor.future :as future]
+            [editor.handler :as handler]
             [editor.localization :as localization]
             [editor.os :as os]
             [editor.prefs :as prefs]
@@ -94,11 +94,11 @@
             finished (atom (promise))
             trace-path "/tmp/å & traces/game.trace"]
         (prefs/set! test-prefs [:code :enable-lua-language-server] false)
-        (with-open [web-server (http-server/start! (web-server/make-dynamic-handler []) :host "127.0.0.1")
-
-                    recorder
+        (with-open [recorder
                     (http-server/start!
-                      (fn handle-request [{:keys [method body]}]
+                      (fn handle-request [{:keys [method path body]}]
+                        (when-not (= "/profiler/trace" path)
+                          (throw (http-server/error http-server/not-found)))
                         (case method
                           "POST" (do
                                    (swap! bodies conj (slurp body))
@@ -110,7 +110,10 @@
                         (let [response
                               (http-server/json-response
                                 {:state @state :path trace-path :message ""}
-                                (if (= :busy @mode) 409 200))]
+                                (cond
+                                  (= :busy @mode) 409
+                                  (= "GET" method) 200
+                                  :else 202))]
                           (if-not (and (= "GET" method) (= "cancelled" @state))
                             response
                             (assoc response :body
@@ -119,32 +122,37 @@
                                        (with-open [^OutputStream output output]
                                          (.write output ^bytes (:body response)))
                                        (deliver @finished true)))))))
+                      :host "127.0.0.1")
+
+                    web-server
+                    (http-server/start!
+                      (web-server/make-dynamic-handler
+                        {"/command/debugger-start"
+                         {"POST" (fn start-debugger [_]
+                                   (case @mode
+                                     :debug-failure http-server/forbidden
+                                     :missing-target (http-server/json-response {:success true})
+                                     (http-server/json-response
+                                       {:success true :target {:url (http-server/url recorder)}})))}})
                       :host "127.0.0.1")]
           (try
             (extensions/reload! project :all
                                 :prefs test-prefs
                                 :localization localizer
+                                :set-panes! (fn set-panes [_])
                                 :web-server web-server
                                 :reload-resources! (fn reload-resources []
                                                      (workspace/resource-sync! workspace)
                                                      (future/completed nil))
-                                :display-output! (fn display-output [type text] (println type text))
+                                :display-output! println
                                 :save! (fn save [] (future/completed nil))
                                 :open-resource! (fn open-resource [_ _] (future/completed nil))
                                 :fetch-libraries! (fn fetch-libraries [] (future/completed [[] true]))
                                 :invoke-bob! (fn invoke-bob [_ _] (throw (Exception. "Unexpected build invocation"))))
-            (let [extension-state
-                  (g/with-auto-evaluation-context ec (extensions/ext-state project ec))
+            (let [menu (handler/realize-menu :editor.debug-view/debug-end)
 
-                  runtime (:rt extension-state)
-
-                  [_ get-commands]
-                  (coll/first-where #(= "profiler_xctrace.editor_script" (first %))
-                                    (get-in extension-state [:all :get_commands]))
-
-                  [command]
-                  (rt/->clj runtime extensions/commands-coercer
-                            (rt/invoke-immediate-1 runtime get-commands))
+                  command
+                  (handler/active :defold.xctrace [(handler/->context :global {})])
 
                   config
                   {:port (http-server/port recorder)
@@ -155,14 +163,19 @@
                    :messages "reset, start_test"
                    :energy false
                    :open false}]
-              (is (= :defold.xctrace (:id command)))
-              (is (= ["Project"] (:locations command)))
+              (is (coll/any? #(= :defold.xctrace (:command %)) menu))
+              (is (handler/enabled? command))
               (prefs/set! test-prefs [:profiler :xctrace] config)
-              (let [dialog (rt/invoke-suspending runtime (:run command))
+              (let [dialog (handler/run command)
                     window (p/one {:fx.plorer/class Stage :title "XcTrace"})
                     status (p/one window {:fx.plorer/class Label :text "Ready"})]
                 (try
+                  (testing "an absent debugger target never falls back to the manual port"
+                    (reset! mode :missing-target)
+                    (await-status! status "Recording failed" #(click! window "Debug and Record"))
+                    (is (= [] @bodies)))
                   (testing "settings are committed and sent, including Unicode and message URLs"
+                    (reset! mode :recording)
                     (let [duration (nth (p/all window TextField) 3)]
                       (p/mouse-click! window (p/point duration 0.5 0.5) :primary)
                       (p/key-chord! window [:meta :a])
@@ -172,7 +185,7 @@
                       (when-not (:focused (p/props window :only [:focused]))
                         (p/key-tap! window :enter)))
                     (await-status! status "Recording…" #(click! window "Start Recording"))
-                    (is (= [(str "delay_ms=250&duration_ms=0&energy=0&path=%2Ftmp%2F%C3%A5%20%26%20traces%2F"
+                    (is (= [(str "delay_ms=250&duration_ms=0&energy=0&path=%2Ftmp%2F%C3%A5%20%26%20traces"
                                  "&receiver=main%3A%2Fcontroller%23script&messages=reset%2C%20start_test")]
                            @bodies))
                     (is (= (assoc config :duration 0) (prefs/get test-prefs [:profiler :xctrace])))
@@ -186,10 +199,21 @@
                     (reset! mode :complete)
                     (await-status! status "Recording saved" #(click! window "Start Recording"))
                     (is (p/one window {:fx.plorer/class TextField :text trace-path})))
-                  (testing "closing stops an unlimited recording owned by the dialog"
+                  (testing "a failed debugger command never records on the configured port"
+                    (reset! mode :debug-failure)
+                    (let [requests @bodies]
+                      (await-status! status "Recording failed" #(click! window "Debug and Record"))
+                      (is (= requests @bodies))))
+                  (testing "debugging uses the editor's target for recording and stopping, ignoring the manual port"
+                    (let [port (first (p/all window TextField))]
+                      (p/mouse-click! window (p/point port 0.5 0.5) :primary)
+                      (p/key-chord! window [:meta :a])
+                      (p/key-tap! window :digit1)
+                      (p/key-tap! window :enter))
                     (reset! mode :recording)
                     (reset! finished (promise))
-                    (await-status! status "Recording…" #(click! window "Start Recording"))
+                    (await-status! status "Recording…" #(click! window "Debug and Record"))
+                    (is (= (http-server/port recorder) (prefs/get test-prefs [:profiler :xctrace :port])))
                     (click! window "Close")
                     (is (= true (deref @finished 10000 ::timeout)))
                     (is (= 2 @deletes)))

@@ -43,17 +43,21 @@ is created. The service registers its signpost listener through dlib's profiling
 
 ## Editor and engine recording on macOS
 
-Launch a macOS debug game, then open **Project → XcTrace…**. The built-in editor
-script shows the recording settings and status in one dialog. Enter the engine
-service port printed in the game console (normally `8001`), choose an optional
-absolute output folder, and press **Start Recording**.
+On macOS, open **Debug → XcTrace…** and choose an optional output folder.
+The built-in editor script offers two ways to start a recording.
+
+- **Debug and Record** invokes the editor's normal debugger command. The editor
+  builds and launches the game or attaches to the selected running game.
+  Recording starts when the editor reports the local engine's service URL.
+  The dialog fills in the port so you can use **Start Recording** again on the same game.
+- **Start Recording** records an already-running game without starting the
+  debugger. Enter the engine service port printed in its console (normally `8001`).
 
 **Delay (ms)** defaults to `0` and **Duration (ms)** to `5000`. A duration of `0`
 records until **Stop Recording** is pressed. Closing the dialog also stops its
 recording. The game keeps running while the recorder saves. The dialog remembers
 its settings per project and displays the output path when recording completes.
-Only macOS shows this command; there are no XcTrace controls in Preferences or
-the Debug menu.
+Stopping a recording leaves the debugger and game running.
 
 To trigger game behavior, enter a **Message receiver**, such as
 `main:/controller#script`, and comma-separated **Start messages**, such as

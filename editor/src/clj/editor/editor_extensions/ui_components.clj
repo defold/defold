@@ -389,7 +389,7 @@
   (.getWindow (.getScene ^Node (.getSource e))))
 
 (ui/defc button-view
-  {:compose [{:fx/type fx/ext-get-env :env [:localization-state]}]}
+  {:compose [{:fx/type fx/ext-get-env :env [:localization-state :dialog-footer]}]}
   [{:keys [rt
            ;; text
            text
@@ -401,6 +401,7 @@
            enabled
            alignment
            ;; env
+           dialog-footer
            localization-state]
     :or {enabled true}}]
   (let [text (localization-state text)
@@ -416,7 +417,8 @@
          :alignment :center
          :min-width :use-pref-size
          :min-height :use-pref-size
-         :focus-traversable true
+         ;; A dialog action must commit the focused field before on_pressed.
+         :focus-traversable (boolean dialog-footer)
          :style-class style-class}
         (cond->
           has-text (assoc :text text)
@@ -789,7 +791,9 @@
              :owner owner-window
              :on-close-request {:result cancel-result}
              :header header
-             :footer footer}
+             :footer {:fx/type fx/ext-set-env
+                      :env {:dialog-footer true}
+                      :desc footer}}
       (not modal) (assoc :modality :none)
       content (assoc :content content)
       width (assoc :width width)
