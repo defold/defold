@@ -777,8 +777,8 @@ TYPED_TEST(PhysicsTest, RejectDegeneratePolygon)
     const float collinear[] = { 0.0f, 0.0f, 1.0f, 0.0f, 2.0f, 0.0f };
     ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, collinear, 3));
 
-    const float small[] = { 0.0f, 0.0f, 0.001f, 0.0f, 0.0f, 0.0005f };
-    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, small, 3));
+    const float small_triangle[] = { 0.0f, 0.0f, 0.001f, 0.0f, 0.0f, 0.0005f };
+    ASSERT_EQ((dmPhysics::HCollisionShape2D)0, dmPhysics::NewPolygonShape2D(TestFixture::m_Context, small_triangle, 3));
 }
 
 // Guard Box2D's fixed vertex buffer and the nonzero edge length required for computing normals.
