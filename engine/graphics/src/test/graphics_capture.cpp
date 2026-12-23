@@ -1627,7 +1627,7 @@ static bool CheckGLDepthStencilInfo(HContext context)
     return valid;
 }
 
-// Full uploads select the allocated array size, including a worker reallocation.
+// Growing an array needs new storage even when RGB and RGBA share a native format.
 // Updating a single layer must leave the other layers and the page count intact.
 static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
 {
@@ -1635,29 +1635,49 @@ static bool CheckArrayUploadReadback(HContext context, HJobContext jobs)
     creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
     creation.m_Width = creation.m_Height = 1;
     HTexture texture = NewTexture(context, creation);
-    const uint32_t data[] = { 1, 2, 3, 4 };
+    const uint8_t rgb[] = { 11, 12, 13 };
     TextureParams upload;
     upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    upload.m_Data = rgb;
+    upload.m_DataSize = sizeof(rgb);
+    upload.m_LayerCount = 1;
+    SetTexture(context, texture, upload);
+
+    const uint32_t data[] = { 0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00 };
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
     upload.m_Data = data;
     upload.m_DataSize = sizeof(data[0]);
-    upload.m_LayerCount = 3;
-    SetTexture(context, texture, upload);
     ReadbackParams region;
-    region.m_Slice = 2;
-    uint32_t pixel = 0;
-    bool valid = GetTextureInfo(context, texture).m_PageCount == 3;
-    valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[2];
+    bool valid = true;
+    for (uint32_t layers = 3; layers <= 4; ++layers)
+    {
+        upload.m_LayerCount = layers;
+        if (layers == 3)
+        {
+            SetTexture(context, texture, upload);
+        }
+        else
+        {
+            UploadCaptureTextureAsync(context, jobs, texture, upload);
+        }
+        const TextureInfo info = GetTextureInfo(context, texture);
+        region.m_LayerCount = layers;
+        uint32_t pixels[4] = {};
+        valid &= info.m_Format == TEXTURE_FORMAT_RGBA && info.m_PageCount == layers;
+        valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+        valid &= !memcmp(pixels, data, layers * sizeof(data[0]));
+    }
 
-    upload.m_LayerCount = 4;
-    UploadCaptureTextureAsync(context, jobs, texture, upload);
-
-    valid &= GetTextureInfo(context, texture).m_PageCount == 4;
     if (valid)
     {
         upload.m_SubUpdate = 1;
         upload.m_Slice = 2;
         upload.m_LayerCount = 1;
         SetTexture(context, texture, upload);
+        region.m_LayerCount = 1;
+        region.m_Slice = 2;
+        uint32_t pixel = 0;
         valid &= GetTextureInfo(context, texture).m_PageCount == 4;
         valid &= ReadTexture(context, texture, region, &pixel, sizeof(pixel)) == RESULT_OK && pixel == data[0];
         region.m_Slice = 3;
@@ -2124,7 +2144,8 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
             valid &= CheckGLDepthStencilInfo(context);
         }
 
-        if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN) && IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
+        if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_VULKAN || family == ADAPTER_FAMILY_METAL) &&
+            IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
         {
             valid &= CheckArrayUploadReadback(context, jobs);
         }

@@ -5500,10 +5500,12 @@ namespace dmGraphics
 
         if (!params.m_SubUpdate && params.m_MipMap == 0)
         {
-            // RGB uploads expand to RGBA. Reuse compatible storage to keep the other mip levels.
+            // RGB uploads expand to RGBA. Reuse compatible storage only if it can hold all layers.
+            const bool is_array = texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY || texture->m_Base.m_Type == TEXTURE_TYPE_TEXTURE_2D_ARRAY;
             if ((texture->m_Texture && texture->m_Texture->pixelFormat() != GetMetalPixelFormat(params.m_Format)) ||
                 texture->m_Base.m_Width != params.m_Width ||
                 texture->m_Base.m_Height != params.m_Height ||
+                (is_array && params.m_LayerCount > texture->m_LayerCount) ||
                 (IsTextureType3D(texture->m_Base.m_Type) && (texture->m_Base.m_Depth != params.m_Depth)))
             {
                 DestroyResourceDeferred(context, texture);
