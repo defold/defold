@@ -1250,7 +1250,7 @@
       :get (attachment/nodes-by-type-getter CollisionGroupNode))
     (resource-node/register-ddf-resource-type workspace
       :ext ["tilesource" "tileset"]
-      :potential-dependencies {:dependency (set image/sdr-exts)}
+      :potential-dependencies {:dependency image/sdr-exts-set}
       :label (localization/message "resource.type.tilesource")
       :build-ext "t.texturesetc"
       :node-type TileSourceNode

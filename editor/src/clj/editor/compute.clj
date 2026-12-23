@@ -144,6 +144,7 @@
   (resource-node/register-ddf-resource-type workspace
     :ext "compute"
     :potential-dependencies {:dependency (into #{"cp"} image/texture-exts)}
+    :editor-resource-field-value-paths #{}
     :label (localization/message "resource.type.compute")
     :node-type ComputeNode
     :ddf-type Compute$ComputeDesc

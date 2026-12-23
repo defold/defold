@@ -508,7 +508,10 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "mesh"
-    :potential-dependencies {:dependency (into #{"material" "buffer"} image/texture-exts)}
+    :potential-dependencies {:dependency (into #{"material" "buffer"} image/texture-exts)
+                             :editor-dependency (into #{"material"} image/texture-exts)}
+    ;; The vertex BufferNode is able to supply streams directly from its shell.
+    :editor-resource-field-value-paths #{[:material] [:textures :*]}
     :label (localization/message "resource.type.mesh")
     :node-type MeshNode
     :ddf-type MeshProto$MeshDesc

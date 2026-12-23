@@ -266,9 +266,11 @@ ordinary paths."
                         returning a map of proj-paths to classification sets.
                         Resolve relative references against owner-resource
                         using :resolve-proj-path-fn from read-opts.
-                        :dependency marks a game dependency and
-                        :editor-dependency marks a dependency of the editor.
-                        Both order resources already selected for loading.
+                        :dependency marks a game dependency.
+                        :editor-dependency requests materialization when
+                        preparing a scene tab. Use both classifications
+                        when the game and editor share a dependency.
+                        Both order resources already selected for reloading.
                         :editor-prerequisite requires the referenced node to
                         load first, even if it would otherwise remain a shell.
                         Each proj-path must have at least one of these

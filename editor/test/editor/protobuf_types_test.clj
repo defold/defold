@@ -28,7 +28,9 @@
             [service.log :as log]
             [support.test-support :refer [with-clean-system]]
             [util.coll :as coll])
-  (:import [com.dynamo.graphics.proto Graphics$TextureProfiles]
+  (:import [com.defold.editor.test TestDdf$ResourceRepeatedMapNested]
+           [com.dynamo.gamesys.proto ModelProto$ModelDesc]
+           [com.dynamo.graphics.proto Graphics$TextureProfiles]
            [javafx.css PseudoClass]
            [javafx.scene Node]
            [javafx.scene.control Label ListView ScrollPane]
@@ -276,52 +278,67 @@
    "/test2.animationset" []
    "/test2.gui" ["/test.material"]})
 
+(def ^:private embedded-component-editor-dependencies
+  ["/test.tilemap"
+   "/test.font"
+   "/test.material"
+   "/test.gltf"
+   "/builtins/materials/model.material"
+   "/test.atlas"
+   "/builtins/materials/sprite.material"])
+
 (def ^:private expected-editor-dependencies
-  {"/test.animationset" []
-   "/test.atlas" []
+  {"/test.animationset" (expected-dependencies "/test.animationset")
+   "/test.atlas" (expected-dependencies "/test.atlas")
    "/test.camera" []
    "/test.collection" []
    "/test.collectionfactory" []
    "/test.collectionproxy" []
-   "/test.collisionobject" []
+   "/test.collisionobject" (expected-dependencies "/test.collisionobject")
    "/test.compute" []
    "/test.cp" []
-   "/test.cubemap" []
+   "/test.cubemap" (expected-dependencies "/test.cubemap")
    "/test.display_profiles" []
    "/test.factory" []
-   "/test.font" ["/builtins/fonts/font-vector.fp"
-                 "/builtins/fonts/font-vector.vp"]
+   "/test.font" (into (expected-dependencies "/test.font")
+                      ["/builtins/fonts/font-vector.fp"
+                       "/builtins/fonts/font-vector.vp"])
    "/test.fp" []
    "/test.gamepads" []
    "/test.gltf" ["/test.gltf/materials/default_0.material"]
    "/test.gltf/meshes/Cube.001_0" ["/test.gltf"]
-   "/test.gltf/materials/default_0.material" []
-   "/test.go" []
-   "/test.gui" ["/builtins/fonts/default.font"]
+   "/test.gltf/materials/default_0.material" (expected-dependencies "/test.gltf/materials/default_0.material")
+   "/test.go" (expected-dependencies "/test.go")
+   "/test.gui" ["/builtins/fonts/default.font"
+                "/test.atlas"
+                "/test.particlefx"
+                "/test.material"
+                "/test.font"]
    "/test.gui_script" []
    "/test.input_binding" []
    "/test.json" []
-   "/test.label" []
+   "/test.label" (expected-dependencies "/test.label")
    "/test.lua" []
-   "/test.material" []
-   "/test.model" []
-   "/test.particlefx" []
+   "/test.material" (expected-dependencies "/test.material")
+   "/test.model" (expected-dependencies "/test.model")
+   "/test.particlefx" (expected-dependencies "/test.particlefx")
    "/test.render" []
    "/test.render_script" []
    "/test.script" []
    "/test.sound" []
-   "/test.sprite" []
+   "/test.sprite" (expected-dependencies "/test.sprite")
    "/test.texture_profiles" []
-   "/test.tilemap" []
-   "/test.tilesource" []
+   "/test.tilemap" (expected-dependencies "/test.tilemap")
+   "/test.tilesource" (expected-dependencies "/test.tilesource")
    "/test.vp" []
    "/test.wav" []
    "/test2.animationset" []
    "/test2.go" []
-   "/test2.gui" ["/builtins/fonts/default.font"]
-   "/test_embedded_components.go" []
-   "/test_embedded_gos.collection" []
-   "/test_embedded_gos_referenced_components.collection" []})
+   "/test2.gui" ["/builtins/fonts/default.font"
+                 "/test.material"]
+   "/test_embedded_components.go" embedded-component-editor-dependencies
+   "/test_embedded_gos.collection" embedded-component-editor-dependencies
+   "/test_embedded_gos_referenced_components.collection" (expected-dependencies "/test.go")})
 
 (defn fallback-dependencies-fn [resource-type]
   (when (#{"cp"
@@ -337,6 +354,64 @@
            "wav"}
          (:ext resource-type))
     (constantly {})))
+
+;; A game-only field must not overwrite an editor dependency on the same file,
+;; regardless of the order in which the Protobuf scanner visits the fields.
+(deftest shared-ddf-resource-fields-test
+  (with-clean-system
+    (let [workspace (test-util/setup-workspace! project-path)
+          read-opts (workspace/make-read-opts (g/now) workspace)
+          owner (workspace/find-resource workspace "/test.model")
+
+          model-desc
+          {:mesh "/test.gltf"
+           :animations "/test.gltf"
+           :skeleton "/other.gltf"}]
+      (doseq [editor-path [[:mesh] [:animations]]]
+        (let [dependencies-fn
+              (resource-node/make-ddf-dependencies-fn
+                ModelProto$ModelDesc :editor-resource-field-value-paths #{editor-path})]
+          (is (= {"/test.gltf" #{:dependency :editor-dependency}
+                  "/other.gltf" #{:dependency}}
+                 (dependencies-fn read-opts owner model-desc))))))))
+
+;; Selecting a nested resource must leave its siblings game-only. Wildcards
+;; cover every entry, while literal indices and map keys select one entry.
+(deftest editor-resource-field-value-paths-test
+  (with-clean-system
+    (let [workspace (test-util/setup-workspace! project-path)
+          read-opts (workspace/make-read-opts (g/now) workspace)
+          owner (workspace/find-resource workspace "/test.model")
+
+          model-dependencies
+          (resource-node/make-ddf-dependencies-fn
+            ModelProto$ModelDesc
+            :editor-resource-field-value-paths
+            #{[:materials :* :material] [:materials 1 :textures :* :texture]})
+
+          model-desc
+          {:materials [{:material "/a.material" :textures [{:texture "/a.png"}]}
+                       {:material "/b.material" :textures [{:texture "/b.png"}]}]}
+
+          map-dependencies
+          (resource-node/make-ddf-dependencies-fn
+            TestDdf$ResourceRepeatedMapNested
+            :editor-resource-field-value-paths
+            #{[:repeateds :* :images 0] [:repeateds "b" :images 1]})
+
+          map-desc
+          {:repeateds {"a" {:images ["/a0.png" "/a1.png"]}
+                       "b" {:images ["/b0.png" "/b1.png"]}}}]
+      (is (= {"/a.material" #{:dependency :editor-dependency}
+              "/b.material" #{:dependency :editor-dependency}
+              "/a.png" #{:dependency}
+              "/b.png" #{:dependency :editor-dependency}}
+             (model-dependencies read-opts owner model-desc)))
+      (is (= {"/a0.png" #{:dependency :editor-dependency}
+              "/a1.png" #{:dependency}
+              "/b0.png" #{:dependency :editor-dependency}
+              "/b1.png" #{:dependency :editor-dependency}}
+             (map-dependencies read-opts owner map-desc))))))
 
 ;; Resource types report ordinary and editor dependencies together, preserving
 ;; both classifications when the same proj-path occurs in both groups.

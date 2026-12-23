@@ -129,6 +129,7 @@
   (resource-node/register-ddf-resource-type workspace
     :ext "collectionproxy"
     :potential-dependencies {:dependency #{"collection"}}
+    :editor-resource-field-value-paths #{}
     :node-type CollectionProxyNode
     :ddf-type CollectionProxy$CollectionProxyDesc
     :load-fn load-collection-proxy

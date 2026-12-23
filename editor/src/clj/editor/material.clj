@@ -717,7 +717,9 @@
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "material"
-    :potential-dependencies {:dependency (into #{"vp" "fp"} image/texture-exts)}
+    :potential-dependencies {:dependency (into #{"vp" "fp"} image/texture-exts)
+                             :editor-dependency #{"vp" "fp"}}
+    :editor-resource-field-value-paths #{[:vertex-program] [:fragment-program]}
     :label (localization/message "resource.type.material")
     :node-type MaterialNode
     :ddf-type Material$MaterialDesc

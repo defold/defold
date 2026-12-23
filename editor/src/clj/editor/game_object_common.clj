@@ -180,12 +180,22 @@
               {:embedded-component-id id}
               error)))))))
 
-(defonce ^:private default-game-object-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$PrototypeDesc))
+(def ^:private default-game-object-dependencies-fn
+  ;; The Outline reads :node-outline from each referenced component when the
+  ;; scene tab opens. A collection proxy has no :scene, but leaving the proxy
+  ;; unloaded would force the UI thread to materialize it for the Outline.
+  ;; The proxy only needs a link to its target collection, so its own scanner
+  ;; can leave that collection unloaded. Resources referenced by property
+  ;; overrides are also game-only dependencies, added separately below.
+  (resource-node/make-ddf-dependencies-fn
+    GameObject$PrototypeDesc
+    :editor-resource-field-value-paths #{[:components :* :component]}))
 
 (def potential-dependencies
   {:dependency (conj script-compilation/resource-property-exts
                      :overridable-component
                      :non-overridable-component)
+   :editor-dependency #{:overridable-component :non-overridable-component}
    :editor-prerequisite #{:overridable-component :component-with-reference-hook}})
 
 (defn game-object-dependencies-fn [read-opts owner-resource prototype-desc]

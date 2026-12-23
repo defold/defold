@@ -54,19 +54,33 @@ The resource type's `:dependencies-fn` takes `read-opts`, the owning resource an
 
 The default Protobuf scanner finds dependencies in fields tagged `[(resource) = true]`. Scanners for resources with embedded content merge the classifications for each `proj-path`.
 
-The editor uses both game dependencies (`:dependency`) and editor dependencies (`:editor-dependency`) to order resources already selected for loading. For example, the default font is an `:editor-dependency` to every `.gui` resource, since it is assigned to newly created Text objects. Resource types can also register a vector of fixed `proj-paths` in `:editor-dependencies`.
+Mark game references with `:dependency`. Add `:editor-dependency` when the editor needs to materialize the referenced resource to prepare the scene or its outline. For example, a sprite needs its material in both the game and the editor. A game object needs its collection proxy for the outline, but the proxy only needs a link to the target collection. The proxy reports the collection as `#{:dependency}`. A mesh can read vertex streams directly from a buffer shell, so the buffer also only needs `:dependency`.
+
+Editor dependencies can also exist independently of game dependencies. The default font is an `:editor-dependency` of every `.gui` resource because the editor assigns it to newly created Text objects. Resource types can register a vector of fixed `proj-paths` in `:editor-dependencies`.
 
 An `:editor-prerequisite` must load before its consumer, even if it would otherwise remain a shell. This classification is independent of the other two. For example, `/game.project` needs the metadata from `.properties` files to load, so it classifies them as `#{:editor-prerequisite}`.
+
+Scene tab preparation follows `:editor-dependency` and `:editor-prerequisite` references and materializes the reachable shells in dependency order. This includes resources without a `:scene` output, such as shader programs. Build preparation follows all classifications and retains its `:build-targets` output filter. Both paths also check graph connections for required outputs after materialization. Resource sync uses both game and editor dependencies to order resources already selected for reloading.
 
 Batch reads store the map in `:dependency-classifications` on the `node-load-info`. The cached `:dependency-classifications` output on a `ResourceNode` uses its current `save-value` or reads the `source-value` of an unloaded node without materializing it. The `editor.dependency-classifications` namespace provides helpers for working with these maps.
 
 When registering a resource type, declare the kinds of references its `:dependencies-fn` or custom `:dependency-classifications` output can report. The editor uses the file extensions listed among the `:potential-dependencies` to find possible direct and transitive referencers before reading any files. An undeclared reference can therefore be missed when moving files or pushing down overrides.
 
-For example, a sprite can reference a material, an atlas or a legacy tile set.
+By default, `resource-node/register-ddf-resource-type` reports every Protobuf resource field as both a game and an editor dependency. It also copies the potential game dependency extensions into the editor declaration. For example, a sprite only needs to declare its potential game dependencies.
 
 ```clojure
 :potential-dependencies {:dependency #{:atlas "material" "tileset"}}
 ```
+
+To limit which references the editor materializes, supply `:editor-resource-field-value-paths` and declare the corresponding editor extensions separately. For example, a mesh needs its material and textures in the editor and can leave its vertex buffer unloaded.
+
+```clojure
+:potential-dependencies {:dependency (into #{"material" "buffer"} image/texture-exts)
+                         :editor-dependency (into #{"material"} image/texture-exts)}
+:editor-resource-field-value-paths #{[:material] [:textures :*]}
+```
+
+Each vector is a full path from `protobuf/resource-field-value-paths`. A literal index or map key selects one entry. Use `:*` for any index or key at that position. For example, `[:fonts :* :font]` selects the font in each GUI font entry. Use `#{}` to keep every Protobuf reference game-only, as in a collection proxy. A custom scanner can pass the same option to `resource-node/make-ddf-dependencies-fn` and must declare its own potential dependencies.
 
 Strings are lowercase source file extensions without the leading dot. A keyword such as `:atlas` expands to all extensions registered for that resource kind in the current workspace, including plugin extensions such as `"tpatlas"`.
 

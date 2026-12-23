@@ -33,7 +33,10 @@
   (when (task-cancelled?)
     (throw (ex-info "Resource load process cancelled." {:ex-type :task-cancelled}))))
 
-(defn- read-resource-nodes! [project root-proj-paths required-endpoints resource-output-label render-load-progress! {:keys [basis-ref] :as evaluation-context}]
+(defn- read-resource-nodes!
+  [project root-proj-paths required-endpoints render-load-progress! {:keys [basis-ref] :as evaluation-context}
+   {:keys [selected-classifications resource-output-label]
+    :or {selected-classifications dependency-classifications/all}}]
   (let [workspace (project/workspace project evaluation-context)
         nodes-by-resource-path (g/tx-cached-node-value! project :nodes-by-resource-path evaluation-context :tx-cache/reuse)
 
@@ -59,7 +62,7 @@
                       (not (:allow-unloaded-use resource-type)))
               (let [referenced-proj-paths
                     (resource-node/referenced-proj-paths
-                      dependency-classifications/all node-id resource evaluation-context)]
+                      selected-classifications node-id resource evaluation-context)]
                 (coll/into-> referenced-proj-paths []
                   (keep nodes-by-resource-path))))))
 
@@ -120,6 +123,11 @@
   built resource does not reference them. Pass an empty collection when only
   the resource paths and their dependencies need to be prepared.
 
+  :selected-classifications controls which serialized references to follow
+  during discovery. By default, follow all classifications. Scene tabs
+  follow editor dependencies and prerequisites, leaving game-only branches
+  unread unless another reference or a required endpoint needs them.
+
   When :resource-output-label is supplied, preload serialized dependencies
   that need to materialize to produce that output. Required endpoints also
   follow connections installed during loading, including connections to other
@@ -127,7 +135,7 @@
 
   Run on a background thread; commits are handed off to the UI thread.
   The caller owns progress completion, allowing further preparation phases."
-  [project root-proj-paths required-endpoints render-load-progress! task-cancelled? & {:keys [resource-output-label]}]
+  [project root-proj-paths required-endpoints render-load-progress! task-cancelled? & {:as options}]
   (let [loading-message (localization/message "progress.loading")
 
         report-progress!
@@ -143,7 +151,7 @@
              (doseq [label [:settings :display-profiles :texture-profiles :use-font-layout :use-rich-text]]
                (g/node-value project label evaluation-context))
              ;; Commit these source values for reuse during materialization.
-             (read-resource-nodes! project root-proj-paths required-endpoints resource-output-label report-progress! evaluation-context))
+             (read-resource-nodes! project root-proj-paths required-endpoints report-progress! evaluation-context options))
 
            completed-count 0]
       (let [completed-count
@@ -165,8 +173,12 @@
   result. Cancelling the load process discards unfinished evaluation, while
   resources already materialized remain available for subsequent requests."
   [project resource-node proj-path evaluated-output-label render-progress! task-cancelled?]
-  (load-resources! project [proj-path] [(g/endpoint resource-node evaluated-output-label)]
-                   render-progress! task-cancelled? :resource-output-label evaluated-output-label)
+  (load-resources!
+    project [proj-path] [(g/endpoint resource-node evaluated-output-label)]
+    render-progress! task-cancelled?
+    (if (= :scene evaluated-output-label)
+      {:selected-classifications #{:editor-dependency :editor-prerequisite}}
+      {:resource-output-label evaluated-output-label}))
   (g/with-evaluation-context [evaluation-context (g/make-evaluation-context)]
     (let [message (localization/message "progress.working")
           steps (volatile! [])

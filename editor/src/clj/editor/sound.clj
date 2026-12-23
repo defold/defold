@@ -237,6 +237,7 @@
     (resource-node/register-ddf-resource-type workspace
       :ext "sound"
       :potential-dependencies {:dependency supported-audio-formats}
+      :editor-resource-field-value-paths #{}
       :node-type SoundNode
       :ddf-type Sound$SoundDesc
       :load-fn load-sound

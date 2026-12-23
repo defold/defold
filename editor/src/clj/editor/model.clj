@@ -962,7 +962,8 @@
                                                :sampler (.intern (str "tex" i))
                                                :texture tex-name)))))]))))
 
-(def ^:private default-model-dependencies-fn (resource-node/make-ddf-dependencies-fn ModelProto$ModelDesc))
+(def ^:private default-model-dependencies-fn
+  (resource-node/make-ddf-dependencies-fn ModelProto$ModelDesc))
 
 (defn- model-dependencies [read-opts owner-resource model-desc]
   ;; Mesh selection evaluates the imported scene. Migration checks resolve
@@ -983,10 +984,15 @@
       :editor-prerequisite
       prerequisite-proj-paths)))
 
+(def ^:private model-dependency-exts
+  (into (set model-scene/animation-file-types)
+        (conj image/texture-exts "material")))
+
 (defn register-resource-types [workspace]
   (resource-node/register-ddf-resource-type workspace
     :ext "model"
-    :potential-dependencies {:dependency (into (set model-scene/animation-file-types) (conj image/texture-exts "material"))
+    :potential-dependencies {:dependency model-dependency-exts
+                             :editor-dependency model-dependency-exts
                              :editor-prerequisite (into #{"material" "project"} model-scene/model-file-types)}
     :label (localization/message "resource.type.model")
     :node-type ModelNode

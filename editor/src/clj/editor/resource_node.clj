@@ -261,14 +261,60 @@
   ([resource-node-id evaluation-context]
    (g/valid-node-value resource-node-id :dirty evaluation-context)))
 
-(defn- make-ddf-dependencies-fn-raw [^Class pb-class]
-  {:pre [(protobuf/pb-class? pb-class)]}
+(defn- resource-field-value-path-pattern? [pb-class field-value-path-pattern]
+  ;; Check paths at registration time so a misspelled field or missing list
+  ;; index cannot silently keep a dependency out of scene preparation.
+  (and (vector? field-value-path-pattern)
+       (loop [pb-class pb-class
+              field-value-path-pattern field-value-path-pattern]
+         (when-let [{:keys [field-kind value-class value-type-kw] :as field-info}
+                    (get (protobuf/field-infos pb-class) (first field-value-path-pattern))]
+           (let [selector (get field-value-path-pattern 1)
+
+                 step
+                 (case field-kind
+                   :pb-field-kind/list (when (or (= :* selector) (nat-int? selector)) 2)
+                   :pb-field-kind/map (when (some? selector) 2)
+                   1)]
+             (and step
+                  (if (= step (count field-value-path-pattern))
+                    (protobuf/resource-field? field-info)
+                    (and (= :message value-type-kw)
+                         (recur value-class (subvec field-value-path-pattern step))))))))))
+
+(defn- matches-field-value-path? [field-value-path field-value-path-pattern]
+  (let [field-value-path-pattern-length (count field-value-path-pattern)]
+    (and (= field-value-path-pattern-length
+            (count field-value-path))
+         (loop [index 0]
+           (or (= index field-value-path-pattern-length)
+               (let [element (field-value-path-pattern index)]
+                 (and (or (= :* element)
+                          (= element (field-value-path index)))
+                      (recur (inc index)))))))))
+
+(defn- make-ddf-dependencies-fn-raw
+  [^Class pb-class & {:keys [editor-resource-field-value-paths]}]
+  {:pre [(protobuf/pb-class? pb-class)
+         (or (nil? editor-resource-field-value-paths)
+             (and (set? editor-resource-field-value-paths)
+                  (coll/every? #(resource-field-value-path-pattern? pb-class %)
+                               editor-resource-field-value-paths)))]}
   (fn ddf-dependencies-fn [{:keys [resolve-proj-path-fn]} owner-resource pb-map]
     {:pre [(map? pb-map)]} ; pb-class instance in map format.
-    (coll/into-> (protobuf/resource-field-value-paths pb-class pb-map) {}
-      (map second) ; => seq of proj-path-or-relative-path
-      (remove coll/empty?)
-      (coll/pair-map-by #(resolve-proj-path-fn owner-resource %) (constantly #{:dependency})))))
+    (coll/reduce-> (protobuf/resource-field-value-paths pb-class pb-map) {}
+      (remove (comp coll/empty? second))
+      (fn [result [field-path path]]
+        (let [proj-path (resolve-proj-path-fn owner-resource path)
+
+              classifications
+              (if (or (nil? editor-resource-field-value-paths)
+                      (coll/any? #(matches-field-value-path? field-path %)
+                                 editor-resource-field-value-paths))
+                #{:dependency :editor-dependency}
+                #{:dependency})]
+          ;; The same resource may occur in fields with different uses.
+          (update result proj-path coll/merge classifications))))))
 
 (def make-ddf-dependencies-fn (fn/memoize make-ddf-dependencies-fn-raw))
 
@@ -456,10 +502,19 @@
   resource, or nil for a template without an owner. The same read-opts map is
   passed to :read-fn and :sanitize-fn. See workspace/make-read-opts for details.
 
-  By default, :dependencies-fn reports resource fields as dependencies. A custom
-  scanner can use make-ddf-dependencies-fn to include these references."
-  [workspace & {:keys [ddf-type read-defaults dependencies-fn sanitize-fn search-fn pb-encode-fn built-pb-class] :as args}]
+  The default scanner reports all resource fields as both :dependency and
+  :editor-dependency and copies the potential game dependency extensions.
+  To limit editor dependencies, supply :editor-resource-field-value-paths
+  as a set of full paths from protobuf/resource-field-value-paths. Use :*
+  for any list index or map key, e.g. #{[:material] [:textures :*]}.
+  An empty set leaves all fields game-only. When selecting paths, declare
+  the corresponding editor extensions in :potential-dependencies.
+  A custom scanner can pass the same option to make-ddf-dependencies-fn."
+  [workspace & {:keys [ddf-type read-defaults dependencies-fn editor-resource-field-value-paths
+                       sanitize-fn search-fn pb-encode-fn built-pb-class]
+                :as args}]
   {:pre [(protobuf/pb-class? ddf-type)
+         (not (and dependencies-fn editor-resource-field-value-paths))
          (or (nil? built-pb-class) (protobuf/pb-class? built-pb-class))]}
   (let [read-defaults (boolean read-defaults)
         read-raw-fn (if read-defaults
@@ -475,10 +530,25 @@
         write-fn (cond-> (partial protobuf/map->str ddf-type)
                    (some? pb-encode-fn) (comp pb-encode-fn))
         search-fn (or search-fn default-ddf-resource-search-fn)
-        dependencies-fn (or dependencies-fn (make-ddf-dependencies-fn ddf-type))
+
+        default-editor-dependency-exts
+        (when-not (or dependencies-fn editor-resource-field-value-paths)
+          (get-in args [:potential-dependencies :dependency]))
+
+        dependencies-fn
+        (or dependencies-fn
+            (make-ddf-dependencies-fn
+              ddf-type :editor-resource-field-value-paths editor-resource-field-value-paths))
+
         built-pb-class (or built-pb-class ddf-type)
         args (-> args
-                 (dissoc :read-defaults :pb-encode-fn)
+                 (dissoc :editor-resource-field-value-paths
+                         :pb-encode-fn
+                         :read-defaults)
+                 (cond-> default-editor-dependency-exts
+                   (update-in [:potential-dependencies :editor-dependency]
+                              coll/into-set
+                              default-editor-dependency-exts))
                  (assoc :textual? true
                         :dependencies-fn dependencies-fn
                         :read-fn read-fn

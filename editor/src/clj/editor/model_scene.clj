@@ -1429,7 +1429,7 @@
   (let [source-path (resource/path source-resource)
 
         external-buffer-proj-paths
-        (coll/into-> external-buffer-uris :eduction
+        (coll/into-> external-buffer-uris []
           (keep #(gltf/uri->proj-path source-path %)))
 
         external-image-proj-paths
@@ -1442,6 +1442,7 @@
           (map resource/proj-path))]
     (-> {}
         (dependency-classifications/add :dependency external-buffer-proj-paths)
+        (dependency-classifications/add :editor-dependency external-buffer-proj-paths)
         (dependency-classifications/add :editor-dependency external-image-proj-paths)
         (dependency-classifications/add :editor-dependency preview-proj-paths))))
 
@@ -1465,7 +1466,7 @@
 
 (def ^:private model-resource-type-base-args
   {:potential-dependencies {:dependency #{"bin"}
-                            :editor-dependency (into #{"material" "ktx2"} image/exts)}
+                            :editor-dependency (into #{"bin" "material" "ktx2"} image/exts)}
    :dependencies-fn model-scene-dependencies
    :icon mesh-icon
    :icon-class :design

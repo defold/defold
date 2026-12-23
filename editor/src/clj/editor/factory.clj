@@ -153,6 +153,7 @@
       :textual? true
       :ext "factory"
       :potential-dependencies {:dependency #{"go"}}
+      :editor-resource-field-value-paths #{}
       :node-type FactoryNode
       :ddf-type GameSystem$FactoryDesc
       :load-fn (partial load-factory :game-object)
@@ -168,6 +169,7 @@
       :textual? true
       :ext "collectionfactory"
       :potential-dependencies {:dependency #{"collection"}}
+      :editor-resource-field-value-paths #{}
       :node-type FactoryNode
       :ddf-type GameSystem$CollectionFactoryDesc
       :load-fn (partial load-factory :collection)

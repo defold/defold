@@ -664,12 +664,12 @@
           digest (g/node-value node-id :disk-sha256)]
       (is (= (resource/resource->sha256-hex (resource-node/resource node-id)) digest))
       (is (= {:font-source-size 16 :texture-file-name "texture.png"} (g/node-value node-id :source-value)))
-      (is (= {"/texture.png" #{:dependency}} (g/node-value node-id :dependency-classifications)))
+      (is (= {"/texture.png" #{:dependency :editor-dependency}} (g/node-value node-id :dependency-classifications)))
       (is (g/shell-node? (g/node-by-id node-id)))
       (is (= 16 (g/node-value node-id :font-source-size)))
       (is (not (g/shell-node? (g/node-by-id node-id))))
       (g/invalidate-outputs! [(g/endpoint node-id :dependency-classifications)])
-      (is (= {"/texture.png" #{:dependency}} (g/node-value node-id :dependency-classifications)))
+      (is (= {"/texture.png" #{:dependency :editor-dependency}} (g/node-value node-id :dependency-classifications)))
       (testing "We don't have the unneeded source-value, only the disk-sha256."
         (is (= (coll/pair nil digest)
                (g/raw-property-value (g/now) node-id :source-value+disk-sha256)))))
@@ -692,7 +692,7 @@
               font-resource (resource-node/resource node-id)
 
               expected-classifications
-              {(str directory "/white.png") #{:dependency}}
+              {(str directory "/white.png") #{:dependency :editor-dependency}}
 
               load-info
               (project/read-node-load-info read-opts node-id font-resource)]
@@ -708,7 +708,7 @@
           other-texture
           (workspace/find-resource workspace other-texture-proj-path)]
       (prop! node-id :texture other-texture)
-      (is (= {other-texture-proj-path #{:dependency}}
+      (is (= {other-texture-proj-path #{:dependency :editor-dependency}}
              (g/node-value node-id :dependency-classifications)))
       (prop! node-id :texture nil)
       (is (= {} (g/node-value node-id :dependency-classifications))))))

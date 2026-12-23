@@ -188,6 +188,7 @@
   (resource-node/register-ddf-resource-type workspace
     :ext "render"
     :potential-dependencies {:dependency #{"render_script" "material" "render_target" "compute"}}
+    :editor-resource-field-value-paths #{}
     :node-type RenderNode
     :ddf-type Render$RenderPrototypeDesc
     :load-fn load-render

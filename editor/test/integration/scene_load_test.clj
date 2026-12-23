@@ -18,6 +18,7 @@
             [clojure.test :refer [deftest is]]
             [dynamo.graph :as g]
             [editor.app-view :as app-view]
+            [editor.build :as build]
             [editor.defold-project :as project]
             [editor.dependency-classifications :as dependency-classifications]
             [editor.editor-tab :as editor-tab]
@@ -87,6 +88,7 @@
                       :ext "pendingscene"
                       :node-type ControlledSceneResource
                       :view-types [:scene]
+                      :potential-dependencies {:editor-dependency #{"pendingscene"}}
                       :textual? true
                       :auto-connect-save-data? false
 
@@ -101,7 +103,7 @@
                       (fn scene-dependencies [_read-opts _resource source-value]
                         (dependency-classifications/add
                           {}
-                          :dependency
+                          :editor-dependency
                           (:dependencies source-value)))
 
                       :load-fn
@@ -486,6 +488,68 @@
           (ui/run-now
             (is (resource-node/loaded? resource-node))
             (is (= {:value 42} (g/node-value resource-node :resource-info)))))))))
+
+;; A sprite embedded in a game object needs its shaders before the game object
+;; caches its save value. Loading them in a later pass invalidates that value.
+(deftest scene-prepares-embedded-sprite-dependencies-in-order-test
+  (test-util/with-temp-project-content
+    {"/main.collection" {:name "main" :instances [{:id "actor" :prototype "/actor.go"}]}
+     "/actor.go" {:embedded-components [{:id "sprite"
+                                         :type "sprite"
+                                         :data {:tile-set "/sprite.atlas" :default-animation "particle_blob"}}]}
+     "/sprite.atlas" {:images [{:image "/builtins/graphics/particle_blob.png"}]}}
+    (let [nodes (g/node-value project :nodes-by-resource-path)
+          reports (atom [])]
+      (resource-loading/load-and-evaluate-resource!
+        project (nodes "/main.collection") "/main.collection" :scene
+        #(swap! reports conj %) (constantly false))
+      (let [positions (coll/pair-map-by progress/message :pos @reports)
+
+            load-position
+            (fn load-position [proj-path]
+              (let [message
+                    (localization/message "progress.loading-resource" {"resource" proj-path})]
+                (get positions message -1)))
+
+            material-position
+            (load-position "/builtins/materials/sprite.material")
+
+            actor-position (load-position "/actor.go")]
+        (is (< -1 (load-position "/builtins/materials/sprite.vp") material-position))
+        (is (< -1 (load-position "/builtins/materials/sprite.fp") material-position))
+        (is (< material-position actor-position (load-position "/main.collection")))
+        (is (< -1 (load-position "/builtins/graphics/particle_blob.png") (load-position "/sprite.atlas") actor-position))
+        (doseq [label [:save-value :save-data]]
+          (is (contains? (g/cache) (g/endpoint (nodes "/actor.go") label))))))))
+
+;; The outline needs the proxy and factory components. Their targets and script
+;; resource properties should stay unread until a build needs them.
+(deftest scene-skips-game-only-dependencies-test
+  (test-util/with-temp-project-content
+    {"/main.go" {:components [{:id "proxy" :component "/level.collectionproxy"}
+                              {:id "factory" :component "/spawn.factory"}
+                              {:id "script" :component "/main.script"}]}
+     "/level.collectionproxy" {:collection "/level.collection"}
+     "/level.collection" {:name "level"}
+     "/spawn.factory" {:prototype "/spawn.go"}
+     "/spawn.go" {}
+     "/main.script" "go.property(\"atlas\", resource.atlas(\"/unused.atlas\"))"
+     "/unused.atlas" {:images [{:image "/builtins/graphics/particle_blob.png"}]}}
+    (let [nodes (g/node-value project :nodes-by-resource-path)
+          root (nodes "/main.go")
+          game-only ["/level.collection" "/spawn.go" "/unused.atlas"]]
+      (resource-loading/load-and-evaluate-resource!
+        project root "/main.go" :scene progress/null-render-progress! (constantly false))
+      (doseq [proj-path ["/level.collectionproxy" "/spawn.factory" "/main.script"]]
+        (is (resource-node/loaded? (nodes proj-path)) proj-path))
+      (is (not (g/error? (g/node-value root :node-outline))))
+      (doseq [proj-path game-only
+              :let [node-id (nodes proj-path)]]
+        (is (g/shell-node? (g/node-by-id node-id)) proj-path)
+        (is (nil? (resource-node/cached-disk-sha256 (g/now) node-id)) proj-path))
+      (build/load-build-resources! project ["/main.go"] progress/null-render-progress! (constantly false))
+      (doseq [proj-path game-only]
+        (is (resource-node/loaded? (nodes proj-path)) proj-path)))))
 
 ;; Dependencies are materialized before scene evaluation begins, and selection
 ;; requested by a later open is deferred until the pending scene is ready.

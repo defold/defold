@@ -4745,7 +4745,18 @@
        (coll/any? is-font-pb-field-index?
                   (:overridden-fields node-desc))))
 
-(defonce ^:private default-gui-scene-dependencies-fn (resource-node/make-ddf-dependencies-fn Gui$SceneDesc))
+(def ^:private default-gui-scene-dependencies-fn
+  ;; Templates are prerequisites. The GUI script only supplies a resource
+  ;; reference and build targets.
+  (resource-node/make-ddf-dependencies-fn
+    Gui$SceneDesc
+    :editor-resource-field-value-paths
+    #{[:fonts :* :font]
+      [:material]
+      [:materials :* :material]
+      [:particlefxs :* :particlefx]
+      [:resources :* :path]
+      [:textures :* :texture]}))
 
 (defn gui-scene-dependencies [read-opts owner-resource scene-desc]
   {:pre [(map? scene-desc)]} ; Gui$SceneDesc in map format.
@@ -4781,8 +4792,8 @@
           :ddf-type (:pb-class def)
           ;; Older GUI scenes can refer directly to images and .tileset files.
           :potential-dependencies
-          {:dependency (into #{:atlas "font" "gui" "gui_script" "material" "particlefx" "tileset"} image/sdr-exts)
-           :editor-dependency #{"font"}
+          {:dependency (conj image/sdr-exts-set :atlas "font" "gui" "gui_script" "material" "particlefx" "tileset")
+           :editor-dependency (conj image/sdr-exts-set :atlas "font" "material" "particlefx" "tileset")
            :editor-prerequisite #{"gui"}}
           :dependencies-fn gui-scene-dependencies
           :load-fn load-gui-scene
@@ -5003,7 +5014,8 @@
         (fn add-resource-kind [resource-type]
           (-> resource-type
               (assoc-in [:gui-resource-kind-registry resource-kind] (assoc info :exts exts))
-              (update-in [:potential-dependencies :dependency] into exts))))
+              (update-in [:potential-dependencies :dependency] into exts)
+              (update-in [:potential-dependencies :editor-dependency] into exts))))
       (attachment/register
         workspace GuiSceneNode (:attachment-property info)
         :add {(:node-type info) (partial g/expand-ec attach-gui-resource-kind-entry-to-gui-scene resource-kind)}

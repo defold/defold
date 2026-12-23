@@ -206,7 +206,11 @@
       (collection-desc->instance-property-descs)
       (instance-property-descs->resources proj-path->resource)))
 
-(defonce ^:private default-collection-dependencies-fn (resource-node/make-ddf-dependencies-fn GameObject$CollectionDesc))
+(def ^:private default-collection-dependencies-fn
+  ;; Referenced game objects and collections are already prerequisites.
+  (resource-node/make-ddf-dependencies-fn
+    GameObject$CollectionDesc
+    :editor-resource-field-value-paths #{}))
 
 (def potential-dependencies
   {:dependency #{"go" "collection"}

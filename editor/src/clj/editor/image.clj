@@ -39,6 +39,7 @@
 (set! *warn-on-reflection* true)
 
 (def sdr-exts ["jpg" "jpeg" "png"])
+(def sdr-exts-set (set sdr-exts))
 (def exts (conj sdr-exts "hdr"))
 (def texture-exts (conj exts "ktx2" "cubemap" "render_target"))
 
@@ -48,7 +49,7 @@
 
 (defn sdr-resource?
   [resource]
-  (coll/any? #{(resource/type-ext resource)} sdr-exts))
+  (contains? sdr-exts-set (resource/type-ext resource)))
 
 (defn hdr-resource?
   [resource]

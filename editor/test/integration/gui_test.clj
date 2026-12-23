@@ -105,10 +105,10 @@
           dependency-classifications
           #(gui-scene-dependency-classifications workspace read-opts %)]
       (is (= {"/builtins/fonts/default.font" #{:editor-dependency}
-              "/builtins/materials/gui.material" #{:dependency}}
+              "/builtins/materials/gui.material" #{:dependency :editor-dependency}}
              (dependency-classifications {})))
       (is (= {"/builtins/fonts/default.font" #{:dependency :editor-dependency}
-              "/builtins/materials/gui.material" #{:dependency}
+              "/builtins/materials/gui.material" #{:dependency :editor-dependency}
               "/template.gui" #{:dependency :editor-prerequisite}}
              (dependency-classifications
                {:nodes [{:type :type-text}

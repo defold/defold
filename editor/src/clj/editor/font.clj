@@ -1428,7 +1428,7 @@
 (defn- bitmap-font-source-dependencies
   [{:keys [resolve-proj-path-fn]} owner-resource {:keys [texture-file-name]}]
   (if texture-file-name
-    {(resolve-proj-path-fn owner-resource texture-file-name) #{:dependency}}
+    {(resolve-proj-path-fn owner-resource texture-file-name) #{:dependency :editor-dependency}}
     {}))
 
 (g/defnode BitmapFontSourceNode
@@ -2158,7 +2158,8 @@
         "id" (rt/->lua (id/gen "style" (g/node-value parent-node-id :style-names evaluation-context))))
       (ext-graph/attachment->set-tx-steps child-node-id rt project evaluation-context)))
 
-(def ^:private default-font-dependencies-fn (resource-node/make-ddf-dependencies-fn Font$FontDesc))
+(def ^:private default-font-dependencies-fn
+  (resource-node/make-ddf-dependencies-fn Font$FontDesc))
 
 (defn- font-dependencies [read-opts owner-resource font-desc]
   ;; Bitmap fonts require the source BitmapFontSourceNode to be materialized
@@ -2170,6 +2171,9 @@
     (cond-> (default-font-dependencies-fn read-opts owner-resource font-desc)
       (= "fnt" (resource/filename->type-ext font-source-proj-path))
       (dependency-classifications/add :editor-prerequisite [font-source-proj-path]))))
+
+(def ^:private font-dependency-exts
+  (into #{"material"} font-file-extensions))
 
 (defn register-resource-types [workspace]
   (into
@@ -2189,7 +2193,8 @@
      (resource-node/register-ddf-resource-type workspace
        :textual? true
        :ext "font"
-       :potential-dependencies {:dependency (into #{"material"} font-file-extensions)
+       :potential-dependencies {:dependency font-dependency-exts
+                                :editor-dependency font-dependency-exts
                                 :editor-prerequisite #{"fnt"}}
        :label font-label
        :node-type FontNode
@@ -2207,7 +2212,8 @@
        :ext "glyph_bank")
      (workspace/register-resource-type workspace
        :ext "fnt"
-       :potential-dependencies {:dependency (set image/sdr-exts)}
+       :potential-dependencies {:dependency image/sdr-exts-set
+                                :editor-dependency image/sdr-exts-set}
        :label font-label
        :node-type BitmapFontSourceNode
        :read-fn read-bitmap-font-source
