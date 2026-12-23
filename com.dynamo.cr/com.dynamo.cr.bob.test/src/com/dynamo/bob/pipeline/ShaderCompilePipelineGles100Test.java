@@ -708,15 +708,95 @@ public class ShaderCompilePipelineGles100Test {
         assertTrue(fragment, fragment.contains("uvec2 size;"));
     }
 
-    // The texture array fallback must not leave a vertex lookup referencing the removed sampler (#14073).
+    // SPIRV-Cross gives vertex lookups an explicit LOD of zero. Route it to the selected page (#14073).
     @Test
-    public void testGles100RejectsUndeclaredVertexSampler() throws Exception {
-        assertRejectedProgram("""
+    public void testGles100VertexTextureArray() throws Exception {
+        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        var options = new IShaderCompiler.CompileOptions();
+        options.maxPageCount = 2;
+        var result = compiler.compile(toShaderDescs("""
                 #version 140
                 in vec4 position;
+                in vec2 texcoord0;
+                out mediump vec4 var_color;
                 uniform sampler2DArray vtex;
-                void main() { gl_Position = position + texture(vtex, position.xyz); }
-                """, COLOR_FRAGMENT, "'vtex' : undeclared identifier");
+                void main() {
+                    var_color = texture(vtex, vec3(texcoord0, 1.0));
+                    gl_Position = position;
+                }
+                """, """
+                #version 140
+                in mediump vec4 var_color;
+                out vec4 color;
+                void main() { color = var_color; }
+                """), "vertexPages.spc", options);
+        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+        var vertex = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
+        String source = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM100, vertex);
+        assertTrue(program.getShadersList().stream().anyMatch(shader -> shader.getShaderType() == vertex
+                && shader.getLanguage() == ShaderDesc.Language.LANGUAGE_GLES_SM100 && shader.getVariantTextureArray()));
+        assertTrue(source, source.matches("(?s).*texture2DArray_vtex\\(\\s*vec3\\(texcoord0, 1.0\\), 0.0\\).*"));
+        assertTrue(source, source.contains("texture2DLod(vtex_0, dm_texture_array_args.st, dm_texture_lod)"));
+        assertTrue(source, source.contains("texture2DLod(vtex_1, dm_texture_array_args.st, dm_texture_lod)"));
+        assertFalse(source, source.contains("texture2DLod(vtex,"));
+        String es300 = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300, vertex);
+        assertTrue(es300, es300.contains("sampler2DArray vtex;"));
+    }
+
+    // Preserve the LOD expression and leave ordinary samplers and fragment lookups alone.
+    @Test
+    public void testGles100VertexTextureArrayExplicitLod() throws Exception {
+        var options = new ShaderCompilePipeline.Options();
+        options.maxPageCount = 2;
+        options.splitTextureSamplers = true;
+        var pipeline = new ShaderCompilePipeline("vertexLod");
+        try {
+            ShaderCompilePipeline.createShaderPipeline(pipeline, toShaderDescs("""
+                    #version 140
+                    in vec4 position;
+                    uniform sampler2DArray pages;
+                    uniform sampler2D other;
+                    void main() {
+                        gl_Position = textureLod(pages, position.xyz, max(position.w, 0.0))
+                                + textureLod(other, position.xy, 1.0);
+                    }
+                    """, """
+                    #version 140
+                    uniform sampler2DArray pages;
+                    out vec4 color;
+                    void main() { color = texture(pages, gl_FragCoord.xyz); }
+                    """), options);
+            var language = ShaderDesc.Language.LANGUAGE_GLES_SM100;
+            var vertex = pipeline.crossCompileTextureArrayVariant(ShaderDesc.ShaderType.SHADER_TYPE_VERTEX, language);
+            assertArrayEquals(new String[] {"pages"}, vertex.arraySamplers);
+            assertTrue(vertex.source, vertex.source.matches(
+                    "(?s).*texture2DArray_pages\\(\\s*position.xyz, max\\(position.w, 0.0\\)\\).*"));
+            assertTrue(vertex.source, vertex.source.contains("texture2DLod(other, position.xy, 1.0)"));
+            var fragment = pipeline.crossCompileTextureArrayVariant(ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, language);
+            assertTrue(fragment.source, fragment.source.contains("texture2D(pages_0,"));
+            assertFalse(fragment.source, fragment.source.contains("texture2DLod("));
+            assertValidGles100Program(vertex.source.getBytes(StandardCharsets.UTF_8),
+                    fragment.source.getBytes(StandardCharsets.UTF_8));
+        } finally {
+            ShaderCompilePipeline.destroyShaderPipeline(pipeline);
+        }
+    }
+
+    // With no pages the generated helper would always sample black, even though the shader compiles.
+    @Test
+    public void testGles100VertexTextureArrayRequiresPages() throws Exception {
+        try {
+            compileWebProgram("""
+                    #version 140
+                    in vec4 position;
+                    uniform sampler2DArray vtex;
+                    void main() { gl_Position = position + texture(vtex, position.xyz); }
+                    """, COLOR_FRAGMENT);
+            throw new AssertionError("Expected Bob to reject a vertex texture array with no pages.");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("max_page_count"));
+            assertTrue(e.getMessage(), e.getMessage().contains("vtex"));
+        }
     }
 
     // Check generated page sampler names against existing uniforms even without a loop (#14074).

@@ -797,8 +797,21 @@ public class ShaderCompilePipeline {
         byte[] original = crossCompileStage(type, language, null, false).data;
         String glsl = new String(original, StandardCharsets.UTF_8);
         if (glsl.contains("sampler2DArray")) {
-            var variant = ShaderUtil.VariantTextureArrayFallback.transform(glsl, options.maxPageCount, language);
-            if (variant != null) return new GlslSource(original, variant.source, variant.arraySamplers);
+            var variant = ShaderUtil.VariantTextureArrayFallback.transform(glsl, options.maxPageCount, language, type);
+            if (variant != null) {
+                // A zero-page helper always returns black. Only check the new LOD
+                // fallback here, since legacy morph shaders allow zero pages.
+                if (language == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && type == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX && options.maxPageCount <= 0) {
+                    for (String sampler : variant.arraySamplers) {
+                        if (ShaderUtil.VariantTextureArrayFallback.usesTexture2DLod(glsl, sampler)) {
+                            throw Gles100CrossCompiler.compileError(getShaderModule(type),
+                                    "Vertex texture array '" + sampler + "' requires a positive max_page_count.");
+                        }
+                    }
+                }
+                return new GlslSource(original, variant.source, variant.arraySamplers);
+            }
         }
         return new GlslSource(original, glsl, new String[0]);
     }
