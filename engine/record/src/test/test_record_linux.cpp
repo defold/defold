@@ -430,9 +430,9 @@ TEST_F(LinuxRecordingTest, ReadbackWidthOverflowFails)
 {
     g_Width = UINT16_MAX + 1u;
     g_Height = 16;
-    dmRecord::StartParams params = Params();
-    dmRecord::Status status;
-    ASSERT_TRUE(dmRecord::Start(&params, &status));
+    dmRecorder::StartParams params = Params();
+    dmRecorder::Status status;
+    ASSERT_TRUE(dmRecorder::Start(&params, &status));
     status = Complete();
     ASSERT_FALSE(status.m_Active);
     ASSERT_STREQ("framebuffer exceeds the recording readback size limit", status.m_Failure);
