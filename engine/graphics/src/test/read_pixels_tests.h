@@ -60,7 +60,7 @@ static bool CheckReadPixelsRegions(dmGraphics::HContext context, uint32_t width,
 }
 
 // Uploading a compatible format to mip 1 must preserve mip 0 and its readback layout.
-static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format, bool declare_mips = true)
+static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::TextureFormat base_format, dmGraphics::TextureFormat mip_format, bool declare_mips)
 {
     using namespace dmGraphics;
     TextureCreationParams creation;
@@ -517,7 +517,7 @@ static void UploadSquareMip(dmGraphics::HContext context, dmGraphics::HTexture t
     upload.m_MipMap = level;
     upload.m_Width = upload.m_Height = size;
     upload.m_Data = pixels;
-    upload.m_DataSize = size * size * sizeof(uint32_t);
+    upload.m_DataSize = dmGraphics::GetTextureFormatDataSize(upload.m_Format, size, size);
     dmGraphics::SetTexture(context, texture, upload);
 }
 
@@ -588,7 +588,7 @@ static bool CheckArrayMipFirst(dmGraphics::HContext context, bool declare_layers
         upload.m_MipMap = level;
         upload.m_Width = upload.m_Height = 2 >> level;
         upload.m_Data = level ? mip : base;
-        upload.m_DataSize = upload.m_Width * upload.m_Height * sizeof(uint32_t);
+        upload.m_DataSize = GetTextureFormatDataSize(upload.m_Format, upload.m_Width, upload.m_Height);
         SetTexture(context, texture, upload);
 
         const TextureInfo info = GetTextureInfo(context, texture);
@@ -786,8 +786,8 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
         valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGB);
         valid &= CheckCubemapFaceStride(context, TEXTURE_FORMAT_RGBA);
     }
-    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA);
-    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB);
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, true);
+    valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA, TEXTURE_FORMAT_RGB, true);
     if (family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES)
     {
         // GL also accepts levels added to an existing native RGB texture.
@@ -803,7 +803,7 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     }
     if (family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
     {
-        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F);
+        valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB16F, TEXTURE_FORMAT_RGBA16F, true);
     }
     valid &= CheckTextureReadback(context);
     valid &= CheckFloatTargetReadback(context);
