@@ -432,9 +432,10 @@ Remotery and HTML5 report whole Kb. The in-game profiler converts these
 values to Mb (1 Mb = 1,024 Kb = 1,048,576 bytes).
 
 The in-game profiler shows **Memory (Mb)** and **Properties** separately.
-Both sections are visible by default in the full view. In minimized mode,
-**Mem** shows the same **Current** value in Mb. The Memory toggle also
-controls **Mem**. Both toggles work on recorded frames and only affect the display.
+Both sections are visible by default in the full view. The minimized header
+shows the available memory totals in Mb. On narrow windows it uses shorter
+labels and omits readings that do not fit. The Memory toggle also controls
+these readings. Both toggles work on recorded frames and only affect the display.
 The overlay shows two decimal places, or three for nonzero values below 0.1 Mb.
 
 ```lua
@@ -443,24 +444,24 @@ profiler.set_ui_memory_visible(true)
 profiler.set_ui_properties_visible(false)
 ```
 
-In the **Memory** property group, **Current** is the platform measurement
-and **Peak** is the highest value sampled at a profiler update since startup
-or reboot. On macOS, **Current** is the process's resident memory. It includes
-resident pages from libraries, mapped files and the allocator itself.
-**Lua** under **Current** shows the Lua heap. The engine reads the Lua garbage
-collector count by default and uses the combined VM heap counters when
-detailed tracking is active.
+**Resident** shows the process's resident memory (working set on Windows).
+This can include pages from libraries, mapped files and the allocator itself.
+**Peak Resident** is the highest value sampled since startup or reboot.
+HTML5 shows **Wasm Memory** and **Peak Wasm Memory** instead.
 
-**Graphics (estimated)** shows the graphics total and its six categories
+**Graphics** shows the estimated graphics total and its six categories
 in Mb when the adapter supports detailed tracking. Small categories below
 1 Kb remain available in bytes through the endpoint.
 
-With detailed tracking enabled, **Tracked (incl. Lua)** sums live allocations
-across all scopes before conversion to whole Kb. Lua appears once under
-**Current**. Other scope rows show their own allocations, excluding children.
-**Unscoped** covers intercepted allocations outside a scope. The difference
-between **Current** and **Tracked** cannot be used to calculate **Unscoped**
-because resident pages and live allocation sizes measure different things.
+**Heap** sums live allocations across all tracked scopes, including Lua,
+before conversion to whole Kb. The overlay shows the combined Lua heaps
+under **Heap** when native tracking is active. Otherwise it shows the Lua
+garbage collector count under the platform memory reading.
+
+Other scope rows show their own allocations, excluding children.
+**Unscoped** covers intercepted allocations outside a scope. Subtracting
+**Heap** from **Resident** cannot give **Unscoped** because resident pages
+and live allocation sizes measure different things.
 
 The overlay hides empty scope branches and rows below 1 Kb, except for
 **Unscoped**. Builds with native memory scopes have room for 512 scope rows
@@ -468,10 +469,10 @@ alongside the regular 256 profiler properties. The overlay shows as many rows
 as fit on screen. Use `/profiler/memory` for all registered paths, exact bytes,
 peaks and allocation counts.
 
-In Remotery, look for **Memory** in **Global Properties**. **Current** has its
-own value and a **Lua** child. With detailed tracking enabled, native scopes
-appear under **Tracked** and graphics categories under **GraphicsEstimated**
-on supported platforms.
+In Remotery, look for **Memory** in **Global Properties**. **Current** and
+**Peak** report the platform readings. **Lua** is a child of **Current**.
+With detailed tracking enabled, native heap scopes appear under **Tracked**
+and graphics categories under **GraphicsEstimated** on supported platforms.
 
 On HTML5, enable `profiler.performance_timeline_enabled` to include memory in
 the browser's `frame` marks. The browser keeps the `rmtp_` prefix. A counter

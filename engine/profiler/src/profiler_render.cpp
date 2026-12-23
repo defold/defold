@@ -460,11 +460,78 @@ namespace dmProfileRender
     };
 
 
-    static int FormatMemory(char* buffer, size_t buffer_size, uint32_t kb, bool minimized)
+    // Keep the shared property keys stable for Remotery and HTML5.
+    struct MemoryLabel
+    {
+        uint32_t    m_Hash;
+        const char* m_Name;
+        const char* m_Compact;
+        bool        m_Section;
+    };
+
+    static const MemoryLabel* GetMemoryLabel(uint32_t hash)
+    {
+        static const MemoryLabel labels[] = {
+#if defined(__EMSCRIPTEN__)
+            { dmHashString32("rmtp_Current"), "Wasm Memory", "Wasm", false },
+            { dmHashString32("rmtp_Peak"), "Peak Wasm Memory", "Peak", false },
+#else
+            { dmHashString32("rmtp_Current"), "Resident", "RSS", false },
+            { dmHashString32("rmtp_Peak"), "Peak Resident", "Peak", false },
+#endif
+            { dmHashString32("rmtp_Tracked"), "Heap", "Heap", true },
+            { dmHashString32("rmtp_GraphicsEstimated"), "Graphics", "GPU", true },
+        };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(labels); ++i)
+        {
+            if (labels[i].m_Hash == hash)
+            {
+                return &labels[i];
+            }
+        }
+
+        return 0;
+    }
+
+    static int FormatMemory(char* buffer, size_t buffer_size, uint32_t kb, const char* label)
     {
         const double mb = kb / 1024.0;
         const int precision = kb > 0 && mb < 0.1 ? 3 : 2;
-        return dmSnPrintf(buffer, buffer_size, minimized ? " Mem: %.*f Mb" : "%.*f", precision, mb);
+        if (label)
+        {
+            return dmSnPrintf(buffer, buffer_size, " %s: %.*f Mb", label, precision, mb);
+        }
+
+        return dmSnPrintf(buffer, buffer_size, "%.*f", precision, mb);
+    }
+
+    static int FormatHeaderMemory(char* buffer, size_t buffer_size, int available, const ProfilerFrame* frame, bool compact)
+    {
+        int length = 0;
+        for (uint32_t i = 0; i < frame->m_Properties.Size(); ++i)
+        {
+            const ProfilerProperty& property = frame->m_Properties[i];
+            if (!property.m_IsMemory || property.m_Indent != 1)
+            {
+                continue;
+            }
+
+            const MemoryLabel* label = GetMemoryLabel(property.m_NameHash);
+            if (!label)
+            {
+                continue;
+            }
+
+            const int n = FormatMemory(buffer + length, buffer_size - length, property.m_Value.m_U32, compact ? label->m_Compact : label->m_Name);
+            if (n < 0 || length + n > available)
+            {
+                return compact ? length : -1;
+            }
+
+            length += n;
+        }
+
+        return length;
     }
 
     static int DrawCounters(HRenderProfile render_profile, dmRender::HRenderContext render_context, dmRender::HFontMap font_map,
@@ -489,18 +556,17 @@ namespace dmProfileRender
                 continue;
             }
 
-            const char* name = dmHashReverseSafe32(property.m_NameHash);
+            const MemoryLabel* label = memory && property.m_Indent == 1 ? GetMemoryLabel(property.m_NameHash) : 0;
+            const char* name = label ? label->m_Name : dmHashReverseSafe32(property.m_NameHash);
             if (strncmp(name, "rmtp_", 5) == 0)
             {
                 name += 5;
             }
 
-            bool tracked = memory && property.m_Indent == 1 && strcmp(name, "Tracked") == 0;
-            bool graphics = memory && property.m_Indent == 1 && strcmp(name, "GraphicsEstimated") == 0;
-            if (tracked || graphics)
+            const bool section = label && label->m_Section;
+            if (section)
             {
                 y -= LINE_SPACING / 2;
-                name = graphics ? "Graphics (estimated)" : "Tracked (incl. Lua)";
             }
 
             if (y - LINE_SPACING < bottom)
@@ -508,7 +574,7 @@ namespace dmProfileRender
                 break;
             }
 
-            // Unscoped is the last child of Tracked. Keep its row on small displays.
+            // Unscoped is the last child of Heap. Keep its row on small displays.
             if (memory && property.m_Indent >= 2 && y - 2 * LINE_SPACING < bottom &&
                 strcmp(name, "Lua") != 0 && strcmp(name, "Unscoped") != 0)
             {
@@ -517,7 +583,7 @@ namespace dmProfileRender
 
             y -= LINE_SPACING;
             params.m_FaceColor = TITLE_FACE_COLOR;
-            if (property.m_Type == PROFILE_PROPERTY_TYPE_GROUP || tracked || graphics)
+            if (property.m_Type == PROFILE_PROPERTY_TYPE_GROUP || section)
             {
                 float col[3];
                 uint32_t color_index = (property.m_NameHash >> 6) & 0x1f;
@@ -538,7 +604,7 @@ namespace dmProfileRender
             {
                 if (memory)
                 {
-                    FormatMemory(buffer, sizeof(buffer), property.m_Value.m_U32, false);
+                    FormatMemory(buffer, sizeof(buffer), property.m_Value.m_U32, 0);
                 }
                 else
                 {
@@ -620,25 +686,12 @@ namespace dmProfileRender
 
         // Use the displayed frame so a paused or recorded header keeps its own reading.
         static const uint32_t draw_calls_hash = dmHashString32("rmtp_DrawCalls");
-        static const uint32_t current_hash = dmHashString32("rmtp_Current");
-        const bool show_header_memory = display_mode == DISPLAYMODE_MINIMIZED && render_profile->m_MemoryVisible;
-        const ProfilerProperty* current = 0;
-        bool have_drawcalls = false;
         for (uint32_t i = 0; i < frame->m_Properties.Size(); ++i)
         {
             const ProfilerProperty& property = frame->m_Properties[i];
             if (!property.m_IsMemory && property.m_NameHash == draw_calls_hash)
             {
                 drawcalls = property.m_Value.m_U32;
-                have_drawcalls = true;
-            }
-            else if (show_header_memory && property.m_IsMemory && property.m_Indent == 1 && property.m_NameHash == current_hash)
-            {
-                current = &property;
-            }
-
-            if (have_drawcalls && (!show_header_memory || current))
-            {
                 break;
             }
         }
@@ -664,11 +717,7 @@ namespace dmProfileRender
         }
 
         int l = dmSnPrintf(buffer, sizeof(buffer), "Frame: %6.3f Max: %6.3f DrawCalls: %5u", frame_time_f, max_frame_time_f, drawcalls);
-        if (current)
-        {
-            l += FormatMemory(buffer + l, sizeof(buffer) - l, current->m_Value.m_U32, true);
-        }
-
+        char mode[32] = {};
         switch (render_profile->m_Mode)
         {
             case PROFILER_MODE_RUN:
@@ -676,20 +725,35 @@ namespace dmProfileRender
             case PROFILER_MODE_PAUSE:
                 if (render_profile->m_PlaybackFrame < 0 || render_profile->m_PlaybackFrame == (int32_t)render_profile->m_RecordBuffer.Size())
                 {
-                    dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Paused)");
+                    dmSnPrintf(mode, sizeof(mode), " (Paused)");
                 }
                 else
                 {
-                    dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Show: %d)", render_profile->m_PlaybackFrame);
+                    dmSnPrintf(mode, sizeof(mode), " (Show: %d)", render_profile->m_PlaybackFrame);
                 }
                 break;
             case PROFILER_MODE_SHOW_PEAK_FRAME:
-                dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Peak)");
+                dmSnPrintf(mode, sizeof(mode), " (Peak)");
                 break;
             case PROFILER_MODE_RECORD:
-                dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Rec: %d)", render_profile->m_PlaybackFrame);
+                dmSnPrintf(mode, sizeof(mode), " (Rec: %d)", render_profile->m_PlaybackFrame);
                 break;
         }
+
+        if (display_mode == DISPLAYMODE_MINIMIZED && render_profile->m_MemoryVisible)
+        {
+            // Reserve room for playback status and only show complete readings.
+            const int available = header_area.s.w / CHARACTER_WIDTH - l - (int)strlen(mode);
+            int n = FormatHeaderMemory(buffer + l, sizeof(buffer) - l, available, frame, false);
+            if (n < 0)
+            {
+                n = FormatHeaderMemory(buffer + l, sizeof(buffer) - l, available, frame, true);
+            }
+
+            l += n;
+        }
+
+        dmStrlCpy(buffer + l, mode, sizeof(buffer) - l);
 
         params.m_WorldTransform.setElem(3, 0, header_area.p.x);
         params.m_WorldTransform.setElem(3, 1, header_area.p.y + CHARACTER_HEIGHT);
@@ -1086,6 +1150,34 @@ namespace dmProfileRender
         if (frame->m_Properties.Full())
             frame->m_Properties.OffsetCapacity(32);
         frame->m_Properties.Push(prop);
+
+        // The shared tree always has Current/Lua. When Heap is available,
+        // show Lua as its first child in the overlay, ahead of the other scopes.
+        if (!memory || indent != 1)
+        {
+            return;
+        }
+
+        static const uint32_t heap_hash = dmHashString32("rmtp_Tracked");
+        static const uint32_t lua_hash = dmHashString32("rmtp_Lua");
+        if (name_hash == heap_hash)
+        {
+            ProfilerProperty* end = frame->m_Properties.End();
+            for (ProfilerProperty* row = end - 1; row != frame->m_Properties.Begin();)
+            {
+                --row;
+                if (!row->m_IsMemory || !row->m_Indent)
+                {
+                    break;
+                }
+
+                if (row->m_Indent == 2 && row->m_NameHash == lua_hash)
+                {
+                    std::rotate(row, row + 1, end);
+                    break;
+                }
+            }
+        }
     }
 
     static const char* GetIndent(int i)

@@ -76,7 +76,7 @@ namespace dmProfiler
  * @enum
  * @name profiler.VIEW_MODE
  * @member profiler.VIEW_MODE_FULL show all profiler details
- * @member profiler.VIEW_MODE_MINIMIZED show the frame header with timing, draw calls, current memory (Mem) when visible, and profiler mode
+ * @member profiler.VIEW_MODE_MINIMIZED show the frame header with timing, draw calls, available memory readings when visible, and profiler mode
  */
 
 static uint32_t g_ProfilerPort = 0; // 0 means use the default port of the current library
@@ -734,7 +734,7 @@ static int SetProfilerUIViewMode(lua_State* L)
 }
 
 /*# show or hide memory in the on-screen profiler
- * The Memory section and the minimized header's Mem reading are visible by default.
+ * The Memory section and the memory readings in the minimized header are visible by default.
  * This also applies to recorded frames.
  * The setting leaves allocation tracking and other profiler reports unchanged.
  *
