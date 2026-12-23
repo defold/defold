@@ -2313,8 +2313,6 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
-    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask);
-
     static void OpenGLClear(HContext _context, uint32_t flags, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, float depth, uint32_t stencil)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -2340,25 +2338,8 @@ static void LogFrameBufferError(GLenum status)
         gl_flags           |= (flags & BUFFER_TYPE_DEPTH_BIT)   ? GL_DEPTH_BUFFER_BIT   : 0;
         gl_flags           |= (flags & BUFFER_TYPE_STENCIL_BIT) ? GL_STENCIL_BUFFER_BIT : 0;
 
-        // glClear affects every enabled draw buffer. Restrict explicit secondary
-        // attachment clears, then restore the framebuffer's complete draw mask.
-        OpenGLRenderTarget* rt = 0;
-        const uint32_t secondary = flags & (BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT | BUFFER_TYPE_COLOR3_BIT);
-        if (secondary && !(flags & BUFFER_TYPE_COLOR0_BIT) && context->m_CurrentRenderTarget)
-        {
-            rt = GetAssetFromContainer<OpenGLRenderTarget>(_context->m_AssetHandleContainer, context->m_CurrentRenderTarget);
-            if (rt && (rt->m_BufferTypeFlags & secondary))
-            {
-                SetFramebufferColorBuffers(rt, secondary);
-                gl_flags |= GL_COLOR_BUFFER_BIT;
-            }
-        }
         glClear(gl_flags);
-        CHECK_GL_ERROR;
-        if (rt)
-        {
-            SetFramebufferColorBuffers(rt, ~0u);
-        }
+        CHECK_GL_ERROR
     }
 
     static void OpenGLBeginFrame(HContext _context)
@@ -5175,7 +5156,7 @@ static void LogFrameBufferError(GLenum status)
 
     // Draw and read buffer selection is framebuffer state. Set it before checking
     // completeness, including when COLOR0 is absent or there are gaps between outputs.
-    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt, uint32_t mask)
+    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt)
     {
         GLenum buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         GLenum first = GL_NONE;
@@ -5185,7 +5166,7 @@ static void LogFrameBufferError(GLenum status)
             if (rt->m_Base.m_TextureColor[i])
             {
                 const GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
-                buffers[i] = (mask & GetBufferTypeFromIndex(i)) ? attachment : GL_NONE;
+                buffers[i] = attachment;
                 if (!count)
                 {
                     first = attachment;
@@ -5333,7 +5314,7 @@ static void LogFrameBufferError(GLenum status)
 
         ApplyRenderTargetAttachments(_context, rt, false);
 
-        SetFramebufferColorBuffers(rt, ~0u);
+        SetFramebufferColorBuffers(rt);
         CHECK_GL_FRAMEBUFFER_ERROR;
 
         if (rt->m_Base.m_SampleCount > 1)
@@ -5343,7 +5324,7 @@ static void LogFrameBufferError(GLenum status)
             rt->m_Id = AddNewGLHandle(context, multisample_handle);
             glBindFramebuffer(GL_FRAMEBUFFER, multisample_handle);
             CreateMultisampleRenderTargetAttachments(context, rt);
-            SetFramebufferColorBuffers(rt, ~0u);
+            SetFramebufferColorBuffers(rt);
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
 

@@ -1148,7 +1148,6 @@ namespace dmGraphics
         rt->m_Extent                   = context->m_SwapChain->m_ImageExtent;
         RenderTarget* brt              = &rt->m_Base;
         brt->m_ColorAttachmentCount    = 1;
-        rt->m_ColorAttachmentBufferTypes[0] = BUFFER_TYPE_COLOR0_BIT;
 
         SetBackbufferReadbackSupport(&context->m_BaseContext, context->m_SwapChainCapabilities.m_SurfaceCapabilities.supportedUsageFlags,
                                      context->m_SwapChain->m_SurfaceFormat.format);
@@ -2965,6 +2964,13 @@ namespace dmGraphics
 
         VulkanRenderTarget* current_rt = GetAssetFromContainer<VulkanRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget);
 
+        const BufferType color_buffers[] = {
+            BUFFER_TYPE_COLOR0_BIT,
+            BUFFER_TYPE_COLOR1_BIT,
+            BUFFER_TYPE_COLOR2_BIT,
+            BUFFER_TYPE_COLOR3_BIT,
+        };
+
         float r = ((float)red)/255.0f;
         float g = ((float)green)/255.0f;
         float b = ((float)blue)/255.0f;
@@ -3032,7 +3038,7 @@ namespace dmGraphics
 
         for (int i = 0; i < current_rt->m_Base.m_ColorAttachmentCount; ++i)
         {
-            if (clear_all_colors || (flags & current_rt->m_ColorAttachmentBufferTypes[i]))
+            if (clear_all_colors || (flags & color_buffers[i]))
             {
                 VkClearAttachment& vk_color_attachment          = vk_clear_attachments[attachment_count++];
                 vk_color_attachment.aspectMask                  = VK_IMAGE_ASPECT_COLOR_BIT;

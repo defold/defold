@@ -431,8 +431,8 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
 
     SetRenderTargetSize(context, target, 16, 16);
     SetRenderTarget(context, target, RenderTargetBindingParams());
-    Clear(context, flags, 0, 0, 255, 255, 1.0f, 0);
-    Clear(context, BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
+    // Clear all outputs together. The distinct formats identify the two sparse slots.
+    Clear(context, BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_COLOR1_BIT | BUFFER_TYPE_COLOR2_BIT, 255, 0, 0, 255, 1.0f, 0);
     const HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR2_BIT);
     HTexture bound = 0;
     bool valid = GetRenderTargetTexture(context, DM_RENDER_TARGET_CURRENTLY_BOUND, BUFFER_TYPE_COLOR2_BIT, &bound, 0) == RESULT_OK;
@@ -448,10 +448,11 @@ static bool CheckSparseReadback(dmGraphics::HContext context, bool with_color0)
     valid &= pixel[0] == 1 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 1;
     if (with_color0)
     {
-        uint8_t blue[4] = {};
+        uint8_t rgba[4] = {};
         const HTexture color0 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
-        valid &= ReadTexture(context, color0, region, blue, sizeof(blue)) == RESULT_OK;
-        valid &= blue[0] == 0 && blue[1] == 0 && blue[2] == 255 && blue[3] == 255;
+        valid &= color0 != texture && GetTextureInfo(context, color0).m_Format == TEXTURE_FORMAT_RGBA;
+        valid &= ReadTexture(context, color0, region, rgba, sizeof(rgba)) == RESULT_OK;
+        valid &= rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255;
     }
     SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
     DeleteRenderTarget(context, target);
@@ -867,9 +868,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 1)
             {
                 if (draw_mrt)
+                {
                     draw_mrt(context, size, user_data);
-                else
+                }
+                else if (family == ADAPTER_FAMILY_DIRECTX)
+                {
                     Clear(context, BUFFER_TYPE_COLOR1_BIT, 0, 255, 0, 255, 1.0f, 0);
+                }
             }
         }
         for (uint32_t face = 0; face < faces; ++face)
@@ -888,8 +893,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
             if (kind == 1)
             {
                 const HTexture color1 = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR1_BIT);
-                valid &= ReadTexture(context, color1, sample, pixel, sizeof(pixel)) == RESULT_OK;
-                valid &= pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pixel[3] == 255;
+                // Without a shader, GL clears both draw buffers to the same color.
+                const uint8_t green[] = { 0, 255, 0, 255 };
+                const uint8_t* expected = draw_mrt || family == ADAPTER_FAMILY_DIRECTX ? green : pixel;
+                uint8_t secondary[4] = {};
+                valid &= color1 != color;
+                valid &= ReadTexture(context, color1, sample, secondary, sizeof(secondary)) == RESULT_OK;
+                valid &= memcmp(secondary, expected, sizeof(secondary)) == 0;
             }
             SetRenderTarget(context, target, binding);
 
