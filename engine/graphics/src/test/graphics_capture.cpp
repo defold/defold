@@ -1369,6 +1369,48 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
+// A desktop GL RGB sub-upload must preserve the RGBA layout and untouched alpha values.
+static bool CheckGLSubUpdateFormat(HContext context)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t rgba[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = TEXTURE_FORMAT_RGBA;
+    upload.m_Data = rgba;
+    upload.m_DataSize = sizeof(rgba);
+    SetTexture(context, texture, upload);
+
+    const uint8_t rgb[] = { 21, 22, 23 };
+    upload.m_SubUpdate = true;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    upload.m_Data = rgb;
+    upload.m_DataSize = sizeof(rgb);
+    SetTexture(context, texture, upload);
+    const TextureInfo info = GetTextureInfo(context, texture);
+    const ReadbackParams region;
+    uint8_t pixels[sizeof(rgba)] = {};
+    bool valid = info.m_Format == TEXTURE_FORMAT_RGBA && GetTextureReadbackSize(info, region) == sizeof(pixels);
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, rgb, sizeof(rgb)) && pixels[3] == 255;
+    valid &= !memcmp(pixels + 4, rgba + 4, sizeof(rgba) - 4);
+
+    // Redefining the base level does change the format.
+    upload.m_SubUpdate = false;
+    SetTexture(context, texture, upload);
+    valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGB;
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("OpenGL sub-update changed the texture format or untouched alpha values.");
+    }
+
+    return valid;
+}
+
 // Legacy GL reads always return four BGRA bytes per pixel, even for packed
 // and floating-point attachments. Check both row order and the size guard.
 static bool CheckGLReadPixelsConversion(HContext context)
@@ -1927,6 +1969,7 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         if (family == ADAPTER_FAMILY_OPENGL)
         {
             valid &= CheckGLReadPixelsConversion(context);
+            valid &= CheckGLSubUpdateFormat(context);
             valid &= CheckGLDepthStencilInfo(context);
         }
 

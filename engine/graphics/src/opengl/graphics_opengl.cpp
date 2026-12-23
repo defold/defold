@@ -3178,7 +3178,7 @@ static void LogFrameBufferError(GLenum status)
             GLenum gl_type           = GL_UNSIGNED_BYTE;
             GLint gl_internal_format = 0;
             GLuint id                = 0;
-            GetOpenGLSetTextureParams(context, tex->m_Params.m_Format, gl_internal_format, gl_format, gl_type);
+            GetOpenGLSetTextureParams(context, tex->m_Base.m_Format, gl_internal_format, gl_format, gl_type);
 
             // We need a valid texture regardless of bind/unbind
             if (!do_unbind)
@@ -6067,8 +6067,7 @@ static void LogFrameBufferError(GLenum status)
 
         GetOpenGLSetTextureParams(context, params.m_Format, gl_internal_format, gl_format, gl_type);
 
-        tex->m_Params           = params;
-        tex->m_Base.m_Format    = params.m_Format;
+        tex->m_Params = params;
 
         if (!params.m_SubUpdate)
         {
@@ -6081,6 +6080,8 @@ static void LogFrameBufferError(GLenum status)
                     tex->m_AllocatedMipMapMask = 0;
                 }
 
+                // Sub-uploads may use a different input format without redefining storage.
+                tex->m_Base.m_Format = params.m_Format;
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
