@@ -734,6 +734,47 @@ TEST_F(Win32JoystickDiscovery, InterfaceBeforeUser)
     EXPECT_EQ(0U, g_Mock.m_DirectReads);
 }
 
+// The ROG Pugio II exposes five gamepads per connection. Neither USB nor wireless should take a slot.
+TEST_F(Win32JoystickDiscovery, IgnoreRogPugioII)
+{
+    // Enumerate the mouse first and keep the ASUS controller at index zero when the mouse is unplugged.
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_ReverseDirectOrder = true;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x0b05, 0x1234);
+    for (unsigned i = 1; i <= 5; ++i)
+    {
+        g_Mock.m_DirectProducts[i] = MAKELONG(0x0b05, 0x1906);
+        g_Mock.m_DirectProducts[i + 5] = MAKELONG(0x0b05, 0x1908);
+    }
+
+    g_Mock.m_DirectDeviceCount = 11;
+    Open();
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_STREQ("03000000050b00003412000000000000", packet ? packet->m_Guid : 0);
+    EXPECT_EQ(1U, g_Mock.m_CreateAttempts);
+
+    g_Mock.m_DirectDeviceCount = 1;
+    Rescan(100);
+    g_Mock.m_DirectDeviceCount = 11;
+    Rescan(200);
+    packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && packet->m_Buttons[0]);
+    EXPECT_EQ(3U, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(1U, g_Mock.m_CreateAttempts);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+}
+
+// A matching Data1 field only identifies the mouse when the product GUID carries the PIDVID marker.
+TEST_F(Win32JoystickDiscovery, KeepJoystickWithoutPidVid)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_JOYSTICK;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x0b05, 0x1906);
+    Open();
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+}
+
 // Only the IG_ instance belongs to XInput, even when both controllers report the same vendor and product.
 TEST_F(Win32JoystickDiscovery, DirectInputOnlyNeighborWithSameProduct)
 {
