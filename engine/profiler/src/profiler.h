@@ -31,6 +31,8 @@ namespace dmGraphics
 
 namespace dmProfiler
 {
+    void InitializeMemoryProfiler(bool enabled);
+    void FinalizeMemoryProfiler();
     void SetUpdateFrequency(uint32_t update_frequency);
     void ToggleProfiler();
 

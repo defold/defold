@@ -17,6 +17,7 @@
 
 #include <dmsdk/dlib/log.h>
 #include <dlib/atomic.h>
+#include <dlib/memprofile.h>
 #include <dmsdk/dlib/configfile.h>
 #include <dmsdk/dlib/spinlock.h>
 #include <dmsdk/dlib/profile.h>
@@ -39,6 +40,34 @@ namespace dmProfilerRemotery
         return dmAtomicLoadAcquire32(&g_ProfilerInitialized) != 0 && g_Remotery != 0;
     }
 
+#if defined(DM_MEMORY_SCOPES)
+    // Remotery also allocates on its server thread. Enter the scopes on the
+    // allocating thread and preserve the configured allocator and its context.
+    static rmtMallocPtr g_Malloc;
+    static rmtReallocPtr g_Realloc;
+
+    static void* ScopedMalloc(void* context, rmtU32 size)
+    {
+        DM_MEMORY_SCOPE("Profiler");
+        DM_MEMORY_SCOPE("Remotery");
+        return g_Malloc(context, size);
+    }
+
+    static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
+    {
+        DM_MEMORY_SCOPE("Profiler");
+        DM_MEMORY_SCOPE("Remotery");
+        return g_Realloc(context, ptr, size);
+    }
+
+    static void RestoreAllocator(rmtSettings* settings)
+    {
+        settings->malloc = g_Malloc;
+        settings->realloc = g_Realloc;
+    }
+
+#endif
+
     static void* CreateListener()
     {
         rmtSettings* settings = rmt_Settings();
@@ -59,9 +88,19 @@ namespace dmProfilerRemotery
         settings->reuse_open_port = true;
         settings->enableThreadSampler = false;
 
+#if defined(DM_MEMORY_SCOPES)
+        // The listener survives reboots, including changes to memory tracking.
+        g_Malloc = settings->malloc;
+        g_Realloc = settings->realloc;
+        settings->malloc = ScopedMalloc;
+        settings->realloc = ScopedRealloc;
+#endif
         rmtError result = rmt_CreateGlobalInstance(&g_Remotery);
         if (result != RMT_ERROR_NONE)
         {
+#if defined(DM_MEMORY_SCOPES)
+            RestoreAllocator(settings);
+#endif
             dmLogError("Failed to initialize Remotery: %d", result);
             return 0;
         }
@@ -85,8 +124,13 @@ namespace dmProfilerRemotery
             dmAtomicStoreRelease32(&g_ProfilerInitialized, 0);
 
             if (g_Remotery)
+            {
                 rmt_DestroyGlobalInstance(g_Remotery);
-            g_Remotery = 0;
+#if defined(DM_MEMORY_SCOPES)
+                RestoreAllocator(rmt_Settings());
+#endif
+                g_Remotery = 0;
+            }
         }
 
         dmSpinlock::Destroy(&g_ProfilerLock);
@@ -152,35 +196,22 @@ namespace dmProfilerRemotery
 
 } // namespace dmProfilerRemotery
 
-static const uint32_t g_MaxPropertyCount = 256;
-static uint32_t g_PropertyCount = 0;
-static rmtProperty g_Properties[g_MaxPropertyCount];
-
-static inline rmtProperty* AllocateProperty(ProfileIdx idx)
-{
-    if (g_PropertyCount >= g_MaxPropertyCount)
-        return 0;
-    return &g_Properties[idx];
-}
-
-#define ALLOC_PROP_AND_CHECK() \
-    rmtProperty* prop = AllocateProperty(idx); \
-    if (!prop) \
-        return;
+static rmtProperty g_Properties[PROFILER_MAX_NUM_PROPERTIES];
 
 static rmtProperty* GetPropertyFromIdx(ProfileIdx idx)
 {
-    if (idx < g_PropertyCount || idx == PROFILE_PROPERTY_INVALID_IDX)
-        return 0;
-    return &g_Properties[idx];
+    return idx < PROFILER_MAX_NUM_PROPERTIES ? &g_Properties[idx] : 0;
 }
+
+#define ALLOC_PROP_AND_CHECK() \
+    rmtProperty* prop = GetPropertyFromIdx(idx); \
+    if (!prop) \
+        return;
 
 #define GET_PROP_AND_CHECK(IDX) \
     if (!ProfileIsInitialized()) \
         return; \
-    if (idx == PROFILE_PROPERTY_INVALID_IDX) \
-        return; \
-    rmtProperty* prop = &g_Properties[IDX]; \
+    rmtProperty* prop = GetPropertyFromIdx(IDX); \
     if (!prop) \
         return;
 
@@ -191,7 +222,7 @@ static void SetupProperty(rmtProperty* prop, const char* name, const char* desc,
     prop->flags          = (flags == PROFILE_PROPERTY_FRAME_RESET) ? RMT_PropertyFlags_FrameReset : RMT_PropertyFlags_NoFlags;
     prop->name           = name;
     prop->description    = desc;
-    prop->parent         = parentidx != PROFILE_PROPERTY_INVALID_IDX ? GetPropertyFromIdx(parentidx) : 0;
+    prop->parent         = GetPropertyFromIdx(parentidx);
 }
 
 static void ProfileCreatePropertyGroup(void*, const char* name, const char* desc, ProfileIdx idx, ProfileIdx parent)

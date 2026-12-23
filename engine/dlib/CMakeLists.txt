@@ -360,11 +360,15 @@ if(TARGET_PLATFORM MATCHES "^(x86_64-linux|arm64-linux|x86_64-win32|x86_64-macos
   if(NOT TARGET_PLATFORM MATCHES "win32$")
     defold_add_library(dlib_memprofile SHARED "${DLIB_CORE_DIR}/memprofile.cpp")
     target_include_directories(dlib_memprofile PUBLIC "${DLIB_SRC_DIR}")
-    target_compile_definitions(dlib_memprofile PUBLIC DM_LIBMEMPROFILE)
+    target_compile_definitions(dlib_memprofile PRIVATE DM_LIBMEMPROFILE)
     if(TARGET_PLATFORM MATCHES "linux$")
       target_link_libraries(dlib_memprofile PRIVATE dl)
     endif()
   endif()
+endif()
+
+if(WITH_MEMORY_SCOPES AND NOT TARGET dlib_memprofile)
+  message(FATAL_ERROR "WITH_MEMORY_SCOPES requires the macOS or Linux desktop memory profiler")
 endif()
 
 set(DLIB_INSTALL_TARGETS
@@ -382,6 +386,9 @@ defold_install_targets(TARGETS ${DLIB_INSTALL_TARGETS}
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
         LIBRARY DESTINATION lib/${TARGET_PLATFORM}
         RUNTIME DESTINATION lib/${TARGET_PLATFORM})
+if(WITH_MEMORY_SCOPES AND TARGET_PLATFORM MATCHES "macos$")
+  set_target_properties(dlib_memprofile PROPERTIES INSTALL_NAME_DIR "@rpath")
+endif()
 
 set(DLIB_PUBLIC_HEADERS
   "${DLIB_CORE_DIR}/align.h"
@@ -404,6 +411,7 @@ set(DLIB_PUBLIC_HEADERS
   "${DLIB_CORE_DIR}/http_cache_verify.h"
   "${DLIB_CORE_DIR}/image.h"
   "${DLIB_CORE_DIR}/index_pool.h"
+  "${DLIB_CORE_DIR}/inline.h"
   "${DLIB_CORE_DIR}/jobsystem.h"
   "${DLIB_CORE_DIR}/log.h"
   "${DLIB_CORE_DIR}/lz4.h"

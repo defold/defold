@@ -985,6 +985,72 @@ static WGPUCommandEncoder EndNativeBackbuffer(dmGraphics::WebGPUContext* context
     return encoder;
 }
 
+// Physical storage includes padding, and shrinking the used range keeps the
+// existing allocation. A depth-only sampling view shares the attachment.
+TEST_F(WebGPUTextureLayoutTest, GraphicsMemoryTracksStorage)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    using namespace dmGraphics;
+    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(m_Context->m_Device, &m_Context->m_DeviceLimits));
+    HContext context = BeginNativeBackbuffer(this, 1, 1);
+    MemoryTracker& memory = m_Context->m_BaseContext.m_Memory;
+    memory.m_Enabled = true;
+    const uint8_t data[9] = {};
+    HVertexBuffer vertex = WebGPUNewVertexBuffer(context, 9, data, BUFFER_USAGE_STATIC_DRAW);
+    HIndexBuffer index = WebGPUNewIndexBuffer(context, 6, data, BUFFER_USAGE_STATIC_DRAW);
+    WebGPUSetVertexBufferData(vertex, 4, data, BUFFER_USAGE_STATIC_DRAW);
+    MemoryStats stats;
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(12u, stats.m_Bytes[MEMORY_TYPE_VERTEX_BUFFER]);
+    ASSERT_EQ(8u, stats.m_Bytes[MEMORY_TYPE_INDEX_BUFFER]);
+    WebGPUSetIndexBufferData(index, 9, data, BUFFER_USAGE_STATIC_DRAW);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(24u, stats.GetTotalBytes());
+    WebGPUDeleteIndexBuffer(index);
+    WebGPUDeleteVertexBuffer(vertex);
+
+    // Updating an RGB texture twice still owns just one RGBA storage image.
+    TextureCreationParams creation;
+    creation.m_Width = 3;
+    creation.m_Height = 1;
+    HTexture color = WebGPUNewTexture(context, creation);
+    TextureParams upload;
+    upload.m_Width = 3;
+    upload.m_Height = 1;
+    upload.m_Data = data;
+    upload.m_DataSize = sizeof(data);
+    upload.m_Format = TEXTURE_FORMAT_RGB;
+    WebGPUSetTexture(context, color, upload);
+    WebGPUSetTexture(context, color, upload);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(12u, stats.m_Bytes[MEMORY_TYPE_TEXTURE]);
+    WebGPUDeleteTexture(context, color);
+
+    RenderTargetCreationParams params;
+    params.m_DepthTexture = true;
+    params.m_DepthBufferParams.m_Format = TEXTURE_FORMAT_DEPTH;
+    params.m_DepthBufferParams.m_Width = params.m_DepthBufferCreationParams.m_Width = 16;
+    params.m_DepthBufferParams.m_Height = params.m_DepthBufferCreationParams.m_Height = 8;
+    HRenderTarget target = WebGPUNewRenderTarget(context, BUFFER_TYPE_DEPTH_BIT, params);
+    ASSERT_NE(0u, target);
+    ASSERT_NE(0u, GetRenderTargetTexture(context, target, BUFFER_TYPE_DEPTH_BIT));
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(16u * 8u * 4u, stats.m_Bytes[MEMORY_TYPE_RENDER_TARGET]);
+    ASSERT_EQ(0u, stats.m_Bytes[MEMORY_TYPE_TEXTURE]);
+    WebGPUSetRenderTargetSize(context, target, 4, 4);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(4u * 4u * 4u, stats.GetTotalBytes());
+    WebGPUDeleteRenderTarget(context, target);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(0u, stats.GetTotalBytes());
+    AssertNoNativeValidationErrors(this);
+}
+
 // Sample both kinds of depth attachment through sampler2D while a second texture still interpolates color.
 TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
 {

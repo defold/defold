@@ -635,11 +635,14 @@ static ProfileProperty* GetPropertyFromIdx(ProfileIdx idx)
     return &g_ProfileProperties[idx];
 }
 
-static ProfileProperty* AllocateProperty(ProfileIdx* idx)
+static ProfileProperty* AllocateProperty(ProfileIdx* idx, ProfileIdx parentidx)
 {
     DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
-    if (g_ProfilePropertyCount >= PROFILER_MAX_NUM_PROPERTIES)
+    if (parentidx >= g_ProfilePropertyCount || g_ProfilePropertyCount >= PROFILER_MAX_NUM_PROPERTIES)
+    {
         return 0;
+    }
+
     *idx = g_ProfilePropertyCount++;
     return &g_ProfileProperties[*idx];
 }
@@ -674,7 +677,7 @@ static void RegisterProperty(ProfileProperty* prop, ProfileIdx idx, const char* 
     PropertyInitialize();                                   \
     ProfileIdx parentidx = (_PARENTFN) ? *(_PARENTFN)() : 0;\
     ProfileIdx idx; \
-    ProfileProperty* prop = AllocateProperty(&idx); \
+    ProfileProperty* prop = AllocateProperty(&idx, parentidx); \
     if (!prop) \
         return PROFILE_PROPERTY_INVALID_IDX;
 
@@ -713,7 +716,19 @@ ProfileIdx ProfileRegisterPropertyS32(const char* name, const char* desc, int32_
 
 ProfileIdx ProfileRegisterPropertyU32(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx* (*parentfn)())
 {
-    ALLOC_PROP_AND_CHECK(parentfn);
+    return ProfileCreatePropertyU32(name, desc, value, flags, parentfn ? *parentfn() : 0);
+}
+
+ProfileIdx ProfileCreatePropertyU32(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx parentidx)
+{
+    PropertyInitialize();
+    ProfileIdx idx;
+    ProfileProperty* prop = AllocateProperty(&idx, parentidx);
+    if (!prop)
+    {
+        return PROFILE_PROPERTY_INVALID_IDX;
+    }
+
     RegisterProperty(prop, idx, name, desc, flags, parentidx);
     prop->m_DefaultValue.m_U32 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_U32;

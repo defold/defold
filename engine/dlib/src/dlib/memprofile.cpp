@@ -22,6 +22,14 @@
 #include "memprofile.h"
 #include "dlib.h"
 
+#if defined(DM_MEMORY_SCOPES)
+    #include "align.h"
+    #include "static_assert.h"
+    #if defined(DM_LIBMEMPROFILE)
+        #include "hashtable.h"
+    #endif
+#endif
+
 // TODO: Reverse this if statement to set which platforms are actually supported!
 #if !(defined(_MSC_VER) || defined(ANDROID) || defined(__EMSCRIPTEN__) || defined(DM_PLATFORM_VENDOR))
 
@@ -105,8 +113,50 @@ static void GetBaseAddress(uint64_t* base, uint64_t* size)
 // Common
 namespace dmMemProfile
 {
-    uint64_t g_BaseAddress = 0;
-    uint64_t g_AppSize = 0;
+#if defined(DM_MEMORY_SCOPES)
+    // Keep adjacent categories on separate cache lines, including on Apple silicon.
+    struct DM_ALIGNED(128) ScopeCounters
+    {
+        ScopeStats m_Stats;
+    };
+
+    typedef HScope (*GetScopeFn)();
+    typedef void   (*SetScopesFn)(GetScopeFn, ScopeCounters*);
+
+    static inline uint64_t AddCounter(uint64_t* counter, uint64_t delta)
+    {
+        // Different address shards and private heaps can update the same category.
+        return __atomic_add_fetch(counter, delta, __ATOMIC_RELAXED);
+    }
+
+    static inline void AddAllocation(ScopeStats& counters, uint64_t size, uint64_t old_size, bool new_block)
+    {
+        AddCounter(&counters.m_TotalBytes, size);
+        AddCounter(&counters.m_TotalCount, 1);
+        if (new_block)
+        {
+            AddCounter(&counters.m_LiveCount, 1);
+        }
+
+        // Apply a resize as one unsigned delta, including when a block shrinks.
+        uint64_t live = AddCounter(&counters.m_LiveBytes, size - old_size);
+        if (size > old_size)
+        {
+            uint64_t peak = __atomic_load_n(&counters.m_PeakBytes, __ATOMIC_RELAXED);
+            while (live > peak && !__atomic_compare_exchange_n(&counters.m_PeakBytes, &peak, live, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            {
+                // A failed exchange refreshes peak. Never replace a higher peak.
+            }
+        }
+    }
+
+    static inline void RemoveAllocations(ScopeStats& counters, uint64_t bytes, uint64_t count)
+    {
+        AddCounter(&counters.m_LiveBytes, -bytes);
+        AddCounter(&counters.m_LiveCount, -count);
+    }
+
+#endif
 
     typedef ProfileIdx (*PropertyRegisterGroupFn)(const char* name, const char* desc, ProfileIdx* (*parentfn)());
     typedef ProfileIdx (*PropertyRegisterGroupU32Fn)(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx* (*parentfn)());
@@ -120,6 +170,16 @@ namespace dmMemProfile
         PropertyRegisterGroupU32Fn  m_PropertyRegisterU32;
         PropertyAddU32Fn            m_PropertyAddU32;
     };
+
+    struct Library
+    {
+        void (*m_Initialize)(InternalData*);
+#if defined(DM_MEMORY_SCOPES)
+        SetScopesFn m_SetScopes;
+#endif
+    };
+
+    void Initialize(const Library& library);
 }
 
 
@@ -131,28 +191,255 @@ namespace dmMemProfile
     Stats g_Stats = {0};
     bool g_IsEnabled = false;
 
+#if defined(DM_MEMORY_SCOPES)
+    __thread HScope g_CurrentScope;
+    int32_atomic_t g_ScopesEnabled;
+    static SetScopesFn   g_SetScopes;
+    static ScopeCounters g_Scopes[MAX_SCOPES];
+
+    // Registration can run inside an allocator client. Keep paths in stable
+    // storage and avoid allocating or calling the profiler while publishing.
+    struct ScopeName
+    {
+        HScope   m_Parent;
+        HScope   m_Next;
+        uint16_t m_PathLength;
+        char     m_Path[128];
+    };
+
+    static ScopeName       g_Names[MAX_SCOPES];
+    static int32_atomic_t  g_NameBuckets[MAX_SCOPES];
+    static int32_atomic_t  g_NameCount = 1; // Slot zero is Unscoped.
+    static pthread_mutex_t g_NameLock = PTHREAD_MUTEX_INITIALIZER;
+
+    HScope GetScopeParent(HScope scope)
+    {
+        return g_Names[scope].m_Parent;
+    }
+
+    const char* GetScopeLabel(HScope scope)
+    {
+        HScope parent = GetScopeParent(scope);
+        return parent ? g_Names[scope].m_Path + g_Names[parent].m_PathLength + 1 : GetScopeName(scope);
+    }
+
+    static uint32_t GetScopeBucket(HScope parent, const char* name)
+    {
+        // Local FNV-1a keeps the registry independent of reverse hashing and its profiler dependencies.
+        uint32_t hash = 2166136261U;
+        for (const char* p = name; *p; ++p)
+        {
+            hash = (hash ^ (uint8_t)*p) * 16777619U;
+        }
+
+        return (hash ^ parent) % MAX_SCOPES;
+    }
+
+    static HScope FindScope(HScope head, HScope parent, const char* name, uint32_t offset)
+    {
+        // Entries and their links never change after publishing the bucket head.
+        for (HScope i = head; i; i = g_Names[i].m_Next)
+        {
+            if (g_Names[i].m_Parent == parent && strcmp(g_Names[i].m_Path + offset, name) == 0)
+            {
+                return i;
+            }
+        }
+
+        return 0;
+    }
+
+    HScope RegisterScope(HScope parent, const char* name)
+    {
+        if (!name || !name[0] || (!parent && strcmp(name, "Unscoped") == 0))
+        {
+            return 0;
+        }
+
+        if (parent >= dmAtomicLoadAcquire32(&g_NameCount))
+        {
+            return 0;
+        }
+
+        const uint32_t offset = parent ? g_Names[parent].m_PathLength + 1 : 0;
+        const uint32_t bucket = GetScopeBucket(parent, name);
+        const HScope head = dmAtomicLoadAcquire32(&g_NameBuckets[bucket]);
+        HScope scope = FindScope(head, parent, name, offset);
+        if (scope)
+        {
+            return scope;
+        }
+
+        const size_t length = strlen(name);
+        if (length >= sizeof(g_Names[0].m_Path) - offset || strchr(name, '/'))
+        {
+            return 0;
+        }
+
+        pthread_mutex_lock(&g_NameLock);
+        // Another thread may have registered the same name since our lookup.
+        const HScope current = dmAtomicLoadAcquire32(&g_NameBuckets[bucket]);
+        if (current != head)
+        {
+            scope = FindScope(current, parent, name, offset);
+        }
+
+        const uint32_t count = dmAtomicLoadAcquire32(&g_NameCount);
+        if (!scope && count < MAX_SCOPES)
+        {
+            scope = count;
+            ScopeName& entry = g_Names[scope];
+            entry.m_Parent = parent;
+            entry.m_Next = current;
+            entry.m_PathLength = offset + length;
+            if (parent)
+            {
+                memcpy(entry.m_Path, g_Names[parent].m_Path, offset - 1);
+                entry.m_Path[offset - 1] = '/';
+            }
+
+            memcpy(entry.m_Path + offset, name, length + 1);
+            // A lookup returning this handle must be able to use it as a parent immediately.
+            dmAtomicStoreRelease32(&g_NameCount, count + 1);
+            dmAtomicStoreRelease32(&g_NameBuckets[bucket], scope);
+        }
+
+        pthread_mutex_unlock(&g_NameLock);
+        return scope;
+    }
+
+    void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size)
+    {
+        assert(heap->m_LiveBytes >= old_size);
+        heap->m_LiveBytes = heap->m_LiveBytes - old_size + new_size;
+        if (new_size)
+        {
+            if (!old_size)
+            {
+                ++heap->m_LiveCount;
+            }
+
+            AddAllocation(g_Scopes[heap->m_Scope].m_Stats, new_size, old_size, !old_size);
+        }
+        else if (old_size)
+        {
+            // Lua's initial heap is counted as a single block.
+            uint64_t count = heap->m_LiveCount ? 1 : 0;
+            heap->m_LiveCount -= count;
+            RemoveAllocations(g_Scopes[heap->m_Scope].m_Stats, old_size, count);
+        }
+    }
+
+    void ReleaseHeap(Heap* heap)
+    {
+        RemoveAllocations(g_Scopes[heap->m_Scope].m_Stats, heap->m_LiveBytes, heap->m_LiveCount);
+        memset(heap, 0, sizeof(*heap));
+    }
+
+    static HScope GetCurrentScope()
+    {
+        return g_CurrentScope;
+    }
+
+#endif
+
+    const char* GetScopeName(HScope scope)
+    {
+#if defined(DM_MEMORY_SCOPES)
+        if (scope)
+        {
+            return g_Names[scope].m_Path;
+        }
+
+#endif
+        return "Unscoped";
+    }
+
+    uint32_t GetScopeStats(ScopeStats* stats)
+    {
+#if defined(DM_MEMORY_SCOPES)
+        if (AreScopesEnabled())
+        {
+            uint32_t count = dmAtomicLoadAcquire32(&g_NameCount);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const ScopeStats& counters = g_Scopes[i].m_Stats;
+                stats[i].m_LiveBytes = __atomic_load_n(&counters.m_LiveBytes, __ATOMIC_RELAXED);
+                uint64_t peak = __atomic_load_n(&counters.m_PeakBytes, __ATOMIC_RELAXED);
+                // A writer may still be raising the peak for the live bytes we saw.
+                stats[i].m_PeakBytes = peak < stats[i].m_LiveBytes ? stats[i].m_LiveBytes : peak;
+                stats[i].m_TotalBytes = __atomic_load_n(&counters.m_TotalBytes, __ATOMIC_RELAXED);
+                stats[i].m_LiveCount = __atomic_load_n(&counters.m_LiveCount, __ATOMIC_RELAXED);
+                stats[i].m_TotalCount = __atomic_load_n(&counters.m_TotalCount, __ATOMIC_RELAXED);
+            }
+
+            return count;
+        }
+
+#endif
+        memset(stats, 0, sizeof(ScopeStats));
+        return 1;
+    }
+
+    void Initialize(const Library& library)
+    {
+        if (g_IsEnabled || !dLib::IsDebugMode() || !library.m_Initialize)
+        {
+            return;
+        }
+
+        InternalData data;
+        data.m_Stats = &g_Stats;
+#if defined(DM_MEMORY_SCOPES)
+        // The scope counters already contain the totals. Avoid writing the same
+        // global cache line on every allocation across all threads.
+        if (library.m_SetScopes)
+        {
+            data.m_Stats = 0;
+        }
+
+#endif
+        data.m_IsEnabled = &g_IsEnabled;
+        data.m_PropertyRegisterGroup = ProfileRegisterPropertyGroup;
+        data.m_PropertyRegisterU32 = ProfileRegisterPropertyU32;
+        data.m_PropertyAddU32 = ProfilePropertyAddU32;
+        library.m_Initialize(&data);
+#if defined(DM_MEMORY_SCOPES)
+        DM_STATIC_ASSERT(sizeof(ScopeCounters) == 128, Invalid_Scope_Counter_Stride);
+        g_SetScopes = library.m_SetScopes;
+        if (g_SetScopes)
+        {
+            g_SetScopes(GetCurrentScope, g_Scopes);
+            dmAtomicStoreRelease32(&g_ScopesEnabled, 1);
+        }
+
+#endif
+    }
+
     void Initialize()
     {
-        if (!dLib::IsDebugMode())
-            return;
 #if defined(__MACH__) || defined(__linux__) && !defined(ANDROID) && !defined(__EMSCRIPTEN__)
-        void (*init)(dmMemProfile::InternalData*) = (void (*)(dmMemProfile::InternalData*)) dlsym(RTLD_DEFAULT, "dmMemProfileInitializeLibrary");
-        if (init)
-        {
-            dmMemProfile::InternalData data;
-            data.m_Stats = &dmMemProfile::g_Stats;
-            data.m_IsEnabled = &dmMemProfile::g_IsEnabled;
-            data.m_PropertyRegisterGroup = ProfileRegisterPropertyGroup;
-            data.m_PropertyRegisterU32 = ProfileRegisterPropertyU32;
-            data.m_PropertyAddU32 = ProfilePropertyAddU32;
-
-            init(&data);
-        }
+        Library library;
+        library.m_Initialize = (void (*)(InternalData*))dlsym(RTLD_DEFAULT, "dmMemProfileInitializeLibrary");
+#if defined(DM_MEMORY_SCOPES)
+        library.m_SetScopes = (SetScopesFn)dlsym(RTLD_DEFAULT, "dmMemProfileSetScopeCounters");
+#endif
+        Initialize(library);
 #endif
     }
 
     void Finalize()
     {
+#if defined(DM_MEMORY_SCOPES)
+        if (g_SetScopes)
+        {
+            dmAtomicStoreRelease32(&g_ScopesEnabled, 0);
+            g_SetScopes(0, 0);
+            g_SetScopes = 0;
+            g_IsEnabled = false;
+        }
+
+#endif
     }
 
     bool IsEnabled()
@@ -162,8 +449,96 @@ namespace dmMemProfile
 
     void GetStats(Stats* stats)
     {
+#if defined(DM_MEMORY_SCOPES)
+        if (AreScopesEnabled())
+        {
+            uint64_t allocated = 0;
+            uint64_t active = 0;
+            uint64_t allocations = 0;
+            uint32_t count = dmAtomicLoadAcquire32(&g_NameCount);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const ScopeStats& scope = g_Scopes[i].m_Stats;
+                allocated += __atomic_load_n(&scope.m_TotalBytes, __ATOMIC_RELAXED);
+                active += __atomic_load_n(&scope.m_LiveBytes, __ATOMIC_RELAXED);
+                allocations += __atomic_load_n(&scope.m_TotalCount, __ATOMIC_RELAXED);
+            }
+
+            stats->m_TotalAllocated = (uint32_t)allocated;
+            stats->m_TotalActive = (uint32_t)active;
+            stats->m_AllocationCount = (uint32_t)allocations;
+            return;
+        }
+
+#endif
         *stats = g_Stats;
     }
+
+}
+
+bool MemoryScopeIsEnabled(void)
+{
+    return dmMemProfile::AreScopesEnabled();
+}
+
+HMemoryScope MemoryScopeRegister(HMemoryScope parent, const char* name)
+{
+#if defined(DM_MEMORY_SCOPES)
+    return dmMemProfile::RegisterScope(parent, name);
+#else
+    (void)parent;
+    (void)name;
+    return 0;
+#endif
+}
+
+HMemoryScope MemoryScopeGetCurrent(void)
+{
+#if defined(DM_MEMORY_SCOPES)
+    if (dmMemProfile::AreScopesEnabled())
+    {
+        return dmMemProfile::g_CurrentScope;
+    }
+
+#endif
+    return 0;
+}
+
+HMemoryScope MemoryScopeBegin(const char* name)
+{
+#if defined(DM_MEMORY_SCOPES)
+    if (dmMemProfile::AreScopesEnabled())
+    {
+        HMemoryScope previous = dmMemProfile::g_CurrentScope;
+        dmMemProfile::g_CurrentScope = dmMemProfile::RegisterScope(previous, name);
+        return previous;
+    }
+
+#else
+    (void)name;
+#endif
+    return 0;
+}
+
+HMemoryScope MemoryScopeBeginHandle(HMemoryScope scope)
+{
+#if defined(DM_MEMORY_SCOPES)
+    if (dmMemProfile::AreScopesEnabled())
+    {
+        HMemoryScope previous = dmMemProfile::g_CurrentScope;
+        dmMemProfile::g_CurrentScope = scope < dmAtomicLoadAcquire32(&dmMemProfile::g_NameCount) ? scope : 0;
+        return previous;
+    }
+
+#else
+    (void)scope;
+#endif
+    return 0;
+}
+
+void MemoryScopeEnd(HMemoryScope previous)
+{
+    MemoryScopeBeginHandle(previous);
 }
 
 #endif
@@ -185,6 +560,7 @@ static void *null_calloc(size_t /*count*/, size_t /*size*/)
 static void *(*mallocp)(size_t size) = 0;
 static void *(*callocp)(size_t count, size_t size) = 0;
 static void *(*reallocp)(void*, size_t size) = 0;
+static void *(*aligned_allocp)(size_t alignment, size_t size) = 0;
 static int (*posix_memalignp)(void **memptr, size_t alignment, size_t size) = 0;
 static void (*freep)(void *) = 0;
 #ifndef __MACH__
@@ -211,9 +587,6 @@ static void* LoadFunction(const char* name)
 
 static void CreateHooks(void)
 {
-    GetBaseAddress(&dmMemProfile::g_BaseAddress, &dmMemProfile::g_AppSize);
-    printf("Base Address: %p sz: %u\n", (void*)(uintptr_t)dmMemProfile::g_BaseAddress, (uint32_t)dmMemProfile::g_AppSize);
-
 #ifdef __linux__
     // dlsym uses calloc. "Known" hack to return NULL for the first allocation
     // http://code.google.com/p/chromium/issues/detail?id=28244
@@ -223,6 +596,7 @@ static void CreateHooks(void)
     callocp = (void *(*) (size_t, size_t)) LoadFunction("calloc");
     mallocp = (void *(*) (size_t)) LoadFunction("malloc");
     reallocp = (void *(*) (void*, size_t)) LoadFunction("realloc");
+    aligned_allocp = (void *(*)(size_t, size_t)) LoadFunction("aligned_alloc");
     posix_memalignp = (int (*)(void **, size_t, size_t)) LoadFunction("posix_memalign");
     freep = (void (*) (void*)) LoadFunction("free");
 
@@ -248,6 +622,9 @@ namespace dmMemProfile
 
     pthread_mutex_t* g_Mutex = 0;
     Stats* g_ExtStats = 0;
+    static int32_atomic_t g_Active = 0;
+    static uint64_t g_BaseAddress = 0;
+    static uint64_t g_AppSize = 0;
 
     PropertyRegisterGroupFn     m_PropertyRegisterGroup;
     PropertyRegisterGroupU32Fn  m_PropertyRegisterU32;
@@ -258,6 +635,183 @@ namespace dmMemProfile
     ProfileIdx g_ProfileAmount = 0;
 
     int g_TraceFile = -1;
+    static bool g_TraceEnabled = false;
+
+#if defined(DM_MEMORY_SCOPES)
+    struct Allocation
+    {
+        size_t m_Size;
+        HScope m_Scope;
+    };
+
+    typedef dmHashTable64<Allocation> AllocationTable;
+
+    struct DM_ALIGNED(128) AllocationShard
+    {
+        pthread_mutex_t  m_Mutex;
+        AllocationTable* m_Live;
+    };
+
+    static const uint32_t SHARD_BITS = 6;
+    static const uint32_t SHARD_COUNT = 1U << SHARD_BITS;
+    static AllocationShard g_Shards[SHARD_COUNT];
+    static uint32_t        g_Generation;
+    static GetScopeFn      g_GetScope;
+    static ScopeCounters*  g_Scopes;
+#if defined(__linux__)
+    // The dynamic TLS resolver may allocate. The profiler is linked or preloaded at startup.
+    static __thread bool g_Recording __attribute__((tls_model("initial-exec")));
+#else
+    static __thread bool g_Recording;
+#endif
+
+    static inline AllocationShard* GetShard(uintptr_t address)
+    {
+        // Mix the aligned address into the high bits so fixed-size blocks and
+        // page-aligned allocations spread across locks.
+        uint64_t hash = (address >> 4) * 0x9e3779b97f4a7c15ULL;
+        return &g_Shards[hash >> (64 - SHARD_BITS)];
+    }
+
+    // Table growth can call the allocator again. Bypass the hooks for that
+    // thread until the table is consistent and the shard lock is released.
+    struct TrackingLock
+    {
+        AllocationShard* m_Shard;
+
+        TrackingLock(uintptr_t address)
+        : m_Shard(GetShard(address))
+        {
+            g_Recording = true;
+            pthread_mutex_lock(&m_Shard->m_Mutex);
+        }
+
+        ~TrackingLock()
+        {
+            pthread_mutex_unlock(&m_Shard->m_Mutex);
+            g_Recording = false;
+        }
+
+        bool MoveTo(uintptr_t address)
+        {
+            AllocationShard* destination = GetShard(address);
+            if (destination == m_Shard)
+            {
+                return true;
+            }
+
+            // The caller cannot publish realloc's result until we return.
+            // Drop the old lock first so opposite moves never wait on each other.
+            uint32_t generation = g_Generation;
+            pthread_mutex_unlock(&m_Shard->m_Mutex);
+            m_Shard = destination;
+            pthread_mutex_lock(&m_Shard->m_Mutex);
+            return generation == g_Generation;
+        }
+
+    };
+
+    extern "C" DM_DLLEXPORT void dmMemProfileSetScopeCounters(GetScopeFn get_scope, ScopeCounters* counters)
+    {
+        dmAtomicStoreRelease32(&g_Active, 0);
+        // Only a project change takes all the locks. A realloc between shards
+        // must not carry ownership or balances into the next project.
+        for (uint32_t i = 0; i < SHARD_COUNT; ++i)
+        {
+            pthread_mutex_lock(&g_Shards[i].m_Mutex);
+        }
+
+        ++g_Generation;
+        g_GetScope = get_scope;
+        g_Scopes = counters;
+        if (counters)
+        {
+            memset(counters, 0, sizeof(ScopeCounters) * MAX_SCOPES);
+        }
+
+        const uint32_t capacity = 4096 / SHARD_COUNT;
+        for (uint32_t i = 0; i < SHARD_COUNT; ++i)
+        {
+            AllocationShard& shard = g_Shards[i];
+            delete shard.m_Live;
+            shard.m_Live = 0;
+            if (counters)
+            {
+                shard.m_Live = new AllocationTable();
+                shard.m_Live->SetCapacity(capacity - 1, capacity);
+            }
+
+            pthread_mutex_unlock(&shard.m_Mutex);
+        }
+
+        dmAtomicStoreRelease32(&g_Active, counters ? 1 : 0);
+    }
+
+#if defined(DM_EMBEDDED_MEMPROFILE)
+    void InitializeEmbedded()
+    {
+        Library library = { InitializeLibrary, dmMemProfileSetScopeCounters };
+        Initialize(library);
+    }
+
+#endif
+
+    static void ForgetAllocation(AllocationTable* table, uintptr_t address)
+    {
+        Allocation* allocation = table->Get(address);
+        if (!allocation) // Allocated before tracking started or outside the intercepted heap.
+        {
+            return;
+        }
+
+        RemoveAllocations(g_Scopes[allocation->m_Scope].m_Stats, allocation->m_Size, 1);
+        table->Erase(address);
+    }
+
+    static void RecordAllocation(TrackingLock& lock, uintptr_t address, size_t size, uintptr_t old_address)
+    {
+        AllocationTable* table = lock.m_Shard->m_Live;
+        if (!table)
+        {
+            return;
+        }
+
+        // A reader can sample the counters during realloc. Apply the size
+        // change once and keep the live block count stable even when it moves.
+        Allocation* old = old_address ? table->Get(old_address) : 0;
+        bool new_block = old == 0;
+        HScope scope = old ? old->m_Scope : g_GetScope();
+        size_t old_size = old ? old->m_Size : 0;
+        if (old)
+        {
+            table->Erase(old_address);
+        }
+
+        if (old_address && old_address != address)
+        {
+            if (!lock.MoveTo(address))
+            {
+                return;
+            }
+
+            table = lock.m_Shard->m_Live;
+        }
+
+        // A library may free through an entry point we do not intercept.
+        // If that address is reused, retire the stale entry first.
+        ForgetAllocation(table, address);
+        if (table->Full())
+        {
+            uint32_t capacity = table->Capacity() * 2;
+            table->SetCapacity(capacity - 1, capacity);
+        }
+
+        Allocation allocation = { size, scope };
+        table->Put(address, allocation);
+        AddAllocation(g_Scopes[scope].m_Stats, size, old_size, new_block);
+    }
+
+#endif
 
     static ProfileIdx* GetProfileGroup()
     {
@@ -266,6 +820,13 @@ namespace dmMemProfile
 
     void InitializeLibrary(dmMemProfile::InternalData* internal_data)
     {
+        *internal_data->m_IsEnabled = true;
+        if (g_Mutex)
+        {
+            // The process may load another game.project after a reboot.
+            return;
+        }
+
         Log(STDERR_FILENO, "dmMemProfile loaded\n");
 
         pthread_mutexattr_t attr;
@@ -280,7 +841,16 @@ namespace dmMemProfile
         ret = pthread_mutexattr_destroy(&attr);
         assert(ret == 0);
 
-        *internal_data->m_IsEnabled = true;
+#if defined(DM_MEMORY_SCOPES)
+        // Keep the locks alive across reboots so an in-flight hook can finish.
+        for (uint32_t i = 0; i < SHARD_COUNT; ++i)
+        {
+            ret = pthread_mutex_init(&g_Shards[i].m_Mutex, 0);
+            assert(ret == 0);
+        }
+
+#endif
+
         g_ExtStats = internal_data->m_Stats;
 
         if (m_PropertyRegisterGroup)
@@ -293,16 +863,24 @@ namespace dmMemProfile
         char* trace = getenv("DMMEMPROFILE_TRACE");
         if (trace && strlen(trace) > 0 && trace[0] != '0')
         {
+            GetBaseAddress(&g_BaseAddress, &g_AppSize);
             g_TraceFile = open("memprofile.trace", O_WRONLY|O_CREAT|O_TRUNC, S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
+            g_TraceEnabled = g_TraceFile != -1;
             if (g_TraceFile == -1)
             {
                 Log(STDERR_FILENO, "WARNING: Unable to open memprofile.trace\n");
             }
         }
+        dmAtomicStoreRelease32(&g_Active, 1);
     }
 
     void FinalizeLibrary()
     {
+        if (!g_Mutex)
+        {
+            return;
+        }
+
         int ret;
         ret = pthread_mutex_lock(dmMemProfile::g_Mutex);
         assert(ret == 0);
@@ -344,8 +922,10 @@ namespace dmMemProfile
     {
         static int32_atomic_t call_depth = 0;
 
-        if (!dmMemProfile::g_Mutex)
+        if (!g_TraceEnabled)
+        {
             return;
+        }
 
         int ret = pthread_mutex_lock(dmMemProfile::g_Mutex);
         assert(ret == 0);
@@ -361,6 +941,7 @@ namespace dmMemProfile
         if (dmAtomicIncrement32(&call_depth) > 0)
         {
             dmAtomicDecrement32(&call_depth);
+            pthread_mutex_unlock(dmMemProfile::g_Mutex);
             return;
         }
 
@@ -378,96 +959,108 @@ namespace dmMemProfile
     }
 }
 
+static size_t GetUsableSize(void* ptr)
+{
+#if defined(__linux__)
+    return malloc_usable_size(ptr);
+#elif defined(__MACH__)
+    return malloc_size(ptr);
+#else
+    #error "Unsupported platform"
+#endif
+}
+
+static void OnAllocation(void* ptr, size_t size)
+{
+    dmMemProfile::DumpBacktrace('M', ptr, size);
+    if (!ptr || !dmMemProfile::g_ExtStats)
+    {
+        return;
+    }
+
+    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t)size);
+    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)size);
+    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
+
+    if (dmMemProfile::m_PropertyAddU32)
+    {
+        dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
+        dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, size);
+    }
+}
+
+static inline bool ShouldTrack()
+{
+    if (!dmAtomicLoadAcquire32(&dmMemProfile::g_Active))
+    {
+        return false;
+    }
+
+#if defined(DM_MEMORY_SCOPES)
+    return !dmMemProfile::g_Recording;
+#else
+    return true;
+#endif
+}
+
+static void* TrackAllocation(void* ptr)
+{
+    if (!ShouldTrack())
+    {
+        return ptr;
+    }
+
+    size_t size = ptr ? GetUsableSize(ptr) : 0;
+#if defined(DM_MEMORY_SCOPES)
+    if (ptr)
+    {
+        dmMemProfile::TrackingLock lock((uintptr_t)ptr);
+        dmMemProfile::RecordAllocation(lock, (uintptr_t)ptr, size, 0);
+    }
+
+#endif
+    OnAllocation(ptr, size);
+    return ptr;
+}
+
 extern "C"
-DM_DLLEXPORT void *malloc(size_t size)
+DM_DLLEXPORT void* malloc(size_t size)
 {
     if (!mallocp)
     {
         CreateHooks();
     }
 
-    void *ptr = mallocp(size);
-
-    if (ptr)
-    {
-        size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
-#endif
-
-        dmMemProfile::DumpBacktrace('M', ptr, usable_size);
-
-        if (dmMemProfile::g_ExtStats)
-        {
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-            if (dmMemProfile::m_PropertyAddU32)
-            {
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, usable_size);
-            }
-        }
-    }
-    else
-    {
-        dmMemProfile::DumpBacktrace('M', 0, 0);
-    }
-    return ptr;
+    return TrackAllocation(mallocp(size));
 }
 
 #ifndef __MACH__
 extern "C"
-DM_DLLEXPORT void *memalign(size_t alignment, size_t size)
+DM_DLLEXPORT void* memalign(size_t alignment, size_t size)
 {
     if (!memalignp)
     {
         CreateHooks();
     }
 
-    void *ptr = memalignp(alignment, size);
-
-    if (ptr)
-    {
-        size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
-#endif
-
-        dmMemProfile::DumpBacktrace('M', ptr, usable_size);
-
-        if (dmMemProfile::g_ExtStats)
-        {
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-            if (dmMemProfile::m_PropertyAddU32)
-            {
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, usable_size);
-            }
-        }
-    }
-    else
-    {
-        dmMemProfile::DumpBacktrace('M', 0, 0);
-    }
-    return ptr;
+    return TrackAllocation(memalignp(alignment, size));
 }
+
 #endif
 
 extern "C"
-DM_DLLEXPORT int posix_memalign(void **memptr, size_t alignment, size_t size)
+DM_DLLEXPORT void* aligned_alloc(size_t alignment, size_t size)
+{
+    if (!aligned_allocp)
+    {
+        CreateHooks();
+    }
+
+    return TrackAllocation(aligned_allocp(alignment, size));
+}
+
+extern "C"
+DM_DLLEXPORT int posix_memalign(void** memptr, size_t alignment, size_t size)
 {
     if (!posix_memalignp)
     {
@@ -475,174 +1068,141 @@ DM_DLLEXPORT int posix_memalign(void **memptr, size_t alignment, size_t size)
     }
 
     int ret = posix_memalignp(memptr, alignment, size);
-
-    if (ret == 0)
-    {
-        size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(*memptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(*memptr);
-#else
-#error "Unsupported platform"
-#endif
-
-        dmMemProfile::DumpBacktrace('M', *memptr, usable_size);
-
-        if (dmMemProfile::g_ExtStats)
-        {
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-            if (dmMemProfile::m_PropertyAddU32)
-            {
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, usable_size);
-            }
-        }
-    }
-    else
-    {
-        dmMemProfile::DumpBacktrace('M', 0, 0);
-    }
+    TrackAllocation(ret == 0 ? *memptr : 0);
     return ret;
 }
 
 extern "C"
-DM_DLLEXPORT void *calloc(size_t count, size_t size)
+DM_DLLEXPORT void* calloc(size_t count, size_t size)
 {
     if (!callocp)
     {
         CreateHooks();
     }
 
-    void *ptr = callocp(count, size);
-
-    if (ptr)
-    {
-        size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
-#endif
-
-        dmMemProfile::DumpBacktrace('M', ptr, usable_size);
-
-        if (dmMemProfile::g_ExtStats)
-        {
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-            if (dmMemProfile::m_PropertyAddU32)
-            {
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, usable_size);
-            }
-        }
-    }
-    else
-    {
-        dmMemProfile::DumpBacktrace('M', 0, 0);
-    }
-    return ptr;
+    return TrackAllocation(callocp(count, size));
 }
 
 extern "C"
-DM_DLLEXPORT void *realloc(void* ptr, size_t size)
+DM_DLLEXPORT void* realloc(void* ptr, size_t size)
 {
-    // This simplifies the code below a bit
-    if (ptr == 0)
+    if (!ptr)
+    {
         return malloc(size);
+    }
 
     if (!reallocp)
     {
         CreateHooks();
     }
 
-    size_t old_usable_size = 0;
-#if defined(__linux__)
-    old_usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-    old_usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
-#endif
-
-    void* old_ptr = ptr;
-    ptr = reallocp(ptr, size);
-    if (ptr)
+    if (!ShouldTrack())
     {
-        size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
+        return reallocp(ptr, size);
+    }
+
+    size_t old_size = dmMemProfile::g_ExtStats || dmMemProfile::g_TraceEnabled ? GetUsableSize(ptr) : 0;
+    void* result;
+    size_t new_size;
+    {
+#if defined(DM_MEMORY_SCOPES)
+        // Keep the old address reserved until we know the outcome. Another
+        // thread can acquire a moved block's old address immediately.
+        uintptr_t address = (uintptr_t)ptr;
+        dmMemProfile::TrackingLock lock(address);
 #endif
-
-        dmMemProfile::DumpBacktrace('F', old_ptr, old_usable_size);
-        dmMemProfile::DumpBacktrace('M', ptr, usable_size);
-
-        if (dmMemProfile::g_ExtStats)
+        result = reallocp(ptr, size);
+        if (!result)
         {
-            dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) old_usable_size);
-
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
-            dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-            if (dmMemProfile::m_PropertyAddU32)
+#if defined(__linux__)
+            // glibc releases the allocation on realloc(ptr, 0).
+            if (size != 0)
             {
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-                dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, usable_size);
+                return 0;
             }
+
+#else
+            return 0;
+#endif
         }
+
+        new_size = result ? GetUsableSize(result) : 0;
+#if defined(DM_MEMORY_SCOPES)
+        if (result)
+        {
+            dmMemProfile::RecordAllocation(lock, (uintptr_t)result, new_size, address);
+        }
+        else if (lock.m_Shard->m_Live)
+        {
+            dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, address);
+        }
+
+#endif
     }
-    else
+
+    dmMemProfile::DumpBacktrace('F', ptr, old_size);
+    if (dmMemProfile::g_ExtStats)
     {
-        // Nothing happended
+        dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)old_size);
     }
-    return ptr;
+
+    if (result)
+    {
+        OnAllocation(result, new_size);
+    }
+
+    return result;
 }
 
 #ifdef __MACH__
 extern "C"
-DM_DLLEXPORT void* reallocf(void *ptr, size_t size)
+DM_DLLEXPORT void* reallocf(void* ptr, size_t size)
 {
-    free(ptr);
-    return malloc(size);
+    void* result = realloc(ptr, size);
+    if (!result)
+    {
+        free(ptr);
+    }
+
+    return result;
 }
+
 #endif
 
-DM_DLLEXPORT void free(void *ptr)
+DM_DLLEXPORT void free(void* ptr)
 {
+    if (!ptr)
+    {
+        return;
+    }
+
     if (!freep)
     {
         CreateHooks();
     }
 
-    size_t usable_size = 0;
-#if defined(__linux__)
-        usable_size = malloc_usable_size(ptr);
-#elif defined(__MACH__)
-        usable_size = malloc_size(ptr);
-#else
-#error "Unsupported platform"
-#endif
-
-    if (dmMemProfile::g_ExtStats)
+    if (!ShouldTrack())
     {
-        dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t) usable_size);
+        freep(ptr);
+        return;
     }
 
-    if (ptr)
-        dmMemProfile::DumpBacktrace('F', ptr, usable_size);
+    size_t size = dmMemProfile::g_ExtStats || dmMemProfile::g_TraceEnabled ? GetUsableSize(ptr) : 0;
+#if defined(DM_MEMORY_SCOPES)
+    {
+        dmMemProfile::TrackingLock lock((uintptr_t)ptr);
+        if (lock.m_Shard->m_Live)
+        {
+            dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, (uintptr_t)ptr);
+        }
+    }
+#endif
+    if (dmMemProfile::g_ExtStats)
+    {
+        dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)size);
+    }
+
+    dmMemProfile::DumpBacktrace('F', ptr, size);
     freep(ptr);
 }
 

@@ -176,6 +176,8 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
     ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
     ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
+    ASSERT_TRUE(rmt_Settings()->malloc == Allocate);
+    ASSERT_TRUE(rmt_Settings()->realloc == Reallocate);
 
     for (uint32_t i = 0; i < 2; ++i)
     {
@@ -223,7 +225,71 @@ TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeBeforeProfileFinalize)
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
     ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
     ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
+    ASSERT_TRUE(rmt_Settings()->malloc == Allocate);
+    ASSERT_TRUE(rmt_Settings()->realloc == Reallocate);
 }
+
+#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+struct MemorySnapshot
+{
+    uint32_t m_Current;
+    uint32_t m_Lua;
+};
+
+static rmtProperty* FindChild(rmtProperty* parent, const char* name)
+{
+    for (rmtProperty* child = parent ? parent->firstChild : 0; child; child = child->nextSibling)
+    {
+        if (strcmp(child->name, name) == 0)
+        {
+            return child;
+        }
+    }
+
+    return 0;
+}
+
+static void CaptureMemory(void* context, rmtProperty* root)
+{
+    MemorySnapshot* snapshot = (MemorySnapshot*)context;
+    rmtProperty* memory = FindChild(FindChild(root, "Root"), "rmtp_Memory");
+    rmtProperty* current = FindChild(memory, "rmtp_Current");
+    rmtProperty* lua = FindChild(current, "rmtp_Lua");
+    if (lua)
+    {
+        snapshot->m_Current = current->value.U32;
+        snapshot->m_Lua = lua->value.U32;
+    }
+}
+
+// Remotery must snapshot a numeric parent and its late-registered child before resetting either value.
+TEST_F(ProfilerRemoteryLifecycleTest, MemoryProperties)
+{
+    ProfileIdx memory = ProfileRegisterPropertyGroup("rmtp_Memory", "Memory (Kb)", 0);
+    ProfileIdx current = ProfileCreatePropertyU32("rmtp_Current", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, memory);
+
+    rmt_Settings()->port = 0;
+    rmt_Settings()->limit_connections_to_localhost = RMT_TRUE;
+    const char config[] = "[profiler]\n";
+    ASSERT_EQ(dmConfigFile::RESULT_OK, dmConfigFile::LoadFromBuffer(config, sizeof(config) - 1, 0, 0, &m_Params.m_ConfigFile));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
+    ASSERT_NE((Remotery*)0, rmt_GetGlobalInstance());
+
+    MemorySnapshot snapshot = {};
+    rmt_Settings()->snapshot_callback = CaptureMemory;
+    rmt_Settings()->snapshot_context = &snapshot;
+    ProfileIdx lua = ProfileCreatePropertyU32("rmtp_Lua", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, current);
+    ProfilePropertySetU32(current, 4096);
+    ProfilePropertySetU32(lua, 128);
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
+    ASSERT_EQ(4096u, snapshot.m_Current);
+    ASSERT_EQ(128u, snapshot.m_Lua);
+
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
+    ASSERT_EQ(0u, snapshot.m_Current);
+    ASSERT_EQ(0u, snapshot.m_Lua);
+}
+#endif
 
 struct WorkerScopes
 {

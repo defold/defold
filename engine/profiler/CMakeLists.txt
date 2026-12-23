@@ -55,6 +55,12 @@ else()
 endif()
 
 defold_add_library(profilerext STATIC ${PROFILER_SOURCES})
+if(WITH_MEMORY_SCOPES)
+  # Include the hooks only in the real profiler. Standalone engines need no extra shared library.
+  set(_memory_hooks "${PROFILER_ROOT}/../dlib/src/dlib/memprofile.cpp")
+  target_sources(profilerext PRIVATE "${_memory_hooks}")
+  set_source_files_properties("${_memory_hooks}" PROPERTIES COMPILE_DEFINITIONS "DM_LIBMEMPROFILE;DM_EMBEDDED_MEMPROFILE")
+endif()
 target_include_directories(profilerext PUBLIC "${PROFILER_SRC_DIR}")
 target_compile_definitions(profilerext PRIVATE "DLIB_LOG_DOMAIN=\"PROFILER\"")
 defold_target_link_libraries(profilerext "${TARGET_PLATFORM}" SCOPE PUBLIC ${PROFILER_DEPENDENCIES})

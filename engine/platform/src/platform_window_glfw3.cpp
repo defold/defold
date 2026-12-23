@@ -24,6 +24,7 @@
 
 #include <glfw/glfw3.h>
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/platform.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
@@ -261,6 +262,8 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform");
+        DM_MEMORY_SCOPE("Window");
         if (!InitGLFW())
         {
             return 0;
@@ -432,6 +435,8 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform");
+        DM_MEMORY_SCOPE("Window");
         if (window->m_WindowOpened)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;

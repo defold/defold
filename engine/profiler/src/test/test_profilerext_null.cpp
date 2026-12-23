@@ -14,9 +14,23 @@
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include <dlib/memprofile.h>
 
 #include "../profiler_private.h"
 #include "../profiler.h"
+
+// A game requesting detailed memory must not activate hooks in the null profiler.
+TEST(ProfilerExt, NoMemoryTracking)
+{
+    dmProfiler::InitializeMemoryProfiler(true);
+    DM_MEMORY_SCOPE("Ignored");
+    ASSERT_FALSE(dmMemProfile::AreScopesEnabled());
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    ASSERT_EQ(1U, dmMemProfile::GetScopeStats(stats));
+    ASSERT_EQ(0U, stats[0].m_LiveBytes);
+    ASSERT_FALSE(dmMemProfile::IsEnabled());
+    dmProfiler::FinalizeMemoryProfiler();
+}
 
 // Exercise the frame functions used by the release engine so missing stubs fail at link time.
 TEST(ProfilerExt, ProfilerStubs)

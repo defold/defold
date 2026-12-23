@@ -23,6 +23,7 @@
 #include <dlib/context_registry.h>
 #include <dlib/hashtable.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/static_assert.h>
 
 extern "C"
@@ -36,6 +37,7 @@ extern "C"
 extern int g_TestAppInitCount;
 extern int g_TestInitCount;
 extern int g_TestUpdateCount;
+extern HMemoryScope g_TestUpdateScope;
 extern float g_TestUpdateDT;
 extern int g_TestAppEventCount;
 extern int g_TestEventCount;
@@ -53,6 +55,7 @@ extern "C"
     extern int g_TypeCRegisterCount;
     extern int g_TypeCUnregisterCount;
     extern int g_TypeCUpdateCount;
+    extern HMemoryScope g_TypeCUpdateScope;
     extern float g_TypeCUpdateDT;
     extern int g_TypeCEventCount;
     extern int g_TypeCWindowCount;
@@ -134,6 +137,9 @@ DM_DECLARE_EXTENSION(TestEventObserver, RegisterObserver, 0);
 
 struct TypeTestState
 {
+#if defined(DM_MEMORY_SCOPES)
+    dmMemProfile::HScope m_UpdateScope;
+#endif
     int   m_Mode;
     int   m_Register;
     int   m_Unregister;
@@ -296,6 +302,10 @@ static dmExtension::Result TypeUpdate(dmExtension::Params* params)
         dmExtension::BroadcastEvent(dmExtension::ParamsGetContextRegistry(params), dmHashString64("update_event"), 0, 0);
         CheckTypeUserData(dmExtension::ParamsGetUserData(params));
     }
+
+#if defined(DM_MEMORY_SCOPES)
+    g_TypeTest.m_UpdateScope = dmMemProfile::g_CurrentScope;
+#endif
     ++g_TypeTest.m_Update;
     g_TypeTest.m_OrderValid &= g_TypeTest.m_EngineLive;
     return dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &g_TypeTest.m_DT) ? dmExtension::RESULT_OK : dmExtension::RESULT_INIT_ERROR;
@@ -550,6 +560,26 @@ static dmExtension::Result RunTypeLifecycle()
     ContextRegistryDestroy(registry);
     return result;
 }
+
+#if defined(DM_MEMORY_SCOPES)
+// C and C++ scopes must nest under the active extension and restore the caller after dispatch.
+TEST(dmExtension, UpdateMemoryScope)
+{
+    memset(&g_TypeTest, 0, sizeof(g_TypeTest));
+    dmMemProfile::Initialize();
+    g_DispatchDuringUpdate = true;
+    {
+        DM_MEMORY_SCOPE("Caller");
+        EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+        EXPECT_STREQ("Caller", dmMemProfile::GetScopeName(dmMemProfile::g_CurrentScope));
+    }
+    g_DispatchDuringUpdate = false;
+    dmMemProfile::Finalize();
+    ASSERT_STREQ("Extension/TestTypeC/Update", dmMemProfile::GetScopeName(g_TypeCUpdateScope));
+    ASSERT_STREQ("Extension/test/Update", dmMemProfile::GetScopeName(g_TestUpdateScope));
+    ASSERT_STREQ("Extension/TestTypeCpp", dmMemProfile::GetScopeName(g_TypeTest.m_UpdateScope));
+}
+#endif
 
 // C and C++ declarations coexist, callbacks reset on reboot, and unregister follows successful registration even after init failure.
 TEST(dmExtension, TypeRegistrationLifecycle)

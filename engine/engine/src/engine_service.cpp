@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
 #include <float.h>
@@ -21,6 +22,8 @@
 #include <dlib/json.hpp>
 #include <dlib/math.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
+#include <graphics/graphics.h>
 #include <dlib/profile.h>
 #include <dlib/socket.h>
 #include <dlib/sys.h>
@@ -1060,6 +1063,48 @@ namespace dmEngineService
         dmWebServer::Send(request, PROFILER_HTML, PROFILER_HTML_SIZE);
     }
 
+    static void MemoryRequest(void*, dmWebServer::Request* request)
+    {
+        // Take one snapshot before sending anything. The HTTP server may itself allocate.
+        dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+        bool enabled = dmMemProfile::AreScopesEnabled();
+        uint32_t count = dmMemProfile::GetScopeStats(stats);
+        dmGraphics::MemoryStats graphics;
+        uint64_t scope_bytes[dmMemProfile::MAX_SCOPES];
+        bool has_graphics = dmGraphics::GetMemoryStats(&graphics, scope_bytes, count);
+        dmWebServer::SetStatusCode(request, 200);
+        dmWebServer::SendAttribute(request, "Content-Type", "application/json");
+        dmWebServer::SendAttribute(request, "Cache-Control", "no-store");
+        const char* header = enabled ? "{\"enabled\":true,\"scopes\":[" : "{\"enabled\":false,\"scopes\":[";
+        dmWebServer::Send(request, header, strlen(header));
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const char* prefix = i ? ",{\"name\":" : "{\"name\":";
+            dmWebServer::Send(request, prefix, strlen(prefix));
+            SendJsonString(request, dmMemProfile::GetScopeName(i));
+            const dmMemProfile::ScopeStats& s = stats[i];
+            char row[320];
+            int length = dmSnPrintf(row, sizeof(row),
+                                    ",\"live_bytes\":%" PRIu64 ",\"peak_bytes\":%" PRIu64
+                                    ",\"total_bytes\":%" PRIu64 ",\"live_count\":%" PRIu64 ",\"total_count\":%" PRIu64
+                                    ",\"graphics_bytes\":%" PRIu64 "}",
+                                    s.m_LiveBytes, s.m_PeakBytes, s.m_TotalBytes, s.m_LiveCount, s.m_TotalCount, scope_bytes[i]);
+            dmWebServer::Send(request, row, length);
+        }
+
+        char tail[512];
+        int length = dmSnPrintf(tail, sizeof(tail),
+                                "],\"graphics\":{\"enabled\":%s,\"estimated_bytes\":%" PRIu64
+                                ",\"texture_bytes\":%" PRIu64 ",\"render_target_bytes\":%" PRIu64
+                                ",\"vertex_buffer_bytes\":%" PRIu64 ",\"index_buffer_bytes\":%" PRIu64
+                                ",\"uniform_buffer_bytes\":%" PRIu64 ",\"storage_buffer_bytes\":%" PRIu64 "}}",
+                                has_graphics ? "true" : "false", graphics.GetTotalBytes(),
+                                graphics.m_Bytes[dmGraphics::MEMORY_TYPE_TEXTURE], graphics.m_Bytes[dmGraphics::MEMORY_TYPE_RENDER_TARGET],
+                                graphics.m_Bytes[dmGraphics::MEMORY_TYPE_VERTEX_BUFFER], graphics.m_Bytes[dmGraphics::MEMORY_TYPE_INDEX_BUFFER],
+                                graphics.m_Bytes[dmGraphics::MEMORY_TYPE_UNIFORM_BUFFER], graphics.m_Bytes[dmGraphics::MEMORY_TYPE_STORAGE_BUFFER]);
+        dmWebServer::Send(request, tail, length);
+    }
+
     static void AddProfilerHandler(dmWebServer::HServer web_server, const char* path, const dmWebServer::HandlerParams* params, const char* openapi_json, uint32_t flags)
     {
         dmWebServer::Result result = dmWebServer::AddHandler(web_server, path, params, openapi_json, flags);
@@ -1071,6 +1116,12 @@ namespace dmEngineService
 
     void InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist)
     {
+        DM_MEMORY_SCOPE("Engine");
+        DM_MEMORY_SCOPE("OpenAPI");
+        dmWebServer::HandlerParams memory_params = {};
+        memory_params.m_Handler = MemoryRequest;
+        AddProfilerHandler(engine_service->m_WebServer, "/profiler/memory", &memory_params, MEMORY_OPENAPI, OBSERVATION_FLAGS);
+
 #if defined(DM_PLATFORM_MACOS)
         dmWebServer::HandlerParams gputrace_params;
         gputrace_params.m_Handler = GPUTraceRequest;

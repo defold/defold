@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dlib/memprofile.h>
 #include "render_private.h"
 
 namespace dmRender
@@ -48,6 +49,8 @@ namespace dmRender
 
     HBufferedRenderBuffer NewBufferedRenderBuffer(HRenderContext render_context, RenderBufferType type)
     {
+        DM_MEMORY_SCOPE("Render");
+        DM_MEMORY_SCOPE("Buffer");
         BufferedRenderBuffer* buffer = new BufferedRenderBuffer();
         memset(buffer, 0, sizeof(BufferedRenderBuffer));
 
@@ -85,6 +88,8 @@ namespace dmRender
             // when the next buffer does not already exist.
             if (buffer->m_BufferIndex == buffer->m_Buffers.Size())
             {
+                DM_MEMORY_SCOPE("Render");
+                DM_MEMORY_SCOPE("Buffer");
                 if (buffer->m_Buffers.Full())
                 {
                     buffer->m_Buffers.OffsetCapacity(4);

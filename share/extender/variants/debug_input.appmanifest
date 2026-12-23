@@ -8,6 +8,7 @@ platforms:
 
     osx:
         context:
+            defines: ["DM_MEMORY_SCOPES"]
             symbols: ["EngineRecord"]
             frameworks: ["CoreMedia"]
             linkFlags: ["-Wl,-weak_framework,ScreenCaptureKit"]
@@ -17,4 +18,5 @@ platforms:
             libs: ["dxgi", "dwmapi", "mfuuid"]
     linux:
         context:
+            defines: ["DM_MEMORY_SCOPES"]
             symbols: ["EngineRecord"]

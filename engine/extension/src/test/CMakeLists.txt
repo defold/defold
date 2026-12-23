@@ -31,6 +31,10 @@ defold_target_link_libraries(test_extension "${TARGET_PLATFORM}"
   lua
   extension
   test_extension_lib)
+if(WITH_MEMORY_SCOPES)
+  target_link_libraries(test_extension PRIVATE dlib_memprofile)
+  set_target_properties(test_extension PROPERTIES SKIP_BUILD_RPATH FALSE)
+endif()
 defold_target_link_socket(test_extension "${TARGET_PLATFORM}" PRIVATE)
 if(TARGET_PLATFORM MATCHES "^(arm64-ios|arm64_sim-ios)$")
   target_sources(test_extension PRIVATE "${EXTENSION_TEST_ROOT}/test_extension_ios.mm")

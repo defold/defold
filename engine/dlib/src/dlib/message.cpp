@@ -21,6 +21,7 @@
 #include "array.h"
 #include "condition_variable.h"
 #include "dstrings.h"
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/mutex.h>
 #include <dlib/static_assert.h>
 #include <dlib/spinlock.h>
@@ -176,6 +177,7 @@ namespace dmMessage
 
     Result NewSocket(const char* name, HSocket* socket)
     {
+        DM_MEMORY_SCOPE("Message");
         if (dmAtomicGet32(&g_ContextDestroyer.m_Deleted))
         {
             return RESULT_SOCKET_OUT_OF_RESOURCES;

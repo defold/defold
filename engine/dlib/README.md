@@ -14,11 +14,90 @@ Replace `arm64-macos` with your configured platform.
 Memory profiling
 ----------------
 
-Run dmengine_memprofile.sh instead of dmengine.
+On macOS and Linux, enable **Profiler → Detailed Memory** in `game.project`
+to collect [scoped heap counters](../docs/DEBUG_PORTS_AND_SERVICES.md#profilermemory)
+in the debug engine. Tracking is off by default. The null profiler never
+installs allocation hooks. Building with `-DWITH_MEMORY_SCOPES=OFF` also
+compiles away the scope macro.
 
-To enable tracing where every allocation is written to disk for analaysis:
+C extensions can include `<dmsdk/dlib/memprofile.h>`. Pair each begin with
+`MemoryScopeEnd` on the same thread, including on early returns.
 
-    # DMMEMPROFILE_TRACE=1 dmengine_memprofile.sh
+```c
+HMemoryScope previous = MemoryScopeBegin("Decoder");
+DecodeImage(data);
+MemoryScopeEnd(previous);
+```
+
+C++ extensions can include `<dmsdk/dlib/memprofile.hpp>` or `<dmsdk/sdk.h>`.
+The C++ macros restore the previous scope automatically at block exit.
+
+Give each level a string literal. The profiler registers paths on first use
+and caches the last parent and child at the call site. When the parent
+changes, it looks up the parent handle and local name in a fixed hash table.
+Reads are lock-free. A mutex serializes registration of new paths.
+
+Put the scope in the library that owns the allocation. For a third-party
+library, put the scope around the calls into that library.
+
+```cpp
+DM_MEMORY_SCOPE("Graphics");
+{
+    DM_MEMORY_SCOPE("Texture");
+    LoadTexture();
+}
+```
+
+With no active scope, `Graphics` becomes a root and allocations inside
+`LoadTexture` belong to `Graphics/Texture`. If `Resource` is already active,
+the same code records `Resource/Graphics/Texture`. Each block restores its
+parent on exit. A thread can enter any number of roots in succession.
+Workers start with their own thread-local scope.
+
+Use `DM_MEMORY_SCOPE_DYN(name)` when the name varies. For frequent callbacks,
+register once and pass the cached handle to the same macro.
+
+```cpp
+if (MemoryScopeIsEnabled())
+{
+    HMemoryScope root = MemoryScopeRegister(0, "Extension");
+    extension->m_MemoryScope = MemoryScopeRegister(root, extension->m_Name);
+}
+
+// At dispatch
+DM_MEMORY_SCOPE_DYN(extension->m_MemoryScope);
+```
+
+A handle selects an absolute path and remains valid across project reboots.
+For example, a component dispatcher can select a registered component type
+with `MemoryScopeBeginHandle(type->m_MemoryScope)` in C or
+`DM_MEMORY_SCOPE_DYN(type->m_MemoryScope)` in C++.
+
+The registry copies names. Use a bounded set of names such as component
+types. Each name is one path component and cannot contain `/`.
+Paths are limited to 127 bytes and the process can register 511 paths
+in addition to `Unscoped`. Requests beyond these limits fall back to `Unscoped`.
+
+The profiler hashes each native allocation's address to select one of 64
+independently locked tables. A free on another thread finds the original
+owner by the same address. A moving `realloc` carries that owner to the new
+address. Each table grows as needed, starting with 64 entries. LuaJIT reports
+sizes directly and skips the tables. The profiler reads the shared category
+counters without taking any table locks.
+
+Scopes only label allocations. They do not change who frees them or when.
+For an arena, the profiler counts its backing allocation once. A scratch arena
+can be reset when all its users are done. Buffers retained by a resource after
+creation must survive that reset and remain valid until the resource releases them.
+
+### Allocation traces
+
+Set `DMMEMPROFILE_TRACE=1` to explicitly request a stack trace for every
+intercepted allocation. On builds with the hooks linked in, run:
+
+    DMMEMPROFILE_TRACE=1 dmengine
+
+For builds using the separate tracing library, use `dmengine_memprofile.sh`.
 
 The log file `memprofile.trace` is written in the current directory.
 

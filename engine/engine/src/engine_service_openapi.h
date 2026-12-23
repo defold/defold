@@ -172,6 +172,64 @@ namespace dmEngineService
 }
 )json";
 
+    static const char MEMORY_OPENAPI[] = R"json(
+{
+  "/profiler/memory": {
+    "get": {
+      "summary": "Read heap allocations and estimated graphics storage",
+      "description": "Enable profiler.track_detailed_memory in game.project before startup. Scopes appear on registration. Nested scopes use slash-separated paths and each allocation belongs only to its innermost scope. Native scopes report usable bytes. Lua/Heap reports requested bytes across all engine script contexts, excluding JIT machine code. Lua block counts are approximate because each initial VM state is counted as one allocation. Unscoped includes intercepted allocations outside a scope. A successful realloc retains its original scope and counts as a new allocation. The separate graphics estimate counts each owned allocation once. Its six resource totals also appear under their corresponding Graphics scopes. It can overlap process memory and resource listings.",
+      "responses": {
+        "200": {
+          "description": "One snapshot. Counters are zero when tracking is disabled.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["enabled", "scopes", "graphics"],
+                "properties": {
+                  "enabled": { "type": "boolean", "description": "Native allocation scopes are active." },
+                  "graphics": {
+                    "type": "object",
+                    "description": "Live Metal allocation sizes or WebGPU descriptor estimates. Excludes borrowed swapchain images, temporary transfers and driver overhead. Separate from heap counters and physical residency.",
+                    "required": ["enabled", "estimated_bytes", "texture_bytes", "render_target_bytes", "vertex_buffer_bytes", "index_buffer_bytes", "uniform_buffer_bytes", "storage_buffer_bytes"],
+                    "properties": {
+                      "enabled": { "type": "boolean", "description": "Detailed memory is enabled and the backend supports graphics accounting." },
+                      "estimated_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Sum of the six graphics categories." },
+                      "texture_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                      "render_target_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Owned attachments including sampled render targets, MSAA and resolves." },
+                      "vertex_buffer_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                      "index_buffer_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                      "uniform_buffer_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                      "storage_buffer_bytes": { "type": "integer", "format": "int64", "minimum": 0 }
+                    }
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["name", "live_bytes", "peak_bytes", "total_bytes", "live_count", "total_count", "graphics_bytes"],
+                      "properties": {
+                        "name": { "type": "string" },
+                        "live_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                        "peak_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Maximum simultaneous live bytes in this scope." },
+                        "total_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+                        "live_count": { "type": "integer", "format": "int64", "minimum": 0 },
+                        "total_count": { "type": "integer", "format": "int64", "minimum": 0 },
+                        "graphics_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Estimated bytes for this Graphics category. Excluded from live_bytes. All graphics bytes appear under Unscoped without native scope support." }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+)json";
+
     static const char PROFILE_OPENAPI[] = R"json(
 {
   "/": {

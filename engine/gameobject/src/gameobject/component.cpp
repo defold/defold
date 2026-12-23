@@ -69,6 +69,8 @@ Result CreateRegisteredComponentTypes(const ComponentTypeCreateCtx* ctx)
         component_type.m_InstanceHasUserData = true;
 
         // Now, let the callback add the function pointers
+        DM_MEMORY_SCOPE("Component");
+        DM_MEMORY_SCOPE_DYN(type_desc->m_Name);
         Result go_result = type_desc->m_CreateFn(ctx, &component_type);
         if (go_result != dmGameObject::RESULT_OK)
             return go_result;
@@ -96,6 +98,7 @@ Result DestroyRegisteredComponentTypes(const ComponentTypeCreateCtx* ctx)
 
         if (type_desc->m_DestroyFn)
         {
+            DM_MEMORY_SCOPE_DYN(component_type ? component_type->m_MemoryScope : 0);
             Result go_result = type_desc->m_DestroyFn(ctx, component_type);
             if (go_result != dmGameObject::RESULT_OK)
             {

@@ -88,6 +88,7 @@ namespace dmProfileRender
 
     static const int COUNTERS_NAME_WIDTH  = 32 * CHARACTER_WIDTH;
     static const int COUNTERS_COUNT_WIDTH = 10 * CHARACTER_WIDTH;
+    static const int COUNTERS_WIDTH = COUNTERS_NAME_WIDTH + COUNTERS_COUNT_WIDTH;
 
     enum DisplayMode
     {
@@ -145,6 +146,8 @@ namespace dmProfileRender
         dmRender::HFontMap m_TextLayoutFontMap;
 
         uint32_t m_IncludeFrameWait : 1;
+        uint32_t m_MemoryVisible : 1;
+        uint32_t m_PropertiesVisible : 1;
 
         RenderProfile(float fps, uint64_t ticks_per_second, uint64_t lifetime_in_milliseconds);
     };
@@ -426,26 +429,18 @@ namespace dmProfileRender
         return Area(p, s);
     }
 
-    static Area GetPropertiesArea(DisplayMode display_mode, const Area& profiler_area, int counters_count)
-    {
-        Size s(COUNTERS_NAME_WIDTH + COUNTERS_COUNT_WIDTH, LINE_SPACING * counters_count);
-
-        Position p(profiler_area.p.x + profiler_area.s.w - s.w, profiler_area.p.y + profiler_area.s.h  - s.h);
-        return Area(p, s);
-    }
-
     static Area GetSamplesArea(DisplayMode display_mode, const Area& details_area)
     {
         return details_area;
     }
 
-    static Area GetSampleFramesArea(DisplayMode display_mode, int sample_frames_name_width, const Area& samples_area, const Area& properties_area)
+    static Area GetSampleFramesArea(int sample_frames_name_width, const Area& samples_area, int counters_width)
     {
         const int offset_y = LINE_SPACING;
         const int offset_x = sample_frames_name_width + CHARACTER_WIDTH + SAMPLE_FRAMES_TIME_WIDTH + CHARACTER_WIDTH + SAMPLE_FRAMES_COUNT_WIDTH + CHARACTER_WIDTH;
 
         Position p(samples_area.p.x + offset_x, samples_area.p.y);
-        Size s(samples_area.s.w - offset_x - properties_area.s.w - CHARACTER_WIDTH, samples_area.s.h - offset_y);
+        Size s(dmMath::Max(0, samples_area.s.w - offset_x - counters_width - CHARACTER_WIDTH), samples_area.s.h - offset_y);
 
         return Area(p, s);
     }
@@ -464,6 +459,107 @@ namespace dmProfileRender
         }
     };
 
+
+    static int FormatMemory(char* buffer, size_t buffer_size, uint32_t kb, bool minimized)
+    {
+        const double mb = kb / 1024.0;
+        const int precision = kb > 0 && mb < 0.1 ? 3 : 2;
+        return dmSnPrintf(buffer, buffer_size, minimized ? " Mem: %.*f Mb" : "%.*f", precision, mb);
+    }
+
+    static int DrawCounters(HRenderProfile render_profile, dmRender::HRenderContext render_context, dmRender::HFontMap font_map,
+                            uint32_t batch_key, const ProfilerFrame* frame, bool memory, int name_x, int y, int bottom)
+    {
+        const int count_x = name_x + COUNTERS_NAME_WIDTH + CHARACTER_WIDTH;
+        dmRender::DrawTextParams params;
+        params.m_FaceColor = TITLE_FACE_COLOR;
+        params.m_ShadowColor = TITLE_SHADOW_COLOR;
+        params.m_RenderOrder = 0xFFFFFFu;
+        params.m_WorldTransform.setElem(3, 0, name_x);
+        params.m_WorldTransform.setElem(3, 1, y);
+        DrawProfilerTextCached(render_profile, render_context, font_map, batch_key, params, memory ? "Memory (Mb)" : "Properties");
+
+        char buffer[256];
+        for (uint32_t i = 0; i < frame->m_Properties.Size(); ++i)
+        {
+            const ProfilerProperty& property = frame->m_Properties[i];
+            // The Memory root is already shown as the section heading.
+            if (property.m_IsMemory != memory || (memory && property.m_Indent == 0))
+            {
+                continue;
+            }
+
+            const char* name = dmHashReverseSafe32(property.m_NameHash);
+            if (strncmp(name, "rmtp_", 5) == 0)
+            {
+                name += 5;
+            }
+
+            bool tracked = memory && property.m_Indent == 1 && strcmp(name, "Tracked") == 0;
+            bool graphics = memory && property.m_Indent == 1 && strcmp(name, "GraphicsEstimated") == 0;
+            if (tracked || graphics)
+            {
+                y -= LINE_SPACING / 2;
+                name = graphics ? "Graphics (estimated)" : "Tracked (incl. Lua)";
+            }
+
+            if (y - LINE_SPACING < bottom)
+            {
+                break;
+            }
+
+            // Unscoped is the last child of Tracked. Keep its row on small displays.
+            if (memory && property.m_Indent >= 2 && y - 2 * LINE_SPACING < bottom &&
+                strcmp(name, "Lua") != 0 && strcmp(name, "Unscoped") != 0)
+            {
+                continue;
+            }
+
+            y -= LINE_SPACING;
+            params.m_FaceColor = TITLE_FACE_COLOR;
+            if (property.m_Type == PROFILE_PROPERTY_TYPE_GROUP || tracked || graphics)
+            {
+                float col[3];
+                uint32_t color_index = (property.m_NameHash >> 6) & 0x1f;
+                HslToRgb2(color_index / 31.0f, 1.0f, 0.65f, col);
+                params.m_FaceColor = Vector4(col[0], col[1], col[2], 1.0f);
+            }
+
+            int indent = property.m_Indent - (memory ? 1 : 0);
+            params.m_WorldTransform.setElem(3, 0, name_x + indent * INDENT_WIDTH);
+            params.m_WorldTransform.setElem(3, 1, y);
+            DrawProfilerTextCached(render_profile, render_context, font_map, batch_key, params, name);
+
+            switch (property.m_Type)
+            {
+            case PROFILE_PROPERTY_TYPE_BOOL:  dmSnPrintf(buffer, sizeof(buffer), "%s", property.m_Value.m_Bool?"True":"False"); break;
+            case PROFILE_PROPERTY_TYPE_S32:   dmSnPrintf(buffer, sizeof(buffer), "%d", property.m_Value.m_S32); break;
+            case PROFILE_PROPERTY_TYPE_U32:
+            {
+                if (memory)
+                {
+                    FormatMemory(buffer, sizeof(buffer), property.m_Value.m_U32, false);
+                }
+                else
+                {
+                    dmSnPrintf(buffer, sizeof(buffer), "%u", property.m_Value.m_U32);
+                }
+                break;
+            }
+            case PROFILE_PROPERTY_TYPE_F32:   dmSnPrintf(buffer, sizeof(buffer), "%f", property.m_Value.m_F32); break;
+            case PROFILE_PROPERTY_TYPE_S64:   dmSnPrintf(buffer, sizeof(buffer), "%lld", (long long)property.m_Value.m_S64); break;
+            case PROFILE_PROPERTY_TYPE_U64:   dmSnPrintf(buffer, sizeof(buffer), "%llx", (unsigned long long)property.m_Value.m_U64); break;
+            case PROFILE_PROPERTY_TYPE_F64:   dmSnPrintf(buffer, sizeof(buffer), "%g", property.m_Value.m_F64); break;
+            case PROFILE_PROPERTY_TYPE_GROUP: continue;
+            default: continue;
+            }
+
+            params.m_WorldTransform.setElem(3, 0, count_x);
+            DrawProfilerTextTransient(render_profile, render_context, font_map, batch_key, params, buffer);
+        }
+
+        return y;
+    }
 
     static void Draw(HRenderProfile render_profile, dmRender::HRenderContext render_context, dmRender::HFontMap font_map, const Size display_size, DisplayMode display_mode)
     {
@@ -491,12 +587,19 @@ namespace dmProfileRender
 
         std::sort(frame->m_Threads.Begin(), frame->m_Threads.End(), ThreadSortTimePred());
 
-        const uint32_t properties_count  = frame->m_Properties.Size();
-        const uint32_t extra_lines = 3; // a few extra lines for "Properties" word and offset in top
-
-        const Area properties_area    = GetPropertiesArea(display_mode, profiler_area, properties_count + extra_lines);
-        const Area samples_area       = GetSamplesArea(display_mode, details_area);
-        const Area sample_frames_area = GetSampleFramesArea(display_mode, SAMPLE_FRAMES_NAME_WIDTH, samples_area, properties_area);
+        const bool memory = render_profile->m_MemoryVisible && display_mode != DISPLAYMODE_MINIMIZED;
+        const bool properties = render_profile->m_PropertiesVisible && display_mode != DISPLAYMODE_MINIMIZED;
+        const Area samples_area = GetSamplesArea(display_mode, details_area);
+        int counters_width = memory || properties ? COUNTERS_WIDTH : 0;
+        // Stack the sections when a second column would crowd the frame timeline.
+        const int second_column = COUNTERS_WIDTH + 2 * CHARACTER_WIDTH;
+        Area sample_frames_area = GetSampleFramesArea(SAMPLE_FRAMES_NAME_WIDTH, samples_area, counters_width);
+        const bool side_by_side = memory && properties && sample_frames_area.s.w >= second_column + 24 * CHARACTER_WIDTH;
+        if (side_by_side)
+        {
+            counters_width += second_column;
+            sample_frames_area.s.w -= second_column;
+        }
 
         char buffer[256];
 
@@ -515,74 +618,56 @@ namespace dmProfileRender
         float frame_time_f = frame_time / (float)ticks_per_second;
         float max_frame_time_f = max_frame_time / (float)ticks_per_second;
 
+        // Use the displayed frame so a paused or recorded header keeps its own reading.
+        static const uint32_t draw_calls_hash = dmHashString32("rmtp_DrawCalls");
+        static const uint32_t current_hash = dmHashString32("rmtp_Current");
+        const bool show_header_memory = display_mode == DISPLAYMODE_MINIMIZED && render_profile->m_MemoryVisible;
+        const ProfilerProperty* current = 0;
+        bool have_drawcalls = false;
+        for (uint32_t i = 0; i < frame->m_Properties.Size(); ++i)
         {
-            // Properties
-            int y = properties_area.p.y + properties_area.s.h - LINE_SPACING;
-
-            int name_x  = properties_area.p.x;
-            int count_x = name_x + COUNTERS_NAME_WIDTH + CHARACTER_WIDTH;
-
-            params.m_FaceColor = TITLE_FACE_COLOR;
-            params.m_WorldTransform.setElem(3, 0, name_x);
-            params.m_WorldTransform.setElem(3, 1, y);
-            DrawProfilerTextCached(render_profile, render_context, font_map, batch_key, params, "Properties:");
-
-            for (uint32_t i = 0; i < frame->m_Properties.Size(); ++i)
+            const ProfilerProperty& property = frame->m_Properties[i];
+            if (!property.m_IsMemory && property.m_NameHash == draw_calls_hash)
             {
-                const ProfilerProperty& property = frame->m_Properties[i];
+                drawcalls = property.m_Value.m_U32;
+                have_drawcalls = true;
+            }
+            else if (show_header_memory && property.m_IsMemory && property.m_Indent == 1 && property.m_NameHash == current_hash)
+            {
+                current = &property;
+            }
 
-                y -= LINE_SPACING;
-
-                if (y < (properties_area.p.y + LINE_SPACING))
-                {
-                    break;
-                }
-
-                float col[3];
-                uint32_t color_index = (property.m_NameHash >> 6) & 0x1f;
-                HslToRgb2(color_index / 31.0f, 1.0f, 0.65f, col);
-
-                if (property.m_Type == PROFILE_PROPERTY_TYPE_GROUP)
-                    params.m_FaceColor = Vector4(col[0], col[1], col[2], 1.0f);
-                else
-                    params.m_FaceColor = Vector4(1.0f);
-
-                float x = property.m_Indent * INDENT_WIDTH;
-                params.m_WorldTransform.setElem(3, 0, name_x + x);
-                params.m_WorldTransform.setElem(3, 1, y);
-
-                const char* name = dmHashReverseSafe32(property.m_NameHash);
-                if (strstr(name, "rmtp_") == name)
-                {
-                    name = name + 5;
-                }
-
-                if (strstr(name, "DrawCalls") == name)
-                {
-                    drawcalls = property.m_Value.m_U32;
-                }
-
-                DrawProfilerTextCached(render_profile, render_context, font_map, batch_key, params, name);
-
-                switch(property.m_Type)
-                {
-                case PROFILE_PROPERTY_TYPE_BOOL:  dmSnPrintf(buffer, sizeof(buffer), "%s", property.m_Value.m_Bool?"True":"False"); break;
-                case PROFILE_PROPERTY_TYPE_S32:   dmSnPrintf(buffer, sizeof(buffer), "%d", property.m_Value.m_S32); break;
-                case PROFILE_PROPERTY_TYPE_U32:   dmSnPrintf(buffer, sizeof(buffer), "%u", property.m_Value.m_U32); break;
-                case PROFILE_PROPERTY_TYPE_F32:   dmSnPrintf(buffer, sizeof(buffer), "%f", property.m_Value.m_F32); break;
-                case PROFILE_PROPERTY_TYPE_S64:   dmSnPrintf(buffer, sizeof(buffer), "%lld", (long long)property.m_Value.m_S64); break;
-                case PROFILE_PROPERTY_TYPE_U64:   dmSnPrintf(buffer, sizeof(buffer), "%llx", (unsigned long long)property.m_Value.m_U64); break;
-                case PROFILE_PROPERTY_TYPE_F64:   dmSnPrintf(buffer, sizeof(buffer), "%g", property.m_Value.m_F64); break;
-                case PROFILE_PROPERTY_TYPE_GROUP: dmSnPrintf(buffer, sizeof(buffer), ""); break;
-                default: break;
-                }
-
-                params.m_WorldTransform.setElem(3, 0, count_x);
-                DrawProfilerTextTransient(render_profile, render_context, font_map, batch_key, params, buffer);
+            if (have_drawcalls && (!show_header_memory || current))
+            {
+                break;
             }
         }
 
+        const int right = details_area.p.x + details_area.s.w;
+        const int top = details_area.p.y + details_area.s.h;
+        const int bottom = details_area.p.y + LINE_SPACING;
+        int properties_y = top;
+        if (memory)
+        {
+            // A long scope list must not push the Properties section off screen.
+            const int reserved = properties && !side_by_side ? dmMath::Min(6 * LINE_SPACING, details_area.s.h / 3) : 0;
+            int y = DrawCounters(render_profile, render_context, font_map, batch_key, frame, true, right - counters_width, top, bottom + reserved);
+            if (!side_by_side)
+            {
+                properties_y = y - 2 * LINE_SPACING;
+            }
+        }
+
+        if (properties && properties_y >= bottom)
+        {
+            DrawCounters(render_profile, render_context, font_map, batch_key, frame, false, right - COUNTERS_WIDTH, properties_y, bottom);
+        }
+
         int l = dmSnPrintf(buffer, sizeof(buffer), "Frame: %6.3f Max: %6.3f DrawCalls: %5u", frame_time_f, max_frame_time_f, drawcalls);
+        if (current)
+        {
+            l += FormatMemory(buffer + l, sizeof(buffer) - l, current->m_Value.m_U32, true);
+        }
 
         switch (render_profile->m_Mode)
         {
@@ -717,6 +802,8 @@ namespace dmProfileRender
         , m_PlaybackFrame(0)
         , m_TextLayoutFontMap(0)
         , m_IncludeFrameWait(0)
+        , m_MemoryVisible(1)
+        , m_PropertiesVisible(1)
     {
         m_TransientTextLayouts.SetCapacity(128);
         m_TextCodePoints.SetCapacity(128);
@@ -823,6 +910,16 @@ namespace dmProfileRender
     void SetViewMode(HRenderProfile render_profile, ProfilerViewMode view_mode)
     {
         render_profile->m_ViewMode = view_mode;
+    }
+
+    void SetMemoryVisible(HRenderProfile render_profile, bool visible)
+    {
+        render_profile->m_MemoryVisible = visible;
+    }
+
+    void SetPropertiesVisible(HRenderProfile render_profile, bool visible)
+    {
+        render_profile->m_PropertiesVisible = visible;
     }
 
     void SetWaitTime(HRenderProfile render_profile, bool include_wait_time)
@@ -977,13 +1074,14 @@ namespace dmProfileRender
         }
     }
 
-    void AddProperty(ProfilerFrame* frame, uint32_t name_hash, ProfilePropertyType type, ProfilePropertyValue value, int indent)
+    void AddProperty(ProfilerFrame* frame, uint32_t name_hash, ProfilePropertyType type, ProfilePropertyValue value, int indent, bool memory)
     {
         ProfilerProperty prop;
         prop.m_NameHash = name_hash;
         prop.m_Value = value;
         prop.m_Type = type;
         prop.m_Indent = (uint8_t)indent;
+        prop.m_IsMemory = memory;
 
         if (frame->m_Properties.Full())
             frame->m_Properties.OffsetCapacity(32);

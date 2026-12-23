@@ -22,6 +22,7 @@
 #include "index_pool.h"
 #include "align.h"
 #include <dlib/dstrings.h>
+#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 #include <dlib/hashtable.h>
 
@@ -87,6 +88,7 @@ struct ReverseHashContainer
 
         if(enable)
         {
+            DM_MEMORY_SCOPE("ReverseHash");
             if (m_HashTable32Entries.Full())
                 IncreaseTableCapacity(&m_HashTable32Entries, m_HashTableCapacityIncrement);
             if (m_HashTable64Entries.Full())
@@ -334,6 +336,7 @@ uint32_t dmHashBuffer32(const void * key, uint32_t len)
         dmHashTable32<ReverseHashEntry>* hash_table = &dmHashContainer().m_HashTable32Entries;
         if (hash_table->Get(h) == 0)
         {
+            DM_MEMORY_SCOPE("ReverseHash");
             if (hash_table->Full())
             {
                 IncreaseTableCapacity(hash_table, dmHashContainer().m_HashTableCapacityIncrement);
@@ -412,6 +415,7 @@ uint64_t dmHashBuffer64(const void * key, uint32_t len)
         dmHashTable64<ReverseHashEntry>* hash_table = &dmHashContainer().m_HashTable64Entries;
         if (hash_table->Get(h) == 0)
         {
+            DM_MEMORY_SCOPE("ReverseHash");
             if (hash_table->Full())
             {
                 IncreaseTableCapacity(hash_table, dmHashContainer().m_HashTableCapacityIncrement);

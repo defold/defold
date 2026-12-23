@@ -23,6 +23,7 @@
 #include <string.h>
 #include <assert.h>
 
+#include <dlib/memprofile.h>
 #include <dlib/dalloca.h>
 #include <dlib/profile.h>
 #include <dlib/math.h>
@@ -339,8 +340,131 @@ namespace dmGraphics
     {
     }
 
+    static bool g_TrackMemory = false;
+
+    void SetMemoryTrackingEnabled(bool enabled)
+    {
+        g_TrackMemory = enabled;
+    }
+
+#if defined(DM_MEMORY_SCOPES)
+    // Only the detailed report needs to map the GPU counters to scope rows.
+    static const char* const MEMORY_TYPE_NAMES[] = {
+        "Texture", "RenderTarget", "VertexBuffer", "IndexBuffer", "UniformBuffer", "StorageBuffer"
+    };
+    DM_STATIC_ASSERT(DM_ARRAY_SIZE(MEMORY_TYPE_NAMES) == MEMORY_TYPE_COUNT, Invalid_Memory_Type_Count);
+#endif
+
+    void MemoryTracker::Initialize()
+    {
+        memset(m_Bytes, 0, sizeof(m_Bytes));
+        m_Enabled = g_TrackMemory;
+#if defined(DM_MEMORY_SCOPES)
+        // The profiler snapshots the list of scopes before it asks for GPU bytes.
+        if (m_Enabled)
+        {
+            HMemoryScope graphics = MemoryScopeRegister(0, "Graphics");
+            for (uint32_t i = 0; i < MEMORY_TYPE_COUNT; ++i)
+            {
+                MemoryScopeRegister(graphics, MEMORY_TYPE_NAMES[i]);
+            }
+        }
+
+#endif
+    }
+
+    // Resource creation and deferred destruction can run on different threads.
+    // These counters publish no other state. Only update them at allocation boundaries.
+    static inline void AddMemoryBytes(uint64_t* counter, int64_t delta)
+    {
+#if defined(_MSC_VER)
+        InterlockedExchangeAdd64((volatile LONG64*) counter, delta);
+#else
+        __atomic_fetch_add(counter, delta, __ATOMIC_RELAXED);
+#endif
+    }
+
+    static inline uint64_t LoadMemoryBytes(const uint64_t* counter)
+    {
+#if defined(_MSC_VER)
+        return InterlockedCompareExchange64((volatile LONG64*) counter, 0, 0);
+#else
+        return __atomic_load_n(counter, __ATOMIC_RELAXED);
+#endif
+    }
+
+    void MemoryTracker::Add(MemoryType type, int64_t delta)
+    {
+        if (m_Enabled)
+        {
+            AddMemoryBytes(&m_Bytes[type], delta);
+        }
+    }
+
+    void MemoryTracker::Snapshot(MemoryStats* stats, uint64_t* scope_bytes, uint32_t scope_count) const
+    {
+        for (uint32_t i = 0; i < MEMORY_TYPE_COUNT; ++i)
+        {
+            stats->m_Bytes[i] = LoadMemoryBytes(&m_Bytes[i]);
+        }
+
+        if (!scope_count)
+        {
+            return;
+        }
+
+        // Derive both views from one snapshot. Missing categories fall back to Unscoped.
+        assert(scope_bytes && scope_count <= dmMemProfile::MAX_SCOPES);
+        memset(scope_bytes, 0, sizeof(uint64_t) * scope_count);
+#if defined(DM_MEMORY_SCOPES)
+        HMemoryScope graphics = m_Enabled && scope_count > 1 ? MemoryScopeRegister(0, "Graphics") : 0;
+#endif
+        for (uint32_t i = 0; i < MEMORY_TYPE_COUNT; ++i)
+        {
+            HMemoryScope scope = 0;
+#if defined(DM_MEMORY_SCOPES)
+            if (graphics)
+            {
+                scope = MemoryScopeRegister(graphics, MEMORY_TYPE_NAMES[i]);
+            }
+
+#endif
+            scope_bytes[scope < scope_count ? scope : 0] += stats->m_Bytes[i];
+        }
+    }
+
+    uint64_t MemoryStats::GetTotalBytes() const
+    {
+        uint64_t total = 0;
+        for (uint32_t i = 0; i < MEMORY_TYPE_COUNT; ++i)
+        {
+            total += m_Bytes[i];
+        }
+
+        return total;
+    }
+
+    bool GetMemoryStats(MemoryStats* stats, uint64_t* scope_bytes, uint32_t scope_count)
+    {
+        GraphicsContext* context = g_TrackMemory && g_adapter && g_adapter->m_GetContextCb ? (GraphicsContext*) GetInstalledContext() : 0;
+        if (!context || !context->m_Memory.m_Enabled)
+        {
+            memset(stats, 0, sizeof(*stats));
+            if (scope_bytes)
+            {
+                memset(scope_bytes, 0, sizeof(uint64_t) * scope_count);
+            }
+
+            return false;
+        }
+
+        context->m_Memory.Snapshot(stats, scope_bytes, scope_count);
+        return true;
+    }
+
     HContext NewContext(const ContextParams& params)
     {
+        DM_MEMORY_SCOPE("Graphics");
         return g_functions.m_NewContext(params);
     }
 
@@ -1029,6 +1153,8 @@ namespace dmGraphics
     {
         if (streams.Capacity() < declaration->m_StreamCount)
         {
+            DM_MEMORY_SCOPE("Graphics");
+            DM_MEMORY_SCOPE("VertexStreams");
             streams.SetCapacity(declaration->m_StreamCount);
         }
 
@@ -1446,6 +1572,31 @@ namespace dmGraphics
                 return false;
             }
         }
+    }
+
+    // Use the physical format and dimensions selected by the backend. Each
+    // mip has complete compression blocks. Only 3D depth shrinks with the mip.
+    uint64_t EstimateTextureStorageSize(TextureFormat format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers, uint32_t mips, uint32_t samples)
+    {
+        TextureFormatCompressedBlockSize block;
+        if (!GetTextureFormatCompressedBlockSize(format, &block))
+        {
+            block.m_Width = block.m_Height = 1;
+            block.m_ByteSize = GetTextureFormatBitsPerPixel(format) / 8;
+        }
+
+        uint64_t bytes = 0;
+        for (uint32_t i = 0; i < mips; ++i)
+        {
+            uint64_t columns = (width + block.m_Width - 1) / block.m_Width;
+            uint64_t rows = (height + block.m_Height - 1) / block.m_Height;
+            bytes += columns * rows * block.m_ByteSize * depth;
+            width = dmMath::Max(1u, width >> 1);
+            height = dmMath::Max(1u, height >> 1);
+            depth = dmMath::Max(1u, depth >> 1);
+        }
+
+        return bytes * layers * samples;
     }
 
     uint32_t GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height)
@@ -3101,11 +3252,13 @@ namespace dmGraphics
 
     void BeginFrame(HContext context)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_BeginFrame(context);
     }
 
     void Flip(HContext context)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_Flip(context);
     }
 
@@ -3141,6 +3294,7 @@ namespace dmGraphics
             }
         }
 
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_Clear(context, flags, red, green, blue, alpha, depth, stencil);
     }
 
@@ -3266,16 +3420,19 @@ namespace dmGraphics
 
     void DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);
     }
 
     void Draw(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, uint32_t instance_count)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_Draw(context, prim_type, first, count, instance_count);
     }
 
     void DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_DispatchCompute(context, group_count_x, group_count_y, group_count_z);
     }
 
@@ -3642,6 +3799,7 @@ namespace dmGraphics
             binding.m_TransientBufferTypes = FilterBackbufferFlags(context, binding.m_TransientBufferTypes);
         }
 
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_SetRenderTarget(context, render_target, binding);
     }
 
@@ -3665,6 +3823,8 @@ namespace dmGraphics
 
     HTexture NewTexture(HContext context, const TextureCreationParams& params)
     {
+        DM_MEMORY_SCOPE("Graphics");
+        DM_MEMORY_SCOPE("Texture");
         return g_functions.m_NewTexture(context, params);
     }
 
@@ -3675,11 +3835,13 @@ namespace dmGraphics
 
     void SetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_SetTexture(context, texture, params);
     }
 
     void SetTextureAsync(HContext context, HTexture texture, const TextureParams& params, SetTextureAsyncCallback callback, void* user_data)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_SetTextureAsync(context, texture, params, callback, user_data);
     }
 
@@ -3690,6 +3852,7 @@ namespace dmGraphics
 
     void SetTextureParams(HContext context, HTexture texture, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
     {
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_SetTextureParams(context, texture, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
     }
 
@@ -3726,6 +3889,7 @@ namespace dmGraphics
             return;
         }
 
+        DM_MEMORY_SCOPE("Graphics");
         g_functions.m_ReadPixels(context, x, y, width, height, buffer, buffer_size);
     }
 

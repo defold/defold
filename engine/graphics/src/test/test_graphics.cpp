@@ -18,6 +18,7 @@
 
 #include <dlib/log.h>
 #include <dlib/atomic.h>
+#include <dlib/memprofile.h>
 #include <dlib/time.h>
 #include <ddf/ddf.h>
 #include <platform/window.hpp>
@@ -39,6 +40,60 @@
 #define APP_TITLE "GraphicsTest"
 #define WIDTH 8u
 #define HEIGHT 4u
+
+// Array layers and cube faces stay constant, volume slices halve with each
+// mip and compressed textures consume at least one full block per slice.
+TEST(GraphicsMemory, PhysicalTextureStorage)
+{
+    using namespace dmGraphics;
+    ASSERT_EQ(6u * (64 + 16 + 4), EstimateTextureStorageSize(TEXTURE_FORMAT_RGBA, 4, 4, 1, 6, 3, 1));
+    ASSERT_EQ(4u * 64 + 2u * 16 + 4, EstimateTextureStorageSize(TEXTURE_FORMAT_RGBA, 4, 4, 4, 1, 3, 1));
+    ASSERT_EQ(2u * (32 + 8 + 8 + 8), EstimateTextureStorageSize(TEXTURE_FORMAT_RGB_BC1, 8, 8, 1, 2, 4, 1));
+    ASSERT_EQ(16u * (4 + 1 + 1), EstimateTextureStorageSize(TEXTURE_FORMAT_RGBA_ASTC_6X6, 12, 12, 1, 1, 3, 1));
+    ASSERT_EQ(4u * 4 * 4 * 8, EstimateTextureStorageSize(TEXTURE_FORMAT_RGBA16F, 4, 4, 1, 1, 1, 4));
+    ASSERT_EQ(1ULL << 33, EstimateTextureStorageSize(TEXTURE_FORMAT_RGBA32F, 16384, 16384, 1, 2, 1, 1));
+}
+
+// Deferred releases must debit the same fixed graphics category as the allocation.
+TEST(GraphicsMemory, StorageByCategory)
+{
+    using namespace dmGraphics;
+    MemoryTracker tracker = {};
+    tracker.Initialize();
+    MemoryStats stats;
+    uint64_t by_scope[dmMemProfile::MAX_SCOPES];
+    tracker.Add(MEMORY_TYPE_TEXTURE, 32);
+    tracker.Snapshot(&stats, by_scope, 1);
+    ASSERT_EQ(0u, stats.GetTotalBytes());
+    ASSERT_EQ(0u, by_scope[0]);
+
+    SetMemoryTrackingEnabled(true);
+    tracker.Initialize();
+    SetMemoryTrackingEnabled(false);
+    tracker.Add(MEMORY_TYPE_TEXTURE, 1024);
+    tracker.Add(MEMORY_TYPE_VERTEX_BUFFER, 512);
+    tracker.Snapshot(&stats, by_scope, 1);
+    ASSERT_EQ(1536u, stats.GetTotalBytes());
+    ASSERT_EQ(stats.GetTotalBytes(), by_scope[0]);
+
+#if defined(DM_MEMORY_SCOPES)
+    const HMemoryScope graphics = MemoryScopeRegister(0, "Graphics");
+    const HMemoryScope texture = MemoryScopeRegister(graphics, "Texture");
+    const HMemoryScope buffer = MemoryScopeRegister(graphics, "VertexBuffer");
+    tracker.Snapshot(&stats, by_scope, dmMemProfile::MAX_SCOPES);
+    ASSERT_EQ(0u, by_scope[0]);
+    ASSERT_EQ(1024u, by_scope[texture]);
+    ASSERT_EQ(512u, by_scope[buffer]);
+#endif
+    tracker.Add(MEMORY_TYPE_TEXTURE, -1024);
+    tracker.Snapshot(&stats, by_scope, dmMemProfile::MAX_SCOPES);
+    ASSERT_EQ(0u, stats.m_Bytes[MEMORY_TYPE_TEXTURE]);
+    ASSERT_EQ(512u, stats.GetTotalBytes());
+#if defined(DM_MEMORY_SCOPES)
+    ASSERT_EQ(0u, by_scope[texture]);
+    ASSERT_EQ(512u, by_scope[buffer]);
+#endif
+}
 
 // Byte colors saturate outside [0, 1], avoiding undefined float-to-byte conversions.
 TEST(GraphicsUtil, PackRGBAClampsComponents)

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <dlib/align.h>
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/memory.h>
 
@@ -268,6 +269,8 @@ namespace dmRender
                 return FailCapture(frame, RENDER_FRAME_CAPACITY_EXCEEDED);
             }
 
+            DM_MEMORY_SCOPE("Render");
+            DM_MEMORY_SCOPE("Frame");
             block = (RenderFrameDynamicBlock*)malloc(sizeof(RenderFrameDynamicBlock));
             if (!block)
             {

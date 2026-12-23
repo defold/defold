@@ -16,6 +16,7 @@
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/static_assert.h>
 
 #include <string.h>
@@ -61,6 +62,9 @@ typedef struct ExtensionDesc
     FExtensionEventCallback     m_EventCallback;
     FExtensionRegister          m_Register;
     FExtensionUnregister        m_Unregister;
+#if defined(DM_MEMORY_SCOPES)
+    dmMemProfile::HScope        m_MemoryScope;
+#endif
     uint8_t                     m_AppInitialized:1;
     uint8_t                     m_Initialized:1;
     uint8_t                     m_Registered : 1;
@@ -343,10 +347,16 @@ namespace dmExtension
     {
         ExtensionParamsImpl* m_Params;
         void*                m_Previous;
+#if defined(DM_MEMORY_SCOPES)
+        dmMemProfile::ScopedTag m_MemoryScope;
+#endif
 
         ScopedUserData(ExtensionParamsImpl* params, const ExtensionDesc* extension)
         : m_Params(params)
         , m_Previous(params->m_UserData)
+#if defined(DM_MEMORY_SCOPES)
+        , m_MemoryScope(extension->m_MemoryScope)
+#endif
         {
             params->m_UserData = extension->m_UserData;
         }
@@ -436,12 +446,18 @@ namespace dmExtension
     {
         const ExtensionDesc* ed = dmExtension::GetFirstExtension();
         Result ret = RESULT_OK;
+#if defined(DM_MEMORY_SCOPES)
+        dmMemProfile::HScope root = dmMemProfile::AreScopesEnabled() ? dmMemProfile::RegisterScope(0, "Extension") : 0;
+#endif
         // Configure every extension before any extension starts its application lifecycle.
         while (ed)
         {
+            ExtensionDesc* extension = (ExtensionDesc*)ed;
+#if defined(DM_MEMORY_SCOPES)
+            extension->m_MemoryScope = root ? dmMemProfile::RegisterScope(root, ed->m_Name) : 0;
+#endif
             if (ed->m_Register)
             {
-                ExtensionDesc* extension = (ExtensionDesc*)ed;
                 extension->m_AppInitialize = 0;
                 extension->m_AppFinalize = 0;
                 extension->m_Initialize = 0;
@@ -451,6 +467,7 @@ namespace dmExtension
                 extension->m_PostRender = 0;
                 extension->m_EventCallback = 0;
                 extension->m_UserData = 0;
+                DM_MEMORY_SCOPE_DYN(ed->m_MemoryScope);
                 ExtensionResult r = ed->m_Register(extension);
                 if (r != EXTENSION_RESULT_OK)
                 {
@@ -640,6 +657,7 @@ namespace dmExtension
                 ((ExtensionDesc*)ed)->m_Registered = false;
                 if (ed->m_Unregister)
                 {
+                    DM_MEMORY_SCOPE_DYN(ed->m_MemoryScope);
                     ExtensionResult r = ed->m_Unregister((HExtension)ed);
                     if (r != EXTENSION_RESULT_OK)
                     {

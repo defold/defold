@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <dlib/dstrings.h>
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/hash.h>
 #include <dlib/message.h>
@@ -1346,7 +1347,12 @@ namespace dmRender
             cp->m_Height = p->m_Height;
         }
 
-        dmGraphics::HRenderTarget render_target = dmGraphics::NewRenderTarget(i->m_RenderContext->m_GraphicsContext, buffer_type_flags, params);
+        dmGraphics::HRenderTarget render_target;
+        {
+            DM_MEMORY_SCOPE("Render");
+            DM_MEMORY_SCOPE("ScriptTargets");
+            render_target = dmGraphics::NewRenderTarget(i->m_RenderContext->m_GraphicsContext, buffer_type_flags, params);
+        }
         if (render_target == 0)
         {
             return DM_LUA_ERROR("Unable to create render target.");

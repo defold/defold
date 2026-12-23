@@ -17,6 +17,7 @@
 
 #include "../physics.h"
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
@@ -103,7 +104,11 @@ namespace dmPhysics
             worldDef.finishTask = FinishBox2DTask;
             worldDef.userTaskContext = m_TaskContext;
         }
-        m_WorldId = b2CreateWorld(&worldDef);
+
+        {
+            DM_MEMORY_SCOPE("Box2Dv3");
+            m_WorldId = b2CreateWorld(&worldDef);
+        }
 
         m_Bodies.SetCapacity(32);
     }
@@ -177,6 +182,7 @@ namespace dmPhysics
 
     HContext2D NewContext2D(const NewContextParams& params)
     {
+        DM_MEMORY_SCOPE("Physics");
         if (params.m_Scale < MIN_SCALE || params.m_Scale > MAX_SCALE)
         {
             dmLogFatal("Physics scale is outside the valid range %.2f - %.2f.", MIN_SCALE, MAX_SCALE);
@@ -832,7 +838,11 @@ namespace dmPhysics
             {
                 ResetBox2DTaskContext(world->m_TaskContext);
             }
-            b2World_Step(world->m_WorldId, dt, step_context.m_Box2DSubStepCount);
+
+            {
+                DM_MEMORY_SCOPE("Box2Dv3");
+                b2World_Step(world->m_WorldId, dt, step_context.m_Box2DSubStepCount);
+            }
 
             // Consume this step's destroyed shapes before callbacks can remove tiles for the next step.
             sensor_events = b2World_GetSensorEvents(world->m_WorldId);
@@ -1319,6 +1329,7 @@ namespace dmPhysics
 
             b2Hull polygon_hull                    = b2ComputeHull(vertices, count);
             b2Polygon polygon                      = b2MakePolygon(&polygon_hull, shape_data->m_Radius);
+            DM_MEMORY_SCOPE("Box2Dv3");
             shape_data->m_CellPolygonShapes[child] = b2CreatePolygonShape(body->m_BodyId, &shape_def, &polygon);
         }
     }
@@ -1753,7 +1764,11 @@ namespace dmPhysics
         def.isBullet        = data.m_Bullet;
         def.isEnabled       = data.m_Enabled;
         def.motionLocks.angularZ = data.m_LockedRotation;
-        b2BodyId bodyId     = b2CreateBody(world->m_WorldId, &def);
+        b2BodyId bodyId;
+        {
+            DM_MEMORY_SCOPE("Box2Dv3");
+            bodyId = b2CreateBody(world->m_WorldId, &def);
+        }
 
         Body* body         = new Body();
         body->m_BodyId     = bodyId;
@@ -1792,11 +1807,13 @@ namespace dmPhysics
                 case SHAPE_TYPE_CIRCLE:
                 {
                     CircleShapeData* c = (CircleShapeData*) s;
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     s->m_ShapeId = b2CreateCircleShape(bodyId, &f_def, &c->m_Circle);
                 } break;
                 case SHAPE_TYPE_POLYGON:
                 {
                     PolygonShapeData* p = (PolygonShapeData*) s;
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     s->m_ShapeId = b2CreatePolygonShape(bodyId, &f_def, &p->m_Polygon);
                 } break;
                 case SHAPE_TYPE_GRID:
@@ -2531,6 +2548,7 @@ namespace dmPhysics
                     jointDef.base.collideConnected = params.m_CollideConnected;
                     jointDef.enableSpring          = jointDef.hertz > 0.0 || jointDef.dampingRatio > 0.0;
 
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreateDistanceJoint(world->m_WorldId, &jointDef);
                 }
                 break;
@@ -2548,6 +2566,7 @@ namespace dmPhysics
                     jointDef.enableLimit           = true;
                     jointDef.enableSpring          = false;
 
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreateDistanceJoint(world->m_WorldId, &jointDef);
                 }
                 break;
@@ -2566,6 +2585,7 @@ namespace dmPhysics
                     jointDef.enableLimit           = params.m_HingeJointParams.m_EnableLimit;
                     jointDef.enableMotor           = params.m_HingeJointParams.m_EnableMotor;
                     jointDef.base.collideConnected = params.m_CollideConnected;
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreateRevoluteJoint(world->m_WorldId, &jointDef);
                 }
                 break;
@@ -2588,6 +2608,7 @@ namespace dmPhysics
                     jointDef.maxMotorForce         = params.m_SliderJointParams.m_MaxMotorForce * scale;
                     jointDef.motorSpeed            = params.m_SliderJointParams.m_MotorSpeed;
                     jointDef.base.collideConnected = params.m_CollideConnected;
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreatePrismaticJoint(world->m_WorldId, &jointDef);
                 }
                 break;
@@ -2604,6 +2625,7 @@ namespace dmPhysics
                     jointDef.linearDampingRatio    = params.m_WeldJointParams.m_DampingRatio;
                     jointDef.angularDampingRatio   = params.m_WeldJointParams.m_DampingRatio;
                     jointDef.base.collideConnected = params.m_CollideConnected;
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreateWeldJoint(world->m_WorldId, &jointDef);
                 }
                 break;
@@ -2628,6 +2650,7 @@ namespace dmPhysics
                     // This is enabled as a default, but it seems like it wasn't default in the original code as per our unit tests.
                     jointDef.enableSpring          = false;
 
+                    DM_MEMORY_SCOPE("Box2Dv3");
                     joint = b2CreateWheelJoint(world->m_WorldId, &jointDef);
                 }
                 break;

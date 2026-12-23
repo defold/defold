@@ -18,6 +18,13 @@ option(WITH_HWASAN "Enable HWAddressSanitizer for arm64-android" OFF)
 option(WITH_MSAN "Enable MemorySanitizer for Linux" OFF)
 option(WITH_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(WITH_TSAN "Enable ThreadSanitizer" OFF)
+# Sanitizers that replace the allocator own the hooks while enabled.
+include(CMakeDependentOption)
+cmake_dependent_option(WITH_MEMORY_SCOPES "Build support for opt-in desktop heap profiling" ON
+    "TARGET_PLATFORM MATCHES \"^(arm64|x86_64)-(macos|linux)$\";NOT WITH_ASAN;NOT WITH_HWASAN;NOT WITH_MSAN;NOT WITH_TSAN" OFF)
+if(WITH_MEMORY_SCOPES)
+    target_compile_definitions(defold_sdk INTERFACE DM_MEMORY_SCOPES)
+endif()
 option(WITH_OPENAL "Enable OpenAL sound backend" OFF)
 option(WITH_OPENGL "Enable OpenGL graphics backend" OFF)
 if(TARGET_PLATFORM MATCHES "^(x86_64|arm64)-linux$" OR (NOT TARGET_PLATFORM AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"))

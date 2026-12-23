@@ -16,9 +16,55 @@
 #define DM_MEMPROFILE_H
 
 #include "atomic.h"
+#include <dmsdk/dlib/memprofile.hpp>
 
 namespace dmMemProfile
 {
+#if defined(DM_MEMORY_SCOPES)
+    const uint32_t MAX_SCOPES = 512;
+#else
+    const uint32_t MAX_SCOPES = 1;
+#endif
+
+    struct ScopeStats
+    {
+        uint64_t m_LiveBytes;
+        uint64_t m_PeakBytes;
+        uint64_t m_TotalBytes;
+        uint64_t m_LiveCount;
+        uint64_t m_TotalCount;
+    };
+
+    // Returns a process-lifetime path for an index from the snapshot.
+    const char* GetScopeName(HScope scope);
+
+    // Copy exclusive counters into a MAX_SCOPES array and return the number
+    // of rows written. With tracking off only the empty Unscoped row is returned.
+    uint32_t GetScopeStats(ScopeStats* stats);
+
+#if defined(DM_MEMORY_SCOPES)
+    void   InitializeEmbedded();
+    HScope RegisterScope(HScope parent, const char* name);
+
+    // The parent index precedes its children in a snapshot. Roots have parent zero.
+    HScope GetScopeParent(HScope scope);
+
+    // The local name without the parent path, for hierarchical displays.
+    const char* GetScopeLabel(HScope scope);
+
+    // Each private heap has one owner which serializes its resizes and release.
+    // Separate heaps can update the same scope concurrently.
+    struct Heap
+    {
+        uint64_t m_LiveBytes;
+        uint64_t m_LiveCount;
+        HScope   m_Scope;
+    };
+
+    void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size);
+    void ReleaseHeap(Heap* heap);
+#endif
+
     /**
      * Memory statistics
      */

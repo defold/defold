@@ -18,9 +18,11 @@
 #include <dlib/dlib.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/profile.h>
 #include <dlib/time.h>
 
+#include <graphics/graphics.h>
 #include <render/render.h>
 #include <script/script.h>
 
@@ -28,6 +30,7 @@
 #include "profiler_render.h"
 
 #include <algorithm> // std::sort
+#include <stdlib.h>
 #include <string.h>
 
 #include <dmsdk/dlib/vmath.h>
@@ -35,7 +38,16 @@
 
 DM_PROPERTY_GROUP(rmtp_Profiler, "Profiler", 0);
 DM_PROPERTY_U32(rmtp_CpuUsage, 0, PROFILE_PROPERTY_FRAME_RESET, "%% Cpu Usage", &rmtp_Profiler);
-DM_PROPERTY_U32(rmtp_Memory, 0, PROFILE_PROPERTY_FRAME_RESET, "Memory usage in kb", &rmtp_Profiler);
+
+// The basic profiler visits siblings in reverse registration order.
+DM_PROPERTY_GROUP(rmtp_Memory, "Memory (Kb)", 0);
+#if defined(DM_MEMORY_SCOPES)
+DM_PROPERTY_U32(rmtp_Tracked, 0, PROFILE_PROPERTY_FRAME_RESET, "Live allocations including Lua in Kb", &rmtp_Memory);
+#endif
+DM_PROPERTY_U32(rmtp_GraphicsEstimated, 0, PROFILE_PROPERTY_FRAME_RESET, "Estimated graphics storage in Kb", &rmtp_Memory);
+DM_PROPERTY_U32(rmtp_Peak, 0, PROFILE_PROPERTY_FRAME_RESET, "Highest sampled platform memory usage in Kb", &rmtp_Memory);
+DM_PROPERTY_U32(rmtp_Current, 0, PROFILE_PROPERTY_FRAME_RESET, "Current platform memory usage in Kb", &rmtp_Memory);
+DM_PROPERTY_U32(rmtp_Lua, 0, PROFILE_PROPERTY_FRAME_RESET, "Lua heap usage in Kb", &rmtp_Current);
 
 namespace dmProfiler
 {
@@ -64,13 +76,15 @@ namespace dmProfiler
  * @enum
  * @name profiler.VIEW_MODE
  * @member profiler.VIEW_MODE_FULL show all profiler details
- * @member profiler.VIEW_MODE_MINIMIZED show only the header with FPS counters and profiler mode
+ * @member profiler.VIEW_MODE_MINIMIZED show the frame header with timing, draw calls, current memory (Mem) when visible, and profiler mode
  */
 
 static uint32_t g_ProfilerPort = 0; // 0 means use the default port of the current library
 static bool g_ProfilerEnabled = false;
 static bool g_TrackCpuUsage = false;
 static bool g_TrackDetailedMemory = false;
+static bool g_HasGraphicsMemory = false;
+static uint32_t g_PeakMemoryKb = 0;
 static dmProfileRender::HRenderProfile gRenderProfile = 0;
 static uint32_t gUpdateFrequency = 60;
 
@@ -78,6 +92,141 @@ static dmProfileRender::ProfilerFrame*  g_ProfilerCurrentFrame = 0;
 static dmMutex::HMutex                  g_ProfilerMutex = 0;
 static dmHashTable64<int>               g_ProfilerThreadSortOrder;
 static bool                             g_ProfilerDumpNextFrame = false;
+
+#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+#if defined(DM_MEMORY_SCOPES)
+static void UpdateTrackedMemory()
+{
+    using namespace dmMemProfile;
+    static_assert(PROFILER_MAX_NUM_PROPERTIES >= 256 + MAX_SCOPES, "Insufficient profiler slots for memory scopes");
+    // Property ids and scope names survive reboots. Publish new rows on the
+    // profiler thread, even when the scope first ran on a worker.
+    static ProfileIdx scopes[MAX_SCOPES];
+    static uint32_t registered = 0;
+    static const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+
+    ScopeStats stats[MAX_SCOPES];
+    uint32_t count = GetScopeStats(stats);
+    for (; registered < count; ++registered)
+    {
+        // Publish the combined Lua heaps once, under Current. Their bytes
+        // still contribute to Tracked and the full path stays in OpenAPI.
+        if (lua_heap && registered == lua_heap)
+        {
+            scopes[registered] = *rmtp_Lua_p;
+            continue;
+        }
+
+        HScope parent = GetScopeParent(registered);
+        ProfileIdx parent_idx = parent ? scopes[parent] : *rmtp_Tracked_p;
+        scopes[registered] = parent_idx == PROFILE_PROPERTY_INVALID_IDX ? PROFILE_PROPERTY_INVALID_IDX :
+                             ProfileCreatePropertyU32(GetScopeLabel(registered), "Live Kb", 0, PROFILE_PROPERTY_FRAME_RESET, parent_idx);
+    }
+
+    uint64_t bytes = 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        bytes += stats[i].m_LiveBytes;
+        // All properties share a finite budget. The total and HTTP snapshot
+        // still include scopes that did not fit in the property tree.
+        if (scopes[i] != PROFILE_PROPERTY_INVALID_IDX)
+        {
+            ProfilePropertySetU32(scopes[i], (uint32_t)(stats[i].m_LiveBytes / 1024));
+        }
+    }
+    DM_PROPERTY_SET_U32(rmtp_Tracked, (uint32_t)(bytes / 1024));
+}
+
+#endif
+
+static void UpdateGraphicsMemory()
+{
+    dmGraphics::MemoryStats stats;
+    g_HasGraphicsMemory = dmGraphics::GetMemoryStats(&stats, 0, 0);
+    if (!g_HasGraphicsMemory || *rmtp_GraphicsEstimated_p == PROFILE_PROPERTY_INVALID_IDX)
+    {
+        return;
+    }
+
+    static const char* names[] = { "Textures", "Render Targets", "Vertex Buffers", "Index Buffers", "Uniform Buffers", "Storage Buffers" };
+    static_assert(sizeof(names) / sizeof(names[0]) == dmGraphics::MEMORY_TYPE_COUNT, "Missing graphics memory property");
+    static ProfileIdx properties[dmGraphics::MEMORY_TYPE_COUNT];
+    static bool registered = false;
+    if (!registered)
+    {
+        for (int i = dmGraphics::MEMORY_TYPE_COUNT - 1; i >= 0; --i)
+        {
+            properties[i] = ProfileCreatePropertyU32(names[i], "Estimated Kb", 0, PROFILE_PROPERTY_FRAME_RESET, *rmtp_GraphicsEstimated_p);
+        }
+        registered = true;
+    }
+
+    DM_PROPERTY_SET_U32(rmtp_GraphicsEstimated, (uint32_t)(stats.GetTotalBytes() / 1024));
+    for (uint32_t i = 0; i < dmGraphics::MEMORY_TYPE_COUNT; ++i)
+    {
+        if (properties[i] != PROFILE_PROPERTY_INVALID_IDX)
+        {
+            ProfilePropertySetU32(properties[i], (uint32_t)(stats.m_Bytes[i] / 1024));
+        }
+    }
+}
+
+// Sample once for all property listeners, independently of the in-game overlay.
+static void UpdateMemoryProperties(lua_State* L)
+{
+    uint64_t memory_usage = g_TrackDetailedMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
+    uint32_t current_kb = (uint32_t)(memory_usage / 1024);
+    if (current_kb > g_PeakMemoryKb)
+    {
+        g_PeakMemoryKb = current_kb;
+    }
+
+    DM_PROPERTY_SET_U32(rmtp_Current, current_kb);
+    DM_PROPERTY_SET_U32(rmtp_Peak, g_PeakMemoryKb);
+
+    if (g_TrackDetailedMemory)
+    {
+        UpdateGraphicsMemory();
+#if defined(DM_MEMORY_SCOPES)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            UpdateTrackedMemory(); // Includes the combined Lua heaps.
+            return;
+        }
+
+#endif
+    }
+
+    DM_PROPERTY_SET_U32(rmtp_Lua, L ? dmScript::GetLuaGCCount(L) : 0);
+}
+
+#endif
+
+void InitializeMemoryProfiler(bool enabled)
+{
+    g_TrackDetailedMemory = enabled;
+    dmGraphics::SetMemoryTrackingEnabled(enabled && dLib::IsDebugMode());
+#if defined(DM_MEMORY_SCOPES)
+    const char* trace = getenv("DMMEMPROFILE_TRACE");
+    if (enabled || (trace && trace[0] && trace[0] != '0'))
+    {
+        dmMemProfile::InitializeEmbedded();
+        // The overlay callback can first run after the first frame's scope snapshot.
+        MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Overlay");
+    }
+#else
+    // Keep supporting the explicitly preloaded allocation tracer.
+    dmMemProfile::Initialize();
+#endif
+}
+
+void FinalizeMemoryProfiler()
+{
+    g_TrackDetailedMemory = false;
+    g_HasGraphicsMemory = false;
+    dmGraphics::SetMemoryTrackingEnabled(false);
+    dmMemProfile::Finalize();
+}
 
 struct LuaProfilerScope
 {
@@ -297,6 +446,8 @@ void ToggleProfiler()
     }
     else
     {
+        DM_MEMORY_SCOPE("Profiler");
+        DM_MEMORY_SCOPE("Overlay");
         gRenderProfile = dmProfileRender::NewRenderProfile(gUpdateFrequency);
     }
 }
@@ -336,6 +487,8 @@ void RenderProfiler(HProfile profile, dmGraphics::HContext graphics_context, dmR
 {
     if(gRenderProfile && g_ProfilerCurrentFrame)
     {
+        DM_MEMORY_SCOPE("Profiler");
+        DM_MEMORY_SCOPE("Overlay");
         DM_PROFILE("RenderProfiler");
 
         {
@@ -502,6 +655,8 @@ static int EnableProfilerUI(lua_State* L)
 
     if (enabled && !gRenderProfile)
     {
+        DM_MEMORY_SCOPE("Profiler");
+        DM_MEMORY_SCOPE("Overlay");
         gRenderProfile = dmProfileRender::NewRenderProfile(gUpdateFrequency);
     }
     else if (!enabled)
@@ -575,6 +730,53 @@ static int SetProfilerUIViewMode(lua_State* L)
 
     dmProfileRender::SetViewMode(gRenderProfile, (dmProfileRender::ProfilerViewMode)mode);
 
+    return 0;
+}
+
+/*# show or hide memory in the on-screen profiler
+ * The Memory section and the minimized header's Mem reading are visible by default.
+ * This also applies to recorded frames.
+ * The setting leaves allocation tracking and other profiler reports unchanged.
+ *
+ * @name profiler.set_ui_memory_visible
+ * @param visible [type:boolean] whether to show the Memory section
+ * @examples
+ * ```lua
+ * profiler.enable_ui(true)
+ * profiler.set_ui_memory_visible(false)
+ * ```
+ */
+static int SetProfileUIMemoryVisible(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 0);
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    if (gRenderProfile)
+    {
+        dmProfileRender::SetMemoryVisible(gRenderProfile, lua_toboolean(L, 1));
+    }
+    return 0;
+}
+
+/*# show or hide properties in the on-screen profiler
+ * The Properties section is visible by default. Hiding it leaves Memory and
+ * the frame header visible. This also applies to recorded frames.
+ *
+ * @name profiler.set_ui_properties_visible
+ * @param visible [type:boolean] whether to show the Properties section
+ * @examples
+ * ```lua
+ * profiler.enable_ui(true)
+ * profiler.set_ui_properties_visible(false)
+ * ```
+ */
+static int SetProfileUIPropertiesVisible(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 0);
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    if (gRenderProfile)
+    {
+        dmProfileRender::SetPropertiesVisible(gRenderProfile, lua_toboolean(L, 1));
+    }
     return 0;
 }
 
@@ -906,6 +1108,8 @@ static void SampleTreeCallback(void* _ctx, const char* thread_name, dmProfiler::
 
     DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
+    DM_MEMORY_SCOPE("Profiler");
+    DM_MEMORY_SCOPE("Overlay");
     dmProfileRender::ProfilerFrame* frame = (dmProfileRender::ProfilerFrame*)_ctx;
     frame->m_Time = dmTime::GetMonotonicTime();
 
@@ -928,8 +1132,18 @@ static void SampleTreeCallback(void* _ctx, const char* thread_name, dmProfiler::
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-static void ProcessProperty(dmProfileRender::ProfilerFrame* frame, int indent, dmProfiler::HProperty property, bool reverse_enabled)
+static void TraversePropertyTree(dmProfileRender::ProfilerFrame* frame, int indent, dmProfiler::HProperty property, bool reverse_enabled, bool memory)
 {
+    if (memory && indent == 1)
+    {
+        const char* name = PropertyGetName(property);
+        if ((!g_TrackDetailedMemory && strcmp(name, "rmtp_Tracked") == 0) ||
+            (!g_HasGraphicsMemory && strcmp(name, "rmtp_GraphicsEstimated") == 0))
+        {
+            return;
+        }
+    }
+
     uint32_t name_hash = dmProfiler::PropertyGetNameHash(property);
     if (reverse_enabled && dmHashReverse32(name_hash, 0) == 0)
     {
@@ -940,18 +1154,34 @@ static void ProcessProperty(dmProfileRender::ProfilerFrame* frame, int indent, d
     ProfilePropertyType type = dmProfiler::PropertyGetType(property);
     ProfilePropertyValue value = dmProfiler::PropertyGetValue(property);
 
-    dmProfileRender::AddProperty(frame, name_hash, type, value, indent);
-}
-
-static void TraversePropertyTree(dmProfileRender::ProfilerFrame* frame, int indent, dmProfiler::HProperty property, bool reverse_enabled)
-{
-    ProcessProperty(frame, indent, property, reverse_enabled);
+    uint32_t index = frame->m_Properties.Size();
+    dmProfileRender::AddProperty(frame, name_hash, type, value, indent, memory);
 
     dmProfiler::PropertyIterator iter;
     dmProfiler::PropertyIterateChildren(property, &iter);
     while (dmProfiler::PropertyIterateNext(&iter))
     {
-        TraversePropertyTree(frame, indent + 1, iter.m_Property, reverse_enabled);
+        TraversePropertyTree(frame, indent + 1, iter.m_Property, reverse_enabled, memory);
+    }
+
+    // Keep the small in-game overlay readable. Parents with no exclusive Kb
+    // still label their children, and the complete counters remain available.
+    if (!memory || indent < 2)
+    {
+        return;
+    }
+
+    dmProfileRender::ProfilerProperty& row = frame->m_Properties[index];
+    if (row.m_Type == PROFILE_PROPERTY_TYPE_U32 && !row.m_Value.m_U32)
+    {
+        if (frame->m_Properties.Size() > index + 1)
+        {
+            row.m_Type = PROFILE_PROPERTY_TYPE_GROUP;
+        }
+        else if (indent > 2 || (strcmp(PropertyGetName(property), "Unscoped") != 0 && strcmp(PropertyGetName(property), "rmtp_Lua") != 0))
+        {
+            frame->m_Properties.Pop();
+        }
     }
 }
 
@@ -962,12 +1192,16 @@ static void PropertyTreeCallback(void* _ctx, dmProfiler::HProperty root)
 
     DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
+    DM_MEMORY_SCOPE("Profiler");
+    DM_MEMORY_SCOPE("Overlay");
     const bool reverse_enabled = dmHashIsReverseHashEnabled();
     dmProfiler::PropertyIterator iter;
     dmProfiler::PropertyIterateChildren(root, &iter);
     while (dmProfiler::PropertyIterateNext(&iter))
     {
-        TraversePropertyTree(g_ProfilerCurrentFrame, 0, iter.m_Property, reverse_enabled);
+        const char* name = dmProfiler::PropertyGetName(iter.m_Property);
+        bool memory = name && strcmp(name, "rmtp_Memory") == 0;
+        TraversePropertyTree(g_ProfilerCurrentFrame, 0, iter.m_Property, reverse_enabled, memory);
     }
 }
 
@@ -982,7 +1216,6 @@ static dmExtension::Result InitializeProfiler(dmExtension::Params* params)
     {
         dmProfiler::g_TrackCpuUsage = true;
     }
-    dmProfiler::g_TrackDetailedMemory = dmConfigFile::GetInt(params->m_ConfigFile, "profiler.track_detailed_memory", 0) == 1;
 
     static const luaL_reg Module_methods[] =
     {
@@ -993,6 +1226,8 @@ static dmExtension::Result InitializeProfiler(dmExtension::Params* params)
         {"enable_ui",                   EnableProfilerUI},
         {"set_ui_mode",                 SetProfileUIMode},
         {"set_ui_view_mode",            SetProfilerUIViewMode},
+        {"set_ui_memory_visible",       SetProfileUIMemoryVisible},
+        {"set_ui_properties_visible",   SetProfileUIPropertiesVisible},
         {"set_ui_vsync_wait_visible",   SetProfileUIVSyncWaitVisible},
         {"recorded_frame_count",        ProfilerUIRecordedFrameCount},
         {"view_recorded_frame",         ProfilerUIViewRecordedFrame},
@@ -1033,11 +1268,16 @@ static dmExtension::Result UpdateProfiler(dmExtension::Params* params)
         dmProfilerExt::SampleCpuUsage();
     }
 
-    if (dLib::IsDebugMode()) {
-        DM_PROPERTY_SET_U32(rmtp_CpuUsage, dmProfilerExt::GetCpuUsage()*100.0);
-        uint64_t memory_usage = g_TrackDetailedMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
-        DM_PROPERTY_SET_U32(rmtp_Memory, memory_usage / 1024u);
+#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+    if (dLib::IsDebugMode())
+    {
+        DM_PROPERTY_SET_U32(rmtp_CpuUsage, dmProfilerExt::GetCpuUsage() * 100.0);
+        UpdateMemoryProperties(params->m_L);
     }
+
+#else
+    (void)params;
+#endif
 
     dmProfilerExt::UpdatePlatformProfiler();
 
@@ -1061,10 +1301,13 @@ static dmExtension::Result FinalizeProfiler(dmExtension::Params* params)
 
 static dmExtension::Result AppInitializeProfiler(dmExtension::AppParams* params)
 {
+    DM_MEMORY_SCOPE("Profiler");
+    DM_MEMORY_SCOPE("Overlay");
     // Note that the callback might come from a different thread!
     g_ProfilerMutex = dmMutex::New();
 
     g_ProfilerPort = dmConfigFile::GetInt(params->m_ConfigFile, "profiler.port", 0);
+    g_PeakMemoryKb = 0;
 
     g_ProfilerCurrentFrame = new dmProfileRender::ProfilerFrame;
     dmProfiler::SetEnabled(dmConfigFile::GetInt(params->m_ConfigFile, "profiler.enabled", 1) != 0);

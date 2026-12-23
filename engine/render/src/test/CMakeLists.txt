@@ -71,6 +71,11 @@ endforeach()
 
 defold_test_run_on_pthread(test_render_execution)
 
+if(WITH_MEMORY_SCOPES)
+  target_link_libraries(test_render_buffer PRIVATE dlib_memprofile)
+  set_target_properties(test_render_buffer PROPERTIES SKIP_BUILD_RPATH FALSE)
+endif()
+
 # Native GPU tests share culling/count/pixel coverage across enabled backends.
 if(TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$" AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS)
   # Bob Light omits builtins; make the shader includes available to its classloader.

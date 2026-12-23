@@ -20,6 +20,7 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <dlib/memory.h>
+#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 #include <dlib/profile.h>
 #include <dlib/thread.h>
@@ -443,6 +444,9 @@ namespace dmSound
 
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params)
     {
+        DM_MEMORY_SCOPE("Sound");
+        DM_MEMORY_SCOPE("Mixer");
+
         SoundSystem* sound = g_SoundSystem;
         if (sound && sound->m_DeviceType)
         {
@@ -846,6 +850,8 @@ namespace dmSound
                                         FSoundDataGetData cbk, void* cbk_ctx,
                                         SoundDataType type, HSoundData* sound_data, dmhash_t name)
     {
+        DM_MEMORY_SCOPE("Sound");
+        DM_MEMORY_SCOPE("Data");
         SoundSystem* sound = g_SoundSystem;
 
         uint16_t index;

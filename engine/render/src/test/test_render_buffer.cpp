@@ -19,6 +19,7 @@
 #include <testmain/testmain.h>
 #include <platform/window.hpp>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 
 #include "render/render.h"
 #include "render/render_private.h"
@@ -69,6 +70,44 @@ public:
         dmScript::DeleteContext(m_Params.m_ScriptContext);
     }
 };
+
+#if defined(DM_MEMORY_SCOPES)
+// Buffer creation and growth each nest Render/Buffer under the caller active at allocation.
+TEST_F(dmRenderBufferTest, BufferedRenderBufferMemoryCategory)
+{
+    dmMemProfile::Initialize();
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    const HMemoryScope creator = MemoryScopeRegister(0, "Creator");
+    const HMemoryScope draw = MemoryScopeRegister(0, "Draw");
+    const HMemoryScope creation = MemoryScopeRegister(MemoryScopeRegister(creator, "Render"), "Buffer");
+    const HMemoryScope growth = MemoryScopeRegister(MemoryScopeRegister(draw, "Render"), "Buffer");
+    dmMemProfile::GetScopeStats(stats);
+    uint64_t before = stats[creation].m_TotalBytes;
+    dmRender::HBufferedRenderBuffer buffer;
+    {
+        DM_MEMORY_SCOPE("Creator");
+        buffer = dmRender::NewBufferedRenderBuffer(m_RenderContext, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
+        EXPECT_EQ(creator, MemoryScopeGetCurrent());
+    }
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_GT(stats[creation].m_TotalBytes, before);
+    const uint64_t created = stats[creation].m_TotalBytes;
+    before = stats[growth].m_TotalBytes;
+
+    m_RenderContext->m_MultiBufferingRequired = 1;
+    {
+        DM_MEMORY_SCOPE("Draw");
+        dmRender::AddRenderBuffer(m_RenderContext, buffer);
+        EXPECT_EQ(draw, MemoryScopeGetCurrent());
+    }
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_GT(stats[growth].m_TotalBytes, before);
+    EXPECT_EQ(created, stats[creation].m_TotalBytes);
+    dmRender::DeleteBufferedRenderBuffer(m_RenderContext, buffer);
+    m_RenderContext->m_MultiBufferingRequired = m_MultiBufferingRequired;
+    dmMemProfile::Finalize();
+}
+#endif
 
 TEST_F(dmRenderBufferTest, TestBufferedRenderBufferSimple)
 {

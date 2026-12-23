@@ -19,6 +19,7 @@
 #include <new>
 #include <algorithm>
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/dlib.h>
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
@@ -303,6 +304,7 @@ namespace dmGui
 
     HContext NewContext(const NewContextParams* params)
     {
+        DM_MEMORY_SCOPE("Gui");
         Context* context = new Context();
         context->m_LuaState = InitializeScript(params->m_ScriptContext);
         context->m_GetURLCallback = params->m_GetURLCallback;

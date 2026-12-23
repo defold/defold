@@ -25,14 +25,578 @@
 #include <jc_test/jc_test.h>
 #include "../dlib/memprofile.h"
 #include "../dlib/profile/profile.h"
+#if defined(DM_MEMORY_SCOPES)
+    #include <dlib/buffer.h>
+    #include <dlib/hash.h>
+    #include <dlib/thread.h>
+#endif
 
 bool g_MemprofileActive = false;
 
 extern void dmMemProfileInternalData();
 
-void* g_dont_optimize = 0;
+void* volatile g_dont_optimize = 0;
 
 #if !defined(DM_SANITIZE_ADDRESS) // until we can load the dylibs properly
+
+#if defined(DM_MEMORY_SCOPES)
+
+// Verify exclusive attribution, scope restoration, and ownership across realloc and free.
+TEST(dmMemProfile, NestedScopes)
+{
+    using namespace dmMemProfile;
+    const HScope graphics = RegisterScope(0, "Graphics");
+    const HScope textures = RegisterScope(graphics, "Textures");
+    ScopeStats before[MAX_SCOPES], live[MAX_SCOPES], after[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    uint32_t count = GetScopeStats(before);
+    ASSERT_STREQ("Graphics/Textures", GetScopeName(textures));
+    ASSERT_STREQ("Textures", GetScopeLabel(textures));
+    ASSERT_EQ(graphics, GetScopeParent(textures));
+    void* a;
+    void* b;
+    void* c;
+    {
+        DM_MEMORY_SCOPE("Graphics");
+        a = malloc(64);
+        g_dont_optimize = a;
+        {
+            DM_MEMORY_SCOPE("Textures");
+            b = calloc(32, 8);
+            g_dont_optimize = b;
+            a = realloc(a, 1024);
+            g_dont_optimize = a;
+        }
+        c = malloc(128);
+        g_dont_optimize = c;
+    }
+    void* d = malloc(48);
+    g_dont_optimize = d;
+    GetScopeStats(live);
+    free(a);
+    free(b);
+    free(c);
+    free(d);
+    GetScopeStats(after);
+
+    ASSERT_EQ(2U, live[graphics].m_LiveCount - before[graphics].m_LiveCount);
+    ASSERT_EQ(3U, live[graphics].m_TotalCount - before[graphics].m_TotalCount);
+    ASSERT_GE(live[graphics].m_LiveBytes - before[graphics].m_LiveBytes, 1152U);
+    ASSERT_EQ(1U, live[textures].m_LiveCount - before[textures].m_LiveCount);
+    ASSERT_EQ(1U, live[0].m_LiveCount - before[0].m_LiveCount);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        ASSERT_EQ(before[i].m_LiveBytes, after[i].m_LiveBytes);
+        ASSERT_EQ(before[i].m_LiveCount, after[i].m_LiveCount);
+        ASSERT_GE(after[i].m_PeakBytes, live[i].m_LiveBytes);
+    }
+}
+
+// Box2D v3 uses aligned_alloc on desktop. Count each allocation once and retain its owner through free.
+TEST(dmMemProfile, AlignedAllocationOwnership)
+{
+    using namespace dmMemProfile;
+    const HScope owner = RegisterScope(0, "Box2Dv3");
+    ScopeStats stats[MAX_SCOPES];
+    GetScopeStats(stats);
+    const ScopeStats before = stats[owner];
+    void* ptr;
+    {
+        DM_MEMORY_SCOPE("Box2Dv3");
+        ptr = aligned_alloc(32, 1024);
+        g_dont_optimize = ptr;
+    }
+    ASSERT_NE((void*)0, ptr);
+    EXPECT_EQ(0U, (uintptr_t)ptr % 32);
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount + 1, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_TotalCount + 1, stats[owner].m_TotalCount);
+    EXPECT_GE(stats[owner].m_LiveBytes, before.m_LiveBytes + 1024);
+    free(ptr);
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_LiveBytes, stats[owner].m_LiveBytes);
+}
+
+// Direct callers must get the Buffer scope without an engine startup wrapper.
+TEST(dmMemProfile, BufferContextOwnership)
+{
+    using namespace dmMemProfile;
+    const HScope buffer = RegisterScope(0, "Buffer");
+    ScopeStats stats[MAX_SCOPES];
+    GetScopeStats(stats);
+    uint64_t before = stats[buffer].m_LiveBytes;
+    dmBuffer::NewContext();
+    GetScopeStats(stats);
+    EXPECT_GT(stats[buffer].m_LiveBytes, before);
+    dmBuffer::DeleteContext();
+    GetScopeStats(stats);
+    ASSERT_EQ(before, stats[buffer].m_LiveBytes);
+}
+
+// Reverse hash allocations belong to the ReverseHash child of the active caller.
+TEST(dmMemProfile, ReverseHashOwnership)
+{
+    using namespace dmMemProfile;
+    bool enabled = dmHashIsReverseHashEnabled();
+    dmHashEnableReverseHash(true);
+    HScope caller = RegisterScope(0, "HashCaller");
+    HScope hashes = RegisterScope(caller, "ReverseHash");
+    ScopeStats before[MAX_SCOPES], after[MAX_SCOPES];
+    GetScopeStats(before);
+    {
+        DM_MEMORY_SCOPE("HashCaller");
+        dmHashString32("memory_test_reverse_32");
+        dmHashString64("memory_test_reverse_64");
+        EXPECT_EQ(caller, g_CurrentScope);
+    }
+    GetScopeStats(after);
+    dmHashEnableReverseHash(enabled);
+    ASSERT_GE(after[hashes].m_TotalCount, before[hashes].m_TotalCount + 2);
+    ASSERT_EQ(before[caller].m_TotalCount, after[caller].m_TotalCount);
+}
+
+static dmMemProfile::HScope NestedTextureScope()
+{
+    DM_MEMORY_SCOPE("Textures");
+    return dmMemProfile::g_CurrentScope;
+}
+
+// A static call site must follow its current parent, and dynamic names must survive buffer reuse.
+TEST(dmMemProfile, ScopeRegistration)
+{
+    using namespace dmMemProfile;
+    char name[] = "Graphics";
+    HScope graphics = RegisterScope(0, name);
+    HScope textures;
+    {
+        DM_MEMORY_SCOPE_DYN(name);
+        ASSERT_EQ(graphics, g_CurrentScope);
+        memcpy(name, "Models", sizeof("Models"));
+        textures = NestedTextureScope();
+        ASSERT_EQ(graphics, g_CurrentScope);
+    }
+    ASSERT_EQ(0U, g_CurrentScope);
+    ASSERT_STREQ("Graphics/Textures", GetScopeName(textures));
+    {
+        DM_MEMORY_SCOPE_DYN(name);
+        HScope other = NestedTextureScope();
+        ASSERT_NE(textures, other);
+        ASSERT_STREQ("Models/Textures", GetScopeName(other));
+        {
+            DM_MEMORY_SCOPE_DYN(graphics);
+            ASSERT_EQ(textures, NestedTextureScope());
+        }
+        ASSERT_EQ(RegisterScope(0, name), g_CurrentScope);
+    }
+    ASSERT_EQ(0U, g_CurrentScope);
+}
+
+static HMemoryScope GetUploadScope()
+{
+    DM_MEMORY_SCOPE("Graphics");
+    DM_MEMORY_SCOPE("Texture");
+    return MemoryScopeGetCurrent();
+}
+
+// A call site can start at the root or run under another root, then restore its caller.
+TEST(dmMemProfile, ImplicitRoots)
+{
+    using namespace dmMemProfile;
+    const HMemoryScope upload = GetUploadScope();
+    const HMemoryScope graphics = GetScopeParent(upload);
+    ASSERT_STREQ("Graphics/Texture", GetScopeName(upload));
+    ASSERT_EQ(0U, GetScopeParent(graphics));
+    {
+        DM_MEMORY_SCOPE("Resource");
+        const HMemoryScope resource = MemoryScopeGetCurrent();
+        ASSERT_NE(graphics, resource);
+        ASSERT_EQ(0U, GetScopeParent(resource));
+        ASSERT_STREQ("Resource/Graphics/Texture", GetScopeName(GetUploadScope()));
+        ASSERT_EQ(resource, MemoryScopeGetCurrent());
+    }
+    ASSERT_EQ(0U, MemoryScopeGetCurrent());
+    ASSERT_EQ(upload, GetUploadScope());
+}
+
+// C begin/end pairs and C++ guards must share the same thread state across early returns.
+TEST(dmMemProfile, MixedScopeAPIs)
+{
+    ASSERT_TRUE(MemoryScopeIsEnabled());
+    const HMemoryScope root = MemoryScopeRegister(0, "Owner");
+    const HMemoryScope child = MemoryScopeRegister(root, "Textures");
+    DM_MEMORY_SCOPE("Caller");
+    const HMemoryScope caller = MemoryScopeGetCurrent();
+    HMemoryScope previous = MemoryScopeBeginHandle(root);
+    EXPECT_EQ(caller, previous);
+    EXPECT_EQ(child, NestedTextureScope());
+    EXPECT_EQ(root, MemoryScopeGetCurrent());
+    HMemoryScope parent = MemoryScopeBegin("Textures");
+    EXPECT_EQ(root, parent);
+    EXPECT_EQ(child, MemoryScopeGetCurrent());
+    MemoryScopeEnd(parent);
+    EXPECT_EQ(root, MemoryScopeGetCurrent());
+    MemoryScopeEnd(previous);
+    EXPECT_EQ(caller, MemoryScopeGetCurrent());
+
+    HMemoryScope invalid;
+    {
+        DM_MEMORY_SCOPE_DYN((HMemoryScope)UINT16_MAX);
+        invalid = MemoryScopeGetCurrent();
+    }
+    EXPECT_EQ(0U, invalid);
+    EXPECT_EQ(caller, MemoryScopeGetCurrent());
+}
+
+// Invalid names must not create ambiguous paths or a second Unscoped row.
+TEST(dmMemProfile, InvalidScopeNames)
+{
+    using namespace dmMemProfile;
+    HScope parent = RegisterScope(0, "Parent");
+    char name[128];
+    memset(name, 'a', sizeof(name));
+    name[sizeof(name) - 1] = 0;
+    ASSERT_EQ(0U, RegisterScope(parent, name));
+    ASSERT_EQ(0U, RegisterScope(0, ""));
+    ASSERT_EQ(0U, RegisterScope(0, "Parent/Child"));
+    ASSERT_EQ(0U, RegisterScope(parent, "Child/Leaf"));
+    ASSERT_EQ(0U, RegisterScope(0, "Unscoped"));
+    ASSERT_EQ(0U, MemoryScopeRegister(UINT16_MAX, "Child"));
+    ASSERT_EQ(0U, RegisterScope(0, 0));
+    ASSERT_STREQ("Unscoped", GetScopeLabel(0));
+}
+
+// Growing the address table must neither lose existing owners nor charge its storage to their scope.
+TEST(dmMemProfile, ScopeTableGrowth)
+{
+    using namespace dmMemProfile;
+    const HScope read_scope = RegisterScope(0, "Read");
+    ScopeStats before[MAX_SCOPES], live[MAX_SCOPES], after[MAX_SCOPES];
+    const uint32_t count = 5000;
+    void** blocks = new void*[count];
+    GetScopeStats(before);
+    {
+        DM_MEMORY_SCOPE("Read");
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            blocks[i] = malloc(16);
+        }
+    }
+    GetScopeStats(live);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        free(blocks[i]);
+    }
+
+    GetScopeStats(after);
+    delete[] blocks;
+    ASSERT_EQ(count, live[read_scope].m_LiveCount - before[read_scope].m_LiveCount);
+    ASSERT_EQ(count, live[read_scope].m_TotalCount - before[read_scope].m_TotalCount);
+    ASSERT_EQ(before[read_scope].m_LiveBytes, after[read_scope].m_LiveBytes);
+}
+
+#if defined(DM_HAS_THREADS)
+static const uint32_t SCOPE_LOOKUPS = 64;
+
+struct ScopeWorker
+{
+    int32_atomic_t* m_Start;
+    HMemoryScope    m_Results[SCOPE_LOOKUPS];
+};
+
+static void RegisterOnWorker(void* data)
+{
+    ScopeWorker* worker = (ScopeWorker*)data;
+    while (!dmAtomicLoadAcquire32(worker->m_Start))
+    {
+    }
+
+    for (uint32_t i = 0; i < SCOPE_LOOKUPS; ++i)
+    {
+        DM_MEMORY_SCOPE_DYN((i & 1) ? "Update" : "Samplers");
+        worker->m_Results[i] = NestedTextureScope();
+    }
+}
+
+// Samplers and Update share bucket 148. Concurrent lookups at one child call site must
+// keep the two paths distinct and reuse the same handle for each path.
+TEST(dmMemProfile, ConcurrentScopeRegistration)
+{
+    const uint32_t count = 4;
+    ScopeWorker workers[count] = {};
+    dmThread::Thread threads[count];
+    int32_atomic_t start = 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        workers[i].m_Start = &start;
+        threads[i] = dmThread::New(RegisterOnWorker, 65536, &workers[i], "scope_register");
+    }
+
+    dmAtomicStoreRelease32(&start, 1);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmThread::Join(threads[i]);
+    }
+
+    ASSERT_STREQ("Samplers/Textures", dmMemProfile::GetScopeName(workers[0].m_Results[0]));
+    ASSERT_STREQ("Update/Textures", dmMemProfile::GetScopeName(workers[0].m_Results[1]));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        for (uint32_t j = 0; j < SCOPE_LOOKUPS; ++j)
+        {
+            ASSERT_EQ(workers[0].m_Results[j & 1], workers[i].m_Results[j]);
+        }
+    }
+}
+
+static void FreeOnWorker(void* data)
+{
+    DM_MEMORY_SCOPE("Sound");
+    free(data);
+}
+
+// A worker releasing a block must debit the allocating thread's original tag.
+TEST(dmMemProfile, CrossThreadFree)
+{
+    using namespace dmMemProfile;
+    const HScope preload = RegisterScope(0, "Preload");
+    const HScope sound = RegisterScope(0, "Sound");
+    ScopeStats before[MAX_SCOPES], live[MAX_SCOPES], after[MAX_SCOPES];
+    GetScopeStats(before);
+    void* ptr;
+    {
+        DM_MEMORY_SCOPE("Preload");
+        ptr = malloc(512);
+    }
+    GetScopeStats(live);
+    dmThread::Thread worker = dmThread::New(FreeOnWorker, 65536, ptr, "scope_free");
+    dmThread::Join(worker);
+    GetScopeStats(after);
+    ASSERT_EQ(before[preload].m_LiveCount + 1, live[preload].m_LiveCount);
+    ASSERT_EQ(before[preload].m_LiveBytes, after[preload].m_LiveBytes);
+    ASSERT_EQ(before[sound].m_LiveCount, after[sound].m_LiveCount);
+}
+
+struct ResizeWorker
+{
+    void*          m_Block;
+    int32_atomic_t m_Done;
+};
+
+static const uint32_t RESIZE_COUNT = 4096;
+
+static void ResizeOnWorker(void* data)
+{
+    ResizeWorker* worker = (ResizeWorker*)data;
+    for (uint32_t i = 0; i < RESIZE_COUNT; ++i)
+    {
+        worker->m_Block = realloc(worker->m_Block, i % 2 ? 64 : 1024);
+    }
+
+    dmAtomicStoreRelease32(&worker->m_Done, 1);
+}
+
+// Sampling during a cross-thread realloc must never show the block disappearing from its owner.
+TEST(dmMemProfile, SampleDuringRealloc)
+{
+    using namespace dmMemProfile;
+    const HScope scope = RegisterScope(0, "Recreate");
+    ScopeStats before[MAX_SCOPES], sample[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    ResizeWorker worker = {};
+    {
+        DM_MEMORY_SCOPE("Recreate");
+        worker.m_Block = malloc(64);
+    }
+
+    dmThread::Thread thread = dmThread::New(ResizeOnWorker, 65536, &worker, "scope_resize");
+    bool valid = true;
+    do
+    {
+        GetScopeStats(sample);
+        valid &= sample[scope].m_LiveCount == before[scope].m_LiveCount + 1;
+        valid &= sample[scope].m_LiveBytes >= before[scope].m_LiveBytes + 64;
+        valid &= sample[scope].m_PeakBytes >= sample[scope].m_LiveBytes;
+    } while (!dmAtomicLoadAcquire32(&worker.m_Done));
+
+    dmThread::Join(thread);
+    free(worker.m_Block);
+    GetScopeStats(sample);
+    ASSERT_TRUE(valid);
+    ASSERT_EQ(RESIZE_COUNT + 1, sample[scope].m_TotalCount - before[scope].m_TotalCount);
+    ASSERT_EQ(before[scope].m_LiveBytes, sample[scope].m_LiveBytes);
+    ASSERT_EQ(before[scope].m_LiveCount, sample[scope].m_LiveCount);
+}
+
+static const uint32_t NATIVE_BLOCKS = 1536;
+
+struct NativeWorker
+{
+    void**          m_Blocks;
+    int32_atomic_t* m_Start;
+};
+
+static void AllocateOnWorker(void* data)
+{
+    NativeWorker* worker = (NativeWorker*)data;
+    while (!dmAtomicLoadAcquire32(worker->m_Start))
+    {
+    }
+
+    {
+        DM_MEMORY_SCOPE("PostCreate");
+        for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
+        {
+            worker->m_Blocks[i] = malloc(32);
+        }
+    }
+
+    DM_MEMORY_SCOPE("Destroy");
+    for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
+    {
+        worker->m_Blocks[i] = realloc(worker->m_Blocks[i], 1024);
+    }
+}
+
+// Concurrent shard growth and moving resizes must preserve the shared owner and its exact counts.
+TEST(dmMemProfile, ConcurrentNativeAllocations)
+{
+    using namespace dmMemProfile;
+    const uint32_t count = 4;
+    const uint32_t blocks = count * NATIVE_BLOCKS;
+    void** pointers = new void*[blocks];
+    NativeWorker workers[count];
+    dmThread::Thread threads[count];
+    int32_atomic_t start = 0;
+    ScopeStats before[MAX_SCOPES] = {}, live[MAX_SCOPES], after[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        workers[i].m_Blocks = pointers + i * NATIVE_BLOCKS;
+        workers[i].m_Start = &start;
+        threads[i] = dmThread::New(AllocateOnWorker, 65536, &workers[i], "scope_native");
+    }
+
+    dmAtomicStoreRelease32(&start, 1);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmThread::Join(threads[i]);
+    }
+
+    GetScopeStats(live);
+    for (uint32_t i = 0; i < blocks; ++i)
+    {
+        free(pointers[i]);
+    }
+
+    delete[] pointers;
+    GetScopeStats(after);
+
+    const HScope scope = RegisterScope(0, "PostCreate");
+    const HScope destroy = RegisterScope(0, "Destroy");
+    ASSERT_EQ(blocks, live[scope].m_LiveCount - before[scope].m_LiveCount);
+    ASSERT_GE(live[scope].m_LiveBytes - before[scope].m_LiveBytes, blocks * 1024U);
+    ASSERT_EQ(blocks * 2, after[scope].m_TotalCount - before[scope].m_TotalCount);
+    ASSERT_GE(after[scope].m_PeakBytes, live[scope].m_LiveBytes);
+    ASSERT_EQ(before[scope].m_LiveBytes, after[scope].m_LiveBytes);
+    ASSERT_EQ(before[scope].m_LiveCount, after[scope].m_LiveCount);
+    ASSERT_EQ(before[destroy].m_TotalCount, after[destroy].m_TotalCount);
+}
+
+struct HeapWorker
+{
+    dmMemProfile::Heap m_Heap;
+    int32_atomic_t*    m_Start;
+};
+
+static const uint32_t HEAP_BLOCKS = 4096;
+static const uint64_t HEAP_BLOCK_SIZE = 256 * 1024;
+
+static void GrowHeapOnWorker(void* data)
+{
+    using namespace dmMemProfile;
+    HeapWorker* worker = (HeapWorker*)data;
+    while (!dmAtomicLoadAcquire32(worker->m_Start))
+    {
+    }
+
+    for (uint32_t i = 0; i < HEAP_BLOCKS; ++i)
+    {
+        RecordHeapResize(&worker->m_Heap, 0, HEAP_BLOCK_SIZE);
+        RecordHeapResize(&worker->m_Heap, HEAP_BLOCK_SIZE, HEAP_BLOCK_SIZE * 2);
+    }
+}
+
+// The aggregate statistics must include separate scopes and retain cumulative totals after release.
+TEST(dmMemProfile, TotalsAcrossScopes)
+{
+    using namespace dmMemProfile;
+    Heap first = {};
+    Heap second = {};
+    first.m_Scope = RegisterScope(0, "FirstHeap");
+    second.m_Scope = RegisterScope(0, "SecondHeap");
+    Stats before, live, after;
+    GetStats(&before);
+    RecordHeapResize(&first, 0, 64);
+    RecordHeapResize(&second, 0, 128);
+    RecordHeapResize(&first, 64, 32);
+    GetStats(&live);
+    ReleaseHeap(&first);
+    ReleaseHeap(&second);
+    GetStats(&after);
+    ASSERT_EQ(160, live.m_TotalActive - before.m_TotalActive);
+    ASSERT_EQ(before.m_TotalActive, after.m_TotalActive);
+    ASSERT_EQ(224, after.m_TotalAllocated - before.m_TotalAllocated);
+    ASSERT_EQ(3, after.m_AllocationCount - before.m_AllocationCount);
+}
+
+// Concurrent heaps sharing a category must preserve 64-bit totals and the peak after release.
+TEST(dmMemProfile, ConcurrentHeaps)
+{
+    using namespace dmMemProfile;
+    const HScope scope = RegisterScope(0, "Heap");
+    const uint32_t count = 4;
+    HeapWorker workers[count] = {};
+    dmThread::Thread threads[count];
+    int32_atomic_t start = 0;
+    ScopeStats before[MAX_SCOPES], live[MAX_SCOPES], after[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        workers[i].m_Heap.m_Scope = scope;
+        workers[i].m_Start = &start;
+        threads[i] = dmThread::New(GrowHeapOnWorker, 65536, &workers[i], "scope_heap");
+    }
+
+    dmAtomicStoreRelease32(&start, 1);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmThread::Join(threads[i]);
+    }
+
+    GetScopeStats(live);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        ReleaseHeap(&workers[i].m_Heap);
+    }
+
+    GetScopeStats(after);
+
+    const uint64_t blocks = count * HEAP_BLOCKS;
+    ASSERT_EQ(blocks, live[scope].m_LiveCount - before[scope].m_LiveCount);
+    ASSERT_EQ(blocks * HEAP_BLOCK_SIZE * 2, live[scope].m_LiveBytes - before[scope].m_LiveBytes);
+    ASSERT_EQ(blocks * 2, after[scope].m_TotalCount - before[scope].m_TotalCount);
+    ASSERT_EQ(blocks * HEAP_BLOCK_SIZE * 3, after[scope].m_TotalBytes - before[scope].m_TotalBytes);
+    ASSERT_EQ(live[scope].m_LiveBytes, after[scope].m_PeakBytes);
+    ASSERT_EQ(before[scope].m_LiveBytes, after[scope].m_LiveBytes);
+    ASSERT_EQ(before[scope].m_LiveCount, after[scope].m_LiveCount);
+}
+#endif
+
+#endif
 
 TEST(dmMemProfile, TestMalloc)
 {
@@ -336,6 +900,9 @@ int main(int argc, char **argv)
     g_MemprofileActive = argc >= 3;
 
     dmMemProfile::Initialize();
+#if defined(DM_MEMORY_SCOPES)
+    g_MemprofileActive = true;
+#endif
     ProfileInitialize();
 
     jc_test_init(&argc, argv);

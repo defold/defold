@@ -16,6 +16,7 @@
 #include <stdlib.h>
 
 #include <dlib/condition_variable.h>
+#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 
 #include "render_frame_queue_private.h"
@@ -51,6 +52,9 @@ namespace dmRender
 
     HRenderFrameQueue NewRenderFrameQueue(const RenderFrameQueueParams& params)
     {
+        DM_MEMORY_SCOPE("Render");
+        DM_MEMORY_SCOPE("Frame");
+
         assert(IsRenderExecutionOwner(params.m_Execution, EXECUTION_OWNER_GAME));
         if (!params.m_Consume)
         {

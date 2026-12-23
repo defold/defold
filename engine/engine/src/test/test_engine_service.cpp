@@ -314,6 +314,25 @@ TEST_P(EngineServiceOpenAPITest, ObservationValidation)
     }
 }
 
+// Memory snapshots must be distinguishable from the profiler's HTML fallback, even without a tracker.
+TEST_F(EngineServiceOpenAPITest, MemoryScopes)
+{
+    dmEngineService::InitProfiler(m_Service, 0, 0);
+    Fetch("GET", "/profiler/memory");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("application/json", m_ContentType);
+    ASSERT_STREQ("no-store", m_CacheControl);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"enabled\":false"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"name\":\"Unscoped\",\"live_bytes\":0"));
+    ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "},{\"name\":"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"peak_bytes\":0,\"total_bytes\":0,\"live_count\":0,\"total_count\":0"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"graphics_bytes\":0}"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"graphics\":{\"enabled\":false,\"estimated_bytes\":0,\"texture_bytes\":0,\"render_target_bytes\":0,"
+                                     "\"vertex_buffer_bytes\":0,\"index_buffer_bytes\":0,\"uniform_buffer_bytes\":0,\"storage_buffer_bytes\":0}"));
+    Fetch("POST", "/profiler/memory");
+    ASSERT_EQ(405, m_Status);
+}
+
 // Preserve profiler HTML for root and unmatched URLs without imposing observation method restrictions.
 TEST_F(EngineServiceOpenAPITest, ProfilerFallbackCompatibility)
 {
@@ -1173,7 +1192,7 @@ TEST_F(EngineServiceOpenAPITest, BuiltinDocument)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"openapi\":\"3.0.3\""));
     const char* paths[] = { "/ping", "/info", "/state", "/openapi.json", "/scene_graph", "/resources_data", "/gameobjects_data", "/",
                             "/post/{socket}/{message_type}", "/post/@system/reboot", "/post/@system/exit", "/post/@system/run_script",
-                            "/post/@resource/reload" };
+                            "/post/@resource/reload", "/profiler/memory" };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(paths); ++i)
     {
         char key[128];

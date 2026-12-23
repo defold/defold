@@ -19,6 +19,7 @@
 #include <dlib/context_registry.h>
 #include <dlib/dstrings.h>
 #include <dlib/hash.h>
+#include <dlib/memprofile.h>
 #include <dlib/message.h>
 #include <dlib/path.h>
 #include <dlib/profile.h>
@@ -458,6 +459,52 @@ TEST_F(ComponentTest, TestComponentUserdata)
     // Three c:s
     ASSERT_EQ(30, m_ComponentUserDataAcc[TestGameObjectDDF::CResource::m_DDFHash]);
 }
+
+#if defined(DM_MEMORY_SCOPES)
+class ProfiledComponentTest : public ComponentTest
+{
+    protected:
+    dmMemProfile::HScope m_Observed[3];
+
+    void SetUp() override
+    {
+        dmMemProfile::Initialize();
+        ComponentTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        ComponentTest::TearDown();
+        dmMemProfile::Finalize();
+    }
+
+    static dmGameObject::UpdateResult CaptureComponentScope(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult&)
+    {
+        ProfiledComponentTest* test = (ProfiledComponentTest*)params.m_Context;
+        test->m_Observed[test->m_UpdateCount++] = dmMemProfile::g_CurrentScope;
+        return dmGameObject::UPDATE_RESULT_OK;
+    }
+
+};
+
+// Different component types sharing an update function must use their own cached scopes after sorting.
+TEST_F(ProfiledComponentTest, UpdateMemoryScopes)
+{
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        uint32_t index = m_Register->m_ComponentTypesOrder[i];
+        m_Register->m_ComponentTypes[index].m_UpdateFunction = CaptureComponentScope;
+    }
+
+    DM_MEMORY_SCOPE("Caller");
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(3U, m_UpdateCount);
+    ASSERT_STREQ("Caller", dmMemProfile::GetScopeName(dmMemProfile::g_CurrentScope));
+    ASSERT_STREQ("Component/c", dmMemProfile::GetScopeName(m_Observed[0]));
+    ASSERT_STREQ("Component/b", dmMemProfile::GetScopeName(m_Observed[1]));
+    ASSERT_STREQ("Component/a", dmMemProfile::GetScopeName(m_Observed[2]));
+}
+#endif
 
 TEST_F(ComponentTest, TestUpdateOrder)
 {
