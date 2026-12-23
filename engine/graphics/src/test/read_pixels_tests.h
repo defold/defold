@@ -95,13 +95,11 @@ static bool CheckMixedFormatMips(dmGraphics::HContext context, dmGraphics::Textu
     valid &= GetTextureReadbackSize(info, region) == pixel_size;
     valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
     valid &= !memcmp(pixels, mip, pixel_size);
-    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_WEBGPU)
-    {
-        // A single-channel mip would need different storage and lose the base.
-        upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
-        upload.m_DataSize = 1;
-        valid &= !IsTextureUploadValid(context, texture, upload);
-    }
+
+    // A single-channel mip would need different storage and lose the base.
+    upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+    upload.m_DataSize = 1;
+    valid &= !IsTextureUploadValid(context, texture, upload);
 
     DeleteTexture(context, texture);
     if (!valid)

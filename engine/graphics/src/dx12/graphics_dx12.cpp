@@ -5507,53 +5507,52 @@ namespace dmGraphics
         DX12SetTextureParamsInternal(g_DX12Context, tex, minfilter, magfilter, uwrap, vwrap, wwrap, max_anisotropy);
     }
 
+    static bool IsColorAttachment(const DX12Texture* texture)
+    {
+        return texture->m_Resource && (texture->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    }
+
+    static bool GetTextureUploadFormats(const DX12Texture* texture, const TextureParams& params, TextureFormat& storage_format, DXGI_FORMAT& dxgi_format)
+    {
+        const bool attachment = IsColorAttachment(texture);
+        // Only the declared attachment format gets its render-target promotion.
+        storage_format = GetTextureStorageFormat(params.m_Format, attachment && params.m_Format == texture->m_Base.m_Format);
+        dxgi_format = GetDXGIFormatFromTextureFormat(storage_format);
+        if (dxgi_format == DXGI_FORMAT_UNKNOWN || params.m_Format == TEXTURE_FORMAT_DEPTH || params.m_Format == TEXTURE_FORMAT_STENCIL)
+        {
+            return false;
+        }
+        if (!params.m_SubUpdate && params.m_MipMap == 0)
+        {
+            return !attachment || (texture->m_ResourceDesc.Format == dxgi_format &&
+                                   texture->m_Base.m_Width == params.m_Width && texture->m_Base.m_Height == params.m_Height);
+        }
+        return texture->m_Resource && params.m_MipMap < texture->m_ResourceDesc.MipLevels && texture->m_ResourceDesc.Format == dxgi_format;
+    }
+
     static void DX12SetTexture(HContext context, HTexture texture, const TextureParams& params)
     {
-        // Same as graphics_opengl.cpp
-        switch (params.m_Format)
+        DX12Texture* tex = GetAssetFromContainer<DX12Texture>(g_DX12Context->m_BaseContext.m_AssetHandleContainer, texture);
+        TextureFormat storage_format;
+        DXGI_FORMAT dxgi_format;
+        if (!GetTextureUploadFormats(tex, params, storage_format, dxgi_format))
         {
-            case TEXTURE_FORMAT_DEPTH:
-            case TEXTURE_FORMAT_STENCIL:
-                dmLogError("Unable to upload texture data, unsupported type (%s).", TextureFormatToString(params.m_Format));
-                return;
-            default: break;
+            dmLogError("Cannot upload %s to DX12 texture mip %u.", TextureFormatToString(params.m_Format), params.m_MipMap);
+            return;
         }
 
-        DX12Texture* tex             = GetAssetFromContainer<DX12Texture>(g_DX12Context->m_BaseContext.m_AssetHandleContainer, texture);
         const bool volume = tex->m_Base.m_Type == TEXTURE_TYPE_3D || tex->m_Base.m_Type == TEXTURE_TYPE_IMAGE_3D;
-        const bool color_attachment = tex->m_Resource && (tex->m_ResourceDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
-        // Only the declared attachment format gets its render-target promotion. Other uploads must match the backing format.
-        const TextureFormat storage_format = GetTextureStorageFormat(params.m_Format, color_attachment && params.m_Format == tex->m_Base.m_Format);
+        const bool color_attachment = IsColorAttachment(tex);
         uint16_t tex_layer_count     = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_PageCount, (uint16_t) params.m_LayerCount));
         uint16_t tex_depth           = dmMath::Max((uint16_t)1, dmMath::Max(tex->m_Base.m_Depth, (uint16_t) params.m_Depth));
         if (tex->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
             tex_layer_count = dmMath::Max(tex_layer_count, tex_depth);
         uint32_t depth_or_array_size = dmMath::Max((uint32_t)tex_depth, (uint32_t)tex_layer_count);
-        const DXGI_FORMAT dxgi_format = GetDXGIFormatFromTextureFormat(storage_format);
-        if (dxgi_format == DXGI_FORMAT_UNKNOWN)
-        {
-            dmLogError("DX12 unsupported texture format %s", TextureFormatToString(params.m_Format));
-            return;
-        }
 
-        if (tex->m_Base.m_MipMapCount == 1 && params.m_MipMap > 0)
+        if (params.m_SubUpdate && !volume && (params.m_Slice >= tex->m_ResourceDesc.DepthOrArraySize ||
+            dmMath::Max(1u, (uint32_t) params.m_LayerCount) > tex->m_ResourceDesc.DepthOrArraySize - params.m_Slice))
         {
-            return;
-        }
-
-        if (params.m_SubUpdate && (!tex->m_Resource || params.m_MipMap >= tex->m_ResourceDesc.MipLevels ||
-            (!volume && (params.m_Slice >= tex->m_ResourceDesc.DepthOrArraySize ||
-            dmMath::Max(1u, (uint32_t) params.m_LayerCount) > tex->m_ResourceDesc.DepthOrArraySize - params.m_Slice))))
-        {
-            dmLogError("DX12 texture sub-update has an invalid mip or slice range");
-            return;
-        }
-
-        // Sub-updates and higher mips must fit the format allocated for mip zero.
-        if (tex->m_Resource && (params.m_SubUpdate || params.m_MipMap > 0) && tex->m_ResourceDesc.Format != dxgi_format)
-        {
-            dmLogError("Invalid DX12 texture upload format %s (DXGI %u) for a resource with DXGI format %u.",
-                       TextureFormatToString(params.m_Format), (uint32_t) dxgi_format, (uint32_t) tex->m_ResourceDesc.Format);
+            dmLogError("DX12 texture sub-update has an invalid slice range.");
             return;
         }
 
@@ -5641,8 +5640,9 @@ namespace dmGraphics
         DX12Context* context = (DX12Context*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const DX12Texture* tex = GetAssetFromContainer<DX12Texture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-               (tex->m_Resource && params.m_MipMap < tex->m_Resource->GetDesc().MipLevels);
+        TextureFormat storage_format;
+        DXGI_FORMAT dxgi_format;
+        return GetTextureUploadFormats(tex, params, storage_format, dxgi_format);
     }
 
     static void DX12EnableTexture(HContext _context, uint32_t unit, uint8_t value_index, HTexture texture)
