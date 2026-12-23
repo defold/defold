@@ -1162,7 +1162,19 @@ namespace dmGraphics
         return true;
     }
 
-    void* DX12ScratchBuffer::AllocateConstantBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, uint32_t non_aligned_byte_size)
+    static void SetConstantBufferView(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, D3D12_GPU_VIRTUAL_ADDRESS address)
+    {
+        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
+        {
+            context->m_CommandList->SetGraphicsRootConstantBufferView(buffer_index, address);
+        }
+        else
+        {
+            context->m_CommandList->SetComputeRootConstantBufferView(buffer_index, address);
+        }
+    }
+
+    void* DX12ScratchBuffer::AllocateConstantBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, uint32_t non_aligned_byte_size, D3D12_GPU_VIRTUAL_ADDRESS* address)
     {
         if (non_aligned_byte_size > D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16)
         {
@@ -1198,11 +1210,39 @@ namespace dmGraphics
                 frame.m_ResourcesToDestroy.OffsetCapacity(8);
             frame.m_ResourcesToDestroy.Push(upload_resource);
         }
-        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
-            context->m_CommandList->SetGraphicsRootConstantBufferView(buffer_index, gpu_addr);
-        else
-            context->m_CommandList->SetComputeRootConstantBufferView(buffer_index, gpu_addr);
+        SetConstantBufferView(context, pipeline_type, buffer_index, gpu_addr);
+        if (address)
+        {
+            *address = gpu_addr;
+        }
         return cpu_ptr;
+    }
+
+    bool DX12ScratchBuffer::BindUniformBuffer(DX12Context* context, DX12PipelineType pipeline_type, uint32_t buffer_index, DX12UniformBuffer* buffer, uint32_t block_size)
+    {
+        assert(block_size <= buffer->m_BaseUniformBuffer.m_Size);
+        // A compatible buffer can exceed 64 KiB. Only the shader's declared
+        // prefix needs a CBV, and a larger view may need a fresh allocation.
+        DX12ConstantBufferAllocation& allocation = buffer->m_Allocation;
+        const uint32_t frame_index = context->m_CurrentFrameIndex;
+        const uint64_t fence_value = context->m_FrameResources[frame_index].m_FenceValue;
+        if (allocation.m_GpuAddress && allocation.m_FrameIndex == frame_index && allocation.m_FenceValue == fence_value && allocation.m_Size >= block_size)
+        {
+            SetConstantBufferView(context, pipeline_type, buffer_index, allocation.m_GpuAddress);
+            return true;
+        }
+
+        void* mapped = AllocateConstantBuffer(context, pipeline_type, buffer_index, block_size, &allocation.m_GpuAddress);
+        if (!mapped)
+        {
+            return false;
+        }
+
+        memcpy(mapped, buffer->m_Data, block_size);
+        allocation.m_FrameIndex = frame_index;
+        allocation.m_FenceValue = fence_value;
+        allocation.m_Size       = block_size;
+        return true;
     }
 
     void DX12ScratchBuffer::AllocateSampler(DX12Context* context, DX12PipelineType pipeline_type, const DX12TextureSampler& sampler, uint32_t sampler_index)
@@ -2638,35 +2678,15 @@ namespace dmGraphics
         context->m_PendingBufferData.SetSize(0);
     }
 
-    static void CreateConstantBuffer(DX12Context* context, DX12DeviceBuffer* buffer, uint32_t size)
-    {
-        uint32_t aligned_size = DM_ALIGN(size, 256);
-
-        HRESULT hr = context->m_Device->CreateCommittedResource(
-            &CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD),
-            D3D12_HEAP_FLAG_NONE,
-            &CD3DX12_RESOURCE_DESC::Buffer(aligned_size),
-            D3D12_RESOURCE_STATE_GENERIC_READ,
-            NULL,
-            DM_IID_PPV_ARGS(&buffer->m_Resource));
-        CHECK_HR_ERROR(hr);
-
-        buffer->m_Resource->Map(0, NULL, (void**)&buffer->m_MappedDataPtr);
-        buffer->m_DataSize = aligned_size;
-        buffer->m_Capacity = aligned_size;
-        buffer->m_Base.m_Size = aligned_size;
-    }
-
     static HUniformBuffer DX12NewUniformBuffer(HContext _context, UniformBufferLayout layout, uint32_t size)
     {
-        DX12Context* context = (DX12Context*) _context;
         DX12UniformBuffer* ubo = new DX12UniformBuffer();
         ubo->m_BaseUniformBuffer.m_Layout       = layout;
         ubo->m_BaseUniformBuffer.m_Size         = size;
         ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
 
-        CreateConstantBuffer(context, &ubo->m_DeviceBuffer, size);
+        ubo->m_Data = new uint8_t[size]();
 
         return (HUniformBuffer) ubo;
     }
@@ -2674,8 +2694,17 @@ namespace dmGraphics
     static void DX12SetUniformBuffer(HContext _context, HUniformBuffer uniform_buffer, uint32_t offset, uint32_t size, const void* data)
     {
         DX12UniformBuffer* ubo = (DX12UniformBuffer*)uniform_buffer;
-        assert(offset + size <= ubo->m_BaseUniformBuffer.m_Size);
-        memcpy(ubo->m_DeviceBuffer.m_MappedDataPtr + offset, data, size);
+        const uint32_t capacity = ubo->m_BaseUniformBuffer.m_Size;
+        assert(offset <= capacity && size <= capacity - offset);
+        if (size == 0 || offset > capacity || size > capacity - offset)
+        {
+            return;
+        }
+
+        // Assemble partial writes in CPU memory. Already recorded commands keep
+        // their original GPU addresses even if the buffer is updated or deleted.
+        memcpy(ubo->m_Data + offset, data, size);
+        ubo->m_Allocation.m_GpuAddress = 0;
     }
 
     static void DX12DisableUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
@@ -2720,12 +2749,9 @@ namespace dmGraphics
 
     static void DX12DeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
     {
-        DX12Context* context = (DX12Context*) _context;
         DX12UniformBuffer* ubo = (DX12UniformBuffer*) uniform_buffer;
-
         DX12DisableUniformBuffer(_context, uniform_buffer);
-        DestroyResourceDeferred(context->m_FrameResources[context->m_CurrentFrameIndex], &ubo->m_DeviceBuffer);
-
+        delete[] ubo->m_Data;
         delete ubo;
     }
 
@@ -3898,12 +3924,13 @@ namespace dmGraphics
                 } break;
                 case BINDING_FAMILY_UNIFORM_BUFFER:
                 {
+                    const uint32_t uniform_size = program_binding.m_Res->m_BindingInfo.m_BlockSize;
                     DX12UniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[root_binding.m_Set][root_binding.m_Binding];
 
                     if (bound_ubo)
                     {
                         UniformBufferLayout* program_layout = (UniformBufferLayout*) program_binding.m_BindingUserData;
-                        if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout, bound_ubo->m_BaseUniformBuffer.m_Size, *program_layout, program_binding.m_Res->m_BindingInfo.m_BlockSize))
+                        if (!IsUniformBufferLayoutCompatible(bound_ubo->m_BaseUniformBuffer.m_Layout, bound_ubo->m_BaseUniformBuffer.m_Size, *program_layout, uniform_size))
                         {
                             dmLogWarning("Uniform buffer with hash %d has an incompatible layout with the currently bound program at the shader binding '%s' (hash=%d)",
                                 bound_ubo->m_BaseUniformBuffer.m_Layout,
@@ -3917,20 +3944,13 @@ namespace dmGraphics
 
                     if (bound_ubo)
                     {
-                        D3D12_GPU_VIRTUAL_ADDRESS gpu_addr = bound_ubo->m_DeviceBuffer.m_Resource->GetGPUVirtualAddress();
-
-                        if (pipeline_type == PIPELINE_TYPE_GRAPHICS)
+                        if (!frame_resources.m_ScratchBuffer.BindUniformBuffer(context, pipeline_type, root_index, bound_ubo, uniform_size))
                         {
-                            context->m_CommandList->SetGraphicsRootConstantBufferView(root_index, gpu_addr);
-                        }
-                        else
-                        {
-                            context->m_CommandList->SetComputeRootConstantBufferView(root_index, gpu_addr);
+                            return false;
                         }
                     }
                     else
                     {
-                        const uint32_t uniform_size = program_binding.m_Res->m_BindingInfo.m_BlockSize;
                         void* gpu_mapped_memory = frame_resources.m_ScratchBuffer.AllocateConstantBuffer(context, pipeline_type, root_index, uniform_size);
                         if (!gpu_mapped_memory)
                             return false;
