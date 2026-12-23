@@ -289,6 +289,43 @@ static bool SupportsFloatReadback(dmGraphics::HContext context, dmGraphics::Text
            (format == TEXTURE_FORMAT_RGBA32F && IsExtensionSupported(context, "WEBGL_color_buffer_float"));
 }
 
+// The first upload establishes the readback format even when mip 0 has not been defined yet.
+static bool CheckGLFirstMipFormat(dmGraphics::HContext context, dmGraphics::TextureFormat format, const void* pixel, uint32_t size)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    TextureParams upload;
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = format;
+    upload.m_Data = pixel;
+    upload.m_DataSize = size;
+    SetTexture(context, texture, upload);
+
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    const TextureInfo info = GetTextureInfo(context, texture);
+    bool valid = info.m_Format == format && GetTextureReadbackSize(info, region) == size;
+    // GLES 2 cannot restrict the framebuffer to a partially defined mip chain.
+    uint16_t major, minor;
+    GetAdapterVersion(context, major, minor);
+    if (major >= 3)
+    {
+        uint8_t result[4] = {};
+        valid &= ReadTexture(context, texture, region, result, size) == RESULT_OK && !memcmp(result, pixel, size);
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Incorrect %s readback after uploading mip 1 first.", GetTextureFormatLiteral(format));
+    }
+    return valid;
+}
+
 // Check native float precision and tight packing of an odd-width texture crop.
 static bool CheckTextureReadback(dmGraphics::HContext context)
 {
@@ -597,6 +634,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     {
         // GL also accepts levels added to an existing native RGB texture.
         valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB, TEXTURE_FORMAT_RGBA, false);
+        const uint8_t rgb[] = { 12, 78, 201 };
+        valid &= CheckGLFirstMipFormat(context, TEXTURE_FORMAT_RGB, rgb, sizeof(rgb));
+        if (SupportsFloatReadback(context, TEXTURE_FORMAT_R32F))
+        {
+            const float value = 0.25f;
+            valid &= CheckGLFirstMipFormat(context, TEXTURE_FORMAT_R32F, &value, sizeof(value));
+        }
     }
     if (family == ADAPTER_FAMILY_METAL || family == ADAPTER_FAMILY_DIRECTX)
     {
