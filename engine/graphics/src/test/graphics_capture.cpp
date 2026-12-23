@@ -1538,6 +1538,60 @@ static bool CheckRGBSubUpdateFormat(HContext context, HJobContext jobs)
     return valid;
 }
 
+// Desktop GL converts packed and floating-point sub-updates without redefining RGBA8 storage.
+static bool CheckGLSubUpdateConversions(HContext context)
+{
+    RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 2;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 2;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    if (!target)
+    {
+        return false;
+    }
+
+    SetRenderTarget(context, target, RenderTargetBindingParams());
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    SetRenderTarget(context, DM_RENDER_TARGET_BACKBUFFER, RenderTargetBindingParams());
+    HTexture texture = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    const uint16_t red = 0xf00f;
+    TextureParams upload;
+    upload.m_SubUpdate = true;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA_16BPP;
+    upload.m_Data = &red;
+    upload.m_DataSize = sizeof(red);
+    bool valid = IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const float green[] = { 0.0f, 1.0f, 0.0f, 1.0f };
+    upload.m_X = 1;
+    upload.m_Format = TEXTURE_FORMAT_RGBA32F;
+    upload.m_Data = green;
+    upload.m_DataSize = sizeof(green);
+    valid &= IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const uint8_t expected[] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255 };
+    uint8_t pixels[sizeof(expected)] = {};
+    valid &= GetTextureInfo(context, texture).m_Format == TEXTURE_FORMAT_RGBA;
+    valid &= ReadTexture(context, texture, ReadbackParams(), pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, expected, sizeof(expected));
+
+    upload.m_Format = TEXTURE_FORMAT_R32UI;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    upload.m_Format = TEXTURE_FORMAT_DEPTH;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    upload.m_Format = TEXTURE_FORMAT_RGB_BC1;
+    valid &= !IsTextureUploadValid(context, texture, upload);
+    DeleteRenderTarget(context, target);
+    if (!valid)
+    {
+        dmLogError("OpenGL sub-update conversion failed for RGBA8 storage.");
+    }
+    return valid;
+}
+
 // Legacy GL reads always return four BGRA bytes per pixel, even for packed
 // and floating-point attachments. Check both row order and the size guard.
 static bool CheckGLReadPixelsConversion(HContext context)
@@ -2140,6 +2194,7 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
 
         if (family == ADAPTER_FAMILY_OPENGL)
         {
+            valid &= CheckGLSubUpdateConversions(context);
             valid &= CheckGLReadPixelsConversion(context);
             valid &= CheckGLDepthStencilInfo(context);
         }

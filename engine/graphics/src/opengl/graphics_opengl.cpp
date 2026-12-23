@@ -6024,7 +6024,35 @@ static void LogFrameBufferError(GLenum status)
         return mip < 16 && (texture->m_AllocatedMipMapMask & (1u << mip));
     }
 
-    static TextureFormat GetUploadStorageFormat(const OpenGLTexture* texture, const TextureParams& params)
+    static bool IsConvertibleColorFormat(TextureFormat format)
+    {
+        switch (format)
+        {
+            case TEXTURE_FORMAT_LUMINANCE:
+            case TEXTURE_FORMAT_LUMINANCE_ALPHA:
+            case TEXTURE_FORMAT_RGB:
+            case TEXTURE_FORMAT_RGBA:
+            case TEXTURE_FORMAT_RGB_16BPP:
+            case TEXTURE_FORMAT_RGBA_16BPP:
+            case TEXTURE_FORMAT_RGB16F:
+            case TEXTURE_FORMAT_RGB32F:
+            case TEXTURE_FORMAT_RGBA16F:
+            case TEXTURE_FORMAT_RGBA32F:
+            case TEXTURE_FORMAT_R16F:
+            case TEXTURE_FORMAT_RG16F:
+            case TEXTURE_FORMAT_R32F:
+            case TEXTURE_FORMAT_RG32F:
+            {
+                return true;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+    }
+
+    static TextureFormat GetUploadStorageFormat(const OpenGLContext* context, const OpenGLTexture* texture, const TextureParams& params)
     {
         if (params.m_SubUpdate && !IsMipAllocated(texture, params.m_MipMap))
         {
@@ -6036,6 +6064,13 @@ static void LogFrameBufferError(GLenum status)
         if (texture->m_AllocatedMipMapMask && (params.m_SubUpdate || params.m_MipMap))
         {
             format = texture->m_Base.m_Format;
+            // Desktop glTexSubImage converts non-integer colors into the existing storage.
+            if (params.m_SubUpdate && !context->m_IsShaderLanguageGles &&
+                IsConvertibleColorFormat(format) && IsConvertibleColorFormat(params.m_Format))
+            {
+                return GetTextureStorageFormat(texture, format);
+            }
+
             if (format != params.m_Format &&
                 !(format == TEXTURE_FORMAT_RGB && params.m_Format == TEXTURE_FORMAT_RGBA) &&
                 !(format == TEXTURE_FORMAT_RGBA && params.m_Format == TEXTURE_FORMAT_RGB))
@@ -6096,7 +6131,7 @@ static void LogFrameBufferError(GLenum status)
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return GetUploadStorageFormat(tex, params) != TEXTURE_FORMAT_COUNT;
+        return GetUploadStorageFormat(context, tex, params) != TEXTURE_FORMAT_COUNT;
     }
 
     static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& upload)
@@ -6108,7 +6143,7 @@ static void LogFrameBufferError(GLenum status)
 
         TextureParams params = upload;
         dmArray<uint8_t> data;
-        const TextureFormat storage = GetUploadStorageFormat(tex, upload);
+        const TextureFormat storage = GetUploadStorageFormat(context, tex, upload);
         if (storage == TEXTURE_FORMAT_COUNT ||
             (context->m_IsShaderLanguageGles && storage != upload.m_Format && !RepackTextureUpload(tex, storage, params, data)))
         {
@@ -6153,7 +6188,7 @@ static void LogFrameBufferError(GLenum status)
 
         GetOpenGLSetTextureParams(context, params.m_Format, gl_internal_format, gl_format, gl_type);
 
-        if (storage != params.m_Format)
+        if (!params.m_SubUpdate && storage != params.m_Format)
         {
             gl_internal_format = storage == TEXTURE_FORMAT_RGBA ? GL_RGBA : GL_RGB;
         }
