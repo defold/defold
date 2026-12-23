@@ -43,15 +43,20 @@ is created. The service registers its signpost listener through dlib's profiling
 
 ## Editor and engine recording on macOS
 
-On macOS, open **Debug → XcTrace…** and choose an optional output folder.
-The built-in editor script offers two ways to start a recording.
+**Debug → XcTrace…** is available only on macOS. The editor script checks for
+`xctrace` each time you open the window. If the controls are disabled because
+the tool is missing, install or select Xcode and reopen the window.
+
+Use **Settings…** to set the game port, output folder, timing and start messages.
+Click **Apply** to save the settings for this project. The checkboxes in the
+recording window save immediately. Choose how to start a recording.
 
 - **Debug and Record** invokes the editor's normal debugger command. The editor
   builds and launches the game or attaches to the selected running game.
   Recording starts when the editor reports the local engine's service URL.
   The dialog fills in the port so you can use **Start Recording** again on the same game.
 - **Start Recording** records an already-running game without starting the
-  debugger. Enter the engine service port printed in its console (normally `8001`).
+  debugger. Use the engine service port printed in its console (normally `8001`).
 
 **Delay (ms)** defaults to `0` and **Duration (ms)** to `5000`. A duration of `0`
 records until **Stop Recording** is pressed. Closing the dialog also stops its
@@ -62,8 +67,9 @@ Stopping a recording leaves the debugger and game running.
 To trigger game behavior, enter a **Message receiver**, such as
 `main:/controller#script`, and comma-separated **Start messages**, such as
 `reset, start_test`. The engine queues these Lua messages in order with empty
-payloads as soon as it accepts Start, before the recording delay. Delivery follows
-the normal asynchronous message dispatch. A busy or invalid request sends nothing.
+payloads as soon as it accepts Start, without waiting for the recording delay.
+Delivery follows the normal asynchronous message dispatch. A busy or invalid
+request sends nothing.
 
 **Energy consumption** is checked by default. macOS asks for administrator
 authorization to run Apple's `powermetrics` sampler; the engine and recorder remain
@@ -74,7 +80,8 @@ overhead. **Open in Instruments when finished** defaults to off.
 The engine finds `xctrace` with `/usr/bin/xcrun --find xctrace`. It follows the
 selected Xcode, including `DEVELOPER_DIR` when set. Xcode must be installed; the
 standalone Command Line Tools do not contain `xctrace`. For a custom executable,
-set `DM_PROFILE_NATIVE_XCTRACE` in the engine's environment before launching it.
+set `DM_PROFILE_NATIVE_XCTRACE` in the environment of both the editor and engine
+before launching them.
 
 Startup recording remains available through the engine environment and the
 command-line launcher described below:
@@ -107,8 +114,8 @@ curl -X DELETE 'http://localhost:8001/profiler/trace'
 
 Use the engine's actual service port. POST accepts an
 `application/x-www-form-urlencoded` body, or an empty body for the defaults,
-and returns `202 Accepted`. Parameters go in the body so long paths are not
-limited by the server's URL length limit. `energy` accepts `0` or `1` and defaults
+and returns `202 Accepted`. Send parameters in the body. An encoded body larger
+than 4095 bytes returns `413`. `energy` accepts `0` or `1` and defaults
 to `1`; authorization happens on the engine's Mac. GET returns `state`, `path`,
 `error`, and `message`. States are `idle`, `scheduled`, `starting`, `recording`,
 `stopping`, `complete`, `cancelled`, `error`, or `unsupported`. A second POST returns
@@ -253,8 +260,8 @@ python3 scripts/profile_native.py --bundle-id com.example.game --duration 5 --en
     /absolute/path/dmengine --config=resource.profile=1 /absolute/path/game.projectc
 ```
 
-The engine uses the same macOS authorization dialog and energy collector as an
-dialog-started recording. Apple's `powermetrics` sampler and its small Python
+The launcher and editor use the same macOS authorization dialog and energy
+collector. Apple's `powermetrics` sampler and its small Python
 supervisor need administrator access; the engine and recorder run as your user.
 The supervisor uses the system Python in isolated mode, with user packages
 disabled. It stops and reaps its sampler when the engine closes the capture's
