@@ -52,8 +52,8 @@ protected:
 // A new Unicode output path remains usable without creating a premature MP4.
 TEST_F(RecordOutputTest, NewOutput)
 {
-    dmRecord::Status status = {};
-    ASSERT_TRUE(dmRecord::PrepareOutputFile(m_Path, &status));
+    dmRecorder::Status status = {};
+    ASSERT_TRUE(dmRecorder::PrepareOutputFile(m_Path, &status));
     ASSERT_EQ(0, status.m_Failure[0]);
     ASSERT_NE(0, access(m_Path, F_OK));
 }
@@ -68,8 +68,8 @@ TEST_F(RecordOutputTest, InvalidUtf8)
     {
         char path[1024];
         ASSERT_LT(snprintf(path, sizeof(path), "%s/%s", m_Directory, invalid[i]), (int)sizeof(path));
-        dmRecord::Status status = {};
-        ASSERT_FALSE(dmRecord::PrepareOutputFile(path, &status));
+        dmRecorder::Status status = {};
+        ASSERT_FALSE(dmRecorder::PrepareOutputFile(path, &status));
         ASSERT_STREQ("recording path must be valid UTF-8", status.m_Failure);
     }
 }
@@ -79,8 +79,8 @@ TEST_F(RecordOutputTest, UnicodeOutput)
 {
     char path[1024];
     ASSERT_LT(snprintf(path, sizeof(path), "%s/\xc3\xa9-\xe6\x97\xa5-\xf0\x9f\x8e\xa5.mp4", m_Directory), (int)sizeof(path));
-    dmRecord::Status status = {};
-    ASSERT_TRUE(dmRecord::PrepareOutputFile(path, &status));
+    dmRecorder::Status status = {};
+    ASSERT_TRUE(dmRecorder::PrepareOutputFile(path, &status));
     ASSERT_EQ(0, status.m_Failure[0]);
     ASSERT_NE(0, access(path, F_OK));
 }
@@ -91,8 +91,8 @@ TEST_F(RecordOutputTest, ReplaceFile)
     FILE* file = fopen(m_Path, "wb");
     ASSERT_NE((FILE*)0, file);
     ASSERT_EQ(0, fclose(file));
-    dmRecord::Status status = {};
-    ASSERT_TRUE(dmRecord::PrepareOutputFile(m_Path, &status));
+    dmRecorder::Status status = {};
+    ASSERT_TRUE(dmRecorder::PrepareOutputFile(m_Path, &status));
     ASSERT_NE(0, access(m_Path, F_OK));
     ASSERT_EQ(0, access(m_Directory, F_OK));
 }
@@ -105,8 +105,8 @@ TEST_F(RecordOutputTest, PreserveDirectoryContents)
     ASSERT_NE((FILE*)0, file);
     ASSERT_NE(EOF, fputs("saved game", file));
     ASSERT_EQ(0, fclose(file));
-    dmRecord::Status status = {};
-    ASSERT_FALSE(dmRecord::PrepareOutputFile(m_Path, &status));
+    dmRecorder::Status status = {};
+    ASSERT_FALSE(dmRecorder::PrepareOutputFile(m_Path, &status));
     ASSERT_NE(0, status.m_Failure[0]);
     file = fopen(m_Child, "rb");
     ASSERT_NE((FILE*)0, file);
@@ -120,8 +120,8 @@ TEST_F(RecordOutputTest, PreserveDirectoryContents)
 TEST_F(RecordOutputTest, PreserveEmptyDirectory)
 {
     ASSERT_EQ(0, mkdir(m_Path, 0700));
-    dmRecord::Status status = {};
-    ASSERT_FALSE(dmRecord::PrepareOutputFile(m_Path, &status));
+    dmRecorder::Status status = {};
+    ASSERT_FALSE(dmRecorder::PrepareOutputFile(m_Path, &status));
     ASSERT_NE(0, status.m_Failure[0]);
     struct stat info;
     ASSERT_EQ(0, stat(m_Path, &info));

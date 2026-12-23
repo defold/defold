@@ -15,7 +15,7 @@
 #ifndef DM_RECORDER_EVENTS_H
 #define DM_RECORDER_EVENTS_H
 
-namespace dmRecord
+namespace dmRecorder
 {
     // Lua event values are shared by the independently linked recorder modules.
     enum RecordEvent
