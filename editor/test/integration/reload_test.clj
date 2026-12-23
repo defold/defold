@@ -738,6 +738,116 @@
       (let [node-resources (test-util/project-node-resources project)]
         (is (= initial-node-resources node-resources))))))
 
+;; Renaming an unopened game object over a missing prototype must load the
+;; redirected node before its instance can cache an empty outline.
+(deftest redirect-shell-to-overridden-game-object-test
+  (test-util/with-temp-project-content
+    {"/main.collection" {:name "main"
+                         :instances [{:id "actor" :prototype "/actor.go"}]}
+     "/actor.go" {}
+     "/spare.go" {:embedded-components
+                  [{:id "sprite"
+                    :type "sprite"
+                    :data {:tile-set "/sprite.atlas"
+                           :default-animation "particle_blob"}}]}
+     "/sprite.atlas" {:images [{:image "/builtins/graphics/particle_blob.png"}]}}
+    (let [collection (test-util/resource-node project "/main.collection")
+          actor (test-util/resource-node project "/actor.go")
+          spare (test-util/resource-node project "/spare.go")]
+      (g/materialize-node! collection)
+      (let [[instance] (g/overrides actor)]
+        (is (some? instance))
+        (delete-file workspace "/actor.go")
+        (is (g/shell-node? (g/node-by-id spare)))
+        (asset-browser/rename [(workspace/find-resource workspace "/spare.go")]
+                              "actor" test-util/localization)
+        (is (= spare (test-util/resource-node project "/actor.go")))
+        (is (= spare (g/override-original instance)))
+        (is (not (g/shell-node? (g/node-by-id spare))))
+        (is (true? (g/node-value spare :loaded)))
+        (is (= ["sprite"]
+               (mapv :node-outline-key
+                     (get-in (g/node-value collection :node-outline)
+                             [:children 0 :children]))))))))
+
+;; Restoring a missing prototype from a shell must load its script prerequisite
+;; and restore instance properties against the replacement's component ids.
+(deftest redirected-prototype-preserves-script-overrides-test
+  (let [overrides
+        [{:id "logic"
+          :properties [{:id "speed" :value "42.0" :type :property-type-number}]}]]
+    (test-util/with-temp-project-content
+      {"/main.collection" {:name "main"
+                           :instances [{:id "actor"
+                                        :prototype "/actor.go"
+                                        :component-properties overrides}]}
+       "/actor.go" {:components [{:id "logic" :component "/old.script"}]}
+       "/spare.go" {:components [{:id "logic" :component "/new.script"}]}
+       "/old.script" "go.property(\"speed\", 1)\n"
+       "/new.script" "go.property(\"speed\", 2)\n"}
+      (let [collection (test-util/resource-node project "/main.collection")
+            script (test-util/resource-node project "/new.script")
+
+            instance-overrides
+            (fn instance-overrides []
+              (get-in (g/node-value collection :save-value)
+                      [:instances 0 :component-properties]))]
+        (is (= overrides (instance-overrides)))
+        (delete-file workspace "/actor.go")
+        (is (g/shell-node? (g/node-by-id script)))
+        (test-util/move-file! workspace "/spare.go" "/actor.go")
+        (is (not (g/shell-node? (g/node-by-id script))))
+        (is (= overrides (instance-overrides)))))))
+
+;; Assigning an unopened prototype must materialize it before the override.
+;; Undo removes the override while the prototype stays materialized.
+(deftest undo-prototype-override-keeps-original-materialized-test
+  (test-util/with-temp-project-content
+    {"/actor.go" {}
+     "/spare.go" {}
+     "/main.collection" {:name "main"
+                         :instances [{:id "actor" :prototype "/actor.go"}]}}
+    (let [collection (test-util/resource-node project "/main.collection")
+          instance (:node-id (test-util/outline collection [0]))
+          spare (test-util/resource-node project "/spare.go")
+          resource (workspace/find-resource workspace "/spare.go")]
+      (is (g/shell-node? (g/node-by-id spare)))
+      (g/transact
+        {:undo-key :undo/global}
+        (g/set-property instance :path {:resource resource :overrides []}))
+      (let [[override] (g/overrides spare)]
+        (is (some? override))
+        (is (not (g/shell-node? (g/node-by-id spare))))
+        (g/undo! :undo/global)
+        (is (nil? (g/overrides spare)))
+        (is (not (g/shell-node? (g/node-by-id spare))))
+        (g/redo! :undo/global)
+        (is (= spare (g/override-original override)))))))
+
+;; Assigning a missing prototype creates a defective node and its override in
+;; the same edit. Redo must restore the file error on a materialized original.
+(deftest redo-missing-prototype-override-test
+  (test-util/with-temp-project-content
+    {"/actor.go" {}
+     "/main.collection" {:name "main"
+                         :instances [{:id "actor"
+                                      :prototype "/actor.go"}]}}
+    (let [collection (test-util/resource-node project "/main.collection")
+          instance (:node-id (test-util/outline collection [0]))
+          missing (workspace/resolve-workspace-resource workspace "/missing.go")]
+      (g/transact
+        {:undo-key :undo/global}
+        (g/set-property instance :path {:resource missing :overrides []}))
+      (let [original (test-util/resource-node project missing)
+            [override] (g/overrides original)]
+        (is (g/defective? original))
+        (g/undo! :undo/global)
+        (is (nil? (g/node-by-id original)))
+        (g/redo! :undo/global)
+        (is (= original (g/override-original override)))
+        (is (not (g/shell-node? (g/node-by-id original))))
+        (is (g/defective? original))))))
+
 (defn- coll-link [coll]
   (get-in (g/node-value coll :node-outline) [:children 0 :link]))
 

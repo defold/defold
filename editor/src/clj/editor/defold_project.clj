@@ -1300,7 +1300,7 @@
          (let [migrated-resource-node-ids (migrated-resource-node-ids basis (g/migrated-node-ids tx-result))]
            (loaded-save-data-cache-entries basis [node-load-info] project migrated-resource-node-ids))))}))
 
-(defn make-resource-node-tx-data [project transpiler-tx-data-fn! node-id resource resource-type]
+(defn- make-resource-node-tx-data-impl [project transpiler-tx-data-fn! node-id resource resource-type materialize-fn]
   {:pre [(g/node-id? project)
          (g/node-id? node-id)
          (resource/resource? resource)]}
@@ -1309,12 +1309,9 @@
       (let [node-properties {:_node-id node-id
                              :resource resource}]
         (g/add-node
-          (if (nil? (:load-fn resource-type))
-            (g/construct node-type node-properties)
-            (g/construct-shell node-type node-properties
-              (when (or (resource/loaded? resource)
-                        (not (:allow-unloaded-use resource-type)))
-                materialize-resource-node)))))
+          (if materialize-fn
+            (g/construct-shell node-type node-properties materialize-fn)
+            (g/construct node-type node-properties))))
       (g/connect node-id :node-id+resource project :node-id+resources)
       (transpiler-tx-data-fn! node-id resource)
       (when-let [connect-fn (:connect-fn resource-type)]
@@ -1329,6 +1326,14 @@
                 ;; Marking a shell defective must not invoke its load callback.
                 (g/materialize-shell node-id)
                 (g/mark-defective node-id node-type error-value)))))))))
+
+(defn make-resource-node-tx-data [project transpiler-tx-data-fn! node-id resource resource-type]
+  (let [materialize-fn
+        (when (and (:load-fn resource-type)
+                   (or (resource/loaded? resource)
+                       (not (:allow-unloaded-use resource-type))))
+          materialize-resource-node)]
+    (make-resource-node-tx-data-impl project transpiler-tx-data-fn! node-id resource resource-type materialize-fn)))
 
 (defn make-resource-nodes-tx-data [project node-id+resource-pairs]
   {:pre [(g/node-id? project)]}
@@ -1986,8 +1991,6 @@
               (into (reduce dissoc old-node-ids-by-proj-path vacated-proj-paths)
                     (make-resource-nodes-by-proj-path-map (:redirect plan))))
 
-            resource->new-node-id (comp new-node-ids-by-proj-path resource/proj-path)
-
             resource->node-id
             (comp (some-fn new-node-ids-by-proj-path surviving-node-ids-by-proj-path)
                   resource/proj-path)
@@ -1997,31 +2000,58 @@
               (map (fn [[resource old-node-id]]
                      (pair old-node-id (resource->node-id resource)))))
 
+            ;; The plan includes every replacement, even for unopened files.
+            ;; Only nodes that inherit actual overrides must be materialized.
+            new-original-node-ids
+            (coll/into-> old->new #{}
+              (keep (fn [[old-node-id new-node-id]]
+                      (when (g/overrides old-basis old-node-id)
+                        new-node-id))))
+
+            ;; Moving an unmaterialized .go over a missing prototype keeps the
+            ;; moved node's id. Load it at its destination along with the other
+            ;; replacements so its instances inherit its components.
+            redirected-original-node-id+resource-pairs
+            (coll/into-> (:redirect plan) []
+              (keep (fn [[node-id resource]]
+                      (when (and (contains? new-original-node-ids node-id)
+                                 (g/shell-node? (g/node-by-id old-basis node-id)))
+                        (pair node-id resource)))))
+
+            reload-node-ids-by-proj-path
+            (into new-node-ids-by-proj-path
+                  (make-resource-nodes-by-proj-path-map redirected-original-node-id+resource-pairs))
+
+            resource->reload-node-id
+            (comp reload-node-ids-by-proj-path resource/proj-path)
+
             ;; A moved source may have been loaded before the resource-sync.
             ;; Record it under the destination proj-path so its replacement is
             ;; read even when .defunload matches that proj-path.
             loaded-predecessors-by-proj-path
             (coll/into-> (:transfer-overrides plan) {}
               (keep (fn [[resource old-node-id]]
-                      (when (and (resource->new-node-id resource)
+                      (when (and (resource->reload-node-id resource)
                                  (resource-node/loaded? old-basis old-node-id))
                         (pair (resource/proj-path resource)
                               old-node-id)))))
 
             node-ids-to-read
-            (coll/into-> (coll/keys loaded-predecessors-by-proj-path) #{}
-              (map new-node-ids-by-proj-path))]
+            (coll/into-> (coll/keys loaded-predecessors-by-proj-path) new-original-node-ids
+              (map reload-node-ids-by-proj-path))]
 
         (let [prelude-tx-data
               (e/concat
                 ;; Create the new nodes in the graph.
                 (make-resource-nodes-tx-data project new-node-id+resource-pairs)
 
-                ;; Transfer of overrides must happen before we delete the
-                ;; original nodes below. The new target nodes do not need to be
-                ;; loaded. When loading the new targets, corresponding
-                ;; override-nodes for the incoming connections will be created
-                ;; in the overrides.
+                ;; Convert shell nodes into real nodes before repointing the
+                ;; overrides. Their actual load transaction steps will be
+                ;; applied in prerequisite order after deleting the old nodes,
+                ;; all in this same transaction.
+                (e/map g/materialize-shell new-original-node-ids)
+
+                ;; Transfer overrides before we delete the old originals below.
                 (du/if-metrics
                   ;; Doing metrics - Submit separate transaction steps for each
                   ;; resource.
@@ -2115,7 +2145,10 @@
                     (coll/merge surviving-node-ids-by-proj-path
                                 loaded-predecessors-by-proj-path)]
                 (du/measuring process-metrics :read-new-nodes
-                  (read-nodes old-basis new-node-id+resource-pairs
+                  (read-nodes
+                    old-basis
+                    (into new-node-id+resource-pairs
+                          redirected-original-node-id+resource-pairs)
                     :node-ids-to-read node-ids-to-read
                     :old-node-id->dependency-classifications old-node-id->dependency-classifications
                     :old-node-id->old-node-state old-node-id->old-node-state
@@ -2154,7 +2187,7 @@
           (du/if-metrics
             (g/with-auto-evaluation-context evaluation-context
               (doseq [[resource collected-properties] collected-properties-by-resource]
-                (when-some [new-node-id (resource->new-node-id resource)]
+                (when-some [new-node-id (resource->reload-node-id resource)]
                   (du/measuring resource-metrics (resource/proj-path resource) :restore-overridden-properties
                     (let [restore-properties-tx-data (g/restore-overridden-properties new-node-id collected-properties evaluation-context)]
                       (when (seq restore-properties-tx-data)
@@ -2163,7 +2196,7 @@
                   (g/with-auto-evaluation-context evaluation-context
                     (into []
                           (mapcat (fn [[resource collected-properties]]
-                                    (when-some [new-node-id (resource->new-node-id resource)]
+                                    (when-some [new-node-id (resource->reload-node-id resource)]
                                       (g/restore-overridden-properties new-node-id collected-properties evaluation-context))))
                           collected-properties-by-resource))]
               (when (seq restore-properties-tx-data)
@@ -2529,7 +2562,12 @@
     (if (not= ::not-found pending-resource-node-id)
       [tx-data-context pending-resource-node-id nil]
       (let [created-resource-node-id (first (g/take-node-ids 1))
-            creation-tx-data (make-resource-node-tx-data project transpiler-tx-data-fn! created-resource-node-id resource resource-type)
+
+            ;; A missing file has nothing to load. Create a regular node so
+            ;; redo restores it in that form before replaying its overrides.
+            creation-tx-data
+            (make-resource-node-tx-data-impl project transpiler-tx-data-fn! created-resource-node-id resource resource-type nil)
+
             created-resource-nodes' (assoc (or created-resource-nodes {}) resource created-resource-node-id)
             tx-data-context' (assoc tx-data-context :created-resource-nodes created-resource-nodes')]
         [tx-data-context' created-resource-node-id creation-tx-data]))))
@@ -2579,6 +2617,18 @@
                     creation-tx-data
                     load-tx-data
                     (gu/connect-existing-outputs node-type node-id consumer-node connections)))})))
+
+(defn prepare-resource-node-for-override
+  "Returns the resource node and creation steps from connect-resource-node.
+
+  An override needs the original's substructure, so materialize an existing
+  node in the setter's evaluation context before returning."
+  [evaluation-context project path-or-resource consumer-node]
+  (when-let [{:keys [node-id created-in-tx] :as result}
+             (connect-resource-node evaluation-context project path-or-resource consumer-node [])]
+    (when-not created-in-tx
+      (g/materialize-node! node-id evaluation-context))
+    result))
 
 (defonce/type ProjectResourceListener [project-id]
   resource/ResourceListener

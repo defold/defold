@@ -376,7 +376,8 @@
                            ;; This is an editable source resource. Create an override node and make connections to enable full editing.
                            (let [{connect-tx-data :tx-data
                                   go-node :node-id
-                                  created-in-tx :created-in-tx} (project/connect-resource-node evaluation-context project new-resource self [])]
+                                  created-in-tx :created-in-tx}
+                                 (project/prepare-resource-node-for-override evaluation-context project new-resource self)]
                              (concat
                                connect-tx-data
                                (let [workspace (project/workspace project evaluation-context)]
@@ -616,7 +617,8 @@
                            ;; This is an editable source resource. Create an override node and make connections to enable full editing.
                            (let [{connect-tx-data :tx-data
                                   coll-node :node-id
-                                  created-in-tx :created-in-tx} (project/connect-resource-node evaluation-context project new-resource self [])]
+                                  created-in-tx :created-in-tx}
+                                 (project/prepare-resource-node-for-override evaluation-context project new-resource self)]
                              (concat
                                connect-tx-data
                                (g/override coll-node {:traverse-fn override-traverse-fn}

@@ -143,23 +143,45 @@
       (is (= (vec (expected-buffer -1.5))
              (vec (test-util/node-build-output buffer-node-id)))))))
 
-;; Preparing a mesh scene must read its vertex streams without retaining the
-;; unopened buffer as editor text.
+;; A mesh caches streams without retaining the buffer text. If materialization
+;; reads an external edit before sync, it must invalidate both caches itself.
+;; Sync will keep the node because its disk digest already matches.
 (deftest mesh-scene-with-unopened-vertex-buffer
-  (test-util/with-temp-project-content
-    {"/colored.mesh" {:material "/builtins/materials/model.material"
-                      :vertices "/vertices.buffer"}
-     "/vertices.buffer" (color-weight-buffer-json -1.5)}
-    (let [mesh-node-id (test-util/resource-node project "/colored.mesh")
-          buffer-node-id (test-util/resource-node project "/vertices.buffer")]
-      (resource-loading/load-and-evaluate-resource!
-        project mesh-node-id "/colored.mesh" :scene progress/null-render-progress! fn/constantly-false)
-      (let [user-data
-            (get-in (g/node-value mesh-node-id :scene) [:renderable :user-data])]
-        (is (= 1 (:vertex-count user-data)))
-        (is (= [[1 2 3] [-1.5]] (mapv (comp vec :data) (:array-streams user-data)))))
-      (is (g/shell-node? (g/node-by-id buffer-node-id)))
-      (is (nil? (g/raw-property-value (g/now) buffer-node-id :source-value+disk-sha256))))))
+  (doseq [sync-first [false true]]
+    (test-util/with-temp-project-content
+      {"/colored.mesh" {:material "/builtins/materials/model.material"
+                        :vertices "/vertices.buffer"}
+       "/vertices.buffer" (color-weight-buffer-json -1.5)}
+      (let [mesh-node-id (test-util/resource-node project "/colored.mesh")
+            buffer-node-id (test-util/resource-node project "/vertices.buffer")
+
+            check-scene!
+            (fn check-scene! [weight]
+              (let [user-data
+                    (get-in (g/node-value mesh-node-id :scene) [:renderable :user-data])]
+                (is (= 1 (:vertex-count user-data)))
+                (is (= [[1 2 3] [weight]]
+                       (mapv (comp vec :data) (:array-streams user-data))))))]
+        (resource-loading/load-and-evaluate-resource!
+          project mesh-node-id "/colored.mesh" :scene progress/null-render-progress! fn/constantly-false)
+        (check-scene! -1.5)
+        (is (g/shell-node? (g/node-by-id buffer-node-id)))
+        (is (nil? (g/raw-property-value (g/now) buffer-node-id :source-value+disk-sha256)))
+
+        (test-util/write-file-resource! workspace "/vertices.buffer" (color-weight-buffer-json 7.0))
+        (when-not sync-first
+          (g/materialize-node! buffer-node-id)
+          (check-scene! 7.0))
+        (workspace/resource-sync! workspace)
+        (let [synced-node-id
+              (test-util/resource-node project "/vertices.buffer")]
+          (if-not sync-first
+            (is (= buffer-node-id synced-node-id))
+            (do
+              (is (not= buffer-node-id synced-node-id))
+              (g/materialize-node! synced-node-id)))
+          (is (= [7.0] (get-in (g/node-value synced-node-id :streams) [1 :data])))
+          (check-scene! 7.0))))))
 
 ;; Truncated JSON and missing files produce distinct, equivalent errors before
 ;; and after materialization.

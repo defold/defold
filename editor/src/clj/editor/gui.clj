@@ -2447,9 +2447,10 @@
                        (when current-scene
                          (g/delete-node current-scene))
                        (when (and new-value (:resource new-value))
-                         (when-some [{connect-tx-data :tx-data
-                                      scene-node :node-id
-                                      created-in-tx :created-in-tx} (project/connect-resource-node evaluation-context project (:resource new-value) self [])]
+                         (when-let [{connect-tx-data :tx-data
+                                     scene-node :node-id
+                                     created-in-tx :created-in-tx}
+                                    (project/prepare-resource-node-for-override evaluation-context project (:resource new-value) self)]
                            ;; Note: If the node was created in this transaction,
                            ;; it means it was a missing resource node. Such a
                            ;; node is marked defective, and we will not try to

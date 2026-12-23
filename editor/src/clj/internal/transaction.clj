@@ -195,10 +195,23 @@
   (and (not (:full-invalidation ctx))
        (contains? (gt/nodes (:initial-basis ctx)) node-id)))
 
+(defn- is-initializing-shell-node? [ctx node-id]
+  ;; Only non-materializing outputs can be cached on a shell. They must
+  ;; already agree with the values produced after initialization. Replay
+  ;; can encounter a different graph, including when replaying a prerequisite
+  ;; while its owner is still materializing.
+  (when-let [active-materialization (:active-materialization ctx)]
+    (and (= node-id (:node-id active-materialization))
+         (= :realizing-tx-data (:phase active-materialization)))))
+
 (defn- mark-input-activated
   [ctx node-id input-label]
   ;; This gets called a lot, so we're trying to keep allocations to a minimum.
-  (if-not (track-node-output-changes? ctx node-id)
+  ;; During shell node materialization, we can skip input activation for
+  ;; previously-unconnected inputs.
+  (if (or (not (track-node-output-changes? ctx node-id))
+          (and (is-initializing-shell-node? ctx node-id)
+               (coll/empty? (ig/explicit-arcs-by-target (:initial-basis ctx) node-id input-label))))
     ctx
     (let [basis (:basis ctx)
           dirty-deps (-> (ig/node-by-id-at basis node-id)
@@ -297,6 +310,8 @@
 
 (defn- ctx-perform-add-override
   [ctx override-id override]
+  (assert (not (in/shell-node? (ig/node-by-id-at (:basis ctx) (:root-id override))))
+          "Cannot add an override rooted at a shell node.")
   (update ctx :basis ig/basis-perform-add-override override-id override))
 
 (defn- ctx-revert-add-override
@@ -420,6 +435,10 @@
         ctx (-> ctx
                 (update :basis ig/basis-perform-add-nodes nodes introduced-node-id->pkid->override-node-id)
                 (update :nodes-added into node-ids))]
+    ;; An original and its override node can be added in the same step.
+    (assert (coll/not-any? #(in/shell-node? (ig/node-by-id-at (:basis ctx) %))
+                           (coll/keys introduced-node-id->pkid->override-node-id))
+            "Cannot add an override node with a shell node as its original.")
     (if (:full-invalidation ctx)
       ctx
       (let [new-basis (:basis ctx)
@@ -480,10 +499,7 @@
 
 (defn- realize-override
   [ctx undoable-changes root-id traverse-fn init-props-fn init-fn properties-by-node-id]
-  (let [evaluation-context (make-evaluation-context ctx)
-        _ (materialize-node! root-id evaluation-context)
-        ctx (apply-evaluation-context-changes! ctx evaluation-context)
-        basis (:basis ctx)
+  (let [basis (:basis ctx)
         node-ids (ig/pre-traverse basis [root-id] traverse-fn)
         override-id (next-override-id ctx)
         override-nodes (mapv (fn [original-node-id]
@@ -599,6 +615,8 @@
     (ctx-revert-clear-override-nodes ctx original-node-id removed-pkid->override-node-id)))
 
 (defn- ctx-perform-replace-override-root [ctx override-id new-override]
+  (assert (not (in/shell-node? (ig/node-by-id-at (:basis ctx) (:root-id new-override))))
+          "Cannot transfer an override to a shell node.")
   (update ctx :basis ig/basis-perform-replace-override override-id new-override))
 
 (defn- ctx-revert-replace-override-root [ctx override-id old-override]
@@ -616,6 +634,8 @@
 
 (defn- ctx-perform-repoint-override-node
   [ctx override-node-id new-original-node-id new-original-pkid]
+  (assert (not (in/shell-node? (ig/node-by-id-at (:basis ctx) new-original-node-id)))
+          "Cannot repoint an override node to a shell node.")
   (let [old-basis (:basis ctx)
         ctx (update ctx :basis ig/basis-perform-repoint-override-node override-node-id new-original-node-id new-original-pkid)]
     (if (identical? old-basis (:basis ctx))
@@ -752,7 +772,14 @@
     ctx
     (let [basis (:basis ctx)
           node (ig/node-by-id-at basis node-id)]
-      (if-not node
+      ;; Cached :non-materializing outputs can depend on materializing
+      ;; properties. Initializing these properties preserves the cached values
+      ;; because the outputs must agree before and after materialization for
+      ;; the same logical state. A :non-materializing property like :loaded is
+      ;; already observable on the shell, so changes must invalidate dependents.
+      (if (or (nil? node)
+              (and (is-initializing-shell-node? ctx node-id)
+                   (in/materializing-property? (gt/node-type node) property-label)))
         ctx
         (let [node-type (gt/node-type node)
               is-override-node (gt/original node)

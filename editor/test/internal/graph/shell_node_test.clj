@@ -180,6 +180,63 @@
       (is (= 3 (g/node-value receiver :forwarded-value)))
       (is (= 2 (g/node-value receiver :stored-forwarded-value))))))
 
+;; Incoming connections established during shell node materialization should not
+;; invalidate dependent cache entries. However, a connection installed before
+;; materialization or before replay must be invalidated when replaced. Later
+;; edits must follow the new connection.
+(deftest materializing-shell-input-invalidation-test
+  (doseq [connect-other [:never :before-materialization :before-commit]]
+    (with-clean-system
+      (let [source (g/make-node! ShellTestNode :value 2)
+            other (g/make-node! ShellTestNode :value 9)
+            receiver (first (g/take-node-ids 1))
+
+            connect-other!
+            (fn connect-other! []
+              (g/transact (g/connect other :result receiver :dependency))
+              (is (= 9 (g/node-value receiver :forwarded-value))))]
+        (g/transact
+          (g/add-node
+            (g/construct-shell ShellReadCacheNode {:_node-id receiver :forwarded-value 2}
+              (fn materialize-receiver [self _evaluation-context]
+                {:tx-data (g/connect source :result self :dependency)}))))
+        (is (= 2 (g/node-value receiver :forwarded-value)))
+        (when (= :before-materialization connect-other)
+          (connect-other!))
+        (g/with-auto-evaluation-context evaluation-context
+          (g/materialize-node! receiver evaluation-context)
+          (when (= :before-commit connect-other)
+            (connect-other!)))
+        (when (= :never connect-other)
+          (is (contains? (g/cache) (g/endpoint receiver :forwarded-value))))
+        (is (= source (g/node-feeding-into receiver :dependency)))
+        (is (= 2 (g/node-value receiver :forwarded-value)))
+        (g/set-property! source :value 3)
+        (is (= 3 (g/node-value receiver :forwarded-value)))))))
+
+;; Replaying materialization transaction changes from a prerequisite can
+;; establish a connection to an input on the shell node that requested it. The
+;; shell node's own initialization has not started yet, so the connection
+;; must invalidate any value computed before the prerequisite was applied.
+(deftest replayed-prerequisite-invalidates-requesting-shell-test
+  (with-clean-system
+    (let [[parent prerequisite] (g/take-node-ids 2)]
+      (g/transact
+        [(g/add-node
+           (g/construct-shell ShellReadCacheNode {:_node-id parent :forwarded-value 2}
+             (fn materialize-parent [self evaluation-context]
+               (g/materialize-prerequisites! self #{prerequisite} evaluation-context)
+               {:tx-data []})))
+         (g/add-node
+           (g/construct-shell ShellTestNode {:_node-id prerequisite}
+             (fn materialize-prerequisite [self _evaluation-context]
+               {:tx-data (g/connect self :result parent :dependency)})))])
+      (is (= 2 (g/node-value parent :forwarded-value)))
+      (g/with-evaluation-context [producer-evaluation-context (g/make-evaluation-context)]
+        (g/materialize-node! prerequisite producer-evaluation-context)
+        (g/materialize-node! parent)
+        (is (= 0 (g/node-value parent :forwarded-value)))))))
+
 (g/defnode ShellDependencyGroup
   (property caption g/Str (default "group")
             (dynamic tooltip (g/fnk [unused] (str unused))))
@@ -188,6 +245,23 @@
   (input source-identity g/Str)
   (output values g/Int (g/fnk [values] (reduce + 0 values)))
   (output summary g/Any :cached (g/fnk [caption source-identity values] [caption source-identity values])))
+
+;; Marking a shell defective during loading must invalidate cached consumers,
+;; even when the materializer makes no other changes to the shell.
+(deftest defective-materialization-invalidates-consumers-test
+  (with-clean-system
+    (let [shell (first (g/take-node-ids 1))
+          consumer (g/make-node! ShellDependencyGroup)]
+      (g/transact
+        [(g/add-node
+           (g/construct-shell ShellReadCacheNode {:_node-id shell :identity "before"}
+             (fn fail-load [self _evaluation-context]
+               (let [error (g/->error self nil :fatal nil "Load failed")]
+                 {:tx-data (g/mark-defective self ShellReadCacheNode error)}))))
+         (g/connect shell :cached-identity consumer :source-identity)])
+      (is (= ["group" "before" 0] (g/node-value consumer :summary)))
+      (g/materialize-node! shell)
+      (is (g/error-fatal? (g/node-value consumer :summary))))))
 
 ;; Discovery skips a blocked input, then follows its dependencies when another
 ;; path requires the source or receiver. The requested endpoint order and
@@ -1445,7 +1519,9 @@
       (is (= 31 (g/node-value target :result)))
       (is (= 31 (g/node-value source :result))))))
 
-(deftest overriding-unmaterialized-shell-includes-substructure-test
+;; The caller must materialize the original before requesting an override.
+;; Its loaded children must then participate in the override traversal.
+(deftest overriding-shell-requires-materialization-test
   (with-clean-system
     (let [[source child] (g/take-node-ids 2)
           overrides (atom nil)]
@@ -1456,6 +1532,10 @@
             (fn materialize-fn [self _evaluation-context]
               {:tx-data [(g/add-node (g/construct ShellTestNode :_node-id child :value 19))
                          (g/connect child :result self :dependency)]}))))
+      (is (thrown-with-msg? AssertionError #"override.*shell"
+                            (g/transact (g/override source))))
+      (is (g/shell-node? (g/node-by-id source)))
+      (g/materialize-node! source)
       (g/transact
         (g/override source {}
           (fn init-fn [_evaluation-context original->override]
@@ -1464,6 +1544,70 @@
       (is (= #{source child} (into #{} (map key) @overrides)))
       (is (= 19 (g/node-value source :result)))
       (is (= 29 (g/node-value (@overrides source) :result))))))
+
+;; A shell on a :cascade-delete input cannot become an override original
+;; during the initial traversal or when extending an existing override tree.
+(deftest overriding-shell-descendant-test
+  (doseq [connect-first [false true]]
+    (with-clean-system
+      (let [root (g/make-node! ShellTestNode)
+            child (first (g/take-node-ids 1))
+            connect (g/connect child :result root :dependency)
+            override (g/override root)]
+        (g/transact
+          (g/add-node
+            (g/construct-shell ShellTestNode {:_node-id child}
+              (fn materialize-child [_self _evaluation-context] {:tx-data []}))))
+        (g/transact (if connect-first connect override))
+        (is (thrown-with-msg? AssertionError #"override.*shell"
+                              (g/transact (if connect-first override connect))))
+        (is (g/shell-node? (g/node-by-id child)))
+        (is (nil? (g/overrides child)))))))
+
+;; Resource sync can include replacements without overrides. Only an actual
+;; transfer to a shell must fail, both for roots and individual override nodes.
+(deftest transferring-overrides-to-shell-test
+  (doseq [transfer-root [false true]]
+    (with-clean-system
+      (let [root (g/make-node! ShellTestNode)
+            child (g/make-node! ShellTestNode)
+            replacement (first (g/take-node-ids 1))
+            original (if transfer-root root child)
+            transfer (g/transfer-overrides {original replacement})]
+        (g/transact
+          [(g/add-node
+             (g/construct-shell ShellTestNode {:_node-id replacement}
+               (fn materialize-replacement [_self _evaluation-context] {:tx-data []})))
+           (g/connect child :result root :dependency)])
+        (g/transact transfer)
+        (is (g/shell-node? (g/node-by-id replacement)))
+        (g/transact (g/override root))
+        (let [[override] (g/overrides original)]
+          (is (thrown-with-msg? AssertionError #"override.*shell"
+                                (g/transact transfer)))
+          (is (= original (g/override-original override)))
+          (is (g/shell-node? (g/node-by-id replacement))))))))
+
+;; Creating a shell in the same edit must not bypass the checks for overrides,
+;; transfers or direct insertion of an override node.
+(deftest adding-override-node-with-shell-original-test
+  (with-clean-system
+    (let [previous (g/make-node! ShellTestNode)
+          [original override] (g/take-node-ids 2)
+
+          shell
+          (g/construct-shell ShellTestNode {:_node-id original}
+            (fn materialize [_self _evaluation-context] {:tx-data []}))
+
+          override-node
+          (in/make-override-node 1000 override ShellTestNode original {})]
+      (g/transact (g/override previous))
+      (doseq [tx-data [[(g/add-node shell) (g/override original)]
+                       [(g/add-node shell) (g/transfer-overrides {previous original})]
+                       (g/add-nodes [shell override-node])]]
+        (is (thrown-with-msg? AssertionError #"override.*shell"
+                              (g/transact {:undo-key :undo/global} tx-data)))
+        (is (nil? (g/node-by-id original)))))))
 
 (g/defnode ShellWithChild
   (property child g/NodeID)

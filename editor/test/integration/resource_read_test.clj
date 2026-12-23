@@ -966,6 +966,31 @@
                 (is (= #{"/dependency.custompaths" "/prerequisite.custompaths"}
                        (referenced-proj-paths dependency-classifications/all)))))))))))
 
+;; Initializing a proxy's properties and connections must keep the dependency
+;; scan cached. Its loaded state and the project's save data really change,
+;; and editing the proxy must still invalidate the scan.
+(deftest materialization-preserves-dependency-classifications-test
+  (test-util/with-temp-project-content
+    {"/level.collectionproxy" {:collection "/a.collection" :exclude true}
+     "/a.collection" {:name "a"}
+     "/b.collection" {:name "b"}}
+    (let [node-id (test-util/resource-node project "/level.collectionproxy")
+          classifications (g/node-value node-id :dependency-classifications)
+          counters (g/invalidate-counters)]
+      (is (= {"/a.collection" #{:dependency}} classifications))
+      (is (false? (g/node-value node-id :loaded)))
+      (is (g/shell-node? (g/node-by-id node-id)))
+      (g/materialize-node! node-id)
+      (is (true? (g/node-value node-id :loaded)))
+      (is (identical? classifications (get (g/cache) (g/endpoint node-id :dependency-classifications))))
+      (let [invalidated? (g/endpoint-invalidated-pred counters)]
+        (is (not (invalidated? (g/endpoint node-id :exclude))))
+        (is (invalidated? (g/endpoint node-id :loaded)))
+        (is (invalidated? (g/endpoint project :save-data))))
+      (g/set-property! node-id :collection (workspace/find-resource workspace "/b.collection"))
+      (is (= {"/b.collection" #{:dependency}}
+             (g/node-value node-id :dependency-classifications))))))
+
 ;; Unrelated file changes preserve the combined cache. Editing the source
 ;; discovers its new references using the current workspace snapshot.
 (deftest cached-dependency-classifications-test

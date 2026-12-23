@@ -304,9 +304,10 @@
                            [comp-node tx-data]
                            (if (resource/overridable-resource-type? resource-type)
                              (let [workspace (project/workspace project)]
-                               (when-some [{connect-tx-data :tx-data
-                                            comp-node :node-id
-                                            created-in-tx :created-in-tx} (project/connect-resource-node evaluation-context project new-resource self [])]
+                               (when-let [{connect-tx-data :tx-data
+                                           comp-node :node-id
+                                           created-in-tx :created-in-tx}
+                                          (project/prepare-resource-node-for-override evaluation-context project new-resource self)]
                                  [comp-node
                                   (concat
                                     connect-tx-data

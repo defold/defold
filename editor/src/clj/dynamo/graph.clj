@@ -2132,6 +2132,9 @@
   {})
 
 (defn override
+  "Creates an override of root-id and its selected descendants.
+
+  All originals must be materialized before this step runs."
   ([root-id]
    (override root-id {} default-override-init-fn))
   ([root-id opts]
@@ -2142,7 +2145,11 @@
                properties-by-node-id default-override-properties-by-node-id}} opts]
      (it/override root-id traverse-fn init-props-fn init-fn properties-by-node-id))))
 
-(defn transfer-overrides [from-id->to-id]
+(defn transfer-overrides
+  "Transfers existing overrides to new originals.
+
+  Any node receiving an override must already be materialized."
+  [from-id->to-id]
   (it/transfer-overrides from-id->to-id))
 
 (defn overrides
