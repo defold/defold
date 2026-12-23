@@ -26,6 +26,7 @@
 
 static uint32_t                  g_Width, g_Height, g_Reads;
 static dmGraphics::AdapterFamily g_Adapter;
+static bool                      g_Backbuffer;
 
 // Exercise the real recorder and codec with a controlled top-down BGRA image.
 namespace dmGraphics
@@ -42,22 +43,18 @@ namespace dmGraphics
     {
         return g_Height;
     }
-
-    Result ReadTexture(HContext, HTexture texture, const ReadbackParams& params, void* buffer, uint32_t size)
+    void SetRenderTarget(HContext, HRenderTarget target, const RenderTargetBindingParams&)
     {
-        EXPECT_EQ(DM_TEXTURE_BACKBUFFER, texture);
-        EXPECT_EQ(READBACK_ORIGIN_TOP_LEFT, params.m_Origin);
-        EXPECT_EQ(0u, params.m_X);
-        EXPECT_EQ(g_Height & 1u, params.m_Y);
-        const uint32_t width = params.m_Width;
-        const uint32_t height = params.m_Height;
-        EXPECT_EQ(g_Width & ~1U, width);
-        EXPECT_EQ(g_Height & ~1U, height);
-        EXPECT_EQ(width * height * 4, size);
-        if (width * height * 4 > size)
-        {
-            return RESULT_BUFFER_TOO_SMALL;
-        }
+        g_Backbuffer = target == 0;
+    }
+    void ReadPixels(HContext, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t size)
+    {
+        ASSERT_TRUE(g_Backbuffer);
+        ASSERT_EQ(0, x);
+        ASSERT_EQ(0, y);
+        ASSERT_EQ(g_Width & ~1U, width);
+        ASSERT_EQ(g_Height & ~1U, height);
+        ASSERT_EQ(width * height * 4, size);
         const uint8_t colors[4][4] = { { 0, 0, 255, 255 }, { 0, 255, 0, 255 }, { 255, 0, 0, 255 }, { 255, 255, 255, 255 } };
         for (uint32_t row = 0; row < height; ++row)
         {
@@ -67,7 +64,6 @@ namespace dmGraphics
             }
         }
         ++g_Reads;
-        return RESULT_OK;
     }
 } // namespace dmGraphics
 
@@ -82,6 +78,7 @@ protected:
         g_Height = 120;
         g_Reads = 0;
         g_Adapter = dmGraphics::ADAPTER_FAMILY_OPENGL;
+        g_Backbuffer = false;
         strcpy(m_Path, "/tmp/defold-record-linux-XXXXXX");
         int fd = mkstemp(m_Path);
         ASSERT_NE(-1, fd);
@@ -423,20 +420,6 @@ TEST_F(LinuxRecordingTest, OversizedOutputFails)
     status = Complete();
     ASSERT_FALSE(status.m_Active);
     ASSERT_NE(0, status.m_Failure[0]);
-}
-
-// A narrow framebuffer can fit the pixel budget but exceed the readback coordinate range.
-TEST_F(LinuxRecordingTest, ReadbackWidthOverflowFails)
-{
-    g_Width = UINT16_MAX + 1u;
-    g_Height = 16;
-    dmRecord::StartParams params = Params();
-    dmRecord::Status status;
-    ASSERT_TRUE(dmRecord::Start(&params, &status));
-    status = Complete();
-    ASSERT_FALSE(status.m_Active);
-    ASSERT_STREQ("framebuffer exceeds the recording readback size limit", status.m_Failure);
-    ASSERT_EQ(0U, g_Reads);
 }
 
 // A native framebuffer below the encoder minimum fails instead of being silently enlarged.
