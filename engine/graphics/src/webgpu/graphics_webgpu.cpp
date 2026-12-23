@@ -283,8 +283,8 @@ static WGPUTextureFormat WebGPUFormatFromTextureFormat(TextureFormat format)
             return WGPUTextureFormat_R8Unorm;
         case TEXTURE_FORMAT_LUMINANCE_ALPHA:
             return WGPUTextureFormat_RG8Unorm;
+        // RGB is expanded to RGBA on upload.
         case TEXTURE_FORMAT_RGB:
-            return WGPUTextureFormat_Undefined;
         case TEXTURE_FORMAT_RGBA:
             return WGPUTextureFormat_RGBA8Unorm;
         case TEXTURE_FORMAT_RGB_16BPP:
@@ -617,33 +617,48 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
     assert(new_storage_width <= max_texture_dimension_2d);
     assert(new_storage_height <= max_texture_dimension_2d);
 
-    const bool texture_dimensions_changed = !params.m_SubUpdate &&
-        ((is_3d_texture && texture->m_Base.m_Depth != texture_depth) ||
-         ((is_array_texture || is_cube_texture) && texture->m_Base.m_PageCount != texture_layer_count) ||
-         (params.m_MipMap == 0 && (current_storage_width != new_storage_width || current_storage_height != new_storage_height)));
-
-    if (texture->m_Texture && (texture->m_Base.m_Format != params.m_Format || texture_dimensions_changed))
-    { //must recreate texture
-        if (params.m_SubUpdate)
-        {
-            if (params.m_Format != TEXTURE_FORMAT_RGB || texture->m_Base.m_Format != TEXTURE_FORMAT_RGBA) // this will transcode
-                dmLogError("Cannot handle subdata format changing %d vs %d", texture->m_Base.m_Format, params.m_Format);
-        }
-        else
+    // Only a full base upload can redefine storage. RGB and RGBA use the
+    // same native format, but the base level determines the readback layout.
+    const WGPUTextureFormat upload_format = WebGPUFormatFromTextureFormat(params.m_Format);
+    const bool base_upload = !params.m_SubUpdate && params.m_MipMap == 0;
+    if (base_upload)
+    {
+        const bool dimensions_changed = current_storage_width != new_storage_width || current_storage_height != new_storage_height ||
+                                        (is_3d_texture && texture->m_Base.m_Depth != texture_depth) ||
+                                        ((is_array_texture || is_cube_texture) && texture->m_Base.m_PageCount != texture_layer_count);
+        if (texture->m_Texture && (texture->m_Format != upload_format || dimensions_changed))
         {
             wgpuTextureRelease(texture->m_Texture);
             texture->m_Texture = NULL;
             wgpuTextureViewRelease(texture->m_TextureView);
             texture->m_TextureView = NULL;
         }
-    }
-    if (!params.m_SubUpdate && params.m_MipMap == 0)
-    {
+
         texture->m_Base.m_Width  = params.m_Width;
         texture->m_Base.m_Height = params.m_Height;
         texture->m_Base.m_Depth  = texture_depth;
         texture->m_Base.m_PageCount = texture_layer_count;
     }
+
+    // A lower mip may be the first upload to allocate the texture.
+    if (base_upload || !texture->m_Texture)
+    {
+        texture->m_Base.m_Format = params.m_Format;
+    }
+    else if (texture->m_Format != upload_format)
+    {
+        dmLogError("Cannot upload %s into a %s texture because the storage formats differ.",
+                   GetTextureFormatLiteral(params.m_Format), GetTextureFormatLiteral(texture->m_Base.m_Format));
+        return;
+    }
+
+    if (!texture->m_Texture)
+    {
+        assert(!params.m_SubUpdate);
+        WebGPURealizeTexture(texture, upload_format, is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
+        assert(texture->m_Texture && texture->m_TextureView);
+    }
+
     {
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUTexelCopyTextureInfo dest = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -671,19 +686,12 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         layout.rowsPerImage              = extent.height;
 
         const uint32_t depth_or_layer_count = is_3d_texture ? texture_depth : upload_layer_count;
-        if (params.m_Format == TEXTURE_FORMAT_RGB) // Not really supported, so transcode it
+        dest.texture = texture->m_Texture;
+        if (params.m_Format == TEXTURE_FORMAT_RGB)
         {
-            if (!texture->m_Texture)
-            {
-                assert(!params.m_SubUpdate);
-                texture->m_Base.m_Format = params.m_Format;
-                WebGPURealizeTexture(texture, WGPUTextureFormat_RGBA8Unorm, is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
-                assert(texture->m_Texture && texture->m_TextureView);
-            }
             const uint8_t repack_bpp       = 4;
             const uint32_t pixels_per_face = params.m_Width * params.m_Height;
 
-            dest.texture       = texture->m_Texture;
             layout.bytesPerRow = extent.width * repack_bpp;
             if (is_cube_texture)
             {
@@ -718,15 +726,6 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         }
         else
         {
-            if (!texture->m_Texture)
-            {
-                assert(!params.m_SubUpdate);
-                texture->m_Base.m_Format = params.m_Format;
-                WebGPURealizeTexture(texture, WebGPUFormatFromTextureFormat(params.m_Format), is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
-                assert(texture->m_Texture && texture->m_TextureView);
-            }
-
-            dest.texture = texture->m_Texture;
             layout.bytesPerRow = extent.width;
             if (is_compressed)
             {
@@ -4783,7 +4782,8 @@ static bool WebGPUIsTextureUploadValid(HContext _context, HTexture texture, cons
     DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
     const WebGPUTexture* tex = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
     return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-           (tex->m_Texture && params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
+           (tex->m_Texture && tex->m_Format == WebGPUFormatFromTextureFormat(params.m_Format) &&
+            params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
 }
 
 static void WebGPUSetTexture(HContext context, HTexture _texture, const TextureParams& params)

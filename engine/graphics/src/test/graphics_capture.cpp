@@ -1369,6 +1369,58 @@ static void DrawReadPixelsMRT(HContext context, uint32_t size, void* user_data)
     DisableProgram(context);
 }
 
+// RGB and RGBA share storage. Uploading the other format to mip 1 must preserve mip 0 and its readback layout.
+static bool CheckMixedFormatMips(HContext context, TextureFormat base_format)
+{
+    TextureCreationParams creation;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    HTexture texture = NewTexture(context, creation);
+    const uint8_t base[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const uint32_t channels = base_format == TEXTURE_FORMAT_RGB ? 3 : 4;
+    TextureParams upload;
+    upload.m_Width = upload.m_Height = 2;
+    upload.m_Format = base_format;
+    upload.m_Data = base;
+    upload.m_DataSize = 4 * channels;
+    SetTexture(context, texture, upload);
+
+    const uint8_t mip[] = { 21, 22, 23, 255 };
+    upload.m_MipMap = 1;
+    upload.m_Width = upload.m_Height = 1;
+    upload.m_Format = base_format == TEXTURE_FORMAT_RGB ? TEXTURE_FORMAT_RGBA : TEXTURE_FORMAT_RGB;
+    upload.m_Data = mip;
+    upload.m_DataSize = upload.m_Format == TEXTURE_FORMAT_RGB ? 3 : 4;
+    bool valid = IsTextureUploadValid(context, texture, upload);
+    SetTexture(context, texture, upload);
+
+    const TextureInfo info = GetTextureInfo(context, texture);
+    ReadbackParams region;
+    uint8_t pixels[sizeof(base)] = {};
+    valid &= info.m_Format == base_format && GetTextureReadbackSize(info, region) == 4 * channels;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, base, 4 * channels);
+    region.m_MipMap = 1;
+    valid &= GetTextureReadbackSize(info, region) == channels;
+    valid &= ReadTexture(context, texture, region, pixels, sizeof(pixels)) == RESULT_OK;
+    valid &= !memcmp(pixels, mip, channels);
+    if (GetInstalledAdapterFamily() == ADAPTER_FAMILY_WEBGPU)
+    {
+        // A single-channel mip would need different storage and lose the base.
+        upload.m_Format = TEXTURE_FORMAT_LUMINANCE;
+        upload.m_DataSize = 1;
+        valid &= !IsTextureUploadValid(context, texture, upload);
+    }
+
+    DeleteTexture(context, texture);
+    if (!valid)
+    {
+        dmLogError("Mixed mip upload changed the base image or readback format for %s.", GetTextureFormatLiteral(base_format));
+    }
+
+    return valid;
+}
+
 // A desktop GL RGB sub-upload must preserve the RGBA layout and untouched alpha values.
 static bool CheckGLSubUpdateFormat(HContext context)
 {
@@ -1966,6 +2018,12 @@ static bool CaptureImage(HContext context, HJobContext jobs, const CaptureResour
         valid &= CheckDepthStencilClears(context, resources);
         valid &= CheckCaptureReadPixelsTargets(context, resources);
         const AdapterFamily family = GetInstalledAdapterFamily();
+        if (family == ADAPTER_FAMILY_WEBGPU)
+        {
+            valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGB);
+            valid &= CheckMixedFormatMips(context, TEXTURE_FORMAT_RGBA);
+        }
+
         if (family == ADAPTER_FAMILY_OPENGL)
         {
             valid &= CheckGLReadPixelsConversion(context);
