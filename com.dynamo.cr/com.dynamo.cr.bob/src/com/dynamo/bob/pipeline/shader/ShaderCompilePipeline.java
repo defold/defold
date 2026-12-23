@@ -74,6 +74,8 @@ public class ShaderCompilePipeline {
     protected static class ShaderModule {
         ShaderModuleDesc desc;
         public File spirvFile;
+        // Keep the exact glslang input, including any sampler transformations, for source reflection.
+        File glslFile;
         // An ES 2.0 retry starts from the original SPIR-V, before optimization.
         File unoptimizedSpirv;
         protected SPIRVReflector spirvReflector = null;
@@ -230,7 +232,8 @@ public class ShaderCompilePipeline {
         }
     }
 
-    private void generateSPIRv(String resourcePath, ShaderDesc.ShaderType shaderType, String pathFileInGLSL, String pathFileOutSpv) throws IOException, CompileExceptionError {
+    private Result generateSPIRv(ShaderModule module, File output, boolean reflectUniforms)
+            throws IOException, CompileExceptionError {
         ArrayList<String> args = new ArrayList<>();
         args.add(glslangExe);
         args.add("-w");
@@ -244,17 +247,28 @@ public class ShaderCompilePipeline {
         args.add("frag");
         args.add("1");
         args.add("-S");
-        args.add(ShaderTypeToSpirvStage(shaderType));
+        args.add(ShaderTypeToSpirvStage(module.desc.type));
         args.add("-o");
-        args.add(pathFileOutSpv);
+        args.add(output.getAbsolutePath());
         args.add("-V");
+        if (reflectUniforms) {
+            args.add("-q");
+            args.add("--reflect-separate-buffers");
+            args.add("--reflect-all-block-variables");
+        }
         for (String define : this.options.defines) {
             args.add("-D" + define);
         }
-        args.add(pathFileInGLSL);
+        args.add(module.glslFile.getAbsolutePath());
 
         Result result = Exec.execResult(args.toArray(new String[0]));
-        checkResult(resourcePath, result);
+        checkResult(module.desc.resourcePath, result);
+        return result;
+    }
+
+    String reflectGlslUniforms(ShaderModule module) throws IOException, CompileExceptionError {
+        Result result = generateSPIRv(module, createTempFile(pipelineName, ".spv"), true);
+        return new String(result.stdOutErr, StandardCharsets.UTF_8);
     }
 
     File optimizeSpirv(String resourcePath, File input, List<String> passes) throws IOException, CompileExceptionError {
@@ -404,17 +418,16 @@ public class ShaderCompilePipeline {
         for (ShaderModule module : this.shaderModules) {
             String baseName = this.pipelineName + "." + ShaderTypeToSpirvStage(module.desc.type);
 
-            File fileInGLSL = createTempFile(baseName, ".glsl");
-
             String glsl = module.desc.source;
             if (this.options.splitTextureSamplers) {
                 // We need to expand all combined samplers into texture + sampler due for certain targets (webgpu + dx12)
                 glsl = ShaderUtil.ES2ToES3Converter.transformTextureUniforms(module.desc.source).output;
             }
-            FileUtils.writeByteArrayToFile(fileInGLSL, glsl.getBytes());
+            module.glslFile = createTempFile(baseName, ".glsl");
+            FileUtils.writeByteArrayToFile(module.glslFile, glsl.getBytes());
 
             File fileOutSpv = createTempFile(baseName, ".spv");
-            generateSPIRv(module.desc.resourcePath, module.desc.type, fileInGLSL.getAbsolutePath(), fileOutSpv.getAbsolutePath());
+            generateSPIRv(module, fileOutSpv, false);
 
             module.unoptimizedSpirv = fileOutSpv;
             File optimized = optimizeSpirv(module.desc.resourcePath, fileOutSpv, List.of("-O"));
@@ -795,7 +808,7 @@ public class ShaderCompilePipeline {
         if (gles100Sources == null) {
             Map<ShaderDesc.ShaderType, GlslSource> sources = new EnumMap<>(ShaderDesc.ShaderType.class);
             for (ShaderModule module : shaderModules) {
-                Gles100CrossCompiler.requireGraphicsStage(module);
+                Gles100CrossCompiler.validateModule(this, module);
                 sources.put(module.desc.type,
                         crossCompileGlslStage(module.desc.type, ShaderDesc.Language.LANGUAGE_GLES_SM100));
             }

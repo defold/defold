@@ -616,15 +616,96 @@ public class ShaderCompilePipelineGles100Test {
                 """, "'flat'");
     }
 
-    // A uvec2 lowered to a scalar must not leave an invalid swizzle in a straight-line shader (#14072).
+    // A scalar uint becomes a valid but narrower lowp int, which GLSL validation alone cannot catch (#14072).
     @Test
-    public void testGles100RejectsScalarSwizzle() throws Exception {
-        assertRejectedProgram(POSITION_VERTEX, """
+    public void testGles100RejectsUnsignedScalarUniform() throws Exception {
+        String message = assertGles100Error(POSITION_VERTEX, """
                 #version 140
-                uniform Params { uvec2 size; };
+                uniform Params { bool enabled; uint mode; };
                 out vec4 color;
-                void main() { color = vec4(float(size.x + size.y)); }
-                """, "scalar swizzle");
+                void main() { color = enabled ? vec4(float(mode)) : vec4(0.0); }
+                """, "uint");
+        assertTrue(message, message.contains("fragment shader '/test/lighting.fp'"));
+        assertTrue(message, message.contains("mode"));
+    }
+
+    // Report the original vector type and member before SPIRV-Cross turns the lookup into a scalar swizzle.
+    @Test
+    public void testGles100RejectsUnsignedVectorUniforms() throws Exception {
+        for (String type : List.of("uvec2", "uvec3", "uvec4")) {
+            String message = assertGles100Error(POSITION_VERTEX, """
+                    #version 140
+                    uniform Params { %s size; };
+                    out vec4 color;
+                    void main() { color = vec4(float(size.x + size.y)); }
+                    """.formatted(type), type);
+            assertTrue(message, message.contains("size"));
+        }
+    }
+
+    // Nested arrays and macro-expanded types in vertex uniforms need the same check as fragment uniforms.
+    @Test
+    public void testGles100RejectsNestedUnsignedVertexUniform() throws Exception {
+        String message = assertGles100Error("""
+                #version 140
+                #define FLAG_TYPE uint
+                in vec4 position;
+                struct Item { FLAG_TYPE flags[2]; };
+                uniform Data { Item items[2]; } data;
+                void main() { gl_Position = position * float(data.items[0].flags[1]); }
+                """, COLOR_FRAGMENT, "uint");
+        assertTrue(message, message.contains("vertex shader '/test/lighting.vp'"));
+        assertTrue(message, message.contains("flags"));
+    }
+
+    // glslang stores block booleans as uint in SPIR-V. A local uint constant must not make them invalid.
+    @Test
+    public void testGles100AllowsBooleanAndSignedUniforms() throws Exception {
+        String fragment = compileProgram(POSITION_VERTEX, """
+                #version 140
+                uniform Params { bool enabled; int count; };
+                const uint scale = 2u;
+                out vec4 color;
+                void main() { color = enabled ? vec4(float(count) * float(scale)) : vec4(0.0); }
+                """);
+        assertTrue(fragment, fragment.contains("enabled"));
+        assertTrue(fragment, fragment.contains("count"));
+    }
+
+    // A discarded unsigned block can share a field name with a live Boolean in a different block.
+    @Test
+    public void testGles100IgnoresOptimizedOutUnsignedBlock() throws Exception {
+        String fragment = compileProgram(POSITION_VERTEX, """
+                #version 140
+                uniform Unused { uint value; } dead;
+                uniform Active { bool value; } live;
+                out vec4 color;
+                void main() {
+                    color = live.value ? vec4(1.0) : vec4(0.0);
+                    if (false) color = vec4(float(dead.value));
+                }
+                """);
+        assertTrue(fragment, fragment.contains("live.value"));
+        assertFalse(fragment, fragment.contains("dead"));
+    }
+
+    // Excluding GLES 2.0 must still package the unsigned uniforms from #14072 unchanged for WebGL 2.
+    @Test
+    public void testUnsignedUniformsWithGles100Excluded() throws Exception {
+        var compiler = ShaderCompilers.GetCommonShaderCompiler(Platform.WasmWeb);
+        var options = new IShaderCompiler.CompileOptions();
+        options.excludeGlesSm100 = true;
+        var result = compiler.compile(toShaderDescs(POSITION_VERTEX, """
+                #version 140
+                uniform Params { vec4 tint; uint mode; uvec2 size; };
+                out vec4 color;
+                void main() { color = tint * float(mode + size.x + size.y); }
+                """), "test.spc", options);
+        ShaderDesc program = ShaderProgramBuilder.buildResultsToShaderDescBuildResults(result).shaderDesc;
+        String fragment = shaderSource(program, ShaderDesc.Language.LANGUAGE_GLES_SM300,
+                ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT);
+        assertTrue(fragment, fragment.contains("uint mode;"));
+        assertTrue(fragment, fragment.contains("uvec2 size;"));
     }
 
     // The texture array fallback must not leave a vertex lookup referencing the removed sampler (#14073).

@@ -25,8 +25,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 // Both input pipelines validate OpenGL ES 2.0 / WebGL 1 output. Only shaders
@@ -34,6 +36,11 @@ import java.util.regex.Pattern;
 final class Gles100CrossCompiler {
     private static final Pattern REQUIRED_EXTENSION = Pattern.compile(
             "^\\h*#\\h*extension\\h+(\\w+)\\h*:\\h*require\\b", Pattern.MULTILINE);
+    // glslang -q reports GLSL types as hexadecimal OpenGL enums.
+    private static final Pattern UNIFORM_TYPE = Pattern.compile("([\\w.\\[\\]]+): offset \\d+, type (\\w+),");
+    private static final Pattern ARRAY_INDEX = Pattern.compile("\\[\\d+\\]");
+    private static final Map<String, String> UNSIGNED_TYPES = Map.of(
+            "1405", "uint", "8dc6", "uvec2", "8dc7", "uvec3", "8dc8", "uvec4");
 
     private final ShaderCompilePipeline.Options options;
     private final Gles100Validator validator;
@@ -43,9 +50,50 @@ final class Gles100CrossCompiler {
         this.validator = validator;
     }
 
-    static void requireGraphicsStage(ShaderModule module) throws CompileExceptionError {
+    static void validateModule(ShaderCompilePipeline pipeline, ShaderModule module)
+            throws IOException, CompileExceptionError {
         if (module.desc.type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE) {
             throw compileError(module, "Compute shaders require GLSL ES 3.10 or later.");
+        }
+        // Legacy shaders use their original GLSL directly and skip SPIRV-Cross.
+        if (module.glslFile == null) return;
+
+        // SPIRV-Cross can silently narrow uint to lowp int and lose the width of
+        // uvecN. SPIR-V also stores block booleans as uint, so confirm candidate
+        // members against the original GLSL types before reporting an error.
+        SPIRVReflector reflection = getStageReflection(module);
+        List<Shaderc.ResourceTypeInfo> types = reflection.getTypes();
+        Set<String> candidates = new HashSet<>();
+        for (Shaderc.ShaderResource block : reflection.getUBOs()) {
+            // glslang qualifies members of instanced blocks with the block type.
+            String prefix = block.instanceName == null || block.instanceName.isEmpty() ? "" : block.name + ".";
+            collectUnsignedMembers(types, block.type, prefix, candidates);
+        }
+        if (candidates.isEmpty()) return;
+
+        for (String line : pipeline.reflectGlslUniforms(module).lines().toList()) {
+            if (line.equals("Uniform block reflection:")) break;
+            var uniform = UNIFORM_TYPE.matcher(line);
+            if (!uniform.lookingAt()) continue;
+            String name = ARRAY_INDEX.matcher(uniform.group(1)).replaceAll("");
+            String type = UNSIGNED_TYPES.get(uniform.group(2));
+            if (type != null && candidates.contains(name)) {
+                throw compileError(module, "Uniform '" + name + "' has type '" + type
+                        + "', which is not supported in GLSL ES 1.00.");
+            }
+        }
+    }
+
+    // Only follow blocks retained by the optimizer. Match full member paths so
+    // an eliminated block cannot invalidate a Boolean with the same field name.
+    private static void collectUnsignedMembers(List<Shaderc.ResourceTypeInfo> types,
+            Shaderc.ResourceType type, String prefix, Set<String> candidates) {
+        for (Shaderc.ResourceMember member : types.get(type.typeIndex).members) {
+            if (member.type.useTypeIndex) {
+                collectUnsignedMembers(types, member.type, prefix + member.name + ".", candidates);
+            } else if (member.type.baseType == Shaderc.BaseType.BASE_TYPE_UINT32) {
+                candidates.add(prefix + member.name);
+            }
         }
     }
 
