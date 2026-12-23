@@ -6,15 +6,26 @@ end
 
 local dialog_open = false
 
+local function has_xctrace()
+    local options = {reload_resources = false, out = "discard", err = "discard"}
+    local path = os.getenv("DM_PROFILE_NATIVE_XCTRACE")
+    if path and path ~= "" then
+        return pcall(editor.execute, "/bin/test", "-f", path, "-a", "-x", path, options)
+    end
+    return pcall(editor.execute, "/usr/bin/xcrun", "--find", "xctrace", options)
+end
+
 function M.get_prefs_schema()
     local schema = editor.prefs.schema
+    -- Preserve integer preferences. LuaJ represents values above INT32_MAX as doubles.
+    local milliseconds = {schema.integer(), schema.number()}
     return {["profiler.xctrace"] = schema.object({
         scope = editor.prefs.SCOPE.PROJECT,
         properties = {
             port = schema.integer({default = 8001}),
             output = schema.string({default = ""}),
-            delay = schema.integer({default = 0}),
-            duration = schema.integer({default = 5000}),
+            delay = schema.one_of({schemas = milliseconds, default = 0}),
+            duration = schema.one_of({schemas = milliseconds, default = 5000}),
             receiver = schema.string({default = ""}),
             messages = schema.string({default = ""}),
             energy = schema.boolean({default = true}),
@@ -66,161 +77,206 @@ local function request(url, method, body)
     return status
 end
 
-local function stop(url, path)
-    local status = request(url, "GET")
-    if status.path == path and active(status.state) then
-        request(url, "DELETE")
+local function recording_options(config)
+    local body = "delay_ms=" .. config.delay .. "&duration_ms=" .. config.duration .. "&energy=" .. (config.energy and "1" or "0")
+    if config.output ~= "" then
+        -- A path ending in .trace denotes a file in the engine API.
+        local folder = config.output:gsub("%.trace$", ".trace/")
+        body = body .. "&path=" .. form_value(folder)
     end
+    if config.messages:find("[^,%s]") then
+        body = body .. "&receiver=" .. form_value(config.receiver) .. "&messages=" .. form_value(config.messages)
+    end
+    return body
 end
 
-local function record(session, set_status, set_debug_port)
+local function record(session, set_status, debug)
     if session.busy then return end
     session.busy = true
-    if not session.path then session.stop = false end
+    session.stop = false
+    local url, path
     local success, failure = pcall(function()
-        if set_debug_port then
+        if debug then
             set_status({state = "debugging"})
             local port = start_debugger()
             if session.closed then return end
-            set_debug_port(port)
+            session.config.port = port
+            editor.prefs.set("profiler.xctrace.port", port)
             if session.stop then
                 set_status({state = "cancelled"})
                 return
             end
         end
         local config = session.config
-        local status
-        if session.path then
-            status = request(session.url, "GET")
-        else
-            set_status({state = "starting"})
-            editor.prefs.set("profiler.xctrace", config)
-            session.url = "http://127.0.0.1:" .. config.port .. "/profiler/trace"
-            local body = "delay_ms=" .. config.delay .. "&duration_ms=" .. config.duration .. "&energy=" .. (config.energy and "1" or "0")
-            if config.output ~= "" then
-                -- A path ending in .trace denotes a file in the engine API.
-                local folder = config.output:gsub("%.trace$", ".trace/")
-                body = body .. "&path=" .. form_value(folder)
-            end
-            if config.messages:find("[^,%s]") then
-                body = body .. "&receiver=" .. form_value(config.receiver) .. "&messages=" .. form_value(config.messages)
-            end
-            status = request(session.url, "POST", body)
-            session.path = status.path
-        end
+        set_status({state = "starting"})
+        url = "http://127.0.0.1:" .. config.port .. "/profiler/trace"
+        local status = request(url, "POST", recording_options(config))
+        path = status.path
         local stopped = false
-        while true do
-            if status.path ~= session.path then
-                session.path = nil
-                error(localization.message("dialog.xctrace.error.replaced"))
-            end
-            if not active(status.state) then break end
-            if not session.closed then set_status(status) end
+        while active(status.state) do
+            if not session.closed and not session.stop then set_status(status) end
             if not stopped and (session.stop or session.closed) then
-                stop(session.url, session.path)
+                request(url, "DELETE")
                 stopped = true
-                session.stop = false
             end
             editor.execute("/bin/sleep", "0.5", {reload_resources = false, out = "discard"})
-            status = request(session.url, "GET")
+            status = request(url, "GET")
+            if status.path ~= path then
+                path = nil
+                error(localization.message("dialog.xctrace.error.replaced"))
+            end
         end
-        session.path = nil
         if status.state == "complete" and config.open then
             local opened, open_failure = pcall(editor.execute, "/usr/bin/open", "-a", "Instruments", status.path, {reload_resources = false})
             if not opened then status.message = tostring(open_failure) end
         end
         if not session.closed then set_status(status) end
     end)
-    session.busy = false
     if not success then
-        if not session.closed then
-            set_status({state = "error", message = tostring(failure), path = session.path})
-        else
-            if session.path then
-                local stopped, stop_failure = pcall(stop, session.url, session.path)
-                if not stopped then print(stop_failure) end
+        -- A lost connection must not keep the controls locked. Only stop our own capture.
+        if path then
+            local ok, status = pcall(request, url, "GET")
+            if ok and status.path == path and active(status.state) then
+                pcall(request, url, "DELETE")
             end
+        end
+        if not session.closed then
+            set_status({state = "error", message = tostring(failure), path = path})
+        else
             print(failure)
         end
     end
+    session.busy = false
 end
 
-local trace_dialog = editor.ui.component(function(props)
-    local config, set_config = editor.ui.use_state(props.config)
-    local status, set_status = editor.ui.use_state(props.session.initial_status)
-    local busy = status.state == "debugging" or active(status.state) or props.session.path ~= nil
+local function valid_time(ms)
+    return ms >= 0 and ms <= 4294967295 and ms % 1 == 0
+end
+
+local function valid_settings(config)
     local port_valid = config.port >= 1 and config.port <= 65535
-    local times_valid = config.delay >= 0 and config.delay <= 4294967295 and config.duration >= 0 and config.duration <= 4294967295
     local output_valid = config.output == "" or config.output:sub(1, 1) == "/"
     local receiver_valid = not config.messages:find("[^,%s]") or config.receiver ~= ""
-    local valid = times_valid and output_valid and receiver_valid
+    return port_valid and valid_time(config.delay) and valid_time(config.duration) and output_valid and receiver_valid
+end
+
+local settings_dialog = editor.ui.component(function(props)
+    local config, set_config = editor.ui.use_state(props.draft.config)
+    local valid = valid_settings(config)
 
     local function setter(key)
         return function(value)
-            set_config(function(previous)
-                local updated = {}
-                for k, v in pairs(previous) do updated[k] = v end
-                updated[key] = value
-                props.session.config = updated
-                return updated
-            end)
+            -- Apply can close the dialog before the last field change is rendered.
+            props.draft.config = set_config(editor.bundle.assoc, key, value)
         end
+    end
+
+    return editor.ui.dialog({
+        title = localization.message("dialog.xctrace.settings-title"),
+        width = 620,
+        height = 490,
+        content = editor.ui.scroll({content = editor.ui.vertical({
+            padding = editor.ui.PADDING.LARGE,
+            children = {
+                editor.ui.grid({
+                    columns = {{}, {grow = true}},
+                    children = {
+                        {editor.ui.label({text = localization.message("dialog.xctrace.port")}),
+                         editor.ui.integer_field({value = config.port, on_value_changed = setter("port")})},
+                        {editor.ui.label({text = localization.message("dialog.xctrace.output")}),
+                         editor.ui.horizontal({children = {
+                             editor.ui.string_field({value = config.output, grow = true, on_value_changed = setter("output")}),
+                             editor.ui.button({text = "...", on_pressed = function()
+                                 local path = editor.ui.show_external_directory_dialog({path = config.output ~= "" and config.output or nil})
+                                 if path then setter("output")(path) end
+                             end})
+                         }})},
+                        {editor.ui.label({text = localization.message("dialog.xctrace.delay")}),
+                         editor.ui.integer_field({value = config.delay, on_value_changed = setter("delay")})},
+                        {editor.ui.label({text = localization.message("dialog.xctrace.duration")}),
+                         editor.ui.integer_field({value = config.duration, on_value_changed = setter("duration")})},
+                        {editor.ui.label({text = localization.message("dialog.xctrace.receiver")}),
+                         editor.ui.string_field({value = config.receiver, on_value_changed = setter("receiver")})},
+                        {editor.ui.label({text = localization.message("dialog.xctrace.messages")}),
+                         editor.ui.string_field({value = config.messages, on_value_changed = setter("messages")})}
+                    }
+                }),
+                editor.ui.paragraph({text = localization.message("dialog.xctrace.messages-description")}),
+                not valid and editor.ui.paragraph({text = localization.message("dialog.xctrace.error.settings"), color = editor.ui.COLOR.ERROR})
+            }
+        })}),
+        buttons = {
+            editor.ui.dialog_button({text = localization.message("dialog.button.cancel"), cancel = true}),
+            editor.ui.dialog_button({text = localization.message("dialog.button.apply"), default = true, enabled = valid, result = true})
+        }
+    })
+end)
+
+local trace_dialog = editor.ui.component(function(props)
+    local session = props.session
+    local config = session.config
+    local status, set_status = editor.ui.use_state(session.initial_status)
+    local missing = status.state == "missing"
+    local busy = status.state == "debugging" or active(status.state)
+    local enabled = not missing and not busy
+
+    local function settings()
+        local draft = {config = config}
+        repeat
+            if not editor.ui.show_dialog(settings_dialog({draft = draft})) then return end
+        until valid_settings(draft.config)
+        editor.prefs.set("profiler.xctrace", draft.config)
+        session.config = draft.config
+        set_status({state = "idle"})
+    end
+
+    local function option(key)
+        return editor.ui.check_box({
+            text = localization.message("dialog.xctrace." .. key),
+            value = config[key],
+            enabled = enabled,
+            on_value_changed = function(value)
+                editor.prefs.set("profiler.xctrace." .. key, value)
+                config[key] = value
+            end
+        })
     end
 
     return editor.ui.dialog({
         title = localization.message("dialog.xctrace.title"),
         modal = false,
         width = 620,
-        height = 680,
+        height = 510,
         content = editor.ui.scroll({content = editor.ui.vertical({
             padding = editor.ui.PADDING.LARGE,
             children = {
-                editor.ui.paragraph({text = localization.message("dialog.xctrace.description")}),
-                editor.ui.grid({
-                    columns = {{}, {grow = true}},
-                    children = {
-                        {editor.ui.label({text = localization.message("dialog.xctrace.port")}),
-                         editor.ui.integer_field({value = config.port, enabled = not busy, on_value_changed = setter("port")})},
-                        {editor.ui.label({text = localization.message("dialog.xctrace.output")}),
-                         editor.ui.horizontal({children = {
-                             editor.ui.string_field({value = config.output, grow = true, enabled = not busy, on_value_changed = setter("output")}),
-                             editor.ui.button({text = "...", enabled = not busy, on_pressed = function()
-                                 local path = editor.ui.show_external_directory_dialog({path = config.output ~= "" and config.output or nil})
-                                 if path then setter("output")(path) end
-                             end})
-                         }})},
-                        {editor.ui.label({text = localization.message("dialog.xctrace.delay")}),
-                         editor.ui.integer_field({value = config.delay, enabled = not busy, on_value_changed = setter("delay")})},
-                        {editor.ui.label({text = localization.message("dialog.xctrace.duration")}),
-                         editor.ui.integer_field({value = config.duration, enabled = not busy, on_value_changed = setter("duration")})},
-                        {editor.ui.label({text = localization.message("dialog.xctrace.receiver")}),
-                         editor.ui.string_field({value = config.receiver, enabled = not busy, on_value_changed = setter("receiver")})},
-                        {editor.ui.label({text = localization.message("dialog.xctrace.messages")}),
-                         editor.ui.string_field({value = config.messages, enabled = not busy, on_value_changed = setter("messages")})}
-                    }
-                }),
-                editor.ui.paragraph({text = localization.message("dialog.xctrace.messages-description")}),
-                editor.ui.check_box({text = localization.message("dialog.xctrace.energy"), value = config.energy, enabled = not busy, on_value_changed = setter("energy")}),
+                editor.ui.paragraph({text = localization.message(missing and "dialog.xctrace.state.missing" or "dialog.xctrace.description"),
+                    color = missing and editor.ui.COLOR.ERROR or nil}),
+                editor.ui.horizontal({children = {
+                    editor.ui.label({grow = true, text = localization.message("dialog.xctrace.summary", {
+                        port = tostring(config.port), delay = tostring(config.delay), duration = tostring(config.duration)
+                    })}),
+                    editor.ui.button({text = localization.message("dialog.xctrace.settings"), enabled = enabled, on_pressed = settings})
+                }}),
+                config.output ~= "" and editor.ui.paragraph({text = config.output}),
+                config.messages:find("[^,%s]") ~= nil and editor.ui.paragraph({text = config.receiver .. " → " .. config.messages}),
+                option("energy"),
                 editor.ui.paragraph({text = localization.message("dialog.xctrace.energy-description")}),
-                editor.ui.check_box({text = localization.message("dialog.xctrace.open"), value = config.open, enabled = not busy, on_value_changed = setter("open")}),
-                (not valid or not port_valid) and editor.ui.paragraph({text = localization.message("dialog.xctrace.error.settings"), color = editor.ui.COLOR.ERROR}),
-                editor.ui.paragraph({text = localization.message("dialog.xctrace.state." .. status.state)}),
+                option("open"),
+                not missing and editor.ui.paragraph({text = localization.message("dialog.xctrace.state." .. status.state)}),
                 status.message ~= nil and status.message ~= "" and editor.ui.paragraph({text = status.message, color = editor.ui.COLOR.ERROR}),
                 status.path ~= nil and status.path ~= "" and editor.ui.string_field({value = status.path, enabled = false})
             }
         })}),
         buttons = {
-            editor.ui.button({text = localization.message("dialog.xctrace.debug"), enabled = not busy and valid,
-                on_pressed = function() record(props.session, set_status, setter("port")) end}),
-            editor.ui.button({text = localization.message("dialog.xctrace.start"), enabled = not busy and valid and port_valid,
-                on_pressed = function() record(props.session, set_status) end}),
+            editor.ui.button({text = localization.message("dialog.xctrace.debug"), enabled = enabled,
+                on_pressed = function() record(session, set_status, true) end}),
+            editor.ui.button({text = localization.message("dialog.xctrace.start"), enabled = enabled,
+                on_pressed = function() record(session, set_status) end}),
             editor.ui.button({text = localization.message("dialog.xctrace.stop"), enabled = busy and status.state ~= "stopping",
                 on_pressed = function()
-                    props.session.stop = true
+                    session.stop = true
                     set_status({state = "stopping", path = status.path})
-                    if not props.session.busy then
-                        record(props.session, set_status)
-                    end
                 end}),
             editor.ui.dialog_button({text = localization.message("dialog.button.close"), cancel = true})
         }
@@ -236,18 +292,14 @@ function M.get_commands()
             -- The editor rebuilds the Debug menu while this dialog is open.
             if dialog_open then return end
             dialog_open = true
-            local session = {initial_status = {state = "idle"}}
+            local session = {}
             local success, failure = pcall(function()
-                local config = editor.prefs.get("profiler.xctrace")
-                session.config = config
-                editor.ui.show_dialog(trace_dialog({config = config, session = session}))
+                session.initial_status = {state = has_xctrace() and "idle" or "missing"}
+                session.config = editor.prefs.get("profiler.xctrace")
+                editor.ui.show_dialog(trace_dialog({session = session}))
             end)
             session.closed = true
             dialog_open = false
-            if session.path and not session.busy then
-                session.stop = true
-                record(session)
-            end
             if not success then error(failure, 0) end
         end
     }}

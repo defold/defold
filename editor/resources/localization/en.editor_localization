@@ -3029,14 +3029,17 @@ property.liveupdate-rule.package = Package
 
 dialog.xctrace.command = XcTrace…
 dialog.xctrace.title = XcTrace
-dialog.xctrace.description = Debug and Record uses the editor’s Start/Attach command. To record without starting the debugger, enter the game’s service port from the console and choose Start Recording. Closing this window stops recording. Requires Xcode.
+dialog.xctrace.description = Debug and Record uses the editor’s Start/Attach command. To record a running game directly, set its service port in Settings and choose Start Recording. Closing this window stops recording.
+dialog.xctrace.settings = Settings…
+dialog.xctrace.settings-title = XcTrace Settings
+dialog.xctrace.summary = Port {port}   •   Delay {delay} ms   •   Duration {duration, select, 0 {until stopped} other {{duration} ms}}
 dialog.xctrace.port = Running game port
 dialog.xctrace.output = Output folder (optional)
 dialog.xctrace.delay = Delay (ms)
 dialog.xctrace.duration = Duration (ms, 0 = until stopped)
 dialog.xctrace.receiver = Message receiver
 dialog.xctrace.messages = Start messages
-dialog.xctrace.messages-description = To trigger an action before the recording delay, enter a receiver such as main:/controller#script and comma-separated Lua messages such as reset, start_test.
+dialog.xctrace.messages-description = The engine queues messages when it accepts the recording request. Enter a receiver such as main:/controller#script and comma-separated Lua messages such as reset, start_test.
 dialog.xctrace.energy = Energy consumption
 dialog.xctrace.energy-description = Energy collection requires administrator authorization for powermetrics.
 dialog.xctrace.open = Open in Instruments when finished
@@ -3044,6 +3047,7 @@ dialog.xctrace.debug = Debug and Record
 dialog.xctrace.start = Start Recording
 dialog.xctrace.stop = Stop Recording
 dialog.xctrace.state.idle = Ready
+dialog.xctrace.state.missing = Cannot find xctrace. Install or select the full Xcode toolchain, then reopen this window.
 dialog.xctrace.state.debugging = Starting the debugger…
 dialog.xctrace.state.scheduled = Waiting for the recording delay…
 dialog.xctrace.state.starting = Starting recording…

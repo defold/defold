@@ -819,8 +819,6 @@
 
 ;; region reload
 
-(def ^:private bundle-editor-script-name "bundle.editor_script")
-
 (def commands-coercer
   (coerce/vector-of commands/command-coercer))
 
@@ -1004,7 +1002,7 @@
 (defn- read-built-in-editor-scripts []
   (mapv (fn read-script [name]
           (rt/read (io/resource name) name))
-        [bundle-editor-script-name "profiler_xctrace.editor_script"]))
+        ["bundle.editor_script" "profiler_xctrace.editor_script"]))
 
 (def ^:private built-in-editor-script-prototypes
   ;; reloadable in dev
@@ -1047,7 +1045,7 @@
            key
            (util/comparator-chain
              ;; Built-in first
-             (util/comparator-on #(not= bundle-editor-script-name %))
+             (util/comparator-on resource/proj-path?)
              util/natural-order
              compare))
          (reduce

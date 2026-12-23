@@ -22,27 +22,56 @@
             [editor.fs :as fs]
             [editor.future :as future]
             [editor.handler :as handler]
-            [editor.localization :as localization]
             [editor.os :as os]
             [editor.prefs :as prefs]
             [editor.ui :as ui]
             [editor.web-server :as web-server]
             [editor.workspace :as workspace]
+            [integration.test-util :as test-util]
             [support.test-support :as test-support]
             [util.coll :as coll]
             [util.http-server :as http-server]
             [util.http-server.types :as http-server.types]
             [util.path :as path])
   (:import [java.io OutputStream]
+           [javafx.beans InvalidationListener]
            [javafx.beans.value ChangeListener]
-           [javafx.scene.control Button Label TextField]
-           [javafx.stage Stage]))
+           [javafx.scene.control Button CheckBox Label TextField]
+           [javafx.stage Stage Window]))
 
 (set! *warn-on-reflection* true)
 
 (defn- click! [window text]
   (let [button (p/one window {:fx.plorer/class Button :text text})]
     (p/mouse-click! window (p/point button 0.5 0.5) :primary)))
+
+(defn- open-xctrace! [command executable]
+  (let [opened (promise)
+
+        listener
+        (reify InvalidationListener
+          (invalidated [_ _]
+            (when-let [window (first (p/all {:fx.plorer/class Stage :title "XcTrace"}))]
+              (deliver opened window))))]
+    (test-support/with-cleared-system-properties! ["DM_PROFILE_NATIVE_XCTRACE"]
+      (test-support/set-system-property! "DM_PROFILE_NATIVE_XCTRACE" executable)
+      (ui/run-now (.addListener (Window/getWindows) listener))
+      (try
+        [(handler/run command) (deref opened 10000 ::timeout)]
+        (finally
+          (ui/run-now (.removeListener (Window/getWindows) listener)))))))
+
+(defn- edit-setting! [window index key button]
+  (click! window "Settings…")
+  (let [settings (p/one {:fx.plorer/class Stage :title "XcTrace Settings"})
+        field (nth (p/all settings TextField) index)]
+    (p/mouse-click! settings (p/point field 0.5 0.5) :primary)
+    (p/key-chord! settings [:meta :a])
+    (p/key-tap! settings key)
+    ;; In a focused window, Apply must commit the last edit without Enter.
+    (when-not (:focused (p/props settings :only [:focused]))
+      (p/key-tap! settings :enter))
+    (click! settings button)))
 
 (defn- await-status! [^Label label text action]
   (let [changed (promise)
@@ -76,16 +105,11 @@
   (when (os/is-mac-os?)
     (test-support/with-clean-system
       (let [directory (fs/create-temp-directory! "xctrace-editor-test")
+            test-prefs (prefs/project directory (test-util/make-test-prefs))
 
-            test-prefs
-            (prefs/project directory (prefs/global (io/file directory "global.editor_settings")))
+            workspace
+            (workspace/make-workspace directory {} {} test-util/localization)
 
-            localizer
-            (localization/make test-prefs ::test
-                               {"en.editor_localization" #(io/reader (io/resource "localization/en.editor_localization"))}
-                               (fn report-error [^Throwable error] (.printStackTrace error)))
-
-            workspace (workspace/make-workspace directory {} {} localizer)
             project (project/make-project workspace (extensions/make))
             mode (atom :recording)
             state (atom "idle")
@@ -112,6 +136,7 @@
                                 {:state @state :path trace-path :message ""}
                                 (cond
                                   (= :busy @mode) 409
+                                  (and (= :disconnected @mode) (= "GET" method)) 404
                                   (= "GET" method) 200
                                   :else 202))]
                           (if-not (and (= "GET" method) (= "cancelled" @state))
@@ -138,7 +163,7 @@
           (try
             (extensions/reload! project :all
                                 :prefs test-prefs
-                                :localization localizer
+                                :localization test-util/localization
                                 :set-panes! (fn set-panes [_])
                                 :web-server web-server
                                 :reload-resources! (fn reload-resources []
@@ -157,7 +182,7 @@
                   config
                   {:port (http-server/port recorder)
                    :output "/tmp/å & traces"
-                   :delay 250
+                   :delay 4294967295.0
                    :duration 5000
                    :receiver "main:/controller#script"
                    :messages "reset, start_test"
@@ -166,26 +191,41 @@
               (is (coll/any? #(= :defold.xctrace (:command %)) menu))
               (is (handler/enabled? command))
               (prefs/set! test-prefs [:profiler :xctrace] config)
-              (let [dialog (handler/run command)
-                    window (p/one {:fx.plorer/class Stage :title "XcTrace"})
+              ;; LuaJ checks the real environment before the JVM property.
+              (when-not (System/getenv "DM_PROFILE_NATIVE_XCTRACE")
+                (testing "a missing tool disables everything except Close"
+                  (let [[dialog window]
+                        (open-xctrace! command (str (io/file directory "missing-xctrace")))]
+                    (try
+                      (doseq [control-class [Button CheckBox]
+                              control (p/all window control-class)]
+                        (let [{:keys [text disabled]}
+                              (p/props control :only [:text :disabled])]
+                          (is (= (not= "Close" text) disabled) text)))
+                      (finally
+                        (click! window "Close")))
+                    (is (not= ::timeout (deref dialog 10000 ::timeout))))))
+              (let [[dialog window] (open-xctrace! command "/usr/bin/true")
                     status (p/one window {:fx.plorer/class Label :text "Ready"})]
                 (try
+                  (testing "checkboxes persist without starting a recording"
+                    (doseq [[box key] (mapv vector (p/all window CheckBox) [:energy :open])]
+                      (p/mouse-click! window (p/point box 0.5 0.5) :primary)
+                      (is (true? (prefs/get test-prefs [:profiler :xctrace key])))
+                      (p/mouse-click! window (p/point box 0.5 0.5) :primary)))
+                  (testing "Cancel leaves the running game's port unchanged"
+                    (edit-setting! window 0 :digit1 "Cancel")
+                    (is (= config (prefs/get test-prefs [:profiler :xctrace]))))
                   (testing "an absent debugger target never falls back to the manual port"
                     (reset! mode :missing-target)
                     (await-status! status "Recording failed" #(click! window "Debug and Record"))
                     (is (= [] @bodies)))
                   (testing "settings are committed and sent, including Unicode and message URLs"
                     (reset! mode :recording)
-                    (let [duration (nth (p/all window TextField) 3)]
-                      (p/mouse-click! window (p/point duration 0.5 0.5) :primary)
-                      (p/key-chord! window [:meta :a])
-                      (p/key-tap! window :digit0)
-                      ;; Enter commits in background windows. Focused/headless
-                      ;; windows exercise clicking Start without pressing Enter.
-                      (when-not (:focused (p/props window :only [:focused]))
-                        (p/key-tap! window :enter)))
+                    (await-status! status "Ready" #(edit-setting! window 3 :digit0 "Apply"))
+                    (is (p/one window {:fx.plorer/class Label :text #(re-find #"until stopped" %)}))
                     (await-status! status "Recording…" #(click! window "Start Recording"))
-                    (is (= [(str "delay_ms=250&duration_ms=0&energy=0&path=%2Ftmp%2F%C3%A5%20%26%20traces"
+                    (is (= [(str "delay_ms=4294967295&duration_ms=0&energy=0&path=%2Ftmp%2F%C3%A5%20%26%20traces"
                                  "&receiver=main%3A%2Fcontroller%23script&messages=reset%2C%20start_test")]
                            @bodies))
                     (is (= (assoc config :duration 0) (prefs/get test-prefs [:profiler :xctrace])))
@@ -204,12 +244,16 @@
                     (let [requests @bodies]
                       (await-status! status "Recording failed" #(click! window "Debug and Record"))
                       (is (= requests @bodies))))
+                  (testing "a lost engine during polling releases the recording controls"
+                    (reset! mode :disconnected)
+                    (await-status! status "Recording failed" #(click! window "Start Recording"))
+                    (let [settings
+                          (p/one window {:fx.plorer/class Button :text "Settings…"})]
+                      (is (false? (:disabled (p/props settings :only [:disabled])))))
+                    (is (= 1 @deletes)))
                   (testing "debugging uses the editor's target for recording and stopping, ignoring the manual port"
-                    (let [port (first (p/all window TextField))]
-                      (p/mouse-click! window (p/point port 0.5 0.5) :primary)
-                      (p/key-chord! window [:meta :a])
-                      (p/key-tap! window :digit1)
-                      (p/key-tap! window :enter))
+                    (await-status! status "Ready" #(edit-setting! window 0 :digit1 "Apply"))
+                    (is (= 1 (prefs/get test-prefs [:profiler :xctrace :port])))
                     (reset! mode :recording)
                     (reset! finished (promise))
                     (await-status! status "Recording…" #(click! window "Debug and Record"))
@@ -221,6 +265,7 @@
                     (when-not (future/done? dialog)
                       (click! window "Close"))))))
             (finally
+              (handler/unregister! ::extensions/commands)
               (prefs/unregister-schema! (path/real directory))
               (prefs/sync!)
               (fs/delete-directory! directory))))))))
