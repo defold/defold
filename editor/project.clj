@@ -212,10 +212,14 @@
   ;; Skip native extensions tests:
   ;; lein test :no-native-extensions
   ;;
+  ;; Skip tests that need the engine SDK to be archived on S3:
+  ;; lein test :no-archived-engine
+  ;;
   ;; Skip specific tests or test namespaces:
   ;; lein test :skip integration.lsp-test \
   ;;   integration.library-test/fetch-libraries
   :test-selectors {:no-native-extensions (complement :native-extensions)
+                   :no-archived-engine (complement :archived-engine)
                    :skip [(fn include-test-namespace? [test-ns-symbol & symbol-args]
                             ;; Returning false from this first predicate allows
                             ;; the test runner to completely skip loading a

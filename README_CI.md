@@ -164,6 +164,7 @@ the credentials:
 | Release notes, release, API ref publish | yes | **no** |
 | Slack alarms (`SLACK_WEBHOOK`) | on `dev`/`beta`/`master` | **no**, and the webhook is withheld |
 | Engine, bob and editor output | archived to S3 | GitHub Actions artifacts |
+| Editor tests that need an archived engine SDK (`^:archived-engine`) | yes | **no**, skipped with `DEFOLD_EDITOR_SKIP_ARCHIVED_ENGINE_TESTS` |
 
 Nothing in a contrib run reads a `${{ env.* }}` value in an `if:`. Workflow-level `env:` is
 evaluated once into the runner's global environment, and a `run:` step rewrites that same
