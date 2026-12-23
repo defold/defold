@@ -41,7 +41,8 @@
 (g/defnode LuaIndentViewNode
   (property diagnostics g/Any (default []))
   (property document-symbols g/Any (default []))
-  (property completion-trigger-characters g/Any (default #{})))
+  (property completion-trigger-characters g/Any (default #{}))
+  (property signature-help-trigger-characters g/Any (default #{})))
 
 (defn- language-server-root
   ^File []

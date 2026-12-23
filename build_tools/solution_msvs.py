@@ -221,6 +221,8 @@ def _extender_source_files(*repo_roots, platform_tag=None):
                 file_name = os.path.basename(path).lower()
                 if file_name not in generated_variant_names:
                     add_file(path)
+            for path in sorted(glob(join(extender_root, 'variants', '*.appmanifest.in'))):
+                add_file(path)
 
     return {
         folder: sorted(files, key=lambda path: path.lower())

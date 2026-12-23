@@ -43,29 +43,32 @@ generated files.
 
 ## Lua interface
 
-The module exposes only `recorder.start(options, callback)` and `recorder.stop()`.
+The video recording library exposes `recorder.start(options, callback)` and `recorder.stop()`.
 Lua and HTTP share one recording: a second start fails while capture or
 finalization is pending. No recording ID or capability check is required.
 Desktop debug engines return an error when the operating system or capture
-environment is unsupported. The `recorder` module is absent from release,
-headless, mobile and web builds, and when Exclude Record is enabled in the
-app manifest.
+environment is unsupported. Video recording is absent from release, headless, mobile
+and web builds and when Exclude Record is enabled. The independent screenshot module
+can also create the `recorder` table. Check `recorder and recorder.start` for video
+support. See the [screenshot module](../screenshot/README.md).
 
 ```lua
-local ok, err = recorder.start({
-    path = sys.get_save_file("my_game", "capture.mp4"),
-    fps = 30,
-    audio = false,
-}, function(self, event, result)
-    if event == recorder.EVENT_STARTED then
-        -- Capture is active; recorder.stop() can now be called.
-    elseif event == recorder.EVENT_STOPPED then
-        print("MP4 ready:", result.path)
-    elseif event == recorder.EVENT_ERROR then
-        print("Recording failed:", result.error)
-    end
-end)
-if not ok then print(err) end
+if recorder and recorder.start then
+    local ok, err = recorder.start({
+        path = sys.get_save_file("my_game", "capture.mp4"),
+        fps = 30,
+        audio = false,
+    }, function(self, event, result)
+        if event == recorder.EVENT_STARTED then
+            -- Capture is active; recorder.stop() can now be called.
+        elseif event == recorder.EVENT_STOPPED then
+            print("MP4 ready:", result.path)
+        elseif event == recorder.EVENT_ERROR then
+            print("Recording failed:", result.error)
+        end
+    end)
+    if not ok then print(err) end
+end
 ```
 
 `path` is required and must name a writable MP4 file in an existing directory.

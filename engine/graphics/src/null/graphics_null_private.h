@@ -38,6 +38,8 @@ namespace dmGraphics
     {
         Texture      m_Base;
         void*            m_Data;
+        uint32_t         m_UploadSize;
+        uint8_t          m_UploadMip;
         TextureSampler   m_Sampler;
         int32_t*         m_LastBoundUnit; // testing
         uint16_t         m_AllocatedMipMapMask; // Mips defined by full uploads, like OpenGL.

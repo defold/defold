@@ -32,7 +32,7 @@
 
 using Microsoft::WRL::ComPtr;
 
-namespace dmRecord
+namespace dmRecorder
 {
     static INIT_ONCE                                g_AudioApisOnce = INIT_ONCE_STATIC_INIT;
     static decltype(&::ActivateAudioInterfaceAsync) pActivateAudioInterfaceAsync;

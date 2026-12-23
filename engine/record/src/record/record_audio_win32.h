@@ -18,7 +18,7 @@
 #include <windows.h>
 #include <stdint.h>
 
-namespace dmRecord
+namespace dmRecorder
 {
     const uint32_t RECORD_AUDIO_RATE = 48000;
     const uint32_t RECORD_AUDIO_CHANNELS = 2;
