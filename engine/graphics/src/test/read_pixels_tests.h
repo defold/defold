@@ -511,6 +511,49 @@ static bool CheckActivePassReadback(dmGraphics::HContext context, bool msaa)
     return valid;
 }
 
+// The first array mip establishes the layer count. A matching base upload must preserve its pixels.
+static bool CheckArrayMipFirst(dmGraphics::HContext context, bool declare_layers)
+{
+    using namespace dmGraphics;
+    TextureCreationParams creation;
+    creation.m_Type = TEXTURE_TYPE_2D_ARRAY;
+    creation.m_Width = creation.m_Height = 2;
+    creation.m_MipMapCount = 2;
+    if (declare_layers)
+    {
+        creation.m_LayerCount = 3;
+    }
+    HTexture texture = NewTexture(context, creation);
+    const uint32_t mip[] = { 0xff000011, 0xff000022, 0xff0000ff };
+    const uint32_t base[3 * 2 * 2] = {};
+    TextureParams upload;
+    upload.m_LayerCount = 3;
+    ReadbackParams region;
+    region.m_MipMap = 1;
+    region.m_Slice = 2;
+    bool valid = true;
+    for (int level = 1; level >= 0; --level)
+    {
+        upload.m_MipMap = level;
+        upload.m_Width = upload.m_Height = 2 >> level;
+        upload.m_Data = level ? mip : base;
+        upload.m_DataSize = upload.m_Width * upload.m_Height * sizeof(uint32_t);
+        SetTexture(context, texture, upload);
+
+        const TextureInfo info = GetTextureInfo(context, texture);
+        uint32_t pixel = 0;
+        const Result result = ReadTexture(context, texture, region, &pixel, sizeof(pixel));
+        if (info.m_PageCount != 3 || GetTextureReadbackSize(info, region) != sizeof(pixel) || result != RESULT_OK || pixel != mip[2])
+        {
+            dmLogError("Array mip 1, slice 2 %s base upload (initial layer count %u) returned layer count %u, result %d and pixel %08x.",
+                       level ? "before" : "after", creation.m_LayerCount, info.m_PageCount, result, pixel);
+            valid = false;
+        }
+    }
+    DeleteTexture(context, texture);
+    return valid;
+}
+
 // Upload distinct rows, layers and mip levels so an incorrect subresource cannot match.
 static bool CheckReadbackSubresources(dmGraphics::HContext context, dmGraphics::TextureType type)
 {
@@ -648,6 +691,13 @@ static bool CheckReadPixelsTargets(dmGraphics::HContext context, dmGraphics::HRe
     }
     valid &= CheckTextureReadback(context);
     valid &= CheckFloatTargetReadback(context);
+    if ((family == ADAPTER_FAMILY_OPENGL || family == ADAPTER_FAMILY_OPENGLES ||
+         family == ADAPTER_FAMILY_WEBGPU || family == ADAPTER_FAMILY_VULKAN) &&
+        IsContextFeatureSupported(context, CONTEXT_FEATURE_TEXTURE_ARRAY))
+    {
+        valid &= CheckArrayMipFirst(context, false);
+        valid &= CheckArrayMipFirst(context, true);
+    }
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_2D_ARRAY);
     valid &= CheckReadbackSubresources(context, TEXTURE_TYPE_3D);

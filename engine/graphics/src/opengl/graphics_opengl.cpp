@@ -6172,15 +6172,15 @@ static void LogFrameBufferError(GLenum status)
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
-                if (type == GL_TEXTURE_2D_ARRAY)
-                {
-                    tex->m_Base.m_PageCount = params.m_LayerCount;
-                }
             }
 
             if (!params.m_MipMap || !tex->m_AllocatedMipMapMask)
             {
                 tex->m_Base.m_Format = upload.m_Format;
+                if (type == GL_TEXTURE_2D_ARRAY)
+                {
+                    tex->m_Base.m_PageCount = params.m_LayerCount;
+                }
             }
             tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap + 1));
             const uint32_t size = storage == upload.m_Format ? upload.m_DataSize : GetTextureFormatDataSize(storage, upload.m_Width, upload.m_Height);

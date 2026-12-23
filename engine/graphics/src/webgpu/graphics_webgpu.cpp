@@ -637,13 +637,13 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         texture->m_Base.m_Width  = params.m_Width;
         texture->m_Base.m_Height = params.m_Height;
         texture->m_Base.m_Depth  = texture_depth;
-        texture->m_Base.m_PageCount = texture_layer_count;
     }
 
     // A lower mip may be the first upload to allocate the texture.
     if (base_upload || !texture->m_Texture)
     {
-        texture->m_Base.m_Format = params.m_Format;
+        texture->m_Base.m_Format    = params.m_Format;
+        texture->m_Base.m_PageCount = texture_layer_count;
     }
     else if (texture->m_Format != upload_format)
     {
