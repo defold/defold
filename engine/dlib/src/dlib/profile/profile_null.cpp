@@ -178,6 +178,11 @@ ProfileIdx ProfileRegisterPropertyU32(const char* name, const char* desc, uint32
     return PROFILE_PROPERTY_INVALID_IDX;
 }
 
+ProfileIdx ProfileCreatePropertyU32(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx parentidx)
+{
+    return PROFILE_PROPERTY_INVALID_IDX;
+}
+
 ProfileIdx ProfileRegisterPropertyF32(const char* name, const char* desc, float value, uint32_t flags, ProfileIdx* (*parentfn)())
 {
     return PROFILE_PROPERTY_INVALID_IDX;

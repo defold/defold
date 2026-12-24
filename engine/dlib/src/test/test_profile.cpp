@@ -776,6 +776,16 @@ TEST(dmProfile, PropertyCreationOrder)
     DummyProfilerUnregister();
 }
 
+// A rejected dynamic memory property must not index the registry or consume a property slot.
+TEST(dmProfile, DynamicPropertyParent)
+{
+    ProfileIdx parent = ProfileRegisterPropertyGroup("MemoryTest", "Memory", 0);
+    ProfileIdx invalid = ProfileCreatePropertyU32("Unknown", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, parent + 1);
+    ASSERT_EQ((ProfileIdx)PROFILE_PROPERTY_INVALID_IDX, invalid);
+    ASSERT_EQ((ProfileIdx)PROFILE_PROPERTY_INVALID_IDX, ProfileCreatePropertyU32("Missing", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, invalid));
+    ASSERT_EQ(parent + 1, ProfileCreatePropertyU32("Tracked", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, parent));
+}
+
 TEST(dmProfile, DynamicScope)
 {
     const char* SCOPE_NAMES[] = {

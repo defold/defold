@@ -267,7 +267,12 @@ typedef void (*ProfilePropertyAddU64Fn)(void* ctx, ProfileIdx idx, uint64_t v);
 typedef void (*ProfilePropertyAddF64Fn)(void* ctx, ProfileIdx idx, double v);
 typedef void (*ProfilePropertyResetFn)(void* ctx, ProfileIdx idx);
 
+#if defined(DM_MEMORY_SCOPES)
+// Leave the existing property budget available when all memory scopes are registered.
+const uint32_t PROFILER_MAX_NUM_PROPERTIES = 256 + 512;
+#else
 const uint32_t PROFILER_MAX_NUM_PROPERTIES = 256;
+#endif
 
 /*# Structure for registering a profile listener
  * @struct
