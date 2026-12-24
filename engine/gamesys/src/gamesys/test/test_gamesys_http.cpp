@@ -15,6 +15,8 @@
 #include <test_script.h>
 #include <dlib/dstrings.h>
 #include <dlib/time.h>
+#include <dmsdk/dlib/http.h>
+#include <dmsdk/engine/engine_event.hpp>
 
 #include "test_gamesys.h"
 
@@ -35,6 +37,43 @@ static void SetHttpAddress(lua_State* L)
     dmSnPrintf(buf, sizeof(buf), "ADDRESS='http://%s:%d'\n", g_HttpAddress, g_HttpPort);
     dmScriptTest::RunString(L, buf);
 }
+
+// A reboot must stop HTTP submissions before the engine closes the connection pool.
+TEST_F(ComponentTest, HTTPStopsOnEngineDelete)
+{
+    HttpService* service = (HttpService*)ContextRegistryGet(m_ContextRegistry, HTTP_SERVICE_CONTEXT_NAME);
+    ASSERT_NE((HttpService*)0, service);
+    dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
+    dmExtension::BroadcastEvent(m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
+
+    HttpRequest*      request;
+    HttpRequestHandle handle;
+    ASSERT_EQ(HTTP_RESULT_OK, HttpNewRequest(&request));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(request, "http://127.0.0.1/"));
+    ASSERT_EQ(HTTP_RESULT_IO_ERROR, HttpPushRequest(service, request, &handle));
+    ASSERT_EQ(HTTP_REQUEST_HANDLE_INVALID, handle);
+    HttpDeleteRequest(request);
+}
+
+#if defined(DM_DISABLE_THREADS)
+// A pending Lua request must not post a response to a collection during teardown.
+TEST_F(ComponentTest, QueuedScriptRequestOnShutdown)
+{
+    SetHttpAddress(m_Scriptlibcontext.m_LuaState);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE(0, ::Spawn(m_Factory, m_Collection, "/http/http_request.goc", dmHashString64("/http_request")));
+
+    dmMessage::HSocket receiver = dmGameObject::GetMessageSocket(m_Collection);
+    ASSERT_FALSE(dmMessage::HasMessages(receiver));
+
+    dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
+    dmExtension::BroadcastEvent(m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT));
+
+    ASSERT_FALSE(dmMessage::HasMessages(receiver));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+#endif
 
 TEST_F(ComponentTest, HTTPRequest)
 {
@@ -63,7 +102,8 @@ TEST_F(ComponentTest, HTTPRequest)
     bool tests_done = false;
     while (dmTime::GetMonotonicTime() < stop_time && !tests_done)
     {
-    	ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT));
+        ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
         // check if tests are done
         lua_getglobal(L, "tests_done");

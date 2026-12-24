@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include <dmsdk/dlib/configfile.h>
+#include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/gameobject/script.h>
 
 #include <ddf/ddf.h>
@@ -31,6 +32,7 @@
 #include <dlib/http/http_internal.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <dlib/thread.h>
 #include <dlib/uri.h>
 
 #include <script/script.h>
@@ -218,14 +220,26 @@ namespace dmGameSystem
                 break;
 
             case HTTP_RESPONSE_EVENT_PROGRESS:
-                PostProgress(request, response);
+            {
+                if (!dmHttpService::IsStopping(g_Service))
+                {
+                    PostProgress(request, response);
+                }
+
                 break;
+            }
 
             case HTTP_RESPONSE_EVENT_COMPLETE:
-                PostResponse(request, response);
+            {
+                if (!dmHttpService::IsStopping(g_Service))
+                {
+                    PostResponse(request, response);
+                }
+
                 request->m_HttpRequest = 0;
                 DestroyScriptHttpRequest(request);
                 break;
+            }
         }
 
         return HTTP_CALLBACK_RESULT_CONTINUE;
@@ -604,6 +618,22 @@ namespace dmGameSystem
         return dmExtension::RESULT_OK;
     }
 
+    static dmExtension::Result ScriptHttpUpdate(dmExtension::Params*)
+    {
+        HttpUpdateServiceInternal(g_Service);
+        return dmExtension::RESULT_OK;
+    }
+
+    static void ScriptHttpOnEvent(dmExtension::Params*, dmhash_t id, const void* data, uint32_t size)
+    {
+        if (id == dmEngine::EVENT_STATE && data && size == sizeof(dmEngine::StateEvent) &&
+            ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
+        {
+            // Closing the connection pool wakes workers before AppFinalize runs.
+            HttpStopServiceInternal(g_Service);
+        }
+    }
+
     static dmExtension::Result ScriptHttpFinalize(dmExtension::Params* params)
     {
         (void)params;
@@ -627,8 +657,14 @@ namespace dmGameSystem
     {
         dmExtension::SetAppInitializeFn(extension, ScriptHttpAppInitialize);
         dmExtension::SetAppFinalizeFn(extension, ScriptHttpAppFinalize);
+        dmExtension::SetEventFn(extension, ScriptHttpOnEvent);
         dmExtension::SetInitializeFn(extension, ScriptHttpInitialize);
         dmExtension::SetFinalizeFn(extension, ScriptHttpFinalize);
+        if (!dmThread::PlatformHasThreadSupport())
+        {
+            dmExtension::SetUpdateFn(extension, ScriptHttpUpdate);
+        }
+
         return dmExtension::RESULT_OK;
     }
 

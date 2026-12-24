@@ -14,21 +14,20 @@
 
 #include <assert.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dlib/array.h>
 #include <dlib/atomic.h>
+#include <dlib/condition_variable.h>
 #include <dlib/dstrings.h>
-#include <dlib/thread.h>
-#include <dlib/time.h>
-#include <dlib/message.h>
 #include <dlib/http/http_cache.h>
 #include <dlib/http/http_client.h>
+#include <dlib/jobsystem.h>
 #include <dlib/log.h>
-#include <dlib/sys.h>
-#include <dlib/uri.h>
 #include <dlib/math.h>
+#include <dlib/time.h>
+#include <dlib/uri.h>
+#include <jc/ringbuffer.h>
 #include "http_internal.h"
 #include "http_private.h"
 #include "http_service.h"
@@ -53,33 +52,39 @@ struct HttpService
     HttpService();
     ~HttpService();
 
-    dmArray<dmHttpService::Worker*>       m_Workers;
-    dmThread::Thread                      m_Balancer;
-    dmMessage::HSocket                    m_Socket;
-    dmHttpCache::HCache                   m_HttpCache;
-    dmHttpService::ReportProgressCallback m_ReportProgressCallback;
-    dmMutex::HMutex                       m_RequestMutex;
-    HttpRequestSlot*                      m_RequestSlots;
-    int                                   m_LoadBalanceCount;
-    uint32_t                              m_RequestSlotCount;
-    uint32_t                              m_RequestSlotCapacity;
-    uint16_t                              m_NextRequestGeneration;
-    volatile bool                         m_Run;
+    HJobContext                             m_Jobs;
+    jc::RingBuffer<Job>                      m_PendingRequests;
+    dmHttpService::Worker*                  m_Workers;
+    uint32_t                                m_WorkerCount;
+    dmHttpCache::HCache                     m_HttpCache;
+    uint64_t                                m_NextCacheFlush;
+    dmHttpService::ReportProgressCallback   m_ReportProgressCallback;
+    dmMutex::HMutex                         m_RequestMutex;
+    dmConditionVariable::HConditionVariable m_RequestsDone;
+    uint32_t                                m_RequestCount;
+    HttpRequestSlot*                        m_RequestSlots;
+    uint32_t                                m_RequestSlotCount;
+    uint32_t                                m_RequestSlotCapacity;
+    uint16_t                                m_NextRequestGeneration;
+    int32_atomic_t                          m_Stopping;
 };
 
 HttpService::HttpService()
 {
-    m_Balancer = 0;
-    m_Socket = 0;
+    m_Jobs = 0;
+    m_Workers = 0;
+    m_WorkerCount = 0;
     m_HttpCache = 0;
+    m_NextCacheFlush = 0;
     m_ReportProgressCallback = 0;
     m_RequestMutex = dmMutex::New();
+    m_RequestsDone = dmConditionVariable::New();
+    m_RequestCount = 0;
     m_RequestSlots = 0;
-    m_LoadBalanceCount = 0;
     m_RequestSlotCount = 0;
     m_RequestSlotCapacity = 0;
     m_NextRequestGeneration = 1;
-    m_Run = false;
+    m_Stopping = 0;
 }
 
 HttpService::~HttpService()
@@ -101,6 +106,11 @@ HttpService::~HttpService()
     m_RequestSlotCount = 0;
     m_RequestSlotCapacity = 0;
 
+    if (m_RequestsDone)
+    {
+        dmConditionVariable::Delete(m_RequestsDone);
+    }
+
     if (m_RequestMutex)
     {
         dmMutex::Delete(m_RequestMutex);
@@ -120,11 +130,7 @@ extern "C"
         *service = 0;
 
         dmHttpService::Params service_params;
-        service_params.m_ThreadCount = max_concurrent_requests == 0 ? 1 : max_concurrent_requests;
-        if (service_params.m_ThreadCount > 15)
-        {
-            service_params.m_ThreadCount = 15;
-        }
+        service_params.m_ThreadCount = dmMath::Clamp(max_concurrent_requests, 1U, 15U);
         service_params.m_HttpCache = (dmHttpCache::HCache)http_cache;
 
         *service = dmHttpService::New(&service_params);
@@ -141,6 +147,27 @@ extern "C"
         return HttpNewServiceWithCacheInternal(max_concurrent_requests, 0, service);
     }
 
+    void HttpUpdateServiceInternal(HttpService* service)
+    {
+        if (!JobSystemGetWorkerCount(service->m_Jobs))
+        {
+            Job job;
+            {
+                DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
+                if (service->m_PendingRequests.Empty())
+                {
+                    return;
+                }
+
+                job = service->m_PendingRequests.Pop();
+            }
+
+            // Native callers can submit from other threads even without job workers.
+            // Run I/O and callbacks after releasing the queue lock.
+            job.m_Process(service->m_Jobs, 0, job.m_Context, job.m_Data);
+        }
+    }
+
     void HttpDeleteServiceInternal(HttpService* service)
     {
         if (service)
@@ -152,39 +179,9 @@ extern "C"
 
 namespace dmHttpService
 {
-#define HTTP_SOCKET_NAME "@http"
-
-    // The stack size was increased from 0x10000 to 0x20000 due to
-    // a crash happening on older Android devices (< 4.3).
-    // (Reason: Our HTTP service threads call getaddrinfo() which
-    //  resulted in a writes outside the stack space inside libc.)
-    const uint32_t   THREAD_STACK_SIZE = 0x20000;
+    const uint64_t   CACHE_FLUSH_PERIOD = 5 * 1000000U;
     const uint32_t   DEFAULT_RESPONSE_BUFFER_SIZE = 64 * 1024;
     const uint32_t   DEFAULT_HEADER_BUFFER_SIZE = 16 * 1024;
-
-    static uintptr_t GetRequestMessageDescriptor()
-    {
-        static int request_message_descriptor;
-        return (uintptr_t)&request_message_descriptor;
-    }
-
-    static uintptr_t GetStopMessageDescriptor()
-    {
-        static int stop_message_descriptor;
-        return (uintptr_t)&stop_message_descriptor;
-    }
-
-    enum RequestMessageType
-    {
-        REQUEST_MESSAGE_TYPE_HTTP_REQUEST,
-        REQUEST_MESSAGE_TYPE_SERVICE_REQUEST,
-    };
-
-    struct RequestMessage
-    {
-        RequestMessageType m_Type;
-        void*              m_Request;
-    };
 
     struct RequestContext
     {
@@ -209,8 +206,6 @@ namespace dmHttpService
 
     struct Worker
     {
-        dmThread::Thread      m_Thread;
-        dmMessage::HSocket    m_Socket;
         dmHttpClient::HClient m_Client;
         dmURI::Parts          m_CurrentURL;
         dmURI::Parts          m_CurrentProxyURL;
@@ -224,8 +219,6 @@ namespace dmHttpService
         dmArray<char>         m_Response;
         dmArray<char>         m_Headers;
         const HttpService*    m_Service;
-        bool                  m_CacheFlusher;
-        volatile bool         m_Run;
         int                   m_Canceled;
         bool                  m_ReportProgress;
     };
@@ -566,14 +559,6 @@ namespace dmHttpService
             memset(&proxy_url, 0, sizeof(proxy_url));
         }
 
-        // Publish the request and its cancellation state together. Cancellation
-        // can arrive before the worker starts or while the request is active.
-        {
-            DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
-            worker->m_Request = request;
-            dmAtomicStore32(&worker->m_Canceled, request->m_HttpRequest ? dmAtomicGet32(&request->m_HttpRequest->m_CancelFlag) : 0);
-        }
-
         if (worker->m_Client == 0 ||
             !dmURI::Compare(&url, &worker->m_CurrentURL) ||
             !dmURI::Compare(&proxy_url, &worker->m_CurrentProxyURL))
@@ -675,9 +660,6 @@ namespace dmHttpService
             }
             SendResponse(request, 0, worker->m_Headers.Begin(), worker->m_Headers.Size(), worker->m_Response.Begin(), worker->m_Response.Size(), request->m_Url, worker->m_Filepath, worker->m_RangeStart, worker->m_RangeEnd, worker->m_DocumentSize, dmHttpClient::RESULT_SOCKET_ERROR);
         }
-
-        DM_MUTEX_SCOPED_LOCK(worker->m_Service->m_RequestMutex);
-        worker->m_Request = 0;
     }
 
     static void InitRequestContext(RequestContext* context, Request* request)
@@ -720,178 +702,166 @@ namespace dmHttpService
         context->m_UserData = request->m_UserData;
     }
 
-    void Dispatch(dmMessage::Message* message, void* user_ptr)
+    // Progress callbacks check this flag without taking the queue lock for each chunk.
+    bool IsStopping(HttpService* service)
     {
-        Worker* worker = (Worker*)user_ptr;
-        if (!worker->m_Run)
+        return dmAtomicLoadAcquire32(&service->m_Stopping) != 0;
+    }
+
+    // Claim a reusable client and publish its request under the same lock as CancelRequest.
+    static Worker* AcquireWorker(HttpService* service, RequestContext* request)
+    {
+        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
+        if (IsStopping(service) || (request->m_HttpRequest && dmAtomicGet32(&request->m_HttpRequest->m_CancelFlag)))
         {
-            return;
+            return 0;
         }
 
-        if (message->m_Descriptor == GetRequestMessageDescriptor())
+        for (uint32_t i = 0; i < service->m_WorkerCount; ++i)
         {
-            RequestMessage request_message;
-            memcpy(&request_message, &message->m_Data[0], sizeof(request_message));
-
-            if (request_message.m_Type == REQUEST_MESSAGE_TYPE_HTTP_REQUEST)
+            Worker* worker = &service->m_Workers[i];
+            if (!worker->m_Request)
             {
-                HttpRequest*   request = (HttpRequest*)request_message.m_Request;
-                RequestContext context;
-                InitRequestContext(&context, request);
-                HandleRequest(worker, &context);
+                worker->m_Request = request;
+                dmAtomicStore32(&worker->m_Canceled, 0);
+                return worker;
             }
-            else if (request_message.m_Type == REQUEST_MESSAGE_TYPE_SERVICE_REQUEST)
+        }
+
+        assert(false); // There is one client per worker or one for the calling thread.
+        return 0;
+    }
+
+    static void ProcessRequest(HttpService* service, RequestContext* request)
+    {
+        Worker* worker = AcquireWorker(service, request);
+        if (worker)
+        {
+            HandleRequest(worker, request);
+        }
+        else
+        {
+            SendResponse(request, 0, 0, 0, 0, 0, request->m_Url, 0, 0, 0, 0, dmHttpClient::RESULT_INVAL);
+        }
+
+        Request* service_request = request->m_ServiceRequest;
+        if (service_request && service_request->m_DestroyCallback)
+        {
+            service_request->m_DestroyCallback(service_request, service_request->m_UserData);
+        }
+
+        bool flush = false;
+        {
+            DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
+            if (worker)
             {
-                Request*       request = (Request*)request_message.m_Request;
-                RequestContext context;
-                InitRequestContext(&context, request);
-                HandleRequest(worker, &context);
-                if (request->m_DestroyCallback)
+                worker->m_Request = 0;
+            }
+
+            if (service->m_HttpCache && !IsStopping(service))
+            {
+                uint64_t now = dmTime::GetMonotonicTime();
+                if (now >= service->m_NextCacheFlush)
                 {
-                    request->m_DestroyCallback(request, request->m_UserData);
+                    service->m_NextCacheFlush = now + CACHE_FLUSH_PERIOD;
+                    flush = true;
                 }
             }
-        }
-        else if (message->m_Descriptor == GetStopMessageDescriptor())
-        {
-            worker->m_Run = false;
-        }
-        else
-        {
-            const dmMessage::URL* sender = &message->m_Sender;
-            const char*           socket_name = dmMessage::GetSocketName(sender->m_Socket);
-            const char*           path_name = dmHashReverseSafe64(sender->m_Path);
-            const char*           fragment_name = dmHashReverseSafe64(sender->m_Fragment);
 
-            dmLogError("Unknown HTTP service message sent to socket '%s' from %s:%s#%s.",
-                       HTTP_SOCKET_NAME,
-                       socket_name,
-                       path_name,
-                       fragment_name);
-        }
-    }
-
-    void LoadBalance(dmMessage::Message* message, void* user_ptr)
-    {
-        HttpService* service = (HttpService*)user_ptr;
-        if (message->m_Descriptor == GetStopMessageDescriptor())
-        {
-            service->m_Run = false;
-        }
-        else
-        {
-            dmMessage::URL r = message->m_Receiver;
-            r.m_Socket = service->m_Workers[service->m_LoadBalanceCount % service->m_Workers.Size()]->m_Socket;
-            dmMessage::Post(&message->m_Sender,
-                            &r,
-                            message->m_Id,
-                            message->m_UserData1,
-                            message->m_UserData2,
-                            message->m_Descriptor,
-                            message->m_Data,
-                            message->m_DataSize,
-                            0);
-            service->m_LoadBalanceCount++;
-        }
-    }
-
-    static void Loop(void* arg)
-    {
-        Worker*  worker = (Worker*)arg;
-
-        uint64_t flush_period = 5 * 1000000U;
-        uint64_t next_flush = dmTime::GetMonotonicTime() + flush_period;
-        while (worker->m_Run)
-        {
-            dmMessage::DispatchBlocking(worker->m_Socket, &Dispatch, worker);
-            if (!worker->m_Run)
-                break;
-
-            if (worker->m_CacheFlusher && dmTime::GetMonotonicTime() > next_flush)
+            --service->m_RequestCount;
+            if (!service->m_RequestCount && IsStopping(service))
             {
-                dmHttpCache::Flush(worker->m_Service->m_HttpCache);
-                next_flush = dmTime::GetMonotonicTime() + flush_period;
+                dmConditionVariable::Signal(service->m_RequestsDone);
             }
         }
+        if (flush)
+        {
+            dmHttpCache::Flush(service->m_HttpCache);
+        }
     }
 
-    static void LoadBalancer(void* arg)
+    static int32_t ProcessHttpRequest(HJobContext, HJob, void* context, void* data)
     {
-        HttpService* service = (HttpService*)arg;
-        while (service->m_Run)
-        {
-            dmMessage::DispatchBlocking(service->m_Socket, &LoadBalance, service);
-        }
+        RequestContext request;
+        InitRequestContext(&request, (HttpRequest*)data);
+        ProcessRequest((HttpService*)context, &request);
+        return 0;
+    }
+
+    static int32_t ProcessServiceRequest(HJobContext, HJob, void* context, void* data)
+    {
+        RequestContext request;
+        InitRequestContext(&request, (Request*)data);
+        ProcessRequest((HttpService*)context, &request);
+        return 0;
     }
 
     HHttpService New(const Params* params)
     {
         HttpService* service = new HttpService;
-        if (!service || !service->m_RequestMutex)
+        if (!service || !service->m_RequestMutex || !service->m_RequestsDone)
         {
             delete service;
             return 0;
         }
 
         service->m_HttpCache = params->m_HttpCache;
+        service->m_NextCacheFlush = dmTime::GetMonotonicTime() + CACHE_FLUSH_PERIOD;
+        service->m_ReportProgressCallback = params->m_ReportProgressCallback;
 
-        int threadcount = params->m_ThreadCount;
+        // Blocking transfers must not occupy the engine's shared job workers.
+        JobSystemCreateParams jobs = {};
+        jobs.m_ThreadNamePrefix = "http";
+        jobs.m_ThreadCount = params->m_ThreadCount ? params->m_ThreadCount : 1;
 #if defined(__NX__)
-        if (threadcount > 2)
-            threadcount = 2;
+        jobs.m_ThreadCount = dmMath::Min((uint32_t)jobs.m_ThreadCount, 2U);
 #endif
-
-        service->m_Run = true;
-        dmMessage::NewSocket(HTTP_SOCKET_NAME, &service->m_Socket);
-        service->m_Workers.SetCapacity(threadcount);
-        for (uint32_t i = 0; i < threadcount; ++i)
+        service->m_Jobs = JobSystemCreate(&jobs);
+        if (!service->m_Jobs)
         {
-            Worker* worker = new Worker();
-            char    tmp[128];
-            dmSnPrintf(tmp, sizeof(tmp), "@__http_worker_%d", i);
-            dmMessage::NewSocket(tmp, &worker->m_Socket);
-            worker->m_Client = 0;
-            memset(&worker->m_CurrentURL, 0, sizeof(worker->m_CurrentURL));
-            memset(&worker->m_CurrentProxyURL, 0, sizeof(worker->m_CurrentProxyURL));
-            worker->m_Request = 0;
-            worker->m_Status = 0;
-            worker->m_Service = service;
-            worker->m_CacheFlusher = i == 0 && worker->m_Service->m_HttpCache != 0;
-            worker->m_Run = true;
-            dmAtomicStore32(&worker->m_Canceled, 0);
-            worker->m_ReportProgress = false;
-            worker->m_BytesReceived = 0;
-            service->m_Workers.Push(worker);
-
-            dmThread::Thread t = dmThread::New(&Loop, THREAD_STACK_SIZE, worker, "http");
-            worker->m_Thread = t;
+            delete service;
+            return 0;
         }
 
-        dmThread::Thread t = dmThread::New(&LoadBalancer, THREAD_STACK_SIZE, service, "http_balance");
-        service->m_Balancer = t;
-
-        service->m_ReportProgressCallback = params->m_ReportProgressCallback;
+        service->m_WorkerCount = dmMath::Max(JobSystemGetWorkerCount(service->m_Jobs), 1U);
+        service->m_Workers = new Worker[service->m_WorkerCount]();
+        for (uint32_t i = 0; i < service->m_WorkerCount; ++i)
+        {
+            service->m_Workers[i].m_Service = service;
+        }
 
         return service;
     }
 
-    dmMessage::HSocket GetSocket(HHttpService http_service)
+    // Called with m_RequestMutex held. HTTP callbacks run in the job itself,
+    // so threaded services need no main-thread completion dispatch.
+    static HttpResult QueueRequest(HttpService* service, FJobProcess process, void* request)
     {
-        return http_service->m_Socket;
-    }
-
-    static HttpResult PostRequest(HHttpService http_service, const RequestMessage* request_message)
-    {
-        dmMessage::URL receiver;
-        dmMessage::ResetURL(&receiver);
-        receiver.m_Socket = http_service->m_Socket;
-
-        dmMessage::Result post_result = dmMessage::Post(0, &receiver, (dmhash_t)GetRequestMessageDescriptor(), 0, 0, GetRequestMessageDescriptor(), request_message, sizeof(*request_message), 0);
-        if (post_result != dmMessage::RESULT_OK)
+        if (IsStopping(service))
         {
             return HTTP_RESULT_IO_ERROR;
         }
 
+        Job job = { process, 0, service, request };
+        if (JobSystemGetWorkerCount(service->m_Jobs))
+        {
+            HJob handle = JobSystemCreateJob(service->m_Jobs, &job);
+            if (!handle || JobSystemPushJob(service->m_Jobs, handle) != JOBSYSTEM_RESULT_OK)
+            {
+                return HTTP_RESULT_IO_ERROR;
+            }
+        }
+        else
+        {
+            if (service->m_PendingRequests.Full())
+            {
+                service->m_PendingRequests.OffsetCapacity(16);
+            }
+
+            service->m_PendingRequests.Push(job);
+        }
+
+        ++service->m_RequestCount;
         return HTTP_RESULT_OK;
     }
 
@@ -929,6 +899,7 @@ namespace dmHttpService
         return generation;
     }
 
+    // Called with m_RequestMutex held through submission to the job queue.
     static HttpResult RegisterRequest(HHttpService service, HttpRequest* request, HttpRequestHandle* request_handle)
     {
         if (!service || !request || !request_handle || !service->m_RequestMutex)
@@ -937,8 +908,6 @@ namespace dmHttpService
         }
 
         *request_handle = HTTP_REQUEST_HANDLE_INVALID;
-
-        DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
 
         uint16_t generation = NextRequestGeneration(service);
 
@@ -1029,9 +998,9 @@ namespace dmHttpService
         }
 
         dmAtomicStore32(&request->m_CancelFlag, 1);
-        for (uint32_t i = 0; i < http_service->m_Workers.Size(); ++i)
+        for (uint32_t i = 0; i < http_service->m_WorkerCount; ++i)
         {
-            dmHttpService::Worker* worker = http_service->m_Workers[i];
+            Worker* worker = &http_service->m_Workers[i];
             if (worker->m_Request && worker->m_Request->m_HttpRequest == request)
             {
                 dmAtomicStore32(&worker->m_Canceled, 1);
@@ -1048,10 +1017,8 @@ namespace dmHttpService
             return HTTP_RESULT_INVAL;
         }
 
-        RequestMessage request_message;
-        request_message.m_Type = REQUEST_MESSAGE_TYPE_SERVICE_REQUEST;
-        request_message.m_Request = request;
-        return PostRequest(http_service, &request_message);
+        DM_MUTEX_SCOPED_LOCK(http_service->m_RequestMutex);
+        return QueueRequest(http_service, ProcessServiceRequest, request);
     }
 
     HttpResult PushRequest(HHttpService http_service, HttpRequest* request, HttpRequestHandle* request_handle)
@@ -1066,6 +1033,7 @@ namespace dmHttpService
             return HTTP_RESULT_INVAL;
         }
 
+        DM_MUTEX_SCOPED_LOCK(http_service->m_RequestMutex);
         HttpResult result = RegisterRequest(http_service, request, request_handle);
         if (result != HTTP_RESULT_OK)
         {
@@ -1075,20 +1043,16 @@ namespace dmHttpService
         request->m_Service = http_service;
         request->m_State = HTTP_REQUEST_STATE_QUEUED;
 
-        RequestMessage request_message;
-        request_message.m_Type = REQUEST_MESSAGE_TYPE_HTTP_REQUEST;
-        request_message.m_Request = request;
-        HttpResult post_result = PostRequest(http_service, &request_message);
-        if (post_result != HTTP_RESULT_OK)
+        result = QueueRequest(http_service, ProcessHttpRequest, request);
+        if (result != HTTP_RESULT_OK)
         {
             request->m_Service = 0;
             request->m_State = HTTP_REQUEST_STATE_CREATED;
             UnregisterRequest(request);
             *request_handle = HTTP_REQUEST_HANDLE_INVALID;
-            return post_result;
         }
 
-        return HTTP_RESULT_OK;
+        return result;
     }
 
     HttpResult CancelRequest(HHttpService http_service, HttpRequestHandle request_handle)
@@ -1117,47 +1081,60 @@ namespace dmHttpService
 
     void Delete(HHttpService http_service)
     {
-        dmMessage::URL url;
-        dmMessage::ResetURL(&url);
-        url.m_Socket = http_service->m_Socket;
-        dmMessage::Post(0, &url, 0, 0, 0, GetStopMessageDescriptor(), 0, 0, 0);
-
-        // Stop the balancer first, so we don't accept any new requests
-        dmThread::Join(http_service->m_Balancer);
-
-        // Cancel them all first, as opposed to one-by-one
-        for (uint32_t i = 0; i < http_service->m_Workers.Size(); ++i)
+        HttpStopServiceInternal(http_service);
+        bool threaded = JobSystemGetWorkerCount(http_service->m_Jobs) != 0;
         {
-            dmHttpService::Worker* worker = http_service->m_Workers[i];
-
-            url.m_Socket = worker->m_Socket;
-            dmMessage::Post(0, &url, 0, 0, 0, GetStopMessageDescriptor(), 0, 0, 0);
-
-            dmAtomicStore32(&worker->m_Canceled, 1);
+            DM_MUTEX_SCOPED_LOCK(http_service->m_RequestMutex);
+            // JobSystemDestroy discards queued jobs. Complete canceled requests first
+            // so their callbacks can release the caller's data.
+            while (threaded && http_service->m_RequestCount)
+            {
+                dmConditionVariable::Wait(http_service->m_RequestsDone, http_service->m_RequestMutex);
+            }
         }
 
-        for (uint32_t i = 0; i < http_service->m_Workers.Size(); ++i)
+        if (!threaded)
         {
-            dmHttpService::Worker* worker = http_service->m_Workers[i];
-
-            // DNS lookups using dmSocket::GetHostByName are using getaddrinfo which may block for an undefined
-            // amount of time. We do not wish to wait for the thread during shutdown
-            // We now use detach() on the thread on creation so that we don't have to wait for the thread
-            if (worker->m_Thread)
+            while (http_service->m_RequestCount)
             {
-                dmThread::Join(worker->m_Thread);
+                HttpUpdateServiceInternal(http_service);
             }
+        }
 
-            dmMessage::DeleteSocket(worker->m_Socket);
+        // GetHostByNameT detaches canceled lookups, so joining the HTTP workers
+        // does not wait for a stalled getaddrinfo call.
+        JobSystemDestroy(http_service->m_Jobs);
+        for (uint32_t i = 0; i < http_service->m_WorkerCount; ++i)
+        {
+            Worker* worker = &http_service->m_Workers[i];
             if (worker->m_Client)
             {
                 dmHttpClient::Delete(worker->m_Client);
             }
-            delete worker;
         }
 
-        dmMessage::DeleteSocket(http_service->m_Socket);
+        delete[] http_service->m_Workers;
         delete http_service;
     }
 
 } // namespace dmHttpService
+
+void HttpStopServiceInternal(HttpService* service)
+{
+    DM_MUTEX_SCOPED_LOCK(service->m_RequestMutex);
+    dmAtomicStoreRelease32(&service->m_Stopping, 1);
+    for (uint32_t i = 0; i < service->m_RequestSlotCount; ++i)
+    {
+        HttpRequest* request = service->m_RequestSlots[i].m_Request;
+        if (request)
+        {
+            // Client creation can be canceled before a worker has an HTTP client.
+            dmAtomicStore32(&request->m_CancelFlag, 1);
+        }
+    }
+
+    for (uint32_t i = 0; i < service->m_WorkerCount; ++i)
+    {
+        dmAtomicStore32(&service->m_Workers[i].m_Canceled, 1);
+    }
+}
