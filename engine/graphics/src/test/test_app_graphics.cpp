@@ -30,6 +30,11 @@
 #include "test_app_graphics.h"
 #include "read_pixels_tests.h"
 
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include "../opengl/graphics_opengl_defines.h"
+#include "../opengl/graphics_opengl_private.h"
+#endif
+
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
 #endif
@@ -251,6 +256,56 @@ struct ClearBackbufferTest : ITest
                                     1.0f, 0);
     }
 };
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// Repeated vec4 and mat4 writes must neither trigger a new upload nor cancel a pending one.
+struct OpenGLUniformBlockTest : ClearBackbufferTest
+{
+    void Initialize(EngineCtx* engine) override
+    {
+        // Block zero contains a vec4 array followed by a matrix.
+        const dmGraphics::HUniformLocation vectors = (uint64_t)1 << 32;
+        const dmGraphics::HUniformLocation matrix = vectors | (1 << 16);
+        const dmVMath::Vector4 values[] = { dmVMath::Vector4(0.0f), dmVMath::Vector4(1.0f) };
+        dmVMath::Matrix4 transform(0.0f);
+        transform.setElem(3, 3, 1.0f);
+
+        uint8_t storage[sizeof(values) + sizeof(transform)] = {};
+        GLint offsets[] = { 0, sizeof(values) };
+        dmGraphics::OpenGLScratchUniformBuffer block = {};
+        block.m_BlockMemory = storage;
+        block.m_BlockSize = sizeof(storage);
+        block.m_ActiveUniforms = DM_ARRAY_SIZE(offsets);
+        block.m_Offsets.Set(offsets, DM_ARRAY_SIZE(offsets), DM_ARRAY_SIZE(offsets), true);
+        dmGraphics::OpenGLProgram program = {};
+        program.m_UniformBuffers.Set(&block, 1, 1, true);
+
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::OpenGLContext* gl = (dmGraphics::OpenGLContext*)context;
+        dmGraphics::OpenGLProgram* previous = gl->m_CurrentProgram;
+        gl->m_CurrentProgram = &program;
+
+        dmGraphics::SetConstantV4(context, values, DM_ARRAY_SIZE(values), vectors);
+        EXPECT_TRUE(block.m_Dirty);
+        EXPECT_EQ(0, memcmp(storage, values, sizeof(values)));
+
+        block.m_Dirty = false;
+        dmGraphics::SetConstantV4(context, values, DM_ARRAY_SIZE(values), vectors);
+        EXPECT_FALSE(block.m_Dirty);
+
+        dmGraphics::SetConstantM4(context, &transform, 1, matrix);
+        EXPECT_TRUE(block.m_Dirty);
+        EXPECT_EQ(0, memcmp(storage + sizeof(values), &transform, sizeof(transform)));
+        dmGraphics::SetConstantV4(context, values, DM_ARRAY_SIZE(values), vectors);
+        EXPECT_TRUE(block.m_Dirty);
+
+        block.m_Dirty = false;
+        dmGraphics::SetConstantM4(context, &transform, 1, matrix);
+        EXPECT_FALSE(block.m_Dirty);
+        gl->m_CurrentProgram = previous;
+    }
+};
+#endif
 
 #if defined(DM_GRAPHICS_DAWN)
 #if defined(DM_PLATFORM_MACOS)
@@ -3191,6 +3246,14 @@ static void* EngineCreate(int argc, char** argv)
     else if (HasArgument("texture-resource-size"))
     {
         engine->m_Test = new VulkanTextureResourceSizeTest();
+    }
+    else
+#endif
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && HasArgument("uniform-block-constants"))
+    {
+        dmLogInfo("test_app_graphics: running OpenGLUniformBlockTest");
+        engine->m_Test = new OpenGLUniformBlockTest();
     }
     else
 #endif

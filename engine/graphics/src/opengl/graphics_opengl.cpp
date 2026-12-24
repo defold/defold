@@ -4712,6 +4712,19 @@ static void LogFrameBufferError(GLenum status)
         context->m_ViewportRect[3] = height;
     }
 
+    static inline void SetUniformBlockMember(OpenGLProgram* program, HUniformLocation location, const Vector4* data, size_t size)
+    {
+        uint32_t block_index = UNIFORM_LOCATION_GET_OP0(location);
+        uint32_t member_index = UNIFORM_LOCATION_GET_OP1(location);
+        OpenGLScratchUniformBuffer& ubo = program->m_UniformBuffers[block_index];
+        uint8_t* dst = ubo.m_BlockMemory + ubo.m_Offsets[member_index];
+        if (memcmp(dst, data, size) != 0)
+        {
+            memcpy(dst, data, size);
+            ubo.m_Dirty = true;
+        }
+    }
+
     static void OpenGLSetConstantV4(HContext _context, const Vector4* data, int count, HUniformLocation base_location)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -4719,13 +4732,7 @@ static void LogFrameBufferError(GLenum status)
 
         if (block_member)
         {
-            uint32_t block_index = UNIFORM_LOCATION_GET_OP0(base_location);
-            uint32_t member_index = UNIFORM_LOCATION_GET_OP1(base_location);
-            OpenGLScratchUniformBuffer& ubo = context->m_CurrentProgram->m_UniformBuffers[block_index];
-
-            uint8_t* data_ptr = ubo.m_BlockMemory + ubo.m_Offsets[member_index];
-            memcpy(data_ptr, data, sizeof(Vector4) * count);
-            ubo.m_Dirty = true;
+            SetUniformBlockMember(context->m_CurrentProgram, base_location, data, sizeof(Vector4) * count);
         }
         else
         {
@@ -4741,13 +4748,7 @@ static void LogFrameBufferError(GLenum status)
 
         if (block_member)
         {
-            uint32_t block_index = UNIFORM_LOCATION_GET_OP0(base_location);
-            uint32_t member_index = UNIFORM_LOCATION_GET_OP1(base_location);
-            OpenGLScratchUniformBuffer& ubo = context->m_CurrentProgram->m_UniformBuffers[block_index];
-
-            uint8_t* data_ptr = ubo.m_BlockMemory + ubo.m_Offsets[member_index];
-            memcpy(data_ptr, data, sizeof(Vector4) * count * 4);
-            ubo.m_Dirty = true;
+            SetUniformBlockMember(context->m_CurrentProgram, base_location, data, sizeof(Vector4) * count * 4);
         }
         else
         {
