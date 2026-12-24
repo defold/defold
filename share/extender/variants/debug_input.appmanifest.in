@@ -5,18 +5,16 @@ platforms:
         context:
             defines: ["DM_DEBUG"]
             symbols: ["EnginePlatform"]
-
+@EXTENDER_DEBUG_TARGET@
     osx:
         context:
-            defines: ["DM_MEMORY_SCOPES"]
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "ScreenshotService"]
             frameworks: ["CoreMedia"]
             linkFlags: ["-Wl,-weak_framework,ScreenCaptureKit"]
     win32:
         context:
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "ScreenshotService"]
             libs: ["dxgi", "dwmapi", "mfuuid"]
     linux:
         context:
-            defines: ["DM_MEMORY_SCOPES"]
-            symbols: ["EngineRecord"]
+            symbols: ["EngineRecord", "ScriptScreenshot", "ScreenshotService"]

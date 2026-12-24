@@ -36,8 +36,8 @@ namespace dmGraphics
         uint16_t       m_OriginalWidth;
         uint16_t       m_OriginalHeight;
         uint16_t       m_OriginalDepth;
+        uint16_t       m_PageCount;
         uint8_t        m_MipMapCount;
-        uint8_t        m_PageCount;
         uint8_t        m_UsageHintFlags;
         uint16_t       m_NumTextureIds;
         uint32_t       m_ResourceSize;
@@ -45,12 +45,36 @@ namespace dmGraphics
         int32_atomic_t m_DataState; // mip bits for upload pending; mutable so const Texture* can pass &m_DataState to atomics
     };
 
+    // Normalized and bounds-checked by graphics.cpp. A zero texture selects the window.
+    struct PixelReadback
+    {
+        ReadbackParams m_Params;
+        HTexture       m_Texture;
+        TextureFormat  m_Format;     // Requested CPU format
+        uint32_t       m_RowSize;
+        uint32_t       m_SliceCount;
+        uint8_t        m_FlipRows : 1;
+    };
+
+    // Physical layout of the GPU copy. Slices can have padding independent of row padding.
+    struct PixelReadbackLayout
+    {
+        uint64_t      m_SlicePitch;
+        uint64_t      m_BufferSize;
+        uint32_t      m_PixelSize;
+        uint32_t      m_RowPitch;
+        TextureFormat m_Format;
+    };
+
+    PixelReadbackLayout GetReadbackLayout(const PixelReadback& read, TextureFormat storage_format, uint32_t row_alignment, uint32_t slice_alignment);
+    void                CopyReadback(const PixelReadback& read, const PixelReadbackLayout& layout, const void* src, void* dst);
+
     struct Buffer
     {
         uint32_t m_Size;
     };
 
-    static inline uint32_t EstimateTextureResourceDataSize(const Texture* texture, uint32_t mip0_size, bool multiply_depth)
+    static inline uint32_t EstimateTextureResourceDataSize(const Texture* texture, TextureFormat storage_format, uint32_t mip0_size, bool multiply_depth)
     {
         uint32_t size_total = 0;
         uint32_t size       = mip0_size;
@@ -68,7 +92,7 @@ namespace dmGraphics
             {
                 uint16_t mip_width  = dmMath::Max((uint16_t) 1, GetMipmapSize(texture->m_Width, i));
                 uint16_t mip_height = dmMath::Max((uint16_t) 1, GetMipmapSize(texture->m_Height, i));
-                size_total         += dmMath::Max(1U, GetTextureFormatDataSize(texture->m_Format, mip_width, mip_height));
+                size_total         += dmMath::Max(1U, GetTextureFormatDataSize(storage_format, mip_width, mip_height));
             }
         }
         else
@@ -92,13 +116,24 @@ namespace dmGraphics
         return size_total;
     }
 
-    static inline void SetTextureResourceSize(Texture* texture, uint32_t backend_texture_size, uint32_t mip0_size = 0, bool multiply_depth = false)
+    static inline void SetTextureResourceSize(Texture* texture, uint32_t backend_texture_size, TextureFormat storage_format, uint32_t mip0_size, bool multiply_depth)
     {
         if (mip0_size != 0 || texture->m_Mip0ResourceSize == 0)
         {
             texture->m_Mip0ResourceSize = mip0_size;
         }
-        texture->m_ResourceSize = EstimateTextureResourceDataSize(texture, mip0_size, multiply_depth) + backend_texture_size;
+
+        texture->m_ResourceSize = EstimateTextureResourceDataSize(texture, storage_format, mip0_size, multiply_depth) + backend_texture_size;
+    }
+
+    static inline void SetTextureResourceSize(Texture* texture, uint32_t backend_texture_size, uint32_t mip0_size, bool multiply_depth)
+    {
+        SetTextureResourceSize(texture, backend_texture_size, texture->m_Format, mip0_size, multiply_depth);
+    }
+
+    static inline void SetTextureResourceSize(Texture* texture, uint32_t backend_texture_size)
+    {
+        SetTextureResourceSize(texture, backend_texture_size, texture->m_Format, 0, false);
     }
 
     static inline void SetTextureResourceSizeExact(Texture* texture, uint32_t backend_texture_size, uint32_t data_size)
@@ -123,10 +158,18 @@ namespace dmGraphics
         uint32_t      m_SampleCount;
         TextureType   m_TextureType;
         uint16_t      m_Id;
+        uint8_t       m_BufferTypes;
         uint8_t       m_ColorAttachmentCount;
         uint8_t       m_IsBound;
         CubeMapFace   m_CubeMapFace;
     };
+
+    // A resolve texture must persist after the multisample attachment is discarded.
+    static inline TextureCreationParams GetResolveTextureCreationParams(TextureCreationParams params)
+    {
+        params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_MEMORYLESS;
+        return params;
+    }
 
     static inline uint32_t GetDefaultSampleCount(uint32_t sample_count)
     {
@@ -135,10 +178,6 @@ namespace dmGraphics
 
     uint32_t GetClosestSupportedSampleCount(uint32_t requested_sample_count, uint32_t supported_sample_counts);
     uint32_t ConformRenderTargetSampleCount(uint32_t requested_sample_count, uint32_t supported_sample_counts, const char* adapter_name);
-
-    // Convert tightly packed RGBA8 pixels in place to the BGRA8 layout used by ReadPixels.
-    // The caller owns buffer, which must contain at least pixel_count * 4 bytes.
-    void SwizzleRGBAToBGRA(void* buffer, uint32_t pixel_count);
 
     const static uint8_t DM_RENDERTARGET_BACKBUFFER_ID = 0;
     const static uint8_t MAX_VERTEX_BUFFERS            = 3;
@@ -302,15 +341,17 @@ namespace dmGraphics
         dmMutex::HMutex                    m_AssetHandleContainerMutex;
         uint64_t                           m_TextureFormatSupport;
         uint64_t                           m_ProgramVersion;
+        HRenderTarget                      m_BoundRenderTarget;
         TextureFilter                      m_DefaultTextureMinFilter;
         TextureFilter                      m_DefaultTextureMagFilter;
         uint32_t                           m_ContextFeatureSupport;
         uint32_t                           m_Width;
         uint32_t                           m_Height;
+        uint32_t                           m_AcquiredBackbufferWidth;
+        uint32_t                           m_AcquiredBackbufferHeight;
         uint32_t                           m_VerifyGraphicsCalls       : 1;
         uint32_t                           m_PrintDeviceInfo           : 1;
         uint32_t                           m_DisableDepthStencil       : 1;
-        uint32_t                           m_OffscreenTargetBound      : 1;
         uint32_t                           m_DepthStencilWarningIssued : 1;
     };
 
@@ -458,9 +499,7 @@ namespace dmGraphics
         uint32_t m_ByteSize;
     };
 
-    uint32_t                   GetTextureFormatBitsPerPixel(TextureFormat format); // Gets the bits per pixel from uncompressed formats
     bool                       GetTextureFormatCompressedBlockSize(TextureFormat format, TextureFormatCompressedBlockSize* out);
-    uint32_t                   GetTextureFormatDataSize(TextureFormat format, uint32_t width, uint32_t height); // Size of one image slice, compressed or not
     uint64_t                   EstimateTextureStorageSize(TextureFormat format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers, uint32_t mips, uint32_t samples);
     uint32_t                   GetGraphicsTypeDataSize(Type type);
     void                       InstallAdapterVendor();

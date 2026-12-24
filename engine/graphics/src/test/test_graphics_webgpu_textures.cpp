@@ -692,7 +692,7 @@ static void ReadNativePixels(WebGPUTextureLayoutTest* fixture, WGPUCommandEncode
     wgpuQueueSubmit(fixture->m_Context->m_Queue, 1, &command);
     wgpuCommandBufferRelease(command);
 
-    WebGPUReadback readback = {};
+    WebGPUReadbackState readback = {};
     WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     callback.mode = WGPUCallbackMode_WaitAnyOnly;
     callback.callback = WebGPUReadbackMapped;
@@ -762,6 +762,7 @@ static void InitializeNativeDevice(WebGPUTextureLayoutTest* fixture)
     wait.future = wgpuAdapterRequestDevice(fixture->m_Adapter, &device_desc, device_callback);
     ASSERT_EQ(WGPUWaitStatus_Success, wgpuInstanceWaitAny(fixture->m_Instance, 1, &wait, UINT64_MAX));
     ASSERT_NE((WGPUDevice)0, context->m_Device);
+    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(context->m_Device, &context->m_DeviceLimits));
 
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(fixture->m_Textures); ++i)
     {
@@ -1051,6 +1052,126 @@ TEST_F(WebGPUTextureLayoutTest, GraphicsMemoryTracksStorage)
     AssertNoNativeValidationErrors(this);
 }
 
+static dmGraphics::PixelReadback SinglePixelReadback(dmGraphics::HTexture texture)
+{
+    dmGraphics::PixelReadback read = {};
+    read.m_Texture = texture;
+    read.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+    read.m_Params.m_Width = read.m_Params.m_Height = 1;
+    read.m_RowSize = 4;
+    read.m_SliceCount = 1;
+    return read;
+}
+
+// Reject an oversized padded row before it can invalidate the pending clear.
+TEST_F(WebGPUTextureLayoutTest, ReadbackRespectsStagingBufferLimit)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    const WGPURenderPassEncoder pass = m_Context->m_CurrentRenderPass.m_Encoder;
+    ASSERT_NE((WGPURenderPassEncoder)0, pass);
+    const dmGraphics::PixelReadback read = SinglePixelReadback(m_Target.m_TextureColor[0]);
+    uint8_t pixel[4] = {};
+    // Four output bytes still require a 256-byte staging row.
+    m_Context->m_DeviceLimits.maxBufferSize = 255;
+    ASSERT_EQ(dmGraphics::RESULT_NOT_SUPPORTED, WebGPUReadbackPixels(context, read, pixel));
+    ASSERT_EQ(pass, m_Context->m_CurrentRenderPass.m_Encoder);
+
+    m_Context->m_DeviceLimits.maxBufferSize = 256;
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, read, pixel));
+    const uint8_t expected[] = { 16, 32, 64, 255 };
+    ASSERT_EQ(0, memcmp(expected, pixel, sizeof(expected)));
+    AssertNoNativeValidationErrors(this);
+}
+
+// A readback splits the native pass. Only switching targets should repeat the load clear.
+TEST_F(WebGPUTextureLayoutTest, RebindAfterReadbackPreservesColor)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    dmGraphics::RenderTargetCreationParams params;
+    params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+    params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+    params.m_ColorBufferLoadOps[0] = dmGraphics::ATTACHMENT_OP_CLEAR;
+    params.m_ColorBufferStoreOps[0] = dmGraphics::ATTACHMENT_OP_STORE;
+    params.m_ColorBufferClearValue[0][1] = params.m_ColorBufferClearValue[0][3] = 1.0f;
+    dmGraphics::HRenderTarget target = WebGPUNewRenderTarget(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((dmGraphics::HRenderTarget)0, target);
+    const dmGraphics::RenderTargetBindingParams binding = {};
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUClear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 255, 255, 1.0f, 0);
+    const dmGraphics::PixelReadback color = SinglePixelReadback(m_Context->m_CurrentRenderTarget->m_TextureColor[0]);
+    uint8_t pixel[4];
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, SinglePixelReadback(m_Target.m_TextureColor[0]), pixel));
+
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUBeginRenderPass(m_Context, 0, 0, 0, 0);
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, color, pixel));
+    const uint8_t blue[] = { 0, 0, 255, 255 };
+    ASSERT_EQ(0, memcmp(blue, pixel, sizeof(blue)));
+
+    WebGPUSetRenderTarget(context, 0, binding);
+    WebGPUSetRenderTarget(context, target, binding);
+    WebGPUBeginRenderPass(m_Context, 0, 0, 0, 0);
+    ASSERT_EQ(dmGraphics::RESULT_OK, WebGPUReadbackPixels(context, color, pixel));
+    const uint8_t green[] = { 0, 255, 0, 255 };
+    ASSERT_EQ(0, memcmp(green, pixel, sizeof(green)));
+    WebGPUDeleteRenderTarget(context, target);
+    AssertNoNativeValidationErrors(this);
+}
+
+// Bypass shared metadata validation to verify that a copy crossing the native
+// mip depth or array boundary is rejected before it can end the active pass.
+TEST_F(WebGPUTextureLayoutTest, RejectsOutOfBoundsReadbackSlices)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
+    const WGPURenderPassEncoder pass = m_Context->m_CurrentRenderPass.m_Encoder;
+    ASSERT_NE((WGPURenderPassEncoder)0, pass);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const bool volume = i == 0;
+        dmGraphics::WebGPUTexture& texture = m_Textures[2 + i];
+        texture.m_Base.m_Type = volume ? dmGraphics::TEXTURE_TYPE_3D : dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        texture.m_Base.m_Width = 4;
+        texture.m_Base.m_Height = 1;
+        texture.m_Base.m_MipMapCount = 2;
+        ASSERT_TRUE(WebGPURealizeTexture(&texture, WGPUTextureFormat_RGBA8Unorm, 4, 1, WGPUTextureUsage_CopyDst));
+
+        dmGraphics::PixelReadback read = {};
+        read.m_Texture = dmGraphics::StoreAssetInContainer(context->m_AssetHandleContainer, &texture, dmGraphics::ASSET_TYPE_TEXTURE);
+        read.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        read.m_Params.m_Width = read.m_Params.m_Height = 1;
+        read.m_Params.m_MipMap = 1;
+        read.m_Params.m_Z = volume ? 1 : 0;
+        read.m_Params.m_Slice = volume ? 0 : 3;
+        read.m_Params.m_Depth = volume ? 2 : 1;
+        read.m_Params.m_LayerCount = volume ? 1 : 2;
+        read.m_RowSize = 4;
+        read.m_SliceCount = 2;
+        uint8_t pixels[8];
+        ASSERT_EQ(dmGraphics::RESULT_INVALID_ARGUMENT, WebGPUReadbackPixels(context, read, pixels));
+        ASSERT_EQ(pass, m_Context->m_CurrentRenderPass.m_Encoder);
+    }
+
+    AssertNoNativeValidationErrors(this);
+}
+
 // Sample both kinds of depth attachment through sampler2D while a second texture still interpolates color.
 TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
 {
@@ -1060,7 +1181,6 @@ TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
         SKIP();
     }
 
-    ASSERT_EQ(WGPUStatus_Success, wgpuDeviceGetLimits(m_Context->m_Device, &m_Context->m_DeviceLimits));
     dmGraphics::HContext context = BeginNativeBackbuffer(this, 1, 1);
     m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[0].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
     m_Program.m_BaseProgram.m_ShaderMeta.m_Textures[1].m_StageFlags = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
