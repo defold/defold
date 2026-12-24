@@ -50,6 +50,7 @@ namespace dmGraphics
     // Null-adapter frame counters and borrowed main color0/depth storage.
     uint32_t                      TestGetBeginFrameCount(HContext context);
     uint32_t                      TestGetFlipCount(HContext context);
+    uint32_t                      TestGetVertexDeclarationEnableCount(HContext context);
     // Count live null-adapter handles to check cleanup after failed resource creation.
     uint32_t                      TestGetAssetCount(HContext context);
     const void*                   TestGetMainFrameBufferData(HContext context, BufferType type);

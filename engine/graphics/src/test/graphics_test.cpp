@@ -94,6 +94,11 @@ namespace dmGraphics
         return ((NullContext*)context)->m_FlipCount;
     }
 
+    uint32_t TestGetVertexDeclarationEnableCount(HContext context)
+    {
+        return ((NullContext*)context)->m_VertexDeclarationEnableCount;
+    }
+
     uint32_t TestGetAssetCount(HContext context)
     {
         uint32_t count = 0;
