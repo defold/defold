@@ -357,10 +357,12 @@ TEST_F(InputTest, Keyboard)
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
 
-static bool ApplyMouseInput(void* user_data, dmInput::HBinding binding, const dmInput::BindingPackets& packets)
+static bool ApplyMouseInput(void* user_data, dmInput::HBinding binding, dmInput::BindingPackets& packets)
 {
-    dmHID::SetPacketMousePosition(packets.m_Mouse, 17, 32);
-    dmHID::SetPacketMouseButton(packets.m_Mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    packets.m_Click.m_Phase = dmInput::MouseClick::PRESS;
+    packets.m_Click.m_Button = dmHID::MOUSE_BUTTON_LEFT;
+    packets.m_Click.m_X = 17;
+    packets.m_Click.m_Y = 32;
 
     dmHID::MousePacket raw;
     EXPECT_TRUE(dmHID::GetMousePacket((dmHID::HMouse)user_data, &raw));
@@ -376,24 +378,55 @@ static void MouseInputApplied(void* user_data, dmInput::HBinding binding)
     dmInput::SetPendingInput(binding->m_Context, 0);
 }
 
-// An injected click affects the binding copy only, even while the provider is running.
+// An injected left click must leave raw HID and simultaneous right-button and wheel actions at the native position.
 TEST_F(InputTest, BindingPacketIsolation)
 {
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "MOUSE_CLICK" },
+        { dmInputDDF::MOUSE_BUTTON_MIDDLE, "MOUSE_CLICK" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "MOUSE_RIGHT" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "WHEEL" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
     dmInput::HBinding binding = dmInput::NewBinding(m_Context);
-    dmInput::SetBinding(binding, m_TestDDF);
+    dmInput::SetBinding(binding, &ddf);
     dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 35, 48);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
     dmHID::SetMousePosition(mouse, 40, 50);
     dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_RIGHT, true);
+    dmHID::SetMouseWheel(mouse, 1);
     dmHID::Update(m_HidContext);
 
     dmInput::InputProvider provider = { mouse, ApplyMouseInput, MouseInputApplied };
     dmInput::SetPendingInput(m_Context, &provider);
     dmInput::UpdateBinding(binding, m_DT);
-    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_RIGHT")));
-    EXPECT_EQ(17.0f, dmInput::GetAction(binding, dmHashString64("MOUSE_CLICK"))->m_X);
+    const dmInput::Action* click = dmInput::GetAction(binding, dmHashString64("MOUSE_CLICK"));
+    const dmInput::Action* right = dmInput::GetAction(binding, dmHashString64("MOUSE_RIGHT"));
+    const dmInput::Action* wheel = dmInput::GetAction(binding, dmHashString64("WHEEL"));
+    EXPECT_EQ(17, click->m_X);
+    EXPECT_EQ(32, click->m_Y);
+    EXPECT_EQ(-18, click->m_DX);
+    EXPECT_EQ(-16, click->m_DY);
+    EXPECT_TRUE(right->m_Pressed);
+    EXPECT_EQ(40, right->m_X);
+    EXPECT_EQ(50, right->m_Y);
+    EXPECT_EQ(5, right->m_DX);
+    EXPECT_EQ(2, right->m_DY);
+    EXPECT_TRUE(wheel->m_Pressed);
+    EXPECT_EQ(40, wheel->m_X);
+    EXPECT_EQ(50, wheel->m_Y);
+    EXPECT_EQ(5, wheel->m_DX);
+    EXPECT_EQ(2, wheel->m_DY);
     dmInput::UpdateBinding(binding, m_DT);
     EXPECT_TRUE(dmInput::Released(binding, dmHashString64("MOUSE_CLICK")));
-    EXPECT_EQ(40.0f, dmInput::GetAction(binding, dmHashString64("MOUSE_RIGHT"))->m_X);
+    EXPECT_TRUE(wheel->m_Released);
+    EXPECT_EQ(40, right->m_X);
+    EXPECT_EQ(0, right->m_DX);
+    EXPECT_EQ(0, right->m_DY);
     dmInput::DeleteBinding(binding);
 }
 

@@ -1032,14 +1032,13 @@ namespace dmInput
         return false;
     }
 
-    void SetPreviousMousePosition(HBinding binding, int32_t x, int32_t y)
+    static void SetMousePosition(Action* action, int32_t x, int32_t y, int32_t dx, int32_t dy)
     {
-        if (binding->m_MouseBinding)
-        {
-            dmHID::MousePacket& previous = binding->m_MouseBinding->m_PreviousPacket;
-            previous.m_PositionX = x;
-            previous.m_PositionY = y;
-        }
+        action->m_X = x;
+        action->m_Y = y;
+        action->m_DX = dx;
+        action->m_DY = dy;
+        action->m_PositionSet = 1;
     }
 
     static void CollectInputActions(HBinding binding, const WindowMetrics* window_metrics);
@@ -1072,11 +1071,8 @@ namespace dmInput
             packets.m_Text = &text_binding->m_TextPacket;
         }
 
-        if (mouse_binding && dmHID::GetMousePacket(mouse_binding->m_Mouse, &mouse_binding->m_Packet))
-        {
-            packets.m_Mouse = &mouse_binding->m_Packet;
-        }
-
+        dmHID::MousePacket mouse_packet;
+        bool has_mouse = mouse_binding && dmHID::GetMousePacket(mouse_binding->m_Mouse, &mouse_packet);
         const InputProvider* provider = binding->m_Context->m_PendingInput;
         bool applied = provider && provider->m_Apply(provider->m_UserData, binding, packets);
 
@@ -1154,14 +1150,24 @@ namespace dmInput
                 }
             }
         }
-        if (packets.m_Mouse)
+        if (has_mouse)
         {
-            dmHID::MousePacket* packet = packets.m_Mouse;
+            dmHID::MousePacket* packet = &mouse_packet;
             dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
+            const MouseClick& click = packets.m_Click;
+            bool has_click = click.m_Phase != MouseClick::NONE;
+            int32_t physical_dx = packet->m_PositionX - prev_packet->m_PositionX;
+            int32_t physical_dy = packet->m_PositionY - prev_packet->m_PositionY;
+            // A click releases where it pressed, even if the physical mouse moved.
+            int32_t move_x = has_click ? click.m_X : packet->m_PositionX;
+            int32_t move_y = has_click ? click.m_Y : packet->m_PositionY;
+            int32_t move_dx = click.m_Phase == MouseClick::RELEASE ? 0 : move_x - mouse_binding->m_LastMoveX;
+            int32_t move_dy = click.m_Phase == MouseClick::RELEASE ? 0 : move_y - mouse_binding->m_LastMoveY;
             const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
             for (uint32_t i = 0; i < triggers.Size(); ++i)
             {
                 const MouseTrigger& trigger = triggers[i];
+                bool click_button = false;
                 float v = 0.0f;
                 dmHID::InputSource source = dmHID::INPUT_SOURCE_MOUSE;
                 switch (trigger.m_Input)
@@ -1179,8 +1185,10 @@ namespace dmInput
                     default:
                     {
                         dmHID::MouseButton button = MOUSE_BUTTON_MAP[trigger.m_Input];
-                        v = dmHID::GetMouseButton(packet, button) ? 1.0f : 0.0f;
-                        if (button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
+                        click_button = has_click && button == click.m_Button;
+                        bool injected_press = click_button && click.m_Phase == MouseClick::PRESS;
+                        v = (injected_press || dmHID::GetMouseButton(packet, button)) ? 1.0f : 0.0f;
+                        if (!injected_press && button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
                         {
                             source = dmHID::INPUT_SOURCE_TOUCH;
                         }
@@ -1203,11 +1211,17 @@ namespace dmInput
                     {
                         action->m_Value = v;
                     }
-                    action->m_X = packet->m_PositionX;
-                    action->m_Y = packet->m_PositionY;
-                    action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
-                    action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
-                    action->m_PositionSet = 1;
+
+                    // Several triggers can share an action. An inactive button
+                    // must not replace the coordinates of the active one.
+                    if (click_button && (click.m_Phase == MouseClick::PRESS || action->m_Value == 0.0f))
+                    {
+                        SetMousePosition(action, move_x, move_y, move_dx, move_dy);
+                    }
+                    else if (!action->m_PositionSet || v != 0.0f)
+                    {
+                        SetMousePosition(action, packet->m_PositionX, packet->m_PositionY, physical_dx, physical_dy);
+                    }
                     UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
                 }
 
@@ -1216,17 +1230,20 @@ namespace dmInput
             Action* action = binding->m_Actions.Get(0);
             if (action != 0x0)
             {
-                action->m_X = packet->m_PositionX;
-                action->m_Y = packet->m_PositionY;
-                action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
-                action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
-                action->m_PositionSet = 1;
+                SetMousePosition(action, move_x, move_y, move_dx, move_dy);
                 if (action->m_DX != 0 || action->m_DY != 0)
                 {
-                    action->m_Source = packet->m_PositionFromTouch ? dmHID::INPUT_SOURCE_TOUCH : dmHID::INPUT_SOURCE_MOUSE;
+                    action->m_Source = !has_click && packet->m_PositionFromTouch ? dmHID::INPUT_SOURCE_TOUCH : dmHID::INPUT_SOURCE_MOUSE;
                 }
             }
 
+            // Button and wheel deltas advance every update. Physical movement
+            // waits until the first update that isn't delivering a click.
+            if (!has_click)
+            {
+                mouse_binding->m_LastMoveX = packet->m_PositionX;
+                mouse_binding->m_LastMoveY = packet->m_PositionY;
+            }
             *prev_packet = *packet;
         }
 

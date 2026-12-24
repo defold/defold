@@ -341,44 +341,27 @@ namespace dmHID
             return false;
     }
 
-    void SetPacketMouseButton(MousePacket* packet, MouseButton button, bool value)
-    {
-        if (button == MOUSE_BUTTON_LEFT)
-        {
-            packet->m_LeftButtonFromTouch = 0;
-        }
-
-        uint32_t mask = 1u << (button % 32);
-        if (value)
-        {
-            packet->m_Buttons[button / 32] |= mask;
-        }
-        else
-        {
-            packet->m_Buttons[button / 32] &= ~mask;
-        }
-    }
-
     void SetMouseButton(HMouse mouse, MouseButton button, bool value)
     {
-        if (mouse)
+        if (mouse != 0x0)
         {
-            SetPacketMouseButton(&mouse->m_Packet, button, value);
+            if (button == MOUSE_BUTTON_LEFT)
+                mouse->m_Packet.m_LeftButtonFromTouch = 0;
+            if (value)
+                mouse->m_Packet.m_Buttons[button / 32] |= (1 << (button % 32));
+            else
+                mouse->m_Packet.m_Buttons[button / 32] &= ~(1 << (button % 32));
         }
-    }
-
-    void SetPacketMousePosition(MousePacket* packet, int32_t x, int32_t y)
-    {
-        packet->m_PositionX = x;
-        packet->m_PositionY = y;
-        packet->m_PositionFromTouch = 0;
     }
 
     void SetMousePosition(HMouse mouse, int32_t x, int32_t y)
     {
-        if (mouse)
+        if (mouse != 0x0)
         {
-            SetPacketMousePosition(&mouse->m_Packet, x, y);
+            MousePacket& packet = mouse->m_Packet;
+            packet.m_PositionX = x;
+            packet.m_PositionY = y;
+            packet.m_PositionFromTouch = 0;
         }
     }
 

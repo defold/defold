@@ -146,13 +146,29 @@ namespace dmInput
         uint32_t m_PhysicalHeight;
     };
 
-    // Copies owned by the active binding. A missing binding or disconnected
-    // device leaves its packet null. Pointers are valid only during Apply.
+    // A click supplies a position for just one button and the movement action.
+    struct MouseClick
+    {
+        enum Phase
+        {
+            NONE,
+            PRESS,
+            RELEASE
+        };
+
+        Phase              m_Phase;
+        dmHID::MouseButton m_Button;
+        int32_t            m_X;
+        int32_t            m_Y;
+    };
+
+    // Keyboard and text packets are binding-owned copies, null when unavailable.
+    // The provider may supply one click without changing the physical mouse packet.
     struct BindingPackets
     {
         dmHID::KeyboardPacket* m_Keyboard;
-        dmHID::MousePacket*    m_Mouse;
         dmHID::TextPacket*     m_Text;
+        MouseClick             m_Click;
     };
 
     // Apply may augment the packets before resolving actions. If it returns
@@ -160,7 +176,7 @@ namespace dmInput
     struct InputProvider
     {
         void* m_UserData;
-        bool  (*m_Apply)(void* user_data, HBinding binding, const BindingPackets& packets);
+        bool  (*m_Apply)(void* user_data, HBinding binding, BindingPackets& packets);
         void  (*m_OnApplied)(void* user_data, HBinding binding);
     };
 
@@ -195,9 +211,6 @@ namespace dmInput
 
     // Test the active binding for a literal or marked text trigger.
     bool HasTextTrigger(HBinding binding, dmInputDDF::Text input);
-
-    // Set the origin for the next mouse delta without changing the current actions.
-    void SetPreviousMousePosition(HBinding binding, int32_t x, int32_t y);
 
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf);
 
