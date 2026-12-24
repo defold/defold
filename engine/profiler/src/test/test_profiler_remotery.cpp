@@ -275,8 +275,8 @@ TEST_F(ProfilerRemoteryLifecycleTest, MemoryProperties)
     rmt_Settings()->snapshot_callback = CaptureMemory;
     rmt_Settings()->snapshot_context = &snapshot;
     ProfileIdx lua = ProfileCreatePropertyU32("rmtp_Lua", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, current);
-    ProfilePropertySetU32(current, 4096);
-    ProfilePropertySetU32(lua, 128);
+    const ProfilePropertyU32 properties[] = { { current, 4096 }, { lua, 128 } };
+    ProfilePropertySetU32Batch(properties, 2);
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
     ASSERT_EQ(4096u, snapshot.m_Current);
     ASSERT_EQ(128u, snapshot.m_Lua);

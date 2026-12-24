@@ -92,6 +92,10 @@ void ProfilePropertySetU32(ProfileIdx idx, uint32_t v)
     (void)v;
 }
 
+void ProfilePropertySetU32Batch(const ProfilePropertyU32*, uint32_t)
+{
+}
+
 void ProfilePropertySetF32(ProfileIdx idx, float v)
 {
     (void)idx;
@@ -204,6 +208,10 @@ ProfileIdx ProfileRegisterPropertyF64(const char* name, const char* desc, double
 }
 
 void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
+{
+}
+
+void ProfileRegisterProfiler(const char*, ProfileListener*, ProfilePropertySetU32BatchFn)
 {
 }
 

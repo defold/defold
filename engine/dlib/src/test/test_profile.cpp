@@ -786,6 +786,62 @@ TEST(dmProfile, DynamicPropertyParent)
     ASSERT_EQ(parent + 1, ProfileCreatePropertyU32("Tracked", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, parent));
 }
 
+static uint32_t g_BatchCalls;
+static uint32_t g_BatchSize;
+static uint32_t g_ScalarCalls;
+
+static void CountBatch(void*, const ProfilePropertyU32*, uint32_t count)
+{
+    ++g_BatchCalls;
+    g_BatchSize = count;
+}
+
+static void UnregisterOnFirstProperty(void*, ProfileIdx, uint32_t)
+{
+    ++g_ScalarCalls;
+    ProfileUnregisterProfiler("Self");
+    ProfileUnregisterProfiler("Next");
+}
+
+// A batch must reach each active listener once, even when a callback removes itself and the next listener.
+TEST(dmProfile, PropertyBatch)
+{
+    g_BatchCalls = g_BatchSize = g_ScalarCalls = 0;
+    ProfileListener batch = {};
+    batch.m_Create = CreateFirstScopeListener;
+    ProfileListener disabled = {};
+    disabled.m_Create = FailToCreateProfiler;
+    ProfileListener next = batch;
+    ProfileListener self = {};
+    self.m_Create = CreateSecondScopeListener;
+    self.m_PropertySetU32 = UnregisterOnFirstProperty;
+    const ProfilePropertyU32 properties[] = { { *prop_TestU32_p, 1 }, { *prop_FrameCounter_p, 2 }, { *prop_TestU32_p, 3 } };
+
+    ProfileRegisterProfiler("Batch", &batch, CountBatch);
+    ProfilePropertySetU32Batch(properties, 3);
+    ProfileInitialize();
+    DummyProfilerRegister();
+    ProfileRegisterProfiler("Disabled", &disabled, CountBatch);
+    ProfileRegisterProfiler("Next", &next, CountBatch);
+    ProfileRegisterProfiler("Self", &self);
+    ProfilePropertySetU32Batch(0, 0);
+    ProfilePropertySetU32Batch(properties, 3);
+    ProfilerDummyContext* ctx = DummyProfilerGetContext();
+    uint32_t value = ctx->m_Properties[*prop_TestU32_p].m_Value.m_U32;
+    uint32_t counter = ctx->m_Properties[*prop_FrameCounter_p].m_Value.m_U32;
+    ProfileFinalize();
+    ProfilePropertySetU32Batch(properties, 3);
+    ProfileUnregisterProfiler("Disabled");
+    DummyProfilerUnregister();
+    ProfileUnregisterProfiler("Batch");
+
+    ASSERT_EQ(1U, g_BatchCalls);
+    ASSERT_EQ(3U, g_BatchSize);
+    ASSERT_EQ(1U, g_ScalarCalls);
+    ASSERT_EQ(3U, value);
+    ASSERT_EQ(2U, counter);
+}
+
 TEST(dmProfile, DynamicScope)
 {
     const char* SCOPE_NAMES[] = {
