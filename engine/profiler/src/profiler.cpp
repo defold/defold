@@ -94,8 +94,17 @@ static dmHashTable64<int>               g_ProfilerThreadSortOrder;
 static bool                             g_ProfilerDumpNextFrame = false;
 
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+static void AddFrameProperty(dmArray<ProfilePropertyU32>& batch, ProfileIdx idx, uint32_t value)
+{
+    if (idx != PROFILE_PROPERTY_INVALID_IDX)
+    {
+        ProfilePropertyU32 property = { idx, value };
+        batch.Push(property);
+    }
+}
+
 #if defined(DM_MEMORY_SCOPES)
-static void UpdateTrackedMemory()
+static void UpdateTrackedMemory(dmArray<ProfilePropertyU32>& batch)
 {
     using namespace dmMemProfile;
     static_assert(PROFILER_MAX_NUM_PROPERTIES >= 256 + MAX_SCOPES, "Insufficient profiler slots for memory scopes");
@@ -129,17 +138,15 @@ static void UpdateTrackedMemory()
         bytes += live_bytes[i];
         // All properties share a finite budget. The total and HTTP snapshot
         // still include scopes that did not fit in the property tree.
-        if (scopes[i] != PROFILE_PROPERTY_INVALID_IDX)
-        {
-            ProfilePropertySetU32(scopes[i], (uint32_t)(live_bytes[i] / 1024));
-        }
+        AddFrameProperty(batch, scopes[i], (uint32_t)(live_bytes[i] / 1024));
     }
-    DM_PROPERTY_SET_U32(rmtp_Tracked, (uint32_t)(bytes / 1024));
+
+    AddFrameProperty(batch, *rmtp_Tracked_p, (uint32_t)(bytes / 1024));
 }
 
 #endif
 
-static void UpdateGraphicsMemory()
+static void UpdateGraphicsMemory(dmArray<ProfilePropertyU32>& batch)
 {
     dmGraphics::MemoryStats stats;
     g_HasGraphicsMemory = dmGraphics::GetMemoryStats(&stats, 0, 0);
@@ -161,19 +168,21 @@ static void UpdateGraphicsMemory()
         registered = true;
     }
 
-    DM_PROPERTY_SET_U32(rmtp_GraphicsEstimated, (uint32_t)(stats.GetTotalBytes() / 1024));
+    AddFrameProperty(batch, *rmtp_GraphicsEstimated_p, (uint32_t)(stats.GetTotalBytes() / 1024));
     for (uint32_t i = 0; i < dmGraphics::MEMORY_TYPE_COUNT; ++i)
     {
-        if (properties[i] != PROFILE_PROPERTY_INVALID_IDX)
-        {
-            ProfilePropertySetU32(properties[i], (uint32_t)(stats.m_Bytes[i] / 1024));
-        }
+        AddFrameProperty(batch, properties[i], (uint32_t)(stats.m_Bytes[i] / 1024));
     }
 }
 
 // Sample once for all property listeners, independently of the in-game overlay.
-void UpdateMemoryProperties(lua_State* L)
+void UpdateFrameProperties(lua_State* L)
 {
+    // CPU, Current, Peak, Graphics and Tracked, plus the graphics breakdown and heap rows (including Lua).
+    ProfilePropertyU32 storage[5 + dmGraphics::MEMORY_TYPE_COUNT + dmMemProfile::MAX_SCOPES];
+    dmArray<ProfilePropertyU32> batch(storage, 0, DM_ARRAY_SIZE(storage));
+    AddFrameProperty(batch, *rmtp_CpuUsage_p, (uint32_t)(dmProfilerExt::GetCpuUsage() * 100.0));
+
     uint64_t memory_usage = g_TrackDetailedMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
     uint32_t current_kb = (uint32_t)(memory_usage / 1024);
     if (current_kb > g_PeakMemoryKb)
@@ -181,23 +190,26 @@ void UpdateMemoryProperties(lua_State* L)
         g_PeakMemoryKb = current_kb;
     }
 
-    DM_PROPERTY_SET_U32(rmtp_Current, current_kb);
-    DM_PROPERTY_SET_U32(rmtp_Peak, g_PeakMemoryKb);
+    AddFrameProperty(batch, *rmtp_Current_p, current_kb);
+    AddFrameProperty(batch, *rmtp_Peak_p, g_PeakMemoryKb);
 
     if (g_TrackDetailedMemory)
     {
-        UpdateGraphicsMemory();
-#if defined(DM_MEMORY_SCOPES)
-        if (dmMemProfile::AreScopesEnabled())
-        {
-            UpdateTrackedMemory(); // Includes the combined Lua heaps.
-            return;
-        }
-
-#endif
+        UpdateGraphicsMemory(batch);
     }
 
-    DM_PROPERTY_SET_U32(rmtp_Lua, L ? dmScript::GetLuaGCCount(L) : 0);
+#if defined(DM_MEMORY_SCOPES)
+    if (g_TrackDetailedMemory && dmMemProfile::AreScopesEnabled())
+    {
+        UpdateTrackedMemory(batch); // Includes the combined Lua heaps.
+    }
+    else
+#endif
+    {
+        AddFrameProperty(batch, *rmtp_Lua_p, L ? dmScript::GetLuaGCCount(L) : 0);
+    }
+
+    ProfilePropertySetU32Batch(batch.Begin(), batch.Size());
 }
 
 #endif
@@ -1271,8 +1283,7 @@ static dmExtension::Result UpdateProfiler(dmExtension::Params* params)
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
     if (dLib::IsDebugMode())
     {
-        DM_PROPERTY_SET_U32(rmtp_CpuUsage, dmProfilerExt::GetCpuUsage() * 100.0);
-        UpdateMemoryProperties(params->m_L);
+        UpdateFrameProperties(params->m_L);
     }
 
 #else

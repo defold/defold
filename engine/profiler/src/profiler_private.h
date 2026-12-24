@@ -23,7 +23,7 @@
 namespace dmProfiler
 {
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
-    void UpdateMemoryProperties(lua_State* L);
+    void UpdateFrameProperties(lua_State* L);
 #endif
 
     // Opaque pointer to a sample
