@@ -259,10 +259,12 @@ struct ClearBackbufferTest : ITest
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
 // Repeated vec4 and mat4 writes must neither trigger a new upload nor cancel a pending one.
-struct OpenGLUniformBlockTest : ClearBackbufferTest
+struct OpenGLUniformBlockTest : ITest
 {
-    void Initialize(EngineCtx* engine) override
+    void Execute(EngineCtx* engine) override
     {
+        engine->m_Running = 0;
+
         // Block zero contains a vec4 array followed by a matrix.
         const dmGraphics::HUniformLocation vectors = (uint64_t)1 << 32;
         const dmGraphics::HUniformLocation matrix = vectors | (1 << 16);

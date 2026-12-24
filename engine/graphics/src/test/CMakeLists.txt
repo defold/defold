@@ -496,6 +496,26 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
         # LeakSanitizer's exit check, which runs after vkDestroyInstance.
         list(APPEND _graphics_test_command "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
       endif()
+      # Keep focused GPU targets available even when the automatic suite skips them.
+      set(_graphics_run_native_tests OFF)
+      if(NOT WITH_MSAN AND (NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$"))
+        set(_graphics_run_native_tests ON)
+      endif()
+      if("opengl" IN_LIST _graphics_available AND NOT CMAKE_CROSSCOMPILING)
+        foreach(_case IN ITEMS uniform-block-constants uniform-buffer-bindings)
+          string(REPLACE "-" "_" _name "${_case}")
+          set(_graphics_gl_command ${_graphics_test_command}
+            "$<TARGET_FILE:test_app_graphics>" opengl "${_case}")
+          add_custom_target(run_test_graphics_${_name}
+            COMMAND ${_graphics_runner} ${_graphics_gl_command}
+            DEPENDS test_app_graphics ${_graphics_run_options}
+            COMMENT "Testing OpenGL ${_case}")
+          if(_graphics_run_native_tests)
+            defold_add_to_run_tests(run_test_graphics_${_name} RUN_GROUP graphics SEQUENTIAL_NAME graphics_${_name}
+              COMMAND ${_graphics_gl_command} DEPENDS test_app_graphics)
+          endif()
+        endforeach()
+      endif()
       if("vulkan" IN_LIST _graphics_available AND NOT CMAKE_CROSSCOMPILING)
         set(_graphics_subdata_command ${_graphics_test_command}
           "$<TARGET_FILE:test_app_graphics>" vulkan ssbo-subdata)
@@ -515,8 +535,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
           COMMAND ${_graphics_runner} ${_graphics_texture_size_command}
           DEPENDS test_app_graphics ${_graphics_run_options}
           COMMENT "Testing full Vulkan texture allocation accounting")
-        # Match the hosted GPU-test policy; the manual target remains available.
-        if(NOT WITH_MSAN AND (NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$"))
+        if(_graphics_run_native_tests)
           defold_register_sequential_test_command(graphics_storage_buffer_subdata
             COMMAND ${_graphics_subdata_command} DEPENDS test_app_graphics)
           defold_register_sequential_test_command(graphics_texture_upload_pool
