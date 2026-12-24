@@ -26,6 +26,9 @@ namespace dmInput
 {
     typedef ::dmInputContext Context;
 
+    // Maps an input binding token (e.g. KEY_ENTER) to its platform HID key.
+    bool FindKey(const char* name, dmHID::Key* key);
+
     // TODO: Make proper subtypes, to keep the combinations apart, and struct small
     struct Action
     {
@@ -167,6 +170,12 @@ namespace dmInput
     HBinding NewBinding(HContext context);
     void SetBinding(HBinding binding, dmInputDDF::InputBinding* ddf);
     void DeleteBinding(HBinding binding);
+
+    // Test the active binding for a literal or marked text trigger.
+    bool HasTextTrigger(HBinding binding, dmInputDDF::Text input);
+
+    // Set the origin for the next mouse delta without changing the current actions.
+    void SetPreviousMousePosition(HBinding binding, int32_t x, int32_t y);
 
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf);
 

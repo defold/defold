@@ -315,6 +315,7 @@ if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$")
 endif()
 
 defold_add_library(engine STATIC
+  "${ENGINE_SRC_DIR}/engine_service_input.cpp"
   ${ENGINE_COMMON_SOURCES}
   "${ENGINE_SRC_DIR}/physics_debug_render.cpp"
   $<TARGET_OBJECTS:engine_ddf_generated>
@@ -343,7 +344,7 @@ add_dependencies(engine
   crashext_sdk_headers
   datastore_sdk_headers
   liveupdate_sdk_headers)
-defold_target_link_libraries(engine "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES})
+defold_target_link_libraries(engine "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES} input platform_service)
 
 defold_add_library(engine_release STATIC ${ENGINE_COMMON_SOURCES} $<TARGET_OBJECTS:engine_ddf_generated>)
 target_include_directories(engine_release PUBLIC

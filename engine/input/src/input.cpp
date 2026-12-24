@@ -43,6 +43,22 @@ namespace dmInput
     void InitMouseButtonMap();
     bool g_Init = false;
 
+    bool FindKey(const char* name, dmHID::Key* key)
+    {
+        const dmDDF::EnumDescriptor& keys = dmInputDDF_Key_DESCRIPTOR;
+        for (uint32_t i = 0; i < keys.m_EnumValueCount; ++i)
+        {
+            const dmDDF::EnumValueDescriptor& entry = keys.m_EnumValues[i];
+            if (entry.m_Value < dmInputDDF::MAX_KEY_COUNT && strcmp(name, entry.m_Name) == 0)
+            {
+                *key = KEY_MAP[entry.m_Value];
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     HContext NewContext(const NewContextParams& params)
     {
         if (!g_Init)
@@ -983,6 +999,35 @@ namespace dmInput
                     action->m_RepeatTimer += context->m_RepeatInterval;
                 }
             }
+        }
+    }
+
+    bool HasTextTrigger(HBinding binding, dmInputDDF::Text input)
+    {
+        if (!binding->m_TextBinding)
+        {
+            return false;
+        }
+
+        const dmArray<TextTrigger>& triggers = binding->m_TextBinding->m_Triggers;
+        for (uint32_t i = 0; i < triggers.Size(); ++i)
+        {
+            if (triggers[i].m_Input == input)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    void SetPreviousMousePosition(HBinding binding, int32_t x, int32_t y)
+    {
+        if (binding->m_MouseBinding)
+        {
+            dmHID::MousePacket& previous = binding->m_MouseBinding->m_PreviousPacket;
+            previous.m_PositionX = x;
+            previous.m_PositionY = y;
         }
     }
 
