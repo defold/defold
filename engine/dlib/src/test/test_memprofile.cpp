@@ -73,12 +73,15 @@ TEST(dmMemProfile, NestedScopes)
     void* d = malloc(48);
     g_dont_optimize = d;
     GetScopeStats(live);
+    uint64_t live_bytes[MAX_SCOPES];
+    uint32_t live_count = GetScopeLiveBytes(live_bytes);
     free(a);
     free(b);
     free(c);
     free(d);
     GetScopeStats(after);
 
+    ASSERT_EQ(count, live_count);
     ASSERT_EQ(2U, live[graphics].m_LiveCount - before[graphics].m_LiveCount);
     ASSERT_EQ(3U, live[graphics].m_TotalCount - before[graphics].m_TotalCount);
     ASSERT_GE(live[graphics].m_LiveBytes - before[graphics].m_LiveBytes, 1152U);
@@ -86,6 +89,7 @@ TEST(dmMemProfile, NestedScopes)
     ASSERT_EQ(1U, live[0].m_LiveCount - before[0].m_LiveCount);
     for (uint32_t i = 0; i < count; ++i)
     {
+        ASSERT_EQ(live[i].m_LiveBytes, live_bytes[i]);
         ASSERT_EQ(before[i].m_LiveBytes, after[i].m_LiveBytes);
         ASSERT_EQ(before[i].m_LiveCount, after[i].m_LiveCount);
         ASSERT_GE(after[i].m_PeakBytes, live[i].m_LiveBytes);
@@ -264,6 +268,24 @@ TEST(dmMemProfile, InvalidScopeNames)
     ASSERT_EQ(0U, MemoryScopeRegister(UINT16_MAX, "Child"));
     ASSERT_EQ(0U, RegisterScope(0, 0));
     ASSERT_STREQ("Unscoped", GetScopeLabel(0));
+}
+
+// A rejected root must populate the cache even when both handles are zero.
+TEST(dmMemProfile, CachedUnscopedRoot)
+{
+    using namespace dmMemProfile;
+    int32_atomic_t cache = 0;
+    {
+        ScopedTag tag("Unscoped", &cache);
+        ASSERT_EQ(0U, MemoryScopeGetCurrent());
+    }
+    ASSERT_NE(0, dmAtomicLoadAcquire32(&cache));
+    {
+        DM_MEMORY_SCOPE("Parent");
+        ScopedTag tag("Unscoped", &cache);
+        ASSERT_STREQ("Parent/Unscoped", GetScopeName(MemoryScopeGetCurrent()));
+    }
+    ASSERT_EQ(0U, MemoryScopeGetCurrent());
 }
 
 // Growing the address table must neither lose existing owners nor charge its storage to their scope.

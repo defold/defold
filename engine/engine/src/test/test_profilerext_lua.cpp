@@ -569,7 +569,8 @@ TEST_F(ProfilerExtLuaTest, MemorySummaryWithoutScopes)
     for (uint32_t i = 0; i < 2; ++i)
     {
         HProfile frame = ProfileFrameBegin();
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0, 0));
+        // Standalone tests have no Android app for the platform profiler update.
+        dmProfiler::UpdateMemoryProperties(m_L);
         ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
         peak = summary.m_Current > peak ? summary.m_Current : peak;
         ASSERT_EQ(peak, summary.m_Peak);

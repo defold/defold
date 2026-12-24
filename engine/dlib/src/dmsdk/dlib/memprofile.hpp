@@ -52,13 +52,17 @@ namespace dmMemProfile
         volatile HScope* m_Current;
         HScope           m_Previous;
 
+        // A caller-supplied handle must be valid before it indexes the counters.
+        static HScope ValidateHandle(HScope scope);
+
         DM_FORCE_INLINE ScopedTag(HScope scope)
         : m_Current(0)
         {
             if (AreScopesEnabled())
             {
                 m_Current = &g_CurrentScope;
-                m_Previous = MemoryScopeBeginHandle(scope);
+                m_Previous = *m_Current;
+                *m_Current = ValidateHandle(scope);
             }
         }
 
@@ -68,7 +72,8 @@ namespace dmMemProfile
             if (AreScopesEnabled())
             {
                 m_Current = &g_CurrentScope;
-                m_Previous = MemoryScopeBegin(name);
+                m_Previous = *m_Current;
+                *m_Current = MemoryScopeRegister(m_Previous, name);
             }
         }
 
@@ -83,17 +88,18 @@ namespace dmMemProfile
             m_Current = &g_CurrentScope;
             m_Previous = *m_Current;
 
-            // Publish the parent and child together. The same call site may
-            // run under different parents, including on concurrent threads.
+            // Publish both handles together. Bias the parent so an empty cache
+            // differs from a root that fell back to Unscoped (both handles zero).
+            uint32_t parent = (uint32_t)m_Previous + 1;
             uint32_t pair = dmAtomicLoadAcquire32(cache);
-            if (pair && (pair >> 16) == m_Previous)
+            if ((pair >> 16) == parent)
             {
                 *m_Current = (HScope)pair;
                 return;
             }
 
             HScope scope = MemoryScopeRegister(m_Previous, name);
-            dmAtomicStoreRelease32(cache, ((uint32_t)m_Previous << 16) | scope);
+            dmAtomicStoreRelease32(cache, (parent << 16) | scope);
             *m_Current = scope;
         }
 
@@ -117,7 +123,7 @@ namespace dmMemProfile
      * of the active scope. The call site caches the last parent and child.
      * @name DM_MEMORY_SCOPE
      * @macro
-     * @param name [type: string literal] Local name of the scope.
+     * @param name [type: const char*] Local name of the scope. Must be a string literal.
      * @examples
      * ```cpp
      * DM_MEMORY_SCOPE("Decoder");

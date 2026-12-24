@@ -316,6 +316,8 @@ TEST_F(ProfilerRenderTest, FullMemoryUnits)
     AddProperty(frame, dmHashString32("rmtp_Tracked"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
     value.m_U32 = 23;
     AddProperty(frame, dmHashString32("rmtp_DrawCalls"), PROFILE_PROPERTY_TYPE_U32, value, 0, false);
+    value.m_Bool = true;
+    AddProperty(frame, dmHashString32("rmtp_Visible"), PROFILE_PROPERTY_TYPE_BOOL, value, 0, false);
     UpdateRenderProfile(profile, frame);
     DeleteProfilerFrame(frame);
     QueueProfiler(profile);
@@ -335,6 +337,7 @@ TEST_F(ProfilerRenderTest, FullMemoryUnits)
     ASSERT_NE((const char*)0, heap);
     ASSERT_NE((const char*)0, strstr(heap, "\n0.001\n"));
     ASSERT_NE((char*)0, strstr(text, "\n23\n"));
+    ASSERT_NE((char*)0, strstr(text, "\nTrue\n"));
 
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
     DeleteRenderProfile(profile);

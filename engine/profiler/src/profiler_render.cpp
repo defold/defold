@@ -534,6 +534,46 @@ namespace dmProfileRender
         return length;
     }
 
+    static int FormatPropertyValue(char* buffer, size_t buffer_size, const ProfilerProperty& property)
+    {
+        switch (property.m_Type)
+        {
+            case PROFILE_PROPERTY_TYPE_BOOL:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%s", property.m_Value.m_Bool ? "True" : "False");
+            }
+            case PROFILE_PROPERTY_TYPE_S32:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%d", property.m_Value.m_S32);
+            }
+            case PROFILE_PROPERTY_TYPE_U32:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%u", property.m_Value.m_U32);
+            }
+            case PROFILE_PROPERTY_TYPE_F32:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%f", property.m_Value.m_F32);
+            }
+            case PROFILE_PROPERTY_TYPE_S64:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%lld", (long long)property.m_Value.m_S64);
+            }
+            case PROFILE_PROPERTY_TYPE_U64:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%llx", (unsigned long long)property.m_Value.m_U64);
+            }
+            case PROFILE_PROPERTY_TYPE_F64:
+            {
+                return dmSnPrintf(buffer, buffer_size, "%g", property.m_Value.m_F64);
+            }
+            default:
+            {
+                buffer[0] = 0;
+                return 0;
+            }
+        }
+    }
+
     static int DrawCounters(HRenderProfile render_profile, dmRender::HRenderContext render_context, dmRender::HFontMap font_map,
                             uint32_t batch_key, const ProfilerFrame* frame, bool memory, int name_x, int y, int bottom)
     {
@@ -596,28 +636,13 @@ namespace dmProfileRender
             params.m_WorldTransform.setElem(3, 1, y);
             DrawProfilerTextCached(render_profile, render_context, font_map, batch_key, params, name);
 
-            switch (property.m_Type)
+            if (memory && property.m_Type == PROFILE_PROPERTY_TYPE_U32)
             {
-            case PROFILE_PROPERTY_TYPE_BOOL:  dmSnPrintf(buffer, sizeof(buffer), "%s", property.m_Value.m_Bool?"True":"False"); break;
-            case PROFILE_PROPERTY_TYPE_S32:   dmSnPrintf(buffer, sizeof(buffer), "%d", property.m_Value.m_S32); break;
-            case PROFILE_PROPERTY_TYPE_U32:
-            {
-                if (memory)
-                {
-                    FormatMemory(buffer, sizeof(buffer), property.m_Value.m_U32, 0);
-                }
-                else
-                {
-                    dmSnPrintf(buffer, sizeof(buffer), "%u", property.m_Value.m_U32);
-                }
-                break;
+                FormatMemory(buffer, sizeof(buffer), property.m_Value.m_U32, 0);
             }
-            case PROFILE_PROPERTY_TYPE_F32:   dmSnPrintf(buffer, sizeof(buffer), "%f", property.m_Value.m_F32); break;
-            case PROFILE_PROPERTY_TYPE_S64:   dmSnPrintf(buffer, sizeof(buffer), "%lld", (long long)property.m_Value.m_S64); break;
-            case PROFILE_PROPERTY_TYPE_U64:   dmSnPrintf(buffer, sizeof(buffer), "%llx", (unsigned long long)property.m_Value.m_U64); break;
-            case PROFILE_PROPERTY_TYPE_F64:   dmSnPrintf(buffer, sizeof(buffer), "%g", property.m_Value.m_F64); break;
-            case PROFILE_PROPERTY_TYPE_GROUP: continue;
-            default: continue;
+            else if (FormatPropertyValue(buffer, sizeof(buffer), property) <= 0)
+            {
+                continue;
             }
 
             params.m_WorldTransform.setElem(3, 0, count_x);
@@ -1217,19 +1242,7 @@ namespace dmProfileRender
             const ProfilerProperty& property = frame->m_Properties[i];
 
             char buffer[128];
-            switch(property.m_Type)
-            {
-            case PROFILE_PROPERTY_TYPE_BOOL:  dmSnPrintf(buffer, sizeof(buffer), "%s", property.m_Value.m_Bool?"True":"False"); break;
-            case PROFILE_PROPERTY_TYPE_S32:   dmSnPrintf(buffer, sizeof(buffer), "%d", property.m_Value.m_S32); break;
-            case PROFILE_PROPERTY_TYPE_U32:   dmSnPrintf(buffer, sizeof(buffer), "%u", property.m_Value.m_U32); break;
-            case PROFILE_PROPERTY_TYPE_F32:   dmSnPrintf(buffer, sizeof(buffer), "%f", property.m_Value.m_F32); break;
-            case PROFILE_PROPERTY_TYPE_S64:   dmSnPrintf(buffer, sizeof(buffer), "%lld", (long long)property.m_Value.m_S64); break;
-            case PROFILE_PROPERTY_TYPE_U64:   dmSnPrintf(buffer, sizeof(buffer), "%llx", (unsigned long long)property.m_Value.m_U64); break;
-            case PROFILE_PROPERTY_TYPE_F64:   dmSnPrintf(buffer, sizeof(buffer), "%g", property.m_Value.m_F64); break;
-            case PROFILE_PROPERTY_TYPE_GROUP: dmSnPrintf(buffer, sizeof(buffer), ""); break;
-            default: break;
-            }
-
+            FormatPropertyValue(buffer, sizeof(buffer), property);
             dmLogInfo("%s'%s': %s", GetIndent(property.m_Indent+1), dmHashReverseSafe32(property.m_NameHash), buffer);
         }
     }

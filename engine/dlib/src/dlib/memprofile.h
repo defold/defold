@@ -46,6 +46,10 @@ namespace dmMemProfile
     void   InitializeEmbedded();
     HScope RegisterScope(HScope parent, const char* name);
 
+    // Sample only live bytes for the per-frame properties while tracking is active.
+    // The caller supplies MAX_SCOPES entries.
+    uint32_t GetScopeLiveBytes(uint64_t* bytes);
+
     // The parent index precedes its children in a snapshot. Roots have parent zero.
     HScope GetScopeParent(HScope scope);
 

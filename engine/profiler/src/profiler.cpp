@@ -105,8 +105,8 @@ static void UpdateTrackedMemory()
     static uint32_t registered = 0;
     static const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
 
-    ScopeStats stats[MAX_SCOPES];
-    uint32_t count = GetScopeStats(stats);
+    uint64_t live_bytes[MAX_SCOPES];
+    uint32_t count = GetScopeLiveBytes(live_bytes);
     for (; registered < count; ++registered)
     {
         // Publish the combined Lua heaps once, under Current. Their bytes
@@ -126,12 +126,12 @@ static void UpdateTrackedMemory()
     uint64_t bytes = 0;
     for (uint32_t i = 0; i < count; ++i)
     {
-        bytes += stats[i].m_LiveBytes;
+        bytes += live_bytes[i];
         // All properties share a finite budget. The total and HTTP snapshot
         // still include scopes that did not fit in the property tree.
         if (scopes[i] != PROFILE_PROPERTY_INVALID_IDX)
         {
-            ProfilePropertySetU32(scopes[i], (uint32_t)(stats[i].m_LiveBytes / 1024));
+            ProfilePropertySetU32(scopes[i], (uint32_t)(live_bytes[i] / 1024));
         }
     }
     DM_PROPERTY_SET_U32(rmtp_Tracked, (uint32_t)(bytes / 1024));
@@ -172,7 +172,7 @@ static void UpdateGraphicsMemory()
 }
 
 // Sample once for all property listeners, independently of the in-game overlay.
-static void UpdateMemoryProperties(lua_State* L)
+void UpdateMemoryProperties(lua_State* L)
 {
     uint64_t memory_usage = g_TrackDetailedMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
     uint32_t current_kb = (uint32_t)(memory_usage / 1024);

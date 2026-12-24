@@ -212,6 +212,11 @@ namespace dmMemProfile
     static int32_atomic_t  g_NameCount = 1; // Slot zero is Unscoped.
     static pthread_mutex_t g_NameLock = PTHREAD_MUTEX_INITIALIZER;
 
+    HScope ScopedTag::ValidateHandle(HScope scope)
+    {
+        return scope < dmAtomicLoadAcquire32(&g_NameCount) ? scope : 0;
+    }
+
     HScope GetScopeParent(HScope scope)
     {
         return g_Names[scope].m_Parent;
@@ -339,6 +344,17 @@ namespace dmMemProfile
     static HScope GetCurrentScope()
     {
         return g_CurrentScope;
+    }
+
+    uint32_t GetScopeLiveBytes(uint64_t* bytes)
+    {
+        uint32_t count = dmAtomicLoadAcquire32(&g_NameCount);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            bytes[i] = __atomic_load_n(&g_Scopes[i].m_Stats.m_LiveBytes, __ATOMIC_RELAXED);
+        }
+
+        return count;
     }
 
 #endif
@@ -526,7 +542,7 @@ HMemoryScope MemoryScopeBeginHandle(HMemoryScope scope)
     if (dmMemProfile::AreScopesEnabled())
     {
         HMemoryScope previous = dmMemProfile::g_CurrentScope;
-        dmMemProfile::g_CurrentScope = scope < dmAtomicLoadAcquire32(&dmMemProfile::g_NameCount) ? scope : 0;
+        dmMemProfile::g_CurrentScope = dmMemProfile::ScopedTag::ValidateHandle(scope);
         return previous;
     }
 
