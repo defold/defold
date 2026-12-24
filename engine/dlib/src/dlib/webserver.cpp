@@ -70,14 +70,19 @@ namespace dmWebServer
         server->m_HeaderOverflow = false;
     }
 
+    // HTTP field names and media types use ASCII case folding regardless of locale.
+    static char LowerAscii(char c)
+    {
+        return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+    }
+
     static uint32_t HashHeaderName(const char* name)
     {
         HashState32 state;
         dmHashInit32(&state, false);
         for (; *name; ++name)
         {
-            // HTTP field names are ASCII and case-insensitive, regardless of locale.
-            char c = *name >= 'A' && *name <= 'Z' ? *name + ('a' - 'A') : *name;
+            char c = LowerAscii(*name);
             dmHashUpdateBuffer32(&state, &c, sizeof(c));
         }
         return dmHashFinal32(&state);
@@ -448,6 +453,27 @@ namespace dmWebServer
         {
             return 0;
         }
+    }
+
+    bool HasJsonContentType(Request* request)
+    {
+        const char* value = GetHeader(request, "Content-Type");
+        if (!value)
+        {
+            return false;
+        }
+
+        value += strspn(value, " \t");
+        for (const char* expected = "application/json"; *expected; ++expected, ++value)
+        {
+            if (LowerAscii(*value) != *expected)
+            {
+                return false;
+            }
+        }
+
+        value += strspn(value, " \t");
+        return *value == 0 || *value == ';';
     }
 
     Result Send(Request* request, const void* data, uint32_t data_length)

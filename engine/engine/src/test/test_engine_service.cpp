@@ -31,6 +31,7 @@
 #include <dlib/json.hpp>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
+#include <dmsdk/script/script.h>
 
 TEST_F(EngineTest, ServiceInstanceNameSanitizesAddress)
 {
@@ -717,6 +718,7 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0",
                                "--config=display.width=960", "--config=display.height=640",
                                "--config=bootstrap.main_collection=/service/runtime.collectionc",
+                               "--config=input.game_binding=/service/runtime.input_bindingc",
                                fail_bootstrap ? "--config=test.fail_bootstrap=1" : "--config=test.fail_bootstrap=0", project };
         return dmEngine::Init(m_Engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
     }
@@ -754,6 +756,619 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         ++self->m_SlowRequests;
     }
 };
+
+static uint64_t g_InputTime;
+
+static uint64_t InputTime()
+{
+    return g_InputTime;
+}
+
+class InputServiceTest : public EngineServiceRuntimeTest
+{
+    public:
+    char m_Instance[96];
+
+    void SetUp()
+    {
+        EngineServiceRuntimeTest::SetUp();
+        ASSERT_TRUE(InitProject());
+        ASSERT_NE((dmInputService::HService)0, m_Engine->m_InputService);
+        Step();
+        ReadInstance(m_Instance, sizeof(m_Instance));
+        m_RequestInstance = m_Instance;
+        m_RequestContentType = "application/json";
+    }
+
+    void UseTestClock()
+    {
+        g_InputTime = 1000000;
+        dmInputService::Delete(m_Engine->m_InputService);
+        m_Engine->m_InputService = dmInputService::New(m_Engine->m_ContextRegistry, InputTime);
+        ASSERT_NE((dmInputService::HService)0, m_Engine->m_InputService);
+    }
+
+    void Step()
+    {
+        dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+    }
+
+    void ExpectLua(const char* name, const char* expected)
+    {
+        lua_State* L = dmScript::GetLuaState(m_Engine->m_ScriptContext);
+        lua_getglobal(L, name);
+        EXPECT_STREQ(expected, lua_tostring(L, -1));
+        lua_pop(L, 1);
+    }
+
+    void ExpectResponse(int status, const char* contains)
+    {
+        ASSERT_EQ(status, m_Status);
+        ASSERT_STREQ("application/json", m_ContentType);
+        ASSERT_STREQ("no-store", m_CacheControl);
+        ASSERT_NE((const char*)0, strstr(m_Body.Begin(), contains));
+    }
+
+};
+
+static const char INPUT_OWNER[] = R"({"client_id":"a","session_id":"s"})";
+static const char INPUT_KEY[] = R"({"client_id":"a","session_id":"s","key":"KEY_UP"})";
+static const char INPUT_HOLD[] = R"({"client_id":"a","session_id":"s","key":"KEY_UP","hold_ms":500})";
+static const char INPUT_CLICK[] = R"({"client_id":"a","session_id":"s","x":17,"y":32,"request_id":"first"})";
+static const char INPUT_CANCEL[] = R"({"client_id":"a","session_id":"s","input_id":1})";
+
+// A real focused script sees distinct click edges, key edges and literal text in exactly the accepted order.
+TEST_F(InputServiceTest, FifoThroughLua)
+{
+    AttachTestWindow();
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    ExpectResponse(202, "\"accepted_frame\":1");
+    ASSERT_STREQ("/input/status/1", m_Location);
+    Fetch("POST", "/input/key", INPUT_KEY);
+    ExpectResponse(202, "\"queue_position\":2");
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"{KEY_UP}\u00e9\ud83d\ude00"})");
+    ExpectResponse(202, "\"queue_position\":3");
+    Fetch("GET", "/input/pending");
+    ExpectResponse(200, "\"request_id\":\"first\"");
+    dmJson::Document json(128);
+    ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+    ASSERT_EQ(3u, json.Get(json.Field(0, "pending")).m_Container.m_Count);
+    ExpectLua("input_events", "");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"started\"");
+    ExpectLua("input_events", "M+");
+    ExpectLua("click_point", "17,607");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    ExpectResponse(200, "\"start_frame\":2");
+    ExpectResponse(200, "\"release_frame\":3");
+    ExpectLua("click_point", "17,607");
+    Step();
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-K+K-T");
+    ExpectLua("input_text", "{KEY_UP}\xc3\xa9\xf0\x9f\x98\x80");
+    Fetch("GET", "/input/status/3");
+    ExpectResponse(200, "\"release_frame\":6");
+    Fetch("GET", "/input/pending");
+    ASSERT_STREQ("{\"pending\":[]}", m_Body.Begin());
+}
+
+// Native text already in the packet leaves too little room for the four-byte character. Retry it intact on the next step.
+TEST_F(InputServiceTest, Utf8PacketBoundary)
+{
+    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT - 4; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Engine->m_HidContext, 'a');
+    }
+
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"\ud83d\ude00!"})");
+    ExpectResponse(202, "\"state\":\"accepted\"");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"accepted\"");
+    Step();
+    char expected[dmHID::MAX_CHAR_COUNT + 8];
+    memset(expected, 'a', dmHID::MAX_CHAR_COUNT - 4);
+    memcpy(expected + dmHID::MAX_CHAR_COUNT - 4, "\xf0\x9f\x98\x80!", 6);
+    ExpectLua("input_text", expected);
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+}
+
+// Idle throttling must wake for the whole hold and its release. Explicitly disabled updates must stay paused.
+TEST_F(InputServiceTest, HeldKeyAndThrottle)
+{
+    UseTestClock();
+    dmEngine::SetEngineThrottle(m_Engine, true, 0);
+    m_Engine->m_ThrottleCooldown = 1;
+    dmEngine::SetUpdateEnabled(false);
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    ExpectResponse(202, "\"state\":\"accepted\"");
+    Step();
+    ExpectLua("input_events", "");
+    dmEngine::SetUpdateEnabled(true);
+    Step();
+    ExpectLua("input_events", "K+");
+    dmHID::KeyboardPacket packet;
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(dmHID::GetKeyboard(m_Engine->m_HidContext, 0), &packet));
+    ASSERT_FALSE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+    g_InputTime += 499999;
+    Step();
+    ExpectLua("input_events", "K+K=");
+    ++g_InputTime;
+    Step();
+    ExpectLua("input_events", "K+K=K-");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"release_time_us\":1500000");
+}
+
+// Only the owning client/session may mutate the FIFO. Cancellation leaves one update for the up edge.
+TEST_F(InputServiceTest, OwnershipAndCancel)
+{
+    UseTestClock();
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    Step();
+    Fetch("POST", "/input/cancel", R"({"client_id":"a","session_id":"other","input_id":1})");
+    ExpectResponse(409, "input_controller_busy");
+    Fetch("POST", "/input/flush", R"({"client_id":"b","session_id":"s"})");
+    ExpectResponse(409, "input_controller_busy");
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Fetch("POST", "/input/cancel", R"({"client_id":"a","session_id":"s","input_id":2})");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    ExpectResponse(200, "\"start_frame\":null");
+    Fetch("POST", "/input/cancel", INPUT_CANCEL);
+    ExpectResponse(200, "\"state\":\"cancelling\"");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    ExpectResponse(200, "\"release_frame\":3");
+    ExpectLua("input_events", "K+K-");
+}
+
+// A lease can expire while simulation is paused. The next controller cannot mask a pending release with another down.
+TEST_F(InputServiceTest, LeaseExpiryAndSuccessor)
+{
+    UseTestClock();
+    Fetch("PUT", "/input/configure", R"({"client_id":"a","session_id":"s","lease_ms":100})");
+    ExpectResponse(200, "\"lease_ms\":100");
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Step();
+    g_InputTime += 99999;
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"started\"");
+    ++g_InputTime;
+    Fetch("POST", "/input/key", R"({"client_id":"b","session_id":"s","key":"KEY_UP"})");
+    ExpectResponse(202, "\"queue_position\":2");
+    Fetch("GET", "/input/status/2");
+    ExpectResponse(200, "lease_expired");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "lease_expired");
+    ExpectResponse(200, "\"release_frame\":3");
+    Step();
+    Step();
+    ExpectLua("input_events", "K+K-K+K-");
+}
+
+// Restoring the physical cursor after a click must not send a phantom move alongside the next queued key.
+TEST_F(InputServiceTest, MouseMotionAfterClick)
+{
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    Step();
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-");
+    ExpectLua("mouse_moves", "40,-50;-23,18;");
+    Step();
+    ExpectLua("input_events", "M+M-K+");
+    ExpectLua("mouse_moves", "40,-50;-23,18;");
+}
+
+// A flush cancels queued text immediately and releases the active pointer at its pressed coordinates on the next step.
+TEST_F(InputServiceTest, FlushMouse)
+{
+    AttachTestWindow();
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"skip"})");
+    Step();
+    Fetch("POST", "/input/flush", INPUT_OWNER);
+    ExpectResponse(200, "\"cancelled\":2");
+    Fetch("GET", "/input/status/2");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    Step();
+    ExpectLua("input_events", "M+M-");
+    ExpectLua("click_point", "17,607");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    dmHID::SetMousePosition(dmHID::GetMouse(m_Engine->m_HidContext, 0), 3, 4);
+    Step();
+    ExpectLua("mouse_moves", "17,-32;3,-4;");
+    Fetch("PUT", "/input/configure", R"({"client_id":"b","session_id":"s"})");
+    ExpectResponse(200, "\"lease_ms\":5000");
+}
+
+// Geometry can change after admission while another action is ahead of the click in the queue.
+TEST_F(InputServiceTest, WindowRevisionBeforePress)
+{
+    AttachTestWindow();
+    Fetch("GET", "/window");
+    dmJson::Document json(64);
+    ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+    const char* revision = json.String(json.Field(0, "revision"), 0);
+    ASSERT_NE((const char*)0, revision);
+    char body[256];
+    dmSnPrintf(body, sizeof(body), R"({"client_id":"a","session_id":"s","x":1,"y":2,"expected_window_revision":"%s"})", revision);
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Fetch("POST", "/input/click", body);
+    ExpectResponse(202, "\"queue_position\":2");
+    Fetch("POST", "/window/resize", R"({"width":640,"height":360})");
+    ASSERT_EQ(202, m_Status);
+    Step();
+    Step();
+    Step();
+    Fetch("GET", "/input/status/2");
+    ExpectResponse(200, "window_revision_changed");
+    ExpectLua("input_events", "K+K-");
+    Fetch("POST", "/input/click", body);
+    ExpectResponse(409, "window_revision_changed");
+}
+
+// A replacement engine rejects old handles even when its fresh queue allocates the same numeric ID.
+TEST_F(InputServiceTest, RebootDuringHold)
+{
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    Step();
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"discard"})");
+    ExpectLua("input_events", "K+");
+    dmEngine::Delete(m_Engine);
+    m_Engine = dmEngine::New(m_Service);
+    m_RequestInstance = 0;
+    Fetch("GET", "/openapi.json");
+    ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/input/key\""));
+    ASSERT_TRUE(InitProject());
+    Step();
+    char current[96];
+    ReadInstance(current, sizeof(current));
+    m_RequestInstance = current;
+    Fetch("POST", "/input/key", INPUT_KEY);
+    ExpectResponse(202, "\"input_id\":1");
+    m_RequestInstance = m_Instance;
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(410, "stale_instance");
+    Fetch("POST", "/input/cancel", INPUT_CANCEL);
+    ExpectResponse(410, "stale_instance");
+    Step();
+    Step();
+    ExpectLua("input_events", "K+K-");
+}
+
+// Input discovery is instance-independent. A headless window cannot accept clicks, even with a connected mouse.
+TEST_F(InputServiceTest, DiscoveryAndHeadless)
+{
+    m_RequestInstance = 0;
+    Fetch("GET", "/openapi.json");
+    ASSERT_EQ(200, m_Status);
+    dmJson::Document json(256);
+    ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+    int paths = json.Field(0, "paths");
+    const char* routes[] = { "/input/capabilities", "/input/configure", "/input/click", "/input/key", "/input/text",
+                             "/input/pending", "/input/status/{id}", "/input/cancel", "/input/flush" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(routes); ++i)
+    {
+        ASSERT_GE(json.Field(paths, routes[i]), 0);
+    }
+
+    Fetch("GET", "/input/capabilities");
+    ExpectResponse(200, "\"click\":false");
+    ExpectResponse(200, "\"key\":true");
+    Fetch("GET", "/input/pending");
+    ExpectResponse(400, "missing_instance");
+    Fetch("POST", "/input/key", INPUT_KEY);
+    ExpectResponse(400, "missing_instance");
+    m_RequestInstance = m_Instance;
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    ExpectResponse(501, "drawable_unavailable");
+    AttachTestWindow();
+    Fetch("GET", "/input/capabilities");
+    ExpectResponse(200, "\"click\":true");
+}
+
+// Reject malformed requests before they acquire ownership or queue a default action.
+TEST_F(InputServiceTest, InvalidRequests)
+{
+    AttachTestWindow();
+    Fetch("GET", "/input/key");
+    ExpectResponse(405, "method_not_allowed");
+    ASSERT_STREQ("POST", m_Allow);
+    Fetch("GET", "/input/status/01");
+    ExpectResponse(404, "input_not_found");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(404, "input_not_found");
+    Fetch("GET", "/input/capabilities?x=1");
+    ExpectResponse(404, "not_found");
+    Fetch("POST", "/input/key", R"({"key":"KEY_UP"})");
+    ExpectResponse(400, "invalid_identity");
+    Fetch("POST", "/input/key", R"({"client_id":"a","session_id":"s","key":"KEY_UP","key":"KEY_DOWN"})");
+    ExpectResponse(400, "invalid_body");
+    Fetch("POST", "/input/key", R"({"client_id":"a","session_id":"s","key":"KEY_UP","hold_ms":null})");
+    ExpectResponse(400, "invalid_hold");
+    Fetch("POST", "/input/key", R"({"client_id":"a","session_id":"s","key":"KEY_UP","hold_ms":60001})");
+    ExpectResponse(400, "invalid_hold");
+    Fetch("POST", "/input/key", R"({"client_id":"a","session_id":"s","key":"MAX_KEY_COUNT"})");
+    ExpectResponse(400, "unsupported_key");
+    Fetch("POST", "/input/key", R"({"client_id":"a","session_id":"s","key":"KEY_INVALID"})");
+    ExpectResponse(400, "unsupported_key");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":1.5,"y":0})");
+    ExpectResponse(400, "invalid_point");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":960,"y":0})");
+    ExpectResponse(400, "outside_drawable");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":0,"y":0,"button":"side"})");
+    ExpectResponse(400, "invalid_button");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":0,"y":0,"button":null})");
+    ExpectResponse(400, "invalid_button");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":0,"y":0,"touch":true})");
+    ExpectResponse(400, "unknown_field");
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"a\u0000b"})");
+    ExpectResponse(400, "invalid_body");
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":""})");
+    ExpectResponse(400, "invalid_text");
+    Fetch("PUT", "/input/configure", R"({"client_id":"a","session_id":"s","lease_ms":99})");
+    ExpectResponse(400, "invalid_lease");
+    Fetch("POST", "/input/text", "", false, 8193);
+    ExpectResponse(413, "body_too_large");
+    Fetch("GET", "/input/pending");
+    ExpectResponse(200, "\"pending\":[]");
+    Fetch("PUT", "/input/configure", R"({"client_id":"b","session_id":"s"})");
+    ExpectResponse(200, "\"lease_ms\":5000");
+}
+
+// Multiple updates carry long UTF-8 input without losing the character at a packet boundary. Cancellation discards the suffix.
+TEST_F(InputServiceTest, LongTextAndCancellation)
+{
+    char message[4098];
+    memset(message, 'x', sizeof(message));
+    message[4097] = 0;
+    char body[4300];
+    const char* format = R"({"client_id":"a","session_id":"s","text":"%s"})";
+    dmSnPrintf(body, sizeof(body), format, message);
+    Fetch("POST", "/input/text", body);
+    ExpectResponse(400, "invalid_text");
+    message[4096] = 0;
+    memcpy(message + 253, "\xf0\x9f\x98\x80", 4);
+    dmSnPrintf(body, sizeof(body), format, message);
+    Fetch("POST", "/input/text", body);
+    ExpectResponse(202, "\"state\":\"accepted\"");
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"started\"");
+    Fetch("POST", "/input/cancel", INPUT_CANCEL);
+    Step();
+    char prefix[254];
+    memcpy(prefix, message, 253);
+    prefix[253] = 0;
+    ExpectLua("input_text", prefix);
+    Fetch("POST", "/input/text", body);
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 17);
+    Fetch("GET", "/input/status/2");
+    ExpectResponse(200, "\"state\":\"released\"");
+    char expected[4400];
+    dmSnPrintf(expected, sizeof(expected), "%s%s", prefix, message);
+    ExpectLua("input_text", expected);
+}
+
+// The queue applies backpressure independently of terminal history, which evicts only completed receipts.
+TEST_F(InputServiceTest, BoundedQueueAndHistory)
+{
+    UseTestClock();
+    for (uint32_t batch = 0; batch < 5; ++batch)
+    {
+        for (uint32_t i = 0; i < 32; ++i)
+        {
+            Fetch("POST", "/input/key", INPUT_KEY);
+            ASSERT_EQ(202, m_Status);
+        }
+
+        Fetch("POST", "/input/key", INPUT_KEY);
+        ExpectResponse(409, "input_queue_full");
+        Fetch("POST", "/input/flush", INPUT_OWNER);
+        ExpectResponse(200, "\"cancelled\":32");
+    }
+
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(410, "expired_input");
+    Fetch("GET", "/input/status/33");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    Fetch("GET", "/input/status/160");
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    Fetch("GET", "/input/status/161");
+    ExpectResponse(404, "input_not_found");
+}
+
+// Ending an automated press must not synthesize an up/down pair for a key the player is still holding.
+TEST_F(InputServiceTest, PhysicalKeyDuringRelease)
+{
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Step();
+    dmHID::HKeyboard keyboard = dmHID::GetKeyboard(m_Engine->m_HidContext, 0);
+    dmHID::SetKey(keyboard, dmHID::KEY_UP, true);
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    ExpectLua("input_events", "K+K=");
+    dmHID::SetKey(keyboard, dmHID::KEY_UP, false);
+    Step();
+    ExpectLua("input_events", "K+K=K-");
+}
+
+// A controller can keep a long key hold alive by renewing before the original deadline.
+TEST_F(InputServiceTest, RenewDuringHold)
+{
+    UseTestClock();
+    Fetch("PUT", "/input/configure", R"({"client_id":"a","session_id":"s","lease_ms":300})");
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    Step();
+    g_InputTime += 250000;
+    Fetch("PUT", "/input/configure", INPUT_OWNER);
+    ExpectResponse(200, "\"lease_ms\":300");
+    g_InputTime += 250000;
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    ExpectLua("input_events", "K+K-");
+}
+
+// Distinct right and middle clicks at the drawable edges must preserve the native pointer between steps and on teardown.
+TEST_F(InputServiceTest, MouseButtonsAndTeardown)
+{
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":0,"y":0,"button":"right"})");
+    ExpectResponse(202, "\"queue_position\":1");
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":959,"y":639,"button":"middle"})");
+    ExpectResponse(202, "\"queue_position\":2");
+    Step();
+    Step();
+    ExpectLua("input_events", "R+R-");
+    ExpectLua("click_point", "0,639");
+    Step();
+    ExpectLua("input_events", "R+R-B+");
+    ExpectLua("click_point", "959,0");
+    dmInputService::Delete(m_Engine->m_InputService);
+    m_Engine->m_InputService = 0;
+    dmHID::MousePacket packet;
+    ASSERT_TRUE(dmHID::GetMousePacket(mouse, &packet));
+    ASSERT_FALSE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_RIGHT));
+    ASSERT_FALSE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_MIDDLE));
+    ASSERT_EQ(40, packet.m_PositionX);
+    ASSERT_EQ(50, packet.m_PositionY);
+    Step();
+    ExpectLua("input_events", "R+R-B+B-");
+    ExpectLua("mouse_moves", "919,-589;");
+}
+
+// Match the screenshot service's JSON media types, including case and whitespace, without accepting partial matches.
+TEST_F(InputServiceTest, JsonContentType)
+{
+    const char* invalid[] = { 0, "text/plain", "application/jsonx", "application/json other" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(invalid); ++i)
+    {
+        m_RequestContentType = invalid[i];
+        Fetch("POST", "/input/key", INPUT_KEY);
+        ExpectResponse(400, "invalid_content_type");
+    }
+
+    const char* valid[] = { "Application/JSON", "application/json; charset=UTF-8", "application/json ; charset=utf-8", "APPLICATION/JSON\t; charset=utf-8" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(valid); ++i)
+    {
+        m_RequestContentType = valid[i];
+        Fetch("POST", "/input/key", INPUT_KEY);
+        ExpectResponse(202, "\"state\":\"accepted\"");
+    }
+}
+
+// Rejected queue operations must leave both the pending input and the owner's lease intact.
+TEST_F(InputServiceTest, InvalidQueueOperations)
+{
+    Fetch("POST", "/input/flush", INPUT_OWNER);
+    ExpectResponse(409, "input_not_owned");
+    Fetch("POST", "/input/key", INPUT_KEY);
+    ExpectResponse(202, "\"input_id\":1");
+    Fetch("POST", "/input/cancel", INPUT_OWNER);
+    ExpectResponse(400, "invalid_id");
+    Fetch("POST", "/input/cancel", R"({"client_id":"a","session_id":"s","input_id":0})");
+    ExpectResponse(400, "invalid_id");
+    Fetch("POST", "/input/cancel", R"({"client_id":"a","session_id":"s","input_id":2})");
+    ExpectResponse(404, "input_not_found");
+    Fetch("POST", "/input/flush", INPUT_CANCEL);
+    ExpectResponse(400, "unknown_field");
+    const char* paths[] = { "/input/pending", "/input/status/1" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(paths); ++i)
+    {
+        char request[256];
+        dmSnPrintf(request, sizeof(request), "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Engine-Instance: %s\r\nContent-Length: 4\r\n\r\nbody", paths[i], m_Instance);
+        dmSocket::Socket socket = OpenRequest(request);
+        ASSERT_NE(dmSocket::INVALID_SOCKET_HANDLE, socket);
+        ReadResponse(socket);
+        ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "400 Bad Request"));
+        ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "unexpected_body"));
+    }
+
+    Fetch("PUT", "/input/configure", R"({"client_id":"b","session_id":"s"})");
+    ExpectResponse(409, "input_controller_busy");
+    Fetch("GET", "/input/pending");
+    ExpectResponse(200, "\"input_id\":1");
+    Step();
+    Step();
+    ExpectLua("input_events", "K+K-");
+}
+
+// Partial UTF-8 uploads must yield to other service requests and enter the queue only once the body is complete.
+TEST_F(InputServiceTest, PartialTextUpload)
+{
+    const char* body = "{\"client_id\":\"a\",\"session_id\":\"s\",\"text\":\"\xf0\x9f\x98\x80\"}";
+    m_RequestPrefixSize = strlen(body) - 4;
+    Fetch("POST", "/input/text", body);
+    m_RequestPrefixSize = -1;
+    ASSERT_EQ(dmHttpClient::RESULT_OK, m_ProbeResult);
+    ASSERT_EQ(200, m_ProbeStatus);
+    ExpectResponse(202, "\"input_id\":1");
+    Step();
+    Fetch("GET", "/input/pending");
+    ExpectResponse(200, "\"pending\":[]");
+    ExpectLua("input_text", "\xf0\x9f\x98\x80");
+}
+
+// With no text binding, even a full native packet must allow the next key through and survive a binding change intact.
+TEST_F(InputServiceTest, UnboundText)
+{
+    UseTestClock();
+    dmInput::HBinding keys_only;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Engine->m_Factory, "/default.input_bindingc", (void**)&keys_only));
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"discard"})");
+    ExpectResponse(202, "\"input_id\":1");
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"discard too"})");
+    ExpectResponse(202, "\"input_id\":2");
+    Fetch("POST", "/input/key", INPUT_KEY);
+    ExpectResponse(202, "\"input_id\":3");
+
+    dmInput::HBinding original = m_Engine->m_GameInputBinding;
+    m_Engine->m_GameInputBinding = keys_only;
+    dmHID::AddKeyboardChar(m_Engine->m_HidContext, 'a');
+    Step();
+    for (uint32_t i = 1; i < dmHID::MAX_CHAR_COUNT - 1; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Engine->m_HidContext, 'b');
+    }
+
+    Step();
+    m_Engine->m_GameInputBinding = original;
+    dmResource::Release(m_Engine->m_Factory, keys_only);
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    Fetch("GET", "/input/status/2");
+    ExpectResponse(200, "\"state\":\"released\"");
+    ExpectLua("input_text", "");
+
+    Step();
+    Step();
+    ExpectLua("input_events", "K+TK-");
+    char expected[dmHID::MAX_CHAR_COUNT];
+    memset(expected, 'b', sizeof(expected));
+    expected[0] = 'a';
+    expected[sizeof(expected) - 1] = 0;
+    ExpectLua("input_text", expected);
+    Fetch("GET", "/input/status/3");
+    ExpectResponse(200, "\"state\":\"released\"");
+}
 
 // Headless observations report unavailable native metrics and resizing without advancing a frame.
 TEST_F(EngineServiceRuntimeTest, HeadlessWindow)

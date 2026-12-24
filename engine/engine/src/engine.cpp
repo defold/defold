@@ -482,6 +482,7 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_SystemSocket(0x0)
 , m_SystemFont(0x0)
 , m_HidContext(0x0)
+, m_InputService(0)
 , m_InputContext(0x0)
 , m_GameInputBinding(0x0)
 , m_DisplayProfiles(0x0)
@@ -558,6 +559,13 @@ namespace dmEngine
 
     void Delete(HEngine engine)
     {
+#if !defined(DM_RELEASE)
+        if (engine->m_InputService)
+        {
+            dmInputService::Delete(engine->m_InputService);
+            engine->m_InputService = 0;
+        }
+#endif
         if (engine->m_EngineService)
         {
             dmEngineService::OnEngineDelete(engine->m_EngineService);
@@ -1957,6 +1965,12 @@ namespace dmEngine
         engine->m_PreviousFrameTime = dmTime::GetMonotonicTime();
         SetUpdateFrequency(engine, dmConfigFile::GetInt(engine->m_Config, "display.update_frequency", 0));
 
+#if !defined(DM_RELEASE)
+        if (engine->m_Ready && engine->m_EngineService)
+        {
+            engine->m_InputService = dmInputService::New(engine->m_ContextRegistry, dmTime::GetMonotonicTime);
+        }
+#endif
         return true;
 
 bail:
@@ -2088,6 +2102,12 @@ bail:
                     has_input = dmHID::Update(engine->m_HidContext);
                 }
 
+#if !defined(DM_RELEASE)
+                // Idle throttling must let a queued press and its release reach
+                // binding resolution. Explicit pauses still skip input.
+                bool inject_input = engine->m_InputService && dmInputService::HasPending(engine->m_InputService);
+                has_input = has_input || inject_input;
+#endif
                 // Check if we should skip this frame
                 if (UpdateFrameThrottle(engine, dt, has_input))
                 {
@@ -2165,7 +2185,16 @@ bail:
                     dmGraphics::GetWindowWidth(engine->m_GraphicsContext),
                     dmGraphics::GetWindowHeight(engine->m_GraphicsContext)
                 };
-                dmInput::UpdateBinding(engine->m_GameInputBinding, dt, &window_metrics);
+#if !defined(DM_RELEASE)
+                if (inject_input)
+                {
+                    dmInputService::UpdateBinding(engine->m_InputService, engine->m_GameInputBinding, dt, &window_metrics);
+                }
+                else
+#endif
+                {
+                    dmInput::UpdateBinding(engine->m_GameInputBinding, dt, &window_metrics);
+                }
 
                 dmEngine::InputActionsEvent event = { engine->m_InputContext };
                 dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_INPUT_ACTIONS, &event, sizeof(event));

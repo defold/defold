@@ -1,0 +1,5 @@
+mouse_trigger { input: MOUSE_BUTTON_LEFT action: "click" }
+mouse_trigger { input: MOUSE_BUTTON_RIGHT action: "right" }
+mouse_trigger { input: MOUSE_BUTTON_MIDDLE action: "middle" }
+key_trigger { input: KEY_UP action: "up" }
+text_trigger { input: TEXT action: "text" }

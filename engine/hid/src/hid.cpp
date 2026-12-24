@@ -167,6 +167,22 @@ namespace dmHID
         }
     }
 
+    void SetMousePacket(HMouse mouse, const MousePacket* packet)
+    {
+        mouse->m_Packet = *packet;
+    }
+
+    uint32_t AppendKeyboardText(HContext context, const char* text, uint32_t length)
+    {
+        TextPacket* packet = &context->m_TextPacket;
+        uint32_t available = sizeof(packet->m_Text) - 1 - packet->m_Size;
+        uint32_t count = dmUtf8::Validate(text, length < available ? length : available);
+        memcpy(packet->m_Text + packet->m_Size, text, count);
+        packet->m_Size += count;
+        packet->m_Text[packet->m_Size] = 0;
+        return count;
+    }
+
     bool GetTextPacket(HContext context, TextPacket* out_packet)
     {
         Keyboard* keyboard = &context->m_Keyboards[0];

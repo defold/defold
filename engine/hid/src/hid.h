@@ -278,6 +278,12 @@ namespace dmHID
      */
     bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
 
+    // Restore a snapshot including the position and button source flags.
+    void SetMousePacket(HMouse mouse, const MousePacket* packet);
+
+    // Append as many complete UTF-8 characters as fit and return the byte count.
+    uint32_t AppendKeyboardText(HContext context, const char* text, uint32_t length);
+
     /**
      * Get text-input package
      * @note The function clears the internal buffer and subsequent calls will return an empty package (size 0)

@@ -16,7 +16,7 @@ set(ENGINE_PROTO_DIR "${ENGINE_ROOT}/proto")
 set(ENGINE_CONTENT_DIR "${ENGINE_ROOT}/content")
 set(ENGINE_FONT_CONTENT_DIR "${DEFOLD_HOME}/engine/font/content")
 set(ENGINE_DDF_GENERATED_DEPENDENCIES gameobject)
-set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui)
+set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui input platform_service)
 set(ENGINE_DEPENDENCIES
   datastore
   gameobject
@@ -257,6 +257,7 @@ set(ENGINE_EMBED_CPP
 
 set(ENGINE_SERVICE_SOURCES
   "${ENGINE_SRC_DIR}/engine_service.cpp"
+  "${ENGINE_SRC_DIR}/engine_service_input.cpp"
   "${ENGINE_SRC_DIR}/engine_service_discovery.cpp")
 if(TARGET_PLATFORM MATCHES "macos")
   list(APPEND ENGINE_SERVICE_SOURCES "${ENGINE_SRC_DIR}/engine_service_gputrace_metal.mm")

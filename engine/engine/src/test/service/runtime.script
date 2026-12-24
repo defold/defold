@@ -2,4 +2,31 @@ function init(self)
     if sys.get_config_int("test.fail_bootstrap", 0) == 1 then
         error("intentional M0 bootstrap failure")
     end
+    _G.input_events = ""
+    _G.input_text = ""
+    _G.mouse_moves = ""
+    msg.post(".", "acquire_input_focus")
+end
+
+local names = {
+    [hash("click")] = "M",
+    [hash("right")] = "R",
+    [hash("middle")] = "B",
+    [hash("up")] = "K",
+}
+
+function on_input(self, action_id, action)
+    local name = names[action_id]
+    if action_id == nil then
+        _G.mouse_moves = _G.mouse_moves .. string.format("%d,%d;", action.screen_dx, action.screen_dy)
+    elseif action_id == hash("text") then
+        _G.input_events = _G.input_events .. "T"
+        _G.input_text = _G.input_text .. action.text
+    elseif name then
+        local phase = action.pressed and "+" or action.released and "-" or "="
+        _G.input_events = _G.input_events .. name .. phase
+        if name ~= "K" then
+            _G.click_point = string.format("%d,%d", action.screen_x, action.screen_y)
+        end
+    end
 end
