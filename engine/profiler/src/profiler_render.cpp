@@ -114,6 +114,7 @@ namespace dmProfileRender
 
     ProfilerFrame::ProfilerFrame()
     : m_Time(0)
+    , m_FPS(0.0f)
     {
     }
 
@@ -123,9 +124,13 @@ namespace dmProfileRender
     {
         static void Delete(RenderProfile* render_profile);
 
-        float m_FPS;
+        uint32_t m_RecordBufferIncrement;
         uint64_t m_TicksPerSecond;
         uint64_t m_LifeTime;
+
+        uint64_t m_FPSWindowStart;
+        uint32_t m_FPSFrameCount;
+        float    m_FPS;
 
         ProfilerFrame* m_CurrentFrame;
         ProfilerFrame* m_ActiveFrame;
@@ -146,7 +151,7 @@ namespace dmProfileRender
 
         uint32_t m_IncludeFrameWait : 1;
 
-        RenderProfile(float fps, uint64_t ticks_per_second, uint64_t lifetime_in_milliseconds);
+        RenderProfile(uint32_t update_frequency, uint64_t ticks_per_second, uint64_t lifetime_in_milliseconds);
     };
 
     void ClearTransientTextLayouts(HRenderProfile render_profile)
@@ -507,13 +512,10 @@ namespace dmProfileRender
 
         ProfilerThread* thread = GetSelectedThread(render_profile, frame);
 
-        uint64_t ticks_per_second   = render_profile->m_TicksPerSecond;
-        uint64_t max_frame_time     = render_profile->m_MaxFrameTime;
-        uint64_t frame_time         = thread->m_SamplesTotalTime;
-        uint32_t drawcalls          = 0;
-
-        float frame_time_f = frame_time / (float)ticks_per_second;
-        float max_frame_time_f = max_frame_time / (float)ticks_per_second;
+        const uint64_t ticks_per_second = render_profile->m_TicksPerSecond;
+        const double   frame_time_ms    = thread->m_SamplesTotalTime * 1000.0 / ticks_per_second;
+        const double   max_frame_time_ms = render_profile->m_MaxFrameTime * 1000.0 / ticks_per_second;
+        uint32_t       drawcalls        = 0;
 
         {
             // Properties
@@ -582,33 +584,73 @@ namespace dmProfileRender
             }
         }
 
-        int l = dmSnPrintf(buffer, sizeof(buffer), "Frame: %6.3f Max: %6.3f DrawCalls: %5u", frame_time_f, max_frame_time_f, drawcalls);
-
+        char mode[32] = {};
         switch (render_profile->m_Mode)
         {
             case PROFILER_MODE_RUN:
+            {
                 break;
+            }
             case PROFILER_MODE_PAUSE:
+            {
                 if (render_profile->m_PlaybackFrame < 0 || render_profile->m_PlaybackFrame == (int32_t)render_profile->m_RecordBuffer.Size())
                 {
-                    dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Paused)");
+                    dmSnPrintf(mode, sizeof(mode), " (Paused)");
                 }
                 else
                 {
-                    dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Show: %d)", render_profile->m_PlaybackFrame);
+                    dmSnPrintf(mode, sizeof(mode), " (Show: %d)", render_profile->m_PlaybackFrame);
                 }
+
                 break;
+            }
             case PROFILER_MODE_SHOW_PEAK_FRAME:
-                dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Peak)");
+            {
+                dmSnPrintf(mode, sizeof(mode), " (Peak)");
                 break;
+            }
             case PROFILER_MODE_RECORD:
-                dmSnPrintf(&buffer[l], sizeof(buffer) - l, " (Rec: %d)", render_profile->m_PlaybackFrame);
+            {
+                dmSnPrintf(mode, sizeof(mode), " (Rec: %d)", render_profile->m_PlaybackFrame);
                 break;
+            }
         }
 
-        params.m_WorldTransform.setElem(3, 0, header_area.p.x);
-        params.m_WorldTransform.setElem(3, 1, header_area.p.y + CHARACTER_HEIGHT);
-        DrawProfilerTextTransient(render_profile, render_context, font_map, batch_key, params, buffer);
+        // Measure the entire header, including the mode and any extra digits in the counters.
+        static const char* const formats[] = {
+            "FPS: %3.0f Frame: %6.3f ms Max: %6.3f ms DrawCalls: %5u%s",
+            "FPS:%.0f %.3fms Max:%.3fms Draws:%u%s"
+        };
+        dmRender::DrawTextParams header_params = params;
+        header_params.m_WorldTransform.setElem(3, 0, header_area.p.x);
+        header_params.m_WorldTransform.setElem(3, 1, header_area.p.y + CHARACTER_HEIGHT);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats) && header_area.s.w > 0; ++i)
+        {
+            dmSnPrintf(buffer, sizeof(buffer), formats[i], frame->m_FPS, frame_time_ms, max_frame_time_ms, drawcalls, mode);
+            HTextLayout layout = 0;
+            if (!CreateTransientTextLayout(render_profile, font_map, buffer, header_params, &layout))
+            {
+                header_params.m_Text = buffer;
+                dmRender::DrawText(render_context, font_map, 0, batch_key, header_params);
+                break;
+            }
+
+            float width, height;
+            TextLayoutGetBounds(layout, &width, &height);
+            if (width > header_area.s.w)
+            {
+                if (i + 1 < DM_ARRAY_SIZE(formats))
+                {
+                    continue;
+                }
+
+                // Keep the compact header on one line even in very small windows.
+                header_params.m_WorldTransform.setElem(0, 0, header_area.s.w / width);
+            }
+
+            DrawProfilerTextLayout(render_context, font_map, batch_key, header_params, layout);
+            break;
+        }
 
         if (render_profile->m_ViewMode == PROFILER_VIEW_MODE_MINIMIZED)
         {
@@ -702,12 +744,15 @@ namespace dmProfileRender
     }
 
     RenderProfile::RenderProfile(
-            float fps,
+            uint32_t update_frequency,
             uint64_t ticks_per_second,
             uint64_t lifetime_in_milliseconds)
-        : m_FPS(fps)
+        : m_RecordBufferIncrement(dmMath::Max(1u, update_frequency))
         , m_TicksPerSecond(ticks_per_second)
         , m_LifeTime((uint32_t)((lifetime_in_milliseconds * ticks_per_second) / 1000))
+        , m_FPSWindowStart(0)
+        , m_FPSFrameCount(0)
+        , m_FPS(0.0f)
         , m_CurrentFrame(0)
         , m_ActiveFrame(0)
         , m_LastPeakFrame(0)
@@ -733,10 +778,10 @@ namespace dmProfileRender
         delete render_profile;
     }
 
-    HRenderProfile NewRenderProfile(float fps)
+    HRenderProfile NewRenderProfile(uint32_t update_frequency)
     {
         const uint32_t LIFETIME_IN_MILLISECONDS = 6000u;
-        return new RenderProfile(fps, 1000000.0f, LIFETIME_IN_MILLISECONDS);
+        return new RenderProfile(update_frequency, 1000000, LIFETIME_IN_MILLISECONDS);
     }
 
     static ProfilerThread* GetSelectedThread(HRenderProfile render_profile, ProfilerFrame* frame)
@@ -746,8 +791,39 @@ namespace dmProfileRender
         return frame->m_Threads[0];
     }
 
-    void UpdateRenderProfile(HRenderProfile render_profile, const dmProfileRender::ProfilerFrame* current_frame)
+    static float UpdateFrameRate(HRenderProfile render_profile, uint64_t render_time)
     {
+        // Count intervals between renders so the measurement includes waits outside the sampled scopes.
+        const uint32_t intervals = render_profile->m_FPSFrameCount++;
+        if (intervals == 0)
+        {
+            render_profile->m_FPSWindowStart = render_time;
+            return 0.0f;
+        }
+
+        const uint64_t elapsed = render_time - render_profile->m_FPSWindowStart;
+        const bool window_complete = elapsed >= render_profile->m_TicksPerSecond / 2;
+        if (elapsed == 0 || (!window_complete && render_profile->m_FPS > 0.0f))
+        {
+            return render_profile->m_FPS;
+        }
+
+        // Show the running average until the first half-second window is complete.
+        const float fps = intervals * render_profile->m_TicksPerSecond / (float)elapsed;
+        if (window_complete)
+        {
+            render_profile->m_FPS = fps;
+            render_profile->m_FPSWindowStart = render_time;
+            render_profile->m_FPSFrameCount = 1;
+        }
+
+        return fps;
+    }
+
+    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* current_frame, uint64_t render_time)
+    {
+        // Keep measuring live renders while the displayed frame is paused.
+        const float fps = UpdateFrameRate(render_profile, render_time);
         if (render_profile->m_Mode == PROFILER_MODE_PAUSE)
         {
             return;
@@ -761,9 +837,12 @@ namespace dmProfileRender
         }
 
         if (!current_frame)
+        {
             return;
+        }
 
         render_profile->m_CurrentFrame = DuplicateProfilerFrame(current_frame);
+        render_profile->m_CurrentFrame->m_FPS = fps;
 
         ProfilerThread* current_thread = GetSelectedThread(render_profile, render_profile->m_CurrentFrame);
         if (last_thread_name != current_thread->m_NameHash)
@@ -797,8 +876,9 @@ namespace dmProfileRender
 
             if (render_profile->m_RecordBuffer.Remaining() == 0)
             {
-                render_profile->m_RecordBuffer.SetCapacity(render_profile->m_RecordBuffer.Size() + (uint32_t)render_profile->m_FPS);
+                render_profile->m_RecordBuffer.OffsetCapacity(render_profile->m_RecordBufferIncrement);
             }
+
             render_profile->m_RecordBuffer.Push(snapshot);
             render_profile->m_PlaybackFrame = (int32_t)render_profile->m_RecordBuffer.Size();
         }
@@ -810,7 +890,7 @@ namespace dmProfileRender
     {
         if ((render_profile->m_Mode != PROFILER_MODE_RECORD) && (mode == PROFILER_MODE_RECORD))
         {
-            FlushRecording(render_profile, (uint32_t)render_profile->m_FPS);
+            FlushRecording(render_profile, render_profile->m_RecordBufferIncrement);
         }
         if ((render_profile->m_Mode == PROFILER_MODE_PAUSE) && (mode == PROFILER_MODE_RUN))
         {
@@ -943,6 +1023,7 @@ namespace dmProfileRender
     {
         ProfilerFrame* cpy = new ProfilerFrame;
         cpy->m_Time = frame->m_Time;
+        cpy->m_FPS = frame->m_FPS;
 
         uint32_t num_threads = frame->m_Threads.Size();
         cpy->m_Threads.SetCapacity(num_threads);
