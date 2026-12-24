@@ -963,6 +963,48 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/adapters.txt" "${symbols}\\n${libraries}
                     self.assertNotIn('X11-xcb', libraries)
                     self.assertNotIn('vulkan', libraries)
 
+    # Linux developers can run the OpenGL regressions even though hosted CI only runs Vulkan.
+    def test_linux_opengl_uniform_test_registration(self):
+        for hosted in (False, True):
+            with self.subTest(hosted=hosted), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(graphics_test_registration LANGUAGES C CXX)
+if(HOSTED)
+  set(ENV{GITHUB_ACTIONS} true)
+else()
+  unset(ENV{GITHUB_ACTIONS})
+endif()
+set(GRAPHICS_SRC_DIR "${DEFOLD_HOME}/engine/graphics/src")
+set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+# Only generate the test commands. No shaders are compiled by this check.
+set(_graphics_glslang "${CMAKE_COMMAND}")
+add_library(basis_transcoder INTERFACE)
+add_custom_target(graphics_test_sdk_headers)
+add_custom_target(build_tests)
+add_custom_target(run_tests)
+add_subdirectory("${GRAPHICS_SRC_DIR}/test" graphics)
+defold_finalize_sequential_run_tests()
+''')
+                result = self.configure_project(root, TARGET_PLATFORM='x86_64-linux', HOSTED=hosted)
+                self.assertEqual(0, result.returncode, result.stdout)
+                build = root / 'build'
+                manifest = json.loads(next(build.glob('defold_run_tests_*.json')).read_text())
+                scheduled = {test['name'] for test in manifest}
+                sequential = next(build.glob('defold_run_tests_sequential_*.cmake')).read_text()
+                self.assertIn('run_test_graphics_storage_buffer_subdata', scheduled)
+                for case in ('uniform-block-constants', 'uniform-buffer-bindings'):
+                    name = 'graphics_' + case.replace('-', '_')
+                    target = 'run_test_' + name
+                    commands = subprocess.check_output(['ninja', '-t', 'commands', target], cwd=build, text=True)
+                    self.assertIn('opengl ' + case, commands)
+                    self.assertEqual(not hosted, target in scheduled)
+                    self.assertEqual(not hosted, f'"{name}"' in sequential)
+
     def configure_consumer(self, root, vulkan, opengl):
         # Generate the real platform/HID/graphics dependency graph with the host compiler.
         # No Android sources are compiled, so an NDK or populated SDK is unnecessary.

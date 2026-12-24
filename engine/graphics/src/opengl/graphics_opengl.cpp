@@ -648,7 +648,6 @@ static void LogFrameBufferError(GLenum status)
     OpenGLContext::OpenGLContext(const ContextParams& params)
     {
         memset(this, 0, sizeof(*this));
-        InvalidateUniformBufferBindings(this);
         m_PendingTextureUploads.Clear(); // Restore the hash table's empty free list after zeroing the context.
         dmAtomicStore32(&m_References, 1);
         m_ModificationVersion     = 1;
@@ -2351,8 +2350,6 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLBeginFrame(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
-        // Native rendering between frames can change indexed bindings.
-        InvalidateUniformBufferBindings(context);
 #if defined(ANDROID)
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
 #endif
@@ -3258,9 +3255,21 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
+    static void OpenGLSetDrawStateCaching(HContext _context, bool enabled)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        assert(context->m_CacheUniformBufferBindings != enabled);
+        context->m_CacheUniformBufferBindings = enabled;
+        if (enabled && context->m_IsGles3Version)
+        {
+            // Native rendering between draw lists can replace indexed bindings.
+            InvalidateUniformBufferBindings(context);
+        }
+    }
+
     static inline void BindUniformBufferBase(OpenGLContext* context, uint32_t bind_point, HOpenglID id)
     {
-        if (bind_point < DM_ARRAY_SIZE(context->m_UniformBufferBindings))
+        if (context->m_CacheUniformBufferBindings && bind_point < DM_ARRAY_SIZE(context->m_UniformBufferBindings))
         {
             HOpenglID& bound = context->m_UniformBufferBindings[bind_point];
             if (bound == id)
@@ -7081,6 +7090,7 @@ static void LogFrameBufferError(GLenum status)
     {
         GraphicsAdapterFunctionTable fn_table = {};
         DM_REGISTER_GRAPHICS_FUNCTION_TABLE(fn_table, OpenGL);
+        DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, SetDrawStateCaching);
 #ifdef DM_HAVE_OPENGL_COMPUTE_SUPPORT
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundUniformBuffer);
         DM_REGISTER_GRAPHICS_FUNCTION(fn_table, OpenGL, GetBoundStorageBuffer);

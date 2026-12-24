@@ -3385,6 +3385,25 @@ namespace dmGraphics
         g_functions.m_DisableVertexBuffer(context, vertex_buffer);
     }
 
+    static void SetDrawStateCaching(HContext context, bool enabled)
+    {
+        if (g_functions.m_SetDrawStateCaching)
+        {
+            g_functions.m_SetDrawStateCaching(context, enabled);
+        }
+    }
+
+    ScopedDrawStateCache::ScopedDrawStateCache(HContext context)
+    : m_Context(context)
+    {
+        SetDrawStateCaching(context, true);
+    }
+
+    ScopedDrawStateCache::~ScopedDrawStateCache()
+    {
+        SetDrawStateCaching(m_Context, false);
+    }
+
     void DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count)
     {
         g_functions.m_DrawElements(context, prim_type, first, count, type, index_buffer, instance_count);

@@ -2515,6 +2515,7 @@ namespace dmRender
         HMaterial context_material = render_context->m_Material;
         dmGraphics::HProgram active_program = context_material ? GetMaterialProgram(context_material) : 0;
         const RenderObject* active_vertex_inputs = 0;
+        dmGraphics::ScopedDrawStateCache draw_state_cache(context);
 
         if (context_material)
         {

@@ -501,7 +501,8 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
       if(NOT WITH_MSAN AND (NOT DEFINED ENV{GITHUB_ACTIONS} OR TARGET_PLATFORM MATCHES "linux$"))
         set(_graphics_run_native_tests ON)
       endif()
-      if("opengl" IN_LIST _graphics_available AND NOT CMAKE_CROSSCOMPILING)
+      # Linux can link OpenGL even though its image-test matrix only includes Vulkan.
+      if("GraphicsAdapterOpenGL" IN_LIST _graphics_app_symbols AND NOT CMAKE_CROSSCOMPILING)
         foreach(_case IN ITEMS uniform-block-constants uniform-buffer-bindings)
           string(REPLACE "-" "_" _name "${_case}")
           set(_graphics_gl_command ${_graphics_test_command}
@@ -510,7 +511,7 @@ if(NOT TARGET_PLATFORM MATCHES "^(x86_64-ps4|x86_64-ps5)$")
             COMMAND ${_graphics_runner} ${_graphics_gl_command}
             DEPENDS test_app_graphics ${_graphics_run_options}
             COMMENT "Testing OpenGL ${_case}")
-          if(_graphics_run_native_tests)
+          if(_graphics_run_native_tests AND NOT DEFINED ENV{GITHUB_ACTIONS})
             defold_add_to_run_tests(run_test_graphics_${_name} RUN_GROUP graphics SEQUENTIAL_NAME graphics_${_name}
               COMMAND ${_graphics_gl_command} DEPENDS test_app_graphics)
           endif()

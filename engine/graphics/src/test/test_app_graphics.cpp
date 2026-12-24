@@ -308,7 +308,8 @@ struct OpenGLUniformBlockTest : ITest
     }
 };
 
-// Reusing an indexed binding must still upload changed constants and follow buffer replacement and deletion.
+// Reuse indexed bindings only within a draw scope, including across constant updates and buffer replacement.
+// Native draws can overwrite a binding between scopes or between direct graphics calls.
 struct OpenGLUniformBufferBindingsTest : ITest
 {
     static void DrawAndCheckGreen(dmGraphics::HContext context, uint8_t expected)
@@ -355,39 +356,76 @@ struct OpenGLUniformBufferBindingsTest : ITest
         dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
         const dmVMath::Vector4 green(0, 1, 0, 1);
         const dmVMath::Vector4 black(0, 0, 0, 1);
-        dmGraphics::SetConstantV4(context, &green, 1, location);
-        DrawAndCheckGreen(context, 255);
-
-        // Creating another program binds its own scratch buffer to the same point.
-        dmGraphics::HProgram other = dmGraphics::NewProgram(context, &desc, error, sizeof(error));
-        DeleteShaderDesc(&desc);
-        ASSERT_NE((dmGraphics::HProgram)0, other);
-        dmGraphics::EnableProgram(context, program);
-        DrawAndCheckGreen(context, 255);
-
-        dmGraphics::UniformBufferLayout layout = *((dmGraphics::OpenGLProgram*)program)->m_UniformBuffers[0].m_Layout;
-        dmGraphics::HUniformBuffer buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
-        dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
-        DrawAndCheckGreen(context, 255);
+        dmGraphics::HProgram other;
+        dmGraphics::HUniformBuffer buffer;
 #if defined(GL_UNIFORM_BUFFER_BINDING)
-        // SetUniformBuffer cleared the generic binding. A redundant glBindBufferBase would restore it.
-        GLint generic_binding = -1;
-        glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &generic_binding);
-        EXPECT_EQ(0, generic_binding);
+        GLint green_buffer = 0;
 #endif
-        dmGraphics::SetConstantV4(context, &black, 1, location);
-        DrawAndCheckGreen(context, 0);
-        dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
-        DrawAndCheckGreen(context, 255);
-        dmGraphics::DeleteUniformBuffer(context, buffer);
+        {
+            dmGraphics::ScopedDrawStateCache draw_state_cache(context);
+            dmGraphics::SetConstantV4(context, &green, 1, location);
+            DrawAndCheckGreen(context, 255);
 
-        // The replacement can reuse the deleted buffer's handle slot.
-        buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
-        dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
-        dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
-        DrawAndCheckGreen(context, 255);
-        dmGraphics::DisableUniformBuffer(context, buffer);
+            // Creating another program binds its own scratch buffer to the same point.
+            other = dmGraphics::NewProgram(context, &desc, error, sizeof(error));
+            DeleteShaderDesc(&desc);
+            ASSERT_NE((dmGraphics::HProgram)0, other);
+            dmGraphics::EnableProgram(context, program);
+            DrawAndCheckGreen(context, 255);
+
+            dmGraphics::UniformBufferLayout layout = *((dmGraphics::OpenGLProgram*)program)->m_UniformBuffers[0].m_Layout;
+            buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
+            dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
+            // Switching programs without drawing leaves the indexed binding unchanged.
+            dmGraphics::EnableProgram(context, other);
+            dmGraphics::EnableProgram(context, program);
+            DrawAndCheckGreen(context, 255);
+#if defined(GL_UNIFORM_BUFFER_BINDING)
+            // SetUniformBuffer cleared the generic binding. A redundant glBindBufferBase would restore it.
+            GLint generic_binding = -1;
+            glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &generic_binding);
+            EXPECT_EQ(0, generic_binding);
+#endif
+            dmGraphics::SetConstantV4(context, &black, 1, location);
+            DrawAndCheckGreen(context, 0);
+            dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+            DrawAndCheckGreen(context, 255);
+            dmGraphics::DeleteUniformBuffer(context, buffer);
+
+            // The replacement can reuse the deleted buffer's handle slot.
+            buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
+            dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
+            dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+            DrawAndCheckGreen(context, 255);
+#if defined(GL_UNIFORM_BUFFER_BINDING)
+            glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &green_buffer);
+            ASSERT_NE(0, green_buffer);
+#endif
+            dmGraphics::DisableUniformBuffer(context, buffer);
+            DrawAndCheckGreen(context, 0);
+        }
+
+#if defined(GL_UNIFORM_BUFFER_BINDING)
+        PFNGLBINDBUFFERRANGEPROC bind_range = (PFNGLBINDBUFFERRANGEPROC) dmPlatform::GetProcAddress(engine->m_Window, "glBindBufferRange");
+        PFNGLBINDBUFFERPROC bind_buffer = (PFNGLBINDBUFFERPROC) dmPlatform::GetProcAddress(engine->m_Window, "glBindBuffer");
+        ASSERT_TRUE(bind_range != 0);
+        ASSERT_TRUE(bind_buffer != 0);
+
+        // A native renderer leaves its green buffer at point zero and clears the generic binding.
+        bind_range(GL_UNIFORM_BUFFER, 0, green_buffer, 0, sizeof(green));
+        bind_buffer(GL_UNIFORM_BUFFER, 0);
+        {
+            dmGraphics::ScopedDrawStateCache draw_state_cache(context);
+            dmGraphics::EnableProgram(context, program);
+            DrawAndCheckGreen(context, 0);
+        }
+
+        // Direct graphics callers can keep the same program enabled across native draws.
         DrawAndCheckGreen(context, 0);
+        bind_range(GL_UNIFORM_BUFFER, 0, green_buffer, 0, sizeof(green));
+        bind_buffer(GL_UNIFORM_BUFFER, 0);
+        DrawAndCheckGreen(context, 0);
+#endif
         dmGraphics::DeleteUniformBuffer(context, buffer);
         dmGraphics::DisableVertexDeclaration(context, declaration);
         dmGraphics::DeleteVertexDeclaration(declaration);
