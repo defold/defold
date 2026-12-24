@@ -43,7 +43,6 @@
 
 #include "engine.h"
 #include "engine_service.h"
-#include "engine_service_input.h"
 #include "engine.h"
 #include <engine/engine_ddf.h>
 
@@ -132,7 +131,6 @@ struct Engine
 
     dmGameSystem::FontResource*                 m_SystemFont;
     dmHID::HContext                             m_HidContext;
-    dmInputService::HService                    m_InputService;
     dmInput::HContext                           m_InputContext;
     dmInput::HBinding                           m_GameInputBinding;
     dmRender::HDisplayProfiles                  m_DisplayProfiles;

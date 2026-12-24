@@ -16,7 +16,7 @@ set(ENGINE_PROTO_DIR "${ENGINE_ROOT}/proto")
 set(ENGINE_CONTENT_DIR "${ENGINE_ROOT}/content")
 set(ENGINE_FONT_CONTENT_DIR "${DEFOLD_HOME}/engine/font/content")
 set(ENGINE_DDF_GENERATED_DEPENDENCIES gameobject)
-set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui input platform_service)
+set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui extension)
 set(ENGINE_DEPENDENCIES
   datastore
   gameobject
@@ -257,7 +257,6 @@ set(ENGINE_EMBED_CPP
 
 set(ENGINE_SERVICE_SOURCES
   "${ENGINE_SRC_DIR}/engine_service.cpp"
-  "${ENGINE_SRC_DIR}/engine_service_input.cpp"
   "${ENGINE_SRC_DIR}/engine_service_discovery.cpp")
 if(TARGET_PLATFORM MATCHES "macos")
   list(APPEND ENGINE_SERVICE_SOURCES "${ENGINE_SRC_DIR}/engine_service_gputrace_metal.mm")
@@ -485,7 +484,7 @@ function(engine_configure_executable target variant engine_lib engine_service_li
   if(variant STREQUAL "release")
     target_compile_definitions(${target} PRIVATE DM_RELEASE=1)
   else()
-    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} platform_service)
+    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} input_service platform_service)
     if(NOT graphics_mode STREQUAL "null" AND TARGET record)
       defold_target_link_libraries(${target} "${TARGET_PLATFORM}" record_script record_service)
     endif()
@@ -558,6 +557,7 @@ endfunction()
 set(ENGINE_DMENGINE_SYMBOLS
   EnginePlatform
   EngineStateService
+  InputService
   ${ENGINE_RECORD_SYMBOLS}
   ${ENGINE_SCREENSHOT_SYMBOLS}
   ${ENGINE_DEBUGGER_SYMBOLS}
@@ -595,6 +595,7 @@ defold_codesign_target(dmengine_release darwin/entitlements-macos-release.plist)
 set(ENGINE_HEADLESS_SYMBOLS
   EnginePlatform
   EngineStateService
+  InputService
   ${ENGINE_DEBUGGER_SYMBOLS}
   LiveUpdateExt
   ScriptTypesExt

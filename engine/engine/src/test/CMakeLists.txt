@@ -316,6 +316,7 @@ endif()
 set(ENGINE_TEST_SYMBOLS
   EnginePlatform
   EngineStateService
+  InputService
   ProfilerExt
   GraphicsAdapterNull
   ScriptModelExt
@@ -344,6 +345,7 @@ target_include_directories(test_engine PRIVATE
   "${ENGINE_ROOT}"
   "${ENGINE_PROTO_DIR}"
   "${DEFOLD_HOME}/engine/dlib/src"
+  "${DEFOLD_HOME}/engine/input/src/service"
   "${DEFOLD_HOME}/engine/platform/src/service"
   "${DEFOLD_HOME}/engine/resource/src"
   "${CMAKE_CURRENT_BINARY_DIR}")

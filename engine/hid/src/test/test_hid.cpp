@@ -72,6 +72,30 @@ TEST_F(HIDTest, Connectedness)
     ASSERT_TRUE(dmHID::IsTouchDeviceConnected(m_TouchDevice));
 }
 
+// Pending input wakes only its owner and survives polls without masking changes to native device state.
+TEST_F(HIDTest, PendingInput)
+{
+    dmHID::HContext other = dmHID::NewContext(dmHID::NewContextParams());
+    ASSERT_TRUE(dmHID::Init(other));
+    dmHID::Update(other);
+    dmHID::Update(m_Context);
+    EXPECT_FALSE(dmHID::Update(m_Context));
+
+    dmHID::SetInputPending(m_Context, true);
+    EXPECT_TRUE(dmHID::Update(m_Context));
+    EXPECT_TRUE(dmHID::Update(m_Context));
+    EXPECT_FALSE(dmHID::Update(other));
+    dmHID::SetMousePosition(m_Mouse, 40, 50);
+    EXPECT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetInputPending(m_Context, false);
+    EXPECT_FALSE(dmHID::Update(m_Context));
+    dmHID::SetMousePosition(m_Mouse, 60, 42);
+    EXPECT_TRUE(dmHID::Update(m_Context));
+
+    dmHID::Final(other);
+    dmHID::DeleteContext(other);
+}
+
 TEST_F(HIDTest, Keyboard)
 {
     dmHID::Update(m_Context);

@@ -1,10 +1,10 @@
-# Release engines omit recording, debugging, and engine/platform services.
+# Release engines omit recording, debugging, and engine, platform and input services.
 platforms:
     common:
         context:
             defines: ["DM_RELEASE"]
-            excludeLibs: ["platform_service", "debugger", "record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
-            excludeSymbols: ["EnginePlatform", "EngineStateService", "LuaDebugger", "ScriptRecord", "EngineRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService"]
+            excludeLibs: ["platform_service", "input_service", "debugger", "record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
+            excludeSymbols: ["EnginePlatform", "EngineStateService", "InputService", "LuaDebugger", "ScriptRecord", "EngineRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService"]
 
     osx:
         context:

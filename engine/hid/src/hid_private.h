@@ -94,7 +94,8 @@ namespace dmHID
         uint32_t m_IgnoreTouchDevice : 1;
         uint32_t m_IgnoreAcceleration : 1;
         uint32_t m_FlipScrollDirection : 1;
-        uint32_t : 24;
+        uint32_t m_InputPending : 1;
+        uint32_t : 23;
     };
 
     // TODO: start using the dmUser namespace
@@ -105,7 +106,7 @@ namespace dmHID
     int  GetKeyValue(Key key);
     int  GetMouseButtonValue(MouseButton button);
 
-    dmhash_t CalcStateHash(HContext context);
+    bool UpdateInputState(HContext context);
 
     // GUID
     bool ParseGamepadGuid(const char* guid_string, GamepadGuid* guid);

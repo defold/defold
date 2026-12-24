@@ -63,6 +63,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   image_null
   image_null_noasan
   input
+  input_service
   jni
   jni_noasan
   launcherutil

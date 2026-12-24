@@ -147,6 +147,7 @@ struct dmInputContext
     dmHashTable32<uint32_t>         m_GamepadMaps;
     dmHashTable32<bool>             m_UnmappedGamepads;
     dmHID::HContext                 m_HidContext;
+    const dmInput::InputProvider*    m_PendingInput;
     dmInput::Binding*               m_Binding;
     dmArray<dmInput::InputAction>   m_InputActions;
     uint32_t                        m_LastWindowWidth;

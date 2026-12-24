@@ -12,14 +12,16 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "engine_service_input.h"
-#include "engine_service_input_openapi.h"
-#include "engine.h"
+#include "input_service.h"
+#include "input_service_openapi.h"
+#include "input.h"
 #include <dlib/dstrings.h>
 #include <dlib/json.hpp>
 #include <dlib/log.h>
 #include <dlib/utf8.h>
 #include <dlib/webserver.h>
+#include <dmsdk/resource/resource.h>
+#include <engine.h>
 #include <platform/platform_service.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,6 +95,14 @@ namespace dmInputService
         dmWebServer::HServer        m_Server;
         dmEngine::HEngine           m_Engine;
         dmHID::HContext             m_Hid;
+        dmInput::HContext           m_Input;
+        dmInput::InputProvider      m_Provider;
+        uint64_t                    m_ApplyTime;
+        bool                        m_Release;
+        bool                        m_HasMousePosition;
+        int32_t                     m_PhysicalX;
+        int32_t                     m_PhysicalY;
+        uint32_t                    m_LastMouseFrame;
         dmPlatformService::HService m_Platform;
         FGetTime                    m_GetTime;
         Owner                       m_Controller;
@@ -120,6 +130,10 @@ namespace dmInputService
         free(action.m_Text);
         --service->m_Count;
         memmove(&action, &action + 1, (service->m_Count - index) * sizeof(Action));
+        if (!service->m_Count)
+        {
+            dmInput::SetPendingInput(service->m_Input, 0);
+        }
     }
 
     static void Cancel(Service* service, uint32_t index, const char* reason)
@@ -161,11 +175,6 @@ namespace dmInputService
         {
             Flush(service, "lease_expired");
         }
-    }
-
-    bool HasPending(HService service)
-    {
-        return service->m_Count != 0;
     }
 
     static bool ObserveDrawable(Service* service, dmPlatformService::WindowObservation* window)
@@ -219,15 +228,20 @@ namespace dmInputService
         return dmHID::IsKeyboardConnected(dmHID::GetKeyboard(service->m_Hid, 0));
     }
 
-    struct Injection
+    static uint32_t AppendText(dmHID::TextPacket* packet, const char* text, uint32_t length)
     {
-        dmHID::MousePacket m_OriginalMouse;
-        bool               m_OriginalKey;
-        bool               m_Release;
-    };
+        uint32_t available = sizeof(packet->m_Text) - 1 - packet->m_Size;
+        uint32_t count = dmUtf8::Validate(text, length < available ? length : available);
+        memcpy(packet->m_Text + packet->m_Size, text, count);
+        packet->m_Size += count;
+        packet->m_Text[packet->m_Size] = 0;
+        return count;
+    }
 
-    static bool Apply(Service* service, dmInput::HBinding binding, uint64_t now, Injection* input)
+    static bool Apply(void* user_data, dmInput::HBinding binding, const dmInput::BindingPackets& packets)
     {
+        Service* service = (Service*)user_data;
+        uint64_t now = service->m_GetTime();
         Expire(service, now);
         if (!service->m_Count)
         {
@@ -244,84 +258,78 @@ namespace dmInputService
         }
 
         bool cancel = receipt.m_State == CANCELLING;
-        input->m_Release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
+        service->m_ApplyTime = now;
+        service->m_Release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
         if (receipt.m_Kind == CLICK)
         {
-            dmHID::HMouse mouse = dmHID::GetMouse(service->m_Hid, 0);
-            dmHID::GetMousePacket(mouse, &input->m_OriginalMouse);
-            dmHID::SetMousePosition(mouse, action.m_X, action.m_Y);
-            if (input->m_Release)
+            if (!packets.m_Mouse)
+            {
+                service->m_HasMousePosition = false;
+                return true;
+            }
+
+            // Consecutive clicks leave no native update between them. Keep the
+            // original position until a frame resolves the physical packet.
+            if (!service->m_HasMousePosition || service->m_LastMouseFrame != dmEngine::GetFrameCount(service->m_Engine))
+            {
+                service->m_PhysicalX = packets.m_Mouse->m_PositionX;
+                service->m_PhysicalY = packets.m_Mouse->m_PositionY;
+                service->m_HasMousePosition = true;
+            }
+
+            dmHID::SetPacketMousePosition(packets.m_Mouse, action.m_X, action.m_Y);
+            if (service->m_Release)
             {
                 // The release is at the press point, even when the physical cursor moved.
                 dmInput::SetPreviousMousePosition(binding, action.m_X, action.m_Y);
             }
             else
             {
-                dmHID::SetMouseButton(mouse, action.m_Button, true);
+                dmHID::SetPacketMouseButton(packets.m_Mouse, action.m_Button, true);
             }
         }
         else if (receipt.m_Kind == KEY)
         {
             // Releasing the injected key must leave a physical press intact.
-            if (!input->m_Release)
+            if (!service->m_Release && packets.m_Keyboard)
             {
-                dmHID::HKeyboard keyboard = dmHID::GetKeyboard(service->m_Hid, 0);
-                dmHID::KeyboardPacket packet;
-                dmHID::GetKeyboardPacket(keyboard, &packet);
-                input->m_OriginalKey = dmHID::GetKey(&packet, action.m_Key);
-                dmHID::SetKey(keyboard, action.m_Key, true);
+                dmHID::SetPacketKey(packets.m_Keyboard, action.m_Key, true);
             }
         }
-        else if (cancel || !dmInput::HasTextTrigger(binding, dmInputDDF::TEXT))
+        else if (cancel || !packets.m_Text || !dmInput::HasTextTrigger(binding, dmInputDDF::TEXT))
         {
-            // Without a text binding the native packet can stay full indefinitely.
-            // Complete this action without consuming or appending any bytes.
-            input->m_Release = true;
+            service->m_Release = true;
         }
         else
         {
-            uint32_t appended = dmHID::AppendKeyboardText(service->m_Hid, action.m_Text + action.m_Offset, action.m_Length - action.m_Offset);
+            uint32_t appended = AppendText(packets.m_Text, action.m_Text + action.m_Offset, action.m_Length - action.m_Offset);
             if (!appended)
             {
                 return false;
             }
 
             action.m_Offset += appended;
-            input->m_Release = action.m_Offset == action.m_Length;
+            service->m_Release = action.m_Offset == action.m_Length;
         }
 
         return true;
     }
 
-    // Only the binding update sees injected state. The next native poll may
-    // replace every packet, while the null backend retains them indefinitely.
-    // Restore physical input before observers, Lua dispatch and teardown.
-    void UpdateBinding(HService service, dmInput::HBinding binding, float dt, const dmInput::WindowMetrics* metrics)
+    static void OnApplied(void* user_data, dmInput::HBinding binding)
     {
-        uint64_t now = service->m_GetTime();
-        Injection input = {};
-        bool applied = Apply(service, binding, now, &input);
-        dmInput::UpdateBinding(binding, dt, metrics);
-        if (!applied)
-        {
-            return;
-        }
-
+        Service* service = (Service*)user_data;
+        uint64_t now = service->m_ApplyTime;
         Action& action = service->m_Queue[0];
         Receipt& receipt = action.m_Receipt;
-        if (receipt.m_Kind == CLICK)
-        {
-            dmHID::SetMousePacket(dmHID::GetMouse(service->m_Hid, 0), &input.m_OriginalMouse);
-            // UpdateBinding also cached the injected position for the next frame's delta.
-            dmInput::SetPreviousMousePosition(binding, input.m_OriginalMouse.m_PositionX, input.m_OriginalMouse.m_PositionY);
-        }
-        else if (receipt.m_Kind == KEY && !input.m_Release)
-        {
-            dmHID::SetKey(dmHID::GetKeyboard(service->m_Hid, 0), action.m_Key, input.m_OriginalKey);
-        }
 
         // Match screenshot numbering. /state counts previously completed frames.
         uint32_t frame = dmEngine::GetFrameCount(service->m_Engine) + 1;
+        if (receipt.m_Kind == CLICK && service->m_HasMousePosition)
+        {
+            service->m_LastMouseFrame = frame;
+            dmInput::SetPreviousMousePosition(binding, service->m_PhysicalX, service->m_PhysicalY);
+        }
+
         if (!receipt.m_Started)
         {
             receipt.m_Started = true;
@@ -330,7 +338,7 @@ namespace dmInputService
             receipt.m_State = STARTED;
         }
 
-        if (input.m_Release)
+        if (service->m_Release)
         {
             receipt.m_Released = true;
             receipt.m_ReleaseFrame = frame;
@@ -754,6 +762,11 @@ namespace dmInputService
         receipt.m_AcceptedFrame = dmEngine::GetFrameCount(service->m_Engine);
         receipt.m_AcceptedTime = now;
         service->m_Queue[service->m_Count++] = action;
+        if (service->m_Count == 1)
+        {
+            dmInput::SetPendingInput(service->m_Input, &service->m_Provider);
+        }
+
         char location[64];
         dmSnPrintf(location, sizeof(location), "/input/status/%u", receipt.m_Id);
         BeginResponse(request, 202);
@@ -874,12 +887,32 @@ namespace dmInputService
         }
     }
 
-    HService New(HContextRegistry registry, FGetTime get_time)
+    bool Register(HContextRegistry registry, FGetTime get_time)
     {
+        dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
+        HResourceFactory factory = (HResourceFactory)ContextRegistryGet(registry, RESOURCE_FACTORY_CONTEXT_NAME);
+        HResourceType type;
+        if (!server || !factory || ContextRegistryGet(registry, CONTEXT_NAME) ||
+            ResourceGetTypeFromExtension(factory, "input_bindingc", &type) != RESOURCE_RESULT_OK)
+        {
+            return false;
+        }
+
+        // All bindings loaded by this factory share the project's input context.
+        dmInput::HContext input = (dmInput::HContext)ResourceTypeGetContext(type);
+        if (!input)
+        {
+            return false;
+        }
+
         Service* service = new Service();
+        service->m_Input = input;
+        service->m_Provider.m_UserData = service;
+        service->m_Provider.m_Apply = Apply;
+        service->m_Provider.m_OnApplied = OnApplied;
         service->m_GetTime = get_time;
         service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-        service->m_Server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
+        service->m_Server = server;
         service->m_Hid = (dmHID::HContext)ContextRegistryGet(registry, HID_CONTEXT_NAME);
         service->m_Platform = (dmPlatformService::HService)ContextRegistryGet(registry, dmPlatformService::CONTEXT_NAME);
         dmWebServer::HandlerParams handler = {};
@@ -889,14 +922,27 @@ namespace dmInputService
         {
             dmLogError("Failed to register the input service.");
             delete service;
-            return 0;
+            return false;
         }
 
-        return service;
+        ContextRegistrySet(registry, CONTEXT_NAME, service);
+        return true;
     }
 
-    void Delete(HService service)
+    void Unregister(HContextRegistry registry)
     {
+        Service* service = (Service*)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (!service)
+        {
+            return;
+        }
+
+        ContextRegistrySet(registry, CONTEXT_NAME, 0);
+        if (service->m_Count)
+        {
+            dmInput::SetPendingInput(service->m_Input, 0);
+        }
+
         dmWebServer::RemoveHandler(service->m_Server, "/input");
         for (uint32_t i = 0; i < service->m_Count; ++i)
         {

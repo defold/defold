@@ -23,6 +23,7 @@
 #include <dlib/time.h>
 #include <test/http_service_test.h>
 #include "platform_service.h"
+#include "input_service.h"
 #include <dlib/math.h>
 #include <dlib/testutil.h>
 #include <dlib/webserver.h>
@@ -733,6 +734,14 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         dmPlatformService::Attach(PlatformService(), m_Engine->m_Window);
     }
 
+    void ExpectNoInputService()
+    {
+        ASSERT_EQ((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmInputService::CONTEXT_NAME));
+        Fetch("GET", "/openapi.json");
+        ASSERT_EQ(200, m_Status);
+        ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/input/"));
+    }
+
     void ExpectState(bool ready, uint32_t frame)
     {
         Fetch("GET", "/state");
@@ -773,7 +782,7 @@ class InputServiceTest : public EngineServiceRuntimeTest
     {
         EngineServiceRuntimeTest::SetUp();
         ASSERT_TRUE(InitProject());
-        ASSERT_NE((dmInputService::HService)0, m_Engine->m_InputService);
+        ASSERT_NE((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmInputService::CONTEXT_NAME));
         Step();
         ReadInstance(m_Instance, sizeof(m_Instance));
         m_RequestInstance = m_Instance;
@@ -783,9 +792,8 @@ class InputServiceTest : public EngineServiceRuntimeTest
     void UseTestClock()
     {
         g_InputTime = 1000000;
-        dmInputService::Delete(m_Engine->m_InputService);
-        m_Engine->m_InputService = dmInputService::New(m_Engine->m_ContextRegistry, InputTime);
-        ASSERT_NE((dmInputService::HService)0, m_Engine->m_InputService);
+        dmInputService::Unregister(m_Engine->m_ContextRegistry);
+        ASSERT_TRUE(dmInputService::Register(m_Engine->m_ContextRegistry, InputTime));
     }
 
     void Step()
@@ -905,6 +913,58 @@ TEST_F(InputServiceTest, HeldKeyAndThrottle)
     ExpectResponse(200, "\"release_time_us\":1500000");
 }
 
+// Polling must not consume queued input. Draining or detaching the provider must let HID go idle.
+TEST_F(InputServiceTest, PendingInputLifetime)
+{
+    dmHID::HContext hid = m_Engine->m_HidContext;
+    dmHID::Update(hid);
+    ASSERT_FALSE(dmHID::Update(hid));
+    Fetch("POST", "/input/key", INPUT_KEY);
+    EXPECT_TRUE(dmHID::Update(hid));
+    EXPECT_TRUE(dmHID::Update(hid));
+    Fetch("POST", "/input/cancel", INPUT_CANCEL);
+    ExpectResponse(200, "\"state\":\"cancelled\"");
+    EXPECT_FALSE(dmHID::Update(hid));
+    Fetch("POST", "/input/key", INPUT_KEY);
+    Step();
+    EXPECT_TRUE(dmHID::Update(hid));
+    Step();
+    EXPECT_FALSE(dmHID::Update(hid));
+    ExpectLua("input_events", "K+K-");
+    Fetch("POST", "/input/key", INPUT_HOLD);
+    EXPECT_TRUE(dmHID::Update(hid));
+    dmInputService::Unregister(m_Engine->m_ContextRegistry);
+    EXPECT_FALSE(dmHID::Update(hid));
+    Step();
+    ExpectNoInputService();
+    ExpectLua("input_events", "K+K-");
+}
+
+// Preserve another extension's raw mouse and text writes while resolving service input in the same frame.
+TEST_F(InputServiceTest, ExtensionInput)
+{
+    dmHID::HContext hid = m_Engine->m_HidContext;
+    dmHID::HMouse mouse = dmHID::GetMouse(hid, 0);
+    Fetch("POST", "/input/key", INPUT_KEY);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    Step();
+    EXPECT_TRUE(dmInput::Pressed(m_Engine->m_GameInputBinding, dmHashString64("up")));
+    EXPECT_TRUE(dmInput::Pressed(m_Engine->m_GameInputBinding, dmHashString64("click")));
+    ExpectLua("click_point", "40,589");
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, false);
+    Step();
+    EXPECT_TRUE(dmInput::Released(m_Engine->m_GameInputBinding, dmHashString64("up")));
+    EXPECT_TRUE(dmInput::Released(m_Engine->m_GameInputBinding, dmHashString64("click")));
+
+    dmHID::AddKeyboardChar(hid, 'P');
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"Q"})");
+    Step();
+    ExpectLua("input_text", "PQ");
+    Step();
+    ExpectLua("input_text", "PQ");
+}
+
 // Only the owning client/session may mutate the FIFO. Cancellation leaves one update for the up edge.
 TEST_F(InputServiceTest, OwnershipAndCancel)
 {
@@ -972,6 +1032,84 @@ TEST_F(InputServiceTest, MouseMotionAfterClick)
     ExpectLua("mouse_moves", "40,-50;-23,18;");
 }
 
+// A physical move between click edges must reach Lua exactly once after the click releases at the injected point.
+TEST_F(InputServiceTest, MouseMotionDuringClick)
+{
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    Step();
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Step();
+    ExpectLua("input_events", "M+");
+    dmHID::SetMousePosition(mouse, 60, 42);
+    Step();
+    ExpectLua("input_events", "M+M-");
+    ExpectLua("click_point", "17,607");
+    ExpectLua("mouse_moves", "40,-50;-23,18;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;-23,18;20,8;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;-23,18;20,8;");
+}
+
+// A second queued click must not overwrite the undelivered physical movement from the first click.
+TEST_F(InputServiceTest, MouseMotionAcrossQueuedClicks)
+{
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    Step();
+    const char* click = R"({"client_id":"a","session_id":"s","x":40,"y":50})";
+    Fetch("POST", "/input/click", click);
+    ExpectResponse(202, "\"queue_position\":1");
+    Fetch("POST", "/input/click", click);
+    ExpectResponse(202, "\"queue_position\":2");
+
+    Step();
+    ExpectLua("input_events", "M+");
+    dmHID::SetMousePosition(mouse, 60, 42);
+    Step();
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-M+M-");
+    ExpectLua("click_point", "40,589");
+    ExpectLua("mouse_moves", "40,-50;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;20,8;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;20,8;");
+
+    // A later click at the new cursor position must not replay the movement.
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":60,"y":42})");
+    Step();
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-M+M-M+M-");
+    ExpectLua("mouse_moves", "40,-50;20,8;");
+}
+
+// A binding that first sees the mouse on release must not treat the origin as the previous native position.
+TEST_F(InputServiceTest, MouseBindingDuringClick)
+{
+    AttachTestWindow();
+    dmHID::SetMousePosition(dmHID::GetMouse(m_Engine->m_HidContext, 0), 40, 50);
+    Step();
+    dmInput::HBinding keys_only;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Engine->m_Factory, "/default.input_bindingc", (void**)&keys_only));
+    dmInput::HBinding original = m_Engine->m_GameInputBinding;
+    m_Engine->m_GameInputBinding = keys_only;
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Step();
+    m_Engine->m_GameInputBinding = original;
+    dmResource::Release(m_Engine->m_Factory, keys_only);
+    Step();
+    Step();
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    ExpectLua("mouse_moves", "40,-50;");
+}
+
 // A flush cancels queued text immediately and releases the active pointer at its pressed coordinates on the next step.
 TEST_F(InputServiceTest, FlushMouse)
 {
@@ -983,12 +1121,14 @@ TEST_F(InputServiceTest, FlushMouse)
     ExpectResponse(200, "\"cancelled\":2");
     Fetch("GET", "/input/status/2");
     ExpectResponse(200, "\"state\":\"cancelled\"");
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 2, 1);
     Step();
     ExpectLua("input_events", "M+M-");
     ExpectLua("click_point", "17,607");
     Fetch("GET", "/input/status/1");
     ExpectResponse(200, "\"state\":\"cancelled\"");
-    dmHID::SetMousePosition(dmHID::GetMouse(m_Engine->m_HidContext, 0), 3, 4);
+    dmHID::SetMousePosition(mouse, 3, 4);
     Step();
     ExpectLua("mouse_moves", "17,-32;3,-4;");
     Fetch("PUT", "/input/configure", R"({"client_id":"b","session_id":"s"})");
@@ -1031,8 +1171,7 @@ TEST_F(InputServiceTest, RebootDuringHold)
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
     m_RequestInstance = 0;
-    Fetch("GET", "/openapi.json");
-    ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/input/key\""));
+    ExpectNoInputService();
     ASSERT_TRUE(InitProject());
     Step();
     char current[96];
@@ -1242,8 +1381,8 @@ TEST_F(InputServiceTest, MouseButtonsAndTeardown)
     Step();
     ExpectLua("input_events", "R+R-B+");
     ExpectLua("click_point", "959,0");
-    dmInputService::Delete(m_Engine->m_InputService);
-    m_Engine->m_InputService = 0;
+    dmInputService::Unregister(m_Engine->m_ContextRegistry);
+    ExpectNoInputService();
     dmHID::MousePacket packet;
     ASSERT_TRUE(dmHID::GetMousePacket(mouse, &packet));
     ASSERT_FALSE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_RIGHT));
@@ -1648,8 +1787,10 @@ TEST_F(EngineServiceRuntimeTest, BootstrapFailure)
 {
     ASSERT_TRUE(InitProject(true));
     ExpectState(false, 0);
+    ExpectNoInputService();
     dmEngine::Step(m_Engine);
     ExpectState(false, 0);
+    ExpectNoInputService();
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
@@ -1660,6 +1801,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(connect), (char**)connect, true));
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+    ExpectNoInputService();
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
     ExpectDetachedState();
@@ -1678,6 +1820,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    ExpectNoInputService();
 }
 
 // Samples exclude the in-flight frame, retain 32-bit wrap, and advance for complete render-disabled updates.
