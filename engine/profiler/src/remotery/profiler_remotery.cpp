@@ -404,6 +404,22 @@ static void ProfilePropertyAddF64(void*, ProfileIdx idx, double v)
 static void ProfilePropertyReset(void*, ProfileIdx idx)
 {
     GET_PROP_AND_CHECK(idx);
+    if (prop->type == RMT_PropertyType_rmtGroup && strcmp(prop->name, "rmtp_Memory") == 0)
+    {
+        // Remotery links a property on its first write. Keep each subtree intact
+        // and let the next project reattach only the totals it actually reports.
+        while (prop->firstChild)
+        {
+            rmtProperty* child = prop->firstChild;
+            prop->firstChild = child->nextSibling;
+            child->nextSibling = 0;
+            child->initialised = RMT_FALSE;
+        }
+
+        prop->lastChild = 0;
+        return;
+    }
+
     prop->value = prop->defaultValue;
     _rmt_PropertySetValue(prop);
 }

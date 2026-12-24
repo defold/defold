@@ -1052,6 +1052,58 @@ TEST_F(WebGPUTextureLayoutTest, GraphicsMemoryTracksStorage)
     AssertNoNativeValidationErrors(this);
 }
 
+// Window resize must retire the old depth and MSAA storage, but a same-size configure must keep it.
+TEST_F(WebGPUTextureLayoutTest, MainRenderTargetResize)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    using namespace dmGraphics;
+    m_Context->m_Format = WGPUTextureFormat_RGBA8Unorm;
+    MemoryTracker& memory = m_Context->m_BaseContext.m_Memory;
+    memory.m_Enabled = true;
+    MemoryStats stats;
+    const uint8_t sample_counts[] = { 1, 4 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sample_counts); ++i)
+    {
+        const uint8_t samples = sample_counts[i];
+        WebGPURenderTarget* target = new WebGPURenderTarget();
+        m_Context->m_MainRenderTarget = target;
+        target->m_Multisample = samples;
+        target->m_Base.m_SampleCount = samples;
+        target->m_Base.m_ColorAttachmentCount = 1;
+        WebGPUConfigureMainRenderTarget(m_Context, 16, 8);
+
+        WebGPUTexture* depth = GetAssetFromContainer<WebGPUTexture>(m_Context->m_BaseContext.m_AssetHandleContainer, target->m_TextureDepthStencil);
+        ASSERT_NE((WebGPUTexture*)0, depth);
+        depth->m_Base.m_Width = 16;
+        depth->m_Base.m_Height = 8;
+        ASSERT_TRUE(WebGPURealizeTexture(depth, WGPUTextureFormat_Depth24PlusStencil8, 1, samples, WGPUTextureUsage_RenderAttachment));
+        if (samples > 1)
+        {
+            WebGPUTexture* color = GetAssetFromContainer<WebGPUTexture>(m_Context->m_BaseContext.m_AssetHandleContainer, target->m_TextureColor[0]);
+            ASSERT_NE((WebGPUTexture*)0, color);
+            color->m_Base.m_Width = 16;
+            color->m_Base.m_Height = 8;
+            ASSERT_TRUE(WebGPURealizeTexture(color, m_Context->m_Format, 1, samples, g_rendertarget_usage));
+        }
+
+        WebGPUConfigureMainRenderTarget(m_Context, 16, 8);
+        memory.Snapshot(&stats, 0, 0);
+        ASSERT_EQ(16u * 8u * 4u * samples * (samples > 1 ? 2u : 1u), stats.GetTotalBytes());
+        WebGPUConfigureMainRenderTarget(m_Context, 8, 4);
+        memory.Snapshot(&stats, 0, 0);
+        EXPECT_EQ(0u, stats.GetTotalBytes());
+        WebGPUDestroyRenderTarget(target);
+        m_Context->m_MainRenderTarget = 0;
+    }
+
+    AssertNoNativeValidationErrors(this);
+}
+
 static dmGraphics::PixelReadback SinglePixelReadback(dmGraphics::HTexture texture)
 {
     dmGraphics::PixelReadback read = {};

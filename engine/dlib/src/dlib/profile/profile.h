@@ -27,6 +27,9 @@ struct ProfilePropertyU32
 // Publish in order. The caller owns the array and only needs to keep it alive during the call.
 void ProfilePropertySetU32Batch(const ProfilePropertyU32* properties, uint32_t count);
 
+// Send an explicit reset to the registered property listeners.
+void ProfilePropertyReset(ProfileIdx idx);
+
 // Built-in listeners can consume a whole batch under one lock. Other listeners
 // receive the same assignments through their existing m_PropertySetU32 callback.
 typedef void (*ProfilePropertySetU32BatchFn)(void* ctx, const ProfilePropertyU32* properties, uint32_t count);

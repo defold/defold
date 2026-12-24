@@ -232,8 +232,10 @@ TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeBeforeProfileFinalize)
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
 struct MemorySnapshot
 {
-    uint32_t m_Current;
-    uint32_t m_Lua;
+    uint32_t     m_Current;
+    uint32_t     m_Lua;
+    rmtProperty* m_Tracked;
+    rmtProperty* m_Graphics;
 };
 
 static rmtProperty* FindChild(rmtProperty* parent, const char* name)
@@ -255,6 +257,8 @@ static void CaptureMemory(void* context, rmtProperty* root)
     rmtProperty* memory = FindChild(FindChild(root, "Root"), "rmtp_Memory");
     rmtProperty* current = FindChild(memory, "rmtp_Current");
     rmtProperty* lua = FindChild(current, "rmtp_Lua");
+    snapshot->m_Tracked = FindChild(memory, "rmtp_Tracked");
+    snapshot->m_Graphics = FindChild(memory, "rmtp_GraphicsEstimated");
     if (lua)
     {
         snapshot->m_Current = current->value.U32;
@@ -263,6 +267,7 @@ static void CaptureMemory(void* context, rmtProperty* root)
 }
 
 // Remotery must snapshot a numeric parent and its late-registered child before resetting either value.
+// A project reset must hide unpublished subtrees until tracking resumes.
 TEST_F(ProfilerRemoteryLifecycleTest, MemoryProperties)
 {
     ProfileIdx memory = ProfileRegisterPropertyGroup("rmtp_Memory", "Memory (Kb)", 0);
@@ -279,8 +284,14 @@ TEST_F(ProfilerRemoteryLifecycleTest, MemoryProperties)
     rmt_Settings()->snapshot_callback = CaptureMemory;
     rmt_Settings()->snapshot_context = &snapshot;
     ProfileIdx lua = ProfileCreatePropertyU32("rmtp_Lua", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, current);
+    ProfileIdx heap = ProfileCreatePropertyU32("rmtp_Tracked", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, memory);
+    ProfileIdx scope = ProfileCreatePropertyU32("Scope", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, heap);
+    ProfileIdx graphics = ProfileCreatePropertyU32("rmtp_GraphicsEstimated", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, memory);
+    ProfileIdx textures = ProfileCreatePropertyU32("Textures", "Kb", 0, PROFILE_PROPERTY_FRAME_RESET, graphics);
     const ProfilePropertyU32 properties[] = { { current, 4096 }, { lua, 128 } };
+    const ProfilePropertyU32 details[] = { { scope, 512 }, { heap, 640 }, { graphics, 256 }, { textures, 256 } };
     ProfilePropertySetU32Batch(properties, 2);
+    ProfilePropertySetU32Batch(details, DM_ARRAY_SIZE(details));
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
     ASSERT_EQ(4096u, snapshot.m_Current);
     ASSERT_EQ(128u, snapshot.m_Lua);
@@ -288,6 +299,25 @@ TEST_F(ProfilerRemoteryLifecycleTest, MemoryProperties)
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
     ASSERT_EQ(0u, snapshot.m_Current);
     ASSERT_EQ(0u, snapshot.m_Lua);
+    ASSERT_NE((rmtProperty*)0, FindChild(snapshot.m_Tracked, "Scope"));
+    ASSERT_NE((rmtProperty*)0, FindChild(snapshot.m_Graphics, "Textures"));
+
+    m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_REBOOT;
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
+    ProfilePropertyReset(memory);
+    m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_NONE;
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
+    ProfilePropertySetU32Batch(properties, 2);
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
+    ASSERT_EQ(4096u, snapshot.m_Current);
+    ASSERT_EQ(128u, snapshot.m_Lua);
+    EXPECT_EQ((rmtProperty*)0, snapshot.m_Tracked);
+    EXPECT_EQ((rmtProperty*)0, snapshot.m_Graphics);
+
+    ProfilePropertySetU32Batch(details, DM_ARRAY_SIZE(details));
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(ProfileFrameBegin()));
+    ASSERT_NE((rmtProperty*)0, FindChild(snapshot.m_Tracked, "Scope"));
+    ASSERT_NE((rmtProperty*)0, FindChild(snapshot.m_Graphics, "Textures"));
 }
 #endif
 

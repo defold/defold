@@ -31,9 +31,11 @@ var LibraryDmProfile = {
             if(parent.value !== undefined)
                 result.value = parent.value;
             for(let p = parent.firstChild; p; p = p.nextSibling) {
-                if(p.firstChild)
+                if(p.firstChild) {
+                    if(p.value === undefined && parent.nameStr === "rmtp_Memory")
+                        continue;
                     result[p.nameStr] = this.snapshotProperties(p);
-                else if(p.value !== undefined)
+                } else if(p.value !== undefined)
                     result[p.nameStr] = p.value;
                 if((p.flags & 1) && p.value !== undefined) // PROFILE_PROPERTY_FRAME_RESET
                     p.value = p.defaultValue;
@@ -321,6 +323,11 @@ var LibraryDmProfile = {
     },
     dmProfileJSResetProperty: function(idx) {
         const property = DefoldProfiler.properties[idx];
+        // A reboot can leave a registered breakdown without a source in the new project.
+        if(property.defaultValue === undefined && property.nameStr === "rmtp_Memory") {
+            for(let p = property.firstChild; p; p = p.nextSibling)
+                p.value = undefined;
+        }
         property.value = property.defaultValue;
     },
 };

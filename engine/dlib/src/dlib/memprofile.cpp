@@ -554,7 +554,12 @@ HMemoryScope MemoryScopeBeginHandle(HMemoryScope scope)
 
 void MemoryScopeEnd(HMemoryScope previous)
 {
-    MemoryScopeBeginHandle(previous);
+#if defined(DM_MEMORY_SCOPES)
+    // Tracking can stop between begin and end on a thread that survives a reboot.
+    dmMemProfile::g_CurrentScope = dmMemProfile::ScopedTag::ValidateHandle(previous);
+#else
+    (void)previous;
+#endif
 }
 
 #endif

@@ -69,6 +69,21 @@ TEST(ProfilerMemory, ProjectLifetime)
         ASSERT_FALSE(IsEnabled());
     }
 }
+
+// A C scope can end on a surviving thread after its project has stopped tracking.
+TEST(ProfilerMemory, EndScopeBetweenProjects)
+{
+    dmProfiler::InitializeMemoryProfiler(true);
+    HMemoryScope previous = MemoryScopeBegin("PreviousProject");
+    EXPECT_EQ(0u, previous);
+    EXPECT_NE(0u, MemoryScopeGetCurrent());
+    dmProfiler::FinalizeMemoryProfiler();
+    MemoryScopeEnd(previous);
+
+    dmProfiler::InitializeMemoryProfiler(true);
+    EXPECT_EQ(previous, MemoryScopeGetCurrent());
+    dmProfiler::FinalizeMemoryProfiler();
+}
 #endif
 
 namespace

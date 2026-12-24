@@ -129,6 +129,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable();
 static bool WebGPUIsSupported();
 static HContext WebGPUGetContext();
 static void WebGPUInvalidateBindGroups(WebGPUContext* context);
+static void WebGPUDestroyTexture(WebGPUTexture* texture);
 static GraphicsAdapter g_webgpu_adapter(ADAPTER_FAMILY_WEBGPU);
 static WebGPUContext* g_WebGPUContext = NULL;
 
@@ -1400,6 +1401,8 @@ static void WebGPUSetSwapInterval(HContext _context, uint32_t swap_interval)
 }
 #endif
 
+static void WebGPUConfigureMainRenderTarget(WebGPUContext* context, uint32_t width, uint32_t height);
+
 static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t height)
 {
     // configure
@@ -1446,6 +1449,11 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         context->m_SurfaceNeedsConfigure = 0;
     }
 
+    WebGPUConfigureMainRenderTarget(context, width, height);
+}
+
+static void WebGPUConfigureMainRenderTarget(WebGPUContext* context, uint32_t width, uint32_t height)
+{
     // A presentation-mode change does not require new render attachments.
     if (context->m_MainRenderTarget && context->m_MainRenderTarget->m_Width == width && context->m_MainRenderTarget->m_Height == height)
         return;
@@ -1496,7 +1504,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         WebGPUTexture* textureColor = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureColor[0]);
         if (textureColor)
         {
-            delete textureColor;
+            WebGPUDestroyTexture(textureColor);
             context->m_BaseContext.m_AssetHandleContainer.Release(context->m_MainRenderTarget->m_Base.m_TextureColor[0]);
         }
         {
@@ -1530,7 +1538,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
     WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     if (textureDepthStencil)
     {
-        delete textureDepthStencil;
+        WebGPUDestroyTexture(textureDepthStencil);
         context->m_BaseContext.m_AssetHandleContainer.Release(context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     }
     {

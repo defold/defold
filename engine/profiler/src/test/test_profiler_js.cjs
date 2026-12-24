@@ -249,6 +249,22 @@ function testFrameMemory() {
     assert.equal(events[1][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 768);
     assert.equal(events[2][1].Root.rmtp_Memory.rmtp_Current.value, 0);
     assert.equal(events[2][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 0);
+
+    // Reboot with only summary counters, then resume tracking with a real zero.
+    lib.dmProfileJSResetProperty(1);
+    lib.dmProfileJSSetPropertyU32(2, 2048);
+    lib.dmProfileJSSetPropertyU32(3, 64);
+    lib.dmProfileJSSetPropertyU32(4, 2048);
+    lib.dmProfileJSEndFrame();
+    assert.equal(events[3][1].Root.rmtp_Memory.rmtp_Current.value, 2048);
+    assert.equal(events[3][1].Root.rmtp_Memory.rmtp_Current.rmtp_Lua, 64);
+    assert.equal(events[3][1].Root.rmtp_Memory.rmtp_Peak, 2048);
+    assert.equal(events[3][1].Root.rmtp_Memory.rmtp_GraphicsEstimated, undefined);
+    lib.dmProfileJSSetPropertyU32(5, 0);
+    lib.dmProfileJSSetPropertyU32(6, 0);
+    lib.dmProfileJSEndFrame();
+    assert.equal(events[4][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.value, 0);
+    assert.equal(events[4][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 0);
 }
 
 // Only frame-reset properties return to their defaults when a frame is published.

@@ -234,6 +234,14 @@ void InitializeMemoryProfiler(bool enabled)
 
 void FinalizeMemoryProfiler()
 {
+#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
+    // Listeners can outlive the project. Let the next project publish only its available counters.
+    if (g_TrackDetailedMemory && *rmtp_Memory_p != PROFILE_PROPERTY_INVALID_IDX)
+    {
+        DM_PROPERTY_RESET(rmtp_Memory);
+    }
+
+#endif
     g_TrackDetailedMemory = false;
     g_HasGraphicsMemory = false;
     dmGraphics::SetMemoryTrackingEnabled(false);
