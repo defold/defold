@@ -190,6 +190,8 @@ namespace dmGraphics
 
         OpenGLProgram*          m_CurrentProgram;
         OpenGLUniformBuffer*    m_CurrentUniformBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
+        // Indexed GL binding points are shared by all programs, independent of shader sets and bindings.
+        HOpenglID               m_UniformBufferBindings[MAX_SET_COUNT * MAX_BINDINGS_PER_SET_COUNT];
         OpenGLBuffer*           m_CurrentStorageBuffers[MAX_SET_COUNT][MAX_BINDINGS_PER_SET_COUNT];
         OpenGLTextureBinding    m_CurrentTextures[DM_MAX_TEXTURE_UNITS];
         HRenderTarget           m_CurrentRenderTarget;

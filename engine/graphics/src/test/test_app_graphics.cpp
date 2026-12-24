@@ -305,6 +305,95 @@ struct OpenGLUniformBlockTest : ClearBackbufferTest
         gl->m_CurrentProgram = previous;
     }
 };
+
+// Reusing an indexed binding must still upload changed constants and follow buffer replacement and deletion.
+struct OpenGLUniformBufferBindingsTest : ITest
+{
+    static void DrawAndCheckGreen(dmGraphics::HContext context, uint8_t expected)
+    {
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 128, 0, 255, 1.0f, 0);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        uint8_t pixel[4] = {};
+        dmGraphics::ReadPixels(context, 0, 0, 1, 1, pixel, sizeof(pixel));
+        EXPECT_EQ(expected, pixel[1]);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        engine->m_Running = 0;
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::OpenGLContext* gl = (dmGraphics::OpenGLContext*)context;
+        const char* version = gl->m_IsShaderLanguageGles ? "#version 300 es\nprecision highp float;\n" : "#version 330\n";
+        dmGraphics::ShaderDesc::Language language = gl->m_IsShaderLanguageGles ? dmGraphics::ShaderDesc::LANGUAGE_GLES_SM300 : dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330;
+        char vs[256], fs[256];
+        snprintf(vs, sizeof(vs), "%s"
+                 "void main() { vec2 p[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));"
+                 "gl_Position = vec4(p[gl_VertexID], 0, 1); }", version);
+        snprintf(fs, sizeof(fs), "%s"
+                 "layout(std140) uniform Constants { vec4 color; };"
+                 "out vec4 result; void main() { result = color; }", version);
+        dmGraphics::ShaderDesc desc = {};
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, language, (uint8_t*)vs, strlen(vs));
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, language, (uint8_t*)fs, strlen(fs));
+        dmGraphics::ShaderDesc::ResourceTypeInfo* type = AddShaderType(&desc, "Constants");
+        AddShaderTypeMember(&desc, type, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+        AddShaderResourceUniformBuffer(&desc, "Constants", 0, 0, 0, sizeof(dmVMath::Vector4));
+        char error[1024] = {};
+        dmGraphics::HProgram program = dmGraphics::NewProgram(context, &desc, error, sizeof(error));
+        ASSERT_NE((dmGraphics::HProgram)0, program);
+        dmGraphics::HUniformLocation location = GetUniformLocation(program, "color");
+        ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
+        dmGraphics::EnableProgram(context, program);
+        // Core OpenGL requires a vertex array even when the shader only uses gl_VertexID.
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::HVertexDeclaration declaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+        dmGraphics::EnableVertexDeclaration(context, declaration, 0, 0, program);
+        dmGraphics::SetViewport(context, 0, 0, 1, 1);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        const dmVMath::Vector4 green(0, 1, 0, 1);
+        const dmVMath::Vector4 black(0, 0, 0, 1);
+        dmGraphics::SetConstantV4(context, &green, 1, location);
+        DrawAndCheckGreen(context, 255);
+
+        // Creating another program binds its own scratch buffer to the same point.
+        dmGraphics::HProgram other = dmGraphics::NewProgram(context, &desc, error, sizeof(error));
+        DeleteShaderDesc(&desc);
+        ASSERT_NE((dmGraphics::HProgram)0, other);
+        dmGraphics::EnableProgram(context, program);
+        DrawAndCheckGreen(context, 255);
+
+        dmGraphics::UniformBufferLayout layout = *((dmGraphics::OpenGLProgram*)program)->m_UniformBuffers[0].m_Layout;
+        dmGraphics::HUniformBuffer buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
+        dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
+        DrawAndCheckGreen(context, 255);
+#if defined(GL_UNIFORM_BUFFER_BINDING)
+        // SetUniformBuffer cleared the generic binding. A redundant glBindBufferBase would restore it.
+        GLint generic_binding = -1;
+        glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &generic_binding);
+        EXPECT_EQ(0, generic_binding);
+#endif
+        dmGraphics::SetConstantV4(context, &black, 1, location);
+        DrawAndCheckGreen(context, 0);
+        dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+        DrawAndCheckGreen(context, 255);
+        dmGraphics::DeleteUniformBuffer(context, buffer);
+
+        // The replacement can reuse the deleted buffer's handle slot.
+        buffer = dmGraphics::NewUniformBuffer(context, layout, sizeof(green));
+        dmGraphics::SetUniformBuffer(context, buffer, 0, sizeof(green), &green);
+        dmGraphics::EnableUniformBuffer(context, buffer, 0, 0);
+        DrawAndCheckGreen(context, 255);
+        dmGraphics::DisableUniformBuffer(context, buffer);
+        DrawAndCheckGreen(context, 0);
+        dmGraphics::DeleteUniformBuffer(context, buffer);
+        dmGraphics::DisableVertexDeclaration(context, declaration);
+        dmGraphics::DeleteVertexDeclaration(declaration);
+        dmGraphics::DisableProgram(context);
+        dmGraphics::DeleteProgram(context, other);
+        dmGraphics::DeleteProgram(context, program);
+    }
+};
 #endif
 
 #if defined(DM_GRAPHICS_DAWN)
@@ -3250,7 +3339,12 @@ static void* EngineCreate(int argc, char** argv)
     else
 #endif
 #if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
-    if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && HasArgument("uniform-block-constants"))
+    if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && HasArgument("uniform-buffer-bindings"))
+    {
+        dmLogInfo("test_app_graphics: running OpenGLUniformBufferBindingsTest");
+        engine->m_Test = new OpenGLUniformBufferBindingsTest();
+    }
+    else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL && HasArgument("uniform-block-constants"))
     {
         dmLogInfo("test_app_graphics: running OpenGLUniformBlockTest");
         engine->m_Test = new OpenGLUniformBlockTest();

@@ -639,10 +639,16 @@ static void LogFrameBufferError(GLenum status)
         context->m_GLHandlesData.m_FreeIndexes.Push(idx);
     }
 
+    static void InvalidateUniformBufferBindings(OpenGLContext* context)
+    {
+        // Handle slot zero is valid.
+        memset(context->m_UniformBufferBindings, 0xff, sizeof(context->m_UniformBufferBindings));
+    }
 
     OpenGLContext::OpenGLContext(const ContextParams& params)
     {
         memset(this, 0, sizeof(*this));
+        InvalidateUniformBufferBindings(this);
         m_PendingTextureUploads.Clear(); // Restore the hash table's empty free list after zeroing the context.
         dmAtomicStore32(&m_References, 1);
         m_ModificationVersion     = 1;
@@ -2345,6 +2351,8 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLBeginFrame(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        // Native rendering between frames can change indexed bindings.
+        InvalidateUniformBufferBindings(context);
 #if defined(ANDROID)
         dmPlatform::AndroidBeginFrame(context->m_BaseContext.m_Window);
 #endif
@@ -2491,15 +2499,22 @@ static void LogFrameBufferError(GLenum status)
     }
 #endif
 
+    static void DeleteUniformBufferHandle(OpenGLContext* context, HOpenglID id)
+    {
+        // Deleting a buffer unbinds it from every point and its handle slot can be reused.
+        InvalidateUniformBufferBindings(context);
+        GLuint handle = GetGLHandle(context, id);
+        glDeleteBuffersARB(1, &handle);
+        CleanupGLHandle(context, id);
+    }
+
     static void OpenGLDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_buffer)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         OpenGLUniformBuffer* ubo = (OpenGLUniformBuffer*) uniform_buffer;
 
         OpenGLDisableUniformBuffer(_context, uniform_buffer);
-        GLuint handle = GetGLHandle(context, ubo->m_Id);
-        glDeleteBuffersARB(1, &handle);
-        CleanupGLHandle(context, ubo->m_Id);
+        DeleteUniformBufferHandle(context, ubo->m_Id);
         delete ubo;
     }
 
@@ -3243,6 +3258,23 @@ static void LogFrameBufferError(GLenum status)
         }
     }
 
+    static inline void BindUniformBufferBase(OpenGLContext* context, uint32_t bind_point, HOpenglID id)
+    {
+        if (bind_point < DM_ARRAY_SIZE(context->m_UniformBufferBindings))
+        {
+            HOpenglID& bound = context->m_UniformBufferBindings[bind_point];
+            if (bound == id)
+            {
+                return;
+            }
+
+            bound = id;
+        }
+
+        glBindBufferBase(GL_UNIFORM_BUFFER, bind_point, GetGLHandle(context, id));
+        CHECK_GL_ERROR;
+    }
+
     static void DrawSetup(OpenGLContext* context)
     {
         ApplyPipelineState(context);
@@ -3277,24 +3309,20 @@ static void LogFrameBufferError(GLenum status)
 
                 if (bound_ubo)
                 {
-                    glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, GetGLHandle(context, bound_ubo->m_Id));
-                    CHECK_GL_ERROR;
+                    BindUniformBufferBase(context, ubo.m_BindPoint, bound_ubo->m_Id);
                 }
-                else
+                else if (ubo.m_ActiveUniforms > 0)
                 {
-                    if (ubo.m_ActiveUniforms > 0)
-                    {
-                        glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, GetGLHandle(context, ubo.m_Id));
-                        CHECK_GL_ERROR;
+                    BindUniformBufferBase(context, ubo.m_BindPoint, ubo.m_Id);
 
-                        if (ubo.m_Dirty > 0)
-                        {
-                            glBindBuffer(GL_UNIFORM_BUFFER, GetGLHandle(context, ubo.m_Id));
-                            CHECK_GL_ERROR;
-                            glBufferData(GL_UNIFORM_BUFFER, ubo.m_BlockSize, ubo.m_BlockMemory, GL_STATIC_DRAW);
-                            CHECK_GL_ERROR;
-                            ubo.m_Dirty = false;
-                        }
+                    if (ubo.m_Dirty > 0)
+                    {
+                        // The generic upload target can change independently of the indexed binding.
+                        glBindBuffer(GL_UNIFORM_BUFFER, GetGLHandle(context, ubo.m_Id));
+                        CHECK_GL_ERROR;
+                        glBufferData(GL_UNIFORM_BUFFER, ubo.m_BlockSize, ubo.m_BlockMemory, GL_STATIC_DRAW);
+                        CHECK_GL_ERROR;
+                        ubo.m_Dirty = false;
                     }
                 }
             }
@@ -3754,9 +3782,7 @@ static void LogFrameBufferError(GLenum status)
             // Unused shader blocks never allocate an OpenGL handle.
             if (buffer.m_BlockMemory)
             {
-                GLuint id = GetGLHandle(context, buffer.m_Id);
-                glDeleteBuffersARB(1, &id);
-                CleanupGLHandle(context, buffer.m_Id);
+                DeleteUniformBufferHandle(context, buffer.m_Id);
                 delete[] buffer.m_BlockMemory;
                 buffer.m_BlockMemory = 0;
             }
@@ -3830,8 +3856,7 @@ static void LogFrameBufferError(GLenum status)
             glBufferData(GL_UNIFORM_BUFFER, blockSize, ubo.m_BlockMemory, GL_STATIC_DRAW);
             CHECK_GL_ERROR;
 
-            glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, buffer_handle);
-            CHECK_GL_ERROR;
+            BindUniformBufferBase(context, ubo.m_BindPoint, ubo.m_Id);
             glUniformBlockBinding(program_handle, blockIndex, ubo.m_BindPoint);
             CHECK_GL_ERROR;
             glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -7001,6 +7026,7 @@ static void LogFrameBufferError(GLenum status)
     static void OpenGLInvalidateGraphicsHandles(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
+        InvalidateUniformBufferBindings(context);
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_GLHandlesData.m_Mutex);
         // Set all handles to 0. It indicates that handles not valid.
         memset(context->m_GLHandlesData.m_AllGLHandles.Begin(), 0, (context->m_GLHandlesData.m_AllGLHandles.End() - context->m_GLHandlesData.m_AllGLHandles.Begin()) * sizeof(uint32_t));
