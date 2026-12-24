@@ -167,20 +167,9 @@ namespace dmHID
         }
     }
 
-    void SetMousePacket(HMouse mouse, const MousePacket* packet)
+    void SetInputPending(HContext context, bool pending)
     {
-        mouse->m_Packet = *packet;
-    }
-
-    uint32_t AppendKeyboardText(HContext context, const char* text, uint32_t length)
-    {
-        TextPacket* packet = &context->m_TextPacket;
-        uint32_t available = sizeof(packet->m_Text) - 1 - packet->m_Size;
-        uint32_t count = dmUtf8::Validate(text, length < available ? length : available);
-        memcpy(packet->m_Text + packet->m_Size, text, count);
-        packet->m_Size += count;
-        packet->m_Text[packet->m_Size] = 0;
-        return count;
+        context->m_InputPending = pending;
     }
 
     bool GetTextPacket(HContext context, TextPacket* out_packet)
@@ -322,16 +311,25 @@ namespace dmHID
             return false;
     }
 
+    void SetPacketKey(KeyboardPacket* packet, Key key, bool value)
+    {
+        int key_index = (int) key - dmPlatform::PLATFORM_KEY_START;
+        uint32_t mask = 1u << (key_index % 32);
+        if (value)
+        {
+            packet->m_Keys[key_index / 32] |= mask;
+        }
+        else
+        {
+            packet->m_Keys[key_index / 32] &= ~mask;
+        }
+    }
+
     void SetKey(HKeyboard keyboard, Key key, bool value)
     {
-        if (keyboard != 0x0)
+        if (keyboard)
         {
-            int key_index = (int) key - dmPlatform::PLATFORM_KEY_START;
-
-            if (value)
-                keyboard->m_Packet.m_Keys[key_index / 32] |= (1 << (key_index % 32));
-            else
-                keyboard->m_Packet.m_Keys[key_index / 32] &= ~(1 << (key_index % 32));
+            SetPacketKey(&keyboard->m_Packet, key, value);
         }
     }
 
@@ -343,27 +341,44 @@ namespace dmHID
             return false;
     }
 
+    void SetPacketMouseButton(MousePacket* packet, MouseButton button, bool value)
+    {
+        if (button == MOUSE_BUTTON_LEFT)
+        {
+            packet->m_LeftButtonFromTouch = 0;
+        }
+
+        uint32_t mask = 1u << (button % 32);
+        if (value)
+        {
+            packet->m_Buttons[button / 32] |= mask;
+        }
+        else
+        {
+            packet->m_Buttons[button / 32] &= ~mask;
+        }
+    }
+
     void SetMouseButton(HMouse mouse, MouseButton button, bool value)
     {
-        if (mouse != 0x0)
+        if (mouse)
         {
-            if (button == MOUSE_BUTTON_LEFT)
-                mouse->m_Packet.m_LeftButtonFromTouch = 0;
-            if (value)
-                mouse->m_Packet.m_Buttons[button / 32] |= (1 << (button % 32));
-            else
-                mouse->m_Packet.m_Buttons[button / 32] &= ~(1 << (button % 32));
+            SetPacketMouseButton(&mouse->m_Packet, button, value);
         }
+    }
+
+    void SetPacketMousePosition(MousePacket* packet, int32_t x, int32_t y)
+    {
+        packet->m_PositionX = x;
+        packet->m_PositionY = y;
+        packet->m_PositionFromTouch = 0;
     }
 
     void SetMousePosition(HMouse mouse, int32_t x, int32_t y)
     {
-        if (mouse != 0x0)
+        if (mouse)
         {
-            MousePacket& packet = mouse->m_Packet;
-            packet.m_PositionX = x;
-            packet.m_PositionY = y;
-            packet.m_PositionFromTouch = 0;
+            SetPacketMousePosition(&mouse->m_Packet, x, y);
         }
     }
 
@@ -609,7 +624,7 @@ namespace dmHID
         return !dmPlatform::GetDeviceState(context->m_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK);
     }
 
-    dmhash_t CalcStateHash(HContext context)
+    bool UpdateInputState(HContext context)
     {
         HashState64 state;
         dmHashInit64(&state, false);
@@ -619,6 +634,8 @@ namespace dmHID
         dmHashUpdateBuffer64(&state, &context->m_TouchDevices[0], MAX_TOUCH_DEVICE_COUNT * sizeof(TouchDevice));
         dmHashUpdateBuffer64(&state, &context->m_TextPacket, sizeof(TextPacket));
         dmHashUpdateBuffer64(&state, &context->m_AccelerationPacket, sizeof(context->m_AccelerationPacket));
-        return dmHashFinal64(&state);
+        dmhash_t previous = context->m_StateHash;
+        context->m_StateHash = dmHashFinal64(&state);
+        return previous != context->m_StateHash || context->m_InputPending;
     }
 }

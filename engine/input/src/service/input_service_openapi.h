@@ -12,8 +12,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_ENGINE_SERVICE_INPUT_OPENAPI_H
-#define DM_ENGINE_SERVICE_INPUT_OPENAPI_H
+#ifndef DM_INPUT_SERVICE_OPENAPI_H
+#define DM_INPUT_SERVICE_OPENAPI_H
 
 namespace dmInputService
 {

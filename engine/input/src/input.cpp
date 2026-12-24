@@ -71,6 +71,7 @@ namespace dmInput
         context->m_GamepadIndices.SetCapacity(16);
         context->m_UnmappedGamepads.SetCapacity(7, 16);
         context->m_HidContext = params.m_HidContext;
+        context->m_PendingInput = 0;
         context->m_RepeatDelay = params.m_RepeatDelay;
         context->m_RepeatInterval = params.m_RepeatInterval;
         context->m_PressedThreshold = 0.9f;
@@ -88,6 +89,10 @@ namespace dmInput
         }
         if (context->m_HidContext)
         {
+            if (context->m_PendingInput)
+            {
+                SetPendingInput(context, 0);
+            }
             dmHID::SetGamepadConnectivityCallback(context->m_HidContext, 0, 0);
         }
         for (uint32_t i = 0; i < context->m_GamepadConfigs.Size(); ++i)
@@ -1002,6 +1007,12 @@ namespace dmInput
         }
     }
 
+    void SetPendingInput(HContext context, const InputProvider* provider)
+    {
+        context->m_PendingInput = provider;
+        dmHID::SetInputPending(context->m_HidContext, provider != 0);
+    }
+
     bool HasTextTrigger(HBinding binding, dmInputDDF::Text input)
     {
         if (!binding->m_TextBinding)
@@ -1044,39 +1055,59 @@ namespace dmInput
         binding->m_Actions.Iterate<void>(ClearAction, 0x0);
 
         dmHID::HContext hid_context = binding->m_Context->m_HidContext;
-        if (binding->m_KeyboardBinding != 0x0)
+
+        // Read each bound device exactly once, after extensions have updated HID.
+        // GetTextPacket also consumes native characters, so only read it when bound.
+        KeyboardBinding* keyboard_binding = binding->m_KeyboardBinding;
+        TextBinding* text_binding = binding->m_TextBinding;
+        MouseBinding* mouse_binding = binding->m_MouseBinding;
+        BindingPackets packets = {};
+        if (keyboard_binding && dmHID::GetKeyboardPacket(keyboard_binding->m_Keyboard, &keyboard_binding->m_Packet))
         {
-            KeyboardBinding* keyboard_binding = binding->m_KeyboardBinding;
-            dmHID::KeyboardPacket* packet = &keyboard_binding->m_Packet;
-            if (dmHID::GetKeyboardPacket(keyboard_binding->m_Keyboard, packet))
+            packets.m_Keyboard = &keyboard_binding->m_Packet;
+        }
+
+        if (text_binding && dmHID::GetTextPacket(hid_context, &text_binding->m_TextPacket))
+        {
+            packets.m_Text = &text_binding->m_TextPacket;
+        }
+
+        if (mouse_binding && dmHID::GetMousePacket(mouse_binding->m_Mouse, &mouse_binding->m_Packet))
+        {
+            packets.m_Mouse = &mouse_binding->m_Packet;
+        }
+
+        const InputProvider* provider = binding->m_Context->m_PendingInput;
+        bool applied = provider && provider->m_Apply(provider->m_UserData, binding, packets);
+
+        if (packets.m_Keyboard)
+        {
+            dmHID::KeyboardPacket* packet = packets.m_Keyboard;
+            const dmArray<KeyTrigger>& triggers = keyboard_binding->m_Triggers;
+            for (uint32_t i = 0; i < triggers.Size(); ++i)
             {
-                const dmArray<KeyTrigger>& triggers = keyboard_binding->m_Triggers;
-                for (uint32_t i = 0; i < triggers.Size(); ++i)
+                const KeyTrigger& trigger = triggers[i];
+                float v = dmHID::GetKey(packet, KEY_MAP[trigger.m_Input]) ? 1.0f : 0.0f;
+                Action* action = binding->m_Actions.Get(trigger.m_ActionId);
+                if (action != 0x0)
                 {
-                    const KeyTrigger& trigger = triggers[i];
-                    float v = dmHID::GetKey(packet, KEY_MAP[trigger.m_Input]) ? 1.0f : 0.0f;
-                    Action* action = binding->m_Actions.Get(trigger.m_ActionId);
-                    if (action != 0x0)
+                    if (v != 0.0f)
                     {
-                        if (v != 0.0f)
-                        {
-                            action->m_Source = dmHID::INPUT_SOURCE_KEYBOARD;
-                        }
-                        if (dmMath::Abs(action->m_Value) < v)
-                        {
-                            action->m_Value = v;
-                        }
-                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+                        action->m_Source = dmHID::INPUT_SOURCE_KEYBOARD;
                     }
+                    if (dmMath::Abs(action->m_Value) < v)
+                    {
+                        action->m_Value = v;
+                    }
+
+                    UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
                 }
             }
         }
-        if (binding->m_TextBinding != 0x0)
+        if (text_binding)
         {
-            TextBinding* text_binding = binding->m_TextBinding;
-
-            dmHID::TextPacket* text_packet = &text_binding->m_TextPacket;
-            if (dmHID::GetTextPacket(hid_context, text_packet))
+            dmHID::TextPacket* text_packet = packets.m_Text;
+            if (text_packet)
             {
                 const dmArray<TextTrigger>& triggers = text_binding->m_Triggers;
                 for (uint32_t i = 0; i < triggers.Size(); ++i)
@@ -1123,27 +1154,28 @@ namespace dmInput
                 }
             }
         }
-        if (binding->m_MouseBinding != 0x0)
+        if (packets.m_Mouse)
         {
-            MouseBinding* mouse_binding = binding->m_MouseBinding;
-            dmHID::MousePacket* packet = &mouse_binding->m_Packet;
+            dmHID::MousePacket* packet = packets.m_Mouse;
             dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
-            if (dmHID::GetMousePacket(mouse_binding->m_Mouse, packet))
+            const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
+            for (uint32_t i = 0; i < triggers.Size(); ++i)
             {
-                const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
-                for (uint32_t i = 0; i < triggers.Size(); ++i)
+                const MouseTrigger& trigger = triggers[i];
+                float v = 0.0f;
+                dmHID::InputSource source = dmHID::INPUT_SOURCE_MOUSE;
+                switch (trigger.m_Input)
                 {
-                    const MouseTrigger& trigger = triggers[i];
-                    float v = 0.0f;
-                    dmHID::InputSource source = dmHID::INPUT_SOURCE_MOUSE;
-                    switch (trigger.m_Input)
-                    {
                     case dmInputDDF::MOUSE_WHEEL_UP:
+                    {
                         v = (float) (packet->m_Wheel - prev_packet->m_Wheel);
                         break;
+                    }
                     case dmInputDDF::MOUSE_WHEEL_DOWN:
+                    {
                         v = (float) -(packet->m_Wheel - prev_packet->m_Wheel);
                         break;
+                    }
                     default:
                     {
                         dmHID::MouseButton button = MOUSE_BUTTON_MAP[trigger.m_Input];
@@ -1152,49 +1184,50 @@ namespace dmInput
                         {
                             source = dmHID::INPUT_SOURCE_TOUCH;
                         }
+
                         break;
                     }
-                    }
-
-                    v = dmMath::Clamp(v, 0.0f, 1.0f);
-                    Action* action = binding->m_Actions.Get(trigger.m_ActionId);
-
-                    if (action != 0x0)
-                    {
-                        if (v != 0.0f)
-                        {
-                            action->m_Source = source;
-                        }
-                        if (dmMath::Abs(action->m_Value) < v)
-                        {
-                            action->m_Value = v;
-                        }
-                        action->m_X = packet->m_PositionX;
-                        action->m_Y = packet->m_PositionY;
-                        action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
-                        action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
-                        action->m_PositionSet = 1;
-                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
-                    }
-
                 }
-                // mouse movement action
-                Action* action = binding->m_Actions.Get(0);
+
+                v = dmMath::Clamp(v, 0.0f, 1.0f);
+                Action* action = binding->m_Actions.Get(trigger.m_ActionId);
+
                 if (action != 0x0)
                 {
+                    if (v != 0.0f)
+                    {
+                        action->m_Source = source;
+                    }
+
+                    if (dmMath::Abs(action->m_Value) < v)
+                    {
+                        action->m_Value = v;
+                    }
                     action->m_X = packet->m_PositionX;
                     action->m_Y = packet->m_PositionY;
                     action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
                     action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
                     action->m_PositionSet = 1;
-                    if (action->m_DX != 0 || action->m_DY != 0)
-                    {
-                        action->m_Source = packet->m_PositionFromTouch ? dmHID::INPUT_SOURCE_TOUCH : dmHID::INPUT_SOURCE_MOUSE;
-                    }
+                    UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
                 }
 
-                *prev_packet = *packet;
             }
+            // mouse movement action
+            Action* action = binding->m_Actions.Get(0);
+            if (action != 0x0)
+            {
+                action->m_X = packet->m_PositionX;
+                action->m_Y = packet->m_PositionY;
+                action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
+                action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
+                action->m_PositionSet = 1;
+                if (action->m_DX != 0 || action->m_DY != 0)
+                {
+                    action->m_Source = packet->m_PositionFromTouch ? dmHID::INPUT_SOURCE_TOUCH : dmHID::INPUT_SOURCE_MOUSE;
+                }
+            }
+
+            *prev_packet = *packet;
         }
 
         if (binding->m_GamepadBindings.Size() > 0)
@@ -1427,6 +1460,10 @@ namespace dmInput
             binding->m_AccelerationBinding->m_Action.m_AccelerationSet = 0;
         }
         CollectInputActions(binding, window_metrics);
+        if (applied)
+        {
+            provider->m_OnApplied(provider->m_UserData, binding);
+        }
     }
 
     const Action* GetAction(HBinding binding, dmhash_t action_id)

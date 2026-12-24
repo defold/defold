@@ -47,6 +47,13 @@ if (_GLFW_VERSION EQUAL 3)
     target_compile_definitions(input PUBLIC DM_INPUT_USE_GLFW3)
 endif()
 
+# The debug and headless engines register this extension. The executable
+# selects the HID backend and supplies the engine frame counter.
+defold_add_library(input_service STATIC
+    "${INPUT_SRC_DIR}/service/input_service.cpp"
+    "${INPUT_SRC_DIR}/service/input_service_extension.cpp")
+defold_target_link_libraries(input_service "${TARGET_PLATFORM}" SCOPE PUBLIC input platform_service extension resource)
+
 # ===================== Tests (optional) =====================
 
 if(BUILD_TESTS)
@@ -55,7 +62,7 @@ endif()
 
 # ===================== Install =====================
 
-defold_install_targets(TARGETS input
+defold_install_targets(TARGETS input input_service
     ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
     LIBRARY DESTINATION lib/${TARGET_PLATFORM}
     RUNTIME DESTINATION bin/${TARGET_PLATFORM}

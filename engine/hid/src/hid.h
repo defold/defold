@@ -144,6 +144,10 @@ namespace dmHID
      */
     bool Update(HContext context);
 
+    // Keep an idle engine polling while input awaits binding resolution.
+    // Polling never consumes queued input or changes the device packets for it.
+    void SetInputPending(HContext context, bool pending);
+
     /**
      * Tells the gamepad to use legacy (non SDL) button/axis layout
      *
@@ -278,11 +282,10 @@ namespace dmHID
      */
     bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
 
-    // Restore a snapshot including the position and button source flags.
-    void SetMousePacket(HMouse mouse, const MousePacket* packet);
-
-    // Append as many complete UTF-8 characters as fit and return the byte count.
-    uint32_t AppendKeyboardText(HContext context, const char* text, uint32_t length);
+    // Modify packet copies using the same key mapping and touch flags as the device setters.
+    void SetPacketKey(KeyboardPacket* packet, Key key, bool value);
+    void SetPacketMouseButton(MousePacket* packet, MouseButton button, bool value);
+    void SetPacketMousePosition(MousePacket* packet, int32_t x, int32_t y);
 
     /**
      * Get text-input package

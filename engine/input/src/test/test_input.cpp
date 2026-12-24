@@ -357,6 +357,46 @@ TEST_F(InputTest, Keyboard)
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
 
+static bool ApplyMouseInput(void* user_data, dmInput::HBinding binding, const dmInput::BindingPackets& packets)
+{
+    dmHID::SetPacketMousePosition(packets.m_Mouse, 17, 32);
+    dmHID::SetPacketMouseButton(packets.m_Mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+
+    dmHID::MousePacket raw;
+    EXPECT_TRUE(dmHID::GetMousePacket((dmHID::HMouse)user_data, &raw));
+    EXPECT_EQ(40, raw.m_PositionX);
+    EXPECT_EQ(50, raw.m_PositionY);
+    EXPECT_FALSE(dmHID::GetMouseButton(&raw, dmHID::MOUSE_BUTTON_LEFT));
+    return true;
+}
+
+static void MouseInputApplied(void* user_data, dmInput::HBinding binding)
+{
+    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_CLICK")));
+    dmInput::SetPendingInput(binding->m_Context, 0);
+}
+
+// An injected click affects the binding copy only, even while the provider is running.
+TEST_F(InputTest, BindingPacketIsolation)
+{
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, m_TestDDF);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_RIGHT, true);
+    dmHID::Update(m_HidContext);
+
+    dmInput::InputProvider provider = { mouse, ApplyMouseInput, MouseInputApplied };
+    dmInput::SetPendingInput(m_Context, &provider);
+    dmInput::UpdateBinding(binding, m_DT);
+    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_RIGHT")));
+    EXPECT_EQ(17.0f, dmInput::GetAction(binding, dmHashString64("MOUSE_CLICK"))->m_X);
+    dmInput::UpdateBinding(binding, m_DT);
+    EXPECT_TRUE(dmInput::Released(binding, dmHashString64("MOUSE_CLICK")));
+    EXPECT_EQ(40.0f, dmInput::GetAction(binding, dmHashString64("MOUSE_RIGHT"))->m_X);
+    dmInput::DeleteBinding(binding);
+}
+
 void MouseCallback(dmhash_t action_id, dmInput::Action* action, void* user_data)
 {
     dmHashTable64<dmInput::Action*>* actions = (dmHashTable64<dmInput::Action*>*)user_data;

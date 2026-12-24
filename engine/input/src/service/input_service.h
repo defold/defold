@@ -12,22 +12,19 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_ENGINE_SERVICE_INPUT_H
-#define DM_ENGINE_SERVICE_INPUT_H
+#ifndef DM_INPUT_SERVICE_H
+#define DM_INPUT_SERVICE_H
 
 #include <dmsdk/dlib/context_registry.h>
-#include <input/input.h>
 
 namespace dmInputService
 {
-    typedef struct Service* HService;
-    typedef uint64_t        (*FGetTime)();
+    const char CONTEXT_NAME[] = "input_service";
+    typedef uint64_t (*FGetTime)();
 
-    // The engine owns this service from successful bootstrap until deletion.
-    HService New(HContextRegistry registry, FGetTime get_time);
-    void     Delete(HService service);
-    bool     HasPending(HService service);
-    void     UpdateBinding(HService service, dmInput::HBinding binding, float dt, const dmInput::WindowMetrics* metrics);
+    // Install the HTTP handler for a ready project.
+    bool Register(HContextRegistry registry, FGetTime get_time);
+    void Unregister(HContextRegistry registry);
 }
 
 #endif

@@ -16,7 +16,7 @@ set(ENGINE_PROTO_DIR "${ENGINE_ROOT}/proto")
 set(ENGINE_CONTENT_DIR "${ENGINE_ROOT}/content")
 set(ENGINE_FONT_CONTENT_DIR "${DEFOLD_HOME}/engine/font/content")
 set(ENGINE_DDF_GENERATED_DEPENDENCIES gameobject)
-set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui)
+set(ENGINE_SERVICE_DEPENDENCIES gameobject gamesys gui extension)
 set(ENGINE_DEPENDENCIES
   datastore
   gameobject
@@ -315,7 +315,6 @@ if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$")
 endif()
 
 defold_add_library(engine STATIC
-  "${ENGINE_SRC_DIR}/engine_service_input.cpp"
   ${ENGINE_COMMON_SOURCES}
   "${ENGINE_SRC_DIR}/physics_debug_render.cpp"
   $<TARGET_OBJECTS:engine_ddf_generated>
@@ -344,7 +343,7 @@ add_dependencies(engine
   crashext_sdk_headers
   datastore_sdk_headers
   liveupdate_sdk_headers)
-defold_target_link_libraries(engine "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES} input platform_service)
+defold_target_link_libraries(engine "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES})
 
 defold_add_library(engine_release STATIC ${ENGINE_COMMON_SOURCES} $<TARGET_OBJECTS:engine_ddf_generated>)
 target_include_directories(engine_release PUBLIC
@@ -483,7 +482,7 @@ function(engine_configure_executable target variant engine_lib engine_service_li
   if(variant STREQUAL "release")
     target_compile_definitions(${target} PRIVATE DM_RELEASE=1)
   else()
-    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} platform_service)
+    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} input_service platform_service)
     if(NOT graphics_mode STREQUAL "null" AND TARGET record)
       defold_target_link_libraries(${target} "${TARGET_PLATFORM}" record_script record_service)
     endif()
@@ -556,6 +555,7 @@ endfunction()
 set(ENGINE_DMENGINE_SYMBOLS
   EnginePlatform
   EngineStateService
+  InputService
   ${ENGINE_RECORD_SYMBOLS}
   ${ENGINE_SCREENSHOT_SYMBOLS}
   ${ENGINE_DEBUGGER_SYMBOLS}
@@ -593,6 +593,7 @@ defold_codesign_target(dmengine_release darwin/entitlements-macos-release.plist)
 set(ENGINE_HEADLESS_SYMBOLS
   EnginePlatform
   EngineStateService
+  InputService
   ${ENGINE_DEBUGGER_SYMBOLS}
   LiveUpdateExt
   ScriptTypesExt

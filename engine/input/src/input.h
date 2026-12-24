@@ -146,6 +146,28 @@ namespace dmInput
         uint32_t m_PhysicalHeight;
     };
 
+    // Copies owned by the active binding. A missing binding or disconnected
+    // device leaves its packet null. Pointers are valid only during Apply.
+    struct BindingPackets
+    {
+        dmHID::KeyboardPacket* m_Keyboard;
+        dmHID::MousePacket*    m_Mouse;
+        dmHID::TextPacket*     m_Text;
+    };
+
+    // Apply may augment the packets before resolving actions. If it returns
+    // true, OnApplied runs once after the actions have been collected.
+    struct InputProvider
+    {
+        void* m_UserData;
+        bool  (*m_Apply)(void* user_data, HBinding binding, const BindingPackets& packets);
+        void  (*m_OnApplied)(void* user_data, HBinding binding);
+    };
+
+    // The owner installs the provider while it has queued input and clears it
+    // with null when the queue drains or the owner is destroyed.
+    void SetPendingInput(HContext context, const InputProvider* provider);
+
     // Borrowed until the next binding update or context destruction.
     const InputAction* GetInputAction(const ActionIterator* iterator);
     // Focused dispatch marks consumption without changing the observed input values.
