@@ -399,9 +399,11 @@ A started action enters `cancelling` and completes cleanup on the next input
 update before a successor can start. Cancellation discards any unsent text.
 The service leaves physical HID state unchanged, so teardown cannot leave an
 injected button or key held. A click supplies coordinates for its button and
-the mouse movement action. Other buttons and the wheel keep their physical
-coordinates and deltas. After a click or a series of queued clicks, the next
-input update reports the net physical mouse movement once.
+the mouse movement action. Each consecutive click measures movement from
+the previous click, so repeating the same point produces no extra movement.
+Other buttons and the wheel keep their physical coordinates and deltas.
+After a click or a series of queued clicks, the next input update reports
+the net physical mouse movement once.
 
 Terminal states are `released`, `cancelled` and `failed`. Check `reason` on
 cancellation or failure. A release only confirms completion of native input

@@ -1111,6 +1111,40 @@ TEST_F(InputServiceTest, MouseMotionAcrossQueuedClicks)
     ExpectLua("mouse_moves", "40,-50;20,8;");
 }
 
+// Consecutive clicks move from the previous click until a native update restores the physical cursor as the starting point.
+TEST_F(InputServiceTest, MouseMotionBetweenQueuedClicks)
+{
+    AttachTestWindow();
+    dmHID::SetMousePosition(dmHID::GetMouse(m_Engine->m_HidContext, 0), 40, 50);
+    Step();
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":40,"y":50})");
+    Fetch("POST", "/input/click", INPUT_CLICK);
+
+    Step();
+    Step();
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-M+M-");
+    ExpectLua("mouse_moves", "40,-50;-23,18;");
+    Step();
+    ExpectLua("click_point", "40,589");
+    ExpectLua("mouse_moves", "40,-50;-23,18;23,-18;");
+    Step();
+    Step();
+    Step();
+    ExpectLua("input_events", "M+M-M+M-M+M-M+M-");
+    ExpectLua("mouse_moves", "40,-50;-23,18;23,-18;-23,18;");
+
+    // Even a stationary native update resets the starting point for the next click.
+    Step();
+    ExpectLua("mouse_moves", "40,-50;-23,18;23,-18;-23,18;");
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    Step();
+    ExpectLua("mouse_moves", "40,-50;-23,18;23,-18;-23,18;-23,18;");
+}
+
 // A binding that first sees the mouse on release must not treat the origin as the previous native position.
 TEST_F(InputServiceTest, MouseBindingDuringClick)
 {
