@@ -17,4 +17,19 @@
 
 #include <dmsdk/dlib/profile.h>
 
+// One assignment to a registered U32 property.
+struct ProfilePropertyU32
+{
+    ProfileIdx m_Idx;
+    uint32_t   m_Value;
+};
+
+// Publish in order. The caller owns the array and only needs to keep it alive during the call.
+void ProfilePropertySetU32Batch(const ProfilePropertyU32* properties, uint32_t count);
+
+// Built-in listeners can consume a whole batch under one lock. Other listeners
+// receive the same assignments through their existing m_PropertySetU32 callback.
+typedef void (*ProfilePropertySetU32BatchFn)(void* ctx, const ProfilePropertyU32* properties, uint32_t count);
+void ProfileRegisterProfiler(const char* name, ProfileListener* profiler, ProfilePropertySetU32BatchFn set_u32_batch);
+
 #endif

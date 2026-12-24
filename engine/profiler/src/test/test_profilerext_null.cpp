@@ -37,6 +37,8 @@ TEST(ProfilerExt, ProfilerStubs)
 {
     dmProfiler::SetUpdateFrequency(30);
     dmProfiler::ToggleProfiler();
+    const ProfilePropertyU32 property = { PROFILE_PROPERTY_INVALID_IDX, 1 };
+    ProfilePropertySetU32Batch(&property, 1);
     HProfile profile = dmProfiler::BeginFrame();
     ASSERT_EQ(0u, profile);
     dmProfiler::RenderProfiler(profile, 0, 0, 0);

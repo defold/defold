@@ -1044,12 +1044,25 @@ static void ProfilePropertySetS32(void* ctx, ProfileIdx idx, int32_t v)
     data->m_Used = 1;
 }
 
+static void SetPropertyU32Batch(void*, const ProfilePropertyU32* properties, uint32_t count)
+{
+    CHECK_INITIALIZED();
+    DM_MUTEX_SCOPED_LOCK(g_Lock);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        if (data)
+        {
+            data->m_Value.m_U32 = properties[i].m_Value;
+            data->m_Used = 1;
+        }
+    }
+}
+
 static void ProfilePropertySetU32(void* ctx, ProfileIdx idx, uint32_t v)
 {
-    (void)ctx;
-    GET_PROPDATA_AND_CHECK(idx);
-    data->m_Value.m_U32 = v;
-    data->m_Used = 1;
+    const ProfilePropertyU32 property = { idx, v };
+    SetPropertyU32Batch(ctx, &property, 1);
 }
 
 static void ProfilePropertySetF32(void* ctx, ProfileIdx idx, float v)
@@ -1194,7 +1207,7 @@ static dmExtension::Result ProfilerBasic_AppInitialize(dmExtension::AppParams* p
 
     if (!IsProfileInitialized())
     {
-        ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
+        ProfileRegisterProfiler(g_ProfilerName, &g_Listener, SetPropertyU32Batch);
     }
     return dmExtension::RESULT_OK;
 }
