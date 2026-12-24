@@ -99,10 +99,6 @@ namespace dmInputService
         dmInput::InputProvider      m_Provider;
         uint64_t                    m_ApplyTime;
         bool                        m_Release;
-        bool                        m_HasMousePosition;
-        int32_t                     m_PhysicalX;
-        int32_t                     m_PhysicalY;
-        uint32_t                    m_LastMouseFrame;
         dmPlatformService::HService m_Platform;
         FGetTime                    m_GetTime;
         Owner                       m_Controller;
@@ -238,7 +234,7 @@ namespace dmInputService
         return count;
     }
 
-    static bool Apply(void* user_data, dmInput::HBinding binding, const dmInput::BindingPackets& packets)
+    static bool Apply(void* user_data, dmInput::HBinding binding, dmInput::BindingPackets& packets)
     {
         Service* service = (Service*)user_data;
         uint64_t now = service->m_GetTime();
@@ -262,31 +258,10 @@ namespace dmInputService
         service->m_Release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
         if (receipt.m_Kind == CLICK)
         {
-            if (!packets.m_Mouse)
-            {
-                service->m_HasMousePosition = false;
-                return true;
-            }
-
-            // Consecutive clicks leave no native update between them. Keep the
-            // original position until a frame resolves the physical packet.
-            if (!service->m_HasMousePosition || service->m_LastMouseFrame != dmEngine::GetFrameCount(service->m_Engine))
-            {
-                service->m_PhysicalX = packets.m_Mouse->m_PositionX;
-                service->m_PhysicalY = packets.m_Mouse->m_PositionY;
-                service->m_HasMousePosition = true;
-            }
-
-            dmHID::SetPacketMousePosition(packets.m_Mouse, action.m_X, action.m_Y);
-            if (service->m_Release)
-            {
-                // The release is at the press point, even when the physical cursor moved.
-                dmInput::SetPreviousMousePosition(binding, action.m_X, action.m_Y);
-            }
-            else
-            {
-                dmHID::SetPacketMouseButton(packets.m_Mouse, action.m_Button, true);
-            }
+            packets.m_Click.m_Phase = service->m_Release ? dmInput::MouseClick::RELEASE : dmInput::MouseClick::PRESS;
+            packets.m_Click.m_Button = action.m_Button;
+            packets.m_Click.m_X = action.m_X;
+            packets.m_Click.m_Y = action.m_Y;
         }
         else if (receipt.m_Kind == KEY)
         {
@@ -324,12 +299,6 @@ namespace dmInputService
 
         // Match screenshot numbering. /state counts previously completed frames.
         uint32_t frame = dmEngine::GetFrameCount(service->m_Engine) + 1;
-        if (receipt.m_Kind == CLICK && service->m_HasMousePosition)
-        {
-            service->m_LastMouseFrame = frame;
-            dmInput::SetPreviousMousePosition(binding, service->m_PhysicalX, service->m_PhysicalY);
-        }
-
         if (!receipt.m_Started)
         {
             receipt.m_Started = true;

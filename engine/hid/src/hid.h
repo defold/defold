@@ -282,10 +282,8 @@ namespace dmHID
      */
     bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
 
-    // Modify packet copies using the same key mapping and touch flags as the device setters.
+    // Modify a packet copy using the same key mapping as SetKey.
     void SetPacketKey(KeyboardPacket* packet, Key key, bool value);
-    void SetPacketMouseButton(MousePacket* packet, MouseButton button, bool value);
-    void SetPacketMousePosition(MousePacket* packet, int32_t x, int32_t y);
 
     /**
      * Get text-input package

@@ -45,7 +45,10 @@ namespace dmInput
     {
         dmHID::HMouse           m_Mouse;
         dmHID::MousePacket      m_PreviousPacket;
-        dmHID::MousePacket      m_Packet;
+        // The last physical position delivered by the movement action can
+        // lag behind the previous button and wheel sample during a click.
+        int32_t                 m_LastMoveX;
+        int32_t                 m_LastMoveY;
         dmArray<MouseTrigger>   m_Triggers;
     };
 

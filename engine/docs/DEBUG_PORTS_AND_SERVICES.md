@@ -397,8 +397,11 @@ Reads never renew the lease. Elapsed time continues while simulation is paused.
 Expiry cancels pending work even during a hold. Queued actions cancel immediately.
 A started action enters `cancelling` and completes cleanup on the next input
 update before a successor can start. Cancellation discards any unsent text.
-The service restores the physical HID state after each binding update, so
-teardown cannot leave an injected button or key held.
+The service leaves physical HID state unchanged, so teardown cannot leave an
+injected button or key held. A click supplies coordinates for its button and
+the mouse movement action. Other buttons and the wheel keep their physical
+coordinates and deltas. After a click or a series of queued clicks, the next
+input update reports the net physical mouse movement once.
 
 Terminal states are `released`, `cancelled` and `failed`. Check `reason` on
 cancellation or failure. A release only confirms completion of native input

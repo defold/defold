@@ -1032,6 +1032,28 @@ TEST_F(InputServiceTest, MouseMotionAfterClick)
     ExpectLua("mouse_moves", "40,-50;-23,18;");
 }
 
+// The press must not discard physical movement polled after the last native update.
+TEST_F(InputServiceTest, MouseMotionOnClickPress)
+{
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    Step();
+    Fetch("POST", "/input/click", R"({"client_id":"a","session_id":"s","x":40,"y":50})");
+    dmHID::SetMousePosition(mouse, 60, 42);
+    Step();
+    ExpectLua("input_events", "M+");
+    ExpectLua("click_point", "40,589");
+    Step();
+    ExpectLua("input_events", "M+M-");
+    ExpectLua("click_point", "40,589");
+    ExpectLua("mouse_moves", "40,-50;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;20,8;");
+    Step();
+    ExpectLua("mouse_moves", "40,-50;20,8;");
+}
+
 // A physical move between click edges must reach Lua exactly once after the click releases at the injected point.
 TEST_F(InputServiceTest, MouseMotionDuringClick)
 {
@@ -1381,6 +1403,8 @@ TEST_F(InputServiceTest, MouseButtonsAndTeardown)
     Step();
     ExpectLua("input_events", "R+R-B+");
     ExpectLua("click_point", "959,0");
+    // Neither click has delivered the physical move from (0, 0) to (40, 50).
+    ExpectLua("mouse_moves", "959,-639;");
     dmInputService::Unregister(m_Engine->m_ContextRegistry);
     ExpectNoInputService();
     dmHID::MousePacket packet;
@@ -1391,7 +1415,7 @@ TEST_F(InputServiceTest, MouseButtonsAndTeardown)
     ASSERT_EQ(50, packet.m_PositionY);
     Step();
     ExpectLua("input_events", "R+R-B+B-");
-    ExpectLua("mouse_moves", "919,-589;");
+    ExpectLua("mouse_moves", "959,-639;40,-50;");
 }
 
 // Match the screenshot service's JSON media types, including case and whitespace, without accepting partial matches.
