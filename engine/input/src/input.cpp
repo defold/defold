@@ -1161,8 +1161,10 @@ namespace dmInput
             // A click releases where it pressed, even if the physical mouse moved.
             int32_t move_x = has_click ? click.m_X : packet->m_PositionX;
             int32_t move_y = has_click ? click.m_Y : packet->m_PositionY;
-            int32_t move_dx = click.m_Phase == MouseClick::RELEASE ? 0 : move_x - mouse_binding->m_LastMoveX;
-            int32_t move_dy = click.m_Phase == MouseClick::RELEASE ? 0 : move_y - mouse_binding->m_LastMoveY;
+            int32_t last_x = has_click ? mouse_binding->m_LastMoveX : mouse_binding->m_LastPhysicalMoveX;
+            int32_t last_y = has_click ? mouse_binding->m_LastMoveY : mouse_binding->m_LastPhysicalMoveY;
+            int32_t move_dx = click.m_Phase == MouseClick::RELEASE ? 0 : move_x - last_x;
+            int32_t move_dy = click.m_Phase == MouseClick::RELEASE ? 0 : move_y - last_y;
             const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
             for (uint32_t i = 0; i < triggers.Size(); ++i)
             {
@@ -1237,12 +1239,14 @@ namespace dmInput
                 }
             }
 
+            mouse_binding->m_LastMoveX = move_x;
+            mouse_binding->m_LastMoveY = move_y;
             // Button and wheel deltas advance every update. Physical movement
             // waits until the first update that isn't delivering a click.
             if (!has_click)
             {
-                mouse_binding->m_LastMoveX = packet->m_PositionX;
-                mouse_binding->m_LastMoveY = packet->m_PositionY;
+                mouse_binding->m_LastPhysicalMoveX = packet->m_PositionX;
+                mouse_binding->m_LastPhysicalMoveY = packet->m_PositionY;
             }
             *prev_packet = *packet;
         }
