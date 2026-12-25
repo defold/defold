@@ -848,7 +848,7 @@ namespace dmHIDService
     bool Register(HContextRegistry registry, FGetTime get_time)
     {
         dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-        if (!engine || !dmEngine::IsProjectReady(engine))
+        if (!dmEngine::IsProjectReady(engine))
         {
             return false;
         }
