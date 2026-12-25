@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <algorithm>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -561,6 +562,11 @@ namespace dmInput
         delete [] triggers;
     }
 
+    static bool CompareMouseActions(const MouseTrigger& a, const MouseTrigger& b)
+    {
+        return a.m_ActionId < b.m_ActionId;
+    }
+
     void SetBinding(HBinding binding, dmInputDDF::InputBinding* ddf)
     {
         uint32_t total_actions = ddf->m_KeyTrigger.m_Count +
@@ -630,6 +636,11 @@ namespace dmInput
                 binding->m_MouseBinding->m_Triggers.Push(trigger);
                 binding->m_Actions.Put(trigger.m_ActionId, action);
             }
+
+            // Resolve all buttons and wheel directions for an action together.
+            dmArray<MouseTrigger>& triggers = binding->m_MouseBinding->m_Triggers;
+            std::sort(triggers.Begin(), triggers.End(), CompareMouseActions);
+
             // Mouse move action
             binding->m_Actions.Put(0, action);
         }
@@ -1175,68 +1186,59 @@ namespace dmInput
             int32_t move_dx = click.m_Phase == MouseClick::RELEASE ? 0 : move_x - last_x;
             int32_t move_dy = click.m_Phase == MouseClick::RELEASE ? 0 : move_y - last_y;
             const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
-            for (uint32_t i = 0; i < triggers.Size(); ++i)
+            for (uint32_t i = 0; i < triggers.Size();)
             {
-                const MouseTrigger& trigger = triggers[i];
+                dmhash_t action_id = triggers[i].m_ActionId;
+                bool physical = false;
                 bool click_button = false;
-                float v = 0.0f;
                 dmHID::InputSource source = dmHID::INPUT_SOURCE_MOUSE;
-                switch (trigger.m_Input)
+                do
                 {
-                    case dmInputDDF::MOUSE_WHEEL_UP:
+                    dmInputDDF::Mouse input = triggers[i++].m_Input;
+                    if (input == dmInputDDF::MOUSE_WHEEL_UP)
                     {
-                        v = (float) (packet->m_Wheel - prev_packet->m_Wheel);
-                        break;
+                        physical |= packet->m_Wheel > prev_packet->m_Wheel;
                     }
-                    case dmInputDDF::MOUSE_WHEEL_DOWN:
+                    else if (input == dmInputDDF::MOUSE_WHEEL_DOWN)
                     {
-                        v = (float) -(packet->m_Wheel - prev_packet->m_Wheel);
-                        break;
+                        physical |= packet->m_Wheel < prev_packet->m_Wheel;
                     }
-                    default:
+                    else
                     {
-                        dmHID::MouseButton button = MOUSE_BUTTON_MAP[trigger.m_Input];
-                        click_button = has_click && button == click.m_Button;
-                        bool injected_press = click_button && click.m_Phase == MouseClick::PRESS;
-                        v = (injected_press || dmHID::GetMouseButton(packet, button)) ? 1.0f : 0.0f;
-                        if (!injected_press && button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
+                        dmHID::MouseButton button = MOUSE_BUTTON_MAP[input];
+                        click_button |= has_click && button == click.m_Button;
+                        if (dmHID::GetMouseButton(packet, button))
                         {
-                            source = dmHID::INPUT_SOURCE_TOUCH;
+                            physical = true;
+                            if (button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
+                            {
+                                source = dmHID::INPUT_SOURCE_TOUCH;
+                            }
                         }
-
-                        break;
                     }
-                }
+                } while (i < triggers.Size() && triggers[i].m_ActionId == action_id);
 
-                v = dmMath::Clamp(v, 0.0f, 1.0f);
-                Action* action = binding->m_Actions.Get(trigger.m_ActionId);
-
-                if (action != 0x0)
+                // A physical drag keeps its coordinates even when another button
+                // bound to this action is being clicked by automation.
+                Action* action = binding->m_Actions.Get(action_id);
+                if (physical || (click_button && click.m_Phase == MouseClick::PRESS))
                 {
-                    if (v != 0.0f)
-                    {
-                        action->m_Source = source;
-                    }
-
-                    if (dmMath::Abs(action->m_Value) < v)
-                    {
-                        action->m_Value = v;
-                    }
-
-                    // Several triggers can share an action. An inactive button
-                    // must not replace the coordinates of the active one.
-                    if (click_button && (click.m_Phase == MouseClick::PRESS || action->m_Value == 0.0f))
-                    {
-                        SetMousePosition(action, move_x, move_y, move_dx, move_dy);
-                    }
-                    else if (!action->m_PositionSet || v != 0.0f)
-                    {
-                        SetMousePosition(action, packet->m_PositionX, packet->m_PositionY, physical_dx, physical_dy);
-                    }
-                    UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+                    action->m_Source = source;
+                    action->m_Value = 1.0f;
                 }
 
+                if (click_button && !physical)
+                {
+                    SetMousePosition(action, move_x, move_y, move_dx, move_dy);
+                }
+                else
+                {
+                    SetMousePosition(action, packet->m_PositionX, packet->m_PositionY, physical_dx, physical_dy);
+                }
+
+                UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
             }
+
             // mouse movement action
             Action* action = binding->m_Actions.Get(0);
             if (action != 0x0)

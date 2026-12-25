@@ -404,6 +404,8 @@ injected button or key held. A click supplies coordinates for its button and
 the mouse movement action. Each consecutive click measures movement from
 the previous click, so repeating the same point produces no extra movement.
 Other buttons and the wheel keep their physical coordinates and deltas.
+If a physical button or wheel and an automated click activate the same
+action, the physical coordinates and deltas take priority.
 After a click or a series of queued clicks, the next input update reports
 the net physical mouse movement once.
 

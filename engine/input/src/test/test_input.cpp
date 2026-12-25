@@ -386,6 +386,10 @@ TEST_F(InputTest, BindingPacketIsolation)
         { dmInputDDF::MOUSE_BUTTON_MIDDLE, "MOUSE_CLICK" },
         { dmInputDDF::MOUSE_BUTTON_RIGHT, "MOUSE_RIGHT" },
         { dmInputDDF::MOUSE_WHEEL_UP, "WHEEL" },
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "LEFT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "LEFT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "RIGHT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "RIGHT_FIRST" },
     };
     dmInputDDF::InputBinding ddf = {};
     ddf.m_MouseTrigger.m_Data = triggers;
@@ -421,6 +425,20 @@ TEST_F(InputTest, BindingPacketIsolation)
     EXPECT_EQ(50, wheel->m_Y);
     EXPECT_EQ(5, wheel->m_DX);
     EXPECT_EQ(2, wheel->m_DY);
+
+    // Both triggers are active. The physical button owns the shared action in either order.
+    const char* shared[] = { "LEFT_FIRST", "RIGHT_FIRST" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(shared); ++i)
+    {
+        const dmInput::Action* action = dmInput::GetAction(binding, dmHashString64(shared[i]));
+        ASSERT_NE((const dmInput::Action*)0, action);
+        EXPECT_TRUE(action->m_Pressed);
+        EXPECT_EQ(40, action->m_X);
+        EXPECT_EQ(50, action->m_Y);
+        EXPECT_EQ(5, action->m_DX);
+        EXPECT_EQ(2, action->m_DY);
+    }
+
     dmInput::UpdateBinding(binding, m_DT);
     EXPECT_TRUE(dmInput::Released(binding, dmHashString64("MOUSE_CLICK")));
     EXPECT_TRUE(wheel->m_Released);
