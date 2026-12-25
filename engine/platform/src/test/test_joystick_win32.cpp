@@ -2852,7 +2852,7 @@ TEST_F(Win32JoystickDiscovery, RetryEnumerationWithoutXInputDriver)
     dmPlatform::Win32PollJoysticks(true, 3100);
     const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
     ASSERT_TRUE(packet && !packet->m_IsXInput && packet->m_Buttons[0]);
-    EXPECT_TRUE(packet->m_HasCombinedTriggerAxis);
+    EXPECT_EQ(0x1f, packet->m_AxisMask);
     EXPECT_EQ(1U, m_Events.m_Connected[0]);
     dmPlatform::Win32PollJoysticks(true, 6100);
     dmPlatform::Win32PollJoysticks(true, 9100);

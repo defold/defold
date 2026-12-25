@@ -128,6 +128,45 @@ TEST_F(InputTest, CreateContext)
     dmInput::DeleteBinding(binding);
 }
 
+// An older asset can contain both a whole-stick direction and a later full-range trigger override.
+TEST_F(InputTest, GamepadDirectionOverride)
+{
+    dmInputDDF::GamepadModifier_t mods[3] = {};
+    mods[0].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_NEGATE;
+    mods[1].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_CLAMP;
+    mods[2].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_SCALE;
+    dmInputDDF::GamepadMapEntry entries[2] = {};
+    entries[0].m_Input = dmInputDDF::GAMEPAD_LSTICK_UP;
+    entries[0].m_Type = dmInputDDF::GAMEPAD_TYPE_AXIS;
+    entries[0].m_Index = 1;
+    entries[0].m_Mod.m_Data = mods;
+    entries[0].m_Mod.m_Count = 2;
+    entries[1] = entries[0];
+    entries[1].m_Index = 4;
+    entries[1].m_Mod.m_Data = &mods[2];
+    entries[1].m_Mod.m_Count = 1;
+    dmInputDDF::GamepadMapRuntime row = {};
+    row.m_Device = "Override";
+    row.m_Map.m_Data = entries;
+    row.m_Map.m_Count = DM_ARRAY_SIZE(entries);
+    dmInputDDF::GamepadMapsRuntime maps = {};
+    maps.m_Mappings.m_Data = &row;
+    maps.m_Mappings.m_Count = 1;
+
+    dmInput::NewContextParams params;
+    params.m_HidContext = m_HidContext;
+    dmInput::HContext context = dmInput::NewContext(params);
+    dmInput::RegisterGamepads(context, &maps);
+    dmInput::GamepadConfig* config = GetGamepadConfigForLookup(context, dmHashString32(row.m_Device));
+    ASSERT_TRUE(config);
+    const dmInput::GamepadInput& up = config->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_UP];
+    EXPECT_EQ(4U, up.m_Index);
+    EXPECT_EQ(1U, up.m_Scale);
+    EXPECT_EQ(0U, up.m_Negate);
+    EXPECT_EQ(0U, up.m_Clamp);
+    dmInput::DeleteContext(context);
+}
+
 TEST_F(InputTest, GuidGamepadMapsAreNotRegisteredAsLegacyNames)
 {
     dmInput::NewContextParams params;

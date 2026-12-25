@@ -111,9 +111,22 @@ namespace dmHID
         gamepad->m_LayoutLegacy = legacy?1:0;
     }
 
-    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result)
+    char* ParseGamepadMappingField(char* field)
     {
-        return !gamepad->m_ResolveMapping || gamepad->m_ResolveMapping(guid, layout, mapping, result);
+        char* value = strchr(field, ':');
+        if (value)
+        {
+            *value++ = 0;
+            dmStrTrim(field, strlen(field) + 1, field);
+            dmStrTrim(value, strlen(value) + 1, value);
+        }
+
+        return value;
+    }
+
+    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result)
+    {
+        return !gamepad->m_ResolveMapping || gamepad->m_ResolveMapping(guid, layout, mapping, fallback, result);
     }
 
     bool GetGamepadFallbackGuid(HGamepad gamepad, const GamepadGuid& guid, GamepadGuid* fallback)

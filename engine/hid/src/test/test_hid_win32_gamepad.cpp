@@ -199,6 +199,43 @@ TEST_F(Win32GamepadTest, DirectInputAcquisitionLoss)
     EXPECT_EQ(-1.0f, packet.m_Axis[0]);
 }
 
+// Reassigning actions on an unconverted SDL row must leave the entire physical packet in SDL order.
+TEST_F(Win32GamepadTest, XInputPhysicalPermutations)
+{
+    g_Mock.m_XInputVendor = 0x046d;
+    g_Mock.m_XInputProduct[0] = 0xc21d;
+    g_Mock.m_Connected[0] = true;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    dmHID::GamepadGuid guid;
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Context, m_Gamepad, &guid));
+
+    const char* rows[] = {
+        "030000006d0400001dc2000000000000,Menu,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,leftstick:b8,rightstick:b9,lefttrigger:a2,righttrigger:a5,",
+        "030000006d0400001dc2000000000000,Clicks,back:b6,start:b7,leftshoulder:b8,rightshoulder:b9,leftstick:b4,rightstick:b5,lefttrigger:a2,righttrigger:a5,",
+        "030000006d0400001dc2000000000000,Triggers,lefttrigger:a5,righttrigger:a2,",
+        "030000006d0400001dc2000000000000,Single,righttrigger:a2,",
+    };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(rows); ++i)
+    {
+        dmHID::GamepadMapping mapping = {};
+        ASSERT_TRUE(dmHID::ResolveGamepadMapping(m_Gamepad, guid, dmHID::GAMEPAD_LAYOUT_PHYSICAL, rows[i], true, &mapping));
+        ASSERT_TRUE(mapping.m_Transform);
+        dmHID::GamepadPacket packet = {};
+        packet.m_Buttons[0] = 1U << dmHID::GAMEPAD_MAPPED_BUTTON_LEFT_SHOULDER;
+        packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = 0.5f;
+        packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_TRIGGER] = -1.0f;
+        packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_X] = 0.25f;
+        packet.m_Axis[dmHID::GAMEPAD_MAPPED_AXIS_RIGHT_Y] = -0.75f;
+        mapping.m_Transform(&packet);
+        EXPECT_EQ(1U << 4, packet.m_Buttons[0]);
+        EXPECT_EQ(0.5f, packet.m_Axis[2]);
+        EXPECT_EQ(0.25f, packet.m_Axis[3]);
+        EXPECT_EQ(-0.75f, packet.m_Axis[4]);
+        EXPECT_EQ(-1.0f, packet.m_Axis[5]);
+    }
+}
+
 // Selecting a GUID row must leave raw XInput buttons in automatic order and legacy bits intact.
 TEST_F(Win32GamepadTest, XInputButtonLayouts)
 {

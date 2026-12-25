@@ -321,12 +321,13 @@ namespace dmPlatform
             return false;
         }
 
+        // Keep the device layout available even if the first poll loses input.
+        device.m_Packet.m_PhysicalButtonCount = device.m_Controls.m_ButtonCount;
+        device.m_Packet.m_AxisMask = device.m_Controls.m_AxisMask;
         if (HasVendorProductId(instance.guidProduct))
         {
             device.m_HidProduct = instance.guidProduct.Data1;
             HardwareGuid(device.m_Guid, LOWORD(device.m_HidProduct), HIWORD(device.m_HidProduct));
-            // The DirectInput view of an XUSB gamepad exposes X, Y, Z, Rx and Ry.
-            device.m_Packet.m_HasCombinedTriggerAxis = device.m_Controls.m_AxisMask == 0x1f;
         }
         else
         {
