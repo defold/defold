@@ -22,6 +22,19 @@
 
 namespace dmPlatform
 {
+    // These arrays belong to the device and are valid until the next poll or joystick query.
+    struct LinuxJoystickPacket
+    {
+        const float*   m_Axes;
+        const uint8_t* m_Hats;
+        const uint8_t* m_Buttons;
+        uint32_t       m_AxisCount;
+        uint32_t       m_HatCount;
+        uint32_t       m_ButtonCount;
+    };
+
+    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t index);
+
     Window     GetX11Window(HWindow window);
     GLXContext GetX11GLXContext(HWindow window);
 }

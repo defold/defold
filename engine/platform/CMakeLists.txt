@@ -223,6 +223,8 @@ defold_add_library(platform_null STATIC
     "${PLAT_SRC_DIR}/platform_window_null.cpp")
 if(PLATFORM_USE_WIN32)
     target_sources(platform_null PRIVATE "${PLAT_SRC_DIR}/win32/window_joystick_null.cpp")
+elseif(PLATFORM_USE_LINUX)
+    target_sources(platform_null PRIVATE "${PLAT_SRC_DIR}/linux/window_joystick_null.cpp")
 endif()
 target_include_directories(platform_null PUBLIC "${PLAT_SRC_DIR}" "${PLATFORM_GENERATED_INCLUDE_DIR}")
 target_compile_definitions(platform_null PRIVATE "DLIB_LOG_DOMAIN=\"PLATFORM\"")

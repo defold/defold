@@ -248,14 +248,6 @@ namespace dmPlatform
         return false;
     }
 
-#if defined(DM_PLATFORM_LINUX)
-    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
-    {
-        return {};
-    }
-
-#endif
-
     const char* GetJoystickDeviceName(HWindow window, uint32_t joystick_index)
     {
         return 0;
