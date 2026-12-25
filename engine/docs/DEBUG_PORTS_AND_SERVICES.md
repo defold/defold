@@ -340,14 +340,14 @@ responses are described in `/openapi.json`.
 ### /profiler/memory
 
 The macOS and Linux debug engines support heap profiling. It is off by default.
-Enable **Profiler → Track Memory** in `game.project` and restart the game.
+Enable **Profiler → Detailed Memory** in `game.project` and restart the game.
 
 ```ini
 [profiler]
-track_memory = 1
+track_detailed_memory = 1
 ```
 
-For one run, pass `--config=profiler.track_memory=1`. The null profiler
+For one run, pass `--config=profiler.track_detailed_memory=1`. The null profiler
 and builds configured with `-DWITH_MEMORY_SCOPES=OFF` do not collect scopes.
 Reading the endpoint never starts tracking. Use the engine service port printed
 at startup.
@@ -387,7 +387,7 @@ is separate. Native allocations made by Lua bindings keep their own scopes.
 
 #### Estimated graphics storage
 
-With memory tracking enabled, Metal and WebGPU report live graphics storage
+With detailed memory enabled, Metal and WebGPU report live graphics storage
 even in builds without native allocation hooks. `graphics.enabled` is false
 on unsupported adapters and when profiling is off. In those cases graphics
 counters are zero.
@@ -490,7 +490,7 @@ if (memory) {
 ```
 
 By default this reports WebAssembly heap capacity. With
-`profiler.track_memory` enabled it reports the allocator's current
+`profiler.track_detailed_memory` enabled it reports the allocator's current
 in-use bytes converted to Kb. The web build does not collect native memory
 scopes or the browser's JavaScript heap.
 

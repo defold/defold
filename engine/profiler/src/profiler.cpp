@@ -82,7 +82,7 @@ namespace dmProfiler
 static uint32_t g_ProfilerPort = 0; // 0 means use the default port of the current library
 static bool g_ProfilerEnabled = false;
 static bool g_TrackCpuUsage = false;
-static bool g_TrackMemory = false;
+static bool g_TrackDetailedMemory = false;
 static bool g_HasGraphicsMemory = false;
 static uint32_t g_PeakMemoryKb = 0;
 static dmProfileRender::HRenderProfile gRenderProfile = 0;
@@ -183,7 +183,7 @@ void UpdateFrameProperties(lua_State* L)
     dmArray<ProfilePropertyU32> batch(storage, 0, DM_ARRAY_SIZE(storage));
     AddFrameProperty(batch, *rmtp_CpuUsage_p, (uint32_t)(dmProfilerExt::GetCpuUsage() * 100.0));
 
-    uint64_t memory_usage = g_TrackMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
+    uint64_t memory_usage = g_TrackDetailedMemory ? dmProfilerExt::GetDetailedMemoryUsage() : dmProfilerExt::GetMemoryUsage();
     uint32_t current_kb = (uint32_t)(memory_usage / 1024);
     if (current_kb > g_PeakMemoryKb)
     {
@@ -193,13 +193,13 @@ void UpdateFrameProperties(lua_State* L)
     AddFrameProperty(batch, *rmtp_Current_p, current_kb);
     AddFrameProperty(batch, *rmtp_Peak_p, g_PeakMemoryKb);
 
-    if (g_TrackMemory)
+    if (g_TrackDetailedMemory)
     {
         UpdateGraphicsMemory(batch);
     }
 
 #if defined(DM_MEMORY_SCOPES)
-    if (g_TrackMemory && dmMemProfile::AreScopesEnabled())
+    if (g_TrackDetailedMemory && dmMemProfile::AreScopesEnabled())
     {
         UpdateTrackedMemory(batch); // Includes the combined Lua heaps.
     }
@@ -216,7 +216,7 @@ void UpdateFrameProperties(lua_State* L)
 
 void InitializeMemoryProfiler(bool enabled)
 {
-    g_TrackMemory = enabled;
+    g_TrackDetailedMemory = enabled;
     dmGraphics::SetMemoryTrackingEnabled(enabled && dLib::IsDebugMode());
 #if defined(DM_MEMORY_SCOPES)
     const char* trace = getenv("DMMEMPROFILE_TRACE");
@@ -236,13 +236,13 @@ void FinalizeMemoryProfiler()
 {
 #if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
     // Listeners can outlive the project. Let the next project publish only its available counters.
-    if (g_TrackMemory && *rmtp_Memory_p != PROFILE_PROPERTY_INVALID_IDX)
+    if (g_TrackDetailedMemory && *rmtp_Memory_p != PROFILE_PROPERTY_INVALID_IDX)
     {
         DM_PROPERTY_RESET(rmtp_Memory);
     }
 
 #endif
-    g_TrackMemory = false;
+    g_TrackDetailedMemory = false;
     g_HasGraphicsMemory = false;
     dmGraphics::SetMemoryTrackingEnabled(false);
     dmMemProfile::Finalize();
@@ -1157,7 +1157,7 @@ static void TraversePropertyTree(dmProfileRender::ProfilerFrame* frame, int inde
     if (memory && indent == 1)
     {
         const char* name = PropertyGetName(property);
-        if ((!g_TrackMemory && strcmp(name, "rmtp_Tracked") == 0) ||
+        if ((!g_TrackDetailedMemory && strcmp(name, "rmtp_Tracked") == 0) ||
             (!g_HasGraphicsMemory && strcmp(name, "rmtp_GraphicsEstimated") == 0))
         {
             return;

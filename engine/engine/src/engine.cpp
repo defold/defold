@@ -1181,7 +1181,7 @@ namespace dmEngine
 #endif
         }
 
-        dmProfiler::InitializeMemoryProfiler(dmConfigFile::GetInt(engine->m_Config, "profiler.track_memory", 0) == 1);
+        dmProfiler::InitializeMemoryProfiler(dmConfigFile::GetInt(engine->m_Config, "profiler.track_detailed_memory", 0) == 1);
         PublishEngineState(engine);
 
         // Set minimum log level

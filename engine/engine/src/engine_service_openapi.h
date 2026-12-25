@@ -177,7 +177,7 @@ namespace dmEngineService
   "/profiler/memory": {
     "get": {
       "summary": "Read heap allocations and estimated graphics storage",
-      "description": "Enable profiler.track_memory in game.project before startup. Scopes appear on registration. Nested scopes use slash-separated paths and each allocation belongs only to its innermost scope. Native scopes report usable bytes. Lua/Heap reports requested bytes across all engine script contexts, excluding JIT machine code. Lua block counts are approximate because each initial VM state is counted as one allocation. Unscoped includes intercepted allocations outside a scope. A successful realloc retains its original scope and counts as a new allocation. The separate graphics estimate counts each owned allocation once. Its six resource totals also appear under their corresponding Graphics scopes. It can overlap process memory and resource listings.",
+      "description": "Enable profiler.track_detailed_memory in game.project before startup. Scopes appear on registration. Nested scopes use slash-separated paths and each allocation belongs only to its innermost scope. Native scopes report usable bytes. Lua/Heap reports requested bytes across all engine script contexts, excluding JIT machine code. Lua block counts are approximate because each initial VM state is counted as one allocation. Unscoped includes intercepted allocations outside a scope. A successful realloc retains its original scope and counts as a new allocation. The separate graphics estimate counts each owned allocation once. Its six resource totals also appear under their corresponding Graphics scopes. It can overlap process memory and resource listings.",
       "responses": {
         "200": {
           "description": "One snapshot. Counters are zero when tracking is disabled.",
@@ -193,7 +193,7 @@ namespace dmEngineService
                     "description": "Live Metal allocation sizes or WebGPU descriptor estimates. Excludes borrowed swapchain images, temporary transfers and driver overhead. Separate from heap counters and physical residency.",
                     "required": ["enabled", "estimated_bytes", "texture_bytes", "render_target_bytes", "vertex_buffer_bytes", "index_buffer_bytes", "uniform_buffer_bytes", "storage_buffer_bytes"],
                     "properties": {
-                      "enabled": { "type": "boolean", "description": "Memory tracking is enabled and the backend supports graphics accounting." },
+                      "enabled": { "type": "boolean", "description": "Detailed memory is enabled and the backend supports graphics accounting." },
                       "estimated_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Sum of the six graphics categories." },
                       "texture_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
                       "render_target_bytes": { "type": "integer", "format": "int64", "minimum": 0, "description": "Owned attachments including sampled render targets, MSAA and resolves." },
