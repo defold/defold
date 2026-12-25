@@ -4025,6 +4025,18 @@ namespace dmGameObject
         return collection->m_WorldTransforms[instance->m_Index];
     }
 
+    const Collection* GetComponentCollection(HCollection collection)
+    {
+        return GetCollectionFromHandle(collection);
+    }
+
+    const Matrix4& GetComponentWorldMatrix(const Collection* collection, HGameObject owner)
+    {
+        // Components are destroyed before their owner's slot can be reused.
+        assert(GetInstanceCollectionIndex(owner) == GetCollectionIndex(collection->m_HCollection));
+        return collection->m_WorldTransforms[GetInstanceIndex(owner)];
+    }
+
     Result SetParent(Collection* collection, Instance* child, Instance* parent)
     {
         if (parent == 0 && collection->m_ParentIndices[child->m_Index] == INVALID_INSTANCE_INDEX)

@@ -2362,6 +2362,47 @@ TEST_F(ModelTest, RetainedRenderItems)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// The render item must follow its owner through reparenting, pool compaction,
+// reuse of another model's slot and a resource reload.
+TEST_F(ModelTest, RetainedTransformAfterReparentAndReuse)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* prototype = "/model/static_vertex_attributes.goc";
+    dmGameObject::HInstance parent = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/parent"));
+    dmGameObject::HInstance child = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/child"));
+    ASSERT_NE((dmGameObject::HInstance)0, parent);
+    ASSERT_NE((dmGameObject::HInstance)0, child);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, parent));
+    dmGameObject::SetPosition(parent, Point3(4, 5, 6));
+    dmGameObject::SetRotation(parent, Quat::rotationY(0.5f));
+    dmGameObject::SetPosition(child, Point3(2, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+    Matrix4 actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(child), &actual, sizeof(actual)));
+
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, 0));
+    dmGameObject::Delete(m_Collection, parent, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/replacement"));
+    ASSERT_NE((dmGameObject::HInstance)0, replacement);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/dynamic_vertex_attributes.modelc", 0));
+    dmGameObject::SetPosition(replacement, Point3(8, 9, 10));
+    dmGameObject::SetPosition(child, Point3(-3, 0, 2));
+    dmGameObject::SetRotation(child, Quat::rotationX(0.25f));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(child), &actual, sizeof(actual)));
+    actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(replacement), &actual, sizeof(actual)));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 static void ReloadMaterialTag(dmResource::HFactory factory, const char* path, const char* tag)
 {
     void*    bytes = 0;

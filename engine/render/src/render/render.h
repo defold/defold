@@ -211,6 +211,12 @@ namespace dmRender
     // True when this context has initialized the GPU culling program.
     bool IsGpuIndirectSupported(HRenderContext context);
 
+    // Borrowed until a render item is created or deleted. Invalid handles return identity.
+    const dmVMath::Matrix4& GetRenderItemWorldTransform(HRenderContext context, HRenderItem item);
+
+    // For model-owned transforms. Preserve cached visibility if the matrix is unchanged.
+    bool SetWorldTransformIfChanged(HRenderContext context, HRenderItem item, const dmVMath::Matrix4& world_transform);
+
     // Components declare geometry/layout eligibility. The renderer additionally
     // checks the current draw's material override and the item's bounds.
     void SetRenderItemGpuDriven(HRenderContext context, HRenderItem item, bool eligible);
