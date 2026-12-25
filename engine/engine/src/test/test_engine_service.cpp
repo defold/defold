@@ -118,20 +118,13 @@ class EngineServiceOpenAPITest : public HttpServiceTest
 {
     public:
     dmEngineService::HEngineService m_Service;
-    dmEngine::HEngine               m_PollEngine;
-    uint32_t                        m_PollStepCount;
 
     void SetUp()
     {
         HttpServiceTest::SetUp();
-        m_PollEngine = 0;
-        m_PollStepCount = UINT32_MAX;
         m_Service = dmEngineService::New(0);
         ASSERT_NE((dmEngineService::HEngineService)0, m_Service);
         dmEngineService::OnEngineInit(m_Service);
-        dmEngineService::EngineState state = {};
-        state.m_ConnectionAppMode = true;
-        dmEngineService::SetState(m_Service, &state);
     }
 
     void TearDown()
@@ -148,21 +141,7 @@ class EngineServiceOpenAPITest : public HttpServiceTest
     void Poll()
     {
         uint64_t start = dmTime::GetMonotonicTime();
-        if (m_PollEngine)
-        {
-            if (m_PollStepCount == UINT32_MAX)
-            {
-                dmEngine::Step(m_PollEngine);
-            }
-            else
-            {
-                dmEngine::StepFrames(m_PollEngine, 1.0f / 60.0f, m_PollStepCount);
-            }
-        }
-        else
-        {
-            dmEngineService::Update(m_Service, 0);
-        }
+        dmEngineService::Update(m_Service, 0);
         uint64_t elapsed = dmTime::GetMonotonicTime() - start;
         m_PollTime += elapsed;
         if (elapsed > m_MaxPollTime)
@@ -252,7 +231,7 @@ TEST_F(EngineServiceOpenAPITest, ObservationContract)
     Fetch("GET", "/state");
     ASSERT_EQ(200, m_Status);
     ASSERT_STREQ("no-store", m_CacheControl);
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"ready\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 0"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
@@ -489,21 +468,12 @@ TEST_F(EngineServiceOpenAPITest, MalformedObservationFraming)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "accepted"));
 }
 
-// Wrap retains the instance, while replacement and teardown clear readiness and consume new identities.
+// Replacement and teardown clear readiness and consume new identities even without a running project.
 TEST_F(EngineServiceOpenAPITest, ObservationLifetime)
 {
-    dmEngineService::EngineState state = {};
-    state.m_Ready = true;
-    state.m_FrameCount = UINT32_MAX;
-    dmEngineService::SetState(m_Service, &state);
     Fetch("GET", "/state");
     char previous[256];
     dmStrlCpy(previous, m_Body.Begin(), sizeof(previous));
-    ASSERT_NE((const char*)0, strstr(previous, "\"frame\": 4294967295"));
-    state.m_FrameCount = 0;
-    dmEngineService::SetState(m_Service, &state);
-    Fetch("GET", "/state");
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 0"));
     dmEngineService::OnEngineDelete(m_Service);
     Fetch("GET", "/state");
     ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
@@ -690,6 +660,8 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
 {
     public:
     dmEngine::HEngine m_Engine;
+    dmEngine::HEngine m_PollEngine;
+    uint32_t          m_PollStepCount;
     char              m_Snapshot[256];
     uint32_t          m_SlowRequests;
 
@@ -698,6 +670,8 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         InitializeTestEngine();
         EngineServiceOpenAPITest::SetUp();
         m_Engine = dmEngine::New(m_Service);
+        m_PollEngine = 0;
+        m_PollStepCount = UINT32_MAX;
         m_SlowRequests = 0;
     }
 
@@ -709,6 +683,23 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         dmEngine::Delete(m_Engine);
         EngineServiceOpenAPITest::TearDown();
         dmEngineFinalize();
+    }
+
+    void Poll()
+    {
+        if (!m_PollEngine)
+        {
+            // Observe the last engine poll without taking a new sample after frame completion.
+            dmWebServer::Update(dmEngineService::GetWebServer(m_Service));
+        }
+        else if (m_PollStepCount == UINT32_MAX)
+        {
+            dmEngine::Step(m_PollEngine);
+        }
+        else
+        {
+            dmEngine::StepFrames(m_PollEngine, 1.0f / 60.0f, m_PollStepCount);
+        }
     }
 
     bool InitProject(bool fail_bootstrap = false)
@@ -981,6 +972,26 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE(0, strcmp(previous, m_Body.Begin()));
 }
 
+// A server that outlives a ready engine must detach before a failed reboot can reuse its state.
+TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
+{
+    ASSERT_TRUE(InitProject());
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 2);
+    ExpectState(true, 1);
+    dmEngine::Delete(m_Engine);
+    m_Engine = dmEngine::New(m_Service);
+    dmEngineService::Update(m_Service, 0);
+    Fetch("GET", "/state");
+    ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+
+    const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
+    ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
+    dmEngineService::Update(m_Service, 0);
+    ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+}
+
 // A bootstrap script error keeps readiness false without changing the engine's existing startup policy.
 TEST_F(EngineServiceRuntimeTest, BootstrapFailure)
 {
@@ -1011,6 +1022,8 @@ TEST_F(EngineServiceRuntimeTest, AuthoritativeFrames)
 {
     ASSERT_TRUE(InitProject());
     dmEngine::SetRenderEnabled(false);
+    char before[128], after[128];
+    ReadInstance(before, sizeof(before));
     m_Engine->m_Stats.m_FrameCount = UINT32_MAX;
     dmEngine::Step(m_Engine);
     ASSERT_EQ(0U, m_Engine->m_Stats.m_FrameCount);
@@ -1019,6 +1032,8 @@ TEST_F(EngineServiceRuntimeTest, AuthoritativeFrames)
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
     ExpectState(true, 0);
     ExpectState(true, 0); // Observation alone does not advance the counter.
+    ReadInstance(after, sizeof(after));
+    ASSERT_STREQ(before, after);
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
@@ -1066,6 +1081,9 @@ TEST_F(EngineServiceRuntimeTest, ScheduledStepsPolling)
     dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 2);
     ASSERT_EQ(2U, m_Engine->m_Stats.m_FrameCount);
     ExpectState(true, 1);
+    m_PollEngine = m_Engine;
+    ExpectState(true, 2);
+    ASSERT_EQ(2U, m_Engine->m_Stats.m_FrameCount);
 }
 
 class EngineServiceReloadTest : public EngineServiceOpenAPITest

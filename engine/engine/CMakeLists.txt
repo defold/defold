@@ -556,6 +556,7 @@ endfunction()
 # so both captures see the final backbuffer just before Flip.
 set(ENGINE_DMENGINE_SYMBOLS
   EnginePlatform
+  EngineStateService
   ${ENGINE_RECORD_SYMBOLS}
   ${ENGINE_SCREENSHOT_SYMBOLS}
   ${ENGINE_DEBUGGER_SYMBOLS}
@@ -592,6 +593,7 @@ defold_codesign_target(dmengine_release darwin/entitlements-macos-release.plist)
 
 set(ENGINE_HEADLESS_SYMBOLS
   EnginePlatform
+  EngineStateService
   ${ENGINE_DEBUGGER_SYMBOLS}
   LiveUpdateExt
   ScriptTypesExt

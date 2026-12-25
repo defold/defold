@@ -133,6 +133,7 @@ struct EngineEventObservations
     uint32_t          m_Height;
     bool              m_InitSucceeded;
     bool              m_InitializedContexts;
+    bool              m_ReadyAtInitialization;
     bool              m_DeletedContexts;
     bool              m_DeletedBeforeFinalize;
     bool              m_CollectionAliveAtDelete;
@@ -168,6 +169,7 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
         if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             ++g_EngineEvents.m_Initialized;
+            g_EngineEvents.m_ReadyAtInitialization = dmEngine::IsProjectReady(engine);
             g_EngineEvents.m_InitializedContexts = params->m_L && params->m_ResourceFactory;
         }
         else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
@@ -3539,6 +3541,7 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
         ASSERT_EQ(1u, events.m_Deleted);
         ASSERT_EQ(1u, events.m_Finalized);
         ASSERT_TRUE(events.m_InitializedContexts);
+        ASSERT_TRUE(events.m_ReadyAtInitialization);
         ASSERT_TRUE(events.m_DeletedContexts);
         ASSERT_TRUE(events.m_DeletedBeforeFinalize);
         ASSERT_TRUE(events.m_CollectionAliveAtDelete);

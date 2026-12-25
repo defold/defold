@@ -38,6 +38,7 @@ namespace dmWebServer
 
 namespace dmEngineService
 {
+    static const char CONTEXT_NAME[] = "engine_service";
     typedef struct EngineService* HEngineService;
 
     // Parses the environment flag DM_SERVICE_PORT=xxxx for a port, or returns the default port
@@ -65,15 +66,6 @@ namespace dmEngineService
         dmResource::HFactory      m_Factory;
         dmGameObject::HRegister   m_Regist;
     };
-
-    struct EngineState
-    {
-        bool     m_ConnectionAppMode;
-        bool     m_Ready;
-        uint32_t m_FrameCount;
-    };
-
-    void SetState(HEngineService engine_service, const EngineState* state);
 }
 
 #endif // DM_ENGINE_SERVICE

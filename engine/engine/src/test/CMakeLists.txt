@@ -315,6 +315,7 @@ endif()
 
 set(ENGINE_TEST_SYMBOLS
   EnginePlatform
+  EngineStateService
   ProfilerExt
   GraphicsAdapterNull
   ScriptModelExt

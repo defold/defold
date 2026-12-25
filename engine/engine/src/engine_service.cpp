@@ -30,6 +30,8 @@
 #include <resource/resource.h>
 #include <resource/resource_ddf.h>
 #include <gameobject/gameobject.h>
+#include <dmsdk/extension/extension.hpp>
+#include "engine.h"
 #include "engine_service.h"
 #include "engine_service_private.h"
 #include "engine_service_discovery.h"
@@ -288,13 +290,14 @@ namespace dmEngineService
             char instance[sizeof(service->m_InstanceId) + 2]; // ID plus JSON quotes.
             char frame[11]; // UINT32_MAX plus terminator.
             bool attached = service->m_InstanceId[0] != 0;
+            dmEngine::HEngine engine = attached ? service->m_Engine : 0;
             dmSnPrintf(instance, sizeof(instance), "\"%s\"", service->m_InstanceId);
-            dmSnPrintf(frame, sizeof(frame), "%u", service->m_State.m_FrameCount);
+            dmSnPrintf(frame, sizeof(frame), "%u", service->m_FrameCount);
             char body[sizeof(STATE_TEMPLATE) + sizeof(instance) + sizeof(frame) + 2 * sizeof("false")];
             int length = dmSnPrintf(body, sizeof(body), STATE_TEMPLATE,
-                                    service->m_State.m_ConnectionAppMode ? "true" : "false",
+                                    engine && dmEngine::IsConnectionAppMode(engine) ? "true" : "false",
                                     attached ? instance : "null",
-                                    attached && service->m_State.m_Ready && !service->m_State.m_ConnectionAppMode ? "true" : "false",
+                                    engine && dmEngine::IsProjectReady(engine) ? "true" : "false",
                                     attached ? frame : "null");
             if (length < 0 || (uint32_t)length >= sizeof(body))
             {
@@ -550,6 +553,8 @@ namespace dmEngineService
 
         dmWebServer::HServer m_WebServer;
         dmWebServer::HServer m_WebServerRedirect; // A redirect from 8002 to the engine service
+        dmEngine::HEngine    m_Engine;
+        uint32_t             m_FrameCount;
         uint16_t             m_Port;
         char                 m_PortText[16];
         char                 m_LogPortText[16];
@@ -561,7 +566,6 @@ namespace dmEngineService
         HDiscoveryService    m_DiscoveryService;
 
         char                 m_InfoJson[sizeof(INFO_TEMPLATE) + 512]; // 512 is rather arbitrary :-)
-        EngineState          m_State;
         // Two uint64 clocks, uint32 process id, uint64 generation, three separators and terminator.
         char                 m_InstanceId[16 + 16 + 8 + 20 + 3 + 1];
         uint64_t             m_Generation;
@@ -621,7 +625,7 @@ namespace dmEngineService
     void OnEngineDelete(HEngineService engine_service)
     {
         engine_service->m_InstanceId[0] = 0;
-        memset(&engine_service->m_State, 0, sizeof(engine_service->m_State));
+        engine_service->m_FrameCount = 0;
         memset(&engine_service->m_ResourceHandlerParams, 0, sizeof(engine_service->m_ResourceHandlerParams));
 #if defined(DM_PLATFORM_MACOS)
         GPUTraceStop(&engine_service->m_GPUTrace);
@@ -646,12 +650,19 @@ namespace dmEngineService
         dmSnPrintf(engine_service->m_InstanceId, sizeof(engine_service->m_InstanceId), "%llx-%llx-%x-%llu",
                    (unsigned long long)engine_service->m_StartTime, (unsigned long long)engine_service->m_StartMonotonicTime,
                    process_id, (unsigned long long)++engine_service->m_Generation);
-        memset(&engine_service->m_State, 0, sizeof(engine_service->m_State));
+        engine_service->m_FrameCount = 0;
     }
 
     void Update(HEngineService engine_service, HProfile profile)
     {
         DM_PROFILE("Service");
+        // A service poll can run without an extension update when simulation is skipped.
+        // Sample before servicing requests, while the in-flight frame is still excluded.
+        if (engine_service->m_Engine)
+        {
+            engine_service->m_FrameCount = dmEngine::GetFrameCount(engine_service->m_Engine);
+        }
+
         engine_service->m_Profile = profile;
 #if defined(DM_PLATFORM_ANDROID)
         UpdateSystemTrace(&engine_service->m_SystemTrace);
@@ -1108,8 +1119,38 @@ namespace dmEngineService
         AddProfilerHandler(engine_service->m_WebServer, "/", &profile_params, PROFILE_OPENAPI, 0);
     }
 
-    void SetState(HEngineService engine_service, const EngineState* state)
+    // The HTTP server and instance filter outlive the engine across a reboot.
+    // Only borrow the engine while this instance's extensions are active.
+    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
     {
-        engine_service->m_State = *state;
+        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+        HEngineService service = registry ? (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME) : 0;
+        if (service)
+        {
+            service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
+        }
+
+        return dmExtension::RESULT_OK;
+    }
+
+    static dmExtension::Result AppFinalize(dmExtension::AppParams* params)
+    {
+        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+        HEngineService service = registry ? (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME) : 0;
+        if (service)
+        {
+            service->m_Engine = 0;
+        }
+
+        return dmExtension::RESULT_OK;
+    }
+
+    static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
+    {
+        dmExtension::SetAppInitializeFn(extension, AppInitialize);
+        dmExtension::SetAppFinalizeFn(extension, AppFinalize);
+        return dmExtension::RESULT_OK;
     }
 }
+
+DM_DECLARE_EXTENSION(EngineStateService, dmEngineService::RegisterExtension, 0)

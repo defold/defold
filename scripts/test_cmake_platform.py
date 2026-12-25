@@ -371,6 +371,21 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
         subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
         return root / 'build/extender'
 
+    # Custom engines should register the state extension only when the HTTP service is linked.
+    def test_extender_engine_state_variants(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            extender = self.build_extender(Path(directory), 'x86_64-linux', '')
+            config = yaml.safe_load((extender / 'build.yml').read_text())
+            self.assertIn('EngineStateService', config['context']['allowedSymbols'])
+            for variant in ('debug', 'headless', 'release'):
+                with self.subTest(variant=variant):
+                    manifest = yaml.safe_load((extender / 'variants' / (variant + '.appmanifest')).read_text())
+                    context = manifest['platforms']['common']['context']
+                    key = 'excludeSymbols' if variant == 'release' else 'symbols'
+                    self.assertIn('EngineStateService', context[key])
+
     def check_screenshot_links(self, extender, target, exclude):
         import yaml
 

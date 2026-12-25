@@ -61,7 +61,3 @@ dmWebServer::HServer dmEngineService::GetWebServer(dmEngineService::HEngineServi
 void dmEngineService::InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist)
 {
 }
-
-void dmEngineService::SetState(HEngineService engine_service, const EngineState* state)
-{
-}

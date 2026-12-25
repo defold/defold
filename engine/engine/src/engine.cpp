@@ -528,6 +528,7 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
     m_DependenciesJsonSize = 0;
     m_ContextRegistry = ContextRegistryCreate();
     ContextRegistrySet(m_ContextRegistry, ENGINE_CONTEXT_NAME, this);
+    ContextRegistrySet(m_ContextRegistry, dmEngineService::CONTEXT_NAME, engine_service);
     dmGameObject::SetContextRegistry(m_Register, m_ContextRegistry);
 }
 
@@ -1063,18 +1064,6 @@ namespace dmEngine
         physics->m_Debug = (bool) dmConfigFile::GetInt(config, "physics.debug", 0);
     }
 
-    static void PublishEngineState(HEngine engine)
-    {
-        if (engine->m_EngineService)
-        {
-            dmEngineService::EngineState state;
-            state.m_ConnectionAppMode = engine->m_ConnectionAppMode;
-            state.m_Ready = engine->m_Ready;
-            state.m_FrameCount = engine->m_Stats.m_FrameCount;
-            dmEngineService::SetState(engine->m_EngineService, &state);
-        }
-    }
-
     /*
      The game.projectc is located using the following scheme:
 
@@ -1176,8 +1165,6 @@ namespace dmEngine
             engine->m_ConnectionAppMode = true;
 #endif
         }
-
-        PublishEngineState(engine);
 
         // Set minimum log level
         int32_t minimum_log_level = dmConfigFile::GetInt(engine->m_Config, "project.minimum_log_level", LOG_SEVERITY_INFO);
@@ -1956,6 +1943,7 @@ namespace dmEngine
             dmEngineService::InitProfiler(engine->m_EngineService, engine->m_Factory, engine->m_Register);
         }
 
+        engine->m_Ready = bootstrap_initialized && !engine->m_ConnectionAppMode;
         {
             dmEngine::StateEvent event = { dmEngine::STATE_INITIALIZED };
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
@@ -1967,8 +1955,6 @@ namespace dmEngine
         engine->m_PreviousFrameTime = dmTime::GetMonotonicTime();
         SetUpdateFrequency(engine, dmConfigFile::GetInt(engine->m_Config, "display.update_frequency", 0));
 
-        engine->m_Ready = bootstrap_initialized && !engine->m_ConnectionAppMode;
-        PublishEngineState(engine);
         return true;
 
 bail:
@@ -2298,7 +2284,6 @@ bail:
 
             if (engine->m_EngineService)
             {
-                PublishEngineState(engine);
                 dmEngineService::Update(engine->m_EngineService, profile);
                 service_updated = true;
             }
@@ -2610,7 +2595,6 @@ bail:
         if (!service_updated && engine->m_EngineService && engine->m_Alive &&
             engine->m_RunResult.m_Action == dmEngine::RunResult::NONE)
         {
-            PublishEngineState(engine);
             dmEngineService::Update(engine->m_EngineService, 0);
         }
     }
@@ -2804,6 +2788,16 @@ bail:
             dmResource::Release(engine->m_Factory, engine->m_GameInputBinding);
         if (engine->m_DisplayProfiles)
             dmResource::Release(engine->m_Factory, engine->m_DisplayProfiles);
+    }
+
+    bool IsProjectReady(HEngine engine)
+    {
+        return engine->m_Ready;
+    }
+
+    bool IsConnectionAppMode(HEngine engine)
+    {
+        return engine->m_ConnectionAppMode;
     }
 
     uint32_t GetFrameCount(HEngine engine)
