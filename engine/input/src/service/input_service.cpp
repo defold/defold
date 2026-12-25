@@ -858,6 +858,12 @@ namespace dmInputService
 
     bool Register(HContextRegistry registry, FGetTime get_time)
     {
+        dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
+        if (!engine || !dmEngine::IsProjectReady(engine))
+        {
+            return false;
+        }
+
         dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
         HResourceFactory factory = (HResourceFactory)ContextRegistryGet(registry, RESOURCE_FACTORY_CONTEXT_NAME);
         HResourceType type;
@@ -880,7 +886,7 @@ namespace dmInputService
         service->m_Provider.m_Apply = Apply;
         service->m_Provider.m_OnApplied = OnApplied;
         service->m_GetTime = get_time;
-        service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
+        service->m_Engine = engine;
         service->m_Server = server;
         service->m_Hid = (dmHID::HContext)ContextRegistryGet(registry, HID_CONTEXT_NAME);
         service->m_Platform = (dmPlatformService::HService)ContextRegistryGet(registry, dmPlatformService::CONTEXT_NAME);

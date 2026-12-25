@@ -14,7 +14,6 @@
 
 #include "input_service.h"
 #include <dlib/time.h>
-#include <engine.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 
@@ -36,11 +35,7 @@ namespace dmInputService
         const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
         if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
-            dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-            if (engine && dmEngine::IsProjectReady(engine))
-            {
-                Register(registry, dmTime::GetMonotonicTime);
-            }
+            Register(registry, dmTime::GetMonotonicTime);
         }
         else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
         {
