@@ -2511,12 +2511,24 @@ namespace dmGraphics
 
     static void VulkanDeleteContext(HContext context);
 
-    static void RetirePresentBeforeWindowClose(void* user_data)
+    static void OnNativeWindowClose(void* user_data)
     {
         VulkanContext* context = (VulkanContext*)user_data;
         // The hook is consumed. The handle can be deleted or reopened before graphics teardown.
         context->m_WindowCloseCallbackInstalled = 0;
-        context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+        if (!dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE)
+        {
+            context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+            return;
+        }
+
+        // Keep the device alive for the owner's remaining resource cleanup.
+        context->m_BaseContext.m_Window = 0;
+        context->m_FrameBegun = 0;
+        SynchronizeDevice(&context->m_LogicalDevice);
+        DestroySwapChainResources(context);
+        context->m_SwapChain->m_Surface = VK_NULL_HANDLE;
+        DestroyWindowSurface(context);
     }
 
     static HContext VulkanNewContext(const ContextParams& params)
@@ -2563,9 +2575,12 @@ namespace dmGraphics
 
             if (NativeInitializeContext((HContext) g_VulkanContext))
             {
-                if (g_VulkanContext->m_SwapChain->m_WaitForPresent)
+                if (dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE || g_VulkanContext->m_SwapChain->m_WaitForPresent)
                 {
-                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, { RetirePresentBeforeWindowClose, g_VulkanContext });
+                    dmPlatform::WindowWillCloseCallback callback;
+                    callback.m_Callback = OnNativeWindowClose;
+                    callback.m_UserData = g_VulkanContext;
+                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, callback);
                     g_VulkanContext->m_WindowCloseCallbackInstalled = 1;
                 }
 
@@ -2784,7 +2799,7 @@ namespace dmGraphics
     static void VulkanBeginFrame(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        if (context->m_FrameBegun)
+        if (context->m_FrameBegun || !context->m_BaseContext.m_Window)
         {
             return;
         }

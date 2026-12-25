@@ -21,6 +21,8 @@
 #include "graphics_test_sanitizers.h"
 #if defined(DM_PLATFORM_WINDOWS)
 #include <platform/platform_window_win32.h>
+#elif defined(DM_PLATFORM_LINUX)
+#include <platform/window_desktop.h>
 #endif
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
@@ -185,6 +187,25 @@ TEST(LinuxNativeHandles, NoGraphicsContext)
 {
     ASSERT_FALSE(LinuxExtensionHasX11Window());
     ASSERT_FALSE(LinuxExtensionHasGLXContext());
+}
+
+// A native close must release the swapchain before Wayland destroys the surface or X11 disconnects.
+TEST_F(WindowResizeTest, LinuxCloseAfterPresent)
+{
+    DrawFrame();
+    dmPlatform::RequestClose(m_Window);
+    ASSERT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    VulkanContext* context = (VulkanContext*)m_Context;
+    EXPECT_TRUE(context->m_SwapChain->m_SwapChain == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_WindowSurface == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_LogicalDevice.m_Device != VK_NULL_HANDLE);
+    EXPECT_FALSE(LinuxExtensionHasX11Window());
+    EXPECT_EQ(0u, GetWindowWidth(m_Context));
+    EXPECT_EQ(0u, GetWindowHeight(m_Context));
+    EXPECT_EQ(1.0f, GetDisplayScaleFactor(m_Context));
+    SetSwapInterval(m_Context, 1);
+    BeginFrame(m_Context);
+    EXPECT_FALSE(context->m_FrameBegun);
 }
 
 // Hidden captures must keep rendering on Wayland, including when a visible present is followed immediately by hide or shutdown.

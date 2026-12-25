@@ -442,6 +442,13 @@ namespace dmGraphics
 
         context->m_ResolveTexture.m_Handle.m_Image = NewHandle<VkImage>();
         context->m_ResolveTexture.m_DeviceBuffer.m_Allocation.m_Handle.m_Memory = NewHandle<VkDeviceMemory>();
+        if (g_FailureStage == NO_INITIALIZATION_FAILURE)
+        {
+            VulkanRenderTarget* target = new VulkanRenderTarget(DM_RENDERTARGET_BACKBUFFER_ID);
+            context->m_MainRenderTarget = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, target, ASSET_TYPE_RENDER_TARGET);
+            context->m_CurrentSwapchainTexture = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, VulkanNewTextureInternal({}), ASSET_TYPE_TEXTURE);
+        }
+
         return g_FailureStage == NO_INITIALIZATION_FAILURE;
     }
 
@@ -924,6 +931,13 @@ TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
     dmGraphics::HContext context = dmGraphics::VulkanNewContext(m_Params);
     ASSERT_NE((dmGraphics::HContext)0, context);
     dmPlatform::CloseWindow(m_Params.m_Window);
+#if defined(DM_PLATFORM_LINUX)
+    // Even without present-wait support the swapchain must go before the display.
+    dmGraphics::VulkanContext* vk = (dmGraphics::VulkanContext*)context;
+    EXPECT_TRUE(vk->m_SwapChain->m_SwapChain == VK_NULL_HANDLE);
+    EXPECT_EQ(1u, g_DestroyedSurfaces);
+    EXPECT_EQ(0u, g_DestroyedDevices);
+#endif
     dmGraphics::VulkanCloseWindow(context);
     dmGraphics::VulkanCloseWindow(context);
     EXPECT_EQ(1u, g_DestroyedDevices);
@@ -1030,12 +1044,14 @@ TEST_F(VulkanInitializationTest, NoPendingPresent)
     EXPECT_EQ(0U, g_PresentWaitCount);
 }
 
-// Without present-wait support the adapter must neither submit an ID nor take the window's close hook.
+// Without present-wait support the adapter submits no ID. Linux still needs the close hook for its swapchain.
 TEST_F(VulkanInitializationTest, NoPresentWaitExtension)
 {
     g_FailureStage = NO_INITIALIZATION_FAILURE;
+#if !defined(DM_PLATFORM_LINUX)
     uint32_t closes = 0;
     dmPlatform::SetWindowWillCloseCallback(m_Params.m_Window, { CountWindowClose, &closes });
+#endif
     dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
     ASSERT_TRUE(handle);
     dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
@@ -1044,7 +1060,9 @@ TEST_F(VulkanInitializationTest, NoPresentWaitExtension)
     dmGraphics::VulkanCloseWindow(handle);
     dmGraphics::VulkanDeleteContext(handle);
     dmPlatform::CloseWindow(m_Params.m_Window);
+#if !defined(DM_PLATFORM_LINUX)
     EXPECT_EQ(1U, closes);
+#endif
     EXPECT_EQ(0U, g_PresentWaitCount);
 }
 

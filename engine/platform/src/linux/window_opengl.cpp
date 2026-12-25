@@ -970,7 +970,7 @@ namespace dmPlatform
 
     void SetSwapInterval(HWindow w, uint32_t interval)
     {
-        LinuxGL* g = w->m_GL;
+        LinuxGL* g = w ? w->m_GL : 0;
         if (!g)
         {
             return;

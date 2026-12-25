@@ -387,12 +387,12 @@ namespace dmPlatform
 
     uint32_t GetWindowWidth(HWindow w)
     {
-        return w->m_PixelWidth;
+        return w ? w->m_PixelWidth : 0;
     }
 
     uint32_t GetWindowHeight(HWindow w)
     {
-        return w->m_PixelHeight;
+        return w ? w->m_PixelHeight : 0;
     }
 
     uint32_t GetWindowResizeGeneration(HWindow w)
@@ -419,7 +419,7 @@ namespace dmPlatform
 
     float GetDisplayScaleFactor(HWindow w)
     {
-        return w->m_Scale;
+        return w ? w->m_Scale : 1.0f;
     }
 
     float GetDisplayDensity(HWindow w)
