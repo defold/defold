@@ -252,10 +252,7 @@ namespace dmHIDService
         bool release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
         if (receipt.m_Kind == CLICK)
         {
-            // Wait through the physical up edge so an automated press cannot
-            // turn a drag and its drop into one click at the simulated point.
-            if (!receipt.m_Started && (dmHID::GetMouseButton(packets.m_Mouse, action.m_Button) ||
-                                       dmHID::GetMouseButton(packets.m_PreviousMouse, action.m_Button)))
+            if (!receipt.m_Started && (packets.m_BlockedMouseButtons & (1u << action.m_Button)))
             {
                 return;
             }
