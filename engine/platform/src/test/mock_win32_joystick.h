@@ -36,6 +36,7 @@ struct MockJoystickContext
     uint32_t     m_XInputIdentityReads[XUSER_MAX_COUNT];
     WORD         m_XInputProduct[XUSER_MAX_COUNT];
     WORD         m_XInputVendor;
+    BYTE         m_XInputSubType;
     bool         m_Connected[XUSER_MAX_COUNT];
     bool         m_XInputAvailable;
     bool         m_ExtendedAvailable;
@@ -92,7 +93,7 @@ static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 
 static DWORD WINAPI Capabilities(DWORD user, DWORD, XINPUT_CAPABILITIES* caps)
 {
-    caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+    caps->SubType = g_Mock.m_XInputSubType;
     return g_Mock.m_Connected[user] ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 
@@ -387,6 +388,7 @@ static void InitMockJoystickContext()
     g_Mock.m_XInputAvailable = true;
     g_Mock.m_ExtendedAvailable = true;
     g_Mock.m_XInputVendor = 0x045e;
+    g_Mock.m_XInputSubType = XINPUT_DEVSUBTYPE_GAMEPAD;
     g_Mock.m_XInputProduct[3] = 0x028e;
     g_Mock.m_MissingIdentityResult = ERROR_NOT_SUPPORTED;
     g_Mock.m_RawIdentityName = "Mock Xbox";

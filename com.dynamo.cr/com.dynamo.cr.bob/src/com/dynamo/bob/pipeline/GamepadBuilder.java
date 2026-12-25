@@ -41,7 +41,7 @@ public class GamepadBuilder extends Builder {
 
     private static final String EXT_SDL = ".txt";
     private static final String EXT_GAMEPADS = ".gamepads";
-    private static final byte WINDOWS_LAYOUT_VERSION = 6;
+    private static final byte WINDOWS_LAYOUT_VERSION = 7;
 
     @Override
     public void signature(MessageDigest digest) {

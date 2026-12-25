@@ -58,13 +58,22 @@ binding selects independent triggers. Otherwise the signed halves of
 `a2` select LT and RT. Use `defold:xinput,` to select independent axes
 explicitly, including for a single signed half of LT.
 
-An SDL Raw Input GUID ends in `7200` (driver `r`, data byte zero). Its
-unmarked rows use XInput button order with shoulders on `b4` and `b5`,
-Back and Start on `b6` and `b7`, sticks on `a0` through `a3` and triggers
-on `a4` and `a5`. Keep the driver bytes when editing an SDL export.
-Explicit Defold recording markers take precedence. For an older recording
-with this GUID and Defold's HID button order (Back on `b4`, shoulders on
-`b8` and `b9`), add `defold:xinput-hid,`.
+Older Windows `gdc` recordings and SDL Raw Input exports can use the same
+USB controller GUID ending in `7200`. Both put the sticks on `a0` through
+`a3` and triggers on `a4` and `a5`. Their button numbers differ.
+
+| Source | Back / Start | Stick clicks | Shoulders |
+| --- | --- | --- | --- |
+| Older `gdc` (unmarked) or `defold:xinput-hid,` | `b4` / `b5` | `b6` / `b7` | `b8` / `b9` |
+| SDL Raw Input (`defold:rawinput,`) | `b6` / `b7` | `b8` / `b9` | `b4` / `b5` |
+
+Keep existing `gdc` recordings unchanged. When copying an SDL Raw Input
+export into a project, add `defold:rawinput,` to the row. The GUID and
+`crc` identify the device and cannot establish the button order.
+
+```text
+0300938d5e040000ea02000000007200,Xbox One S Controller,back:b6,leftshoulder:b4,lefttrigger:a4,defold:rawinput,platform:Windows,
+```
 
 Windows recordings from `gdc` identify their source before `platform:Windows,`.
 Keep this field when editing a recording.
@@ -74,6 +83,11 @@ Keep this field when editing a recording.
 - `defold:directinput,` uses the physical DirectInput indices. A sign on
   an axis selects one half of its range.
 - `defold:hid,` is the older recording format shared by both drivers.
+
+When Windows cannot supply hardware IDs, the XInput GUID contains a
+device subtype. The generic gamepad (`01`) keeps its SDL profile. Older
+`gdc` recordings for other subtypes, including wheels (`02`), use HID
+button order even when they omit one or both triggers.
 
 Older recordings and custom SDL rows can use the same GUID and indices
 with different meanings. To specify SDL XInput order explicitly, add

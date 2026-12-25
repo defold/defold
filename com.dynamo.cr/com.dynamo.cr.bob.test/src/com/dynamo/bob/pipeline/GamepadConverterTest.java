@@ -336,11 +336,46 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         }
     }
 
-    // SDL's Raw Input driver identifies the source order even if the project drops both sticks or moves a trigger.
+    // dev's gdc wrote unmarked HID buttons with the same GUID as SDL. Rebuilding must keep their physical indices.
+    @Test
+    public void testUnmarkedRawInputGdcRecording() throws Exception {
+        String prefix = "0300938d5e040000ea02000000007200,Xbox One S Controller,";
+        String buttons = "back:b4,start:b5,leftstick:b6,rightstick:b7,leftshoulder:b8,rightshoulder:b9,";
+        String axes = "rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+        for (String controls : List.of(buttons + axes, "back:b6,", "y:a5,righttrigger:b3,", "crc:8d93," + buttons)) {
+            String row = prefix + controls + "platform:Windows,";
+            GamepadMapRuntime legacy = windowsMapping(row);
+            assertEquals(row, GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID, legacy.getLayout());
+            assertOnlyInputsRemoved(windowsMapping(row + "defold:xinput-hid,"), legacy);
+            assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, windowsMapping(row + "defold:rawinput,").getLayout());
+        }
+    }
+
+    // GLFW and the native backend encode an XInput subtype when hardware IDs are unavailable.
+    // Only the generic gamepad (01) had a special conversion in older Bob versions.
+    @Test
+    public void testGdcXInputSubtypes() throws Exception {
+        String controls = ",Wheel,back:b6,righty:a3,righttrigger:a5,platform:Windows,";
+        for (String subtype : List.of("00", "02", "03", "04", "05", "06", "08", "0b", "ff")) {
+            String guid = "78696e707574" + subtype + "000000000000000000";
+            GamepadMapRuntime row = windowsMapping(guid + controls);
+            assertMappingGuid(row, guid);
+            assertEquals(guid, GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID, row.getLayout());
+            assertEquals(6, find(row, Gamepad.GAMEPAD_BACK).getIndex());
+            assertEquals(3, find(row, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+            assertXInputTriggerAxis(row, Gamepad.GAMEPAD_RTRIGGER, 5);
+        }
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT,
+                windowsMapping("78696e70757402000000000000000001" + controls).getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT,
+                windowsMapping("78696e70757401000000000000000000" + controls).getLayout());
+    }
+
+    // Explicit SDL Raw Input uses XInput buttons and physical axes, including sparse and remapped exports.
     @Test
     public void testWindowsRawInputSources() throws Exception {
         String guid = "0300938d5e040000ea02000000007200";
-        String row = guid + ",Xbox One S Controller,crc:8d93,platform:Windows,back:b6,guide:b10,leftshoulder:b4,"
+        String row = guid + ",Xbox One S Controller,crc:8d93,defold:rawinput,platform:Windows,back:b6,guide:b10,leftshoulder:b4,"
                 + "lefttrigger:a4,righttrigger:a5,rightx:a2,righty:a3,y:b3,";
         GamepadMapRuntime original = windowsMapping(row);
         assertMappingGuid(original, guid);
@@ -354,7 +389,7 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertXInputTriggerAxis(original, Gamepad.GAMEPAD_RTRIGGER, 5);
 
         String sparse = ",Pad,y:a5,righttrigger:b3,platform:Windows,";
-        GamepadMapRuntime swapped = windowsMapping("030000006d0400001dc2000000007200" + sparse);
+        GamepadMapRuntime swapped = windowsMapping("030000006d0400001dc2000000007200" + sparse + "defold:rawinput,");
         assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, swapped.getLayout());
         assertXInputTriggerAxis(swapped, Gamepad.GAMEPAD_RPAD_UP, 5);
         assertEquals(3, find(swapped, Gamepad.GAMEPAD_RTRIGGER).getIndex());
@@ -373,9 +408,11 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         checkSourcePermutations(row.replace("fd02", "8e02").replace("lefttrigger:a2,righttrigger:a5", "lefttrigger:+a2,righttrigger:-a2"));
         checkSourcePermutations(row.replace("5e040000fd02", "6d0400001dc2"));
         String raw = row.replace("a3", "a2").replace("a4", "a3").replace("lefttrigger:a2", "lefttrigger:a4");
-        checkSourcePermutations("0300938d5e040000ea02000000007200" + raw.substring(32));
+        String rawGuid = "0300938d5e040000ea02000000007200";
+        checkSourcePermutations(rawGuid + raw.substring(32).replace("platform:", "defold:rawinput,platform:"));
         String recorded = raw.replace("leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,leftstick:b8,rightstick:b9",
                 "leftshoulder:b8,rightshoulder:b9,back:b4,start:b5,leftstick:b6,rightstick:b7");
+        checkSourcePermutations(rawGuid + recorded.substring(32));
         checkSourcePermutations(recorded.replace("platform:", "defold:xinput-hid,platform:"));
         checkSourcePermutations(recorded.replace("platform:", "defold:hid,platform:"));
         checkSourcePermutations(row.replace("lefttrigger:a2,righttrigger:a5,", "lefttrigger:+a2,righttrigger:-a2,defold:directinput,"));

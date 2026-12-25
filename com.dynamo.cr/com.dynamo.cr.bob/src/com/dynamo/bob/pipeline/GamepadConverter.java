@@ -124,9 +124,10 @@ public final class GamepadConverter {
     }
 
     private static final String HEX_GUID_PATTERN = "^[0-9a-fA-F]{32}";
+    private static final String XINPUT_GUID_PREFIX = "78696e707574"; // "xinput"
     private static final Map<String, String> SDL_GUID_ALIASES = new HashMap<>();
     static {
-        SDL_GUID_ALIASES.put("xinput", "78696e70757401000000000000000000");
+        SDL_GUID_ALIASES.put("xinput", XINPUT_GUID_PREFIX + "01000000000000000000");
     }
 
     private GamepadConverter() {}
@@ -478,6 +479,10 @@ public final class GamepadConverter {
         PHYSICAL, SDL_INDEPENDENT, SDL_SHARED_Z;
 
         static WindowsAxes decode(SdlMapping mapping, WindowsLayout packet, WindowsProfile profile) {
+            // SDL Raw Input puts both sticks before the triggers, just like GDC.
+            if ("rawinput".equals(mapping.marker)) {
+                return PHYSICAL;
+            }
             if (packet != WindowsLayout.XINPUT && packet != WindowsLayout.SDL && packet != WindowsLayout.SDL_HID) {
                 return PHYSICAL;
             }
@@ -596,6 +601,7 @@ public final class GamepadConverter {
     // Only the original database describes the packet before a player moves
     // or removes controls. Use the same reference for project and built-in rows.
     private static final class WindowsDatabase {
+        private static final WindowsProfile GDC_XINPUT = new WindowsProfile(WindowsLayout.XINPUT_HID, false, false, XboxButtons.NONE);
         static final WindowsDatabase INSTANCE = new WindowsDatabase();
 
         final Map<String, WindowsProfile> profiles;
@@ -623,9 +629,23 @@ public final class GamepadConverter {
             profiles = Map.copyOf(result);
         }
 
+        private static boolean isRawInputGuid(String guid) {
+            // Only USB hardware GUIDs have a driver tag. DirectInput can put
+            // eleven name bytes and a NUL in the same space, including 'r', 0.
+            return guid.startsWith("0300") && guid.endsWith("7200")
+                    && !guid.startsWith("0000", 8) && guid.startsWith("0000", 12)
+                    && !guid.startsWith("0000", 16) && guid.startsWith("0000", 20);
+        }
+
         // Match GetGamepadConfigFromGuid in input.cpp. Only the lookup key changes.
         // Keep the driver signature and the complete original GUID in the asset.
         WindowsProfile find(String guid) {
+            // GDC captured the same HID packet with a Raw Input identity or,
+            // without hardware IDs, "xinput" + subtype + nine zero bytes.
+            // The generic gamepad (01) already has an SDL profile above.
+            if (isRawInputGuid(guid) || (guid.startsWith(XINPUT_GUID_PREFIX) && guid.endsWith("000000000000000000"))) {
+                return profiles.getOrDefault(guid, GDC_XINPUT);
+            }
             WindowsProfile profile = findWithOptionalCRC(guid);
             if (profile != null || guid.startsWith("6d", 28) || guid.startsWith("0000", 8) || guid.startsWith("0000", 16)) {
                 return profile;
@@ -673,37 +693,18 @@ public final class GamepadConverter {
         final Map<String, String> legacyButtons;
         final List<Integer> directInputButtons;
 
-        private static boolean isRawInputGuid(String guid) {
-            // Only USB hardware GUIDs have a driver tag. DirectInput can put
-            // eleven name bytes and a NUL in the same space, including 'r', 0.
-            return guid.startsWith("0300") && guid.endsWith("7200")
-                    && !guid.startsWith("0000", 8) && guid.startsWith("0000", 12)
-                    && !guid.startsWith("0000", 16) && guid.startsWith("0000", 20);
-        }
-
         WindowsMapping(SdlMapping mapping) {
             String guid = resolveGuidAlias(mapping.guid).toLowerCase(Locale.ROOT);
             directRecording = "directinput".equals(mapping.marker);
 
-            // SDL Raw Input already uses the compiled XInput packet order:
-            // XInput buttons, both sticks, then LT and RT. The driver owns
-            // this order even when a project moves or omits every trigger.
-            if (mapping.marker == null && isRawInputGuid(guid)) {
-                layout = WindowsLayout.XINPUT;
-                axes = WindowsAxes.PHYSICAL;
-                directInputButtons = XboxButtons.NONE.directInputOrder(layout);
-                legacyButtons = Map.of();
-                return;
-            }
-
             Map<String, Binding> sources = indexControls(mapping.controls);
             WindowsProfile profile = WindowsDatabase.INSTANCE.find(guid);
             layout = switch (mapping.marker == null ? "" : mapping.marker) {
-                case "xinput" -> WindowsLayout.XINPUT;
+                case "xinput", "rawinput" -> WindowsLayout.XINPUT;
                 case "xinput-hid" -> WindowsLayout.XINPUT_HID;
                 case "directinput" -> directLayout(sources);
-                case "hid" -> recordedLayout(guid, profile, sources);
-                default -> legacyLayout(guid, profile, sources);
+                case "hid" -> recordedLayout(profile, sources);
+                default -> legacyLayout(profile, sources);
             };
             axes = WindowsAxes.decode(mapping, layout, profile);
             XboxButtons buttons = profile == null ? XboxButtons.NONE : profile.buttons;
@@ -745,7 +746,7 @@ public final class GamepadConverter {
 
         // Compatibility for recordings that predate driver-specific markers.
         // A stick on a4 or signed trigger on Z requires the physical packet.
-        private static WindowsLayout recordedLayout(String guid, WindowsProfile profile, Map<String, Binding> sources) {
+        private static WindowsLayout recordedLayout(WindowsProfile profile, Map<String, Binding> sources) {
             boolean endpoint = false;
             boolean shared = false;
             for (var entry : sources.entrySet()) {
@@ -758,7 +759,7 @@ public final class GamepadConverter {
             }
             // A sixth axis or a whole endpoint distinguishes a moved stick
             // half from the five-axis format.
-            if (endpoint && ((profile != null && profile.layout.leftTrigger != null) || isRawInputGuid(guid))) {
+            if (endpoint && profile != null && profile.layout.leftTrigger != null) {
                 return WindowsLayout.XINPUT_HID;
             }
             return shared ? directLayout(sources) : WindowsLayout.DEVICE;
@@ -789,7 +790,7 @@ public final class GamepadConverter {
             return found;
         }
 
-        private static WindowsLayout legacyLayout(String guid, WindowsProfile profile, Map<String, Binding> sources) {
+        private static WindowsLayout legacyLayout(WindowsProfile profile, Map<String, Binding> sources) {
             if (profile == null) {
                 return WindowsProfile.physicalLayout(sources);
             }
@@ -801,10 +802,10 @@ public final class GamepadConverter {
             for (var entry : sources.entrySet()) {
                 Binding source = entry.getValue();
                 if (isBidirectionalAxis(entry.getKey()) && (!SDL_TYPE_AXIS.equals(source.type) || axis(source, "2") || axis(source, "5"))) {
-                    return recordedLayout(guid, profile, sources);
+                    return recordedLayout(profile, sources);
                 }
                 if (isTrigger(entry.getKey()) && axis(source, "4") && !source.signedDirection) {
-                    return recordedLayout(guid, profile, sources);
+                    return recordedLayout(profile, sources);
                 }
                 if (profile.layout == WindowsLayout.SDL && WindowsDatabase.extraButton(source)) {
                     return directLayout(sources);

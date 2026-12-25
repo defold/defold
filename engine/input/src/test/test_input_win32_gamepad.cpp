@@ -125,6 +125,7 @@ class Win32GamepadInput : public jc_test_base_class
     }
 
     void CheckXInputButtons(const XInputButtonLayout* layouts, uint32_t count);
+    void CheckSparseGdcRecording(const char* name);
     void CheckDirectInputTriggers(bool has_stick, bool has_left);
 
     void BindXboxAxes()
@@ -437,6 +438,51 @@ TEST_F(Win32GamepadHotplug, NamedMappingBeforeHardwareFallback)
     g_Mock.m_XInputProduct[0] = 0x028e;
     DeviceChanged();
     EXPECT_EQ(dmHashString64("Raw Xbox Controller"), pad->m_DeviceNameHash);
+}
+
+void Win32GamepadInput::CheckSparseGdcRecording(const char* name)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_BACK, "back" },
+        { dmInputDDF::GAMEPAD_RSTICK_DOWN, "down" },
+        { dmInputDDF::GAMEPAD_RTRIGGER, "rt" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    ASSERT_EQ(dmHashString64(name), pad->m_DeviceNameHash);
+
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.wButtons = XINPUT_GAMEPAD_BACK;
+    state.sThumbRX = 32767;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("down")));
+
+    state = XINPUT_GAMEPAD();
+    state.wButtons = XINPUT_GAMEPAD_LEFT_THUMB;
+    state.sThumbRY = -32768;
+    state.bRightTrigger = 128;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("down")));
+    EXPECT_NEAR(128.0f / 255.0f, dmInput::GetValue(pad, dmHashString64("rt")), 0.00001f);
+
+    state = XINPUT_GAMEPAD();
+    Update();
+    EXPECT_TRUE(dmInput::Released(pad, dmHashString64("back")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("down")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+}
+
+// Skipping right X and LT in an old GDC asset must preserve right Y and the remapped stick click.
+TEST_F(Win32GamepadHotplug, PreviousBobSparseRawInputRecording)
+{
+    g_Mock.m_RawIdentityAvailableAt = 1;
+    g_Mock.m_XInputProduct[0] = 0x02d1;
+    CheckSparseGdcRecording("Sparse GDC");
 }
 
 // Bob used to emit the hardware row without packet metadata. Raw Input must still select usable controls.
@@ -1164,6 +1210,17 @@ TEST_F(Win32Mapping, DirectInputNameEndingInR)
     }
 }
 
+// Rebuilding a pre-marker GDC row must keep Back, Start, stick clicks and shoulders in Defold's HID order.
+TEST_F(Win32Mapping, UnmarkedRawInputRecording)
+{
+    OpenInput(TEST_REMAPS);
+    g_Mock.m_RawIdentityAvailableAt = 1;
+    const XInputButtonLayout layouts[] = { { 0x02d1, false } };
+    CheckXInputButtons(layouts, DM_ARRAY_SIZE(layouts));
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    EXPECT_EQ(dmHashString64("GDC Xbox"), m_Binding->m_GamepadBindings[0]->m_DeviceNameHash);
+}
+
 // SDL Raw Input uses XInput buttons and Defold's axis order. The specific row must win over the 02ea hardware fallback.
 TEST_F(Win32Mapping, RawInputTriggerSwap)
 {
@@ -1261,7 +1318,7 @@ void Win32Mapping::OpenPreviousRecording()
     LoadMappings(TEST_REMAPS, &maps);
     ASSERT_TRUE(maps);
 
-    // Previous Bob emitted the same indices for the 02ea recording without a layout tag.
+    // Previous Bob emitted these recordings with the same indices and no layout tag.
     for (unsigned i = 0; i < maps->m_Mappings.m_Count; ++i)
     {
         maps->m_Mappings[i].m_Layout = dmInputDDF::GAMEPAD_LAYOUT_UNSPECIFIED;
@@ -1270,6 +1327,24 @@ void Win32Mapping::OpenPreviousRecording()
 
     OpenInput(maps);
     dmDDF::FreeMessage(maps);
+}
+
+// A wheel without hardware IDs has an XInput subtype GUID. Its GDC row must win over automatic mapping.
+TEST_F(Win32Mapping, XInputWheelRecording)
+{
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_XInputSubType = XINPUT_DEVSUBTYPE_WHEEL;
+    OpenInput(TEST_REMAPS);
+    CheckSparseGdcRecording("GDC Wheel");
+}
+
+// The same wheel recording compiled before layout tags also addresses the original HID packet.
+TEST_F(Win32Mapping, PreviousBobXInputWheelRecording)
+{
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_XInputSubType = XINPUT_DEVSUBTYPE_WHEEL;
+    OpenPreviousRecording();
+    CheckSparseGdcRecording("GDC Wheel");
 }
 
 void Win32Mapping::CheckPartialRecordedButtons()

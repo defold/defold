@@ -198,10 +198,21 @@ namespace dmHID
             return layout;
         }
 
-        static const uint8_t xinput_guid[sizeof(GamepadGuid)] = { 'x', 'i', 'n', 'p', 'u', 't', 1 };
-        if (layout == GAMEPAD_LAYOUT_UNSPECIFIED && memcmp(&guid, xinput_guid, sizeof(xinput_guid)) == 0)
+        if (layout == GAMEPAD_LAYOUT_UNSPECIFIED)
         {
-            return GAMEPAD_LAYOUT_XINPUT;
+            // Previous Bob normalized the generic gamepad only. GDC used the
+            // original HID indices for other XInput subtypes and Raw Input IDs.
+            const uint8_t subtype = ((const uint8_t*)&guid)[6];
+            const uint8_t xinput_guid[sizeof(GamepadGuid)] = { 'x', 'i', 'n', 'p', 'u', 't', subtype };
+            if (memcmp(&guid, xinput_guid, sizeof(xinput_guid)) == 0)
+            {
+                return subtype == 1 ? GAMEPAD_LAYOUT_XINPUT : GAMEPAD_LAYOUT_XINPUT_HID;
+            }
+
+            if (xinput && guid.m_DriverSignature == 'r')
+            {
+                return GAMEPAD_LAYOUT_XINPUT_HID;
+            }
         }
 
         const char* controls = strchr(mapping + MAX_GAMEPAD_GUID_LENGTH + 1, ',');

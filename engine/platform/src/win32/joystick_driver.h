@@ -18,6 +18,17 @@
 #include "joystick_packet.h"
 #include <dlib/array.h>
 
+// The Windows SDK hides these runtime capability values at the engine's minimum WINVER.
+#ifndef XINPUT_DEVSUBTYPE_WHEEL
+#define XINPUT_DEVSUBTYPE_WHEEL 0x02
+#define XINPUT_DEVSUBTYPE_ARCADE_STICK 0x03
+#define XINPUT_DEVSUBTYPE_FLIGHT_STICK 0x04
+#define XINPUT_DEVSUBTYPE_DANCE_PAD 0x05
+#define XINPUT_DEVSUBTYPE_GUITAR 0x06
+#define XINPUT_DEVSUBTYPE_DRUM_KIT 0x08
+#define XINPUT_CAPS_WIRELESS 0x0002
+#endif
+
 namespace dmPlatform
 {
     struct Win32XInputCapabilities
