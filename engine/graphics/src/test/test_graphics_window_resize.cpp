@@ -55,15 +55,15 @@ struct WindowResizeTest : public jc_test_base_class
         test->m_CallbackHeight = height;
     }
 
-    void OpenWindowAndContext(bool minimized)
+    void OpenWindowAndContext(bool minimized, uint32_t width, uint32_t height)
     {
         m_CallbackCount = 0;
         m_CallbackWidth = m_CallbackHeight = 0;
         m_Window = dmPlatform::NewWindow();
         WindowCreateParams params;
         WindowCreateParamsInitialize(&params);
-        params.m_Width = 320;
-        params.m_Height = 240;
+        params.m_Width = width;
+        params.m_Height = height;
         params.m_Title = "Window resize regression";
         params.m_Hidden = 1;
         params.m_FocusOnShow = 0;
@@ -100,7 +100,7 @@ struct WindowResizeTest : public jc_test_base_class
 
     void SetUp()
     {
-        OpenWindowAndContext(false);
+        OpenWindowAndContext(false, 320, 240);
     }
 
     void TearDown()
@@ -173,6 +173,23 @@ TEST_F(WindowResizeTest, AcceptedCloseAfterPresent)
 #if defined(DM_PLATFORM_LINUX)
 extern "C" bool LinuxExtensionHasX11Window();
 extern "C" bool LinuxExtensionHasGLXContext();
+
+struct LinuxRestoredWindowTest : public WindowResizeTest
+{
+    void SetUp()
+    {
+        OpenWindowAndContext(false, 480, 320);
+    }
+};
+
+// A restored window can differ from the game's logical size before Vulkan creates its first swapchain.
+TEST_F(LinuxRestoredWindowTest, UseInitialDrawableSize)
+{
+    EXPECT_EQ(0u, m_CallbackCount);
+    CheckSize(480, 320);
+    DrawFrame();
+    CheckSize(480, 320);
+}
 
 // An extension sees an XID only on X11 and never sees a GLX context for Vulkan.
 TEST_F(WindowResizeTest, LinuxExtensionHandles)
@@ -1760,7 +1777,7 @@ struct MinimizedDX12Test : public WindowResizeTest
 {
     void SetUp()
     {
-        OpenWindowAndContext(true);
+        OpenWindowAndContext(true, 320, 240);
     }
 
 };

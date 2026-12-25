@@ -2315,9 +2315,17 @@ namespace dmGraphics
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         if (!requested.width)
         {
+        #if defined(DM_PLATFORM_LINUX)
+            // Placement and Wayland scaling can change the drawable before the first frame.
+            requested.width  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+        #else
             requested.width  = context->m_BaseContext.m_Width;
             requested.height = context->m_BaseContext.m_Height;
+        #endif
         }
+        context->m_LastCheckedWindowExtent = requested;
+
         // Unmapped Wayland surfaces never receive frame callbacks. Mailbox lets
         // offscreen captures continue rendering until the game is shown.
         context->m_SwapChainUnmapped = dmPlatform::VulkanIsSurfaceUnmapped(context->m_BaseContext.m_Window);
@@ -2354,11 +2362,8 @@ namespace dmGraphics
             goto bail;
         }
 
-        context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
-        context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
-
-        // macOS and Win32 already report their drawable size in pixels.
-    #if !defined(__MACH__) && !defined(_WIN32)
+        // Desktop windows already report drawable pixels. Writing them back can trigger a resize during initialization.
+    #if !defined(__MACH__) && !defined(_WIN32) && !defined(DM_PLATFORM_LINUX)
         if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
