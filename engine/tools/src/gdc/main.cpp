@@ -34,11 +34,10 @@
 #include <ddf/ddf.h>
 
 #include <hid/hid.h>
-#include <input/input_ddf.h>
+#include "mapping.h"
 
 extern "C" void dmExportedSymbols();
 
-static const uint16_t USB_VENDOR_NINTENDO = 0x057e;
 static const float AXIS_DETECT_THRESHOLD = 0.25f;
 
 enum State
@@ -47,47 +46,9 @@ enum State
     STATE_READING
 };
 
-struct Trigger
-{
-    dmInputDDF::GamepadType m_Type;
-    uint32_t m_Index;
-    bool m_Modifiers[dmInputDDF::MAX_GAMEPAD_MODIFIER_COUNT];
-    uint32_t m_HatMask;
-    bool m_Skip;
-};
-
-struct Driver
-{
-    const char* m_Guid;
-    const char* m_Device;
-    const char* m_Platform;
-    float m_DeadZone;
-    Trigger m_Triggers[dmInputDDF::MAX_GAMEPAD_COUNT];
-};
-
 void GetDelta(dmHID::HGamepad gamepad, dmHID::GamepadPacket* zero_packet, dmHID::GamepadPacket* input_packet, bool prefer_axis, dmInputDDF::GamepadType* gamepad_type, uint32_t* index, float* value, float* delta);
 void DumpDriver(FILE* out, Driver* driver);
 void LogDriver(Driver* driver);
-void DumpSDLEntry(FILE* out, Driver* driver);
-
-static const char* GetSDLPlatformName(const char* platform)
-{
-    if (strcmp(platform, DM_PLATFORM_NAME_WINDOWS) == 0)
-        return "Windows";
-    if (strcmp(platform, DM_PLATFORM_NAME_LINUX) == 0)
-        return "Linux";
-    if (strcmp(platform, DM_PLATFORM_NAME_MACOS) == 0)
-        return "Mac OS X";
-    if (strcmp(platform, DM_PLATFORM_NAME_ANDROID) == 0)
-        return "Android";
-    if (strcmp(platform, DM_PLATFORM_NAME_IOS) == 0)
-        return "iOS";
-    if (strcmp(platform, DM_PLATFORM_NAME_WEB) == 0)
-        return "Web";
-    if (strcmp(platform, DM_PLATFORM_NAME_XBOX) == 0)
-        return "Xbox";
-    return platform;
-}
 
 static WindowsGraphicsApi AdapterFamilyToWindowApi(dmGraphics::AdapterFamily family)
 {
@@ -106,202 +67,6 @@ static WindowsGraphicsApi AdapterFamilyToWindowApi(dmGraphics::AdapterFamily fam
     return (WindowsGraphicsApi) -1;
 }
 
-static int HexCharToInt(char c)
-{
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-
-static bool GetGuidUint16LE(const char* guid, uint32_t byte_offset, uint16_t* value)
-{
-    if (guid == 0x0 || value == 0x0)
-        return false;
-
-    const uint32_t char_offset = byte_offset * 2;
-    int b0_hi = HexCharToInt(guid[char_offset + 0]);
-    int b0_lo = HexCharToInt(guid[char_offset + 1]);
-    int b1_hi = HexCharToInt(guid[char_offset + 2]);
-    int b1_lo = HexCharToInt(guid[char_offset + 3]);
-    if (b0_hi < 0 || b0_lo < 0 || b1_hi < 0 || b1_lo < 0)
-        return false;
-
-    uint8_t b0 = (uint8_t)((b0_hi << 4) | b0_lo);
-    uint8_t b1 = (uint8_t)((b1_hi << 4) | b1_lo);
-    *value = (uint16_t)(b0 | (b1 << 8));
-    return true;
-}
-
-static bool IsNintendoController(const Driver* driver)
-{
-    uint16_t vendor = 0;
-    if (!GetGuidUint16LE(driver->m_Guid, 4, &vendor))
-        return false;
-
-    return vendor == USB_VENDOR_NINTENDO;
-}
-
-static const char* GetSDLInputName(const Driver* driver, uint32_t trigger_id)
-{
-    const bool is_nintendo = IsNintendoController(driver);
-
-    switch (trigger_id)
-    {
-    case dmInputDDF::GAMEPAD_LSTICK_LEFT:
-    case dmInputDDF::GAMEPAD_LSTICK_RIGHT:
-        return "leftx";
-    case dmInputDDF::GAMEPAD_LSTICK_DOWN:
-    case dmInputDDF::GAMEPAD_LSTICK_UP:
-        return "lefty";
-    case dmInputDDF::GAMEPAD_LSTICK_CLICK:
-        return "leftstick";
-    case dmInputDDF::GAMEPAD_LTRIGGER:
-        return "lefttrigger";
-    case dmInputDDF::GAMEPAD_LSHOULDER:
-        return "leftshoulder";
-    case dmInputDDF::GAMEPAD_LPAD_LEFT:
-        return "dpleft";
-    case dmInputDDF::GAMEPAD_LPAD_RIGHT:
-        return "dpright";
-    case dmInputDDF::GAMEPAD_LPAD_DOWN:
-        return "dpdown";
-    case dmInputDDF::GAMEPAD_LPAD_UP:
-        return "dpup";
-    case dmInputDDF::GAMEPAD_RSTICK_LEFT:
-    case dmInputDDF::GAMEPAD_RSTICK_RIGHT:
-        return "rightx";
-    case dmInputDDF::GAMEPAD_RSTICK_DOWN:
-    case dmInputDDF::GAMEPAD_RSTICK_UP:
-        return "righty";
-    case dmInputDDF::GAMEPAD_RSTICK_CLICK:
-        return "rightstick";
-    case dmInputDDF::GAMEPAD_RTRIGGER:
-        return "righttrigger";
-    case dmInputDDF::GAMEPAD_RSHOULDER:
-        return "rightshoulder";
-    case dmInputDDF::GAMEPAD_RPAD_LEFT:
-        return is_nintendo ? "y" : "x";
-    case dmInputDDF::GAMEPAD_RPAD_RIGHT:
-        return "b";
-    case dmInputDDF::GAMEPAD_RPAD_DOWN:
-        return "a";
-    case dmInputDDF::GAMEPAD_RPAD_UP:
-        return is_nintendo ? "x" : "y";
-    case dmInputDDF::GAMEPAD_START:
-        return "start";
-    case dmInputDDF::GAMEPAD_BACK:
-        return "back";
-    case dmInputDDF::GAMEPAD_GUIDE:
-        return "guide";
-    default:
-        return 0x0;
-    }
-}
-
-static void DumpSDLDeviceName(FILE* out, const char* device_name)
-{
-    for (const char* c = device_name; *c != '\0'; ++c)
-    {
-        fputc(*c == ',' ? ' ' : *c, out);
-    }
-}
-
-static void DumpSDLBindingValue(FILE* out, const Trigger* trigger)
-{
-    switch (trigger->m_Type)
-    {
-    case dmInputDDF::GAMEPAD_TYPE_BUTTON:
-        fprintf(out, "b%d", trigger->m_Index);
-        break;
-    case dmInputDDF::GAMEPAD_TYPE_HAT:
-        fprintf(out, "h%d.%u", trigger->m_Index, trigger->m_HatMask);
-        break;
-    case dmInputDDF::GAMEPAD_TYPE_AXIS:
-    {
-        bool negate = trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_NEGATE];
-        bool clamp  = trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_CLAMP];
-        if (clamp)
-            fprintf(out, "%ca%d", negate ? '-' : '+', trigger->m_Index);
-        else
-            fprintf(out, "a%d%s", trigger->m_Index, negate ? "~" : "");
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-static void DumpSDLBinding(FILE* out, const char* input_name, const Trigger* trigger)
-{
-    fprintf(out, ",%s:", input_name);
-    DumpSDLBindingValue(out, trigger);
-}
-
-static void DumpSDLDirectionalBinding(FILE* out, const char* input_name, char logical_direction, const Trigger* trigger)
-{
-    fprintf(out, ",%c%s:", logical_direction, input_name);
-    DumpSDLBindingValue(out, trigger);
-}
-
-static bool IsFullAxisPair(const Trigger* negative_trigger, const Trigger* positive_trigger, bool* inverted)
-{
-    if (negative_trigger->m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS ||
-        positive_trigger->m_Type != dmInputDDF::GAMEPAD_TYPE_AXIS ||
-        negative_trigger->m_Index != positive_trigger->m_Index ||
-        !negative_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_CLAMP] ||
-        !positive_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_CLAMP] ||
-        negative_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_SCALE] ||
-        positive_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_SCALE])
-    {
-        return false;
-    }
-
-    const bool negative_negate = negative_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_NEGATE];
-    const bool positive_negate = positive_trigger->m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_NEGATE];
-    if (negative_negate == positive_negate)
-    {
-        return false;
-    }
-
-    *inverted = !negative_negate && positive_negate;
-    return true;
-}
-
-static void DumpSDLStickAxis(FILE* out, Driver* driver, const char* input_name, uint32_t negative_trigger_id, uint32_t positive_trigger_id, bool written_triggers[dmInputDDF::MAX_GAMEPAD_COUNT])
-{
-    const Trigger* negative_trigger = &driver->m_Triggers[negative_trigger_id];
-    const Trigger* positive_trigger = &driver->m_Triggers[positive_trigger_id];
-    const bool has_negative = !negative_trigger->m_Skip;
-    const bool has_positive = !positive_trigger->m_Skip;
-
-    if (has_negative && has_positive)
-    {
-        bool inverted = false;
-        if (IsFullAxisPair(negative_trigger, positive_trigger, &inverted))
-        {
-            fprintf(out, ",%s:a%d%s", input_name, negative_trigger->m_Index, inverted ? "~" : "");
-            written_triggers[negative_trigger_id] = true;
-            written_triggers[positive_trigger_id] = true;
-            return;
-        }
-    }
-
-    if (has_negative)
-    {
-        DumpSDLDirectionalBinding(out, input_name, '-', negative_trigger);
-        written_triggers[negative_trigger_id] = true;
-    }
-    if (has_positive)
-    {
-        DumpSDLDirectionalBinding(out, input_name, '+', positive_trigger);
-        written_triggers[positive_trigger_id] = true;
-    }
-}
-
 bool IsIgnoredID(uint32_t trigger_id) {
     // Ignore connected/disconnected triggers.
     if (trigger_id == dmInputDDF::GAMEPAD_CONNECTED ||
@@ -318,17 +83,6 @@ bool IsIgnoredID(uint32_t trigger_id) {
 #endif
 
     return false;
-}
-
-static bool IsTriggerID(uint32_t trigger_id)
-{
-    return trigger_id == dmInputDDF::GAMEPAD_LTRIGGER || trigger_id == dmInputDDF::GAMEPAD_RTRIGGER;
-}
-
-static bool IsFullRangeTriggerAxis(dmHID::GamepadPacket* zero_packet, uint32_t index, float delta)
-{
-    const float zero_value = zero_packet->m_Axis[index];
-    return (zero_value <= -0.5f && delta > 0.0f) || (zero_value >= 0.5f && delta < 0.0f);
 }
 
 dmHID::HContext g_HidContext = 0;
@@ -399,15 +153,40 @@ static bool HasGamepadInputs(dmHID::HGamepad gamepad)
     return dmHID::GetGamepadAxisCount(gamepad) != 0 || dmHID::GetGamepadButtonCount(gamepad) != 0 || dmHID::GetGamepadHatCount(gamepad) != 0;
 }
 
-static bool WaitForGamepadReady(HWindow window, dmHID::HGamepad gamepad, dmHID::GamepadPacket* packet, bool debug_input)
+static bool IsXInput(dmHID::HGamepad gamepad)
+{
+    return strcmp(DM_PLATFORM, DM_PLATFORM_NAME_WINDOWS) == 0 &&
+           (dmHID::GetGamepadMappingSupport(g_HidContext, gamepad) & dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC) != 0;
+}
+
+static CalibrationSample ReadSample(HWindow window, dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet)
+{
+    UpdateHID(window);
+    dmHID::GamepadPacket sample;
+    if (!gamepad || !dmHID::GetGamepadPacket(gamepad, &sample))
+    {
+        return SAMPLE_DISCONNECTED;
+    }
+
+    return AcceptSample(dmHID::IsGamepadConnected(gamepad), sample, packet);
+}
+
+static bool WaitForGamepadReady(HWindow window, dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet, bool debug_input)
 {
     const uint32_t wait_steps = 300;
     for (uint32_t step = 0; step < wait_steps; ++step)
     {
-        UpdateHID(window);
-        if (!dmHID::GetGamepadPacket(gamepad, packet))
+        CalibrationSample status = ReadSample(window, gamepad, packet);
+        if (status == SAMPLE_DISCONNECTED)
         {
+            gamepad = dmHID::INVALID_GAMEPAD_HANDLE;
             return false;
+        }
+
+        if (status == SAMPLE_LOST)
+        {
+            dmTime::Sleep(16667);
+            continue;
         }
 
         if (HasGamepadInputs(gamepad))
@@ -438,7 +217,7 @@ static void sig_handler(int _)
 
 static bool GamepadConnectivityCallback(uint32_t gamepad_index, bool connected, void* userdata)
 {
-    (void)userdata;
+    dmHID::HGamepad* selected = (dmHID::HGamepad*)userdata;
     dmHID::HGamepad pad = dmHID::GetGamepad(g_HidContext, gamepad_index);
 
     if (connected)
@@ -457,6 +236,12 @@ static bool GamepadConnectivityCallback(uint32_t gamepad_index, bool connected, 
     }
     else
     {
+        // A replacement may reconnect in the same slot during this update.
+        if (*selected == pad)
+        {
+            *selected = dmHID::INVALID_GAMEPAD_HANDLE;
+        }
+
         dmLogInfo("Gamepad %u disconnected.", gamepad_index);
     }
 
@@ -523,7 +308,7 @@ int main(int argc, char *argv[])
 
     g_HidContext = dmHID::NewContext(new_hid_params);
     dmHID::SetWindow(g_HidContext, window);
-    dmHID::SetGamepadConnectivityCallback(g_HidContext, GamepadConnectivityCallback, 0);
+    dmHID::SetGamepadConnectivityCallback(g_HidContext, GamepadConnectivityCallback, &gamepad);
     bool hid_result = dmHID::Init(g_HidContext);
     if (!hid_result)
     {
@@ -535,6 +320,7 @@ int main(int argc, char *argv[])
     int wait_count = settle_timeout_count;
 
 retry:
+    g_SkipTrigger = false;
 
     dmLogInfo("Starting checking for gamepads.");
 
@@ -607,6 +393,7 @@ retry:
     dmHID::GetGamepadDeviceName(g_HidContext, gamepad, device_name);
 
     dmHID::GamepadGuid guid;
+    memset(&guid, 0, sizeof(guid));
     dmHID::GetGamepadDeviceGuid(g_HidContext, gamepad, &guid);
     char guid_string[dmHID::MAX_GAMEPAD_GUID_LENGTH+1];
     dmHID::FormatGamepadGuid(&guid, guid_string);
@@ -615,9 +402,8 @@ retry:
 
     Driver driver;
     memset(&driver, 0, sizeof(Driver));
-    driver.m_Guid = guid_string;
-    driver.m_Device = device_name;
     driver.m_Platform = DM_PLATFORM;
+    driver.m_XInput = IsXInput(gamepad);
     driver.m_DeadZone = 0.2f;
 
     dmHID::GamepadPacket prev_packet;
@@ -630,9 +416,15 @@ retry:
 
     if (!WaitForGamepadReady(window, gamepad, &packet, debug_input))
     {
+        if (!gamepad)
+        {
+            goto retry;
+        }
+
         printf("* The selected gamepad is connected, but it reports no axes, buttons or hats.\n");
         goto bail;
     }
+
     prev_packet = packet;
 
     dmInputDDF::GamepadType gamepad_type;
@@ -649,12 +441,18 @@ retry:
     timer = wait_delay;
     for (int w = wait_count; w > 0; --w, --wait_count)
     {
-        UpdateHID(window);
-        if (!dmHID::GetGamepadPacket(gamepad, &packet))
+        CalibrationSample status = ReadSample(window, gamepad, &packet);
+        if (status == SAMPLE_DISCONNECTED)
         {
-            printf("%d: Failed to get gamepad packet\n", __LINE__);
-            break;
+            goto retry;
         }
+
+        if (status == SAMPLE_LOST)
+        {
+            dmTime::Sleep((uint32_t)(dt * 1000000));
+            continue;
+        }
+
         GetDelta(gamepad, &prev_packet, &packet, false, &gamepad_type, &index, &value, &delta);
         if (debug_input && dmMath::Abs(delta) >= 0.01f)
         {
@@ -707,12 +505,18 @@ retry:
                 break;
             }
 
-            UpdateHID(window);
-            if (!dmHID::GetGamepadPacket(gamepad, &packet))
+            CalibrationSample status = ReadSample(window, gamepad, &packet);
+            if (status == SAMPLE_DISCONNECTED)
             {
-                printf("%d: Failed to get gamepad packet\n", __LINE__);
-                goto bail;
+                goto retry;
             }
+
+            if (status == SAMPLE_LOST)
+            {
+                dmTime::Sleep((uint32_t)(dt * 1000000));
+                continue;
+            }
+
             if (debug_input)
             {
                 bool packet_changed = memcmp(&debug_prev_packet, &packet, sizeof(dmHID::GamepadPacket)) != 0;
@@ -759,21 +563,7 @@ retry:
                 }
                 else if (dmMath::Abs(delta) > AXIS_DETECT_THRESHOLD)
                 {
-                    driver.m_Triggers[i].m_Type = gamepad_type;
-                    driver.m_Triggers[i].m_Index = index;
-                    if (IsTriggerID(i) && gamepad_type == dmInputDDF::GAMEPAD_TYPE_AXIS && IsFullRangeTriggerAxis(&prev_packet, index, delta))
-                        driver.m_Triggers[i].m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_SCALE] = true;
-                    else if (dmMath::Abs(delta) > 1.5f)
-                        driver.m_Triggers[i].m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_SCALE] = true;
-                    else if (gamepad_type == dmInputDDF::GAMEPAD_TYPE_AXIS)
-                        driver.m_Triggers[i].m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_CLAMP] = true;
-                    if (delta < 0.0f)
-                        driver.m_Triggers[i].m_Modifiers[dmInputDDF::GAMEPAD_MODIFIER_NEGATE] = true;
-
-                    if (gamepad_type == dmInputDDF::GAMEPAD_TYPE_HAT) {
-                        driver.m_Triggers[i].m_HatMask = (uint32_t)value;
-                    }
-
+                    RecordAxis(&driver, i, index, prev_packet.m_Axis[index], delta);
                     static const char* gamepad_types[] = {"axis", "button", "hat"};
                     printf("\ttype: %s, index: %d, value: %.2f\n", gamepad_types[gamepad_type], index, value);
                     run = false;
@@ -788,6 +578,20 @@ retry:
             printf("* The gamepad didn't settle\n");
             goto bail;
         }
+    }
+
+    UpdateHID(window);
+    if (!gamepad || !dmHID::IsGamepadConnected(gamepad))
+    {
+        goto retry;
+    }
+
+    dmHID::GetGamepadDeviceName(g_HidContext, gamepad, device_name);
+    dmHID::GetGamepadDeviceGuid(g_HidContext, gamepad, &guid);
+    dmHID::FormatGamepadGuid(&guid, guid_string);
+    if (!FinishRecording(&driver, IsXInput(gamepad), guid_string, device_name))
+    {
+        goto retry;
     }
 
     out = fopen(filename, "w");
@@ -969,81 +773,3 @@ void LogDriver(Driver* driver)
     dmLogInfo("DRIVER:\n%s", result);
 }
 #endif
-
-void DumpSDLEntry(FILE* out, Driver* driver)
-{
-    static const uint32_t binding_order[] =
-    {
-        dmInputDDF::GAMEPAD_RPAD_DOWN,
-        dmInputDDF::GAMEPAD_RPAD_RIGHT,
-        dmInputDDF::GAMEPAD_RPAD_LEFT,
-        dmInputDDF::GAMEPAD_RPAD_UP,
-        dmInputDDF::GAMEPAD_BACK,
-        dmInputDDF::GAMEPAD_GUIDE,
-        dmInputDDF::GAMEPAD_START,
-        dmInputDDF::GAMEPAD_LSTICK_CLICK,
-        dmInputDDF::GAMEPAD_RSTICK_CLICK,
-        dmInputDDF::GAMEPAD_LSHOULDER,
-        dmInputDDF::GAMEPAD_RSHOULDER,
-        dmInputDDF::GAMEPAD_LPAD_UP,
-        dmInputDDF::GAMEPAD_LPAD_DOWN,
-        dmInputDDF::GAMEPAD_LPAD_LEFT,
-        dmInputDDF::GAMEPAD_LPAD_RIGHT,
-        dmInputDDF::GAMEPAD_LSTICK_LEFT,
-        dmInputDDF::GAMEPAD_LSTICK_RIGHT,
-        dmInputDDF::GAMEPAD_LSTICK_UP,
-        dmInputDDF::GAMEPAD_LSTICK_DOWN,
-        dmInputDDF::GAMEPAD_RSTICK_LEFT,
-        dmInputDDF::GAMEPAD_RSTICK_RIGHT,
-        dmInputDDF::GAMEPAD_RSTICK_UP,
-        dmInputDDF::GAMEPAD_RSTICK_DOWN,
-        dmInputDDF::GAMEPAD_LTRIGGER,
-        dmInputDDF::GAMEPAD_RTRIGGER,
-    };
-
-    fprintf(out, "%s,", driver->m_Guid);
-    DumpSDLDeviceName(out, driver->m_Device);
-
-    bool written_triggers[dmInputDDF::MAX_GAMEPAD_COUNT];
-    memset(written_triggers, 0, sizeof(written_triggers));
-
-    for (uint32_t i = 0; i < sizeof(binding_order) / sizeof(binding_order[0]); ++i)
-    {
-        const uint32_t trigger_id = binding_order[i];
-        if (written_triggers[trigger_id] || driver->m_Triggers[trigger_id].m_Skip)
-            continue;
-
-        const char* input_name = GetSDLInputName(driver, trigger_id);
-        if (input_name == 0x0)
-            continue;
-
-        switch (trigger_id)
-        {
-        case dmInputDDF::GAMEPAD_LSTICK_LEFT:
-            DumpSDLStickAxis(out, driver, input_name, dmInputDDF::GAMEPAD_LSTICK_LEFT, dmInputDDF::GAMEPAD_LSTICK_RIGHT, written_triggers);
-            continue;
-        case dmInputDDF::GAMEPAD_LSTICK_UP:
-            DumpSDLStickAxis(out, driver, input_name, dmInputDDF::GAMEPAD_LSTICK_UP, dmInputDDF::GAMEPAD_LSTICK_DOWN, written_triggers);
-            continue;
-        case dmInputDDF::GAMEPAD_RSTICK_LEFT:
-            DumpSDLStickAxis(out, driver, input_name, dmInputDDF::GAMEPAD_RSTICK_LEFT, dmInputDDF::GAMEPAD_RSTICK_RIGHT, written_triggers);
-            continue;
-        case dmInputDDF::GAMEPAD_RSTICK_UP:
-            DumpSDLStickAxis(out, driver, input_name, dmInputDDF::GAMEPAD_RSTICK_UP, dmInputDDF::GAMEPAD_RSTICK_DOWN, written_triggers);
-            continue;
-        default:
-            break;
-        }
-
-        DumpSDLBinding(out, input_name, &driver->m_Triggers[trigger_id]);
-        written_triggers[trigger_id] = true;
-    }
-
-    if (strcmp(driver->m_Platform, DM_PLATFORM_NAME_WINDOWS) == 0)
-    {
-        // Bob must preserve the recorded HID indices even if the GUID also has an SDL database row.
-        fprintf(out, ",defold:hid");
-    }
-
-    fprintf(out, ",platform:%s,\n", GetSDLPlatformName(driver->m_Platform));
-}
