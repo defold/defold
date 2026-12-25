@@ -1977,7 +1977,7 @@ namespace dmGraphics
     static VkResult CreateVulkanLogicalDevice(VkInstance instance, VkSurfaceKHR surface, bool require_surface, bool enable_runtime_optional_extensions,
         bool use_validation_layers, PhysicalDevice* physical_device_out, LogicalDevice* logical_device_out, QueueFamily* queue_family_out,
         SwapChainCapabilities* swap_chain_capabilities_out, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT* fragment_shader_interlock_features_out,
-        SwapChainPresentSync* present_sync = 0)
+        SwapChainPresentSync* present_sync)
     {
         uint32_t device_count = GetPhysicalDeviceCount(instance);
 
@@ -2478,7 +2478,7 @@ namespace dmGraphics
         uint32_t vk_api_version = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
         VkInstance inst;
-        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0);
+        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0, 0);
         bool is_supported = res == VK_SUCCESS;
 
         if (res == VK_SUCCESS)
@@ -2493,7 +2493,7 @@ namespace dmGraphics
             memset(&logical_device, 0, sizeof(logical_device));
 
             res = CreateVulkanLogicalDevice(inst, VK_NULL_HANDLE, false, false, false,
-                &physical_device, &logical_device, &queue_family, 0x0, 0x0);
+                &physical_device, &logical_device, &queue_family, 0x0, 0x0, 0x0);
 
             if (res == VK_SUCCESS)
             {

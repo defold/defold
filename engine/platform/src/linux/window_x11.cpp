@@ -266,16 +266,15 @@ namespace dmPlatform
         return valid && !left;
     }
 
-    static void Message(HWindow w, Atom type, long a, long b = 0, long c = 0)
+    static void RequestActivation(HWindow w, Atom active)
     {
         XEvent event = {};
         event.xclient.type = ClientMessage;
         event.xclient.window = w->m_Xid;
-        event.xclient.message_type = type;
+        event.xclient.message_type = active;
         event.xclient.format = 32;
-        event.xclient.data.l[0] = a;
-        event.xclient.data.l[1] = b;
-        event.xclient.data.l[2] = c;
+        event.xclient.data.l[0] = 1; // Application request
+        event.xclient.data.l[1] = CurrentTime;
         g_Xlib.XSendEvent(w->m_Display, Root(w), False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
     }
 
@@ -1787,7 +1786,7 @@ namespace dmPlatform
         {
             if (supported[i] == active)
             {
-                Message(w, active, 1, CurrentTime);
+                RequestActivation(w, active);
                 return;
             }
         }

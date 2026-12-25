@@ -1660,7 +1660,7 @@ extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time)
     return result;
 }
 
-static void SendFileDrag(Display* display, Window source, Window target, const char* message, long flags = 0, long value = 0)
+static void SendFileDrag(Display* display, Window source, Window target, const char* message, long flags, long value)
 {
     XEvent event = {};
     event.xclient.type = ClientMessage;
@@ -1715,8 +1715,8 @@ TEST(LinuxWindow, X11FileDrop)
 
     XEvent reply;
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, XA_STRING);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1726,9 +1726,9 @@ TEST(LinuxWindow, X11FileDrop)
     EXPECT_EQ(0L, reply.xclient.data.l[1]);
 
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndLeave");
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndLeave", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1738,9 +1738,9 @@ TEST(LinuxWindow, X11FileDrop)
     Atom offers[] = { XA_STRING, XA_ATOM, XA_INTEGER, uri };
     XChangeProperty(d, source, XInternAtom(d, "XdndTypeList", False), XA_ATOM, 32, PropModeReplace, (unsigned char*)offers, 4);
     XSetSelectionOwner(d, selection, source, CurrentTime);
-    SendFileDrag(d, source, w->m_Xid, "XdndEnter", (5L << 24) | 1);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", (5L << 24) | 1, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1772,7 +1772,7 @@ TEST(LinuxWindow, X11FileDrop)
 
     // The source can disappear while the game has its drag messages queued.
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
     XDestroyWindow(d, source);
     PollFileDrag(w, d);
     XCloseDisplay(d);

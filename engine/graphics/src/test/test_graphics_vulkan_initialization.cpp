@@ -45,7 +45,7 @@ namespace dmGraphics
     void     TestLoadVulkanFunctions(VkInstance instance);
     VkResult TestCreateInstance(VkInstance* instance, uint32_t api_version,
                                 const char** extensions, uint16_t extension_count, const char** layers, uint16_t layer_count,
-                                const char** layer_extensions, uint16_t layer_extension_count, SwapChainPresentSync* present_sync = 0);
+                                const char** layer_extensions, uint16_t layer_extension_count, SwapChainPresentSync* present_sync);
 }
 
 // Exercise the real context lifetime and teardown using deterministic failures,
@@ -410,7 +410,7 @@ namespace dmGraphics
 
             uint32_t width = 640, height = 480;
             VkResult result = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice,
-                                              &width, &height, true, capabilities, context->m_SwapChain);
+                                              &width, &height, true, capabilities, context->m_SwapChain, PRESENT_SYNC_SEMAPHORE);
             if (g_FailureStage == 4 && result == VK_SUCCESS)
             {
                 DestroyMainFrameBuffers(context);
