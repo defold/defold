@@ -28,9 +28,6 @@
 #include <windows.h>
 #else
 #include <unistd.h>
-#if defined(DM_DISABLE_THREADS)
-#include <pthread.h>
-#endif
 #endif
 
 typedef volatile int32_t TestAtomic32;
@@ -96,6 +93,7 @@ typedef struct Http
     // Callback data must remain alive until teardown joins the service threads.
     HttpTestResponse m_Response;
     HttpTestResponse m_SmallResponses[3];
+    uint32_t         m_CanceledCount;
 } Http;
 
 JC_TEST_FIXTURE_SETUP(Http)
@@ -373,10 +371,9 @@ static int WaitForSignal(TestAtomic32* signal, uint32_t timeout_seconds)
     return 0;
 }
 
-static int WaitForComplete(Http* self, uint32_t timeout_seconds)
+static int WaitForComplete(HttpTestResponse* response, uint32_t timeout_seconds)
 {
-    HttpUpdateServiceInternal(self->m_Service);
-    return WaitForSignal(&self->m_Response.m_Complete, timeout_seconds);
+    return WaitForSignal(&response->m_Complete, timeout_seconds);
 }
 
 TEST_F(Http, RequestConfiguration)
@@ -417,7 +414,7 @@ TEST_F(Http, PostSendsData)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -442,7 +439,7 @@ TEST_F(Http, ProgressEvents)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -469,7 +466,7 @@ TEST_F(Http, GetReturnsData)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
     ASSERT_EQ(HTTP_RESULT_INVAL, HttpCancelRequest(service, request_handle));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
@@ -495,7 +492,7 @@ TEST_F(Http, AddReturnsData)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -520,7 +517,7 @@ TEST_F(Http, ResponseHeaders)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -551,7 +548,7 @@ TEST_F(Http, LargeResponseStreamsChunks)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -576,7 +573,7 @@ TEST_F(Http, DataWithoutContentLength)
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(request, url));
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(request, HttpResponse, response));
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -600,7 +597,7 @@ TEST_F(Http, HeadDoesNotEmitData)
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(request, url));
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(request, HttpResponse, response));
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_OK, response->m_Result);
     ASSERT_EQ(200, response->m_StatusCode);
@@ -638,7 +635,7 @@ TEST_F(Http, CancelRequest)
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
     ASSERT_EQ(HTTP_RESULT_OK, HttpCancelRequest(service, request_handle));
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_INVAL, response->m_Result);
 }
@@ -662,153 +659,42 @@ static HttpResult PushGet(Http* self, const char* path, HttpTestResponse* respon
     return result == HTTP_RESULT_OK ? PushRequest(self, handle) : result;
 }
 
-#if defined(DM_DISABLE_THREADS)
-typedef struct ConcurrentHttpRequests
-{
-    HttpService* m_Service;
-    TestAtomic32 m_Done;
-    TestAtomic32 m_Completed;
-    TestAtomic32 m_CallbackEntered;
-    TestAtomic32 m_SecondSubmitted;
-    TestAtomic32 m_CallbackFailed;
-    HttpResult   m_Result;
-} ConcurrentHttpRequests;
-
-static HttpCallbackResult CountComplete(HttpRequest* request, void* user_data, const HttpResponseInfo* response)
+static HttpCallbackResult CountCanceledRequests(HttpRequest* request, void* user_data, const HttpResponseInfo* response)
 {
     (void)request;
-    ConcurrentHttpRequests* context = (ConcurrentHttpRequests*)user_data;
-    if (HttpResponseGetEvent(response) == HTTP_RESPONSE_EVENT_COMPLETE)
+    Http* self = (Http*)user_data;
+    if (HttpResponseGetEvent(response) == HTTP_RESPONSE_EVENT_COMPLETE && HttpResponseGetResult(response) == HTTP_RESULT_INVAL)
     {
-        if (!TestAtomicGet32(&context->m_Completed))
-        {
-            TestAtomicStore32(&context->m_CallbackEntered, 1);
-            // A second submission must succeed while this callback is still running.
-            if (WaitForSignal(&context->m_SecondSubmitted, 10) != 0)
-            {
-                TestAtomicStore32(&context->m_CallbackFailed, 1);
-            }
-        }
-
-        if (HttpResponseGetResult(response) != HTTP_RESULT_INVAL)
-        {
-            TestAtomicStore32(&context->m_CallbackFailed, 1);
-        }
-
-        TestAtomicStore32(&context->m_Completed, TestAtomicGet32(&context->m_Completed) + 1);
+        ++self->m_CanceledCount;
     }
 
     return HTTP_CALLBACK_RESULT_CONTINUE;
 }
 
-#if defined(_WIN32)
-static DWORD WINAPI SubmitConcurrentRequests(void* user_data)
-#else
-static void* SubmitConcurrentRequests(void* user_data)
-#endif
-{
-    ConcurrentHttpRequests* context = (ConcurrentHttpRequests*)user_data;
-    // Fail URI parsing to exercise the queue without opening network connections.
-    char url[4300];
-    memset(url, 'x', sizeof(url) - 1);
-    url[sizeof(url) - 1] = 0;
-    context->m_Result = HTTP_RESULT_OK;
-
-    for (uint32_t i = 0; i < 256; ++i)
-    {
-        HttpRequest* request = 0;
-        HttpRequestHandle handle;
-        HttpResult result = HttpNewRequest(&request);
-        if (result == HTTP_RESULT_OK)
-        {
-            HttpSetURL(request, url);
-            HttpSetResponseCallback(request, CountComplete, context);
-            result = HttpPushRequest(context->m_Service, request, &handle);
-        }
-
-        if (result != HTTP_RESULT_OK)
-        {
-            HttpDeleteRequest(request);
-            context->m_Result = result;
-            break;
-        }
-
-        if (i == 0 && WaitForSignal(&context->m_CallbackEntered, 10) != 0)
-        {
-            context->m_Result = HTTP_RESULT_UNKNOWN;
-            break;
-        }
-
-        if (i == 1)
-        {
-            TestAtomicStore32(&context->m_SecondSubmitted, 1);
-        }
-    }
-
-    TestAtomicStore32(&context->m_Done, 1);
-    return 0;
-}
-
-// Verifies native submissions can overlap zero-worker updates and callbacks without racing or holding the queue lock.
-TEST_F(Http, ConcurrentSubmissionsWithoutWorkers)
-{
-    ConcurrentHttpRequests context;
-    memset(&context, 0, sizeof(context));
-    context.m_Service = jc_test_fixture->m_Service;
-#if defined(_WIN32)
-    HANDLE thread = CreateThread(0, 0, SubmitConcurrentRequests, &context, 0, 0);
-    ASSERT_TRUE(thread != 0);
-#else
-    pthread_t thread;
-    ASSERT_EQ(0, pthread_create(&thread, 0, SubmitConcurrentRequests, &context));
-#endif
-
-    while (!TestAtomicGet32(&context.m_Done))
-    {
-        HttpUpdateServiceInternal(context.m_Service);
-    }
-
-#if defined(_WIN32)
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
-#else
-    pthread_join(thread, 0);
-#endif
-
-    // The producer has finished. Drain at most the number of submitted requests.
-    for (uint32_t i = 0; i < 256; ++i)
-    {
-        HttpUpdateServiceInternal(context.m_Service);
-    }
-
-    ASSERT_EQ(HTTP_RESULT_OK, context.m_Result);
-    ASSERT_EQ(0, TestAtomicGet32(&context.m_CallbackFailed));
-    ASSERT_EQ(256, TestAtomicGet32(&context.m_Completed));
-}
-
-// Verifies a service without workers runs one request per update and cancels remaining requests on shutdown.
-TEST_F(Http, UpdateWithoutWorkers)
+// The queue must grow while the only worker is inside a callback and drain all pending requests on shutdown.
+TEST_F(Http, ShutdownDrainsGrowingQueue)
 {
     Http*             self = jc_test_fixture;
-    HttpTestResponse* queued = &self->m_SmallResponses[0];
     HttpRequestHandle handle;
+    self->m_Response.m_BlockOnDataEvent = 1;
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/arb/131072", &self->m_Response, &handle));
+    ASSERT_EQ(0, WaitForSignal(&self->m_Response.m_DataEntered, 10));
 
-    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/First", &self->m_Response, &handle));
-    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Second", queued, &handle));
-    ASSERT_EQ(0, TestAtomicGet32(&self->m_Response.m_Complete));
+    for (uint32_t i = 0; i < 256; ++i)
+    {
+        ASSERT_EQ(HTTP_RESULT_OK, HttpNewRequest(&self->m_Request));
+        ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(self->m_Request, "http://127.0.0.1/"));
+        ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(self->m_Request, CountCanceledRequests, self));
+        ASSERT_EQ(HTTP_RESULT_OK, PushRequest(self, &handle));
+    }
 
-    HttpUpdateServiceInternal(self->m_Service);
-    ASSERT_EQ(1, TestAtomicGet32(&self->m_Response.m_Complete));
-    ASSERT_STREQ("First", self->m_Response.m_Data);
-    ASSERT_EQ(0, TestAtomicGet32(&queued->m_Complete));
-
+    HttpStopServiceInternal(self->m_Service);
+    TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
     HttpDeleteServiceInternal(self->m_Service);
     self->m_Service = 0;
-    ASSERT_EQ(1, TestAtomicGet32(&queued->m_Complete));
-    ASSERT_EQ(HTTP_RESULT_INVAL, queued->m_Result);
-    ASSERT_EQ(0, queued->m_DataEventCount);
+    ASSERT_EQ(256U, self->m_CanceledCount);
 }
-#else
+
 // Verifies an idle worker can finish all later requests while a download occupies the other worker (#11583).
 TEST_F(Http, IdleWorkerTakesNextRequest)
 {
@@ -836,7 +722,7 @@ TEST_F(Http, IdleWorkerTakesNextRequest)
 
     ASSERT_EQ(0, TestAtomicGet32(&self->m_Response.m_Complete));
     TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
-    ASSERT_EQ(0, WaitForComplete(self, 10));
+    ASSERT_EQ(0, WaitForComplete(&self->m_Response, 10));
     ASSERT_EQ(HTTP_RESULT_OK, self->m_Response.m_Result);
 }
 
@@ -914,11 +800,10 @@ TEST_F(Http, CancelWhileReceiving)
     ASSERT_EQ(0, WaitForSignal(&response->m_DataEntered, 10));
     ASSERT_EQ(HTTP_RESULT_OK, HttpCancelRequest(jc_test_fixture->m_Service, request_handle));
     TestAtomicStore32(&response->m_ResumeData, 1);
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
     ASSERT_EQ(HTTP_RESULT_INVAL, response->m_Result);
     ASSERT_EQ(1, response->m_DataEventCount);
 }
-#endif
 
 // Verifies callback cancellation stops further data events and reports failure.
 TEST_F(Http, CancelFromCallback)
@@ -939,7 +824,7 @@ TEST_F(Http, CancelFromCallback)
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
     ASSERT_NE(HTTP_REQUEST_HANDLE_INVALID, request_handle);
 
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_GT(response->m_DataEventCount, 0);
     ASSERT_EQ(HTTP_RESULT_INVAL, response->m_Result);
@@ -962,7 +847,7 @@ TEST_F(Http, CancelFromFinalDataCallback)
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(request, url));
     ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(request, HttpResponse, response));
     ASSERT_EQ(HTTP_RESULT_OK, PushRequest(jc_test_fixture, &request_handle));
-    ASSERT_EQ(0, WaitForComplete(jc_test_fixture, 10));
+    ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(1, response->m_TotalDataSize);
     ASSERT_EQ(HTTP_RESULT_INVAL, response->m_Result);

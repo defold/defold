@@ -32,7 +32,6 @@
 #include <dlib/http/http_internal.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
-#include <dlib/thread.h>
 #include <dlib/uri.h>
 
 #include <script/script.h>
@@ -638,12 +637,6 @@ namespace dmGameSystem
         return dmExtension::RESULT_OK;
     }
 
-    static dmExtension::Result ScriptHttpUpdate(dmExtension::Params*)
-    {
-        HttpUpdateServiceInternal(g_Service);
-        return dmExtension::RESULT_OK;
-    }
-
     static void ScriptHttpOnEvent(dmExtension::Params*, dmhash_t id, const void* data, uint32_t size)
     {
         if (id == dmEngine::EVENT_STATE && data && size == sizeof(dmEngine::StateEvent) &&
@@ -680,11 +673,6 @@ namespace dmGameSystem
         dmExtension::SetEventFn(extension, ScriptHttpOnEvent);
         dmExtension::SetInitializeFn(extension, ScriptHttpInitialize);
         dmExtension::SetFinalizeFn(extension, ScriptHttpFinalize);
-        if (!dmThread::PlatformHasThreadSupport())
-        {
-            dmExtension::SetUpdateFn(extension, ScriptHttpUpdate);
-        }
-
         return dmExtension::RESULT_OK;
     }
 

@@ -15,6 +15,7 @@
 #include <test_script.h>
 #include <dlib/atomic.h>
 #include <dlib/dstrings.h>
+#include <dlib/http/http_server.h>
 #include <dlib/mutex.h>
 #include <dlib/time.h>
 #include <dmsdk/dlib/http.h>
@@ -22,7 +23,6 @@
 
 #include "test_gamesys.h"
 
-#if !defined(DM_DISABLE_THREADS)
 static dmMutex::HMutex g_PostBarrier;
 static int32_atomic_t  g_PreparingResponse;
 static int32_atomic_t  g_PreparingProgress;
@@ -43,7 +43,6 @@ static const char* GetURLBeforePost(const HttpResponseInfo* response)
 #define HttpResponseGetURL GetURLBeforePost
 #include "../scripts/script_http.cpp"
 #undef HttpResponseGetURL
-#endif
 
 using namespace dmVMath;
 
@@ -80,25 +79,6 @@ TEST_F(ComponentTest, HTTPStopsOnEngineDelete)
     HttpDeleteRequest(request);
 }
 
-#if defined(DM_DISABLE_THREADS)
-// A pending Lua request must not post a response to a collection during teardown.
-TEST_F(ComponentTest, QueuedScriptRequestOnShutdown)
-{
-    SetHttpAddress(m_Scriptlibcontext.m_LuaState);
-    ASSERT_TRUE(dmGameObject::Init(m_Collection));
-    ASSERT_NE(0, ::Spawn(m_Factory, m_Collection, "/http/http_request.goc", dmHashString64("/http_request")));
-
-    dmMessage::HSocket receiver = dmGameObject::GetMessageSocket(m_Collection);
-    ASSERT_FALSE(dmMessage::HasMessages(receiver));
-
-    dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
-    dmExtension::BroadcastEvent(m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT));
-
-    ASSERT_FALSE(dmMessage::HasMessages(receiver));
-    ASSERT_TRUE(dmGameObject::Final(m_Collection));
-}
-#else
 // Workers that started preparing a response or progress message before shutdown must discard it after shutdown.
 TEST_F(ComponentTest, HTTPStopsInFlightScriptMessages)
 {
@@ -131,7 +111,60 @@ TEST_F(ComponentTest, HTTPStopsInFlightScriptMessages)
     EXPECT_FALSE(dmMessage::HasMessages(receiver));
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
-#endif
+
+static void RespondToLocalRequest(void*, const dmHttpServer::Request* request)
+{
+    dmHttpServer::Send(request, "OK", 2);
+}
+
+static HttpCallbackResult RecordLocalResponse(HttpRequest*, void* user_data, const HttpResponseInfo* response)
+{
+    if (HttpResponseGetEvent(response) == HTTP_RESPONSE_EVENT_COMPLETE)
+    {
+        int status = HttpResponseGetResult(response) == HTTP_RESULT_OK ? HttpResponseGetStatusCode(response) : 0;
+        dmAtomicStoreRelease32((int32_t*)user_data, status);
+    }
+
+    return HTTP_CALLBACK_RESULT_CONTINUE;
+}
+
+// Blocking HTTP in the extension update would prevent the server on this same thread from responding.
+TEST_F(ComponentTest, HTTPRequestToServerOnUpdateThread)
+{
+    HttpService* service = (HttpService*)ContextRegistryGet(m_ContextRegistry, HTTP_SERVICE_CONTEXT_NAME);
+    ASSERT_NE((HttpService*)0, service);
+    dmHttpServer::NewParams params;
+    params.m_HttpResponse = RespondToLocalRequest;
+    dmHttpServer::HServer server;
+    ASSERT_EQ(dmHttpServer::RESULT_OK, dmHttpServer::New(&params, 0, &server));
+
+    dmSocket::Address address;
+    uint16_t          port;
+    dmHttpServer::GetName(server, &address, &port);
+    char url[64];
+    dmSnPrintf(url, sizeof(url), "http://127.0.0.1:%u/status", port);
+
+    int32_t           status = -1;
+    HttpRequest*      request;
+    HttpRequestHandle handle;
+    ASSERT_EQ(HTTP_RESULT_OK, HttpNewRequest(&request));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(request, url));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpSetTimeout(request, 5000000));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(request, RecordLocalResponse, &status));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpPushRequest(service, request, &handle));
+
+    uint64_t deadline = dmTime::GetMonotonicTime() + 10000000;
+    while (dmAtomicLoadAcquire32(&status) == -1 && dmTime::GetMonotonicTime() < deadline)
+    {
+        dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT);
+        dmHttpServer::Update(server);
+    }
+
+    // The callback uses stack storage, so join the workers even if the deadline expired.
+    dmGameSystem::ScriptHttpAppFinalize(&m_AppParams);
+    dmHttpServer::Delete(server);
+    EXPECT_EQ(200, dmAtomicLoadAcquire32(&status));
+}
 
 TEST_F(ComponentTest, HTTPRequest)
 {
@@ -160,7 +193,6 @@ TEST_F(ComponentTest, HTTPRequest)
     bool tests_done = false;
     while (dmTime::GetMonotonicTime() < stop_time && !tests_done)
     {
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT));
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
         // check if tests are done

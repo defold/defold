@@ -26,9 +26,8 @@
  * @examples
  *
  * Create and push a GET request. The caller owns the request until
- * HttpPushRequest() succeeds. The callback normally runs on an HTTP worker
- * thread. With DM_DISABLE_THREADS, it runs during engine updates or shutdown.
- * Data pointers are valid only until the callback returns.
+ * HttpPushRequest() succeeds. The callback is called from an HTTP worker
+ * thread, and data pointers are valid only for the duration of the callback.
  *
  * ```c
  * typedef struct HttpExampleContext
@@ -207,15 +206,12 @@ typedef enum HttpCallbackResult
 typedef struct HttpResponseInfo HttpResponseInfo;
 
 /*# HTTP response callback
- * The callback normally runs on an HTTP worker thread. With DM_DISABLE_THREADS,
- * it runs synchronously on the thread that updates or shuts down the HTTP
- * service. Waiting for the main thread in this case can cause a deadlock.
- *
- * HTTP_RESPONSE_EVENT_DATA events arrive as the client receives each chunk.
- * Process or copy the data before returning and synchronize access to shared
- * data across threads. Pointers in HttpResponseInfo are valid only for the
- * duration of the callback. Returning HTTP_CALLBACK_RESULT_CANCEL from
- * header, data, or progress events cancels the request.
+ * Called from the HTTP client worker thread. HTTP_RESPONSE_EVENT_DATA events
+ * are sent as response chunks arrive; the receiver is responsible for
+ * processing or copying them before returning. The receiver is also responsible
+ * for synchronizing with other threads. Pointers in HttpResponseInfo are valid
+ * only for the duration of the callback. Returning HTTP_CALLBACK_RESULT_CANCEL
+ * from header, data, or progress events cancels the request.
  * @typedef
  * @name HttpResponseCallback
  * @param request [type:HttpRequest*] Request object. Valid only for the duration of the callback.
