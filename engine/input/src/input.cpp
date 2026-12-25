@@ -1154,7 +1154,16 @@ namespace dmInput
         {
             dmHID::MousePacket* packet = &mouse_packet;
             dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
-            const MouseClick& click = packets.m_Click;
+            MouseClick& click = packets.m_Click;
+            // Deliver the physical release before starting a click on the same button.
+            // Skipping OnApplied leaves the click queued for the next update.
+            if (click.m_Phase == MouseClick::PRESS &&
+                (dmHID::GetMouseButton(packet, click.m_Button) || dmHID::GetMouseButton(prev_packet, click.m_Button)))
+            {
+                click.m_Phase = MouseClick::NONE;
+                applied = false;
+            }
+
             bool has_click = click.m_Phase != MouseClick::NONE;
             int32_t physical_dx = packet->m_PositionX - prev_packet->m_PositionX;
             int32_t physical_dy = packet->m_PositionY - prev_packet->m_PositionY;

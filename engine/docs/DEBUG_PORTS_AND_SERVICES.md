@@ -371,6 +371,8 @@ For a click, use zero-based drawable pixel indices with the origin at the
 top left, X right and Y down. Each coordinate must fit in 0–32767 and fall
 inside the current drawable. Scale a reduced screenshot point back to drawable
 pixels first. Pass the `revision` from `GET /window` to guard against a resize.
+If the same physical mouse button is down, the queued click waits until the
+input update after its release. The receipt stays `accepted` while it waits.
 The engine checks bounds and revision both at submission and before the press.
 
 For example, send this body to `POST /input/click` with the instance header
