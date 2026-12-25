@@ -421,8 +421,10 @@ static void OnX11Resize(void* data, uint32_t width, uint32_t height)
     events->m_Height = height;
     if (events->m_DeleteOnResize)
     {
+        int fd = ConnectionNumber((*events->m_DeleteOnResize)->m_Display);
         dmPlatform::DeleteWindow(*events->m_DeleteOnResize);
         *events->m_DeleteOnResize = 0;
+        EXPECT_NE(-1, fcntl(fd, F_GETFD));
     }
 }
 
@@ -771,7 +773,24 @@ TEST(LinuxWindow, X11CloseDuringCoalescedResize)
         dmPlatform::CloseWindow(w);
     }
 
-    dmPlatform::DeleteWindow(w);
+    // Hiding before the next poll can make a synchronous resize service earlier requests too.
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, replacement));
+    const int fd = ConnectionNumber(w->m_Display);
+    XSetWindowAttributes attributes = {};
+    attributes.override_redirect = True;
+    XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
+    dmPlatform::ShowWindow(w);
+    XSync(w->m_Display, False);
+    dmPlatform::PollEvents(w);
+    dmPlatform::SetWindowSize(w, 481, 311);
+    dmPlatform::SetWindowSize(w, 481, 311);
+    dmPlatform::HideWindow(w);
+    ASSERT_EQ(0u, replacement_events.m_Count);
+    replacement_events.m_DeleteOnResize = &w;
+    dmPlatform::SetWindowSize(w, 490, 320);
+    EXPECT_EQ(1u, replacement_events.m_Count);
+    EXPECT_FALSE(w);
+    EXPECT_EQ(-1, fcntl(fd, F_GETFD));
 }
 
 static Window RedirectX11WindowResizes(Display* manager, HWindow w)

@@ -372,22 +372,25 @@ namespace dmPlatform
         }
 
         WindowPlacementSizeRequested(w);
+        // A synchronous acknowledgement can delete the window, including during a hidden resize.
+        ++w->m_DispatchDepth;
         if (w->m_X11 && w->m_Shown)
         {
-            // A synchronous size acknowledgement can delete the window from its callback.
-            ++w->m_DispatchDepth;
             X11RequestWindowSize(w, width, height);
-            LinuxEndWindowDispatch(w);
-            return;
+        }
+        else
+        {
+            const bool same_size = width == (uint32_t)w->m_Width && height == (uint32_t)w->m_Height;
+            const uint32_t count = w->m_ResizeCallbackCount;
+            const uint32_t generation = w->m_OpenGeneration;
+            w->m_Ops->m_Size(w, width, height);
+            if (same_size && w->m_Open && !w->m_DeletePending && w->m_OpenGeneration == generation && w->m_ResizeCallbackCount == count)
+            {
+                NotifyWindowResize(w, w->m_Params, w->m_ResizeCallbackCount);
+            }
         }
 
-        const bool same_size = width == (uint32_t)w->m_Width && height == (uint32_t)w->m_Height;
-        const uint32_t count = w->m_ResizeCallbackCount;
-        w->m_Ops->m_Size(w, width, height);
-        if (same_size && w->m_ResizeCallbackCount == count)
-        {
-            NotifyWindowResize(w, w->m_Params, w->m_ResizeCallbackCount);
-        }
+        LinuxEndWindowDispatch(w);
     }
 
     void SetWindowPosition(HWindow w, int32_t x, int32_t y)
