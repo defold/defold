@@ -1,4 +1,5 @@
 # Project overrides compiled by Bob for the Windows input tests.
+05000000555342204164617074657200,Adapter override,a:b10,b:b11,platform:Windows,
 030000005e0400000202000000000000,Xbox Controller,y:b10,lefttrigger:b3,righttrigger:b11,leftx:a0,lefty:a1,rightx:a3,righty:a4,platform:Windows,
 030000005e0400008e02000000000000,Shared Z,lefttrigger:-a2,righttrigger:-a2,leftx:a0,lefty:a1,rightx:a3,righty:a4,platform:Windows,
 030000005e040000fd02000000000000,Recorded Xbox,a:b1,b:b0,y:a5,leftx:a0,-lefty:a4,+lefty:+a1,rightx:a2,righty:a3,lefttrigger:-a1,righttrigger:b3,defold:xinput-hid,platform:Windows,

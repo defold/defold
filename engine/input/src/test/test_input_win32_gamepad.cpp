@@ -1132,6 +1132,38 @@ TEST_F(Win32Mapping, SharedTriggerSource)
     EXPECT_NEAR(128.0f / 255.0f, dmInput::GetValue(pad, dmHashString64("right")), 0.00001f);
 }
 
+// Without a vendor/product ID the last 'r' in USB Adapter is part of the name. Buttons 10 and 11 are real.
+TEST_F(Win32Mapping, DirectInputNameEndingInR)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "a" },
+        { dmInputDDF::GAMEPAD_RPAD_RIGHT, "b" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_DirectName = L"USB Adapter";
+    g_Mock.m_DirectButtonCount = 12;
+    g_Mock.m_DirectDeviceCount = 1;
+    DIJOYSTATE2& state = g_Mock.m_DirectStates[0];
+    state = DIJOYSTATE2();
+    state.rgdwPOV[0] = 0xffffffff;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    ASSERT_EQ(dmHashString64("Adapter override"), pad->m_DeviceNameHash);
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(triggers); ++i)
+    {
+        state.rgbButtons[10 + i] = 0x80;
+        Update();
+        EXPECT_EQ(i == 0 ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("a")));
+        EXPECT_EQ(i == 1 ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("b")));
+        state.rgbButtons[10 + i] = 0;
+        Update();
+        EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("a")));
+        EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("b")));
+    }
+}
+
 // SDL Raw Input uses XInput buttons and Defold's axis order. The specific row must win over the 02ea hardware fallback.
 TEST_F(Win32Mapping, RawInputTriggerSwap)
 {

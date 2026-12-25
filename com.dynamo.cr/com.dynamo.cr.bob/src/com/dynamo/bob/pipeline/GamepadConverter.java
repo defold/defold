@@ -674,7 +674,11 @@ public final class GamepadConverter {
         final List<Integer> directInputButtons;
 
         private static boolean isRawInputGuid(String guid) {
-            return guid.endsWith("7200"); // SDL driver signature 'r', driver data 0
+            // Only USB hardware GUIDs have a driver tag. DirectInput can put
+            // eleven name bytes and a NUL in the same space, including 'r', 0.
+            return guid.startsWith("0300") && guid.endsWith("7200")
+                    && !guid.startsWith("0000", 8) && guid.startsWith("0000", 12)
+                    && !guid.startsWith("0000", 16) && guid.startsWith("0000", 20);
         }
 
         WindowsMapping(SdlMapping mapping) {

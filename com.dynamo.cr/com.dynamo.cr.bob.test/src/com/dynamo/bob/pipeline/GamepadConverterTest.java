@@ -319,6 +319,23 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(10, find(windowsMapping(prefix + "guide:b10,defold:directinput,platform:Windows,"), Gamepad.GAMEPAD_GUIDE).getIndex());
     }
 
+    // A name ending in 'r' can occupy the same bytes as the Raw Input driver tag. Keep all physical buttons.
+    @Test
+    public void testDirectInputGuidWithRawInputSuffix() throws Exception {
+        for (String guid : List.of(
+                "05000000555342204164617074657200", // USB Adapter
+                "05000000555342204164617074656400", // USB Adapted
+                "03000000555342204164617074657200", // Name in place of hardware IDs
+                "0300000000000000ea02000000007200", // No vendor
+                "030000005e0400000000000000007200")) { // No product
+            GamepadMapRuntime row = windowsMapping(guid + ",Adapter,a:b10,b:b11,platform:Windows,");
+            assertMappingGuid(row, guid);
+            assertEquals(guid, GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, row.getLayout());
+            assertEquals(10, find(row, Gamepad.GAMEPAD_RPAD_DOWN).getIndex());
+            assertEquals(11, find(row, Gamepad.GAMEPAD_RPAD_RIGHT).getIndex());
+        }
+    }
+
     // SDL's Raw Input driver identifies the source order even if the project drops both sticks or moves a trigger.
     @Test
     public void testWindowsRawInputSources() throws Exception {

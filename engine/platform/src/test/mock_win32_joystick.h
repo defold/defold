@@ -44,6 +44,7 @@ struct MockJoystickContext
     IDirectInputDevice8WVtbl m_DeviceVTable;
     IDirectInput8W           m_DirectInput;
     IDirectInputDevice8W     m_DirectDevices[16];
+    const wchar_t*           m_DirectName;
     const wchar_t*           m_DirectPaths[DM_ARRAY_SIZE(m_DirectDevices)];
     DIJOYSTATE2              m_DirectStates[DM_ARRAY_SIZE(m_DirectDevices)];
     GUID                     m_DirectClasses[DM_ARRAY_SIZE(m_DirectDevices)];
@@ -342,7 +343,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
     {
         DIDEVICEINSTANCEW instance = {};
         instance.dwSize = sizeof(instance);
-        instance.tszInstanceName[0] = L'J';
+        wcscpy_s(instance.tszInstanceName, g_Mock.m_DirectName);
         if (g_Mock.m_DirectLayout != MOCK_DIRECT_JOYSTICK)
         {
             memcpy(instance.guidProduct.Data4 + 2, "PIDVID", 6);
@@ -415,6 +416,7 @@ static void InitMockJoystickContext()
     driver.Release = MockReleaseDriver;
     g_Mock.m_DirectInput.lpVtbl = &driver;
     g_Mock.m_DirectAvailable = true;
+    g_Mock.m_DirectName = L"J";
     g_Mock.m_DirectDeviceCount = 1;
     g_Mock.m_DirectLayout = MOCK_DIRECT_JOYSTICK;
     g_Mock.m_DirectButtonCount = 1;

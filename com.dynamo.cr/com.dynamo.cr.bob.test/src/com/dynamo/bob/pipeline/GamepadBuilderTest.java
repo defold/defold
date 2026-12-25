@@ -84,7 +84,7 @@ public class GamepadBuilderTest {
                 Task task = project.createGamepadTask(database, null);
                 Builder.addParamsDigest(GamepadBuilder.class, project.getOptions(), task.getBuilder().getParams());
 
-                // Recreate the last signature that classified SDL Raw Input rows as DirectInput.
+                // Recreate the signature from before Bob distinguished name-based GUIDs from Raw Input.
                 MessageDigest digest = MessageDigest.getInstance("SHA-1");
                 byte[] params = digest.digest(("platform" + platform).getBytes(StandardCharsets.UTF_8));
                 digest.update(database.sha1());
@@ -93,7 +93,7 @@ public class GamepadBuilderTest {
                 State previous = new State();
                 digest.update(params);
                 if (project.getPlatform().isWindows()) {
-                    digest.update((byte) 4);
+                    digest.update((byte) 5);
                     digest.update(GamepadConverter.windowsDatabaseDigest());
                 }
                 previous.putSignature(output.getAbsPath(), digest.digest());
