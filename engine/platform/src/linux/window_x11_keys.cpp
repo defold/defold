@@ -103,7 +103,8 @@ namespace dmPlatform
             {
                 static const struct
                 {
-                    int m_First, m_Last;
+                    int m_First;
+                    int m_Last;
                 } rows[] = {
                     { KEY_Z, KEY_SLASH }, { KEY_A, KEY_APOSTROPHE }, { KEY_Q, KEY_RIGHTBRACE }, { KEY_1, KEY_EQUAL }
                 };

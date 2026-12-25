@@ -22,11 +22,15 @@ namespace dmPlatform
 {
     struct EvdevPacket
     {
-        int16_t       m_ButtonsByCode[KEY_CNT - BTN_MISC], m_AxesByCode[ABS_CNT];
+        int16_t       m_ButtonsByCode[KEY_CNT - BTN_MISC];
+        int16_t       m_AxesByCode[ABS_CNT];
         input_absinfo m_Ranges[ABS_CNT];
         float         m_Axes[ABS_CNT];
-        uint8_t       m_Buttons[KEY_CNT - BTN_MISC + 16], m_Hats[4];
-        uint16_t      m_ButtonCount, m_AxisCount, m_HatCount;
+        uint8_t       m_Buttons[KEY_CNT - BTN_MISC + 16];
+        uint8_t       m_Hats[4];
+        uint16_t      m_ButtonCount;
+        uint16_t      m_AxisCount;
+        uint16_t      m_HatCount;
     };
     void InitEvdevPacket(EvdevPacket* packet, const uint8_t* key_bits, const uint8_t* abs_bits);
     void ApplyEvdevEvent(EvdevPacket* packet, unsigned type, unsigned code, int value);

@@ -83,16 +83,21 @@ struct LinuxGL
     EGL_FUNCTIONS(FIELD)
 #undef FIELD
     GLXFBConfig m_XConfig;
-    GLXContext  m_XMain, m_XAux;
+    GLXContext  m_XMain;
+    GLXContext  m_XAux;
     GLXDrawable m_XAuxDrawable;
     Window      m_XAuxWindow;
     EGLDisplay  m_EDisplay;
     EGLConfig   m_EConfig;
     void*       m_EClient;
-    EGLContext  m_EMain, m_EAux;
-    EGLSurface  m_ESurface, m_EAuxSurface;
+    EGLContext  m_EMain;
+    EGLContext  m_EAux;
+    EGLSurface  m_ESurface;
+    EGLSurface  m_EAuxSurface;
     EGLenum     m_Api;
-    bool        m_EConfigHasPbuffer, m_PresentOpaque, m_Accelerated;
+    bool        m_EConfigHasPbuffer;
+    bool        m_PresentOpaque;
+    bool        m_Accelerated;
 };
 
 namespace dmPlatform

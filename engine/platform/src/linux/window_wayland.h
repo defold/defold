@@ -29,8 +29,13 @@ struct LinuxOutput
     HWindow    m_Window;
     wl_output* m_Output;
     uint32_t   m_Name;
-    int        m_Scale, m_Refresh, m_WidthMM, m_Width, m_Height;
-    bool       m_SwapAxes, m_Entered;
+    int        m_Scale;
+    int        m_Refresh;
+    int        m_WidthMM;
+    int        m_Width;
+    int        m_Height;
+    bool       m_SwapAxes;
+    bool       m_Entered;
 };
 
 struct WaylandDataOffer
@@ -43,10 +48,12 @@ struct WaylandDataDevice
 {
     WaylandDataDevice*        m_Next;
     wl_data_device*           m_Device;
-    HWindow                   m_SingleWindow, m_DragWindow;
+    HWindow                   m_SingleWindow;
+    HWindow                   m_DragWindow;
     wl_data_offer*            m_DragOffer;
     dmArray<WaylandDataOffer> m_PendingOffers;
-    uint32_t                  m_SeatName, m_Users;
+    uint32_t                  m_SeatName;
+    uint32_t                  m_Users;
 };
 
 struct WaylandConnection
@@ -54,7 +61,8 @@ struct WaylandConnection
     wl_display*        m_Display;
     struct libdecor*   m_Decor;
     WaylandDataDevice* m_DataDevices;
-    uint32_t           m_Windows, m_EGLUsers;
+    uint32_t           m_Windows;
+    uint32_t           m_EGLUsers;
     dev_t              m_SocketDevice;
     ino_t              m_SocketInode;
 };
@@ -96,7 +104,8 @@ struct LinuxWayland
     xdg_session_manager_v1*  m_SessionManager;
     xdg_session_v1*          m_Session;
     xdg_toplevel_session_v1* m_ToplevelSession;
-    bool                     m_SessionRestored, m_SessionReplaced;
+    bool                     m_SessionRestored;
+    bool                     m_SessionReplaced;
 
     xdg_surface*                 m_XdgSurface;
     xdg_toplevel*                m_Toplevel;
@@ -113,11 +122,21 @@ struct LinuxWayland
         wl_subsurface* m_Subsurface;
     } m_FrameParts[4];
     dmArray<wl_buffer*>          m_FrameBuffers;
-    int                          m_FrameWidth, m_FrameHeight, m_FramePointerX, m_FramePointerY;
-    bool                         m_ClientDecorated, m_ShellFullscreen, m_ShellTiled;
-    int                          m_PendingWidth, m_PendingHeight;
-    uint32_t                     m_PreferredScale, m_RoleGeneration;
-    bool                         m_Configured, m_Unmapped, m_SurfaceEntered, m_Lost;
+    int                          m_FrameWidth;
+    int                          m_FrameHeight;
+    int                          m_FramePointerX;
+    int                          m_FramePointerY;
+    bool                         m_ClientDecorated;
+    bool                         m_ShellFullscreen;
+    bool                         m_ShellTiled;
+    int                          m_PendingWidth;
+    int                          m_PendingHeight;
+    uint32_t                     m_PreferredScale;
+    uint32_t                     m_RoleGeneration;
+    bool                         m_Configured;
+    bool                         m_Unmapped;
+    bool                         m_SurfaceEntered;
+    bool                         m_Lost;
     bool                         m_PendingClose;
 
     wl_keyboard*               m_Keyboard;
@@ -125,8 +144,10 @@ struct LinuxWayland
     xkb_keymap*                m_Keymap;
     xkb_state*                 m_KeyState;
     xkb_compose_state*         m_Compose;
-    int32_t                    m_RepeatDelay, m_RepeatRate;
-    uint32_t                   m_RepeatKey, m_InputSerial;
+    int32_t                    m_RepeatDelay;
+    int32_t                    m_RepeatRate;
+    uint32_t                   m_RepeatKey;
+    uint32_t                   m_InputSerial;
     uint64_t                   m_NextRepeat;
     wl_pointer*                m_Pointer;
     wl_surface*                m_PointerSurface;
@@ -135,12 +156,14 @@ struct LinuxWayland
     uint32_t                   m_CursorThemeScale;
     wl_surface*                m_CursorSurface;
     wl_cursor*                 m_AnimatedCursor;
-    uint32_t                   m_CursorFrame, m_CursorBufferScale;
+    uint32_t                   m_CursorFrame;
+    uint32_t                   m_CursorBufferScale;
     uint64_t                   m_NextCursorFrame;
     uint32_t                   m_EnterSerial;
     zwp_relative_pointer_v1*   m_Relative;
     zwp_locked_pointer_v1*     m_Lock;
-    double                     m_UnlockedX, m_UnlockedY;
+    double                     m_UnlockedX;
+    double                     m_UnlockedY;
     bool                       m_PointerLocked;
     WaylandDataDevice*         m_DataDevice;
     wl_data_source*            m_DataSource;
