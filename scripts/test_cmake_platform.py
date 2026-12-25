@@ -418,15 +418,15 @@ target_link_libraries(probe PRIVATE engine_service_null)
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
 
-    # Custom debug and headless engines need the input extension. Release engines must exclude both link inputs.
-    def test_extender_input_service_variants(self):
+    # Custom debug and headless engines need the HID service. Release engines must exclude both link inputs.
+    def test_extender_hid_service_variants(self):
         import yaml
 
         with tempfile.TemporaryDirectory() as directory:
             extender = self.build_extender(Path(directory), 'x86_64-linux', '')
             config = yaml.safe_load((extender / 'build.yml').read_text())
-            self.assertIn('input_service', config['context']['allowedLibs'])
-            self.assertIn('InputService', config['context']['allowedSymbols'])
+            self.assertIn('hid_service', config['context']['allowedLibs'])
+            self.assertIn('HIDService', config['context']['allowedSymbols'])
             for variant in ('debug', 'headless', 'release'):
                 manifest = yaml.safe_load((extender / 'variants' / (variant + '.appmanifest')).read_text())
                 for platform in ('osx', 'ios', 'android', 'web', 'win32', 'linux'):
@@ -439,8 +439,8 @@ target_link_libraries(probe PRIVATE engine_service_null)
                             libs.difference_update(context.get('excludeLibs', []))
                             symbols.update(context.get('symbols', []))
                             symbols.difference_update(context.get('excludeSymbols', []))
-                        self.assertEqual(variant != 'release', 'input_service' in libs)
-                        self.assertEqual(variant != 'release', 'InputService' in symbols)
+                        self.assertEqual(variant != 'release', 'hid_service' in libs)
+                        self.assertEqual(variant != 'release', 'HIDService' in symbols)
 
     def check_screenshot_links(self, extender, target, exclude):
         import yaml

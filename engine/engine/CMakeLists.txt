@@ -484,7 +484,7 @@ function(engine_configure_executable target variant engine_lib engine_service_li
   if(variant STREQUAL "release")
     target_compile_definitions(${target} PRIVATE DM_RELEASE=1)
   else()
-    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} input_service platform_service)
+    defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} hid_service platform_service)
     if(NOT graphics_mode STREQUAL "null" AND TARGET record)
       defold_target_link_libraries(${target} "${TARGET_PLATFORM}" record_script record_service)
     endif()
@@ -557,7 +557,7 @@ endfunction()
 set(ENGINE_DMENGINE_SYMBOLS
   EnginePlatform
   EngineStateService
-  InputService
+  HIDService
   ${ENGINE_RECORD_SYMBOLS}
   ${ENGINE_SCREENSHOT_SYMBOLS}
   ${ENGINE_DEBUGGER_SYMBOLS}
@@ -595,7 +595,7 @@ defold_codesign_target(dmengine_release darwin/entitlements-macos-release.plist)
 set(ENGINE_HEADLESS_SYMBOLS
   EnginePlatform
   EngineStateService
-  InputService
+  HIDService
   ${ENGINE_DEBUGGER_SYMBOLS}
   LiveUpdateExt
   ScriptTypesExt

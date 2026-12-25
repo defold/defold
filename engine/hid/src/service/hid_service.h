@@ -12,14 +12,14 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_INPUT_SERVICE_H
-#define DM_INPUT_SERVICE_H
+#ifndef DM_HID_SERVICE_H
+#define DM_HID_SERVICE_H
 
 #include <dmsdk/dlib/context_registry.h>
 
-namespace dmInputService
+namespace dmHIDService
 {
-    const char CONTEXT_NAME[] = "input_service";
+    const char CONTEXT_NAME[] = "hid_service";
     typedef uint64_t (*FGetTime)();
 
     // Install the HTTP handler for a ready project.
