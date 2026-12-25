@@ -702,7 +702,12 @@ namespace dmHttpService
         context->m_UserData = request->m_UserData;
     }
 
-    // Progress callbacks check this flag without taking the queue lock for each chunk.
+    dmMutex::HMutex GetRequestMutex(HttpService* service)
+    {
+        return service->m_RequestMutex;
+    }
+
+    // Response callbacks can skip copying the body if shutdown has already started.
     bool IsStopping(HttpService* service)
     {
         return dmAtomicLoadAcquire32(&service->m_Stopping) != 0;

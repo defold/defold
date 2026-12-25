@@ -171,7 +171,20 @@ namespace dmGameSystem
             return;
         }
 
-        if (dmMessage::RESULT_OK != dmMessage::Post(0, &request->m_Sender, dmHttpDDF::HttpResponse::m_DDFHash, 0, request->m_Callback, (uintptr_t)dmHttpDDF::HttpResponse::m_DDFDescriptor, &resp, sizeof(resp), MessageDestroyCallback))
+        // Shutdown can start while we copy the response. Serialize only the final post with it.
+        dmMessage::Result result;
+        {
+            DM_MUTEX_SCOPED_LOCK(dmHttpService::GetRequestMutex(g_Service));
+            if (dmHttpService::IsStopping(g_Service))
+            {
+                FreeHttpResponse(&resp);
+                return;
+            }
+
+            result = dmMessage::Post(0, &request->m_Sender, dmHttpDDF::HttpResponse::m_DDFHash, 0, request->m_Callback, (uintptr_t)dmHttpDDF::HttpResponse::m_DDFDescriptor, &resp, sizeof(resp), MessageDestroyCallback);
+        }
+
+        if (result != dmMessage::RESULT_OK)
         {
             FreeHttpResponse(&resp);
             dmLogWarning("Failed to return http-response. Requester deleted?");
@@ -186,7 +199,18 @@ namespace dmGameSystem
         msg.m_BytesTotal = HttpResponseGetBytesTotal(response);
         msg.m_Url = HttpResponseGetURL(response);
 
-        if (dmGameObject::RESULT_OK != dmGameObject::PostDDF(&msg, 0, &request->m_Sender, request->m_Callback, false))
+        dmGameObject::Result result;
+        {
+            DM_MUTEX_SCOPED_LOCK(dmHttpService::GetRequestMutex(g_Service));
+            if (dmHttpService::IsStopping(g_Service))
+            {
+                return;
+            }
+
+            result = dmGameObject::PostDDF(&msg, 0, &request->m_Sender, request->m_Callback, false);
+        }
+
+        if (result != dmGameObject::RESULT_OK)
         {
             dmLogWarning("Failed to return http-progress. Requester deleted?");
         }
@@ -221,11 +245,7 @@ namespace dmGameSystem
 
             case HTTP_RESPONSE_EVENT_PROGRESS:
             {
-                if (!dmHttpService::IsStopping(g_Service))
-                {
-                    PostProgress(request, response);
-                }
-
+                PostProgress(request, response);
                 break;
             }
 

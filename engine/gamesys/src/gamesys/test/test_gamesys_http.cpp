@@ -13,12 +13,37 @@
 // specific language governing permissions and limitations under the License.
 
 #include <test_script.h>
+#include <dlib/atomic.h>
 #include <dlib/dstrings.h>
+#include <dlib/mutex.h>
 #include <dlib/time.h>
 #include <dmsdk/dlib/http.h>
 #include <dmsdk/engine/engine_event.hpp>
 
 #include "test_gamesys.h"
+
+#if !defined(DM_DISABLE_THREADS)
+static dmMutex::HMutex g_PostBarrier;
+static int32_atomic_t  g_PreparingResponse;
+static int32_atomic_t  g_PreparingProgress;
+
+static const char* GetURLBeforePost(const HttpResponseInfo* response)
+{
+    if (g_PostBarrier)
+    {
+        int32_atomic_t* preparing = HttpResponseGetEvent(response) == HTTP_RESPONSE_EVENT_COMPLETE ? &g_PreparingResponse : &g_PreparingProgress;
+        dmAtomicStoreRelease32(preparing, 1);
+        DM_MUTEX_SCOPED_LOCK(g_PostBarrier);
+    }
+
+    return HttpResponseGetURL(response);
+}
+
+// Pause both message types during preparation without adding hooks to the engine.
+#define HttpResponseGetURL GetURLBeforePost
+#include "../scripts/script_http.cpp"
+#undef HttpResponseGetURL
+#endif
 
 using namespace dmVMath;
 
@@ -71,6 +96,39 @@ TEST_F(ComponentTest, QueuedScriptRequestOnShutdown)
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0.0f, m_UpdateContext.m_DT));
 
     ASSERT_FALSE(dmMessage::HasMessages(receiver));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+#else
+// Workers that started preparing a response or progress message before shutdown must discard it after shutdown.
+TEST_F(ComponentTest, HTTPStopsInFlightScriptMessages)
+{
+    SetHttpAddress(m_Scriptlibcontext.m_LuaState);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmMessage::HSocket receiver = dmGameObject::GetMessageSocket(m_Collection);
+    dmAtomicStore32(&g_PreparingResponse, 0);
+    dmAtomicStore32(&g_PreparingProgress, 0);
+    g_PostBarrier = dmMutex::New();
+    {
+        DM_MUTEX_SCOPED_LOCK(g_PostBarrier);
+        EXPECT_NE(0, ::Spawn(m_Factory, m_Collection, "/http/http_request.goc", dmHashString64("/http_request")));
+        uint64_t deadline = dmTime::GetMonotonicTime() + 10000000;
+        while ((!dmAtomicLoadAcquire32(&g_PreparingResponse) || !dmAtomicLoadAcquire32(&g_PreparingProgress)) && dmTime::GetMonotonicTime() < deadline)
+        {
+            dmTime::Sleep(1000);
+        }
+
+        dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
+        dmExtension::BroadcastEvent(m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
+        EXPECT_FALSE(dmMessage::HasMessages(receiver));
+    }
+
+    // Join the workers while the collection socket is still alive.
+    dmGameSystem::ScriptHttpAppFinalize(&m_AppParams);
+    dmMutex::Delete(g_PostBarrier);
+    g_PostBarrier = 0;
+    EXPECT_EQ(1, dmAtomicGet32(&g_PreparingResponse));
+    EXPECT_EQ(1, dmAtomicGet32(&g_PreparingProgress));
+    EXPECT_FALSE(dmMessage::HasMessages(receiver));
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 #endif

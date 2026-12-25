@@ -21,10 +21,13 @@
 
 #ifdef __cplusplus
 #include <dlib/array.h>
+#include <dlib/mutex.h>
 
 namespace dmHttpService
 {
     bool AppendResponseBuffer(dmArray<char>& buffer, const void* data, uint32_t data_size, int32_t content_length = -1);
+    // Hold this mutex across the last IsStopping check and the message post.
+    dmMutex::HMutex GetRequestMutex(HttpService* service);
     bool IsStopping(HttpService* service);
 }
 
