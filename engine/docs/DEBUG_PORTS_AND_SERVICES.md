@@ -424,6 +424,24 @@ materials reference it. A CPU copy can appear in the heap counters. Keep the
 graphics total separate from `live_bytes`, process memory and the resource
 listing because these views can overlap, especially on unified memory systems.
 
+#### Sound, GUI and ParticleFX memory
+
+The following byte and size properties have moved to **Detailed Memory**.
+Object, texture and vertex counts remain ordinary profiler properties.
+
+| Former property | Where to find the allocation |
+| --- | --- |
+| `rmtp_SoundDataSize` | `Sound/Data` for copied audio and `Sound/Mixer/DataPool` for the preallocated slots and indices |
+| `rmtp_ScratchBufferSize` | `Sound/Mixer/DecoderScratch` |
+| `rmtp_InstanceBufferSize` | `Sound/Mixer/InstanceFrames` |
+| `rmtp_GuiDynamicTexturesSizeMb` | `Graphics/Texture` includes dynamic textures. `Gui/DynamicTexture` covers the temporary heap copy for a flipped upload. |
+| `rmtp_ParticleVertexSize` | `Component/particlefxc/VertexBuffer` for the CPU buffer retained between draws |
+| `rmtp_ParticleVertexSizeGPU` | `Graphics/VertexBuffer` includes particle vertex buffers |
+
+Heap paths can include the caller, such as `Resource/Create/Sound/Data`.
+Metal and WebGPU count each texture or buffer once in the shared graphics
+totals. These totals cover all users of that resource type.
+
 ### Memory in the profiler
 
 The engine samples memory once per profiler update. The in-game profiler,

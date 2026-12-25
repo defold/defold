@@ -52,7 +52,6 @@ DM_PROPERTY_U32(rmtp_GuiStaticTextures, 0, PROFILE_PROPERTY_FRAME_RESET, "", &rm
 DM_PROPERTY_U32(rmtp_GuiDynamicTextures, 0, PROFILE_PROPERTY_FRAME_RESET, "", &rmtp_Gui);
 DM_PROPERTY_U32(rmtp_GuiTextures, 0, PROFILE_PROPERTY_FRAME_RESET, "", &rmtp_Gui);
 DM_PROPERTY_U32(rmtp_GuiParticlefx, 0, PROFILE_PROPERTY_FRAME_RESET, "", &rmtp_Gui);
-DM_PROPERTY_F32(rmtp_GuiDynamicTexturesSizeMb, 0, PROFILE_PROPERTY_NONE, "size of dynamic tex in Mb", &rmtp_Gui);
 
 namespace dmGui
 {
@@ -871,9 +870,9 @@ namespace dmGui
         }
     }
 
-    static Result AddTexture(HScene scene, dmHashTable64<TextureInfo>& info_array, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type, uint32_t original_width, uint32_t original_height, uint32_t image_type)
+    static Result AddTexture(HScene scene, dmHashTable64<TextureInfo>& info_array, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type, uint32_t original_width, uint32_t original_height)
     {
-        TextureInfo texture_info(texture_source, texture_type, original_width, original_height, image_type);
+        TextureInfo texture_info(texture_source, texture_type, original_width, original_height);
         TextureInfo* existing_texture_info = info_array.Get(texture_name_hash);
 
         if (existing_texture_info)
@@ -895,7 +894,7 @@ namespace dmGui
 
     Result AddTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type, uint32_t original_width, uint32_t original_height)
     {
-        return AddTexture(scene, scene->m_Textures, texture_name_hash, texture_source, texture_type, original_width, original_height, UINT32_MAX);
+        return AddTexture(scene, scene->m_Textures, texture_name_hash, texture_source, texture_type, original_width, original_height);
     }
 
     Result AddDynamicTexture(HScene scene, dmhash_t texture_name_hash, HTextureSource texture_source, NodeTextureType texture_type, uint32_t original_width, uint32_t original_height)
@@ -903,15 +902,9 @@ namespace dmGui
         TextureInfo* t = scene->m_DynamicTextures.Get(texture_name_hash);
         if (t)
         {
-            if (t->m_ImageType != UINT32_MAX)
-            {
-                uint32_t buffer_size_mb = t->m_OriginalWidth * t->m_OriginalHeight * dmImage::BytesPerPixel((dmImage::Type) t->m_ImageType);
-                DM_PROPERTY_ADD_F32(rmtp_GuiDynamicTexturesSizeMb, -buffer_size_mb);
-            }
-
             scene->m_DeleteTextureResourceCallback(scene, texture_name_hash, t->m_TextureSource);
         }
-        return AddTexture(scene, scene->m_DynamicTextures, texture_name_hash, texture_source, texture_type, original_width, original_height, UINT32_MAX);
+        return AddTexture(scene, scene->m_DynamicTextures, texture_name_hash, texture_source, texture_type, original_width, original_height);
     }
 
     static void UnassignTexture(HScene scene, dmhash_t texture_name_hash)
@@ -1000,6 +993,8 @@ namespace dmGui
 
     static void* MakeDynamicTextureData(uint32_t width, uint32_t height, dmImage::Type type, bool flip, const void* buffer, uint32_t buffer_size)
     {
+        DM_MEMORY_SCOPE("Gui");
+        DM_MEMORY_SCOPE("DynamicTexture");
         void* data = malloc(buffer_size);
 
         if (flip)
@@ -1073,10 +1068,7 @@ namespace dmGui
             return RESULT_OUT_OF_RESOURCES;
         }
 
-        float buffer_size_mb = buffer_size / float(1024 * 1024);
-        DM_PROPERTY_ADD_F32(rmtp_GuiDynamicTexturesSizeMb, buffer_size_mb);
-
-        return AddTexture(scene, scene->m_DynamicTextures, path, res, NODE_TEXTURE_TYPE_TEXTURE, width, height, type);
+        return AddTexture(scene, scene->m_DynamicTextures, path, res, NODE_TEXTURE_TYPE_TEXTURE, width, height);
     }
 
     Result DeleteDynamicTexture(HScene scene, const dmhash_t texture_hash)
@@ -1085,12 +1077,6 @@ namespace dmGui
         if (!t)
         {
             return RESULT_RESOURCE_NOT_FOUND;
-        }
-
-        if (t->m_ImageType != UINT32_MAX)
-        {
-            uint32_t buffer_size_mb = t->m_OriginalWidth * t->m_OriginalHeight * dmImage::BytesPerPixel((dmImage::Type) t->m_ImageType);
-            DM_PROPERTY_ADD_F32(rmtp_GuiDynamicTexturesSizeMb, - buffer_size_mb);
         }
 
         scene->m_DeleteTextureResourceCallback(scene, texture_hash, t->m_TextureSource);
@@ -1139,18 +1125,8 @@ namespace dmGui
         scene->m_SetTextureResourceCallback(scene, texture_hash, width, height, type, compression_type, data, buffer_size);
         free(flipped_data);
 
-        float buffer_size_orig_mb = 0.0f;
-        if (t->m_ImageType != UINT32_MAX)
-        {
-            buffer_size_orig_mb = t->m_OriginalWidth * t->m_OriginalHeight * dmImage::BytesPerPixel((dmImage::Type) t->m_ImageType);
-        }
-
         t->m_OriginalWidth  = width;
         t->m_OriginalHeight = height;
-        t->m_ImageType      = type;
-
-        float buffer_size_mb = buffer_size / 1024.0 / 1024.0 - buffer_size_orig_mb;
-        DM_PROPERTY_ADD_F32(rmtp_GuiDynamicTexturesSizeMb, - buffer_size_mb);
 
         return RESULT_OK;
     }
@@ -1550,11 +1526,6 @@ namespace dmGui
         {
             const dmhash_t key = dynamic_textures_iter.GetKey();
             const TextureInfo texture = dynamic_textures_iter.GetValue();
-            if (texture.m_ImageType <= dmImage::TYPE_LUMINANCE_ALPHA)
-            {
-                float buffer_size = texture.m_OriginalWidth * texture.m_OriginalHeight * dmImage::BytesPerPixel((dmImage::Type) texture.m_ImageType) / 1024.0 / 1024.0;
-                DM_PROPERTY_ADD_F32(rmtp_GuiDynamicTexturesSizeMb, - buffer_size);
-            }
             scene->m_DeleteTextureResourceCallback(scene, key, texture.m_TextureSource);
         }
         scene->m_DynamicTextures.Clear();

@@ -23,6 +23,7 @@
 #include <dlib/align.h>
 #include <dlib/hash.h>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 #include <dlib/message.h>
 #include <dlib/log.h>
 #include <dlib/testutil.h>
@@ -710,6 +711,29 @@ static void DynamicRenderNodes(dmGui::HScene scene, const dmGui::RenderEntry* no
         }
     }
 }
+
+#if defined(DM_MEMORY_SCOPES)
+// Only a flipped upload allocates GUI-owned pixels, and the copy dies before the texture does.
+TEST_F(dmGuiTest, DynamicTextureMemory)
+{
+    dmMemProfile::Initialize();
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    const HMemoryScope pixels = MemoryScopeRegister(MemoryScopeRegister(0, "Gui"), "DynamicTexture");
+    const dmhash_t texture = dmHashString64("dynamic");
+    uint8_t data[2 * 2 * 3] = {};
+    EXPECT_EQ(dmGui::RESULT_OK, dmGui::NewDynamicTexture(m_Scene, texture, 2, 2, dmImage::TYPE_RGB, dmImage::COMPRESSION_TYPE_NONE, false, data, sizeof(data)));
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_EQ(0u, stats[pixels].m_TotalCount);
+
+    EXPECT_EQ(dmGui::RESULT_OK, dmGui::SetDynamicTextureData(m_Scene, texture, 2, 2, dmImage::TYPE_RGB, dmImage::COMPRESSION_TYPE_NONE, true, data, sizeof(data)));
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_EQ(1u, stats[pixels].m_TotalCount);
+    EXPECT_GE(stats[pixels].m_PeakBytes, sizeof(data));
+    EXPECT_EQ(0u, stats[pixels].m_LiveBytes);
+    EXPECT_EQ(dmGui::RESULT_OK, dmGui::DeleteDynamicTexture(m_Scene, texture));
+    dmMemProfile::Finalize();
+}
+#endif
 
 TEST_F(dmGuiTest, DynamicTexture)
 {

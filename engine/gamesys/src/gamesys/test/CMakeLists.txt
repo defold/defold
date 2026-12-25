@@ -312,6 +312,10 @@ defold_add_executable(test_gamesys_profile
   "${GS_TEST_ROOT}/test_gamesys_profile.cpp"
   ${_TEST1_EXPORTED_CPP} ${_EMBED_HEADERS} ${_EMBED_CPP})
 gamesys_configure_common_test(test_gamesys_profile PROFILE)
+if(WITH_MEMORY_SCOPES)
+  target_link_libraries(test_gamesys_profile PRIVATE dlib_memprofile)
+  set_target_properties(test_gamesys_profile PROPERTIES SKIP_BUILD_RPATH FALSE)
+endif()
 
 if(TARGET graphics_metal AND "engine" IN_LIST DEFOLD_SELECTED_ENGINE_LIBS AND TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$")
   cmake_path(CONVERT "${_GS_BOB_CLASSPATH_LIST};${DEFOLD_HOME}/engine/engine/content"
