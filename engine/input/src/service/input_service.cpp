@@ -60,18 +60,18 @@ namespace dmInputService
 
     struct Receipt
     {
-        Owner       m_Owner;
-        char        m_Request[65];
+        uint64_t    m_AcceptedTime;
+        uint64_t    m_StartTime;
+        uint64_t    m_ReleaseTime;
+        const char* m_Reason;
         uint32_t    m_Id;
         Kind        m_Kind;
         State       m_State;
         uint32_t    m_AcceptedFrame;
         uint32_t    m_StartFrame;
         uint32_t    m_ReleaseFrame;
-        uint64_t    m_AcceptedTime;
-        uint64_t    m_StartTime;
-        uint64_t    m_ReleaseTime;
-        const char* m_Reason;
+        Owner       m_Owner;
+        char        m_Request[65];
         bool        m_Started;
         bool        m_Released;
     };
@@ -79,15 +79,15 @@ namespace dmInputService
     struct Action
     {
         Receipt            m_Receipt;
+        char*              m_Text;
         uint32_t           m_X;
         uint32_t           m_Y;
-        char               m_Revision[dmPlatformService::MAX_REVISION_LENGTH];
         dmHID::MouseButton m_Button;
         dmHID::Key         m_Key;
         uint32_t           m_HoldMs;
-        char*              m_Text;
         uint32_t           m_Offset;
         uint32_t           m_Length;
+        char               m_Revision[dmPlatformService::MAX_REVISION_LENGTH];
     };
 
     struct Service
@@ -96,19 +96,19 @@ namespace dmInputService
         dmEngine::HEngine           m_Engine;
         dmHID::HContext             m_Hid;
         dmInput::HContext           m_Input;
-        dmInput::InputProvider      m_Provider;
-        uint64_t                    m_ApplyTime;
-        bool                        m_Release;
         dmPlatformService::HService m_Platform;
         FGetTime                    m_GetTime;
-        Owner                       m_Controller;
+        dmInput::InputProvider      m_Provider;
+        uint64_t                    m_ApplyTime;
         uint64_t                    m_LeaseDeadline;
+        Action                      m_Queue[MAX_PENDING];
+        Receipt                     m_History[MAX_HISTORY];
         uint32_t                    m_LeaseMs;
         uint32_t                    m_Sequence;
-        Action                      m_Queue[MAX_PENDING];
         uint32_t                    m_Count;
-        Receipt                     m_History[MAX_HISTORY];
         uint32_t                    m_NextHistory;
+        Owner                       m_Controller;
+        bool                        m_Release;
     };
 
     static bool SameOwner(const Owner& a, const Owner& b)
@@ -186,15 +186,15 @@ namespace dmInputService
 
     struct PointError
     {
-        int         m_Status;
         const char* m_Code;
+        int         m_Status;
     };
 
     static const PointError* CheckPoint(Service* service, const Action& action)
     {
-        static const PointError unavailable = { 501, "drawable_unavailable" };
-        static const PointError changed = { 409, "window_revision_changed" };
-        static const PointError outside = { 400, "outside_drawable" };
+        static const PointError unavailable = { "drawable_unavailable", 501 };
+        static const PointError changed = { "window_revision_changed", 409 };
+        static const PointError outside = { "outside_drawable", 400 };
         dmPlatformService::WindowObservation window;
         if (!ObserveDrawable(service, &window))
         {
