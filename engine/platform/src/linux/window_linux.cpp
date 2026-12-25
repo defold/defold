@@ -23,6 +23,11 @@ namespace dmPlatform
 {
     static HWindow g_Windows;
 
+    HWindow LinuxFirstWindow()
+    {
+        return g_Windows;
+    }
+
     HWindow LinuxActiveWindow()
     {
         HWindow w = g_Windows;

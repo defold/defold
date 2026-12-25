@@ -3095,19 +3095,23 @@ TEST_F(WaylandSessionTest, SharedPlacementSession)
     // Count requests even on compositors that do not advertise session management.
     TestSessionManager manager = {};
     WaylandClient saved = g_WaylandClient;
-    xdg_session_manager_v1* original = other->m_Wayland->m_SessionManager;
+    xdg_session_manager_v1* original = m_Window->m_Wayland->m_SessionManager;
     g_WaylandClient.wl_proxy_get_version_ = TestSessionManager::Version;
     g_WaylandClient.wl_proxy_marshal_flags_ = TestSessionManager::Request;
-    other->m_Wayland->m_SessionManager = (xdg_session_manager_v1*)&manager;
-    m_Window->m_Wayland->m_Session = (xdg_session_v1*)m_Window;
-    dmPlatform::WaylandRestoreSession(other, 0);
+    m_Window->m_Wayland->m_SessionManager = (xdg_session_manager_v1*)&manager;
+    other->m_Wayland->m_Session = (xdg_session_v1*)other;
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
     EXPECT_EQ(0u, manager.m_Requests);
-    m_Window->m_Wayland->m_Session = 0;
-    dmPlatform::WaylandRestoreSession(other, 0);
-    EXPECT_EQ(1u, manager.m_Requests);
-    other->m_Wayland->m_SessionManager = original;
-    g_WaylandClient = saved;
+    ++other->m_DispatchDepth;
     dmPlatform::DeleteWindow(other);
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
+    EXPECT_EQ(0u, manager.m_Requests);
+    other->m_Wayland->m_Session = 0;
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
+    EXPECT_EQ(1u, manager.m_Requests);
+    m_Window->m_Wayland->m_SessionManager = original;
+    g_WaylandClient = saved;
+    dmPlatform::LinuxEndWindowDispatch(other);
 }
 
 // The compositor restores the same player across connections and Reset Resolution still controls its size.

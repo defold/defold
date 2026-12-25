@@ -112,7 +112,8 @@ namespace dmPlatform
     {
         // Requesting a session twice on one client disconnects every window on that display.
         // Reserve the placement path even while the compositor is assigning the first session ID.
-        for (HWindow other = LinuxActiveWindow(); other; other = other->m_Next)
+        // A pending deletion still owns the session until native dispatch returns.
+        for (HWindow other = LinuxFirstWindow(); other; other = other->m_Next)
         {
             if (other->m_WlDisplay == window->m_WlDisplay && other->m_Wayland->m_Session &&
                 !strcmp(GetWindowPlacementPath(other), GetWindowPlacementPath(window)))

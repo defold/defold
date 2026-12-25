@@ -74,6 +74,7 @@ namespace dmPlatform
     bool    LinuxConnectX11(HWindow window);
     bool    LinuxConnectWayland(HWindow window);
     float   WaylandGetDisplayDensity(const LinuxWayland* wl);
+    HWindow LinuxFirstWindow();
     HWindow LinuxActiveWindow();
     void    LinuxEndWindowDispatch(HWindow window);
     void    LinuxSetDrawableSize(HWindow window, int width, int height);
