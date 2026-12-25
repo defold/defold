@@ -3045,6 +3045,63 @@ class WaylandSessionTest : public jc_test_base_class
 
 };
 
+struct TestSessionManager
+{
+    unsigned m_Requests;
+
+    static uint32_t Version(wl_proxy*)
+    {
+        return 1;
+    }
+
+    static wl_proxy* Request(wl_proxy* proxy, uint32_t, const wl_interface*, uint32_t, uint32_t, ...)
+    {
+        ++((TestSessionManager*)proxy)->m_Requests;
+        return 0;
+    }
+
+};
+
+// Two windows sharing a display and placement path must not request the same live Wayland session.
+TEST_F(WaylandSessionTest, SharedPlacementSession)
+{
+    if (!m_Window || !m_Window->m_Wayland)
+    {
+        SKIP();
+    }
+
+    strcpy(m_Directory, "test-wayland-session.XXXXXX");
+    ASSERT_TRUE(mkdtemp(m_Directory));
+    char path[128];
+    snprintf(path, sizeof(path), "%s/player", m_Directory);
+    ASSERT_EQ(0, setenv("DM_WINDOW_STATE", path, 1));
+    WindowCreateParams p = Params();
+    p.m_StorePlacement = true;
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, p));
+    HWindow other = dmPlatform::NewWindow();
+    ASSERT_TRUE(other && other->m_WlDisplay == m_Window->m_WlDisplay);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, p));
+
+    // Count requests even on compositors that do not advertise session management.
+    TestSessionManager manager = {};
+    WaylandClient saved = g_WaylandClient;
+    xdg_session_manager_v1* original = other->m_Wayland->m_SessionManager;
+    g_WaylandClient.wl_proxy_get_version_ = TestSessionManager::Version;
+    g_WaylandClient.wl_proxy_marshal_flags_ = TestSessionManager::Request;
+    other->m_Wayland->m_SessionManager = (xdg_session_manager_v1*)&manager;
+    m_Window->m_Wayland->m_Session = (xdg_session_v1*)m_Window;
+    dmPlatform::WaylandRestoreSession(other, 0);
+    EXPECT_EQ(0u, manager.m_Requests);
+    m_Window->m_Wayland->m_Session = 0;
+    dmPlatform::WaylandRestoreSession(other, 0);
+    EXPECT_EQ(1u, manager.m_Requests);
+    other->m_Wayland->m_SessionManager = original;
+    g_WaylandClient = saved;
+    dmPlatform::DeleteWindow(other);
+}
+
 // The compositor restores the same player across connections and Reset Resolution still controls its size.
 TEST_F(WaylandSessionTest, RestorePlayerAndResetSize)
 {
