@@ -1370,8 +1370,8 @@ namespace dmInput
                                             action->m_Value = v;
                                         }
 
-                                        // We want to make sure we report going back to 0 again
-                                        action->m_Dirty = 0;
+                                        // ClearAction resets this once per frame. A later button
+                                        // sharing the action must preserve an axis return to zero.
                                         if (input.m_Type == dmInputDDF::GAMEPAD_TYPE_AXIS && action->m_PrevValue != action->m_Value)
                                         {
                                             action->m_Dirty = 1;
