@@ -18,7 +18,7 @@ namespace dmPlatform
 {
     LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
     {
-        return {};
+        return LinuxJoystickPacket();
     }
 
 }

@@ -555,7 +555,7 @@ namespace dmPlatform
     {
         if (index >= DM_ARRAY_SIZE(g_Joysticks.m_Devices) || !g_Joysticks.m_Devices[index])
         {
-            return {};
+            return LinuxJoystickPacket();
         }
 
         const Device* device = g_Joysticks.m_Devices[index];
