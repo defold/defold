@@ -153,42 +153,26 @@ DX12Context* DX12NativeCreate(const struct ContextParams& params)
     hr = context->m_Device->CreateCommandQueue(&cmd_queue_desc, IID_PPV_ARGS(&context->m_CommandQueue));
     CHECK_HR_ERROR(hr);
 
-    uint32_t window_width = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-    uint32_t window_height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-
-    // Create swapchain
-    DXGI_MODE_DESC back_buffer_desc = {};
-    back_buffer_desc.Width          = window_width;
-    back_buffer_desc.Height         = window_height;
-    back_buffer_desc.Format         = DXGI_FORMAT_R8G8B8A8_UNORM;
-
     DXGI_SAMPLE_DESC sample_desc = {};
     SetupSampleDesc(&sample_desc);
 
     DXGI_SWAP_CHAIN_DESC swap_chain_desc = {};
     swap_chain_desc.BufferCount          = MAX_FRAMEBUFFERS;
-    swap_chain_desc.BufferDesc           = back_buffer_desc;
+    swap_chain_desc.BufferDesc.Format    = DXGI_FORMAT_R8G8B8A8_UNORM;
     swap_chain_desc.BufferUsage          = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swap_chain_desc.SwapEffect           = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    swap_chain_desc.OutputWindow         = dmPlatform::GetWindowsHWND(context->m_BaseContext.m_Window);
     swap_chain_desc.SampleDesc           = sample_desc;
-    swap_chain_desc.Windowed             = true;
     swap_chain_desc.Flags                = context->m_AllowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
 
-    IDXGISwapChain* swap_chain_tmp = 0;
-    hr = factory->CreateSwapChain(context->m_CommandQueue, &swap_chain_desc, &swap_chain_tmp);
-    CHECK_HR_ERROR(hr);
-
-    // Let the game handle Alt+Enter so DXGI keeps the swap chain windowed.
-    hr = factory->MakeWindowAssociation(swap_chain_desc.OutputWindow, DXGI_MWA_NO_ALT_ENTER);
-    CHECK_HR_ERROR(hr);
-
-    hr = swap_chain_tmp->QueryInterface(IID_PPV_ARGS(&context->m_SwapChain));
-    swap_chain_tmp->Release();
-    CHECK_HR_ERROR(hr);
-
+    hr = dmPlatform::DirectX12CreateWindowSwapChain(params.m_Window, factory, context->m_CommandQueue, swap_chain_desc, &context->m_SwapChain);
     factory->Release();
-    factory = 0;
+    if (FAILED(hr))
+    {
+        dmLogError("Failed to create DirectX 12 window swap chain (0x%08x)", (unsigned)hr);
+        DX12NativeDestroy(context);
+        g_DX12Context = 0;
+        return 0;
+    }
 
     return context;
 }

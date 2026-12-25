@@ -23,10 +23,11 @@ struct WindowPlacement;
 
 struct dmWindow
 {
-    GLFWwindow*                    m_Window;
-    GLFWwindow*                    m_AuxWindow;
-    WindowPlacement*               m_Placement;
-    bool*                          m_CloseRequestValid;
+    GLFWwindow*                         m_Window;
+    GLFWwindow*                         m_AuxWindow;
+    GLFWcursor*                         m_HandCursor;
+    WindowPlacement*                    m_Placement;
+    bool*                               m_CloseRequestValid;
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
 
     FWindowResizeCallback          m_ResizeCallback;

@@ -108,6 +108,35 @@ namespace dmPlatform
         }
     }
 
+    void SetCursorShape(HWindow window, CursorShape shape)
+    {
+        if (!window || !window->m_Window)
+        {
+            return;
+        }
+
+        if (shape == CURSOR_SHAPE_HAND && !window->m_HandCursor)
+        {
+            window->m_HandCursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);
+        }
+
+        glfwSetCursor(window->m_Window, shape == CURSOR_SHAPE_HAND ? window->m_HandCursor : 0);
+    }
+
+    void SetClipboardText(HWindow window, const char* text, uint32_t length)
+    {
+        if (!window || !window->m_Window || !text || length == UINT32_MAX)
+        {
+            return;
+        }
+
+        dmArray<char> value;
+        value.SetCapacity(length + 1);
+        memcpy(value.Begin(), text, length);
+        value.Begin()[length] = 0;
+        glfwSetClipboardString(window->m_Window, value.Begin());
+    }
+
     void RequestClose(HWindow window)
     {
         if (!window->m_Window || window->m_CloseRequestValid)
@@ -574,6 +603,12 @@ namespace dmPlatform
         if (window->m_AuxWindow)
         {
             glfwDestroyWindow(window->m_AuxWindow);
+        }
+
+        if (window->m_HandCursor)
+        {
+            glfwDestroyCursor(window->m_HandCursor);
+            window->m_HandCursor = 0;
         }
 
         window->m_Window = 0;

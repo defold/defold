@@ -40,6 +40,7 @@ if(TOOLS_IS_DESKTOP)
     defold_create_exported_symbols_file("${TOOLS_GDC_EXPORT_FILE}" "${TOOLS_GDC_EXPORTS}")
     defold_add_executable(gdc
       "${TOOLS_SRC_DIR}/gdc/main.cpp"
+      "${TOOLS_SRC_DIR}/gdc/mapping.cpp"
       "${TOOLS_GDC_EXPORT_FILE}")
     target_include_directories(gdc PRIVATE "${DEFOLD_GRAPHICS_BINARY_DIR}")
     if(TARGET graphics_proto_header)
@@ -150,6 +151,12 @@ if(TOOLS_IS_DESKTOP)
   endif()
 
   if(BUILD_TESTS)
+    defold_add_executable(test_gdc
+      "${TOOLS_SRC_DIR}/gdc/test/test_gdc.cpp"
+      "${TOOLS_SRC_DIR}/gdc/mapping.cpp")
+    defold_target_link_libraries(test_gdc "${TARGET_PLATFORM}" input testmain profile_null platform_null)
+    defold_register_test_target(test_gdc ON "${TOOLS_ROOT}")
+
     add_subdirectory(src/launcher/test)
   endif()
 endif()

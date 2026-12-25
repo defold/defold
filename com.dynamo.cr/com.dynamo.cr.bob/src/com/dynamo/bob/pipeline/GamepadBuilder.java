@@ -18,12 +18,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 
 import com.dynamo.bob.Builder;
 import com.dynamo.bob.BuilderParams;
 import com.dynamo.bob.CompileExceptionError;
+import com.dynamo.bob.Platform;
 import com.dynamo.bob.Task;
 import com.dynamo.bob.fs.IResource;
 import com.dynamo.input.proto.Input.GamepadMap;
@@ -39,6 +41,18 @@ public class GamepadBuilder extends Builder {
 
     private static final String EXT_SDL = ".txt";
     private static final String EXT_GAMEPADS = ".gamepads";
+    private static final byte WINDOWS_LAYOUT_VERSION = 7;
+
+    @Override
+    public void signature(MessageDigest digest) {
+        super.signature(digest);
+        String platform = project.option("platform", Platform.getHostPlatform().getPair());
+        if (GamepadConverter.platformMatches("windows", platform)) {
+            // Custom databases also depend on the bundled profiles and how Bob translates their layouts.
+            digest.update(WINDOWS_LAYOUT_VERSION);
+            digest.update(GamepadConverter.windowsDatabaseDigest());
+        }
+    }
 
     @Override
     public Task create(IResource input) throws IOException, CompileExceptionError {

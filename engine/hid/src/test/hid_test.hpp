@@ -25,6 +25,7 @@ namespace dmHID
     void TestSetMouseLeftButtonFromTouch(HMouse mouse, bool from_touch);
     void TestSetMousePositionFromTouch(HMouse mouse, bool from_touch);
     void TestSetGamepadConnected(HGamepad gamepad, bool connected);
+    void TestSetGamepadInputLost(HGamepad gamepad, bool lost);
     void TestSetAccelerometerConnected(HContext context, bool connected);
     void TestSetAcceleration(HContext context, float x, float y, float z);
 }

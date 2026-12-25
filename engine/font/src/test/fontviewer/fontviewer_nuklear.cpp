@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "fontviewer_nuklear.h"
-#include "fontviewer_input.h"
+#include <platform/window_desktop.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -47,7 +47,10 @@ static bool                         g_Initialized;
 
 static void CopyToClipboard(nk_handle window, const char* text, int length)
 {
-    FontViewerSetClipboard((HWindow)window.ptr, text, (uint32_t)length);
+    if (length > 0)
+    {
+        dmPlatform::SetClipboardText((HWindow)window.ptr, text, (uint32_t)length);
+    }
 }
 
 static void                         SetFont(float height)
