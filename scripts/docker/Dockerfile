@@ -122,7 +122,7 @@ RUN \
 RUN apt-get autoremove
 
 # Add builder user
-RUN  useradd -r -u 2222 builder && \
+RUN  useradd -r -u 2222 -s /bin/bash builder && \
   mkdir -p /var/builder && \
   chown builder: /var/builder && \
   chown builder: $(readlink -f ${JAVA_HOME}/bin/java) && \
