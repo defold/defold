@@ -165,20 +165,18 @@ namespace dmGameSystem
         uint16_t                         m_BindPoseCacheTextureCurrentHeight;
     };
 
-    // The pool keeps transform inputs contiguous while component addresses stay stable.
-    // A zero owner handle skips the component. A zero render item selects the general mesh path.
-    struct ModelComponentEntry
+    struct ModelComponentRenderEntry
     {
-        dmGameObject::HInstance m_Instance;
-        dmRender::HRenderItem   m_RenderItem;
-        ModelComponent*         m_Component;
+        dmGameObject::HInstance m_Instance;   // Zero skips this component.
+        dmRender::HRenderItem   m_RenderItem; // Zero selects the general mesh path.
     };
 
     struct ModelWorld
     {
         dmRender::HRenderContext           m_RenderContext;
         dmRender::HRenderItemDispatch      m_RenderDispatch;
-        dmObjectPool<ModelComponentEntry>  m_Components;
+        dmObjectPool<ModelComponent*>      m_Components;
+        dmArray<ModelComponentRenderEntry> m_RenderEntries; // Same physical order as m_Components.GetRawObjects().
         dmArray<dmRender::RenderObject>    m_RenderObjects;
         DynamicAttributePool               m_DynamicVertexAttributePool;
         dmGraphics::HVertexDeclaration     m_VertexDeclaration;
@@ -253,6 +251,7 @@ namespace dmGameSystem
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = 0;
 
         world->m_Components.SetCapacity(comp_count);
+        world->m_RenderEntries.SetCapacity(comp_count);
         world->m_RenderObjects.SetCapacity(comp_count);
         // position, normal, tangent, color, texcoord0, texcoord1 * sizeof(float)
         DM_STATIC_ASSERT( sizeof(dmRig::RigModelVertex) == ((3+3+4+4+2+2)*4), Invalid_Struct_Size);
@@ -1268,14 +1267,20 @@ namespace dmGameSystem
         }
     }
 
-    static void RefreshTransformEntry(ModelWorld* world, ModelComponent* component)
+    // A component keeps its logical index when the pool swaps the last entry into a freed slot.
+    static uint32_t GetRenderEntryIndex(ModelWorld* world, uint32_t index)
+    {
+        return (uint32_t)(world->m_Components.GetPtr(index) - world->m_Components.GetRawObjects().Begin());
+    }
+
+    static void RefreshRenderEntry(ModelWorld* world, ModelComponent* component)
     {
         if (!component->m_AddedToUpdate)
         {
             return;
         }
 
-        ModelComponentEntry& entry = world->m_Components.Get(component->m_Index);
+        ModelComponentRenderEntry& entry = world->m_RenderEntries[GetRenderEntryIndex(world, component->m_Index)];
         entry.m_Instance = component->m_Enabled ? component->m_Instance : 0;
         entry.m_RenderItem = 0;
         if (component->m_TransformIsIdentity && component->m_RenderItems.Size() == 1 && !component->m_Resource->m_RigScene->m_SkeletonRes)
@@ -1358,7 +1363,7 @@ namespace dmGameSystem
             dmRender::Enable(world->m_RenderContext, render_item.m_RenderItem, component->m_DoRender && render_item.m_Enabled);
         }
         component->m_RenderItemsDirty = 1;
-        RefreshTransformEntry(world, component);
+        RefreshRenderEntry(world, component);
 
         SetupRequiresBindPoseCaching(component);
 
@@ -1423,8 +1428,9 @@ namespace dmGameSystem
         uint32_t index = world->m_Components.Alloc();
         ModelComponent* component = new ModelComponent;
         memset(component, 0, sizeof(ModelComponent));
-        ModelComponentEntry entry = { 0, 0, component };
-        world->m_Components.Set(index, entry);
+        world->m_Components.Set(index, component);
+        world->m_RenderEntries.Push(ModelComponentRenderEntry());
+
         component->m_Index = index;
         component->m_Instance = params.m_Instance;
         component->m_Transform = dmTransform::Transform(Vector3(params.m_Position), params.m_Rotation, 1.0f);
@@ -1478,12 +1484,12 @@ namespace dmGameSystem
     void* CompModelGetComponent(const dmGameObject::ComponentGetParams& params)
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
-        return (void*)world->m_Components.Get(params.m_UserData).m_Component;
+        return (void*)world->m_Components.Get(params.m_UserData);
     }
 
     static void DestroyComponent(ModelWorld* world, uint32_t index)
     {
-        ModelComponent* component = world->m_Components.Get(index).m_Component;
+        ModelComponent* component = world->m_Components.Get(index);
         ClearAnimationCallbacks(component);
         dmGameObject::DeleteBones(component->m_Instance);
         // If we're going to use memset, then we should explicitly clear pose and instance arrays.
@@ -1515,15 +1521,16 @@ namespace dmGameSystem
             FreeMaterialAttribute(world->m_DynamicVertexAttributePool, component->m_RenderItems[i].m_DynamicVertexAttributeIndex);
         }
 
-        delete component;
+        world->m_RenderEntries.EraseSwap(GetRenderEntryIndex(world, index));
         world->m_Components.Free(index, true);
+        delete component;
     }
 
     dmGameObject::CreateResult CompModelDestroy(const dmGameObject::ComponentDestroyParams& params)
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
         uint32_t index = *params.m_UserData;
-        ModelComponent* component = world->m_Components.Get(index).m_Component;
+        ModelComponent* component = world->m_Components.Get(index);
         dmResource::HFactory factory = dmGameObject::GetFactory(params.m_Instance);
         if (component->m_Material)
         {
@@ -2645,11 +2652,11 @@ namespace dmGameSystem
     {
         DM_PROFILE(__FUNCTION__);
 
-        const dmArray<ModelComponentEntry>& components = world->m_Components.GetRawObjects();
+        const dmArray<ModelComponentRenderEntry>& entries = world->m_RenderEntries;
         uint32_t num_render_items = 0;
-        for (uint32_t i = 0; i < components.Size(); ++i)
+        for (uint32_t i = 0; i < entries.Size(); ++i)
         {
-            const ModelComponentEntry& entry = components[i];
+            const ModelComponentRenderEntry& entry = entries[i];
             if (!entry.m_Instance)
             {
                 continue;
@@ -2663,7 +2670,7 @@ namespace dmGameSystem
                 continue;
             }
 
-            ModelComponent* c = entry.m_Component;
+            ModelComponent* c = world->m_Components.GetRawObjects()[i];
             if (c->m_TransformIsIdentity)
             {
                 UpdateMeshTransforms(world, c, go_world);
@@ -2685,9 +2692,9 @@ namespace dmGameSystem
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
         uint32_t index = (uint32_t)*params.m_UserData;
-        ModelComponent* component = world->m_Components.Get(index).m_Component;
+        ModelComponent* component = world->m_Components.Get(index);
         component->m_AddedToUpdate = true;
-        RefreshTransformEntry(world, component);
+        RefreshRenderEntry(world, component);
         return dmGameObject::CREATE_RESULT_OK;
     }
 
@@ -2755,14 +2762,14 @@ namespace dmGameSystem
         dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(context->m_RenderContext);
         dmRig::ResetPoseMatrixCache(world->m_RigContext);
 
-        const dmArray<ModelComponentEntry>& components = world->m_Components.GetRawObjects();
+        const dmArray<ModelComponent*>& components = world->m_Components.GetRawObjects();
         const uint32_t count = components.Size();
 
         // Updating a profiler property takes a lock, so publish the count once per world.
         uint32_t num_enabled = 0;
         for (uint32_t i = 0; i < count; ++i)
         {
-            ModelComponent& component = *components[i].m_Component;
+            ModelComponent& component = *components[i];
             bool            do_render = component.m_Enabled && component.m_AddedToUpdate;
             if (component.m_DoRender != do_render)
             {
@@ -3007,17 +3014,17 @@ namespace dmGameSystem
     dmGameObject::UpdateResult CompModelOnMessage(const dmGameObject::ComponentOnMessageParams& params)
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
-        ModelComponent* component = world->m_Components.Get(*params.m_UserData).m_Component;
+        ModelComponent* component = world->m_Components.Get(*params.m_UserData);
         if (params.m_Message->m_Id == dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash)
         {
             component->m_Enabled = 1;
-            RefreshTransformEntry(world, component);
+            RefreshRenderEntry(world, component);
             dmRig::SetEnabled(component->m_RigInstance, true);
         }
         else if (params.m_Message->m_Id == dmGameObjectDDF::Disable::m_DDFDescriptor->m_NameHash)
         {
             component->m_Enabled = 0;
-            RefreshTransformEntry(world, component);
+            RefreshRenderEntry(world, component);
             dmRig::SetEnabled(component->m_RigInstance, false);
         }
         else if (params.m_Message->m_Descriptor != 0x0)
@@ -3039,7 +3046,7 @@ namespace dmGameSystem
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static bool OnResourceReloaded(ModelWorld* world, ModelComponent* component, int index)
+    static bool OnResourceReloaded(ModelWorld* world, ModelComponent* component)
     {
         ClearAnimationCallbacks(component);
         // Destroy old rig
@@ -3055,7 +3062,7 @@ namespace dmGameSystem
         if (!CreateGOBones(world, component))
         {
             dmLogError("Failed to create game objects for bones in model. Consider increasing collection max instances (collection.max_instances).");
-            DestroyComponent(world, index);
+            DestroyComponent(world, component->m_Index);
             return false;
         }
 
@@ -3066,7 +3073,7 @@ namespace dmGameSystem
         dmGameObject::CreateResult res = SetupRigInstance(world->m_RigContext, component, resource->m_RigScene, dmHashString64(resource->m_Model->m_DefaultAnimation));
         if (res != dmGameObject::CREATE_RESULT_OK)
         {
-            DestroyComponent(world, index);
+            DestroyComponent(world, component->m_Index);
             return false;
         }
 
@@ -3082,9 +3089,9 @@ namespace dmGameSystem
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
         int index = *params.m_UserData;
-        ModelComponent* component = world->m_Components.Get(index).m_Component;
+        ModelComponent* component = world->m_Components.Get(index);
         component->m_Resource = (ModelResource*)params.m_Resource;
-        (void)OnResourceReloaded(world, component, index);
+        (void)OnResourceReloaded(world, component);
     }
 
     static inline MeshRenderItem* GetMeshRenderItem(ModelComponent* component, uint32_t render_item_index)
@@ -3141,7 +3148,7 @@ namespace dmGameSystem
     dmGameObject::PropertyResult CompModelGetProperty(const dmGameObject::ComponentGetPropertyParams& params, dmGameObject::PropertyDesc& out_value)
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
-        ModelComponent* component = world->m_Components.Get(*params.m_UserData).m_Component;
+        ModelComponent* component = world->m_Components.Get(*params.m_UserData);
         dmRig::HAnimationLayer layer = 0;
         if (IsAnimationProperty(params.m_PropertyId))
         {
@@ -3215,7 +3222,7 @@ namespace dmGameSystem
     dmGameObject::PropertyResult CompModelSetProperty(const dmGameObject::ComponentSetPropertyParams& params)
     {
         ModelWorld* world = (ModelWorld*)params.m_World;
-        ModelComponent* component = world->m_Components.Get(*params.m_UserData).m_Component;
+        ModelComponent* component = world->m_Components.Get(*params.m_UserData);
         dmRig::HAnimationLayer layer = 0;
         if (IsAnimationProperty(params.m_PropertyId))
         {
@@ -3337,12 +3344,13 @@ namespace dmGameSystem
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params)
     {
         ModelWorld* world = (ModelWorld*) params->m_UserData;
-        const void*                     resource = dmResource::GetResource(params->m_Resource);
-        const dmArray<ModelComponentEntry>& components = world->m_Components.GetRawObjects();
-        uint32_t n = components.Size();
-        for (uint32_t i = 0; i < n; ++i)
+        const void* resource = dmResource::GetResource(params->m_Resource);
+        const dmArray<ModelComponent*>& components = world->m_Components.GetRawObjects();
+
+        // A failed reload can remove the component and swap the last one into its place.
+        for (uint32_t i = components.Size(); i > 0; --i)
         {
-            ModelComponent* component = components[i].m_Component;
+            ModelComponent* component = components[i - 1];
             if (component->m_Resource)
             {
                 bool material_changed = component->m_Material == resource;
@@ -3360,14 +3368,14 @@ namespace dmGameSystem
                 if(component->m_Resource == dmResource::GetResource(params->m_Resource))
                 {
                     // Model resource reload
-                    OnResourceReloaded(world, component, i);
+                    OnResourceReloaded(world, component);
                     continue;
                 }
                 RigSceneResource *rig_scene_res = component->m_Resource->m_RigScene;
                 if((rig_scene_res) && (rig_scene_res->m_AnimationSetRes == dmResource::GetResource(params->m_Resource)))
                 {
                     // Model resource reload because animset used in rig was reloaded
-                    OnResourceReloaded(world, component, i);
+                    OnResourceReloaded(world, component);
                 }
             }
         }
@@ -3458,7 +3466,7 @@ namespace dmGameSystem
 
         if (found)
         {
-            RefreshTransformEntry(world, component);
+            RefreshRenderEntry(world, component);
             // Late update skips disabled meshes, and post-update can enable them before rendering.
             if (update_transforms)
             {
@@ -3538,7 +3546,7 @@ namespace dmGameSystem
     static bool CompModelIterPropertiesGetNext(dmGameObject::SceneNodePropertyIterator* pit)
     {
         ModelWorld* world = (ModelWorld*)pit->m_Node->m_ComponentWorld;
-        ModelComponent* component = world->m_Components.Get(pit->m_Node->m_Component).m_Component;
+        ModelComponent* component = world->m_Components.Get(pit->m_Node->m_Component);
 
         uint64_t index = pit->m_Next++;
 

@@ -2403,6 +2403,48 @@ TEST_F(ModelTest, RetainedTransformAfterReparentAndReuse)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// Moving the last component into a freed pool entry must keep its render entry
+// paired with it, even when the replacement uses the single-mesh fast path.
+TEST_F(ModelTest, RenderEntriesFollowComponentOrder)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* simple = "/model/static_vertex_attributes.goc";
+    const char* offset = "/model/static_vertex_attributes_offset.goc";
+
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, simple, dmHashString64("/first"));
+    dmGameObject::HInstance last  = Spawn(m_Factory, m_Collection, offset, dmHashString64("/last"));
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+    ASSERT_NE((dmGameObject::HInstance)0, last);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    uint32_t                 type;
+    dmGameObject::HComponent before;
+    dmGameObject::HComponent after;
+    const dmhash_t           model = dmHashString64("model");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(last, model, &type, &before, 0));
+
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, simple, dmHashString64("/replacement"));
+    ASSERT_NE((dmGameObject::HInstance)0, replacement);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(last, model, &type, &after, 0));
+    ASSERT_EQ(before, after);
+
+    dmGameObject::SetPosition(last, Point3(4, 5, 6));
+    dmGameObject::SetPosition(replacement, Point3(8, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    const Matrix4& a = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    const Matrix4& b = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(8.0f, a.getTranslation().getX());
+    ASSERT_EQ(5.0f, b.getTranslation().getX()); // The model component adds an offset of (1, 2, 3).
+    ASSERT_EQ(7.0f, b.getTranslation().getY());
+    ASSERT_EQ(9.0f, b.getTranslation().getZ());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 static void ReloadMaterialTag(dmResource::HFactory factory, const char* path, const char* tag)
 {
     void*    bytes = 0;
