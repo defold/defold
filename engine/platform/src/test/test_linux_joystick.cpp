@@ -53,6 +53,7 @@ enum DiscoveryFailure
 static DiscoveryFailure g_DiscoveryFailure;
 static unsigned g_Scans;
 static unsigned g_FailQuery;
+static int g_QueryError;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
 // hotplug notification, nonblocking event reads and removal use kernel objects.
@@ -142,7 +143,7 @@ extern "C"
         if (query == g_FailQuery)
         {
             g_FailQuery = 0;
-            errno = EINTR;
+            errno = g_QueryError;
             return -1;
         }
 
@@ -275,6 +276,7 @@ class LinuxJoystick : public jc_test_base_class
         g_DiscoveryFailure = FAIL_NONE;
         g_Scans = 0;
         g_FailQuery = 0;
+        g_QueryError = EINTR;
         g_DeviceId = { BUS_USB, 0x045e, 0x028e, 0x0114 };
         g_Connected = g_Disconnected = 0;
         g_HatOnly = false;
@@ -317,6 +319,43 @@ TEST_F(LinuxJoystick, RetryDiscoveryWithActiveWatch)
         dmPlatform::LinuxCloseJoysticks();
     }
 
+    close(writer);
+}
+
+// Interrupted optional queries must not expose a sensor as a gamepad or permanently replace a controller name.
+TEST_F(LinuxJoystick, RetryOptionalDiscoveryQueries)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    g_StandaloneAxis = ABS_X;
+    g_StandaloneAxisCount = 1;
+    g_Property = INPUT_PROP_ACCELEROMETER;
+    g_FailQuery = _IOC_NR(EVIOCGPROP(0));
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_FailQuery);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(2u, g_Scans);
+    EXPECT_EQ(0u, g_Connected);
+    dmPlatform::LinuxCloseJoysticks();
+
+    g_Property = -1;
+    g_FailQuery = _IOC_NR(EVIOCGNAME(0));
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_FailQuery);
+    ASSERT_EQ(0u, g_Connected);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_STREQ("Fixture", dmPlatform::GetJoystickDeviceName(0, 0));
+    dmPlatform::LinuxCloseJoysticks();
+
+    // A device without a name must remain usable with the fallback identity.
+    g_QueryError = EINVAL;
+    g_FailQuery = _IOC_NR(EVIOCGNAME(0));
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_STREQ("Unknown", dmPlatform::GetJoystickDeviceName(0, 0));
     close(writer);
 }
 

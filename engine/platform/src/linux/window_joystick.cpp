@@ -63,6 +63,19 @@ namespace dmPlatform
 
     static JoystickContext g_Joysticks;
 
+    static bool RetryTransientDiscoveryError()
+    {
+        // A transient failure need not generate another inotify event. Permission
+        // changes, on the other hand, are already covered by IN_ATTRIB.
+        if (errno == EINTR || errno == EAGAIN || errno == EBUSY || errno == EMFILE || errno == ENFILE || errno == ENOMEM)
+        {
+            g_Joysticks.m_Rescan = true;
+            return true;
+        }
+
+        return false;
+    }
+
     static bool DiscoveryFailed(int result)
     {
         if (result >= 0)
@@ -70,13 +83,7 @@ namespace dmPlatform
             return false;
         }
 
-        // A transient failure need not generate another inotify event. Permission
-        // changes, on the other hand, are already covered by IN_ATTRIB.
-        if (errno == EINTR || errno == EAGAIN || errno == EBUSY || errno == EMFILE || errno == ENFILE || errno == ENOMEM)
-        {
-            g_Joysticks.m_Rescan = true;
-        }
-
+        RetryTransientDiscoveryError();
         return true;
     }
 
@@ -118,7 +125,11 @@ namespace dmPlatform
 
         // Generic X/Y axes are also common on touchpads, tablets and sensors.
         uint8_t properties[(INPUT_PROP_CNT + 7) / 8] = {};
-        ioctl(fd, EVIOCGPROP(sizeof(properties)), properties);
+        if (ioctl(fd, EVIOCGPROP(sizeof(properties)), properties) < 0 && RetryTransientDiscoveryError())
+        {
+            return false;
+        }
+
         if (Bit(properties, INPUT_PROP_ACCELEROMETER) || Bit(properties, INPUT_PROP_DIRECT) ||
             Bit(properties, INPUT_PROP_POINTER) || AnyBit(keys, BTN_TOOL_PEN, BTN_TOOL_QUADTAP))
         {
@@ -274,6 +285,21 @@ namespace dmPlatform
         }
     }
 
+    static bool ReadDeviceName(Device* device)
+    {
+        if (ioctl(device->m_Fd, EVIOCGNAME(sizeof(device->m_Name) - 1), device->m_Name) < 0)
+        {
+            if (RetryTransientDiscoveryError())
+            {
+                return false;
+            }
+
+            strcpy(device->m_Name, "Unknown");
+        }
+
+        return true;
+    }
+
     static void Discover(const char* node)
     {
         if (strncmp(node, "event", 5) || !node[5] || node[5 + strspn(node + 5, "0123456789")])
@@ -324,20 +350,15 @@ namespace dmPlatform
         Device* d = new Device();
         d->m_Fd = fd;
         snprintf(d->m_Node, sizeof(d->m_Node), "%s", node);
-        if (ioctl(fd, EVIOCGNAME(sizeof(d->m_Name) - 1), d->m_Name) < 0)
-        {
-            strcpy(d->m_Name, "Unknown");
-        }
-
-        EvdevGuid(id, d->m_Name, d->m_Guid);
         InitEvdevPacket(&d->m_Packet, keys, absolute);
-        if (DiscoveryFailed(Refresh(d)))
+        if (!ReadDeviceName(d) || DiscoveryFailed(Refresh(d)))
         {
             close(fd);
             delete d;
             return;
         }
 
+        EvdevGuid(id, d->m_Name, d->m_Guid);
         g_Joysticks.m_Devices[slot] = d;
         if (g_Joysticks.m_Callback)
         {
