@@ -29,6 +29,13 @@
 
 namespace dmPlatform
 {
+    enum SyncState
+    {
+        SYNC_CURRENT,
+        SYNC_WAIT_FOR_REPORT,
+        SYNC_REFRESH,
+    };
+
     struct Device
     {
         EvdevPacket m_Packet;
@@ -36,7 +43,7 @@ namespace dmPlatform
         char        m_Node[256];
         char        m_Name[256];
         char        m_Guid[33];
-        bool        m_Dropped;
+        SyncState   m_Sync;
     };
     struct JoystickContext
     {
@@ -171,9 +178,9 @@ namespace dmPlatform
 
             if (code >= ABS_HAT0X && code <= ABS_HAT3Y)
             {
-                int first = code & ~1;
-                p->m_AxesByCode[first] = p->m_AxesByCode[first + 1] = p->m_HatCount++;
-                code = first + 1;
+                // Share a hat index without making the missing half of a one-axis hat queryable.
+                const bool paired = (code & 1) && Bit(absolute, code - 1);
+                p->m_AxesByCode[code] = paired ? p->m_AxesByCode[code - 1] : p->m_HatCount++;
             }
             else
             {
@@ -217,25 +224,42 @@ namespace dmPlatform
         }
     }
 
-    static void Refresh(Device* d)
+    static int Refresh(Device* d)
     {
-        uint8_t keys[(KEY_CNT + 7) / 8] = {};
-        if (ioctl(d->m_Fd, EVIOCGKEY(sizeof(keys)), keys) >= 0)
+        // Keep the last complete sample if any part of the snapshot fails.
+        EvdevPacket packet = d->m_Packet;
+        if (packet.m_ButtonCount)
         {
+            uint8_t keys[(KEY_CNT + 7) / 8] = {};
+            if (ioctl(d->m_Fd, EVIOCGKEY(sizeof(keys)), keys) < 0)
+            {
+                return -1;
+            }
+
             for (unsigned c = BTN_MISC; c < KEY_CNT; ++c)
             {
-                ApplyEvdevEvent(&d->m_Packet, EV_KEY, c, Bit(keys, c));
+                ApplyEvdevEvent(&packet, EV_KEY, c, Bit(keys, c));
             }
         }
 
         for (unsigned c = 0; c < ABS_CNT; ++c)
         {
-            input_absinfo& info = d->m_Packet.m_Ranges[c];
-            if (d->m_Packet.m_AxesByCode[c] >= 0 && ioctl(d->m_Fd, EVIOCGABS(c), &info) == 0)
+            if (packet.m_AxesByCode[c] < 0)
             {
-                ApplyEvdevEvent(&d->m_Packet, EV_ABS, c, info.value);
+                continue;
             }
+
+            input_absinfo& info = packet.m_Ranges[c];
+            if (ioctl(d->m_Fd, EVIOCGABS(c), &info) < 0)
+            {
+                return -1;
+            }
+
+            ApplyEvdevEvent(&packet, EV_ABS, c, info.value);
         }
+
+        d->m_Packet = packet;
+        return 0;
     }
 
     static void Remove(unsigned i)
@@ -307,7 +331,13 @@ namespace dmPlatform
 
         EvdevGuid(id, d->m_Name, d->m_Guid);
         InitEvdevPacket(&d->m_Packet, keys, absolute);
-        Refresh(d);
+        if (DiscoveryFailed(Refresh(d)))
+        {
+            close(fd);
+            delete d;
+            return;
+        }
+
         g_Joysticks.m_Devices[slot] = d;
         if (g_Joysticks.m_Callback)
         {
@@ -350,17 +380,13 @@ namespace dmPlatform
                 const input_event& e = events[j];
                 if (e.type == EV_SYN && e.code == SYN_DROPPED)
                 {
-                    d->m_Dropped = true;
+                    d->m_Sync = SYNC_WAIT_FOR_REPORT;
                 }
-                else if (d->m_Dropped)
+                else if (d->m_Sync == SYNC_WAIT_FOR_REPORT && e.type == EV_SYN && e.code == SYN_REPORT)
                 {
-                    if (e.type == EV_SYN && e.code == SYN_REPORT)
-                    {
-                        Refresh(d);
-                        d->m_Dropped = false;
-                    }
+                    d->m_Sync = SYNC_REFRESH;
                 }
-                else
+                else if (d->m_Sync == SYNC_CURRENT)
                 {
                     ApplyEvdevEvent(&d->m_Packet, e.type, e.code, e.value);
                 }
@@ -370,6 +396,11 @@ namespace dmPlatform
         if (size == 0 || (size < 0 && errno == ENODEV))
         {
             Remove(i);
+        }
+        else if (d->m_Sync == SYNC_REFRESH && Refresh(d) == 0)
+        {
+            // Retry failed snapshots on idle polls too. A released control may never send another event.
+            d->m_Sync = SYNC_CURRENT;
         }
     }
 

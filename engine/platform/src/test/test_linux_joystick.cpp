@@ -52,6 +52,7 @@ enum DiscoveryFailure
 
 static DiscoveryFailure g_DiscoveryFailure;
 static unsigned g_Scans;
+static unsigned g_FailQuery;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
 // hotplug notification, nonblocking event reads and removal use kernel objects.
@@ -137,9 +138,29 @@ extern "C"
             return __real_ioctl(fd, request, value);
         }
 
+        const unsigned query = _IOC_NR(request);
+        if (query == g_FailQuery)
+        {
+            g_FailQuery = 0;
+            errno = EINTR;
+            return -1;
+        }
+
+        if (g_StandaloneAxis >= 0)
+        {
+            const unsigned first = _IOC_NR(EVIOCGABS(g_StandaloneAxis));
+            const bool axis = query >= _IOC_NR(EVIOCGABS(0)) && query <= _IOC_NR(EVIOCGABS(ABS_MAX));
+            if ((query == _IOC_NR(EVIOCGKEY(0)) && g_StandaloneButton < 0) ||
+                (axis && (query < first || query >= first + g_StandaloneAxisCount)))
+            {
+                errno = EINVAL;
+                return -1;
+            }
+        }
+
         memset(value, 0, _IOC_SIZE(request));
         uint8_t* bits = (uint8_t*)value;
-        switch (_IOC_NR(request))
+        switch (query)
         {
             case _IOC_NR(EVIOCGPROP(0)):
             {
@@ -253,6 +274,7 @@ class LinuxJoystick : public jc_test_base_class
         g_DeviceFd = -1;
         g_DiscoveryFailure = FAIL_NONE;
         g_Scans = 0;
+        g_FailQuery = 0;
         g_DeviceId = { BUS_USB, 0x045e, 0x028e, 0x0114 };
         g_Connected = g_Disconnected = 0;
         g_HatOnly = false;
@@ -295,6 +317,51 @@ TEST_F(LinuxJoystick, RetryDiscoveryWithActiveWatch)
         dmPlatform::LinuxCloseJoysticks();
     }
 
+    close(writer);
+}
+
+// Never publish an uncalibrated axis or leave a control held after a failed SYN_DROPPED recovery.
+TEST_F(LinuxJoystick, RetryIncompleteSnapshots)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    g_FailQuery = _IOC_NR(EVIOCGABS(ABS_X));
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_Connected);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(1u, g_Connected);
+
+    input_event held[] = { { {}, EV_KEY, BTN_A, 1 }, { {}, EV_ABS, ABS_X, 255 } };
+    input_event dropped[] = { { {}, EV_SYN, SYN_DROPPED, 0 }, { {}, EV_SYN, SYN_REPORT, 0 } };
+    const unsigned queries[] = { _IOC_NR(EVIOCGKEY(0)), _IOC_NR(EVIOCGABS(ABS_X)) };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(queries); ++i)
+    {
+        ASSERT_EQ((ssize_t)sizeof(held), write(writer, held, sizeof(held)));
+        dmPlatform::LinuxPollJoysticks();
+        dmPlatform::LinuxJoystickPacket packet = dmPlatform::GetLinuxJoystickPacket(0);
+        ASSERT_EQ(1u, packet.m_ButtonCount);
+        ASSERT_EQ(2u, packet.m_AxisCount);
+        ASSERT_EQ(1u, packet.m_Buttons[0]);
+        ASSERT_EQ(1.0f, packet.m_Axes[0]);
+
+        g_FailQuery = queries[i];
+        ASSERT_EQ((ssize_t)sizeof(dropped), write(writer, dropped, sizeof(dropped)));
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(0u, g_FailQuery);
+        packet = dmPlatform::GetLinuxJoystickPacket(0);
+        EXPECT_EQ(1u, packet.m_Buttons[0]);
+        EXPECT_EQ(1.0f, packet.m_Axes[0]);
+
+        dmPlatform::LinuxPollJoysticks();
+        packet = dmPlatform::GetLinuxJoystickPacket(0);
+        EXPECT_EQ(0u, packet.m_Buttons[0]);
+        EXPECT_EQ(-1.0f, packet.m_Axes[0]);
+    }
+
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
     close(writer);
 }
 
