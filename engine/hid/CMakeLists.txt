@@ -115,7 +115,7 @@ endif()
 defold_add_library(hid_service STATIC
     "${HID_SRC_DIR}/service/hid_service.cpp"
     "${HID_SRC_DIR}/service/hid_service_extension.cpp")
-defold_target_link_libraries(hid_service "${TARGET_PLATFORM}" SCOPE PUBLIC input platform_service extension resource)
+defold_target_link_libraries(hid_service "${TARGET_PLATFORM}" SCOPE PUBLIC input platform_service extension)
 
 # ===================== Tests =====================
 

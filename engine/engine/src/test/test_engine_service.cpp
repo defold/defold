@@ -917,30 +917,52 @@ TEST_F(InputServiceTest, HeldKeyAndThrottle)
 TEST_F(InputServiceTest, PendingInputLifetime)
 {
     dmHID::HContext hid = m_Engine->m_HidContext;
-    dmInput::HContext input = m_Engine->m_InputContext;
     dmHID::Update(hid);
     ASSERT_FALSE(dmHID::Update(hid));
     Fetch("POST", "/input/key", INPUT_KEY);
-    EXPECT_TRUE(dmInput::HasPendingInput(input));
+    EXPECT_TRUE(dmHID::HasSimulator(hid));
     EXPECT_FALSE(dmHID::Update(hid));
-    EXPECT_TRUE(dmInput::HasPendingInput(input));
+    EXPECT_TRUE(dmHID::HasSimulator(hid));
     Fetch("POST", "/input/cancel", INPUT_CANCEL);
     ExpectResponse(200, "\"state\":\"cancelled\"");
-    EXPECT_FALSE(dmInput::HasPendingInput(input));
+    EXPECT_FALSE(dmHID::HasSimulator(hid));
     Fetch("POST", "/input/key", INPUT_KEY);
     Step();
-    EXPECT_TRUE(dmInput::HasPendingInput(input));
+    EXPECT_TRUE(dmHID::HasSimulator(hid));
     Step();
-    EXPECT_FALSE(dmInput::HasPendingInput(input));
+    EXPECT_FALSE(dmHID::HasSimulator(hid));
     ExpectLua("input_events", "K+K-");
     Fetch("POST", "/input/key", INPUT_HOLD);
-    EXPECT_TRUE(dmInput::HasPendingInput(input));
+    EXPECT_TRUE(dmHID::HasSimulator(hid));
     dmHIDService::Unregister(m_Engine->m_ContextRegistry);
-    EXPECT_FALSE(dmInput::HasPendingInput(input));
+    EXPECT_FALSE(dmHID::HasSimulator(hid));
     Step();
     ExpectNoInputService();
     ExpectLua("input_events", "K+K-");
 }
+
+static const char INPUT_WRITER_CONTEXT[] = "test_input_writer";
+
+static dmExtension::Result UpdateInputWriter(dmExtension::Params* params)
+{
+    HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+    dmHID::HContext hid = (dmHID::HContext)ContextRegistryGet(registry, INPUT_WRITER_CONTEXT);
+    if (hid)
+    {
+        dmHID::AddKeyboardChar(hid, 'P');
+        ContextRegistrySet(registry, INPUT_WRITER_CONTEXT, 0);
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+static dmExtension::Result RegisterInputWriter(dmExtension::HExtension extension)
+{
+    dmExtension::SetUpdateFn(extension, UpdateInputWriter);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(TestInputWriter, RegisterInputWriter, 0)
 
 // Preserve another extension's raw mouse and text writes while resolving service input in the same frame.
 TEST_F(InputServiceTest, ExtensionInput)
@@ -959,7 +981,7 @@ TEST_F(InputServiceTest, ExtensionInput)
     EXPECT_TRUE(dmInput::Released(m_Engine->m_GameInputBinding, dmHashString64("up")));
     EXPECT_TRUE(dmInput::Released(m_Engine->m_GameInputBinding, dmHashString64("click")));
 
-    dmHID::AddKeyboardChar(hid, 'P');
+    ContextRegistrySet(m_Engine->m_ContextRegistry, INPUT_WRITER_CONTEXT, hid);
     Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"Q"})");
     Step();
     ExpectLua("input_text", "PQ");
@@ -1559,6 +1581,29 @@ TEST_F(InputServiceTest, PartialTextUpload)
     Fetch("GET", "/input/pending");
     ExpectResponse(200, "\"pending\":[]");
     ExpectLua("input_text", "\xf0\x9f\x98\x80");
+}
+
+// Reloading a binding with only marked text must discard simulated literal text even when the native packet is full.
+TEST_F(InputServiceTest, MarkedTextOnly)
+{
+    dmInputDDF::TextTrigger trigger = { dmInputDDF::MARKED_TEXT, "text" };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_TextTrigger.m_Data = &trigger;
+    ddf.m_TextTrigger.m_Count = 1;
+    dmInput::SetBinding(m_Engine->m_GameInputBinding, &ddf);
+    for (uint32_t i = 0; i < dmHID::MAX_CHAR_COUNT - 1; ++i)
+    {
+        dmHID::AddKeyboardChar(m_Engine->m_HidContext, 'a');
+    }
+
+    char composition[] = "composing";
+    dmHID::SetMarkedText(m_Engine->m_HidContext, composition);
+    Fetch("POST", "/input/text", R"({"client_id":"a","session_id":"s","text":"discard"})");
+    ExpectResponse(202, "\"state\":\"accepted\"");
+    Step();
+    ExpectLua("input_text", "composing");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
 }
 
 // With no text binding, even a full native packet must allow the next key through and survive a binding change intact.

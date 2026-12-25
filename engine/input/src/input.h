@@ -146,45 +146,6 @@ namespace dmInput
         uint32_t m_PhysicalHeight;
     };
 
-    // A click supplies a position for just one button and the movement action.
-    struct MouseClick
-    {
-        enum Phase
-        {
-            NONE,
-            PRESS,
-            RELEASE
-        };
-
-        Phase              m_Phase;
-        dmHID::MouseButton m_Button;
-        int32_t            m_X;
-        int32_t            m_Y;
-    };
-
-    // Keyboard and text packets are binding-owned copies, null when unavailable.
-    // The provider may supply one click without changing the physical mouse packet.
-    struct BindingPackets
-    {
-        dmHID::KeyboardPacket* m_Keyboard;
-        dmHID::TextPacket*     m_Text;
-        MouseClick             m_Click;
-    };
-
-    // Apply may augment the packets before resolving actions. If it returns
-    // true, OnApplied runs once after the actions have been collected.
-    struct InputProvider
-    {
-        void* m_UserData;
-        bool  (*m_Apply)(void* user_data, HBinding binding, BindingPackets& packets);
-        void  (*m_OnApplied)(void* user_data, HBinding binding);
-    };
-
-    // The owner installs the provider while it has queued input and clears it
-    // with null when the queue drains or the owner is destroyed.
-    void SetPendingInput(HContext context, const InputProvider* provider);
-    bool HasPendingInput(HContext context);
-
     // Borrowed until the next binding update or context destruction.
     const InputAction* GetInputAction(const ActionIterator* iterator);
     // Focused dispatch marks consumption without changing the observed input values.
@@ -210,10 +171,12 @@ namespace dmInput
     void SetBinding(HBinding binding, dmInputDDF::InputBinding* ddf);
     void DeleteBinding(HBinding binding);
 
-    // Test the active binding for a literal or marked text trigger.
-    bool HasTextTrigger(HBinding binding, dmInputDDF::Text input);
-
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf);
+
+    // Borrow the bound device packets for one update after extensions have updated HID.
+    dmHID::DevicePackets ReadDevicePackets(HBinding binding);
+    // Resolve the prepared packets without reading the devices again.
+    void UpdateBinding(HBinding binding, float dt, const WindowMetrics* window_metrics, const dmHID::DevicePackets& packets);
 
     void UpdateBinding(HBinding binding, float dt);
     // Resolve and store the delivery batch, converting positions using the borrowed

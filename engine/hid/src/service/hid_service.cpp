@@ -20,7 +20,6 @@
 #include <dlib/log.h>
 #include <dlib/utf8.h>
 #include <dlib/webserver.h>
-#include <dmsdk/resource/resource.h>
 #include <engine.h>
 #include <platform/platform_service.h>
 #include <stdlib.h>
@@ -95,11 +94,8 @@ namespace dmHIDService
         dmWebServer::HServer        m_Server;
         dmEngine::HEngine           m_Engine;
         dmHID::HContext             m_Hid;
-        dmInput::HContext           m_Input;
         dmPlatformService::HService m_Platform;
         FGetTime                    m_GetTime;
-        dmInput::InputProvider      m_Provider;
-        uint64_t                    m_ApplyTime;
         uint64_t                    m_LeaseDeadline;
         Action                      m_Queue[MAX_PENDING];
         Receipt                     m_History[MAX_HISTORY];
@@ -108,7 +104,6 @@ namespace dmHIDService
         uint32_t                    m_Count;
         uint32_t                    m_NextHistory;
         Owner                       m_Controller;
-        bool                        m_Release;
     };
 
     static bool SameOwner(const Owner& a, const Owner& b)
@@ -128,7 +123,7 @@ namespace dmHIDService
         memmove(&action, &action + 1, (service->m_Count - index) * sizeof(Action));
         if (!service->m_Count)
         {
-            dmInput::SetPendingInput(service->m_Input, 0);
+            dmHID::SetSimulator(service->m_Hid, 0, 0);
         }
     }
 
@@ -234,14 +229,14 @@ namespace dmHIDService
         return count;
     }
 
-    static bool Apply(void* user_data, dmInput::HBinding binding, dmInput::BindingPackets& packets)
+    static void Simulate(void* user_data, dmHID::DevicePackets& packets)
     {
         Service* service = (Service*)user_data;
         uint64_t now = service->m_GetTime();
         Expire(service, now);
         if (!service->m_Count)
         {
-            return false;
+            return;
         }
 
         Action& action = service->m_Queue[0];
@@ -250,15 +245,22 @@ namespace dmHIDService
         if (error || !Available(service, receipt.m_Kind))
         {
             Finish(service, 0, FAILED, error ? error->m_Code : "device_unavailable");
-            return false;
+            return;
         }
 
         bool cancel = receipt.m_State == CANCELLING;
-        service->m_ApplyTime = now;
-        service->m_Release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
+        bool release = receipt.m_Started && (cancel || now - receipt.m_StartTime >= (uint64_t)action.m_HoldMs * 1000);
         if (receipt.m_Kind == CLICK)
         {
-            packets.m_Click.m_Phase = service->m_Release ? dmInput::MouseClick::RELEASE : dmInput::MouseClick::PRESS;
+            // Wait through the physical up edge so an automated press cannot
+            // turn a drag and its drop into one click at the simulated point.
+            if (!receipt.m_Started && (dmHID::GetMouseButton(packets.m_Mouse, action.m_Button) ||
+                                       dmHID::GetMouseButton(packets.m_PreviousMouse, action.m_Button)))
+            {
+                return;
+            }
+
+            packets.m_Click.m_Phase = release ? dmHID::MouseClick::RELEASE : dmHID::MouseClick::PRESS;
             packets.m_Click.m_Button = action.m_Button;
             packets.m_Click.m_X = action.m_X;
             packets.m_Click.m_Y = action.m_Y;
@@ -266,36 +268,26 @@ namespace dmHIDService
         else if (receipt.m_Kind == KEY)
         {
             // Releasing the injected key must leave a physical press intact.
-            if (!service->m_Release && packets.m_Keyboard)
+            if (!release && packets.m_Keyboard)
             {
                 dmHID::SetPacketKey(packets.m_Keyboard, action.m_Key, true);
             }
         }
-        else if (cancel || !packets.m_Text || !dmInput::HasTextTrigger(binding, dmInputDDF::TEXT))
+        else if (cancel || !packets.m_Text)
         {
-            service->m_Release = true;
+            release = true;
         }
         else
         {
             uint32_t appended = AppendText(packets.m_Text, action.m_Text + action.m_Offset, action.m_Length - action.m_Offset);
             if (!appended)
             {
-                return false;
+                return;
             }
 
             action.m_Offset += appended;
-            service->m_Release = action.m_Offset == action.m_Length;
+            release = action.m_Offset == action.m_Length;
         }
-
-        return true;
-    }
-
-    static void OnApplied(void* user_data, dmInput::HBinding binding)
-    {
-        Service* service = (Service*)user_data;
-        uint64_t now = service->m_ApplyTime;
-        Action& action = service->m_Queue[0];
-        Receipt& receipt = action.m_Receipt;
 
         // Match screenshot numbering. /state counts previously completed frames.
         uint32_t frame = dmEngine::GetFrameCount(service->m_Engine) + 1;
@@ -307,7 +299,7 @@ namespace dmHIDService
             receipt.m_State = STARTED;
         }
 
-        if (service->m_Release)
+        if (release)
         {
             receipt.m_Released = true;
             receipt.m_ReleaseFrame = frame;
@@ -733,7 +725,7 @@ namespace dmHIDService
         service->m_Queue[service->m_Count++] = action;
         if (service->m_Count == 1)
         {
-            dmInput::SetPendingInput(service->m_Input, &service->m_Provider);
+            dmHID::SetSimulator(service->m_Hid, Simulate, service);
         }
 
         char location[64];
@@ -865,30 +857,17 @@ namespace dmHIDService
         }
 
         dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
-        HResourceFactory factory = (HResourceFactory)ContextRegistryGet(registry, RESOURCE_FACTORY_CONTEXT_NAME);
-        HResourceType type;
-        if (!server || !factory || ContextRegistryGet(registry, CONTEXT_NAME) ||
-            ResourceGetTypeFromExtension(factory, "input_bindingc", &type) != RESOURCE_RESULT_OK)
-        {
-            return false;
-        }
-
-        // All bindings loaded by this factory share the project's input context.
-        dmInput::HContext input = (dmInput::HContext)ResourceTypeGetContext(type);
-        if (!input)
+        dmHID::HContext hid = (dmHID::HContext)ContextRegistryGet(registry, HID_CONTEXT_NAME);
+        if (!server || !hid || ContextRegistryGet(registry, CONTEXT_NAME))
         {
             return false;
         }
 
         Service* service = new Service();
-        service->m_Input = input;
-        service->m_Provider.m_UserData = service;
-        service->m_Provider.m_Apply = Apply;
-        service->m_Provider.m_OnApplied = OnApplied;
         service->m_GetTime = get_time;
         service->m_Engine = engine;
         service->m_Server = server;
-        service->m_Hid = (dmHID::HContext)ContextRegistryGet(registry, HID_CONTEXT_NAME);
+        service->m_Hid = hid;
         service->m_Platform = (dmPlatformService::HService)ContextRegistryGet(registry, dmPlatformService::CONTEXT_NAME);
         dmWebServer::HandlerParams handler = {};
         handler.m_Userdata = service;
@@ -915,7 +894,7 @@ namespace dmHIDService
         ContextRegistrySet(registry, CONTEXT_NAME, 0);
         if (service->m_Count)
         {
-            dmInput::SetPendingInput(service->m_Input, 0);
+            dmHID::SetSimulator(service->m_Hid, 0, 0);
         }
 
         dmWebServer::RemoveHandler(service->m_Server, "/input");

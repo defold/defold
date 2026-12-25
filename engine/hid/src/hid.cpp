@@ -49,6 +49,25 @@ namespace dmHID
         return context;
     }
 
+    void SetSimulator(HContext context, FSimulate simulate, void* user_data)
+    {
+        context->m_Simulate = simulate;
+        context->m_SimulateUserData = user_data;
+    }
+
+    bool HasSimulator(HContext context)
+    {
+        return context->m_Simulate != 0;
+    }
+
+    void ApplySimulation(HContext context, DevicePackets& packets)
+    {
+        if (context->m_Simulate)
+        {
+            context->m_Simulate(context->m_SimulateUserData, packets);
+        }
+    }
+
     void SetGamepadConnectivityCallback(HContext context, FHIDGamepadFunc callback, void* callback_ctx)
     {
         context->m_GamepadConnectivityCallback = callback;
