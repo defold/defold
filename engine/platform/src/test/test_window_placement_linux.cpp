@@ -79,16 +79,16 @@ namespace dmWindowTest
             return 1;
         }
 
-        dmArray<dmWindowState::Monitor> monitors;
+        dmArray<dmPlatform::WindowPlacement::Monitor> monitors;
         dmPlatform::X11Monitors(w, monitors);
         return monitors.Size();
     }
 
     void WorkArea(int index, int* x, int* y, int* width, int* height)
     {
-        dmArray<dmWindowState::Monitor> monitors;
+        dmArray<dmPlatform::WindowPlacement::Monitor> monitors;
         dmPlatform::X11Monitors(dmPlatform::LinuxActiveWindow(), monitors);
-        const dmWindowState::Rect& area = monitors[index].m_WorkArea;
+        const dmPlatform::WindowPlacement::Rect& area = monitors[index].m_WorkArea;
         *x = area.m_X;
         *y = area.m_Y;
         *width = area.m_Width;
@@ -160,8 +160,8 @@ TEST_F(WindowPlacementTest, X11SavePendingResizeWithoutCallback)
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     dmPlatform::UpdateWindowPlacement(m_Window, true);
     EXPECT_EQ(0u, m_ResizeEvents.m_Count);
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(501, saved.m_Rect.m_Width);
     EXPECT_EQ(351, saved.m_Rect.m_Height);
     dmPlatform::PollEvents(m_Window);
@@ -170,20 +170,20 @@ TEST_F(WindowPlacementTest, X11SavePendingResizeWithoutCallback)
     dmPlatform::SetWindowSize(m_Window, 517, 363);
     dmPlatform::CloseWindow(m_Window);
     EXPECT_EQ(1u, m_ResizeEvents.m_Count);
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(517, saved.m_Rect.m_Width);
     EXPECT_EQ(363, saved.m_Rect.m_Height);
 }
 
 static bool SaveResizedPlacement(const char* path, const WindowCreateParams& params)
 {
-    dmWindowState::State saved = {};
+    dmPlatform::WindowPlacement::State saved = {};
     saved.m_ConfigWidth = params.m_Width;
     saved.m_ConfigHeight = params.m_Height;
     saved.m_Rect = { 0, 0, 501, 351 };
     saved.m_Monitor.m_WorkArea = { 0, 0, 1280, 1024 };
     saved.m_Monitor.m_ScaleX = saved.m_Monitor.m_ScaleY = 1;
-    return dmWindowState::Save(path, saved);
+    return dmPlatform::WindowPlacement::Save(path, saved);
 }
 
 // Restored drawable dimensions are available during startup, but resize callbacks require an initialized renderer.

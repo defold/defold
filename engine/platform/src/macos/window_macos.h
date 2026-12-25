@@ -19,7 +19,6 @@
 #include "../window_placement.h"
 #include "../window_egl.h"
 
-struct WindowPlacement;
 @class DMWindowDelegate;
 
 struct WindowInputCallbacks
@@ -41,7 +40,7 @@ struct dmWindow
     NSOpenGLContext*                        m_AuxContext;
     NSWindow*                               m_AuxWindow;
     WindowEGL*                              m_EGL;
-    WindowPlacement*                        m_Placement;
+    dmPlatform::WindowPlacement::Data*      m_Placement;
     WindowCreateParams                      m_Params;
     WindowInputCallbacks                    m_InputCallbacks;
     dmPlatform::WindowWillCloseCallback     m_WillCloseCallback;
