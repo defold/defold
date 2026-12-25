@@ -1180,6 +1180,45 @@ TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
     }
 }
 
+// Switching index widths in one packed buffer must rebind the format within the same render pass.
+TEST_F(WebGPUTextureLayoutTest, MixedIndexFormatsInOneBuffer)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 3, 1);
+    dmGraphics::DestroyProgram(&m_Program.m_BaseProgram);
+    InitializeNativeDrawProgram(this, "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1, 0, 0, 1); }");
+
+    // Each range draws a full triangle in its own pixel. Reading the wide
+    // range as 16-bit indices gives a degenerate triangle in the middle.
+    const struct
+    {
+        uint32_t m_Wide[3];
+        uint16_t m_Narrow[4];
+    } indices = { { 0, 1, 2 }, { 0, 1, 2, 0 } };
+    dmGraphics::HIndexBuffer buffer = WebGPUNewIndexBuffer(context, sizeof(indices), &indices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    WebGPUSetViewport(context, 0, 0, 1, 1);
+    WebGPUDrawElements(context, dmGraphics::PRIMITIVE_TRIANGLES, sizeof(indices.m_Wide), 3, dmGraphics::TYPE_UNSIGNED_SHORT, buffer, 1);
+    const uint32_t pass_count = m_Context->m_RenderPasses;
+    WebGPUSetViewport(context, 1, 0, 1, 1);
+    WebGPUDrawElements(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, dmGraphics::TYPE_UNSIGNED_INT, buffer, 1);
+    WebGPUSetViewport(context, 2, 0, 1, 1);
+    WebGPUDrawElements(context, dmGraphics::PRIMITIVE_TRIANGLES, sizeof(indices.m_Wide), 3, dmGraphics::TYPE_UNSIGNED_SHORT, buffer, 1);
+
+    uint8_t pixels[12] = {};
+    ReadNativePixels(this, EndNativeBackbuffer(m_Context), m_Textures[0].m_Texture, WGPUTextureAspect_All, 3, pixels, sizeof(pixels));
+    WebGPUDeleteIndexBuffer(buffer);
+    AssertNoNativeValidationErrors(this);
+    ASSERT_EQ(pass_count, m_Context->m_RenderPasses);
+    ASSERT_EQ(255, pixels[0]);
+    ASSERT_EQ(255, pixels[4]);
+    ASSERT_EQ(255, pixels[8]);
+}
+
 // Verify full-target stencil replacement and that the next draw restores its state in the same pass.
 TEST_F(WebGPUTextureLayoutTest, StencilOnlyClearReusesBackbufferPass)
 {

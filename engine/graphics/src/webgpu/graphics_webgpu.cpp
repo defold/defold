@@ -4073,13 +4073,18 @@ static void WebGPUSetupRenderPipeline(WebGPUContext* context, WebGPUBuffer* inde
         context->m_CurrentRenderPass.m_Pipeline = pipeline;
     }
 
-    // Set the indexbuffer
-    if (indexBuffer && indexBuffer->m_Buffer != context->m_CurrentRenderPass.m_IndexBuffer)
+    // One packed model buffer can contain both 16-bit and 32-bit index ranges.
+    if (indexBuffer)
     {
         assert(indexBufferType == TYPE_UNSIGNED_SHORT || indexBufferType == TYPE_UNSIGNED_INT);
-        wgpuRenderPassEncoderSetIndexBuffer(context->m_CurrentRenderPass.m_Encoder, indexBuffer->m_Buffer, indexBufferType == TYPE_UNSIGNED_INT ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0, WGPU_WHOLE_SIZE);
-        context->m_CurrentRenderPass.m_IndexBuffer = indexBuffer->m_Buffer;
-        indexBuffer->m_LastRenderPass = context->m_RenderPasses;
+        const WGPUIndexFormat format = indexBufferType == TYPE_UNSIGNED_INT ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16;
+        if (indexBuffer->m_Buffer != context->m_CurrentRenderPass.m_IndexBuffer || format != context->m_CurrentRenderPass.m_IndexFormat)
+        {
+            wgpuRenderPassEncoderSetIndexBuffer(context->m_CurrentRenderPass.m_Encoder, indexBuffer->m_Buffer, format, 0, WGPU_WHOLE_SIZE);
+            context->m_CurrentRenderPass.m_IndexBuffer = indexBuffer->m_Buffer;
+            context->m_CurrentRenderPass.m_IndexFormat = format;
+            indexBuffer->m_LastRenderPass = context->m_RenderPasses;
+        }
     }
 
     // Set the vertexbuffer(s)
