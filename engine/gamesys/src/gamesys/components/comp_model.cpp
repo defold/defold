@@ -14,6 +14,7 @@
 
 #include "comp_model.h"
 
+#include <new>
 #include <string.h>
 #include <float.h>
 #include <math.h>
@@ -175,6 +176,7 @@ namespace dmGameSystem
     {
         dmRender::HRenderContext           m_RenderContext;
         dmRender::HRenderItemDispatch      m_RenderDispatch;
+        dmArray<ModelComponent>            m_ComponentStorage; // Fixed slots indexed by the pool's logical indices.
         dmObjectPool<ModelComponent*>      m_Components;
         dmArray<ModelComponentRenderEntry> m_RenderEntries; // Same physical order as m_Components.GetRawObjects().
         dmArray<dmRender::RenderObject>    m_RenderObjects;
@@ -250,6 +252,9 @@ namespace dmGameSystem
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentWidth = 0;
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = 0;
 
+        // Rig callbacks and mesh back-pointers require stable addresses. Construct only live slots.
+        world->m_ComponentStorage.SetCapacity(comp_count);
+        world->m_ComponentStorage.SetSize(comp_count);
         world->m_Components.SetCapacity(comp_count);
         world->m_RenderEntries.SetCapacity(comp_count);
         world->m_RenderObjects.SetCapacity(comp_count);
@@ -1426,8 +1431,7 @@ namespace dmGameSystem
             return dmGameObject::CREATE_RESULT_TOO_MANY_COMPONENTS;
         }
         uint32_t index = world->m_Components.Alloc();
-        ModelComponent* component = new ModelComponent;
-        memset(component, 0, sizeof(ModelComponent));
+        ModelComponent* component = new (&world->m_ComponentStorage[index]) ModelComponent();
         world->m_Components.Set(index, component);
         world->m_RenderEntries.Push(ModelComponentRenderEntry());
 
@@ -1523,7 +1527,7 @@ namespace dmGameSystem
 
         world->m_RenderEntries.EraseSwap(GetRenderEntryIndex(world, index));
         world->m_Components.Free(index, true);
-        delete component;
+        component->~ModelComponent();
     }
 
     dmGameObject::CreateResult CompModelDestroy(const dmGameObject::ComponentDestroyParams& params)
