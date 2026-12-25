@@ -72,7 +72,6 @@ namespace dmInput
         context->m_GamepadIndices.SetCapacity(16);
         context->m_UnmappedGamepads.SetCapacity(7, 16);
         context->m_HidContext = params.m_HidContext;
-        context->m_PendingInput = 0;
         context->m_RepeatDelay = params.m_RepeatDelay;
         context->m_RepeatInterval = params.m_RepeatInterval;
         context->m_PressedThreshold = 0.9f;
@@ -707,6 +706,7 @@ namespace dmInput
                 binding->m_TextBinding->m_Triggers.SetSize(0);
             }
             binding->m_TextBinding->m_Triggers.SetCapacity(text_count);
+            binding->m_TextBinding->m_HasTextTrigger = false;
             for (uint32_t i = 0; i < text_count; ++i)
             {
                 const dmInputDDF::TextTrigger& ddf_trigger = ddf->m_TextTrigger[i];
@@ -714,6 +714,7 @@ namespace dmInput
                 trigger.m_ActionId = dmHashString64(ddf_trigger.m_Action);
                 trigger.m_Input = ddf_trigger.m_Input;
                 binding->m_TextBinding->m_Triggers.Push(trigger);
+                binding->m_TextBinding->m_HasTextTrigger |= trigger.m_Input == dmInputDDF::TEXT;
                 binding->m_Actions.Put(trigger.m_ActionId, action);
             }
             binding->m_Actions.Put(0, action);
@@ -1014,35 +1015,6 @@ namespace dmInput
         }
     }
 
-    void SetPendingInput(HContext context, const InputProvider* provider)
-    {
-        context->m_PendingInput = provider;
-    }
-
-    bool HasPendingInput(HContext context)
-    {
-        return context->m_PendingInput != 0;
-    }
-
-    bool HasTextTrigger(HBinding binding, dmInputDDF::Text input)
-    {
-        if (!binding->m_TextBinding)
-        {
-            return false;
-        }
-
-        const dmArray<TextTrigger>& triggers = binding->m_TextBinding->m_Triggers;
-        for (uint32_t i = 0; i < triggers.Size(); ++i)
-        {
-            if (triggers[i].m_Input == input)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     static void SetMousePosition(Action* action, int32_t x, int32_t y, int32_t dx, int32_t dy)
     {
         action->m_X = x;
@@ -1059,34 +1031,47 @@ namespace dmInput
         UpdateBinding(binding, dt, 0);
     }
 
+    dmHID::DevicePackets ReadDevicePackets(HBinding binding)
+    {
+        dmHID::DevicePackets packets = {};
+        KeyboardBinding* keyboard = binding->m_KeyboardBinding;
+        if (keyboard && dmHID::GetKeyboardPacket(keyboard->m_Keyboard, &keyboard->m_Packet))
+        {
+            packets.m_Keyboard = &keyboard->m_Packet;
+        }
+
+        // Preserve the usual native read for marked text bindings, but only
+        // offer the packet to the simulator if literal text is bound.
+        TextBinding* text = binding->m_TextBinding;
+        if (text && dmHID::GetTextPacket(binding->m_Context->m_HidContext, &text->m_TextPacket) && text->m_HasTextTrigger)
+        {
+            packets.m_Text = &text->m_TextPacket;
+        }
+
+        MouseBinding* mouse = binding->m_MouseBinding;
+        if (mouse && dmHID::GetMousePacket(mouse->m_Mouse, &mouse->m_Packet))
+        {
+            packets.m_Mouse = &mouse->m_Packet;
+            packets.m_PreviousMouse = &mouse->m_PreviousPacket;
+        }
+
+        return packets;
+    }
+
     void UpdateBinding(HBinding binding, float dt, const WindowMetrics* window_metrics)
+    {
+        UpdateBinding(binding, dt, window_metrics, ReadDevicePackets(binding));
+    }
+
+    void UpdateBinding(HBinding binding, float dt, const WindowMetrics* window_metrics, const dmHID::DevicePackets& packets)
     {
         DM_PROFILE(__FUNCTION__);
         binding->m_Actions.Iterate<void>(ClearAction, 0x0);
 
         dmHID::HContext hid_context = binding->m_Context->m_HidContext;
-
-        // Read each bound device exactly once, after extensions have updated HID.
-        // GetTextPacket also consumes native characters, so only read it when bound.
         KeyboardBinding* keyboard_binding = binding->m_KeyboardBinding;
         TextBinding* text_binding = binding->m_TextBinding;
         MouseBinding* mouse_binding = binding->m_MouseBinding;
-        BindingPackets packets = {};
-        if (keyboard_binding && dmHID::GetKeyboardPacket(keyboard_binding->m_Keyboard, &keyboard_binding->m_Packet))
-        {
-            packets.m_Keyboard = &keyboard_binding->m_Packet;
-        }
-
-        if (text_binding && dmHID::GetTextPacket(hid_context, &text_binding->m_TextPacket))
-        {
-            packets.m_Text = &text_binding->m_TextPacket;
-        }
-
-        dmHID::MousePacket mouse_packet;
-        bool has_mouse = mouse_binding && dmHID::GetMousePacket(mouse_binding->m_Mouse, &mouse_packet);
-        const InputProvider* provider = binding->m_Context->m_PendingInput;
-        bool applied = provider && provider->m_Apply(provider->m_UserData, binding, packets);
-
         if (packets.m_Keyboard)
         {
             dmHID::KeyboardPacket* packet = packets.m_Keyboard;
@@ -1161,21 +1146,13 @@ namespace dmInput
                 }
             }
         }
-        if (has_mouse)
-        {
-            dmHID::MousePacket* packet = &mouse_packet;
-            dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
-            MouseClick& click = packets.m_Click;
-            // Deliver the physical release before starting a click on the same button.
-            // Skipping OnApplied leaves the click queued for the next update.
-            if (click.m_Phase == MouseClick::PRESS &&
-                (dmHID::GetMouseButton(packet, click.m_Button) || dmHID::GetMouseButton(prev_packet, click.m_Button)))
-            {
-                click.m_Phase = MouseClick::NONE;
-                applied = false;
-            }
 
-            bool has_click = click.m_Phase != MouseClick::NONE;
+        if (packets.m_Mouse)
+        {
+            dmHID::MousePacket* packet = packets.m_Mouse;
+            dmHID::MousePacket* prev_packet = packets.m_PreviousMouse;
+            const dmHID::MouseClick& click = packets.m_Click;
+            bool has_click = click.m_Phase != dmHID::MouseClick::NONE;
             int32_t physical_dx = packet->m_PositionX - prev_packet->m_PositionX;
             int32_t physical_dy = packet->m_PositionY - prev_packet->m_PositionY;
             // A click releases where it pressed, even if the physical mouse moved.
@@ -1183,8 +1160,8 @@ namespace dmInput
             int32_t move_y = has_click ? click.m_Y : packet->m_PositionY;
             int32_t last_x = has_click ? mouse_binding->m_LastMoveX : mouse_binding->m_LastPhysicalMoveX;
             int32_t last_y = has_click ? mouse_binding->m_LastMoveY : mouse_binding->m_LastPhysicalMoveY;
-            int32_t move_dx = click.m_Phase == MouseClick::RELEASE ? 0 : move_x - last_x;
-            int32_t move_dy = click.m_Phase == MouseClick::RELEASE ? 0 : move_y - last_y;
+            int32_t move_dx = click.m_Phase == dmHID::MouseClick::RELEASE ? 0 : move_x - last_x;
+            int32_t move_dy = click.m_Phase == dmHID::MouseClick::RELEASE ? 0 : move_y - last_y;
             const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
             for (uint32_t i = 0; i < triggers.Size();)
             {
@@ -1221,7 +1198,7 @@ namespace dmInput
                 // A physical drag keeps its coordinates even when another button
                 // bound to this action is being clicked by automation.
                 Action* action = binding->m_Actions.Get(action_id);
-                if (physical || (click_button && click.m_Phase == MouseClick::PRESS))
+                if (physical || (click_button && click.m_Phase == dmHID::MouseClick::PRESS))
                 {
                     action->m_Source = source;
                     action->m_Value = 1.0f;
@@ -1492,10 +1469,6 @@ namespace dmInput
             binding->m_AccelerationBinding->m_Action.m_AccelerationSet = 0;
         }
         CollectInputActions(binding, window_metrics);
-        if (applied)
-        {
-            provider->m_OnApplied(provider->m_UserData, binding);
-        }
     }
 
     const Action* GetAction(HBinding binding, dmhash_t action_id)

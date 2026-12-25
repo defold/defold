@@ -357,9 +357,9 @@ TEST_F(InputTest, Keyboard)
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
 
-static bool ApplyMouseInput(void* user_data, dmInput::HBinding binding, dmInput::BindingPackets& packets)
+static void SimulateClick(void* user_data, dmHID::DevicePackets& packets)
 {
-    packets.m_Click.m_Phase = dmInput::MouseClick::PRESS;
+    packets.m_Click.m_Phase = dmHID::MouseClick::PRESS;
     packets.m_Click.m_Button = dmHID::MOUSE_BUTTON_LEFT;
     packets.m_Click.m_X = 17;
     packets.m_Click.m_Y = 32;
@@ -369,13 +369,6 @@ static bool ApplyMouseInput(void* user_data, dmInput::HBinding binding, dmInput:
     EXPECT_EQ(40, raw.m_PositionX);
     EXPECT_EQ(50, raw.m_PositionY);
     EXPECT_FALSE(dmHID::GetMouseButton(&raw, dmHID::MOUSE_BUTTON_LEFT));
-    return true;
-}
-
-static void MouseInputApplied(void* user_data, dmInput::HBinding binding)
-{
-    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_CLICK")));
-    dmInput::SetPendingInput(binding->m_Context, 0);
 }
 
 // An injected left click must leave raw HID and simultaneous right-button and wheel actions at the native position.
@@ -405,9 +398,12 @@ TEST_F(InputTest, BindingPacketIsolation)
     dmHID::SetMouseWheel(mouse, 1);
     dmHID::Update(m_HidContext);
 
-    dmInput::InputProvider provider = { mouse, ApplyMouseInput, MouseInputApplied };
-    dmInput::SetPendingInput(m_Context, &provider);
-    dmInput::UpdateBinding(binding, m_DT);
+    dmHID::SetSimulator(m_HidContext, SimulateClick, mouse);
+    dmHID::DevicePackets packets = dmInput::ReadDevicePackets(binding);
+    dmHID::ApplySimulation(m_HidContext, packets);
+    dmInput::UpdateBinding(binding, m_DT, 0, packets);
+    dmHID::SetSimulator(m_HidContext, 0, 0);
+    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_CLICK")));
     const dmInput::Action* click = dmInput::GetAction(binding, dmHashString64("MOUSE_CLICK"));
     const dmInput::Action* right = dmInput::GetAction(binding, dmHashString64("MOUSE_RIGHT"));
     const dmInput::Action* wheel = dmInput::GetAction(binding, dmHashString64("WHEEL"));

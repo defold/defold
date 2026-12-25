@@ -72,6 +72,41 @@ TEST_F(HIDTest, Connectedness)
     ASSERT_TRUE(dmHID::IsTouchDeviceConnected(m_TouchDevice));
 }
 
+static void SimulateKey(void* user_data, dmHID::DevicePackets& packets)
+{
+    ++*(uint32_t*)user_data;
+    dmHID::SetPacketKey(packets.m_Keyboard, dmHID::KEY_UP, true);
+}
+
+// Simulate only on the owning context and leave both physical polling and the raw keyboard unchanged.
+TEST_F(HIDTest, Simulation)
+{
+    dmHID::HContext other = dmHID::NewContext(dmHID::NewContextParams());
+    ASSERT_TRUE(dmHID::Init(other));
+    dmHID::Update(m_Context);
+    uint32_t calls = 0;
+    dmHID::SetSimulator(m_Context, SimulateKey, &calls);
+    EXPECT_FALSE(dmHID::Update(m_Context));
+    EXPECT_EQ(0u, calls);
+
+    dmHID::KeyboardPacket keyboard;
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(m_Keyboard, &keyboard));
+    dmHID::DevicePackets packets = {};
+    packets.m_Keyboard = &keyboard;
+    dmHID::ApplySimulation(other, packets);
+    EXPECT_EQ(0u, calls);
+    dmHID::ApplySimulation(m_Context, packets);
+    EXPECT_EQ(1u, calls);
+    EXPECT_TRUE(dmHID::GetKey(&keyboard, dmHID::KEY_UP));
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(m_Keyboard, &keyboard));
+    EXPECT_FALSE(dmHID::GetKey(&keyboard, dmHID::KEY_UP));
+    dmHID::SetSimulator(m_Context, 0, 0);
+    dmHID::ApplySimulation(m_Context, packets);
+    EXPECT_EQ(1u, calls);
+    dmHID::Final(other);
+    dmHID::DeleteContext(other);
+}
+
 TEST_F(HIDTest, Keyboard)
 {
     dmHID::Update(m_Context);
