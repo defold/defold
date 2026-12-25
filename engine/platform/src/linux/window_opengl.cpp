@@ -245,7 +245,7 @@ namespace dmPlatform
         };
         int samples = ConfigAttribute(w, glx, egl, GLX_SAMPLES, EGL_SAMPLES);
         OpenGLFormatScore score = ScoreOpenGLSamples(w->m_Params.m_Samples, samples, pbuffer);
-        for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+        for (size_t i = 0; i < DM_ARRAY_SIZE(channels); ++i)
         {
             int bits = ConfigAttribute(w, glx, egl, channels[i][0], channels[i][1]);
             ScoreOpenGLChannel(score, channels[i][2], bits);

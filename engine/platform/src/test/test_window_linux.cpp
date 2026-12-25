@@ -978,10 +978,10 @@ TEST(LinuxWindow, X11ConstrainedResize)
     dmPlatform::SetWindowSize(w, 465, 310);
     XSync(w->m_Display, False);
     const int requested_widths[] = { 475, 478, 465 };
-    for (int width : requested_widths)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(requested_widths); ++i)
     {
         ASSERT_TRUE(XCheckTypedWindowEvent(manager, parent, ConfigureRequest, &request));
-        EXPECT_EQ(width, request.xconfigurerequest.width);
+        EXPECT_EQ(requested_widths[i], request.xconfigurerequest.width);
     }
 
     XResizeWindow(manager, w->m_Xid, 478, 315);
@@ -2078,9 +2078,9 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
 
     const KeyCode alt_keys[] = { other, level5, mode_switch };
     const int right_alt = dmPlatform::LinuxKeyCode(KEY_RIGHTALT);
-    for (KeyCode code : alt_keys)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(alt_keys); ++i)
     {
-        key.xkey.keycode = code;
+        key.xkey.keycode = alt_keys[i];
         key.type = KeyPress;
         XPutBackEvent(display, &key);
         dmPlatform::PollEvents(w);
@@ -2095,7 +2095,7 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     KeySym keypad[] = { XK_KP_Insert, XK_KP_End, XK_KP_Down, XK_KP_Page_Down, XK_KP_Left, XK_KP_Begin,
                         XK_KP_Right, XK_KP_Home, XK_KP_Up, XK_KP_Page_Up, XK_KP_Delete };
     key.xkey.keycode = level5;
-    for (size_t i = 0; i < sizeof(keypad) / sizeof(keypad[0]); ++i)
+    for (size_t i = 0; i < DM_ARRAY_SIZE(keypad); ++i)
     {
         XChangeKeyboardMapping(display, level5, 1, &keypad[i], 1);
         XSync(display, False);
@@ -2324,7 +2324,7 @@ TEST(LinuxWindow, X11CharactersWithoutInputMethod)
     key.same_screen = True;
     KeySym symbols[] = { XK_eacute, XK_Cyrillic_ya, 0x0101f600, XK_F2, XK_Return };
     unsigned expected[] = { 0xe9, 0x44f, 0x1f600, 0, 0 };
-    for (unsigned i = 0; i < sizeof(symbols) / sizeof(symbols[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(symbols); ++i)
     {
         XChangeKeyboardMapping(display, last, 1, &symbols[i], 1);
         XSync(display, False);
@@ -3080,8 +3080,9 @@ class WaylandSessionTest : public jc_test_base_class
         if (m_Directory[0])
         {
             const char* files[] = { "player-wayland.ini", "player-wayland.ini.session", "reset-size" };
-            for (const char* file : files)
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(files); ++i)
             {
+                const char* file = files[i];
                 char path[128];
                 snprintf(path, sizeof(path), "%s/%s", m_Directory, file);
                 unlink(path);
@@ -3336,8 +3337,9 @@ TEST(LinuxWindow, WaylandFloatingPlacement)
     LinuxWayland wl = {};
     w.m_Wayland = &wl;
     uint32_t constrained[] = { XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_FULLSCREEN, XDG_TOPLEVEL_STATE_MAXIMIZED };
-    for (uint32_t state : constrained)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(constrained); ++i)
     {
+        uint32_t state = constrained[i];
         wl_array states = { sizeof(state), sizeof(state), &state };
         dmPlatform::g_WaylandToplevelListener.configure(&w, 0, 1200, 900, &states);
         EXPECT_FALSE(dmPlatform::NormalPlacementWindow(&w));
@@ -3813,8 +3815,9 @@ TEST(LinuxWindow, WaylandPhysicalKeyCodes)
 
     const uint32_t print_keys[] = { KEY_SYSRQ, KEY_PRINT };
     uint32_t serial = 4;
-    for (uint32_t key : print_keys)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(print_keys); ++i)
     {
+        const uint32_t key = print_keys[i];
         keyboard.key(w, 0, serial++, 0, key, WL_KEYBOARD_KEY_STATE_PRESSED);
         EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_PRINT_SCREEN));
         keyboard.key(w, 0, serial++, 0, key, WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -4304,7 +4307,7 @@ TEST(LinuxWindow, FramebufferPrecisionFallback)
     p.m_Hidden = true;
     p.m_ContextAlphabits = 255;
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
-    for (unsigned i = 0; i < sizeof(apis) / sizeof(apis[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
         p.m_GraphicsApi = apis[i];
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
@@ -4452,9 +4455,9 @@ TEST(LinuxWindow, CloseWithAuxiliaryContextCurrent)
     WindowCreateParams p = Params();
     p.m_Hidden = true;
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
-    for (WindowsGraphicsApi api : apis)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
-        p.m_GraphicsApi = api;
+        p.m_GraphicsApi = apis[i];
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(owner, p));
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, p));
         void* aux = dmPlatform::AcquireAuxContext(owner);
@@ -4497,7 +4500,7 @@ TEST(LinuxWindow, RendererAcceleration)
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
     WindowCreateParams params = Params();
     params.m_Hidden = true;
-    for (unsigned i = 0; i < sizeof(apis) / sizeof(apis[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
         params.m_GraphicsApi = apis[i];
         HWindow hardware = dmPlatform::NewWindow();

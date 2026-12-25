@@ -1133,7 +1133,15 @@ namespace dmPlatform
         }
 
         wl_event_queue* queue = g_WaylandClient.wl_display_create_queue_(display);
-        return queue ? new WaylandInputQueue{ queue, 1, false } : 0;
+        if (!queue)
+        {
+            return 0;
+        }
+
+        WaylandInputQueue* input = new WaylandInputQueue();
+        input->m_Queue = queue;
+        input->m_Windows = 1;
+        return input;
     }
 
     static wl_registry* GetWindowRegistry(HWindow w)

@@ -118,8 +118,9 @@ namespace dmPlatform
             }
         }
 
-        for (const X11Key& key : KEYS)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(KEYS); ++i)
         {
+            const X11Key& key = KEYS[i];
             if (!strncmp(name, key.m_Name, XkbKeyNameLength))
             {
                 return LinuxKeyCode(key.m_Evdev);
@@ -166,8 +167,9 @@ namespace dmPlatform
             return symbol == XK_Meta_L ? PLATFORM_KEY_LALT : PLATFORM_KEY_RALT;
         }
 
-        for (const X11Key& key : KEYS)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(KEYS); ++i)
         {
+            const X11Key& key = KEYS[i];
             if (symbol == key.m_Symbol)
             {
                 return LinuxKeyCode(key.m_Evdev);

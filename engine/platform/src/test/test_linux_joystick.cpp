@@ -495,7 +495,7 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         { ABS_WHEEL, 1, -1 }, { ABS_THROTTLE, 1, -1 }, { ABS_X, 1, -1 }, { ABS_X, 3, -1 }, { ABS_RX, 3, -1 },
         { ABS_X, 1, BTN_TRIGGER }, { ABS_RZ, 1, BTN_GEAR_UP }, { ABS_MISC, 1, BTN_TRIGGER }
     };
-    for (unsigned i = 0; i < sizeof(standalone) / sizeof(standalone[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(standalone); ++i)
     {
         g_StandaloneAxis = standalone[i].first;
         g_StandaloneAxisCount = standalone[i].count;
@@ -587,7 +587,7 @@ TEST_F(LinuxJoystick, DistinguishPointersFromControllers)
         { ABS_X, 2, BTN_TOUCH, INPUT_PROP_DIRECT },
         { ABS_X, 2, BTN_TOOL_FINGER, -1 }
     };
-    for (unsigned i = 0; i < sizeof(nongame) / sizeof(nongame[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(nongame); ++i)
     {
         g_StandaloneAxis = nongame[i].axis;
         g_StandaloneAxisCount = nongame[i].count;
@@ -620,7 +620,7 @@ TEST_F(LinuxJoystick, DistinguishPointersFromControllers)
 // Controllers with one or both hat axes must connect and report directions, including devices without buttons.
 TEST_F(LinuxJoystick, DirectionalHats)
 {
-    const struct
+    const struct HatLayout
     {
         uint16_t axis;
         unsigned count;
@@ -629,8 +629,9 @@ TEST_F(LinuxJoystick, DirectionalHats)
     } layouts[] = {
         { ABS_HAT0X, 2, -1, 2 }, { ABS_HAT0X, 1, BTN_SOUTH, 2 }, { ABS_HAT3Y, 1, -1, 4 }
     };
-    for (const auto& layout : layouts)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(layouts); ++i)
     {
+        const HatLayout& layout = layouts[i];
         g_StandaloneAxis = layout.axis;
         g_StandaloneAxisCount = layout.count;
         g_StandaloneButton = layout.button;

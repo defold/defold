@@ -69,8 +69,9 @@ namespace dmPlatform
 
     void WaylandDestroyFrame(LinuxWayland* wl)
     {
-        for (LinuxWayland::FramePart& part : wl->m_FrameParts)
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(wl->m_FrameParts); ++i)
         {
+            LinuxWayland::FramePart& part = wl->m_FrameParts[i];
             if (part.m_Surface)
             {
                 if (wl->m_PointerSurface == part.m_Surface)
