@@ -2822,6 +2822,49 @@ TEST(LinuxWindow, CloseRequestCanReopenOrDelete)
     EXPECT_FALSE(action.m_Window);
 }
 
+static void DeleteDuringGraphicsClose(void* data)
+{
+    HWindow* window = (HWindow*)data;
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    EXPECT_EQ(WINDOW_RESULT_WINDOW_ALREADY_OPENED, WindowOpen(*window, &p));
+    int fd = (*window)->m_Display ? ConnectionNumber((*window)->m_Display) : g_WaylandClient.wl_display_get_fd_((*window)->m_WlDisplay);
+    WindowDelete(*window);
+    *window = 0;
+    EXPECT_NE(-1, fcntl(fd, F_GETFD));
+}
+
+// Graphics completions may delete a closing handle. Native teardown must finish exactly once before disconnecting.
+TEST(LinuxWindow, DeleteWhileClosingGraphics)
+{
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    for (int deleting = 0; deleting <= 1; ++deleting)
+    {
+        HWindow window = WindowNew();
+        ASSERT_TRUE(window);
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &p));
+        int fd = window->m_Display ? ConnectionNumber(window->m_Display) : g_WaylandClient.wl_display_get_fd_(window->m_WlDisplay);
+        dmPlatform::WindowWillCloseCallback callback;
+        callback.m_Callback = DeleteDuringGraphicsClose;
+        callback.m_UserData = &window;
+        dmPlatform::SetWindowWillCloseCallback(window, callback);
+        if (deleting)
+        {
+            WindowDelete(window);
+        }
+        else
+        {
+            WindowClose(window);
+        }
+
+        EXPECT_FALSE(window);
+        EXPECT_EQ(-1, fcntl(fd, F_GETFD));
+    }
+}
+
 struct WaylandOpenClose
 {
     HWindow  m_Window;

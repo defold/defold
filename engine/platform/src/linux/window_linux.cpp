@@ -75,7 +75,10 @@ namespace dmPlatform
             return;
         }
 
+        // This call owns the final unlink even if a graphics completion also requests deletion.
+        ++w->m_DispatchDepth;
         CloseWindow(w);
+        --w->m_DispatchDepth;
         HWindow* link = &g_Windows;
         while (*link && *link != w)
         {
@@ -186,7 +189,7 @@ namespace dmPlatform
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;
         }
 
-        if (w->m_Open)
+        if (w->m_Open || w->m_Closing)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;
         }
@@ -248,6 +251,9 @@ namespace dmPlatform
             return;
         }
 
+        // The graphics close hook can run user callbacks while it drains outstanding work.
+        ++w->m_DispatchDepth;
+        w->m_Closing = true;
         w->m_Open = false;
         w->m_RequestingClose = false;
         w->m_WillCloseCallback.Run();
@@ -260,6 +266,8 @@ namespace dmPlatform
         w->m_MouseX = w->m_MouseY = 0;
         memset(w->m_Keys, 0, sizeof(w->m_Keys));
         memset(w->m_Buttons, 0, sizeof(w->m_Buttons));
+        w->m_Closing = false;
+        LinuxEndWindowDispatch(w);
     }
 
     void PollEvents(HWindow w)
