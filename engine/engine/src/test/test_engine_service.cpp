@@ -24,7 +24,7 @@
 #include <dlib/time.h>
 #include <test/http_service_test.h>
 #include "platform_service.h"
-#include "input_service.h"
+#include "hid_service.h"
 #include <dlib/math.h>
 #include <dlib/testutil.h>
 #include <dlib/webserver.h>
@@ -757,7 +757,7 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
 
     void ExpectNoInputService()
     {
-        ASSERT_EQ((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmInputService::CONTEXT_NAME));
+        ASSERT_EQ((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmHIDService::CONTEXT_NAME));
         Fetch("GET", "/openapi.json");
         ASSERT_EQ(200, m_Status);
         ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/input/"));
@@ -943,7 +943,7 @@ class InputServiceTest : public EngineServiceRuntimeTest
     {
         EngineServiceRuntimeTest::SetUp();
         ASSERT_TRUE(InitProject());
-        ASSERT_NE((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmInputService::CONTEXT_NAME));
+        ASSERT_NE((void*)0, ContextRegistryGet(m_Engine->m_ContextRegistry, dmHIDService::CONTEXT_NAME));
         Step();
         ReadInstance(m_Instance, sizeof(m_Instance));
         m_RequestInstance = m_Instance;
@@ -953,8 +953,8 @@ class InputServiceTest : public EngineServiceRuntimeTest
     void UseTestClock()
     {
         g_InputTime = 1000000;
-        dmInputService::Unregister(m_Engine->m_ContextRegistry);
-        ASSERT_TRUE(dmInputService::Register(m_Engine->m_ContextRegistry, InputTime));
+        dmHIDService::Unregister(m_Engine->m_ContextRegistry);
+        ASSERT_TRUE(dmHIDService::Register(m_Engine->m_ContextRegistry, InputTime));
     }
 
     void Step()
@@ -1096,7 +1096,7 @@ TEST_F(InputServiceTest, PendingInputLifetime)
     ExpectLua("input_events", "K+K-");
     Fetch("POST", "/input/key", INPUT_HOLD);
     EXPECT_TRUE(dmInput::HasPendingInput(input));
-    dmInputService::Unregister(m_Engine->m_ContextRegistry);
+    dmHIDService::Unregister(m_Engine->m_ContextRegistry);
     EXPECT_FALSE(dmInput::HasPendingInput(input));
     Step();
     ExpectNoInputService();
@@ -1637,7 +1637,7 @@ TEST_F(InputServiceTest, MouseButtonsAndTeardown)
     ExpectLua("click_point", "959,0");
     // Neither click has delivered the physical move from (0, 0) to (40, 50).
     ExpectLua("mouse_moves", "959,-639;");
-    dmInputService::Unregister(m_Engine->m_ContextRegistry);
+    dmHIDService::Unregister(m_Engine->m_ContextRegistry);
     ExpectNoInputService();
     dmHID::MousePacket packet;
     ASSERT_TRUE(dmHID::GetMousePacket(mouse, &packet));

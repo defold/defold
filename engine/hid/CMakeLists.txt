@@ -110,6 +110,13 @@ if(HID_PRIVATE_SRC_DIR)
 endif()
 
 
+# The debug and headless engines register this extension. The executable
+# selects the HID backend and supplies the engine frame counter.
+defold_add_library(hid_service STATIC
+    "${HID_SRC_DIR}/service/hid_service.cpp"
+    "${HID_SRC_DIR}/service/hid_service_extension.cpp")
+defold_target_link_libraries(hid_service "${TARGET_PLATFORM}" SCOPE PUBLIC input platform_service extension resource)
+
 # ===================== Tests =====================
 
 if(BUILD_TESTS)
@@ -239,7 +246,7 @@ endif()
 # ===================== Install =====================
 
 # Install static libraries to lib/<target-platform>
-defold_install_targets(TARGETS hid hid_null
+defold_install_targets(TARGETS hid hid_null hid_service
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
         LIBRARY DESTINATION lib/${TARGET_PLATFORM}
         RUNTIME DESTINATION bin/${TARGET_PLATFORM}

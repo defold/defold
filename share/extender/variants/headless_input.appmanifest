@@ -4,7 +4,7 @@ platforms:
         context:
             defines: ["DM_HEADLESS"]
             # Keep the platform and input services with the null window and HID backends.
-            symbols: ["EnginePlatform", "EngineStateService", "InputService"]
+            symbols: ["EnginePlatform", "EngineStateService", "HIDService"]
             libs: ["sound_null","graphics_null","hid_null","platform_null"]
             excludeLibs: ["record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
             excludeSymbols: ["ScriptRecord", "EngineRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService"]

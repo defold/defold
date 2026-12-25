@@ -12,12 +12,12 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "input_service.h"
+#include "hid_service.h"
 #include <dlib/time.h>
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 
-namespace dmInputService
+namespace dmHIDService
 {
     static void OnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
     {
@@ -58,9 +58,9 @@ namespace dmInputService
 
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
-    dmExtension::SetEventFn(extension, dmInputService::OnEvent);
-    dmExtension::SetAppFinalizeFn(extension, dmInputService::AppFinalize);
+    dmExtension::SetEventFn(extension, dmHIDService::OnEvent);
+    dmExtension::SetAppFinalizeFn(extension, dmHIDService::AppFinalize);
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(InputService, RegisterExtension, 0)
+DM_DECLARE_EXTENSION(HIDService, RegisterExtension, 0)

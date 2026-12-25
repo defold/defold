@@ -12,10 +12,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_INPUT_SERVICE_OPENAPI_H
-#define DM_INPUT_SERVICE_OPENAPI_H
+#ifndef DM_HID_SERVICE_OPENAPI_H
+#define DM_HID_SERVICE_OPENAPI_H
 
-namespace dmInputService
+namespace dmHIDService
 {
     static const char INPUT_OPENAPI[] = R"json(
 {

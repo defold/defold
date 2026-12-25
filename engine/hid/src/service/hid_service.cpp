@@ -12,9 +12,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "input_service.h"
-#include "input_service_openapi.h"
-#include "input.h"
+#include "hid_service.h"
+#include "hid_service_openapi.h"
+#include <input/input.h>
 #include <dlib/dstrings.h>
 #include <dlib/json.hpp>
 #include <dlib/log.h>
@@ -26,7 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-namespace dmInputService
+namespace dmHIDService
 {
     static const uint32_t MAX_PENDING = 32;
     static const uint32_t MAX_HISTORY = 128;
