@@ -643,8 +643,8 @@ def writeBobArchive = { File outputFile, Collection<File> dependencyJars, Map<St
             addZipEntries(dependencyJar, true)
         }
         if (light) {
-            // Bob needs the unedited controller profiles when compiling custom databases.
-            addFile('builtins/input/gamecontrollerdb.txt', controllerReference)
+            // The engine stages builtins on disk. Keep Bob Light's reference outside the project mount.
+            addFile('com/dynamo/bob/pipeline/gamecontrollerdb.txt', controllerReference)
         } else {
             addZipEntries(bobArtifacts.builtinsZip, false)
         }
@@ -771,6 +771,9 @@ def writeBobArchive = { File outputFile, Collection<File> dependencyJars, Map<St
                     throw new GradleException("Unsupported host platform: ${hostPlatform}")
                 }
                 new ZipFile(outputFile).withCloseable { zipFile ->
+                    if (zipFile.getEntry('builtins/input/gamecontrollerdb.txt') != null) {
+                        throw new GradleException("bob-light.jar would mount a second copy of the engine controller database")
+                    }
                     if (zipFile.getEntry(hostFontcPath) == null) {
                         throw new GradleException("bob-light.jar is missing the host font compiler library: ${hostFontcPath}")
                     }

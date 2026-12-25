@@ -16,6 +16,7 @@ package com.dynamo.bob.pipeline;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -607,9 +608,15 @@ public final class GamepadConverter {
         final Map<String, WindowsProfile> profiles;
         final byte[] digest;
 
+        private static InputStream openReference() {
+            // Bob Light compiles the builtins themselves. Full Bob already bundles the public database.
+            InputStream reference = GamepadConverter.class.getResourceAsStream("gamecontrollerdb.txt");
+            return reference != null ? reference : GamepadConverter.class.getResourceAsStream("/builtins/input/gamecontrollerdb.txt");
+        }
+
         private WindowsDatabase() {
             Map<String, WindowsProfile> result = new HashMap<>();
-            try (var stream = GamepadConverter.class.getResourceAsStream("/builtins/input/gamecontrollerdb.txt")) {
+            try (var stream = openReference()) {
                 if (stream == null) {
                     throw new IllegalStateException("Missing built-in controller database");
                 }
