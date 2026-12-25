@@ -21,6 +21,7 @@
 #include "../linux/window_linux.h"
 #include <linux/input.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/inotify.h>
@@ -40,6 +41,17 @@ static unsigned g_StandaloneAxisCount;
 static int g_StandaloneButton = -1;
 static unsigned g_ButtonCount;
 static int g_Property = -1;
+
+enum DiscoveryFailure
+{
+    FAIL_NONE,
+    FAIL_SCAN,
+    FAIL_OPEN,
+    FAIL_ID,
+};
+
+static DiscoveryFailure g_DiscoveryFailure;
+static unsigned g_Scans;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
 // hotplug notification, nonblocking event reads and removal use kernel objects.
@@ -66,6 +78,13 @@ extern "C"
     {
         if (!strcmp(path, "/dev/input/event5"))
         {
+            if (g_DiscoveryFailure == FAIL_OPEN)
+            {
+                g_DiscoveryFailure = FAIL_NONE;
+                errno = EBUSY;
+                return -1;
+            }
+
             return g_DeviceFd = __real_open(g_Fifo, flags);
         }
 
@@ -90,7 +109,20 @@ extern "C"
     int __real_scandir(const char*, dirent***, int (*)(const dirent*), int (*)(const dirent**, const dirent**));
     int __wrap_scandir(const char* path, dirent*** entries, int (*filter)(const dirent*), int (*compare)(const dirent**, const dirent**))
     {
-        return __real_scandir(!strcmp(path, "/dev/input") ? g_Directory : path, entries, filter, compare);
+        if (!strcmp(path, "/dev/input"))
+        {
+            ++g_Scans;
+            if (g_DiscoveryFailure == FAIL_SCAN)
+            {
+                g_DiscoveryFailure = FAIL_NONE;
+                errno = EINTR;
+                return -1;
+            }
+
+            path = g_Directory;
+        }
+
+        return __real_scandir(path, entries, filter, compare);
     }
 
     int __real_ioctl(int, unsigned long, ...);
@@ -160,6 +192,13 @@ extern "C"
             }
             case _IOC_NR(EVIOCGID):
             {
+                if (g_DiscoveryFailure == FAIL_ID)
+                {
+                    g_DiscoveryFailure = FAIL_NONE;
+                    errno = EAGAIN;
+                    return -1;
+                }
+
                 *(input_id*)value = g_DeviceId;
                 break;
             }
@@ -212,6 +251,8 @@ class LinuxJoystick : public jc_test_base_class
         ASSERT_NE((char*)0, mkdtemp(g_Directory));
         snprintf(g_Fifo, sizeof(g_Fifo), "%s/event5", g_Directory);
         g_DeviceFd = -1;
+        g_DiscoveryFailure = FAIL_NONE;
+        g_Scans = 0;
         g_DeviceId = { BUS_USB, 0x045e, 0x028e, 0x0114 };
         g_Connected = g_Disconnected = 0;
         g_HatOnly = false;
@@ -229,6 +270,33 @@ class LinuxJoystick : public jc_test_base_class
     }
 
 };
+
+// A transient discovery failure must recover without a new filesystem event and then stop scanning.
+TEST_F(LinuxJoystick, RetryDiscoveryWithActiveWatch)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    const DiscoveryFailure failures[] = { FAIL_SCAN, FAIL_OPEN, FAIL_ID };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(failures); ++i)
+    {
+        dmPlatform::SetGamepadEventCallback(0, Event, 0);
+        g_DiscoveryFailure = failures[i];
+        g_Scans = 0;
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(FAIL_NONE, g_DiscoveryFailure);
+        ASSERT_EQ(i, g_Connected);
+        ASSERT_EQ(1u, g_Scans);
+
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(i + 1, g_Connected);
+        EXPECT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        EXPECT_EQ(2u, g_Scans);
+        dmPlatform::LinuxCloseJoysticks();
+    }
+
+    close(writer);
+}
 
 // Raw queries discover already connected sticks before the first poll. Subsequent hotplugs report their own controls.
 TEST_F(LinuxJoystick, HotplugAndResync)

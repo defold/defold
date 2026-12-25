@@ -48,12 +48,30 @@ namespace dmPlatform
         int                         m_Watch;
         uint64_t                    m_Retry;
         bool                        m_Polling;
+        bool                        m_Rescan;
         HWindow                     m_CallbackWindow;
         FWindowGamepadEventCallback m_Callback;
         void*                       m_UserData;
     };
 
     static JoystickContext g_Joysticks;
+
+    static bool DiscoveryFailed(int result)
+    {
+        if (result >= 0)
+        {
+            return false;
+        }
+
+        // A transient failure need not generate another inotify event. Permission
+        // changes, on the other hand, are already covered by IN_ATTRIB.
+        if (errno == EINTR || errno == EAGAIN || errno == EBUSY || errno == EMFILE || errno == ENFILE || errno == ENOMEM)
+        {
+            g_Joysticks.m_Rescan = true;
+        }
+
+        return true;
+    }
 
     static bool Bit(const uint8_t* bits, unsigned code)
     {
@@ -261,7 +279,7 @@ namespace dmPlatform
         char path[280];
         snprintf(path, sizeof(path), "/dev/input/%s", node);
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0)
+        if (DiscoveryFailed(fd))
         {
             return;
         }
@@ -269,10 +287,10 @@ namespace dmPlatform
         uint8_t keys[(KEY_CNT + 7) / 8] = {}, absolute[(ABS_CNT + 7) / 8] = {};
         input_id id;
         uint8_t events[(EV_CNT + 7) / 8] = {};
-        if (ioctl(fd, EVIOCGBIT(0, sizeof(events)), events) < 0 || !Bit(events, EV_ABS) ||
-            (Bit(events, EV_KEY) && ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) ||
-            ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absolute)), absolute) < 0 ||
-            ioctl(fd, EVIOCGID, &id) < 0 || ShouldIgnoreJoystick(id.vendor, id.product) ||
+        if (DiscoveryFailed(ioctl(fd, EVIOCGBIT(0, sizeof(events)), events)) || !Bit(events, EV_ABS) ||
+            (Bit(events, EV_KEY) && DiscoveryFailed(ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys))) ||
+            DiscoveryFailed(ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absolute)), absolute)) ||
+            DiscoveryFailed(ioctl(fd, EVIOCGID, &id)) || ShouldIgnoreJoystick(id.vendor, id.product) ||
             !HasJoystickControls(fd, absolute, keys, Bit(events, EV_KEY)))
         {
             close(fd);
@@ -301,6 +319,11 @@ namespace dmPlatform
     {
         dirent** paths = 0;
         int count = scandir("/dev/input", &paths, 0, alphasort);
+        if (DiscoveryFailed(count))
+        {
+            return;
+        }
+
         for (int i = 0; i < count; ++i)
         {
             Discover(paths[i]->d_name);
@@ -359,20 +382,26 @@ namespace dmPlatform
         }
 
         g_Joysticks.m_Polling = true;
-        if (g_Joysticks.m_Watch < 0)
+        if (g_Joysticks.m_Watch < 0 || g_Joysticks.m_Rescan)
         {
             uint64_t now = dmTime::GetMonotonicTime();
             if (now >= g_Joysticks.m_Retry)
             {
-                g_Joysticks.m_Retry = now + 1000000;
-                g_Joysticks.m_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-                if (g_Joysticks.m_Watch >= 0 && inotify_add_watch(g_Joysticks.m_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
+                if (g_Joysticks.m_Watch < 0)
                 {
-                    close(g_Joysticks.m_Watch);
-                    g_Joysticks.m_Watch = -1;
+                    g_Joysticks.m_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+                    if (g_Joysticks.m_Watch >= 0 && inotify_add_watch(g_Joysticks.m_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
+                    {
+                        close(g_Joysticks.m_Watch);
+                        g_Joysticks.m_Watch = -1;
+                    }
                 }
 
+                // Retry a missed device on the next poll, then back off if it remains unavailable.
+                const bool retrying = g_Joysticks.m_Rescan;
+                g_Joysticks.m_Rescan = false;
                 Scan();
+                g_Joysticks.m_Retry = g_Joysticks.m_Watch < 0 || (retrying && g_Joysticks.m_Rescan) ? now + 1000000 : 0;
             }
         }
 
@@ -437,6 +466,7 @@ namespace dmPlatform
 
         g_Joysticks.m_Watch = -1;
         g_Joysticks.m_Retry = 0;
+        g_Joysticks.m_Rescan = false;
     }
 
     void SetGamepadEventCallback(HWindow window, FWindowGamepadEventCallback cb, void* data)
