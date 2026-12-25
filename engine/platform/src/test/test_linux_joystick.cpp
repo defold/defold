@@ -643,6 +643,16 @@ TEST_F(LinuxJoystick, HidLegacyHatWithFullButtonArray)
     dmHID::Update(context);
     EXPECT_EQ(1U, g_DeviceReads);
 
+    // A mapping lookup must use the same sample without advancing the evdev queue.
+    char name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+    dmHID::GamepadGuid guid;
+    dmHID::GetGamepadDeviceName(context, gamepad, name);
+    EXPECT_STREQ("Fixture", name);
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(context, gamepad, &guid));
+    EXPECT_EQ(g_DeviceId.vendor, guid.m_Vendor);
+    EXPECT_EQ(g_DeviceId.product, guid.m_Product);
+    EXPECT_EQ(1U, g_DeviceReads);
+
     close(writer);
     dmHID::Update(context);
     EXPECT_FALSE(dmHID::IsGamepadConnected(gamepad));

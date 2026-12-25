@@ -76,15 +76,14 @@ namespace dmHID
         }
     }
 
-    const char* GetPlatformGamepadName(HContext context, PlatformGamepadDevice* device)
+    const char* GetPlatformGamepadName(HContext, PlatformGamepadDevice* device)
     {
-        return dmPlatform::GetJoystickDeviceName(context->m_Window, device->m_Id);
+        return dmPlatform::GetLinuxJoystickPacket(device->m_Id).m_Name;
     }
 
-    bool GetPlatformGamepadGuid(HContext context, PlatformGamepadDevice* device, GamepadGuid* guid)
+    bool GetPlatformGamepadGuid(HContext, PlatformGamepadDevice* device, GamepadGuid* guid)
     {
-        const char* value = dmPlatform::GetJoystickDeviceGuid(context->m_Window, device->m_Id);
-        return value && ParseGamepadGuid(value, guid);
+        return ParseGamepadGuid(dmPlatform::GetLinuxJoystickPacket(device->m_Id).m_Guid, guid);
     }
 
     uint32_t GetPlatformGamepadMappingSupport(HContext, PlatformGamepadDevice*)

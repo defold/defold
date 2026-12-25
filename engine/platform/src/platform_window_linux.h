@@ -22,9 +22,11 @@
 
 namespace dmPlatform
 {
-    // These arrays belong to the device and are valid until the next poll or joystick query.
+    // The device owns the strings and arrays until the next poll or raw joystick query.
     struct LinuxJoystickPacket
     {
+        const char*    m_Name;
+        const char*    m_Guid;
         const float*   m_Axes;
         const uint8_t* m_Hats;
         const uint8_t* m_Buttons;

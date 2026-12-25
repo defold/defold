@@ -538,9 +538,18 @@ namespace dmPlatform
             return {};
         }
 
-        const EvdevPacket& packet = g_Joysticks.m_Devices[index]->m_Packet;
-        return { packet.m_Axes, packet.m_Hats, packet.m_Buttons,
-                 packet.m_AxisCount, packet.m_HatCount, packet.m_ButtonCount + 4U * packet.m_HatCount };
+        const Device* device = g_Joysticks.m_Devices[index];
+        const EvdevPacket& packet = device->m_Packet;
+        LinuxJoystickPacket sample;
+        sample.m_Name = device->m_Name;
+        sample.m_Guid = device->m_Guid;
+        sample.m_Axes = packet.m_Axes;
+        sample.m_Hats = packet.m_Hats;
+        sample.m_Buttons = packet.m_Buttons;
+        sample.m_AxisCount = packet.m_AxisCount;
+        sample.m_HatCount = packet.m_HatCount;
+        sample.m_ButtonCount = packet.m_ButtonCount + 4U * packet.m_HatCount;
+        return sample;
     }
 
     static Device* GetDevice(unsigned i)
