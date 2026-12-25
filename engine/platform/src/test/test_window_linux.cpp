@@ -3152,6 +3152,28 @@ static int CountClose(void* data)
     return 0;
 }
 
+// A narrow Wayland title bar must only accept close clicks when the fallback frame draws the button.
+TEST(LinuxWindow, WaylandCloseButtonRequiresSpace)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    unsigned closes = 0;
+    w.m_Wayland = &wl;
+    w.m_Open = true;
+    w.m_Params.m_CloseCallback = CountClose;
+    w.m_Params.m_CloseCallbackUserData = &closes;
+    wl.m_PointerSurface = wl.m_FrameParts[0].m_Surface = (wl_surface*)&wl;
+    wl.m_FramePointerX = 13;
+    wl.m_FramePointerY = 13;
+    // The 26-pixel button just fits at a content width of 18 with two 4-pixel borders.
+    wl.m_FrameWidth = 17;
+    dmPlatform::WaylandFrameButton(&w, 0, BTN_LEFT);
+    EXPECT_EQ(0u, closes);
+    wl.m_FrameWidth = 18;
+    dmPlatform::WaylandFrameButton(&w, 0, BTN_LEFT);
+    EXPECT_EQ(1u, closes);
+}
+
 static int g_FrameAllocationError;
 extern "C" int __real_posix_fallocate(int, off_t, off_t);
 extern "C" int __wrap_posix_fallocate(int fd, off_t offset, off_t length)

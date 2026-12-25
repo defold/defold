@@ -105,6 +105,11 @@ namespace dmPlatform
 
     static const wl_buffer_listener g_BufferListener = { BufferReleased };
 
+    static bool HasCloseButton(int title_width)
+    {
+        return title_width >= TITLE_HEIGHT;
+    }
+
     static wl_shm_pool* FramePixels(wl_shm* shm, int size, int title_width)
     {
         FILE* file = tmpfile();
@@ -129,7 +134,7 @@ namespace dmPlatform
             {
                 memset(pixels, 0x44, size);
                 // Draw a close control in the right-hand end of the title bar.
-                if (title_width >= TITLE_HEIGHT)
+                if (HasCloseButton(title_width))
                 {
                     uint32_t* row = (uint32_t*)pixels + 8 * title_width + title_width - 18;
                     for (int i = 0; i < 10; ++i, row += title_width)
@@ -293,8 +298,9 @@ namespace dmPlatform
         }
 
         xdg_toplevel_resize_edge edge = ResizeEdge(wl, part);
+        const int title_width = wl->m_FrameWidth + 2 * BORDER;
         if (button == BTN_LEFT && edge == XDG_TOPLEVEL_RESIZE_EDGE_NONE &&
-            wl->m_FramePointerX >= wl->m_FrameWidth + 2 * BORDER - TITLE_HEIGHT)
+            HasCloseButton(title_width) && wl->m_FramePointerX >= title_width - TITLE_HEIGHT)
         {
             WaylandRequestClose(w);
         }
