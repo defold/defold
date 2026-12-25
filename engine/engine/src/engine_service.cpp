@@ -30,6 +30,7 @@
 #include <resource/resource.h>
 #include <resource/resource_ddf.h>
 #include <gameobject/gameobject.h>
+#include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/extension/extension.hpp>
 #include "engine.h"
 #include "engine_service.h"
@@ -289,16 +290,15 @@ namespace dmEngineService
             EngineService* service = (EngineService*) user_data;
             char instance[sizeof(service->m_InstanceId) + 2]; // ID plus JSON quotes.
             char frame[11]; // UINT32_MAX plus terminator.
-            bool attached = service->m_InstanceId[0] != 0;
-            dmEngine::HEngine engine = attached ? service->m_Engine : 0;
+            bool has_instance = service->m_InstanceId[0] != 0;
             dmSnPrintf(instance, sizeof(instance), "\"%s\"", service->m_InstanceId);
             dmSnPrintf(frame, sizeof(frame), "%u", service->m_FrameCount);
             char body[sizeof(STATE_TEMPLATE) + sizeof(instance) + sizeof(frame) + 2 * sizeof("false")];
             int length = dmSnPrintf(body, sizeof(body), STATE_TEMPLATE,
-                                    engine && dmEngine::IsConnectionAppMode(engine) ? "true" : "false",
-                                    attached ? instance : "null",
-                                    engine && dmEngine::IsProjectReady(engine) ? "true" : "false",
-                                    attached ? frame : "null");
+                                    service->m_ConnectionAppMode ? "true" : "false",
+                                    has_instance ? instance : "null",
+                                    service->m_Ready ? "true" : "false",
+                                    has_instance ? frame : "null");
             if (length < 0 || (uint32_t)length >= sizeof(body))
             {
                 ObservationError(request, 500, "serialization_failed", "Unable to serialize engine state");
@@ -556,6 +556,8 @@ namespace dmEngineService
         dmEngine::HEngine    m_Engine;
         uint32_t             m_FrameCount;
         uint16_t             m_Port;
+        bool                 m_ConnectionAppMode;
+        bool                 m_Ready;
         char                 m_PortText[16];
         char                 m_LogPortText[16];
         char                 m_Name[128];
@@ -625,7 +627,6 @@ namespace dmEngineService
     void OnEngineDelete(HEngineService engine_service)
     {
         engine_service->m_InstanceId[0] = 0;
-        engine_service->m_FrameCount = 0;
         memset(&engine_service->m_ResourceHandlerParams, 0, sizeof(engine_service->m_ResourceHandlerParams));
 #if defined(DM_PLATFORM_MACOS)
         GPUTraceStop(&engine_service->m_GPUTrace);
@@ -1119,36 +1120,39 @@ namespace dmEngineService
         AddProfilerHandler(engine_service->m_WebServer, "/", &profile_params, PROFILE_OPENAPI, 0);
     }
 
-    // The HTTP server and instance filter outlive the engine across a reboot.
-    // Only borrow the engine while this instance's extensions are active.
-    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
+    static void OnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
     {
-        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
-        HEngineService service = registry ? (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME) : 0;
-        if (service)
+        if (id != dmEngine::EVENT_STATE || !data || size != sizeof(dmEngine::StateEvent))
+        {
+            return;
+        }
+
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (!service)
+        {
+            return;
+        }
+
+        // Connection mode and readiness are fixed for the lifetime of this engine.
+        const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
+        if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
+            service->m_ConnectionAppMode = dmEngine::IsConnectionAppMode(service->m_Engine);
+            service->m_Ready = dmEngine::IsProjectReady(service->m_Engine);
         }
-
-        return dmExtension::RESULT_OK;
-    }
-
-    static dmExtension::Result AppFinalize(dmExtension::AppParams* params)
-    {
-        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
-        HEngineService service = registry ? (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME) : 0;
-        if (service)
+        else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
         {
             service->m_Engine = 0;
+            service->m_ConnectionAppMode = false;
+            service->m_Ready = false;
         }
-
-        return dmExtension::RESULT_OK;
     }
 
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     {
-        dmExtension::SetAppInitializeFn(extension, AppInitialize);
-        dmExtension::SetAppFinalizeFn(extension, AppFinalize);
+        dmExtension::SetEventFn(extension, OnEvent);
         return dmExtension::RESULT_OK;
     }
 }

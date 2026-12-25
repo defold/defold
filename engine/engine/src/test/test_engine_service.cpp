@@ -151,6 +151,13 @@ class EngineServiceOpenAPITest : public HttpServiceTest
         ++m_PollCount;
     }
 
+    void ExpectDetachedState()
+    {
+        Fetch("GET", "/state");
+        ASSERT_EQ(200, m_Status);
+        ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    }
+
     void ReadInstance(char* instance, uint32_t size)
     {
         m_RequestInstance = 0;
@@ -475,8 +482,7 @@ TEST_F(EngineServiceOpenAPITest, ObservationLifetime)
     char previous[256];
     dmStrlCpy(previous, m_Body.Begin(), sizeof(previous));
     dmEngineService::OnEngineDelete(m_Service);
-    Fetch("GET", "/state");
-    ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    ExpectDetachedState();
     for (uint32_t i = 0; i < 4; ++i)
     {
         dmEngineService::OnEngineInit(m_Service);
@@ -981,8 +987,7 @@ TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
     dmEngineService::Update(m_Service, 0);
-    Fetch("GET", "/state");
-    ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    ExpectDetachedState();
 
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
@@ -1002,7 +1007,7 @@ TEST_F(EngineServiceRuntimeTest, BootstrapFailure)
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
-// Connection mode and failed initialization attempts never claim project readiness.
+// A failed reboot must not inherit connection mode or readiness from the previous engine.
 TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
 {
     const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
@@ -1011,9 +1016,12 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
+    ExpectDetachedState();
+
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
     ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
 }
 
