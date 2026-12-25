@@ -58,6 +58,7 @@ struct MockJoystickContext
     uint32_t                 m_DirectDeviceCount;
     uint32_t                 m_DirectReads;
     uint32_t                 m_DirectEnumerations;
+    uint16_t                 m_OmittedInstances;
     uint32_t                 m_CreateAttempts;
     uint32_t                 m_FailCreateAttempt;
     uint32_t                 m_DirectReleases;
@@ -344,6 +345,11 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         for (uint32_t i = 0; i < g_Mock.m_DirectDeviceCount; ++i)
         {
             uint32_t index = g_Mock.m_ReverseDirectOrder ? g_Mock.m_DirectDeviceCount - 1 - i : i;
+            if (g_Mock.m_OmittedInstances & (1U << index))
+            {
+                continue;
+            }
+
             instance.dwDevType = g_Mock.m_DirectDeviceTypes[index];
             instance.guidProduct.Data1 = g_Mock.m_DirectProducts[index] ? g_Mock.m_DirectProducts[index] : MockDirectProductId();
             instance.guidInstance.Data1 = index + 1;

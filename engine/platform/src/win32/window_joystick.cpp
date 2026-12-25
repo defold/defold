@@ -352,6 +352,8 @@ namespace dmPlatform
     {
         IDirectInputDevice8W* m_Direct;
         DIDEVICEINSTANCEW     m_Instance;
+        bool                  m_Starting;
+        bool                  m_Resumed;
     };
 
     struct DirectInputModel
@@ -365,15 +367,16 @@ namespace dmPlatform
         uint32_t                m_PathlessCount;
         Win32RawInputInterfaces m_Raw;
         Win32PathlessModel      m_Observed;
-        uint8_t                 m_HasRaw : 1;
+        uint8_t                 m_ProbedRaw : 1;
         uint8_t                 m_Incomplete : 1;
-        uint8_t                 m_CanOpen : 1;
+        uint8_t                 m_PathPending : 1;
     };
 
     struct DirectInputScan
     {
         dmArray<DirectInputModel>   m_Models;
-        dmArray<PendingDirectInput> m_Pathless;
+        dmArray<PendingDirectInput> m_Pending;
+        uint32_t                    m_DeferredSeen;
         uint8_t                     m_Overflow : 1;
         uint8_t                     m_DeviceChange : 1;
         uint8_t                     m_RetryDue : 1;
@@ -428,8 +431,25 @@ namespace dmPlatform
         return 0;
     }
 
+    static bool RecordDeferredInstance(DirectInputScan& scan, const GUID& instance)
+    {
+        const Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
+        for (unsigned i = 0; i < joysticks.m_DeferredInstanceCount; ++i)
+        {
+            const Win32DeferredInstance& deferred = joysticks.m_DeferredInstances[i];
+            if (IsEqualGUID(deferred.m_Guid, instance))
+            {
+                DM_STATIC_ASSERT(DM_ARRAY_SIZE(joysticks.m_DeferredInstances) <= 32, deferred_mask_capacity);
+                scan.m_DeferredSeen |= 1U << i;
+                return deferred.m_Starting;
+            }
+        }
+
+        return false;
+    }
+
     // When the HID path is unavailable, wait until we know which aliases have already been filtered.
-    static uint8_t ResolveDirectInput(DirectInputScan& scan, DirectInputModel& model, const DIDEVICEINSTANCEW& instance, int32_t slot)
+    static uint8_t ResolveDirectInput(DirectInputScan& scan, DirectInputModel& model, const DIDEVICEINSTANCEW& instance, int32_t slot, bool was_starting)
     {
         IDirectInputDevice8W* direct;
         if (FAILED(g_Win32.m_Joysticks.m_Drivers.m_Direct->CreateDevice(instance.guidInstance, &direct, 0)))
@@ -445,19 +465,29 @@ namespace dmPlatform
             return ConnectDirectInput(instance, direct, slot);
         }
 
-        if (type == JOYSTICK_INTERFACE_PATHLESS)
+        if (type == JOYSTICK_INTERFACE_PATHLESS || type == JOYSTICK_INTERFACE_STARTING)
         {
-            if (scan.m_Pathless.Full())
+            if (scan.m_Pending.Full())
             {
-                scan.m_Pathless.OffsetCapacity(1);
+                scan.m_Pending.OffsetCapacity(1);
             }
 
             PendingDirectInput pending;
             pending.m_Direct = direct;
             pending.m_Instance = instance;
-            scan.m_Pathless.Push(pending);
+            pending.m_Starting = type == JOYSTICK_INTERFACE_STARTING;
+            // An instance that finished starting after the last retry has already used its scan budget.
+            pending.m_Resumed = !pending.m_Starting && !scan.m_DeviceChange && !scan.m_RetryDue && was_starting;
+            scan.m_Pending.Push(pending);
+            if (pending.m_Starting)
+            {
+                // Keep the instance for a later path probe, but it cannot be opened using Raw Input counts.
+                model.m_Incomplete = true;
+                return OPEN_RETRIES;
+            }
+
             ++model.m_PathlessCount;
-            return ENUMERATION_RETRIES;
+            return pending.m_Resumed ? 0 : ENUMERATION_RETRIES;
         }
 
         direct->Release();
@@ -469,10 +499,10 @@ namespace dmPlatform
         }
 
         model.m_Incomplete = true;
-        return type == JOYSTICK_INTERFACE_STARTING ? OPEN_RETRIES : ENUMERATION_RETRIES;
+        return ENUMERATION_RETRIES;
     }
 
-    static void SetDirectInputRetry(DirectInputScan& scan, const GUID& instance, uint8_t limit)
+    static void SetDirectInputRetry(DirectInputScan& scan, const GUID& instance, uint8_t limit, bool restart)
     {
         Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
         for (unsigned i = 0; i < joysticks.m_RetryCount; ++i)
@@ -483,7 +513,7 @@ namespace dmPlatform
                 if (limit)
                 {
                     // A device can return with the same instance GUID on its last scheduled retry.
-                    if (scan.m_DeviceChange)
+                    if (restart)
                     {
                         retry.m_Attempts = 0;
                     }
@@ -526,6 +556,7 @@ namespace dmPlatform
         DirectInputScan& scan = *(DirectInputScan*)data;
         DirectInputModel& model = GetDirectInputModel(scan, product);
         ++model.m_Total;
+        const bool was_starting = RecordDeferredInstance(scan, instance->guidInstance);
         for (unsigned i = 0; i < DM_ARRAY_SIZE(joysticks.m_Devices); ++i)
         {
             const Win32Joystick& device = joysticks.m_Devices[i];
@@ -550,8 +581,8 @@ namespace dmPlatform
             return DIENUM_CONTINUE;
         }
 
-        uint8_t limit = ResolveDirectInput(scan, model, *instance, slot);
-        SetDirectInputRetry(scan, instance->guidInstance, limit);
+        uint8_t limit = ResolveDirectInput(scan, model, *instance, slot, was_starting);
+        SetDirectInputRetry(scan, instance->guidInstance, limit, scan.m_DeviceChange);
         return DIENUM_CONTINUE;
     }
 
@@ -566,9 +597,13 @@ namespace dmPlatform
         }
     }
 
-    static bool RawInterfacesChanged(const DirectInputModel& model)
+    static bool InterfacesChanged(const DirectInputModel& model)
     {
-        return model.m_Raw.m_XInput != model.m_Observed.m_Raw.m_XInput ||
+        // Identifying one path can account for the last direct interface without
+        // changing either count. A failed path lookup is not a classification.
+        return !model.m_Observed.m_HasRaw ||
+               (!model.m_PathPending && (model.m_Observed.m_PathPending || model.m_Provisional != model.m_Observed.m_Provisional)) ||
+               model.m_Raw.m_XInput != model.m_Observed.m_Raw.m_XInput ||
                model.m_Raw.m_DirectInput != model.m_Observed.m_Raw.m_DirectInput;
     }
 
@@ -576,7 +611,7 @@ namespace dmPlatform
     {
         Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
         Win32RawInputInterfaces& raw = model.m_Raw;
-        const bool available = model.m_HasRaw || Win32GetRawInputInterfaces(model.m_Product, &raw);
+        const bool available = model.m_ProbedRaw || Win32GetRawInputInterfaces(model.m_Product, &raw);
 
         // A confirmed XUSB interface may have no Raw Input counterpart. Never assign
         // an unaccounted XInput interface to a particular DirectInput instance.
@@ -594,8 +629,9 @@ namespace dmPlatform
 
         // Some legacy HID drivers do not expose a Raw Input collection at all.
         const bool legacy = !users && !unknown_user && !raw.m_XInput && !raw.m_DirectInput;
-        model.m_CanOpen = available && (legacy || (users <= model.m_XInput && raw.m_XInput <= model.m_XInput &&
-                                                   raw.m_DirectInput >= model.m_Total - model.m_XInput));
+        const bool accounted = users <= model.m_XInput && raw.m_XInput <= model.m_XInput &&
+                               raw.m_DirectInput >= model.m_Total - model.m_XInput;
+        model.m_Observed.m_CanOpen = available && (legacy || accounted);
 
         // A known HID alias already accounts for one Raw Input record. Only XUSB
         // interfaces can lack that record, and a matching user must account for each gap.
@@ -604,15 +640,19 @@ namespace dmPlatform
                                  model.m_Total >= raw.m_DirectInput + aliases;
         // The two lists can temporarily omit different devices. A missing known
         // alias cannot be reassigned to the remaining DirectInput player.
-        const bool changed = available && RawInterfacesChanged(model);
+        const bool changed = available && InterfacesChanged(model);
         const bool lost_direct = raw.m_DirectInput < model.m_Observed.m_Raw.m_DirectInput;
         const bool partial = !available || model.m_Incomplete || (model.m_Provisional & ~model.m_Enumerated) ||
                              model.m_Total < raw.m_XInput + raw.m_DirectInput ||
                              (all_aliases && raw.m_XInput <= model.m_Observed.m_KnownAliases);
+        // Failed queries and successful empty lists both have zero counts.
+        model.m_Observed.m_HasRaw = available;
         if (available)
         {
             // Cache even an inconclusive list. Extra collections can persist indefinitely.
             model.m_Observed.m_Raw = raw;
+            model.m_Observed.m_Provisional = model.m_Provisional;
+            model.m_Observed.m_PathPending = model.m_PathPending;
         }
 
         // An identified HID path is conclusive even if Raw Input failed.
@@ -650,36 +690,39 @@ namespace dmPlatform
             }
             else if (all_aliases)
             {
+                model.m_Observed.m_Provisional &= ~(1U << i);
                 Disconnect(i, true);
             }
         }
     }
 
-    static void OpenPathlessDevices(DirectInputScan& scan)
+    static void ResolvePendingDevices(DirectInputScan& scan)
     {
         Win32JoystickContext& joysticks = g_Win32.m_Joysticks;
         if (scan.m_Complete)
         {
-            // The first enumeration after a filter or identity change can succeed
-            // with a shorter list. Spend a bounded retry budget on that transition.
-            for (unsigned i = 0; joysticks.m_DeferredPathless && i < joysticks.m_PathlessModelCount; ++i)
+            // A successful list may omit a deferred instance even when a same-model
+            // alias replaces it. Budget retries for that list independently of open
+            // attempts. Forgetting the old snapshot below bounds retries on unplug.
+            for (unsigned i = 0; i < joysticks.m_DeferredInstanceCount; ++i)
             {
-                const Win32PathlessModel& previous = joysticks.m_PathlessModels[i];
-                if (GetDirectInputModel(scan, previous.m_Product).m_Total < previous.m_Total)
+                if (!(scan.m_DeferredSeen & (1U << i)))
                 {
-                    joysticks.m_EnumerationRetries = ENUMERATION_RETRIES;
-                    break;
+                    SetDirectInputRetry(scan, joysticks.m_DeferredInstances[i].m_Guid, ENUMERATION_RETRIES, true);
                 }
             }
 
             joysticks.m_DeferredPathless = false;
+            joysticks.m_DeferredInstanceCount = 0;
             joysticks.m_PathlessModelCount = 0;
         }
 
         for (unsigned i = 0; i < scan.m_Models.Size(); ++i)
         {
             DirectInputModel& model = scan.m_Models[i];
-            if (model.m_PathlessCount)
+            // Save a successful timer probe even if the device could not be opened this time.
+            // Its bounded open retries must not restart on the same Raw Input list.
+            if (model.m_PathlessCount || model.m_ProbedRaw)
             {
                 CheckRawInterfaces(scan, model);
             }
@@ -688,26 +731,42 @@ namespace dmPlatform
                 joysticks.m_PathlessModelCount < DM_ARRAY_SIZE(joysticks.m_PathlessModels))
             {
                 model.m_Observed.m_Product = model.m_Product;
-                model.m_Observed.m_Total = model.m_Total;
                 joysticks.m_PathlessModels[joysticks.m_PathlessModelCount++] = model.m_Observed;
             }
         }
 
-        for (unsigned i = 0; i < scan.m_Pathless.Size(); ++i)
+        for (unsigned i = 0; i < scan.m_Pending.Size(); ++i)
         {
-            const PendingDirectInput& pending = scan.m_Pathless[i];
+            const PendingDirectInput& pending = scan.m_Pending[i];
             DirectInputModel& model = GetDirectInputModel(scan, pending.m_Instance.guidProduct.Data1);
 
             int32_t slot = FreeIndex();
-            if (slot < 0 || !model.m_CanOpen)
+            const bool unresolved = pending.m_Starting || !model.m_Observed.m_CanOpen;
+            if (unresolved || slot < 0)
             {
-                joysticks.m_DeferredPathless = true;
+                joysticks.m_DeferredPathless |= !pending.m_Starting;
+                // Even a lone HID path can become readable without any change to the Raw Input list.
+                // Probe unresolved instances after startup retries, leaving slot availability to the normal scan.
+                if (scan.m_Complete && unresolved && joysticks.m_DeferredInstanceCount < DM_ARRAY_SIZE(joysticks.m_DeferredInstances))
+                {
+                    Win32DeferredInstance& deferred = joysticks.m_DeferredInstances[joysticks.m_DeferredInstanceCount++];
+                    deferred.m_Guid = pending.m_Instance.guidInstance;
+                    deferred.m_Starting = pending.m_Starting;
+                }
+
                 pending.m_Direct->Release();
                 continue;
             }
 
             uint8_t limit = ConnectDirectInput(pending.m_Instance, pending.m_Direct, slot);
-            SetDirectInputRetry(scan, pending.m_Instance.guidInstance, limit);
+            if (!limit && (model.m_ProbedRaw || pending.m_Resumed) && !scan.m_RetryDue)
+            {
+                // A timer probe unblocked this pad after startup. Do not restart the
+                // enumeration budget. New XInput users recheck all active HID paths.
+                joysticks.m_Devices[slot].m_InterfaceRetries = 0;
+            }
+
+            SetDirectInputRetry(scan, pending.m_Instance.guidInstance, limit, scan.m_DeviceChange);
         }
     }
 
@@ -745,7 +804,7 @@ namespace dmPlatform
             joysticks.m_EnumerationRetries = ENUMERATION_RETRIES;
         }
 
-        OpenPathlessDevices(scan);
+        ResolvePendingDevices(scan);
         // Keep expired, still-present entries until the last retry so two failures cannot restart one another.
         bool pending = false;
         for (unsigned i = joysticks.m_RetryCount; i > 0; --i)
@@ -831,6 +890,33 @@ namespace dmPlatform
         return false;
     }
 
+    // Raw Input counts can stay constant when DirectInput starts returning individual HID paths.
+    // Probe only the deferred instances. Let the normal scan assign slots and filter aliases.
+    static bool DeferredPathResolved(const Win32JoystickContext& joysticks)
+    {
+        for (unsigned i = 0; i < joysticks.m_DeferredInstanceCount; ++i)
+        {
+            const Win32DeferredInstance& deferred = joysticks.m_DeferredInstances[i];
+            IDirectInputDevice8W* direct;
+            if (FAILED(joysticks.m_Drivers.m_Direct->CreateDevice(deferred.m_Guid, &direct, 0)))
+            {
+                continue;
+            }
+
+            Win32JoystickInterface type = GetJoystickInterface(direct, DIDEVTYPE_HID);
+            direct->Release();
+            // A driver can finish starting without supporting a path. Run the
+            // Raw Input checks once when that becomes known for this instance.
+            if ((deferred.m_Starting && type == JOYSTICK_INTERFACE_PATHLESS) ||
+                type == JOYSTICK_INTERFACE_DIRECTINPUT || type == JOYSTICK_INTERFACE_XINPUT || type == JOYSTICK_INTERFACE_XUSB)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // A Bluetooth filter may load after the first successful path query. Only a
     // confirmed alias can retire an active slot. Retry failed lookups on the timer.
     static void RecheckHidInterfaces(DirectInputScan& scan, bool all)
@@ -877,23 +963,34 @@ namespace dmPlatform
                 // This device could account for a Raw Input alias of the same model.
                 if (device.m_HidProduct)
                 {
-                    GetDirectInputModel(scan, device.m_HidProduct).m_Incomplete = true;
+                    DirectInputModel& model = GetDirectInputModel(scan, device.m_HidProduct);
+                    model.m_Incomplete = true;
+                    model.m_PathPending = true;
                 }
 
                 RetryInterfaceLookup(device);
             }
         }
 
-        // Include deferred models with no active slot. Only a changed Raw Input
-        // list needs another full enumeration once startup retries have expired.
-        for (unsigned i = 0; !all && !scan_pathless && i < joysticks.m_PathlessModelCount; ++i)
+        // Probe every deferred model before deciding whether to enumerate. When
+        // several recover together, the same scan can reuse all their results.
+        if (!all && !scan_pathless)
         {
-            DWORD product = joysticks.m_PathlessModels[i].m_Product;
-            if (HasPossibleXInputAlias(product))
+            for (unsigned i = 0; i < joysticks.m_PathlessModelCount; ++i)
             {
-                DirectInputModel& model = GetDirectInputModel(scan, product);
-                model.m_HasRaw = Win32GetRawInputInterfaces(product, &model.m_Raw);
-                scan_pathless = model.m_HasRaw && RawInterfacesChanged(model);
+                const Win32PathlessModel& observed = joysticks.m_PathlessModels[i];
+                // Even without an XInput user, a failed or partial list can still be hiding a pad.
+                if (!observed.m_CanOpen || HasPossibleXInputAlias(observed.m_Product))
+                {
+                    DirectInputModel& model = GetDirectInputModel(scan, observed.m_Product);
+                    model.m_ProbedRaw = Win32GetRawInputInterfaces(observed.m_Product, &model.m_Raw);
+                    scan_pathless |= model.m_ProbedRaw && InterfacesChanged(model);
+                }
+            }
+
+            if (!scan_pathless && !DirectInputPending())
+            {
+                scan_pathless = DeferredPathResolved(joysticks);
             }
         }
 
