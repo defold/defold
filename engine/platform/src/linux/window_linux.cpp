@@ -308,6 +308,12 @@ namespace dmPlatform
                 }
             }
 
+            if (current->m_DeletePending)
+            {
+                // Graphics close callbacks can delete the next window. Run them before choosing the successor.
+                CloseWindow(current);
+            }
+
             HWindow polled = current;
             current = current->m_Next;
             LinuxEndWindowDispatch(polled);

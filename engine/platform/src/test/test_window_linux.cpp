@@ -2884,6 +2884,50 @@ TEST(LinuxWindow, DeleteWhileClosingGraphics)
     }
 }
 
+struct LinuxSiblingClose
+{
+    HWindow  m_Sibling;
+    unsigned m_Calls;
+};
+
+static void DeletePolledWindow(HWindow window)
+{
+    WindowDelete(window);
+}
+
+static void DeleteSiblingDuringClose(void* data)
+{
+    LinuxSiblingClose* action = (LinuxSiblingClose*)data;
+    ++action->m_Calls;
+    WindowDelete(action->m_Sibling);
+    action->m_Sibling = 0;
+}
+
+// A deferred graphics close can delete the next window before the outer event loop advances to it.
+TEST(LinuxWindow, DeleteSiblingWhileFinishingPoll)
+{
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    LinuxSiblingClose action = { WindowNew(), 0 };
+    ASSERT_TRUE(action.m_Sibling);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(action.m_Sibling, &p));
+    HWindow window = WindowNew();
+    ASSERT_TRUE(window);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &p));
+    dmPlatform::WindowWillCloseCallback callback;
+    callback.m_Callback = DeleteSiblingDuringClose;
+    callback.m_UserData = &action;
+    dmPlatform::SetWindowWillCloseCallback(window, callback);
+    LinuxWindowOps ops = *window->m_Ops;
+    ops.m_Poll = DeletePolledWindow;
+    window->m_Ops = &ops;
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(1u, action.m_Calls);
+    EXPECT_FALSE(action.m_Sibling);
+    EXPECT_FALSE(dmPlatform::LinuxFirstWindow());
+}
+
 struct WaylandOpenClose
 {
     HWindow  m_Window;
