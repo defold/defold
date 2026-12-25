@@ -23,8 +23,8 @@ extern "C" {
 #endif
 
 /*# Memory scopes
- * Tag native allocations on the current thread. Enable Detailed Memory in
- * the profiler settings of game.project to collect allocations in a debug build.
+ * Tag native allocations on the current thread. Enable `profiler.track_memory`
+ * in `game.project` to collect allocations in a debug build.
  *
  * @document
  * @name Memory scopes

@@ -14,7 +14,7 @@ Replace `arm64-macos` with your configured platform.
 Memory profiling
 ----------------
 
-On macOS and Linux, enable **Profiler → Detailed Memory** in `game.project`
+On macOS and Linux, enable **Profiler → Track Memory** in `game.project`
 to collect [scoped heap counters](../docs/DEBUG_PORTS_AND_SERVICES.md#profilermemory)
 in the debug engine. Tracking is off by default. The null profiler never
 installs allocation hooks. Building with `-DWITH_MEMORY_SCOPES=OFF` also
