@@ -2088,8 +2088,8 @@ bail:
                     has_input = dmHID::Update(engine->m_HidContext);
                 }
 
-                // Check if we should skip this frame
-                if (UpdateFrameThrottle(engine, dt, has_input))
+                // Keep processing queued presses and releases even when physical devices are idle.
+                if (UpdateFrameThrottle(engine, dt, has_input || dmInput::HasPendingInput(engine->m_InputContext)))
                 {
                     dmProfiler::EndFrame(profile);
                     return;

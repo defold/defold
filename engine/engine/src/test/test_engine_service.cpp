@@ -913,28 +913,30 @@ TEST_F(InputServiceTest, HeldKeyAndThrottle)
     ExpectResponse(200, "\"release_time_us\":1500000");
 }
 
-// Polling must not consume queued input. Draining or detaching the provider must let HID go idle.
+// Physical polls leave queued input untouched. Cancelling, draining or detaching it allows throttling again.
 TEST_F(InputServiceTest, PendingInputLifetime)
 {
     dmHID::HContext hid = m_Engine->m_HidContext;
+    dmInput::HContext input = m_Engine->m_InputContext;
     dmHID::Update(hid);
     ASSERT_FALSE(dmHID::Update(hid));
     Fetch("POST", "/input/key", INPUT_KEY);
-    EXPECT_TRUE(dmHID::Update(hid));
-    EXPECT_TRUE(dmHID::Update(hid));
+    EXPECT_TRUE(dmInput::HasPendingInput(input));
+    EXPECT_FALSE(dmHID::Update(hid));
+    EXPECT_TRUE(dmInput::HasPendingInput(input));
     Fetch("POST", "/input/cancel", INPUT_CANCEL);
     ExpectResponse(200, "\"state\":\"cancelled\"");
-    EXPECT_FALSE(dmHID::Update(hid));
+    EXPECT_FALSE(dmInput::HasPendingInput(input));
     Fetch("POST", "/input/key", INPUT_KEY);
     Step();
-    EXPECT_TRUE(dmHID::Update(hid));
+    EXPECT_TRUE(dmInput::HasPendingInput(input));
     Step();
-    EXPECT_FALSE(dmHID::Update(hid));
+    EXPECT_FALSE(dmInput::HasPendingInput(input));
     ExpectLua("input_events", "K+K-");
     Fetch("POST", "/input/key", INPUT_HOLD);
-    EXPECT_TRUE(dmHID::Update(hid));
+    EXPECT_TRUE(dmInput::HasPendingInput(input));
     dmInputService::Unregister(m_Engine->m_ContextRegistry);
-    EXPECT_FALSE(dmHID::Update(hid));
+    EXPECT_FALSE(dmInput::HasPendingInput(input));
     Step();
     ExpectNoInputService();
     ExpectLua("input_events", "K+K-");

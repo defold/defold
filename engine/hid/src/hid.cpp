@@ -167,11 +167,6 @@ namespace dmHID
         }
     }
 
-    void SetInputPending(HContext context, bool pending)
-    {
-        context->m_InputPending = pending;
-    }
-
     bool GetTextPacket(HContext context, TextPacket* out_packet)
     {
         Keyboard* keyboard = &context->m_Keyboards[0];
@@ -607,7 +602,7 @@ namespace dmHID
         return !dmPlatform::GetDeviceState(context->m_Window, WINDOW_DEVICE_STATE_CURSOR_LOCK);
     }
 
-    bool UpdateInputState(HContext context)
+    dmhash_t CalcStateHash(HContext context)
     {
         HashState64 state;
         dmHashInit64(&state, false);
@@ -617,8 +612,6 @@ namespace dmHID
         dmHashUpdateBuffer64(&state, &context->m_TouchDevices[0], MAX_TOUCH_DEVICE_COUNT * sizeof(TouchDevice));
         dmHashUpdateBuffer64(&state, &context->m_TextPacket, sizeof(TextPacket));
         dmHashUpdateBuffer64(&state, &context->m_AccelerationPacket, sizeof(context->m_AccelerationPacket));
-        dmhash_t previous = context->m_StateHash;
-        context->m_StateHash = dmHashFinal64(&state);
-        return previous != context->m_StateHash || context->m_InputPending;
+        return dmHashFinal64(&state);
     }
 }

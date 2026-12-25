@@ -89,10 +89,6 @@ namespace dmInput
         }
         if (context->m_HidContext)
         {
-            if (context->m_PendingInput)
-            {
-                SetPendingInput(context, 0);
-            }
             dmHID::SetGamepadConnectivityCallback(context->m_HidContext, 0, 0);
         }
         for (uint32_t i = 0; i < context->m_GamepadConfigs.Size(); ++i)
@@ -1010,7 +1006,11 @@ namespace dmInput
     void SetPendingInput(HContext context, const InputProvider* provider)
     {
         context->m_PendingInput = provider;
-        dmHID::SetInputPending(context->m_HidContext, provider != 0);
+    }
+
+    bool HasPendingInput(HContext context)
+    {
+        return context->m_PendingInput != 0;
     }
 
     bool HasTextTrigger(HBinding binding, dmInputDDF::Text input)
