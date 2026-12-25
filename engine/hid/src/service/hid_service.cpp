@@ -848,11 +848,6 @@ namespace dmHIDService
     bool Register(HContextRegistry registry, FGetTime get_time)
     {
         dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-        if (!engine)
-        {
-            return false;
-        }
-
         dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
         dmHID::HContext hid = (dmHID::HContext)ContextRegistryGet(registry, HID_CONTEXT_NAME);
         if (!server || !hid || ContextRegistryGet(registry, CONTEXT_NAME))
