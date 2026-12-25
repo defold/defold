@@ -163,6 +163,7 @@ namespace dmScreenshot
             return result;
         }
 
+        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
         CaptureJob* job = new CaptureJob();
         job->m_Params = params;
         job->m_AcceptedFrame = completed_frame;
@@ -213,6 +214,7 @@ namespace dmScreenshot
 
     static void ProcessPixels(void* arg)
     {
+        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
         CaptureJob* job = (CaptureJob*)arg;
         CaptureResult& capture = job->m_Capture;
         if (job->m_ResizeSource)

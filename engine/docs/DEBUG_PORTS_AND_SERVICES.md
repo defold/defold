@@ -366,10 +366,16 @@ Native bytes use the allocator's usable block size. Threads update the counters
 as they allocate and free memory. A request samples each field independently,
 so values can reflect slightly different instants. Peaks can occur at different times.
 
-Rows appear as scopes register. Nested scopes have slash-separated paths.
+Rows follow registration order with the root `Debug` branch last.
+Nested scopes have slash-separated paths.
 For example, `Component/spritec` and `Extension/ProfilerExt` identify callbacks
 by their registered names. Parent rows exclude bytes charged to children,
 so adding the rows gives the tracked total.
+
+The shared reverse lookup tables and incremental hash strings use
+`Debug/ReverseHash`. Profiler storage uses `Profiler/Basic` and
+`Profiler/Remotery` across callers and threads. Screenshot capture, its Lua
+binding and the HTTP service share `Extension/Screenshot`.
 
 The innermost active scope on the allocating thread owns the block. Successful
 reallocation counts the new block size again and retains its original scope.
@@ -433,7 +439,7 @@ Object, texture and vertex counts remain ordinary profiler properties.
 | --- | --- |
 | `rmtp_SoundDataSize` | `Sound/Data` for copied audio and `Sound/Mixer/DataPool` for the preallocated slots and indices |
 | `rmtp_ScratchBufferSize` | `Sound/Mixer/DecoderScratch` |
-| `rmtp_InstanceBufferSize` | `Sound/Mixer/InstanceFrames` |
+| `rmtp_InstanceBufferSize` | `Sound/Mixer` includes the instance frame buffers |
 | `rmtp_GuiDynamicTexturesSizeMb` | `Graphics/Texture` includes dynamic textures. `Gui/DynamicTexture` covers the temporary heap copy for a flipped upload. |
 | `rmtp_ParticleVertexSize` | `Component/particlefxc/VertexBuffer` for the CPU buffer retained between draws |
 | `rmtp_ParticleVertexSizeGPU` | `Graphics/VertexBuffer` includes particle vertex buffers |

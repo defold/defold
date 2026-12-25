@@ -16,12 +16,29 @@
 #define DM_EXTENSION_HPP
 
 #include <dmsdk/extension/extension.hpp>
+#include <dmsdk/dlib/memprofile.h>
 
 struct ExtensionDesc;
 
 namespace dmExtension
 {
     typedef const ExtensionDesc* HExtensionDesc;
+
+#if defined(DM_MEMORY_SCOPES)
+    // Built-in extensions can share an allocation owner without sharing callbacks or names.
+    typedef HMemoryScope (*FScopeGetter)();
+    void SetMemoryScopeFn(HExtension extension, FScopeGetter fn);
+
+    #define DM_DECLARE_SCOPED_EXTENSION(name, register_fn, unregister_fn, scope_fn) \
+        DM_EXTENSION_EXTERN_C void name(void) \
+        { \
+            static uint8_t DM_ALIGNED(16) desc[DM_EXTENSION_DESC_BUFFER_SIZE]; \
+            ExtensionRegisterDesc(desc, sizeof(desc), #name, register_fn, unregister_fn); \
+            dmExtension::SetMemoryScopeFn((HExtension)desc, scope_fn); \
+        }
+#else
+    #define DM_DECLARE_SCOPED_EXTENSION(name, register_fn, unregister_fn, scope_fn) DM_DECLARE_EXTENSION(name, register_fn, unregister_fn)
+#endif
 
     /**
      * Extension initialization desc

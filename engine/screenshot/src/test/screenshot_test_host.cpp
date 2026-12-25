@@ -16,6 +16,7 @@
 #include <dlib/buffer.h>
 #include <dlib/configfile.h>
 #include <dlib/context_registry.h>
+#include <dlib/memprofile.h>
 #include <dlib/socket.h>
 #include <dlib/mutex.h>
 #include <dlib/thread.h>
@@ -55,6 +56,15 @@ namespace dmScreenshot
 {
     void* AllocatePngBuffer(size_t size)
     {
+#if defined(DM_MEMORY_SCOPES)
+        // The encoder runs outside the extension callbacks on its own thread.
+        if (strcmp(dmMemProfile::GetScopeName(MemoryScopeGetCurrent()), "Extension/Screenshot") != 0)
+        {
+            fprintf(stderr, "PNG allocation lost its screenshot scope.\n");
+            return 0;
+        }
+
+#endif
         return dmAtomicStore32(&g_FailPngAllocation, 0) ? 0 : malloc(size);
     }
 
@@ -369,6 +379,9 @@ int main(int argc, char** argv)
     handler.m_Handler = TestHandler;
     dmWebServer::AddHandler(g_Server, "/test", &handler);
 
+#if defined(DM_MEMORY_SCOPES)
+    dmMemProfile::Initialize();
+#endif
     Screenshot();
     ScriptScreenshot();
     ScreenshotService();
@@ -418,6 +431,22 @@ int main(int argc, char** argv)
 
     dmExtension::Finalize(&g_Params);
     dmExtension::AppFinalize(&app_params);
+#if defined(DM_MEMORY_SCOPES)
+    // The Lua and HTTP registrations must share the capture extension's scope.
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    uint32_t count = dmMemProfile::GetScopeStats(stats);
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        const char* name = dmMemProfile::GetScopeName(i);
+        if (strcmp(name, "Extension/ScriptScreenshot") == 0 || strcmp(name, "Extension/ScreenshotService") == 0)
+        {
+            fprintf(stderr, "Unexpected screenshot owner %s\n", name);
+            return 7;
+        }
+    }
+
+    dmMemProfile::Finalize();
+#endif
     ExtensionParamsFinalize(&g_Params);
     ExtensionAppParamsFinalize(&app_params);
     ContextRegistryDestroy(registry);

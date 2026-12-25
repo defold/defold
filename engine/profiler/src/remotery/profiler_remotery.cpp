@@ -21,7 +21,7 @@
 #include <dmsdk/dlib/configfile.h>
 #include <dmsdk/dlib/spinlock.h>
 #include <dmsdk/dlib/profile.h>
-#include <dmsdk/extension/extension.h>
+#include <extension.hpp>
 
 #include "remotery/lib/Remotery.h"
 
@@ -31,6 +31,7 @@ namespace dmProfilerRemotery
     static int32_atomic_t           g_ProfilerInitialized = 0;
     static bool                    g_ProfilerRegistered = false;
     static dmSpinlock::Spinlock     g_ProfilerLock;
+    static rmtProperty*            g_DebugMemory = 0;
     // config options:
     static int                      g_ProfilerOptions_Port = 0;
     static int                      g_ProfilerOptions_SleepBetweenServerUpdates = 0;
@@ -41,22 +42,26 @@ namespace dmProfilerRemotery
     }
 
 #if defined(DM_MEMORY_SCOPES)
-    // Remotery also allocates on its server thread. Enter the scopes on the
+    static HMemoryScope GetMemoryScope()
+    {
+        static const HMemoryScope scope = MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Remotery");
+        return scope;
+    }
+
+    // Remotery also allocates on its server thread. Enter its scope on the
     // allocating thread and preserve the configured allocator and its context.
     static rmtMallocPtr g_Malloc;
     static rmtReallocPtr g_Realloc;
 
     static void* ScopedMalloc(void* context, rmtU32 size)
     {
-        DM_MEMORY_SCOPE("Profiler");
-        DM_MEMORY_SCOPE("Remotery");
+        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
         return g_Malloc(context, size);
     }
 
     static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
     {
-        DM_MEMORY_SCOPE("Profiler");
-        DM_MEMORY_SCOPE("Remotery");
+        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
         return g_Realloc(context, ptr, size);
     }
 
@@ -122,6 +127,7 @@ namespace dmProfilerRemotery
         {
             DM_SPINLOCK_SCOPED_LOCK(g_ProfilerLock);
             dmAtomicStoreRelease32(&g_ProfilerInitialized, 0);
+            g_DebugMemory = 0;
 
             if (g_Remotery)
             {
@@ -155,6 +161,22 @@ namespace dmProfilerRemotery
         if (!IsInitialized())
         {
             return PROFILE_RESULT_NOT_INITIALIZED;
+        }
+
+        // Remotery appends properties on first write. Move Debug only when new roots follow it.
+        if (g_DebugMemory && g_DebugMemory->nextSibling)
+        {
+            rmtProperty* heap = g_DebugMemory->parent;
+            rmtProperty** link = &heap->firstChild;
+            while (*link != g_DebugMemory)
+            {
+                link = &(*link)->nextSibling;
+            }
+
+            *link = g_DebugMemory->nextSibling;
+            g_DebugMemory->nextSibling = 0;
+            heap->lastChild->nextSibling = g_DebugMemory;
+            heap->lastChild = g_DebugMemory;
         }
 
         rmt_PropertySnapshotAll();
@@ -223,6 +245,10 @@ static void SetupProperty(rmtProperty* prop, const char* name, const char* desc,
     prop->name           = name;
     prop->description    = desc;
     prop->parent         = GetPropertyFromIdx(parentidx);
+    if (strcmp(name, "Debug") == 0 && prop->parent && prop->parent->name && strcmp(prop->parent->name, "rmtp_Tracked") == 0)
+    {
+        dmProfilerRemotery::g_DebugMemory = prop;
+    }
 }
 
 static void ProfileCreatePropertyGroup(void*, const char* name, const char* desc, ProfileIdx idx, ProfileIdx parent)
@@ -511,4 +537,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ProfilerRemotery, RegisterExtension, 0);
+DM_DECLARE_SCOPED_EXTENSION(ProfilerRemotery, RegisterExtension, 0, dmProfilerRemotery::GetMemoryScope);

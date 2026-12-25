@@ -16,10 +16,20 @@
 #define DM_SCREENSHOT_H
 
 #include <dmsdk/dlib/buffer.h>
+#include <dlib/memprofile.h>
 #include <dmsdk/graphics/graphics.h>
 
 namespace dmScreenshot
 {
+#if defined(DM_MEMORY_SCOPES)
+    inline HMemoryScope GetMemoryScope()
+    {
+        static const HMemoryScope scope = MemoryScopeRegister(MemoryScopeRegister(0, "Extension"), "Screenshot");
+        return scope;
+    }
+
+#endif
+
     const uint32_t MAX_AFTER_FRAMES = 600;
     const uint32_t MAX_PATH_SIZE = 1024;
 

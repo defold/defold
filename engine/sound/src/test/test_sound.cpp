@@ -3273,7 +3273,6 @@ TEST(SoundSdk, MixerMemory)
     const HMemoryScope data = MemoryScopeRegister(sound, "Data");
     const HMemoryScope mixer = MemoryScopeRegister(sound, "Mixer");
     const HMemoryScope pool = MemoryScopeRegister(mixer, "DataPool");
-    const HMemoryScope frames = MemoryScopeRegister(mixer, "InstanceFrames");
     const HMemoryScope scratch = MemoryScopeRegister(mixer, "DecoderScratch");
 
     dmSound::InitializeParams params;
@@ -3284,7 +3283,7 @@ TEST(SoundSdk, MixerMemory)
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
     dmMemProfile::GetScopeStats(stats);
     EXPECT_GT(stats[pool].m_LiveBytes, 0u);
-    EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS, stats[frames].m_LiveCount);
+    const dmMemProfile::ScopeStats initial_mixer = stats[mixer];
 
     dmSound::HSoundData clip;
     ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(MONO_TONE_440_44100_11025_WAV, MONO_TONE_440_44100_11025_WAV_SIZE, dmSound::SOUND_DATA_TYPE_WAV, &clip, 0));
@@ -3306,8 +3305,8 @@ TEST(SoundSdk, MixerMemory)
 
     ASSERT_GE(g_LoopbackDevice->m_TotalBuffersQueued, 2u);
     dmMemProfile::GetScopeStats(stats);
-    EXPECT_EQ(2 * SOUND_MAX_DECODE_CHANNELS, stats[frames].m_TotalCount);
-    EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS, stats[frames].m_LiveCount);
+    EXPECT_EQ(initial_mixer.m_TotalCount + SOUND_MAX_DECODE_CHANNELS, stats[mixer].m_TotalCount);
+    EXPECT_EQ(initial_mixer.m_LiveCount, stats[mixer].m_LiveCount);
     EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS + 1, stats[scratch].m_TotalCount);
     EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS + 1, stats[scratch].m_LiveCount);
 
@@ -3318,7 +3317,7 @@ TEST(SoundSdk, MixerMemory)
     dmMemProfile::GetScopeStats(stats);
     EXPECT_EQ(0u, stats[data].m_LiveBytes);
     EXPECT_EQ(0u, stats[pool].m_LiveBytes);
-    EXPECT_EQ(0u, stats[frames].m_LiveBytes);
+    EXPECT_EQ(0u, stats[mixer].m_LiveBytes);
     EXPECT_EQ(0u, stats[scratch].m_LiveBytes);
     dmMemProfile::Finalize();
 }

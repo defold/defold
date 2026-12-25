@@ -614,7 +614,7 @@ namespace dmProfileRender
                 break;
             }
 
-            // Unscoped is the last child of Heap. Keep its row on small displays.
+            // Reserve a row for Unscoped on small displays, even if Debug follows it.
             if (memory && property.m_Indent >= 2 && y - 2 * LINE_SPACING < bottom &&
                 strcmp(name, "Lua") != 0 && strcmp(name, "Unscoped") != 0)
             {

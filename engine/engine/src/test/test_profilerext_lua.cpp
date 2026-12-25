@@ -606,6 +606,17 @@ static void CheckMemoryProperties(void* ctx, dmProfiler::HProperty root)
     ASSERT_NE((HProperty)0, memory);
     HProperty group = FindChildProperty(memory, "rmtp_Tracked");
     ASSERT_NE((HProperty)0, group);
+    PropertyIterator iter;
+    PropertyIterateChildren(group, &iter);
+    HProperty last = 0;
+    while (PropertyIterateNext(&iter))
+    {
+        last = iter.m_Property;
+    }
+
+    ASSERT_NE((HProperty)0, last);
+    ASSERT_STREQ("Debug", PropertyGetName(last));
+    ASSERT_NE((HProperty)0, FindChildProperty(last, "ReverseHash"));
     HProperty current = FindChildProperty(memory, "rmtp_Current");
     ASSERT_NE((HProperty)0, current);
     HProperty lua = FindChildProperty(current, "rmtp_Lua");
@@ -630,10 +641,11 @@ static void CheckMemoryProperties(void* ctx, dmProfiler::HProperty root)
     *(uint32_t*)ctx = PropertyGetValue(lua).m_U32;
 }
 
-// The basic profiler must show every live scope on the first frame and follow frees without accumulating prior frames.
+// The basic profiler must follow frees and keep Debug last as new scopes appear.
 TEST_F(ProfilerExtLuaTest, LiveMemoryProperties)
 {
     dmProfiler::InitializeMemoryProfiler(true);
+    MemoryScopeRegister(MemoryScopeRegister(0, "Debug"), "ReverseHash");
     dmMemProfile::Heap heap = {};
     heap.m_Scope = dmMemProfile::RegisterScope(dmMemProfile::RegisterScope(0, "Lua"), "Heap");
     dmMemProfile::RecordHeapResize(&heap, 0, 4096);

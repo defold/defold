@@ -15,7 +15,7 @@
 #include "screenshot.h"
 
 #include <dmsdk/engine/engine_event.hpp>
-#include <dmsdk/extension/extension.hpp>
+#include <extension.hpp>
 #include <dmsdk/gamesys/script.h>
 #include <graphics/graphics.h>
 #include <dmsdk/script/script.h>
@@ -236,4 +236,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ScriptScreenshot, RegisterExtension, 0)
+DM_DECLARE_SCOPED_EXTENSION(ScriptScreenshot, RegisterExtension, 0, dmScreenshot::GetMemoryScope)

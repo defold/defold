@@ -1077,9 +1077,26 @@ namespace dmEngineService
         dmWebServer::SendAttribute(request, "Cache-Control", "no-store");
         const char* header = enabled ? "{\"enabled\":true,\"scopes\":[" : "{\"enabled\":false,\"scopes\":[";
         dmWebServer::Send(request, header, strlen(header));
-        for (uint32_t i = 0; i < count; ++i)
+        // Keep registration order within each group. Only the root Debug subtree goes last.
+        HMemoryScope order[dmMemProfile::MAX_SCOPES];
+        uint32_t rows = 0;
+        for (uint32_t pass = 0; pass < 2; ++pass)
         {
-            const char* prefix = i ? ",{\"name\":" : "{\"name\":";
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const char* name = dmMemProfile::GetScopeName(i);
+                bool debug = strcmp(name, "Debug") == 0 || strncmp(name, "Debug/", 6) == 0;
+                if (debug == (pass == 1))
+                {
+                    order[rows++] = i;
+                }
+            }
+        }
+
+        for (uint32_t row_index = 0; row_index < rows; ++row_index)
+        {
+            HMemoryScope i = order[row_index];
+            const char* prefix = row_index ? ",{\"name\":" : "{\"name\":";
             dmWebServer::Send(request, prefix, strlen(prefix));
             SendJsonString(request, dmMemProfile::GetScopeName(i));
             const dmMemProfile::ScopeStats& s = stats[i];

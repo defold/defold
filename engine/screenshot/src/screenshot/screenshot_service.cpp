@@ -27,7 +27,7 @@
 #include <dlib/webserver.h>
 #include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/engine/engine_event.hpp>
-#include <dmsdk/extension/extension.hpp>
+#include <extension.hpp>
 #include <gamesys/resources/res_render_target.h>
 #include <resource/resource.h>
 #include <ctype.h>
@@ -454,6 +454,7 @@ namespace dmScreenshot
 
     static void Handler(void*, dmWebServer::Request* request)
     {
+        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
         const char* path = request->m_Resource;
         bool capabilities = !strcmp(path, "/screenshot/capabilities");
         bool capture = !strcmp(path, "/screenshot/capture");
@@ -640,4 +641,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ScreenshotService, RegisterExtension, 0)
+DM_DECLARE_SCOPED_EXTENSION(ScreenshotService, RegisterExtension, 0, dmScreenshot::GetMemoryScope)

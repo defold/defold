@@ -138,26 +138,39 @@ TEST(dmMemProfile, BufferContextOwnership)
     ASSERT_EQ(before, stats[buffer].m_LiveBytes);
 }
 
-// Reverse hash allocations belong to the ReverseHash child of the active caller.
+// Direct and incremental hashes share one table, even when called from different scopes.
 TEST(dmMemProfile, ReverseHashOwnership)
 {
     using namespace dmMemProfile;
     bool enabled = dmHashIsReverseHashEnabled();
-    dmHashEnableReverseHash(true);
-    HScope caller = RegisterScope(0, "HashCaller");
-    HScope hashes = RegisterScope(caller, "ReverseHash");
+    const HScope caller = RegisterScope(0, "HashCaller");
+    const HScope other = RegisterScope(0, "OtherHashCaller");
+    const HScope hashes = RegisterScope(RegisterScope(0, "Debug"), "ReverseHash");
     ScopeStats before[MAX_SCOPES], after[MAX_SCOPES];
-    GetScopeStats(before);
+    uint32_t count = GetScopeStats(before);
     {
         DM_MEMORY_SCOPE("HashCaller");
+        dmHashEnableReverseHash(true);
         dmHashString32("memory_test_reverse_32");
-        dmHashString64("memory_test_reverse_64");
         EXPECT_EQ(caller, g_CurrentScope);
     }
-    GetScopeStats(after);
+    {
+        DM_MEMORY_SCOPE("OtherHashCaller");
+        dmHashString64("memory_test_reverse_64");
+        HashState64 state, clone;
+        dmHashInit64(&state, true);
+        dmHashUpdateBuffer64(&state, "incremental", 11);
+        dmHashClone64(&clone, &state, true);
+        dmHashFinal64(&state);
+        dmHashFinal64(&clone);
+        EXPECT_EQ(other, g_CurrentScope);
+    }
+    uint32_t after_count = GetScopeStats(after);
     dmHashEnableReverseHash(enabled);
-    ASSERT_GE(after[hashes].m_TotalCount, before[hashes].m_TotalCount + 2);
+    ASSERT_EQ(count, after_count);
+    ASSERT_GE(after[hashes].m_TotalCount, before[hashes].m_TotalCount + 4);
     ASSERT_EQ(before[caller].m_TotalCount, after[caller].m_TotalCount);
+    ASSERT_EQ(before[other].m_TotalCount, after[other].m_TotalCount);
 }
 
 static dmMemProfile::HScope NestedTextureScope()

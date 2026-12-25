@@ -558,25 +558,21 @@ namespace dmSound
         sound->m_Instances.SetCapacity(max_instances);
         sound->m_Instances.SetSize(max_instances);
         sound->m_InstancesPool.SetCapacity(max_instances);
+        const uint32_t initial_instance_frame_capacity = SOUND_MAX_HISTORY + 1 + SOUND_MAX_FUTURE;
+        for (uint32_t i = 0; i < max_instances; ++i)
         {
-            DM_MEMORY_SCOPE("InstanceFrames");
-            const uint32_t initial_instance_frame_capacity = SOUND_MAX_HISTORY + 1 + SOUND_MAX_FUTURE;
-            for (uint32_t i = 0; i < max_instances; ++i)
+            SoundInstance* instance = &sound->m_Instances[i];
+            memset(instance, 0, sizeof(*instance));
+            instance->m_Index = 0xffff;
+            instance->m_SoundDataIndex = 0xffff;
+            // memory to keep around history / future sample state
+            for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
             {
-                SoundInstance* instance = &sound->m_Instances[i];
-                memset(instance, 0, sizeof(*instance));
-                instance->m_Index = 0xffff;
-                instance->m_SoundDataIndex = 0xffff;
-                // memory to keep around history / future sample state
-                for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
-                {
-                    instance->m_Frames[c] = (float*)AllocBuffer(initial_instance_frame_capacity * sizeof(float));
-                }
-
-                instance->m_FrameCapacity = initial_instance_frame_capacity;
-                instance->m_FrameCount = 0;
-                instance->m_Speed = 1.0f;
+                instance->m_Frames[c] = (float*)AllocBuffer(initial_instance_frame_capacity * sizeof(float));
             }
+            instance->m_FrameCapacity = initial_instance_frame_capacity;
+            instance->m_FrameCount = 0;
+            instance->m_Speed = 1.0f;
         }
 
         for (uint32_t i = 0; i < SOUND_MAX_DECODE_CHANNELS; ++i)
@@ -805,7 +801,6 @@ namespace dmSound
 
         DM_MEMORY_SCOPE("Sound");
         DM_MEMORY_SCOPE("Mixer");
-        DM_MEMORY_SCOPE("InstanceFrames");
         const uint32_t old_frame_size = instance->m_FrameCapacity * sizeof(float);
         const uint32_t new_frame_size = required_frame_capacity * sizeof(float);
         for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
