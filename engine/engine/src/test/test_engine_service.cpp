@@ -789,6 +789,12 @@ class InputServiceTest : public EngineServiceRuntimeTest
         m_RequestContentType = "application/json";
     }
 
+    void StartDrag(dmHID::MouseButton button);
+    void StartSharedDrag(bool right_first);
+    void MoveDrag();
+    void QueueClick();
+    void CheckDropAndClick(dmHID::MouseButton button);
+
     void UseTestClock()
     {
         g_InputTime = 1000000;
@@ -814,7 +820,7 @@ class InputServiceTest : public EngineServiceRuntimeTest
         ASSERT_EQ(status, m_Status);
         ASSERT_STREQ("application/json", m_ContentType);
         ASSERT_STREQ("no-store", m_CacheControl);
-        ASSERT_NE((const char*)0, strstr(m_Body.Begin(), contains));
+        EXPECT_NE((const char*)0, strstr(m_Body.Begin(), contains));
     }
 
 };
@@ -1038,28 +1044,58 @@ TEST_F(InputServiceTest, LeaseExpiryAndSuccessor)
     ExpectLua("input_events", "K+K-K+K-");
 }
 
-// A queued click must wait through a physical drag and its release so Lua receives the drop at the real cursor.
-TEST_F(InputServiceTest, ClickAfterPhysicalDrag)
+void InputServiceTest::StartDrag(dmHID::MouseButton button)
 {
     AttachTestWindow();
     dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
     dmHID::SetMousePosition(mouse, 40, 50);
-    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::SetMouseButton(mouse, button, true);
     Step();
-    Fetch("POST", "/input/click", INPUT_CLICK);
-    ExpectResponse(202, "\"state\":\"accepted\"");
-    dmHID::SetMousePosition(mouse, 50, 46);
+}
+
+void InputServiceTest::StartSharedDrag(bool right_first)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { right_first ? dmInputDDF::MOUSE_BUTTON_RIGHT : dmInputDDF::MOUSE_BUTTON_LEFT, "click" },
+        { right_first ? dmInputDDF::MOUSE_BUTTON_LEFT : dmInputDDF::MOUSE_BUTTON_RIGHT, "click" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::SetBinding(m_Engine->m_GameInputBinding, &ddf);
+    StartDrag(dmHID::MOUSE_BUTTON_RIGHT);
+}
+
+void InputServiceTest::MoveDrag()
+{
+    dmHID::SetMousePosition(dmHID::GetMouse(m_Engine->m_HidContext, 0), 50, 46);
     Step();
     ExpectLua("input_events", "M+M=");
     ExpectLua("click_point", "50,593");
+}
+
+void InputServiceTest::QueueClick()
+{
+    Fetch("POST", "/input/click", INPUT_CLICK);
+    ExpectResponse(202, "\"state\":\"accepted\"");
+}
+
+void InputServiceTest::CheckDropAndClick(dmHID::MouseButton button)
+{
     Fetch("GET", "/input/status/1");
     ExpectResponse(200, "\"state\":\"accepted\"");
 
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
     dmHID::SetMousePosition(mouse, 60, 42);
-    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, false);
+    dmHID::SetMouseButton(mouse, button, false);
     Step();
     ExpectLua("input_events", "M+M=M-");
     ExpectLua("click_point", "60,597");
+    const dmInput::Action* drop = dmInput::GetAction(m_Engine->m_GameInputBinding, dmHashString64("click"));
+    ASSERT_NE((const dmInput::Action*)0, drop);
+    EXPECT_TRUE(drop->m_Released);
+    EXPECT_EQ(10, drop->m_DX);
+    EXPECT_EQ(-4, drop->m_DY);
     Fetch("GET", "/input/status/1");
     ExpectResponse(200, "\"state\":\"accepted\"");
 
@@ -1069,6 +1105,50 @@ TEST_F(InputServiceTest, ClickAfterPhysicalDrag)
     Step();
     ExpectLua("input_events", "M+M=M-M+M-");
     ExpectLua("click_point", "17,607");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+}
+
+// A queued click must wait through a physical drag and its release so Lua receives the drop at the real cursor.
+TEST_F(InputServiceTest, ClickAfterPhysicalDrag)
+{
+    StartDrag(dmHID::MOUSE_BUTTON_LEFT);
+    QueueClick();
+    MoveDrag();
+    CheckDropAndClick(dmHID::MOUSE_BUTTON_LEFT);
+}
+
+// A left press queued on the right drop must not keep their shared action held.
+TEST_P(InputServiceTest, SharedClickPressOnDrop)
+{
+    StartSharedDrag(GetParam());
+    MoveDrag();
+    QueueClick();
+    CheckDropAndClick(dmHID::MOUSE_BUTTON_RIGHT);
+}
+
+// A left click queued one update earlier must not replace the right drop with a simulated release.
+TEST_P(InputServiceTest, SharedClickReleaseOnDrop)
+{
+    StartSharedDrag(GetParam());
+    QueueClick();
+    MoveDrag();
+    CheckDropAndClick(dmHID::MOUSE_BUTTON_RIGHT);
+}
+
+static const bool right_button_first[] = { false, true };
+INSTANTIATE_TEST_CASE_P(MouseTriggerOrder, InputServiceTest, jc_test_values_in(right_button_first));
+
+// A drag bound to a different action must not delay an automated click.
+TEST_F(InputServiceTest, ClickDuringUnrelatedDrag)
+{
+    StartDrag(dmHID::MOUSE_BUTTON_RIGHT);
+    ExpectLua("input_events", "R+");
+    QueueClick();
+    Step();
+    EXPECT_TRUE(dmInput::Pressed(m_Engine->m_GameInputBinding, dmHashString64("click")));
+    Step();
+    EXPECT_TRUE(dmInput::Released(m_Engine->m_GameInputBinding, dmHashString64("click")));
     Fetch("GET", "/input/status/1");
     ExpectResponse(200, "\"state\":\"released\"");
 }

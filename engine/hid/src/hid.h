@@ -70,7 +70,7 @@ namespace dmHID
         KeyboardPacket* m_Keyboard;
         TextPacket*     m_Text;
         MousePacket*    m_Mouse;
-        MousePacket*    m_PreviousMouse;
+        uint32_t        m_BlockedMouseButtons; // Clicks must wait through a physical release on the same action.
         MouseClick      m_Click;
     };
 

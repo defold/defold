@@ -1031,6 +1031,33 @@ namespace dmInput
         UpdateBinding(binding, dt, 0);
     }
 
+    // Buttons sharing an action must wait for its physical release. Only
+    // expand the original physical mask so unrelated actions remain independent.
+    static uint32_t GetBlockedMouseButtons(const dmArray<MouseTrigger>& triggers, uint32_t physical)
+    {
+        uint32_t blocked = physical;
+        for (uint32_t i = 0; i < triggers.Size();)
+        {
+            dmhash_t action_id = triggers[i].m_ActionId;
+            uint32_t buttons = 0;
+            do
+            {
+                dmInputDDF::Mouse input = triggers[i++].m_Input;
+                if (input != dmInputDDF::MOUSE_WHEEL_UP && input != dmInputDDF::MOUSE_WHEEL_DOWN)
+                {
+                    buttons |= 1u << MOUSE_BUTTON_MAP[input];
+                }
+            } while (i < triggers.Size() && triggers[i].m_ActionId == action_id);
+
+            if (buttons & physical)
+            {
+                blocked |= buttons;
+            }
+        }
+
+        return blocked;
+    }
+
     dmHID::DevicePackets ReadDevicePackets(HBinding binding)
     {
         dmHID::DevicePackets packets = {};
@@ -1052,7 +1079,12 @@ namespace dmInput
         if (mouse && dmHID::GetMousePacket(mouse->m_Mouse, &mouse->m_Packet))
         {
             packets.m_Mouse = &mouse->m_Packet;
-            packets.m_PreviousMouse = &mouse->m_PreviousPacket;
+            DM_STATIC_ASSERT(dmHID::MAX_MOUSE_BUTTON_COUNT <= 32, Mouse_Buttons_Fit_In_Mask);
+            uint32_t physical = mouse->m_Packet.m_Buttons[0] | mouse->m_PreviousPacket.m_Buttons[0];
+            if (physical && dmHID::HasSimulator(binding->m_Context->m_HidContext))
+            {
+                packets.m_BlockedMouseButtons = GetBlockedMouseButtons(mouse->m_Triggers, physical);
+            }
         }
 
         return packets;
@@ -1150,7 +1182,7 @@ namespace dmInput
         if (packets.m_Mouse)
         {
             dmHID::MousePacket* packet = packets.m_Mouse;
-            dmHID::MousePacket* prev_packet = packets.m_PreviousMouse;
+            dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
             const dmHID::MouseClick& click = packets.m_Click;
             bool has_click = click.m_Phase != dmHID::MouseClick::NONE;
             int32_t physical_dx = packet->m_PositionX - prev_packet->m_PositionX;
