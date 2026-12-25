@@ -22,6 +22,7 @@ enum MockDirectLayout
 {
     MOCK_DIRECT_JOYSTICK,
     MOCK_DIRECT_XBOX,
+    MOCK_DIRECT_PS4,
     MOCK_DIRECT_PS5,
 };
 
@@ -35,6 +36,7 @@ struct MockJoystickContext
     uint32_t     m_XInputIdentityReads[XUSER_MAX_COUNT];
     WORD         m_XInputProduct[XUSER_MAX_COUNT];
     WORD         m_XInputVendor;
+    BYTE         m_XInputSubType;
     bool         m_Connected[XUSER_MAX_COUNT];
     bool         m_XInputAvailable;
     bool         m_ExtendedAvailable;
@@ -43,6 +45,7 @@ struct MockJoystickContext
     IDirectInputDevice8WVtbl m_DeviceVTable;
     IDirectInput8W           m_DirectInput;
     IDirectInputDevice8W     m_DirectDevices[16];
+    const wchar_t*           m_DirectName;
     const wchar_t*           m_DirectPaths[DM_ARRAY_SIZE(m_DirectDevices)];
     DIJOYSTATE2              m_DirectStates[DM_ARRAY_SIZE(m_DirectDevices)];
     GUID                     m_DirectClasses[DM_ARRAY_SIZE(m_DirectDevices)];
@@ -58,6 +61,7 @@ struct MockJoystickContext
     uint32_t                 m_DirectDeviceCount;
     uint32_t                 m_DirectReads;
     uint32_t                 m_DirectEnumerations;
+    uint16_t                 m_OmittedInstances;
     uint32_t                 m_CreateAttempts;
     uint32_t                 m_FailCreateAttempt;
     uint32_t                 m_DirectReleases;
@@ -89,7 +93,7 @@ static DWORD WINAPI State(DWORD user, XINPUT_STATE* state)
 
 static DWORD WINAPI Capabilities(DWORD user, DWORD, XINPUT_CAPABILITIES* caps)
 {
-    caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+    caps->SubType = g_Mock.m_XInputSubType;
     return g_Mock.m_Connected[user] ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 
@@ -108,6 +112,11 @@ static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCa
 
 static DWORD MockDirectProductId()
 {
+    if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS4)
+    {
+        return MAKELONG(0x054c, 0x05c4);
+    }
+
     if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
     {
         return MAKELONG(0x054c, 0x0ce6);
@@ -225,7 +234,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUM
     {
         count = 5;
     }
-    else if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
+    else if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS4 || g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
     {
         count = DM_ARRAY_SIZE(axes);
     }
@@ -335,7 +344,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
     {
         DIDEVICEINSTANCEW instance = {};
         instance.dwSize = sizeof(instance);
-        instance.tszInstanceName[0] = L'J';
+        wcscpy_s(instance.tszInstanceName, g_Mock.m_DirectName);
         if (g_Mock.m_DirectLayout != MOCK_DIRECT_JOYSTICK)
         {
             memcpy(instance.guidProduct.Data4 + 2, "PIDVID", 6);
@@ -344,6 +353,11 @@ static HRESULT STDMETHODCALLTYPE MockEnumDevices(IDirectInput8W*, DWORD, LPDIENU
         for (uint32_t i = 0; i < g_Mock.m_DirectDeviceCount; ++i)
         {
             uint32_t index = g_Mock.m_ReverseDirectOrder ? g_Mock.m_DirectDeviceCount - 1 - i : i;
+            if (g_Mock.m_OmittedInstances & (1U << index))
+            {
+                continue;
+            }
+
             instance.dwDevType = g_Mock.m_DirectDeviceTypes[index];
             instance.guidProduct.Data1 = g_Mock.m_DirectProducts[index] ? g_Mock.m_DirectProducts[index] : MockDirectProductId();
             instance.guidInstance.Data1 = index + 1;
@@ -374,6 +388,7 @@ static void InitMockJoystickContext()
     g_Mock.m_XInputAvailable = true;
     g_Mock.m_ExtendedAvailable = true;
     g_Mock.m_XInputVendor = 0x045e;
+    g_Mock.m_XInputSubType = XINPUT_DEVSUBTYPE_GAMEPAD;
     g_Mock.m_XInputProduct[3] = 0x028e;
     g_Mock.m_MissingIdentityResult = ERROR_NOT_SUPPORTED;
     g_Mock.m_RawIdentityName = "Mock Xbox";
@@ -403,6 +418,7 @@ static void InitMockJoystickContext()
     driver.Release = MockReleaseDriver;
     g_Mock.m_DirectInput.lpVtbl = &driver;
     g_Mock.m_DirectAvailable = true;
+    g_Mock.m_DirectName = L"J";
     g_Mock.m_DirectDeviceCount = 1;
     g_Mock.m_DirectLayout = MOCK_DIRECT_JOYSTICK;
     g_Mock.m_DirectButtonCount = 1;

@@ -134,7 +134,17 @@ if(TARGET_PLATFORM STREQUAL "x86_64-win32")
             "${INPUT_TEST_BUILD_DIR}/default.gamepadsc" "${TARGET_PLATFORM}"
     DEPENDS "${_bob_light}" "${_builtin_input}/gamecontrollerdb.txt" "${_builtin_input}/default.gamepads"
     VERBATIM)
+  # Exercise project edits through the compiler and native resolver together.
+  add_custom_command(
+    OUTPUT "${INPUT_TEST_BUILD_DIR}/win32_remaps.gamepadsc"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${INPUT_TEST_BUILD_DIR}"
+    COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST} -cp "${_bob_light}"
+            com.dynamo.bob.pipeline.GamepadBuilder "${CMAKE_CURRENT_SOURCE_DIR}/win32_remaps.txt"
+            "${INPUT_TEST_BUILD_DIR}/win32_remaps.gamepadsc" "${TARGET_PLATFORM}"
+    DEPENDS "${_bob_light}" "${CMAKE_CURRENT_SOURCE_DIR}/win32_remaps.txt"
+    VERBATIM)
   add_custom_target(input_win32_gamepad_data DEPENDS
+      "${INPUT_TEST_BUILD_DIR}/win32_remaps.gamepadsc"
       "${INPUT_TEST_BUILD_DIR}/win32.gamepadsc"
       "${INPUT_TEST_BUILD_DIR}/default.gamepadsc")
   if(TARGET bob_light)

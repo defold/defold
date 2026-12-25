@@ -125,7 +125,9 @@ namespace dmInput
         uint16_t m_Negate : 1;
         uint16_t m_Scale : 1;
         uint16_t m_Clamp : 1;
-        uint16_t : 11;
+        uint16_t m_PhysicalButton : 8;
+        uint16_t m_HasPhysicalButton : 1;
+        uint16_t : 2;
     };
 
     struct GamepadConfig
@@ -137,7 +139,8 @@ namespace dmInput
         float m_DeadZone; // Deprecated
         uint32_t m_DeviceId; // hash of device id
         uint8_t m_Legacy : 1;
-        uint8_t m_Layout : 2;
+        uint8_t m_Layout : 4;
+        uint8_t m_HasDirectInputButtons : 1;
     };
 }
 

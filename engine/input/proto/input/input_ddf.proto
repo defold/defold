@@ -236,13 +236,21 @@ message GamepadMap
     repeated GamepadMapEntry map = 4;
 }
 
-// The live driver determines whether a Windows database row needs translation.
+// Packet expected by the compiled bindings. New layouts specify both axis and
+// button order so the live driver does not have to reconstruct them from actions.
 enum GamepadMapLayout
 {
     GAMEPAD_LAYOUT_UNSPECIFIED = 0; // Older compiled mappings
     GAMEPAD_LAYOUT_XINPUT = 1;      // XInput buttons, Defold axes
-    GAMEPAD_LAYOUT_HID = 2;         // Recorded directly from the HID packet
-    GAMEPAD_LAYOUT_PHYSICAL = 3;    // Unconverted SDL mapping
+    GAMEPAD_LAYOUT_HID = 2;         // Legacy recording with unspecified driver
+    GAMEPAD_LAYOUT_PHYSICAL = 3;    // Legacy unconverted SDL mapping
+    GAMEPAD_LAYOUT_XINPUT_HID = 4;  // XInput captured by gdc in Defold HID order
+    GAMEPAD_LAYOUT_SDL = 5;         // SDL axes and buttons, independent triggers
+    GAMEPAD_LAYOUT_SDL_HID = 6;     // SDL axes and recorded HID buttons
+    GAMEPAD_LAYOUT_DIRECTINPUT = 7; // Native DirectInput indices
+    GAMEPAD_LAYOUT_SHARED_Z = 8;    // DirectInput with centered Z between the two stick pairs
+    GAMEPAD_LAYOUT_DEVICE = 9;      // Unmodified packet, also valid on an exact XInput match
+    GAMEPAD_LAYOUT_DEVICE_FALLBACK = 10;     // Unmodified packet, also valid on hardware fallback
 }
 
 message GamepadMapRuntime
@@ -252,6 +260,9 @@ message GamepadMapRuntime
     repeated GamepadMapEntry map = 3;
     optional string raw_mapping = 5;    // Canonical SDL database row, supplied to native drivers at runtime
     optional GamepadMapLayout layout = 6;
+    // On devices with a second, twelve-button DirectInput packet, each
+    // compiled button index addresses this table of physical button numbers.
+    repeated uint32 direct_input_buttons = 7;
 }
 
 message GamepadMaps

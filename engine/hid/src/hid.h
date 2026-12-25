@@ -187,23 +187,43 @@ namespace dmHID
     // Source layout recorded by the content compiler. Keep these values in sync with GamepadMapLayout.
     enum GamepadMappingLayout
     {
-        GAMEPAD_LAYOUT_UNSPECIFIED = 0,
-        GAMEPAD_LAYOUT_XINPUT      = 1,
-        GAMEPAD_LAYOUT_HID         = 2,
-        GAMEPAD_LAYOUT_PHYSICAL    = 3,
+        GAMEPAD_LAYOUT_UNSPECIFIED          = 0,
+        GAMEPAD_LAYOUT_XINPUT               = 1,
+        GAMEPAD_LAYOUT_HID                  = 2,
+        GAMEPAD_LAYOUT_PHYSICAL             = 3,
+        GAMEPAD_LAYOUT_XINPUT_HID           = 4,
+        GAMEPAD_LAYOUT_SDL                  = 5,
+        GAMEPAD_LAYOUT_SDL_HID              = 6,
+        GAMEPAD_LAYOUT_DIRECTINPUT          = 7,
+        GAMEPAD_LAYOUT_SHARED_Z             = 8,
+        GAMEPAD_LAYOUT_DEVICE               = 9,
+        GAMEPAD_LAYOUT_DEVICE_FALLBACK      = 10,
     };
+
+    // Split an SDL mapping field in place and trim both the name and the source.
+    char* ParseGamepadMappingField(char* field);
 
     // The mapping is shared across devices. A driver can translate a copy of the
     // packet for named controls without changing the raw sample or the mapping.
     typedef void (*GamepadPacketTransform)(GamepadPacket* packet);
 
+    // Stick pairs in the packet after the optional transform.
+    enum GamepadStickLayout
+    {
+        GAMEPAD_STICKS_UNSPECIFIED,
+        GAMEPAD_STICKS_MAPPED, // 0/1 and 2/3
+        GAMEPAD_STICKS_SDL,    // 0/1 and 3/4, also used by DirectInput with shared Z
+    };
+
     struct GamepadMapping
     {
         GamepadPacketTransform m_Transform;
         uint32_t               m_HalfAxisMask;
+        uint8_t                m_StickLayout : 2;
+        uint8_t                m_UsePhysicalButtons : 1;
     };
 
-    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result);
+    bool ResolveGamepadMapping(HGamepad gamepad, const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result);
     bool GetGamepadFallbackGuid(HGamepad gamepad, const GamepadGuid& guid, GamepadGuid* fallback);
 
     enum GamepadMappingSupport

@@ -36,7 +36,7 @@ namespace dmHID
         uint8_t                         : 3;
     };
 
-    typedef bool (*ResolveGamepadMappingFn)(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result);
+    typedef bool (*ResolveGamepadMappingFn)(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result);
     typedef bool (*GetGamepadFallbackGuidFn)(const GamepadGuid& guid, GamepadGuid* fallback);
 
     struct Gamepad

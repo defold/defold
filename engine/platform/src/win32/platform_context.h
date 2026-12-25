@@ -63,13 +63,22 @@ namespace dmPlatform
         uint8_t m_Limit;
     };
 
+    struct Win32DeferredInstance
+    {
+        GUID m_Guid;
+        bool m_Starting;
+    };
+
     // A model can still be waiting for a Bluetooth filter with no open DirectInput slots.
     struct Win32PathlessModel
     {
         DWORD                   m_Product;
         Win32RawInputInterfaces m_Raw;
         uint32_t                m_KnownAliases;
-        uint32_t                m_Total;
+        uint16_t                m_Provisional;
+        uint8_t                 m_HasRaw : 1;
+        uint8_t                 m_PathPending : 1;
+        uint8_t                 m_CanOpen : 1;
     };
 
     struct Win32JoystickContext
@@ -81,6 +90,8 @@ namespace dmPlatform
         DWORD                     m_LastScan;
         Win32DirectInputRetry     m_DirectRetries[16];
         Win32PathlessModel        m_PathlessModels[16];
+        Win32DeferredInstance     m_DeferredInstances[16];
+        uint8_t                   m_DeferredInstanceCount;
         uint8_t                   m_PathlessModelCount;
         uint8_t                   m_RetryCount;
         uint8_t                   m_EnumerationRetries;
