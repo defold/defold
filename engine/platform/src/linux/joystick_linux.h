@@ -12,19 +12,24 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_PLATFORM_WINDOW_GLFW3_H
-#define DM_PLATFORM_WINDOW_GLFW3_H
+#ifndef DM_JOYSTICK_LINUX_H
+#define DM_JOYSTICK_LINUX_H
 
-#include "window.hpp"
+#include <linux/input.h>
+#include <stdint.h>
 
-struct GLFWwindow;
-
-// Native window interop for GLFW3 platform builds.
 namespace dmPlatform
 {
-    // Returns the GLFW3 handle for an open window. The handle is borrowed until
-    // CloseWindow(); callers must not destroy it. Call on the platform thread.
-    GLFWwindow* GetGLFWWindow(HWindow window);
+    struct EvdevPacket
+    {
+        int16_t       m_ButtonsByCode[KEY_CNT - BTN_MISC], m_AxesByCode[ABS_CNT];
+        input_absinfo m_Ranges[ABS_CNT];
+        float         m_Axes[ABS_CNT];
+        uint8_t       m_Buttons[KEY_CNT - BTN_MISC + 16], m_Hats[4];
+        uint16_t      m_ButtonCount, m_AxisCount, m_HatCount;
+    };
+    void InitEvdevPacket(EvdevPacket* packet, const uint8_t* key_bits, const uint8_t* abs_bits);
+    void ApplyEvdevEvent(EvdevPacket* packet, unsigned type, unsigned code, int value);
+    void EvdevGuid(const input_id& id, const char* name, char guid[33]);
 }
-
-#endif // DM_PLATFORM_WINDOW_GLFW3_H
+#endif

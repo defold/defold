@@ -110,7 +110,7 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
-    void SetCursorShape(HWindow, CursorShape)
+    void SetCursorShape(HWindow, DesktopCursorShape)
     {
     }
 
@@ -247,6 +247,14 @@ namespace dmPlatform
         if (z) *z = 0.0f;
         return false;
     }
+
+#if defined(DM_PLATFORM_LINUX)
+    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
+    {
+        return {};
+    }
+
+#endif
 
     const char* GetJoystickDeviceName(HWindow window, uint32_t joystick_index)
     {

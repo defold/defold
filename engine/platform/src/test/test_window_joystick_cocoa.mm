@@ -119,6 +119,37 @@ static void Gamepad(void* data, int slot, WindowGamepadEvent event)
     events->last = event;
 }
 
+// Ignore a keyboard's joystick interface on arrival and removal without displacing a mapped device.
+TEST(CocoaRawJoystick, IgnoreKeyboardAndKeepController)
+{
+    @autoreleasepool
+    {
+        NSMutableArray* controls = [NSMutableArray array];
+        Add(controls, kHIDPage_GenericDesktop, kHIDUsage_GD_X, -100, 100, 0);
+        Add(controls, kHIDPage_Button, 1, 0, 1, 0);
+        NSDictionary* keyboard = @{
+            @"controls": controls, @kIOHIDVendorIDKey: @0x045e, @kIOHIDProductIDKey: @0x0750
+        };
+        NSDictionary* controller = @{
+            @"controls": controls, @kIOHIDVendorIDKey: @0x045e, @kIOHIDProductIDKey: @0x028e
+        };
+        HWindow window = dmPlatform::NewWindow();
+        Events events = {};
+        dmPlatform::SetGamepadEventCallback(window, Gamepad, &events);
+        g_Arrive(g_ArriveContext, 0, 0, (IOHIDDeviceRef)keyboard);
+        EXPECT_EQ(0, events.count);
+        EXPECT_FALSE(dmPlatform::GetDeviceState(window, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        g_Arrive(g_ArriveContext, 0, 0, (IOHIDDeviceRef)controller);
+        EXPECT_EQ(1, events.count);
+        EXPECT_EQ(0, events.slot);
+        EXPECT_STREQ("030000005e0400008e02000000000000", dmPlatform::GetJoystickDeviceGuid(window, 0));
+        g_Remove(g_RemoveContext, 0, 0, (IOHIDDeviceRef)keyboard);
+        EXPECT_EQ(1, events.count);
+        dmPlatform::SetGamepadEventCallback(window, 0, 0);
+        dmPlatform::DeleteWindow(window);
+    }
+}
+
 // Raw input must keep control indices, GUIDs and slots compatible before the engine HID driver starts.
 TEST(CocoaRawJoystick, IdentityControlsAndReconnect)
 {

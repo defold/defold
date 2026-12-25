@@ -460,7 +460,7 @@ static NSString* PlainText(id text)
 
 namespace dmPlatform
 {
-    void SetCursorShape(HWindow window, CursorShape shape)
+    void SetCursorShape(HWindow window, DesktopCursorShape shape)
     {
         if (window && window->m_View)
         {

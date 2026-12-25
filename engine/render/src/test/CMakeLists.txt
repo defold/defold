@@ -36,7 +36,7 @@ function(render_configure_test target)
     render)
   defold_target_link_socket(${target} "${TARGET_PLATFORM}" PRIVATE)
   defold_target_link_app(${target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
-  defold_target_link_glfw(${target} "${TARGET_PLATFORM}" PRIVATE)
+
   defold_target_link_libraries_web(${target} "${TARGET_PLATFORM}"
     library_sys.js
     library_script.js
@@ -132,7 +132,6 @@ if(TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$" AND "engine" IN_LIST DEFOLD_
     defold_target_link_platform(${_gpu_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
     defold_target_link_socket(${_gpu_target} "${TARGET_PLATFORM}" PRIVATE)
     defold_target_link_app(${_gpu_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
-    defold_target_link_glfw(${_gpu_target} "${TARGET_PLATFORM}" PRIVATE)
     # Run every available backend's culling and fallback cases in the default suite.
     defold_register_test_target(${_gpu_target} ON)
   endforeach()
