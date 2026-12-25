@@ -67,7 +67,9 @@
 #endif
 
 extern "C" void dmExportedSymbols();
+#if !defined(__EMSCRIPTEN__)
 extern "C" void TestInputWriter();
+#endif
 
 #ifndef CONTENT_ROOT
 #define CONTENT_ROOT "src/test/build/default"
@@ -4874,7 +4876,9 @@ int main(int argc, char **argv)
 #endif
     dmExportedSymbols();
     TestDatastoreExtension();
+#if !defined(__EMSCRIPTEN__)
     TestInputWriter();
+#endif
     EngineDeltaTimeTestExt();
     EngineInputObserverTestExt();
     EngineInputObserverSecondTestExt();
