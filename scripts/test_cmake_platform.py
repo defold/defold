@@ -1171,6 +1171,32 @@ target_link_libraries(profiled PRIVATE profile)
             self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
             self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
 
+    # A clean hid_service build needs input headers even though input is configured after HID.
+    def test_hid_service_stages_input_headers(self):
+        for in_tree in ('OFF', 'ON'):
+            with self.subTest(in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(hid_service_headers LANGUAGES C CXX)
+set(DEFOLD_CMAKE_INCLUDED ON)
+set(DEFOLD_LANGUAGE_LIST C CXX)
+set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
+set(TARGET_PLATFORM arm64-linux)
+set(TARGET_PLATFORM_OS linux)
+set(BUILD_TESTS OFF)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+add_subdirectory("${DEFOLD_HOME}/engine/hid" hid)
+if(IN_TREE_INPUT)
+    file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
+    add_subdirectory("${DEFOLD_HOME}/engine/input" input)
+endif()
+''')
+                service = self.configure_target(root, 'hid_service', IN_TREE_INPUT=in_tree)
+                dependencies = {dep['id'].split('::')[0] for dep in service.get('dependencies', [])}
+                self.assertEqual(in_tree == 'ON', 'input_sdk_headers' in dependencies, dependencies)
+
     # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):
         for in_tree in ('OFF', 'ON'):
