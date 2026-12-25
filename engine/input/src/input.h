@@ -183,6 +183,7 @@ namespace dmInput
     // The owner installs the provider while it has queued input and clears it
     // with null when the queue drains or the owner is destroyed.
     void SetPendingInput(HContext context, const InputProvider* provider);
+    bool HasPendingInput(HContext context);
 
     // Borrowed until the next binding update or context destruction.
     const InputAction* GetInputAction(const ActionIterator* iterator);

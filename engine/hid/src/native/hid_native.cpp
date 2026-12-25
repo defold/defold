@@ -358,7 +358,9 @@ namespace dmHID
             }
         }
 
-        return UpdateInputState(context);
+        dmhash_t prev_state_hash = context->m_StateHash;
+        context->m_StateHash = CalcStateHash(context);
+        return prev_state_hash != context->m_StateHash;
     }
 
     static void GetGamepadDeviceNameRaw(HContext context, NativeContextUserData* user_data, HGamepad gamepad, char name[MAX_GAMEPAD_NAME_LENGTH])

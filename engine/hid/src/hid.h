@@ -144,10 +144,6 @@ namespace dmHID
      */
     bool Update(HContext context);
 
-    // Keep an idle engine polling while input awaits binding resolution.
-    // Polling never consumes queued input or changes the device packets for it.
-    void SetInputPending(HContext context, bool pending);
-
     /**
      * Tells the gamepad to use legacy (non SDL) button/axis layout
      *
