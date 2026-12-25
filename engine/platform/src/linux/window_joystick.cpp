@@ -413,26 +413,15 @@ namespace dmPlatform
         }
 
         g_Joysticks.m_Polling = true;
-        if (g_Joysticks.m_Watch < 0 || g_Joysticks.m_Rescan)
+        // A failure discovered during this poll is eligible for retry only on a later poll.
+        bool scan = (g_Joysticks.m_Watch < 0 || g_Joysticks.m_Rescan) && dmTime::GetMonotonicTime() >= g_Joysticks.m_Retry;
+        if (scan && g_Joysticks.m_Watch < 0)
         {
-            uint64_t now = dmTime::GetMonotonicTime();
-            if (now >= g_Joysticks.m_Retry)
+            g_Joysticks.m_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+            if (g_Joysticks.m_Watch >= 0 && inotify_add_watch(g_Joysticks.m_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
             {
-                if (g_Joysticks.m_Watch < 0)
-                {
-                    g_Joysticks.m_Watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-                    if (g_Joysticks.m_Watch >= 0 && inotify_add_watch(g_Joysticks.m_Watch, "/dev/input", IN_CREATE | IN_ATTRIB | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
-                    {
-                        close(g_Joysticks.m_Watch);
-                        g_Joysticks.m_Watch = -1;
-                    }
-                }
-
-                // Retry a missed device on the next poll, then back off if it remains unavailable.
-                const bool retrying = g_Joysticks.m_Rescan;
-                g_Joysticks.m_Rescan = false;
-                Scan();
-                g_Joysticks.m_Retry = g_Joysticks.m_Watch < 0 || (retrying && g_Joysticks.m_Rescan) ? now + 1000000 : 0;
+                close(g_Joysticks.m_Watch);
+                g_Joysticks.m_Watch = -1;
             }
         }
 
@@ -449,6 +438,7 @@ namespace dmPlatform
                     close(g_Joysticks.m_Watch);
                     g_Joysticks.m_Watch = -1;
                     g_Joysticks.m_Retry = 0;
+                    scan = false;
                     break;
                 }
 
@@ -462,11 +452,20 @@ namespace dmPlatform
                         }
                     }
                 }
-                else
+                else if (!scan)
                 {
                     Discover(event->name);
                 }
             }
+        }
+
+        // Drain removals before discovering replacements that reuse the same event node.
+        if (scan)
+        {
+            const bool retrying = g_Joysticks.m_Rescan;
+            g_Joysticks.m_Rescan = false;
+            Scan();
+            g_Joysticks.m_Retry = g_Joysticks.m_Watch < 0 || (retrying && g_Joysticks.m_Rescan) ? dmTime::GetMonotonicTime() + 1000000 : 0;
         }
 
         for (unsigned i = 0; i < 16; ++i)
