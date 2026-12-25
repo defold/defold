@@ -44,6 +44,9 @@ struct dmWindow
     WindowCreateParams                  m_Params;
     FWindowAddKeyboardCharCallback      m_Char;
     void*                               m_CharData;
+    double                              m_MouseX;
+    double                              m_MouseY;
+    double                              m_Wheel;
     int                                 m_Width;
     int                                 m_Height;
     int                                 m_PixelWidth;
@@ -55,22 +58,19 @@ struct dmWindow
     uint32_t                            m_ResizeGeneration;
     float                               m_Scale;
     float                               m_Density;
-    double                              m_MouseX;
-    double                              m_MouseY;
-    double                              m_Wheel;
     unsigned char                       m_Keys[349];
     unsigned char                       m_Buttons[8];
-    bool                                m_Open;
-    bool                                m_Shown;
-    bool                                m_Focused;
-    bool                                m_Iconified;
-    bool                                m_Maximized;
-    bool                                m_Locked;
-    bool                                m_LinkCursor;
-    bool                                m_PendingRestoreResize;
-    bool                                m_DeletePending;
-    bool                                m_RequestingClose;
-    bool                                m_Closing;
+    uint8_t                             m_Open : 1;
+    uint8_t                             m_Shown : 1;
+    uint8_t                             m_Focused : 1;
+    uint8_t                             m_Iconified : 1;
+    uint8_t                             m_Maximized : 1;
+    uint8_t                             m_Locked : 1;
+    uint8_t                             m_LinkCursor : 1;
+    uint8_t                             m_PendingRestoreResize : 1;
+    uint8_t                             m_DeletePending : 1;
+    uint8_t                             m_RequestingClose : 1;
+    uint8_t                             m_Closing : 1;
 };
 
 struct LinuxWindowOps

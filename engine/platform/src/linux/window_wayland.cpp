@@ -438,7 +438,7 @@ namespace dmPlatform
         libdecor_window_state state;
         if (g_Decor.libdecor_configuration_get_window_state_(cfg, &state))
         {
-            w->m_Maximized = state & LIBDECOR_WINDOW_STATE_MAXIMIZED;
+            w->m_Maximized = (state & LIBDECOR_WINDOW_STATE_MAXIMIZED) != 0;
             w->m_Wayland->m_ShellFullscreen = state & LIBDECOR_WINDOW_STATE_FULLSCREEN;
             w->m_Wayland->m_ShellTiled = state & (LIBDECOR_WINDOW_STATE_TILED_LEFT | LIBDECOR_WINDOW_STATE_TILED_RIGHT |
                                                   LIBDECOR_WINDOW_STATE_TILED_TOP | LIBDECOR_WINDOW_STATE_TILED_BOTTOM);

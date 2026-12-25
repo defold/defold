@@ -52,13 +52,13 @@ namespace dmPlatform
         }
 
         Device*                     m_Devices[16];
-        int                         m_Watch;
-        uint64_t                    m_Retry;
-        bool                        m_Polling;
-        bool                        m_Rescan;
         HWindow                     m_CallbackWindow;
         FWindowGamepadEventCallback m_Callback;
         void*                       m_UserData;
+        uint64_t                    m_Retry;
+        int                         m_Watch;
+        uint8_t                     m_Polling : 1;
+        uint8_t                     m_Rescan : 1;
     };
 
     static JoystickContext g_Joysticks;
