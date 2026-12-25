@@ -790,10 +790,11 @@ class InputServiceTest : public EngineServiceRuntimeTest
     }
 
     void StartDrag(dmHID::MouseButton button);
-    void StartSharedDrag(bool right_first);
+    void BindSharedClick(dmInputDDF::Mouse physical, bool physical_first);
     void MoveDrag();
     void QueueClick();
     void CheckDropAndClick(dmHID::MouseButton button);
+    void CheckWheelAndClick(dmInputDDF::Mouse wheel, bool queue_on_release);
 
     void UseTestClock()
     {
@@ -1053,17 +1054,16 @@ void InputServiceTest::StartDrag(dmHID::MouseButton button)
     Step();
 }
 
-void InputServiceTest::StartSharedDrag(bool right_first)
+void InputServiceTest::BindSharedClick(dmInputDDF::Mouse physical, bool physical_first)
 {
     dmInputDDF::MouseTrigger triggers[] = {
-        { right_first ? dmInputDDF::MOUSE_BUTTON_RIGHT : dmInputDDF::MOUSE_BUTTON_LEFT, "click" },
-        { right_first ? dmInputDDF::MOUSE_BUTTON_LEFT : dmInputDDF::MOUSE_BUTTON_RIGHT, "click" },
+        { physical_first ? physical : dmInputDDF::MOUSE_BUTTON_LEFT, "click" },
+        { physical_first ? dmInputDDF::MOUSE_BUTTON_LEFT : physical, "click" },
     };
     dmInputDDF::InputBinding ddf = {};
     ddf.m_MouseTrigger.m_Data = triggers;
     ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
     dmInput::SetBinding(m_Engine->m_GameInputBinding, &ddf);
-    StartDrag(dmHID::MOUSE_BUTTON_RIGHT);
 }
 
 void InputServiceTest::MoveDrag()
@@ -1121,7 +1121,8 @@ TEST_F(InputServiceTest, ClickAfterPhysicalDrag)
 // A left press queued on the right drop must not keep their shared action held.
 TEST_P(InputServiceTest, SharedClickPressOnDrop)
 {
-    StartSharedDrag(GetParam());
+    BindSharedClick(dmInputDDF::MOUSE_BUTTON_RIGHT, GetParam());
+    StartDrag(dmHID::MOUSE_BUTTON_RIGHT);
     MoveDrag();
     QueueClick();
     CheckDropAndClick(dmHID::MOUSE_BUTTON_RIGHT);
@@ -1130,14 +1131,95 @@ TEST_P(InputServiceTest, SharedClickPressOnDrop)
 // A left click queued one update earlier must not replace the right drop with a simulated release.
 TEST_P(InputServiceTest, SharedClickReleaseOnDrop)
 {
-    StartSharedDrag(GetParam());
+    BindSharedClick(dmInputDDF::MOUSE_BUTTON_RIGHT, GetParam());
+    StartDrag(dmHID::MOUSE_BUTTON_RIGHT);
     QueueClick();
     MoveDrag();
     CheckDropAndClick(dmHID::MOUSE_BUTTON_RIGHT);
 }
 
-static const bool right_button_first[] = { false, true };
-INSTANTIATE_TEST_CASE_P(MouseTriggerOrder, InputServiceTest, jc_test_values_in(right_button_first));
+void InputServiceTest::CheckWheelAndClick(dmInputDDF::Mouse wheel, bool queue_on_release)
+{
+    BindSharedClick(wheel, GetParam());
+    AttachTestWindow();
+    dmHID::HMouse mouse = dmHID::GetMouse(m_Engine->m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    dmHID::SetMouseWheel(mouse, wheel == dmInputDDF::MOUSE_WHEEL_UP ? 1 : -1);
+    if (!queue_on_release)
+    {
+        QueueClick();
+    }
+
+    Step();
+    ExpectLua("input_events", "M+");
+    ExpectLua("click_point", "40,589");
+    if (queue_on_release)
+    {
+        QueueClick();
+    }
+
+    dmHID::SetMousePosition(mouse, 60, 42);
+    Step();
+    ExpectLua("input_events", "M+M-");
+    ExpectLua("click_point", "60,597");
+    const dmInput::Action* release = dmInput::GetAction(m_Engine->m_GameInputBinding, dmHashString64("click"));
+    ASSERT_NE((const dmInput::Action*)0, release);
+    EXPECT_TRUE(release->m_Released);
+    EXPECT_EQ(20, release->m_DX);
+    EXPECT_EQ(-8, release->m_DY);
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"accepted\"");
+
+    Step();
+    ExpectLua("input_events", "M+M-M+");
+    ExpectLua("click_point", "17,607");
+    Step();
+    ExpectLua("input_events", "M+M-M+M-");
+    ExpectLua("click_point", "17,607");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+}
+
+// A click queued with an upward scroll must leave the wheel release at the real cursor.
+TEST_P(InputServiceTest, ClickOnWheelUp)
+{
+    CheckWheelAndClick(dmInputDDF::MOUSE_WHEEL_UP, false);
+}
+
+// An upward scroll must release before a click queued on the following update presses.
+TEST_P(InputServiceTest, ClickOnWheelUpRelease)
+{
+    CheckWheelAndClick(dmInputDDF::MOUSE_WHEEL_UP, true);
+}
+
+// A click queued with a downward scroll must preserve the physical release and its delta.
+TEST_P(InputServiceTest, ClickOnWheelDown)
+{
+    CheckWheelAndClick(dmInputDDF::MOUSE_WHEEL_DOWN, false);
+}
+
+// A click queued on a downward scroll's release must produce a separate press.
+TEST_P(InputServiceTest, ClickOnWheelDownRelease)
+{
+    CheckWheelAndClick(dmInputDDF::MOUSE_WHEEL_DOWN, true);
+}
+
+static const bool physical_trigger_first[] = { false, true };
+INSTANTIATE_TEST_CASE_P(MouseTriggerOrder, InputServiceTest, jc_test_values_in(physical_trigger_first));
+
+// A wheel trigger bound in the opposite direction must not postpone the click.
+TEST_F(InputServiceTest, ClickDuringOppositeScroll)
+{
+    BindSharedClick(dmInputDDF::MOUSE_WHEEL_UP, true);
+    AttachTestWindow();
+    dmHID::SetMouseWheel(dmHID::GetMouse(m_Engine->m_HidContext, 0), -1);
+    QueueClick();
+    Step();
+    ExpectLua("input_events", "M+");
+    ExpectLua("click_point", "17,607");
+    Step();
+    ExpectLua("input_events", "M+M-");
+}
 
 // A drag bound to a different action must not delay an automated click.
 TEST_F(InputServiceTest, ClickDuringUnrelatedDrag)

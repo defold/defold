@@ -1033,23 +1033,40 @@ namespace dmInput
 
     // Buttons sharing an action must wait for its physical release. Only
     // expand the original physical mask so unrelated actions remain independent.
-    static uint32_t GetBlockedMouseButtons(const dmArray<MouseTrigger>& triggers, uint32_t physical)
+    static uint32_t GetBlockedMouseButtons(const MouseBinding* mouse, bool wheel_up, bool wheel_down)
     {
+        DM_STATIC_ASSERT(dmHID::MAX_MOUSE_BUTTON_COUNT <= 32, Mouse_Buttons_Fit_In_Mask);
+        uint32_t physical = mouse->m_Packet.m_Buttons[0] | mouse->m_PreviousPacket.m_Buttons[0];
+        if (!physical && !wheel_up && !wheel_down)
+        {
+            return 0;
+        }
+
+        const dmArray<MouseTrigger>& triggers = mouse->m_Triggers;
         uint32_t blocked = physical;
         for (uint32_t i = 0; i < triggers.Size();)
         {
             dmhash_t action_id = triggers[i].m_ActionId;
             uint32_t buttons = 0;
+            bool scrolling = false;
             do
             {
                 dmInputDDF::Mouse input = triggers[i++].m_Input;
-                if (input != dmInputDDF::MOUSE_WHEEL_UP && input != dmInputDDF::MOUSE_WHEEL_DOWN)
+                if (input == dmInputDDF::MOUSE_WHEEL_UP)
+                {
+                    scrolling |= wheel_up;
+                }
+                else if (input == dmInputDDF::MOUSE_WHEEL_DOWN)
+                {
+                    scrolling |= wheel_down;
+                }
+                else
                 {
                     buttons |= 1u << MOUSE_BUTTON_MAP[input];
                 }
             } while (i < triggers.Size() && triggers[i].m_ActionId == action_id);
 
-            if (buttons & physical)
+            if (scrolling || (buttons & physical))
             {
                 blocked |= buttons;
             }
@@ -1079,12 +1096,17 @@ namespace dmInput
         if (mouse && dmHID::GetMousePacket(mouse->m_Mouse, &mouse->m_Packet))
         {
             packets.m_Mouse = &mouse->m_Packet;
-            DM_STATIC_ASSERT(dmHID::MAX_MOUSE_BUTTON_COUNT <= 32, Mouse_Buttons_Fit_In_Mask);
-            uint32_t physical = mouse->m_Packet.m_Buttons[0] | mouse->m_PreviousPacket.m_Buttons[0];
-            if (physical && dmHID::HasSimulator(binding->m_Context->m_HidContext))
+            bool wheel_up = mouse->m_Packet.m_Wheel > mouse->m_PreviousPacket.m_Wheel;
+            bool wheel_down = mouse->m_Packet.m_Wheel < mouse->m_PreviousPacket.m_Wheel;
+            if (dmHID::HasSimulator(binding->m_Context->m_HidContext))
             {
-                packets.m_BlockedMouseButtons = GetBlockedMouseButtons(mouse->m_Triggers, physical);
+                // The wheel reports a cumulative position. Keep the last direction
+                // through its release even if the click was queued after the scroll.
+                packets.m_BlockedMouseButtons = GetBlockedMouseButtons(mouse, wheel_up || mouse->m_WheelUp, wheel_down || mouse->m_WheelDown);
             }
+
+            mouse->m_WheelUp = wheel_up;
+            mouse->m_WheelDown = wheel_down;
         }
 
         return packets;
@@ -1206,11 +1228,11 @@ namespace dmInput
                     dmInputDDF::Mouse input = triggers[i++].m_Input;
                     if (input == dmInputDDF::MOUSE_WHEEL_UP)
                     {
-                        physical |= packet->m_Wheel > prev_packet->m_Wheel;
+                        physical |= mouse_binding->m_WheelUp;
                     }
                     else if (input == dmInputDDF::MOUSE_WHEEL_DOWN)
                     {
-                        physical |= packet->m_Wheel < prev_packet->m_Wheel;
+                        physical |= mouse_binding->m_WheelDown;
                     }
                     else
                     {
