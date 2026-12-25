@@ -369,7 +369,7 @@ TEST_F(LinuxJoystick, ReuseNodeBeforeDiscoveryRetry)
     dmPlatform::LinuxPollJoysticks();
     ASSERT_EQ(FAIL_NONE, g_DiscoveryFailure);
     ASSERT_EQ(0u, g_Connected);
-    ASSERT_EQ(1u, g_Scans);
+    ASSERT_EQ(2u, g_Scans);
 
     ASSERT_EQ(0, unlink(g_Fifo));
     ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
@@ -378,7 +378,28 @@ TEST_F(LinuxJoystick, ReuseNodeBeforeDiscoveryRetry)
     dmPlatform::LinuxPollJoysticks();
     EXPECT_EQ(1u, g_Connected);
     EXPECT_EQ(0u, g_Disconnected);
-    EXPECT_EQ(2u, g_Scans);
+    EXPECT_EQ(3u, g_Scans);
+    close(writer);
+}
+
+// Queued notifications for an old node must not disconnect a replacement first discovered during the same poll.
+TEST_F(LinuxJoystick, ReuseNodeBeforeHotplugPoll)
+{
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    ASSERT_EQ(0, unlink(g_Fifo));
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
+    const unsigned scans = g_Scans;
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(scans, g_Scans);
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
     close(writer);
 }
 

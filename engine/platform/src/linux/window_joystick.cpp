@@ -473,9 +473,9 @@ namespace dmPlatform
                         }
                     }
                 }
-                else if (!scan)
+                else
                 {
-                    Discover(event->name);
+                    scan = true;
                 }
             }
         }
