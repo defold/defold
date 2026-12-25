@@ -22,6 +22,7 @@ enum MockDirectLayout
 {
     MOCK_DIRECT_JOYSTICK,
     MOCK_DIRECT_XBOX,
+    MOCK_DIRECT_PS4,
     MOCK_DIRECT_PS5,
 };
 
@@ -109,6 +110,11 @@ static DWORD WINAPI Extended(DWORD, DWORD user, DWORD, dmPlatform::Win32XInputCa
 
 static DWORD MockDirectProductId()
 {
+    if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS4)
+    {
+        return MAKELONG(0x054c, 0x05c4);
+    }
+
     if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
     {
         return MAKELONG(0x054c, 0x0ce6);
@@ -226,7 +232,7 @@ static HRESULT STDMETHODCALLTYPE MockEnumObjects(IDirectInputDevice8W*, LPDIENUM
     {
         count = 5;
     }
-    else if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
+    else if (g_Mock.m_DirectLayout == MOCK_DIRECT_PS4 || g_Mock.m_DirectLayout == MOCK_DIRECT_PS5)
     {
         count = DM_ARRAY_SIZE(axes);
     }
