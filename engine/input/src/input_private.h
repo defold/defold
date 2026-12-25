@@ -53,6 +53,8 @@ namespace dmInput
         int32_t                 m_LastPhysicalMoveX;
         int32_t                 m_LastPhysicalMoveY;
         dmArray<MouseTrigger>   m_Triggers;
+        bool                    m_WheelUp;
+        bool                    m_WheelDown;
     };
 
     struct GamepadTrigger
