@@ -1083,6 +1083,9 @@ namespace dmPlatform
         reply.xselection.target = req.target;
         reply.xselection.time = req.time;
         Atom dest = req.property ? req.property : req.target;
+        // The requesting client can close its window before we service the paste.
+        int error;
+        X11BeginErrorTrap(w->m_Display, &error);
         if (req.target == x->m_Multiple)
         {
             dmArray<Atom> pairs;
@@ -1106,8 +1109,8 @@ namespace dmPlatform
         }
 
         g_Xlib.XSendEvent(w->m_Display, req.requestor, False, 0, &reply);
-        g_Xlib.XFlush(w->m_Display);
-        return reply.xselection.property != None;
+        X11EndErrorTrap(w->m_Display);
+        return !error && reply.xselection.property != None;
     }
 
     static Bool ClipboardHandoffEvent(Display*, XEvent* e, XPointer data)

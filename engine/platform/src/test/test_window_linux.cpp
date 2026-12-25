@@ -1850,6 +1850,14 @@ TEST(LinuxWindow, X11ClipboardSurvivesCloseAndReopen)
     dmPlatform::SetClipboardText(w, text, sizeof(text) - 1);
     WindowClose(w);
 
+    // A cancelled paste must leave the clipboard owner available for the next client.
+    Window cancelled = XCreateSimpleWindow(client, DefaultRootWindow(client), 0, 0, 1, 1, 0, 0, 0);
+    XConvertSelection(client, clipboard, utf8, utf8, cancelled, CurrentTime);
+    XDestroyWindow(client, cancelled);
+    XSync(client, False);
+    WindowPollEvents(w);
+    XSync(w->m_Display, False);
+
     for (int reopen = 0; reopen <= 1; ++reopen)
     {
         if (reopen)
