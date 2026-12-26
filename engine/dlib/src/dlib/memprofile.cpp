@@ -26,14 +26,18 @@
     #include "static_assert.h"
     #include "mutex.h"
     #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        // A single thread can use one allocation table and plain counters without locks.
         #define DM_MEMPROFILE_SINGLE_THREADED
     #endif
 #endif
 
 // Only the real profiler and its tests link allocator hooks.
+// Select one hook implementation here so callers use the same scope API on every target.
 #if defined(DM_LIBMEMPROFILE)
     #include "hashtable.h"
     #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_LINUX)
+        // Override libc allocator symbols and use RTLD_NEXT to reach the original functions.
+        // The system allocator reports the usable size of each block.
         #define DM_MEMPROFILE_INTERPOSE
         #include "shared_library.h"
         #include <dlfcn.h>
@@ -44,11 +48,14 @@
             #include <malloc.h>
         #endif
     #elif defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+        // Redirect selected calls with --wrap (see DEFOLD_MEMORY_LINK_FLAGS).
+        // Web keeps malloc and free exported for JavaScript and calls Emscripten's builtins.
         #define DM_MEMPROFILE_WRAP
         #if defined(__EMSCRIPTEN__)
             #include <emscripten/heap.h>
         #endif
     #else
+        // Track C++ new/delete and explicit dmMemory calls. Direct libc calls bypass these hooks.
         #define DM_MEMPROFILE_PORTABLE
     #endif
 #endif
