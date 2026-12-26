@@ -112,6 +112,24 @@ TEST_F(ScriptTimerTest, TestHandleReuse)
     dmScript::DeleteTimerWorld(timer_world);
 }
 
+// A moved timer keeps its logical index even when that index exceeds the active count.
+TEST_F(ScriptTimerTest, UpdateAfterPoolCompaction)
+{
+    dmScript::HTimerWorld world = dmScript::NewTimerWorld();
+    dmScript::HTimer first = dmScript::AddTimer(world, 0.0f, false, TestCallback, 1, 0);
+    dmScript::HTimer second = dmScript::AddTimer(world, 0.0f, false, TestCallback, 1, 0);
+    dmScript::HTimer last = dmScript::AddTimer(world, 0.0f, true, TestCallback, 1, 0);
+    ASSERT_TRUE(dmScript::CancelTimer(world, first));
+    ASSERT_TRUE(dmScript::CancelTimer(world, second));
+
+    dmScript::UpdateTimers(world, 0.5f);
+    ASSERT_EQ(1u, TimerTestCallback::callback_count);
+    ASSERT_TRUE(dmScript::CancelTimer(world, last));
+    ASSERT_FALSE(dmScript::CancelTimer(world, dmScript::INVALID_TIMER_HANDLE));
+    ASSERT_EQ(0u, dmScript::GetAliveTimers(world));
+    dmScript::DeleteTimerWorld(world);
+}
+
 TEST_F(ScriptTimerTest, TestSameOwnerTimer)
 {
     dmScript::HTimerWorld timer_world = dmScript::NewTimerWorld();

@@ -292,8 +292,8 @@ namespace dmScript
 
         timer_world->m_InUpdate = 1;
 
-        // We make a copy of the indices, as it's possible the m_Instances may be altered
-        // Any timers added during this update call, will be updated the next frame
+        // Snapshot the active indices so timers added by callbacks wait until the next frame.
+        // These are allocated pool indices, so we can look them up without searching the set.
         uint32_t size = CopyIndices(timer_world->m_Instances, timer_world->m_ScratchBuffer);
 
         DM_PROPERTY_ADD_U32(rmtp_TimerCount, size);
@@ -301,13 +301,8 @@ namespace dmScript
         for (uint32_t i = 0; i < size; ++i)
         {
             uint16_t index = timer_world->m_ScratchBuffer[i];
-            Timer* timer = GetTimerFromIndex(timer_world, index);
-            if (!timer)
-            {
-                continue;
-            }
-
-            if (timer->m_IsAlive == 0)
+            Timer* timer = timer_world->m_Timers.GetPtr(index);
+            if (!timer || !timer->m_IsAlive)
             {
                 continue;
             }
@@ -325,8 +320,8 @@ namespace dmScript
 
             if (timer_world->m_IsDirty)
             {
-                // If the containers were reallocated, the current timer pointer needs to get fetched again
-                timer = GetTimerFromIndex(timer_world, index);
+                // A callback can grow the pool and invalidate the pointer.
+                timer = timer_world->m_Timers.GetPtr(index);
                 assert(timer);
             }
 
@@ -365,7 +360,7 @@ namespace dmScript
         for (uint32_t i = 0; i < size; ++i)
         {
             uint16_t index = timer_world->m_ScratchBuffer[i];
-            Timer* timer = GetTimerFromIndex(timer_world, index);
+            Timer* timer = timer_world->m_Timers.GetPtr(index);
             if (timer && timer->m_IsAlive == 0)
             {
                 FreeTimer(timer_world, timer);
