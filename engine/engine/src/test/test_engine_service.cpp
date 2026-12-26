@@ -153,11 +153,16 @@ class EngineServiceOpenAPITest : public HttpServiceTest
         ++m_PollCount;
     }
 
+    void CheckDetachedResponse()
+    {
+        ASSERT_EQ(200, m_Status);
+        ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    }
+
     void ExpectDetachedState()
     {
         Fetch("GET", "/state");
-        ASSERT_EQ(200, m_Status);
-        ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+        CheckDetachedResponse();
     }
 
     void ReadInstance(char* instance, uint32_t size)
@@ -688,7 +693,11 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         m_PollEngine = 0;
         dmEngine::SetRenderEnabled(true);
         dmEngine::SetUpdateEnabled(true);
-        dmEngine::Delete(m_Engine);
+        if (m_Engine)
+        {
+            dmEngine::Delete(m_Engine);
+        }
+
         EngineServiceOpenAPITest::TearDown();
         dmEngineFinalize();
     }
@@ -1000,13 +1009,37 @@ TEST_F(EngineServiceRuntimeTest, InitializationPayload)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
 }
 
-// The first delete callback can poll /state before the service receives STATE_DELETE_BEGIN.
+static void FetchStateOnDelete(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
+{
+    if (id == dmEngine::EVENT_STATE && data && size >= sizeof(dmEngine::StateEvent) &&
+        ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
+    {
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        EngineServiceRuntimeTest* test = (EngineServiceRuntimeTest*)ContextRegistryGet(registry, "test_engine_service_delete");
+        if (test)
+        {
+            test->Fetch("GET", "/state");
+        }
+    }
+}
+
+static dmExtension::Result RegisterEngineServiceDelete(dmExtension::HExtension extension)
+{
+    dmExtension::SetEventFn(extension, FetchStateOnDelete);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(TestEngineServiceDelete, RegisterEngineServiceDelete, 0)
+
+// Even the first STATE_DELETE_BEGIN listener must see a detached engine when it polls /state.
 TEST_F(EngineServiceRuntimeTest, DetachedBeforeDeleteEvent)
 {
     ASSERT_TRUE(InitProject());
-    ExpectState(true, 0);
-    dmEngineService::OnEngineDelete(m_Service);
-    ExpectDetachedState();
+    ExpectState(true, 0); // The callback must replace this attached response.
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_delete", this);
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    CheckDetachedResponse();
 }
 
 // A server that outlives a ready engine must detach before a failed reboot can reuse its state.

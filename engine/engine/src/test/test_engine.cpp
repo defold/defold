@@ -67,6 +67,9 @@
 #endif
 
 extern "C" void dmExportedSymbols();
+#if !defined(__EMSCRIPTEN__)
+extern "C" void TestEngineServiceDelete();
+#endif
 
 #ifndef CONTENT_ROOT
 #define CONTENT_ROOT "src/test/build/default"
@@ -4881,6 +4884,10 @@ int main(int argc, char **argv)
     GameSystemStartupTestExt();
     GraphicsShutdownTestExt();
     EngineMutationTestExt();
+#if !defined(__EMSCRIPTEN__)
+    // Extensions are prepended. Poll before the engine service receives the delete event.
+    TestEngineServiceDelete();
+#endif
     TestMainPlatformInit();
 
     ProfileInitialize();
