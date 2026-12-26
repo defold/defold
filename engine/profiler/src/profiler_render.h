@@ -76,14 +76,15 @@ namespace dmProfileRender
     {
         dmArray<ProfilerThread*>    m_Threads;
         dmArray<ProfilerProperty>   m_Properties;
-        uint64_t                    m_Time;           // The time of the last update for this frame
+        uint64_t                    m_Time;           // The time of the last sample update for this frame
+        float                       m_FPS;            // Measured frame rate when this frame was captured
 
         ProfilerFrame();
     };
 
 
-    HRenderProfile NewRenderProfile(float fps);
-    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame);
+    HRenderProfile NewRenderProfile(uint32_t update_frequency);
+    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame, uint64_t render_time);
     void SetMode(HRenderProfile render_profile, ProfilerMode mode);
     void SetViewMode(HRenderProfile render_profile, ProfilerViewMode view_mode);
     void SetWaitTime(HRenderProfile render_profile, bool include_wait_time);
