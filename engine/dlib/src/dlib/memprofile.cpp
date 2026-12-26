@@ -42,9 +42,6 @@
         // Override libc allocator symbols and use RTLD_NEXT to reach the original functions.
         // The system allocator reports the usable size of each block.
         #define DM_MEMPROFILE_INTERPOSE
-        #include "shared_library.h"
-        #include <dlfcn.h>
-        #include <unistd.h>
         #if defined(DM_PLATFORM_MACOS)
             #include <malloc/malloc.h>
         #else
@@ -60,6 +57,14 @@
     #else
         // Track C++ new/delete and explicit dmMemory calls. Direct libc calls bypass these hooks.
         #define DM_MEMPROFILE_PORTABLE
+    #endif
+    #if defined(DM_MEMPROFILE_INTERPOSE) || defined(__APPLE__)
+        #include "shared_library.h"
+        #include <dlfcn.h>
+        #include <unistd.h>
+    #elif defined(DM_MEMPROFILE_PORTABLE)
+        #include <exception>
+        #include <new>
     #endif
 #endif
 
@@ -589,6 +594,9 @@ static void (*freep)(void *) = 0;
 static void *(*memalignp)(size_t, size_t) = 0;
 #endif
 
+#endif
+
+#if defined(DM_MEMPROFILE_INTERPOSE) || defined(__APPLE__)
 static void Log(int file, const char* str)
 {
     ssize_t ret = write(file, str, strlen(str));
@@ -597,16 +605,19 @@ static void Log(int file, const char* str)
 
 static void* LoadFunction(const char* name)
 {
-    void* fn = dlsym (RTLD_NEXT, name);
-    char* error = 0;
-    if ((error = dlerror()) != NULL)
+    void* fn = dlsym(RTLD_NEXT, name);
+    if (!fn)
     {
-        Log(STDERR_FILENO, error);
+        const char* error = dlerror();
+        Log(STDERR_FILENO, error ? error : name);
         exit(1);
     }
     return fn;
 }
 
+#endif
+
+#if defined(DM_MEMPROFILE_INTERPOSE)
 static void CreateHooks(void)
 {
 #ifdef __linux__
@@ -1004,26 +1015,6 @@ DM_DLLEXPORT void free(void* ptr)
     freep(ptr);
 }
 
-DM_DLLEXPORT void* operator new(size_t size)
-{
-    return malloc(size);
-}
-
-DM_DLLEXPORT void operator delete(void* ptr)
-{
-    free(ptr);
-}
-
-DM_DLLEXPORT void* operator new[](size_t size)
-{
-    return malloc(size);
-}
-
-DM_DLLEXPORT void operator delete[](void* ptr)
-{
-    free(ptr);
-}
-
 #elif defined(DM_MEMPROFILE_WRAP)
 // --wrap redirects calls at link time. Use the requested size because the
 // allocator's private bookkeeping is not available on every target.
@@ -1097,16 +1088,76 @@ extern "C" void* __wrap_realloc(void* ptr, size_t size)
     return TrackRealloc(NativeRealloc, 0, ptr, size);
 }
 
-#else
-// The remaining targets have no linker support for wrapping libc.
+#endif
+
+#if defined(__APPLE__)
+// Darwin's libc++ bypasses the executable's malloc. Forward to its original
+// scalar operators so it retains the handler, array and nothrow semantics.
+// Weak definitions let a native extension replace the pair. The symbol names
+// are the 64-bit Itanium ABI for operator new(size_t) and operator delete(void*).
+DM_DLLEXPORT __attribute__((weak)) void* operator new(size_t size)
+{
+    typedef void* (*NewFn)(size_t);
+    static NewFn allocate = (NewFn)LoadFunction("_Znwm");
+    return TrackAllocation(allocate(size), size);
+}
+
+DM_DLLEXPORT __attribute__((weak)) void operator delete(void* ptr) throw()
+{
+    typedef void (*DeleteFn)(void*);
+    static DeleteFn release = (DeleteFn)LoadFunction("_ZdlPv");
+    TrackFree(ptr);
+    release(ptr);
+}
+
+#elif defined(DM_MEMPROFILE_PORTABLE)
+// Only consult the process-wide handler on failure. It can free storage and
+// return, or replace itself, so retry and fetch the current handler each time.
+static void* AllocateForNew(size_t size)
+{
+    for (;;)
+    {
+        void* ptr = malloc(size ? size : 1);
+        if (ptr)
+        {
+            return TrackAllocation(ptr, size);
+        }
+
+        std::new_handler handler = std::get_new_handler();
+        if (!handler)
+        {
+            return 0;
+        }
+
+        handler();
+    }
+}
+
 void* operator new(size_t size)
 {
-    return TrackAllocation(malloc(size ? size : 1), size);
+    void* ptr = AllocateForNew(size);
+    if (!ptr)
+    {
+        // Defold builds without exceptions. Ordinary new must never return null.
+        std::terminate();
+    }
+
+    return ptr;
 }
 
 void* operator new[](size_t size)
 {
     return ::operator new(size);
+}
+
+void* operator new(size_t size, const std::nothrow_t&) throw()
+{
+    return AllocateForNew(size);
+}
+
+void* operator new[](size_t size, const std::nothrow_t&) throw()
+{
+    return AllocateForNew(size);
 }
 
 void operator delete(void* ptr) throw()
@@ -1128,7 +1179,7 @@ void operator delete(void* ptr, size_t) throw()
 
 void operator delete[](void* ptr, size_t) throw()
 {
-    ::operator delete(ptr);
+    ::operator delete[](ptr);
 }
 
 #endif

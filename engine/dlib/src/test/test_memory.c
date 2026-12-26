@@ -12,11 +12,22 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dmsdk/dlib/atomic.h>
 #include <dmsdk/dlib/memory.h>
 #include <stdint.h>
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+
+// Taking the addresses forces the SDK atomics used by scope caches to link even without inlining.
+TEST(dmMemoryC, ScopeCacheAtomics)
+{
+    int32_atomic_t cache = 0;
+    void(*volatile store)(int32_atomic_t*, int32_t) = dmAtomicStoreRelease32;
+    int32_t(*volatile load)(int32_atomic_t*) = dmAtomicLoadAcquire32;
+    store(&cache, 123);
+    ASSERT_EQ(123, load(&cache));
+}
 
 // Compile the SDK header as C and verify ordinary allocations, zeroing and growth.
 TEST(dmMemoryC, OrdinaryBlocks)

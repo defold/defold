@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h> // memset
 #include <stdlib.h> // posix_memalign
+#include <new>
 #if defined(__linux__) || defined(__EMSCRIPTEN__)
 #include <malloc.h>
 #endif
@@ -923,6 +924,34 @@ TEST(dmMemProfile, TestPosixMemAlign)
 
 #endif
 
+#endif
+
+#if defined(__APPLE__) || defined(DM_PLATFORM_LINUX)
+static int g_NewHandlerCalls;
+
+static void LastNewHandler()
+{
+    ++g_NewHandlerCalls;
+    std::set_new_handler(0);
+}
+
+static void FirstNewHandler()
+{
+    ++g_NewHandlerCalls;
+    std::set_new_handler(LastNewHandler);
+}
+
+// An impossible size must retry with the updated handler and leave nothrow new able to return null.
+TEST(dmMemProfile, NewHandlerRetry)
+{
+    volatile size_t size = SIZE_MAX;
+    g_NewHandlerCalls = 0;
+    std::new_handler previous = std::set_new_handler(FirstNewHandler);
+    void* ptr = ::operator new(size, std::nothrow);
+    std::set_new_handler(previous);
+    ASSERT_TRUE(ptr == 0);
+    ASSERT_EQ(2, g_NewHandlerCalls);
+}
 #endif
 
 TEST(dmMemProfile, TestNewDelete1)

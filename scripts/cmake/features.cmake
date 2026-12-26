@@ -23,8 +23,14 @@ include(CMakeDependentOption)
 cmake_dependent_option(WITH_MEMORY_SCOPES "Build support for opt-in memory profiling" ON
     "NOT WITH_ASAN;NOT WITH_HWASAN;NOT WITH_MSAN;NOT WITH_TSAN" OFF)
 set(DEFOLD_MEMORY_LINK_FLAGS "")
+set(DEFOLD_MEMORY_COMPILE_FLAGS "")
 if(WITH_MEMORY_SCOPES AND TARGET defold_sdk)
     target_compile_definitions(defold_sdk INTERFACE DM_MEMORY_SCOPES)
+    if(TARGET_PLATFORM MATCHES "-(macos|ios)$")
+        # libc++ must be able to unwind through the allocation hook for new (std::nothrow).
+        # This keeps -fno-exceptions for the engine and only adds metadata to the hook.
+        set(DEFOLD_MEMORY_COMPILE_FLAGS "-funwind-tables")
+    endif()
     # Keep these on the real profiler and its tests. The null profiler needs no allocator hooks.
     if(TARGET_PLATFORM MATCHES "-(web|android)$")
         foreach(_function calloc realloc memalign posix_memalign)

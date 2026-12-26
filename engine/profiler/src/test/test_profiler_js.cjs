@@ -267,6 +267,44 @@ function testFrameMemory() {
     assert.equal(events[4][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 0);
 }
 
+// A scope can gain children later. Their names must never replace a counter or change its type.
+function testHeapScopeNames() {
+    const { lib, names, events } = createProfiler(true);
+    names.set(40, "Root");
+    names.set(50, "rmtp_Memory");
+    names.set(60, "rmtp_Tracked");
+    names.set(70, "Textures");
+    names.set(80, "value");
+    names.set(90, "children");
+    names.set(100, "__proto__");
+    lib.dmProfileJSCreatePropertyGroup(0, 40, 0, 0, -1);
+    lib.dmProfileJSCreatePropertyGroup(0, 50, 0, 1, 0);
+    lib.dmProfileJSCreatePropertyU32(3, 60, 0, 0, 1, 2, 1);
+    lib.dmProfileJSCreatePropertyU32(3, 70, 0, 0, 1, 3, 2);
+    lib.dmProfileJSSetPropertyU32(2, 1024);
+    lib.dmProfileJSSetPropertyU32(3, 1024);
+    lib.dmProfileJSEndFrame();
+    lib.dmProfileJSCreatePropertyU32(3, 80, 0, 0, 1, 4, 2);
+    lib.dmProfileJSCreatePropertyU32(3, 90, 0, 0, 1, 5, 3);
+    lib.dmProfileJSCreatePropertyU32(3, 100, 0, 0, 1, 6, 3);
+    lib.dmProfileJSSetPropertyU32(2, 1024);
+    lib.dmProfileJSSetPropertyU32(3, 700);
+    lib.dmProfileJSSetPropertyU32(4, 24);
+    lib.dmProfileJSSetPropertyU32(5, 200);
+    lib.dmProfileJSSetPropertyU32(6, 100);
+    lib.dmProfileJSEndFrame();
+    const heap = events[1][1].Root.rmtp_Memory.rmtp_Tracked;
+    assert.equal(heap.value, 1024);
+    assert.equal(events[0][1].Root.rmtp_Memory.rmtp_Tracked.children.Textures.value, 1024);
+    assert.equal(heap.children.value.value, 24);
+    assert.equal(heap.children.Textures.value, 700);
+    assert.equal(heap.children.Textures.children.children.value, 200);
+    assert.equal(heap.children.Textures.children.__proto__.value, 100);
+    lib.dmProfileJSResetProperty(1);
+    lib.dmProfileJSEndFrame();
+    assert.equal(events[2][1].Root.rmtp_Memory.rmtp_Tracked, undefined);
+}
+
 // Only frame-reset properties return to their defaults when a frame is published.
 function testPropertyLifetime() {
     const { lib, events } = createProfiler(true);
@@ -291,6 +329,7 @@ function testPropertyLifetime() {
 }
 
 testFrameMemory();
+testHeapScopeNames();
 testPropertyLifetime();
 testNestedScopesAcrossFrames();
 testMutableScopeNames();

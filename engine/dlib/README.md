@@ -20,6 +20,14 @@ in the debug engine. Tracking is off by default. The null profiler never
 installs allocation hooks. Building with `-DWITH_MEMORY_SCOPES=OFF` also
 compiles away the scope macro.
 
+Global C++ allocation operators apply to the entire executable. On macOS,
+iOS and Linux, an extension can supply its own `operator new` and
+`operator delete`. Use the Defold allocation functions inside the replacement
+pair to keep those bytes visible. On targets where the linker reports
+conflicting operators, choose **Profiler → None** in the app manifest to
+exclude the profiler from the whole game. The project setting only controls
+collection at runtime.
+
 For portable heap tracking in C and C++, include `<dmsdk/dlib/memory.h>`.
 Use `dmAlloc`, `dmCalloc` and `dmRealloc` with `dmFree`.
 For aligned storage, pair `dmAlignedAlloc(alignment, size)`

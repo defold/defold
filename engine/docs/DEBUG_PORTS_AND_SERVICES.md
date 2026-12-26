@@ -510,25 +510,36 @@ In Remotery, look for **Memory** in **Global Properties**. **Current** and
 With detailed tracking enabled, native heap scopes appear under **Tracked**
 and graphics categories under **GraphicsEstimated** on supported platforms.
 
+Clients reading the old profiler properties should migrate these paths even
+when detailed memory is off.
+
+| Previous property | New property | HTML5 path under `frame.detail.Root` |
+| --- | --- | --- |
+| `Profiler/Memory` | `Memory/Current` | `rmtp_Memory.rmtp_Current.value` |
+| `Script/LuaMem` | `Memory/Current/Lua` | `rmtp_Memory.rmtp_Current.rmtp_Lua` |
+
 On HTML5, enable `profiler.performance_timeline_enabled` to include memory in
 the browser's `frame` marks. The browser keeps the `rmtp_` prefix. A counter
-with children stores its own reading in `value`. Read the latest frame in
-the console with the following code.
+with children stores its own reading in `value`. Under `rmtp_Tracked`, each
+scope has a `value` even before it gains children. Its child scopes appear
+by name in `children` when present. Read the latest frame in the console.
 
 ```js
 const frame = performance.getEntriesByName("frame", "mark").at(-1)
 const memory = frame?.detail?.Root?.rmtp_Memory
 if (memory) {
     console.log(memory.rmtp_Current.value, memory.rmtp_Current.rmtp_Lua, memory.rmtp_Peak)
+    const heap = memory.rmtp_Tracked
+    if (heap) console.log(heap.value, heap.children?.Unscoped?.value)
     const graphics = memory.rmtp_GraphicsEstimated
     if (graphics) console.log(graphics.value, graphics.Textures)
 }
 ```
 
-By default this reports WebAssembly heap capacity. With
-`profiler.track_detailed_memory` enabled it reports the allocator's current
-in-use bytes converted to Kb. The web build does not collect native memory
-scopes or the browser's JavaScript heap.
+By default **Current** reports WebAssembly heap capacity. With
+`profiler.track_detailed_memory` enabled it reports the allocator's in-use
+bytes converted to Kb. Both single-threaded and threaded web builds support
+native heap scopes. The browser's JavaScript heap is excluded.
 
 ### /profiler/gputrace
 

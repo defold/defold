@@ -25,18 +25,26 @@ var LibraryDmProfile = {
             const property = this.properties[idx];
             property.value = (property.value === undefined ? property.defaultValue : property.value) + v;
         },
-        snapshotProperties: function(parent) {
+        snapshotProperties: function(parent, heap) {
             const result = {};
             // A numeric property can also have children, e.g. Current and its Lua heap.
             if(parent.value !== undefined)
                 result.value = parent.value;
+            // Heap scope names are supplied by extensions and can include "value" or "__proto__".
+            const memory = !heap && parent.nameStr === "rmtp_Memory";
+            let children = result;
+            if(heap && parent.firstChild) {
+                children = Object.create(null);
+                result.children = children;
+            }
             for(let p = parent.firstChild; p; p = p.nextSibling) {
-                if(p.firstChild) {
-                    if(p.value === undefined && parent.nameStr === "rmtp_Memory")
-                        continue;
-                    result[p.nameStr] = this.snapshotProperties(p);
+                if(memory && p.value === undefined)
+                    continue;
+                const scope = heap || (memory && p.nameStr === "rmtp_Tracked");
+                if(p.firstChild || scope) {
+                    children[p.nameStr] = this.snapshotProperties(p, scope);
                 } else if(p.value !== undefined)
-                    result[p.nameStr] = p.value;
+                    children[p.nameStr] = p.value;
                 if((p.flags & 1) && p.value !== undefined) // PROFILE_PROPERTY_FRAME_RESET
                     p.value = p.defaultValue;
             }
