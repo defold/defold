@@ -24,25 +24,20 @@ namespace dmMemory
     // Keep libc's allocator and ownership rules, including failed realloc.
     inline void* RecordAllocation(void* ptr, size_t size)
     {
-#if defined(DM_MEMPROFILE_PORTABLE)
-        if (dmMemProfile::AreScopesEnabled())
+        if (const dmMemProfile::AllocationHooks* hooks = dmMemProfile::GetAllocationHooks())
         {
-            return dmMemProfile::g_AllocationHooks->m_Allocate(ptr, size);
+            return hooks->m_Allocate(ptr, size);
         }
 
-#endif
         return ptr;
     }
 
     inline void RecordFree(void* ptr)
     {
-#if defined(DM_MEMPROFILE_PORTABLE)
-        if (dmMemProfile::AreScopesEnabled())
+        if (const dmMemProfile::AllocationHooks* hooks = dmMemProfile::GetAllocationHooks())
         {
-            dmMemProfile::g_AllocationHooks->m_Free(ptr);
+            hooks->m_Free(ptr);
         }
-
-#endif
     }
 
     inline void* Malloc(size_t size)
@@ -50,16 +45,19 @@ namespace dmMemory
         return RecordAllocation(malloc(size), size);
     }
 
-    inline void* Realloc(void* ptr, size_t size)
+    inline void* NativeRealloc(void*, void* ptr, size_t size)
     {
-#if defined(DM_MEMPROFILE_PORTABLE)
-        if (dmMemProfile::AreScopesEnabled())
+        return realloc(ptr, size);
+    }
+
+    inline void* Realloc(void* ptr, size_t size, dmMemProfile::ReallocFn fn = NativeRealloc, void* context = 0)
+    {
+        if (const dmMemProfile::AllocationHooks* hooks = dmMemProfile::GetAllocationHooks())
         {
-            return dmMemProfile::g_AllocationHooks->m_Reallocate(0, 0, ptr, size);
+            return hooks->m_Reallocate(fn, context, ptr, size);
         }
 
-#endif
-        return realloc(ptr, size);
+        return fn(context, ptr, size);
     }
 
     inline void Free(void* ptr)

@@ -73,7 +73,6 @@ defold_test_run_on_pthread(test_render_execution)
 
 if(WITH_MEMORY_SCOPES)
   target_link_libraries(test_render_buffer PRIVATE dlib_memprofile)
-  set_target_properties(test_render_buffer PROPERTIES SKIP_BUILD_RPATH FALSE)
 endif()
 
 # Native GPU tests share culling/count/pixel coverage across enabled backends.

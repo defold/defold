@@ -322,7 +322,6 @@ gameobject_add_test(spawn_delete EXTS ".cpp" ".proto" ".go_pb" ".script" ".a_pb"
 gameobject_add_test(component EXTS ".cpp" ".proto" ".go_pb" ".script" ".a_pb" ".b_pb" ".c_pb")
 if(WITH_MEMORY_SCOPES)
   target_link_libraries(test_gameobject_component PRIVATE dlib_memprofile)
-  set_target_properties(test_gameobject_component PROPERTIES SKIP_BUILD_RPATH FALSE)
 endif()
 gameobject_add_test(delete)
 gameobject_add_test(factory EXTS ".cpp" ".a_pb" ".go_pb" ".script")

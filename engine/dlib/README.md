@@ -14,7 +14,7 @@ Replace `arm64-macos` with your configured platform.
 Memory profiling
 ----------------
 
-On macOS and Linux, enable **Profiler → Detailed Memory** in `game.project`
+Enable **Profiler → Detailed Memory** in `game.project`
 to collect [scoped heap counters](../docs/DEBUG_PORTS_AND_SERVICES.md#profilermemory)
 in the debug engine. Tracking is off by default. The null profiler never
 installs allocation hooks. Building with `-DWITH_MEMORY_SCOPES=OFF` also
@@ -95,19 +95,3 @@ Scopes only label allocations. They do not change who frees them or when.
 For an arena, the profiler counts its backing allocation once. A scratch arena
 can be reset when all its users are done. Buffers retained by a resource after
 creation must survive that reset and remain valid until the resource releases them.
-
-### Allocation traces
-
-Set `DMMEMPROFILE_TRACE=1` to explicitly request a stack trace for every
-intercepted allocation. On builds with the hooks linked in, run:
-
-    DMMEMPROFILE_TRACE=1 dmengine
-
-For builds using the separate tracing library, use `dmengine_memprofile.sh`.
-
-The log file `memprofile.trace` is written in the current directory.
-
-Create a trace report using memprofile.sh
-
-    memprofile.sh `which dmengine` memprofile.trace > report.html
-

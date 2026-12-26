@@ -44,11 +44,9 @@ namespace dmProfilerRemotery
 #if defined(DM_MEMORY_SCOPES)
     // Remotery also allocates on its server thread. Enter its scope on the
     // allocating thread and preserve the configured allocator and its context.
-    static rmtMallocPtr g_Malloc;
+    static rmtMallocPtr  g_Malloc;
     static rmtReallocPtr g_Realloc;
-
-#if defined(DM_MEMPROFILE_PORTABLE)
-    static rmtFreePtr g_Free;
+    static rmtFreePtr    g_Free;
 
     static void ScopedFree(void* context, void* ptr)
     {
@@ -61,8 +59,6 @@ namespace dmProfilerRemotery
         return g_Realloc(context, ptr, (rmtU32)size);
     }
 
-#endif
-
     static void* ScopedMalloc(void* context, rmtU32 size)
     {
         DM_MEMORY_SCOPE("Profiler/Remotery");
@@ -72,23 +68,14 @@ namespace dmProfilerRemotery
     static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
     {
         DM_MEMORY_SCOPE("Profiler/Remotery");
-#if defined(DM_MEMPROFILE_PORTABLE)
-        if (dmMemProfile::AreScopesEnabled())
-        {
-            return dmMemProfile::g_AllocationHooks->m_Reallocate(Reallocate, context, ptr, size);
-        }
-
-#endif
-        return g_Realloc(context, ptr, size);
+        return dmMemory::Realloc(ptr, size, Reallocate, context);
     }
 
     static void RestoreAllocator(rmtSettings* settings)
     {
         settings->malloc = g_Malloc;
         settings->realloc = g_Realloc;
-#if defined(DM_MEMPROFILE_PORTABLE)
         settings->free = g_Free;
-#endif
     }
 
 #endif
@@ -117,12 +104,10 @@ namespace dmProfilerRemotery
         // The listener survives reboots, including changes to memory tracking.
         g_Malloc = settings->malloc;
         g_Realloc = settings->realloc;
+        g_Free = settings->free;
         settings->malloc = ScopedMalloc;
         settings->realloc = ScopedRealloc;
-#if defined(DM_MEMPROFILE_PORTABLE)
-        g_Free = settings->free;
         settings->free = ScopedFree;
-#endif
 #endif
         rmtError result = rmt_CreateGlobalInstance(&g_Remotery);
         if (result != RMT_ERROR_NONE)

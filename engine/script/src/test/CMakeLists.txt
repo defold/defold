@@ -152,7 +152,6 @@ script_add_test(test_script_graphics "${SCRIPT_TEST_ROOT}/test_script_graphics.c
 script_add_test(test_script_lua "${SCRIPT_TEST_ROOT}/test_script_lua.cpp")
 if(WITH_MEMORY_SCOPES)
   target_link_libraries(test_script_lua PRIVATE dlib_memprofile)
-  set_target_properties(test_script_lua PROPERTIES SKIP_BUILD_RPATH FALSE)
 endif()
 script_add_test(test_script_module "${SCRIPT_TEST_ROOT}/test_script_module.cpp")
 script_add_test(test_script_json "${SCRIPT_TEST_ROOT}/test_script_json.cpp")

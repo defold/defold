@@ -106,10 +106,6 @@ defold_add_executable(test_gui
   $<TARGET_OBJECTS:gui_test_generated>)
 add_dependencies(test_gui gui_test_generated)
 gui_configure_test(test_gui gui particle ON)
-if(WITH_MEMORY_SCOPES)
-  target_link_libraries(test_gui PRIVATE dlib_memprofile)
-  set_target_properties(test_gui PROPERTIES SKIP_BUILD_RPATH FALSE)
-endif()
 
 defold_add_executable(test_gui_script "${GUI_TEST_ROOT}/test_gui_script.cpp")
 gui_configure_test(test_gui_script gui particle ON)
@@ -125,6 +121,12 @@ defold_add_executable(test_gui_null
   $<TARGET_OBJECTS:gui_test_generated>)
 add_dependencies(test_gui_null gui_test_generated)
 gui_configure_test(test_gui_null gui_null particle OFF)
+
+if(WITH_MEMORY_SCOPES)
+  # Both targets compile the allocation tests in test_gui.cpp.
+  target_link_libraries(test_gui PRIVATE dlib_memprofile)
+  target_link_libraries(test_gui_null PRIVATE dlib_memprofile)
+endif()
 
 defold_add_executable(test_gui_script_null "${GUI_TEST_ROOT}/test_gui_script.cpp")
 gui_configure_test(test_gui_script_null gui_null particle OFF)

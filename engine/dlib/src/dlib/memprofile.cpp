@@ -12,21 +12,14 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <stdio.h>
-#include <stdlib.h>
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
-#include <dlib/profile/profile.h>
 #include <dlib/dstrings.h>
 
 #include "memprofile.h"
 #include "dlib.h"
-#include "shared_library.h"
-
-#if defined(__EMSCRIPTEN__) && defined(DM_LIBMEMPROFILE)
-    #include <emscripten/heap.h>
-#endif
 
 #if defined(DM_MEMORY_SCOPES)
     #include "align.h"
@@ -35,89 +28,31 @@
     #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         #define DM_MEMPROFILE_SINGLE_THREADED
     #endif
-    #if defined(DM_LIBMEMPROFILE)
-        #include "hashtable.h"
+#endif
+
+// Only the real profiler and its tests link allocator hooks.
+#if defined(DM_LIBMEMPROFILE)
+    #include "hashtable.h"
+    #if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_LINUX)
+        #define DM_MEMPROFILE_INTERPOSE
+        #include "shared_library.h"
+        #include <dlfcn.h>
+        #include <unistd.h>
+        #if defined(DM_PLATFORM_MACOS)
+            #include <malloc/malloc.h>
+        #else
+            #include <malloc.h>
+        #endif
+    #elif defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+        #define DM_MEMPROFILE_WRAP
+        #if defined(__EMSCRIPTEN__)
+            #include <emscripten/heap.h>
+        #endif
+    #else
+        #define DM_MEMPROFILE_PORTABLE
     #endif
 #endif
 
-#if defined(DM_MEMPROFILE_INTERPOSE)
-
-#include <dlfcn.h>
-#include <execinfo.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <pthread.h>
-
-#ifdef __MACH__
-#include <malloc/malloc.h>
-
-
-#ifdef DM_LIBMEMPROFILE
-
-#include <mach/mach.h>
-#include <mach-o/dyld_images.h>
-
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-static void GetBaseAddress(uint64_t* out_base, uint64_t* out_size)
-{
-    *out_base = 0;
-    *out_size = 0;
-
-    struct dyld_all_image_infos* infos = 0;
-    {
-        task_dyld_info_data_t dyld_info;
-        mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
-
-        if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&dyld_info, &count) == KERN_SUCCESS)
-        {
-            infos = (struct dyld_all_image_infos *)dyld_info.all_image_info_addr;
-        }
-    }
-
-    if (!infos)
-    {
-        return;
-    }
-
-    const dyld_image_info* last_info = &infos->infoArray[infos->infoArrayCount-1];
-    // for (int i = 0; i < infos->infoArrayCount; ++i)
-    // {
-    //     const dyld_image_info* info = &infos->infoArray[i];
-    //     printf("  module: %s  addr: %p\n", info->imageFilePath, (void*)info->imageLoadAddress);
-    // }
-
-    if (last_info)
-    {
-        *out_base = (uint64_t)last_info->imageLoadAddress;
-
-        struct stat st;
-        stat(last_info->imageFilePath, &st);
-        *out_size = (uint64_t)st.st_size;
-    }
-}
-#endif // DM_LIBMEMPROFILE
-
-#else
-#include <malloc.h>
-
-#ifdef DM_LIBMEMPROFILE
-
-static void GetBaseAddress(uint64_t* base, uint64_t* size)
-{
-}
-
-#endif // DM_LIBMEMPROFILE
-
-#endif
-
-#endif
-
-// Common
 namespace dmMemProfile
 {
 #if defined(DM_MEMORY_SCOPES)
@@ -127,8 +62,11 @@ namespace dmMemProfile
         ScopeStats m_Stats;
     };
 
-    typedef HScope (*GetScopeFn)();
-    typedef void   (*SetScopesFn)(GetScopeFn, ScopeCounters*);
+    DM_STATIC_ASSERT(sizeof(ScopeCounters) == 128, Invalid_Scope_Counter_Stride);
+    extern ScopeCounters g_Scopes[MAX_SCOPES];
+#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
+    dmMutex::HMutex GetNameMutex();
+#endif
 
     // Different address shards and private heaps can update the same category.
     static inline uint64_t AddCounter(uint64_t* counter, uint64_t delta)
@@ -209,50 +147,24 @@ namespace dmMemProfile
     }
 
 #endif
-
-    typedef ProfileIdx (*PropertyRegisterGroupFn)(const char* name, const char* desc, ProfileIdx* (*parentfn)());
-    typedef ProfileIdx (*PropertyRegisterGroupU32Fn)(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx* (*parentfn)());
-    typedef void       (*PropertyAddU32Fn)(ProfileIdx idx, uint32_t value);
-
-    struct InternalData
-    {
-        Stats* m_Stats;
-        bool*  m_IsEnabled;
-        PropertyRegisterGroupFn     m_PropertyRegisterGroup;
-        PropertyRegisterGroupU32Fn  m_PropertyRegisterU32;
-        PropertyAddU32Fn            m_PropertyAddU32;
-    };
-
-    struct Library
-    {
-        void (*m_Initialize)(InternalData*);
-#if defined(DM_MEMORY_SCOPES)
-        SetScopesFn m_SetScopes;
-#endif
-    };
-
-    void Initialize(const Library& library);
 }
 
-
-#ifndef DM_LIBMEMPROFILE
+// dlib owns the registry and counters, including when the null profiler is linked.
+#if !defined(DM_LIBMEMPROFILE)
 
 namespace dmMemProfile
 {
-    // Common code and data
-    Stats g_Stats = {0};
-    bool g_IsEnabled = false;
-
 #if defined(DM_MEMORY_SCOPES)
     DM_MEMORY_THREAD_LOCAL HScope g_CurrentScope;
-#if defined(DM_MEMPROFILE_WRAP)
+#if defined(DM_PLATFORM_LINUX)
+    // Looking up dynamic TLS from inside malloc can itself allocate.
+    __thread bool g_Recording __attribute__((tls_model("initial-exec")));
+#else
     DM_MEMORY_THREAD_LOCAL bool g_Recording;
-#elif defined(DM_MEMPROFILE_PORTABLE)
-    const AllocationHooks* g_AllocationHooks;
 #endif
-    int32_atomic_t g_ScopesEnabled;
-    static SetScopesFn   g_SetScopes;
-    static ScopeCounters g_Scopes[MAX_SCOPES];
+    const AllocationHooks* g_AllocationHooks;
+    int32_atomic_t         g_ScopesEnabled;
+    ScopeCounters          g_Scopes[MAX_SCOPES];
 
     // Registration can run inside an allocator client. Keep paths in stable
     // storage and avoid allocating or calling the profiler while publishing.
@@ -269,7 +181,7 @@ namespace dmMemProfile
     static int32_atomic_t  g_NameCount = 1; // Slot zero is Unscoped.
 
 #if !defined(DM_MEMPROFILE_SINGLE_THREADED)
-    static dmMutex::HMutex GetNameMutex()
+    dmMutex::HMutex GetNameMutex()
     {
         // The registry and cached handles survive project restarts.
         static dmMutex::HMutex mutex = dmMutex::New();
@@ -442,11 +354,6 @@ namespace dmMemProfile
         memset(heap, 0, sizeof(*heap));
     }
 
-    static HScope GetCurrentScope()
-    {
-        return g_CurrentScope;
-    }
-
     uint32_t GetScopeLiveBytes(uint64_t* bytes)
     {
         uint32_t count = dmAtomicLoadAcquire32(&g_NameCount);
@@ -498,76 +405,20 @@ namespace dmMemProfile
         return 1;
     }
 
-    void Initialize(const Library& library)
-    {
-        if (g_IsEnabled || !dLib::IsDebugMode() || !library.m_Initialize)
-        {
-            return;
-        }
-
-        InternalData data;
-        data.m_Stats = &g_Stats;
-#if defined(DM_MEMORY_SCOPES)
-        // The scope counters already contain the totals. Avoid writing the same
-        // global cache line on every allocation across all threads.
-        if (library.m_SetScopes)
-        {
-#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
-            GetNameMutex(); // Allocate before installing any hooks.
-#endif
-            data.m_Stats = 0;
-        }
-
-#endif
-        data.m_IsEnabled = &g_IsEnabled;
-        data.m_PropertyRegisterGroup = ProfileRegisterPropertyGroup;
-        data.m_PropertyRegisterU32 = ProfileRegisterPropertyU32;
-        data.m_PropertyAddU32 = ProfilePropertyAddU32;
-        library.m_Initialize(&data);
-#if defined(DM_MEMORY_SCOPES)
-        DM_STATIC_ASSERT(sizeof(ScopeCounters) == 128, Invalid_Scope_Counter_Stride);
-        g_SetScopes = library.m_SetScopes;
-        if (g_SetScopes)
-        {
-            g_SetScopes(GetCurrentScope, g_Scopes);
-            dmAtomicStoreRelease32(&g_ScopesEnabled, 1);
-        }
-
-#endif
-    }
-
-#if defined(DM_MEMPROFILE_INTERPOSE) || !defined(DM_MEMORY_SCOPES)
+#if !defined(DM_MEMORY_SCOPES)
     void Initialize()
     {
-#if defined(DM_MEMPROFILE_INTERPOSE)
-        Library library;
-        library.m_Initialize = (void (*)(InternalData*))dlsym(RTLD_DEFAULT, "dmMemProfileInitializeLibrary");
-#if defined(DM_MEMORY_SCOPES)
-        library.m_SetScopes = (SetScopesFn)dlsym(RTLD_DEFAULT, "dmMemProfileSetScopeCounters");
-#endif
-        Initialize(library);
-#endif
     }
-
-#endif
 
     void Finalize()
     {
-#if defined(DM_MEMORY_SCOPES)
-        if (g_SetScopes)
-        {
-            dmAtomicStoreRelease32(&g_ScopesEnabled, 0);
-            g_SetScopes(0, 0);
-            g_SetScopes = 0;
-            g_IsEnabled = false;
-        }
+    }
 
 #endif
-    }
 
     bool IsEnabled()
     {
-        return g_IsEnabled;
+        return AreScopesEnabled();
     }
 
     void GetStats(Stats* stats)
@@ -594,7 +445,7 @@ namespace dmMemProfile
         }
 
 #endif
-        *stats = g_Stats;
+        memset(stats, 0, sizeof(*stats));
     }
 
 }
@@ -669,11 +520,7 @@ void MemoryScopeEnd(HMemoryScope previous)
 #endif
 }
 
-#endif
-
-#ifdef DM_LIBMEMPROFILE
-
-// Code belonging to libdlib_profile. Not part of libdlib.
+#else // DM_LIBMEMPROFILE
 
 #if defined(DM_MEMPROFILE_INTERPOSE)
 
@@ -732,52 +579,10 @@ static void CreateHooks(void)
 #endif
 }
 
-namespace dmMemProfile
-{
-    void InitializeLibrary(dmMemProfile::InternalData*);
-}
-
-extern "C"
-DM_DLLEXPORT void dmMemProfileInitializeLibrary(dmMemProfile::InternalData* internal_data)
-{
-    dmMemProfile::InitializeLibrary(internal_data);
-}
-
 #endif
 
 namespace dmMemProfile
 {
-#if defined(DM_MEMPROFILE_INTERPOSE)
-    void __attribute__ ((destructor)) FinalizeLibrary();
-
-    pthread_mutex_t* g_Mutex = 0;
-    Stats* g_ExtStats = 0;
-    static uint64_t g_BaseAddress = 0;
-    static uint64_t g_AppSize = 0;
-
-    PropertyRegisterGroupFn     m_PropertyRegisterGroup;
-    PropertyRegisterGroupU32Fn  m_PropertyRegisterU32;
-    PropertyAddU32Fn            m_PropertyAddU32;
-
-    ProfileIdx g_ProfileGroup = 0;
-    ProfileIdx g_ProfileAllocations = 0;
-    ProfileIdx g_ProfileAmount = 0;
-
-    int g_TraceFile = -1;
-    static bool g_TraceEnabled = false;
-#else
-    static void InitializeLibrary(InternalData* data);
-
-    void Initialize()
-    {
-        InitializeEmbedded();
-    }
-
-#endif
-
-    static int32_atomic_t g_Active = 0;
-
-#if defined(DM_MEMORY_SCOPES)
     struct Allocation
     {
         size_t m_Size;
@@ -789,31 +594,23 @@ namespace dmMemProfile
     struct DM_ALIGNED(128) AllocationShard
     {
         AllocationTable* m_Live;
-#if defined(DM_MEMPROFILE_INTERPOSE)
-        // The standalone preloadable library cannot depend on dlib.
-        pthread_mutex_t m_Mutex;
-#elif !defined(DM_MEMPROFILE_SINGLE_THREADED)
+#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
         dmMutex::HMutex m_Mutex;
 #endif
 
         void Lock()
         {
-#if defined(DM_MEMPROFILE_INTERPOSE)
-            pthread_mutex_lock(&m_Mutex);
-#elif !defined(DM_MEMPROFILE_SINGLE_THREADED)
+#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
             dmMutex::Lock(m_Mutex);
 #endif
         }
 
         void Unlock()
         {
-#if defined(DM_MEMPROFILE_INTERPOSE)
-            pthread_mutex_unlock(&m_Mutex);
-#elif !defined(DM_MEMPROFILE_SINGLE_THREADED)
+#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
             dmMutex::Unlock(m_Mutex);
 #endif
         }
-
     };
 
 #if defined(DM_MEMPROFILE_SINGLE_THREADED)
@@ -824,14 +621,6 @@ namespace dmMemProfile
 #endif
     static AllocationShard g_Shards[SHARD_COUNT];
     static uint32_t        g_Generation;
-    static GetScopeFn      g_GetScope;
-    static ScopeCounters*  g_Scopes;
-#if defined(DM_PLATFORM_LINUX)
-    // The dynamic TLS resolver may allocate. The profiler is linked or preloaded at startup.
-    static __thread bool g_Recording __attribute__((tls_model("initial-exec")));
-#elif !defined(DM_MEMPROFILE_WRAP)
-    static DM_MEMORY_THREAD_LOCAL bool g_Recording;
-#endif
 
     static inline AllocationShard* GetShard(uintptr_t address)
     {
@@ -883,9 +672,9 @@ namespace dmMemProfile
 
     };
 
-    extern "C" DM_DLLEXPORT void dmMemProfileSetScopeCounters(GetScopeFn get_scope, ScopeCounters* counters)
+    static void ResetAllocations(bool enabled)
     {
-        dmAtomicStoreRelease32(&g_Active, 0);
+        dmAtomicStoreRelease32(&g_ScopesEnabled, 0);
         // Only a project change takes all the locks. A realloc between shards
         // must not carry ownership or balances into the next project.
         for (uint32_t i = 0; i < SHARD_COUNT; ++i)
@@ -894,11 +683,9 @@ namespace dmMemProfile
         }
 
         ++g_Generation;
-        g_GetScope = get_scope;
-        g_Scopes = counters;
-        if (counters)
+        if (enabled)
         {
-            memset(counters, 0, sizeof(ScopeCounters) * MAX_SCOPES);
+            memset(g_Scopes, 0, sizeof(g_Scopes));
         }
 
         const uint32_t capacity = 4096 / SHARD_COUNT;
@@ -907,7 +694,7 @@ namespace dmMemProfile
             AllocationShard& shard = g_Shards[i];
             delete shard.m_Live;
             shard.m_Live = 0;
-            if (counters)
+            if (enabled)
             {
                 shard.m_Live = new AllocationTable();
                 shard.m_Live->SetCapacity(capacity - 1, capacity);
@@ -916,17 +703,16 @@ namespace dmMemProfile
             shard.Unlock();
         }
 
-        dmAtomicStoreRelease32(&g_Active, counters ? 1 : 0);
+        dmAtomicStoreRelease32(&g_ScopesEnabled, enabled ? 1 : 0);
     }
 
-#if defined(DM_EMBEDDED_MEMPROFILE)
-    void InitializeEmbedded()
+    void Finalize()
     {
-        Library library = { InitializeLibrary, dmMemProfileSetScopeCounters };
-        Initialize(library);
+        if (AreScopesEnabled())
+        {
+            ResetAllocations(false);
+        }
     }
-
-#endif
 
     static void ForgetAllocation(AllocationTable* table, uintptr_t address)
     {
@@ -952,7 +738,7 @@ namespace dmMemProfile
         // change once and keep the live block count stable even when it moves.
         Allocation* old = old_address ? table->Get(old_address) : 0;
         bool new_block = old == 0;
-        HScope scope = old ? old->m_Scope : g_GetScope();
+        HScope scope = old ? old->m_Scope : g_CurrentScope;
         size_t old_size = old ? old->m_Size : 0;
         if (old)
         {
@@ -983,237 +769,78 @@ namespace dmMemProfile
         AddAllocation(g_Scopes[scope].m_Stats, size, old_size, new_block);
     }
 
-#endif
-
-#if defined(DM_MEMPROFILE_INTERPOSE)
-    static ProfileIdx* GetProfileGroup()
-    {
-        return &g_ProfileGroup;
-    }
-
-    void InitializeLibrary(dmMemProfile::InternalData* internal_data)
-    {
-        *internal_data->m_IsEnabled = true;
-        if (g_Mutex)
-        {
-            // The process may load another game.project after a reboot.
-            return;
-        }
-
-        Log(STDERR_FILENO, "dmMemProfile loaded\n");
-
-        pthread_mutexattr_t attr;
-        int ret = pthread_mutexattr_init(&attr);
-        assert(ret == 0);
-        ret = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-        assert(ret == 0);
-
-        g_Mutex = new pthread_mutex_t;
-        ret = pthread_mutex_init(g_Mutex, &attr);
-        assert(ret == 0);
-        ret = pthread_mutexattr_destroy(&attr);
-        assert(ret == 0);
-
-#if defined(DM_MEMORY_SCOPES)
-        // Keep the locks alive across reboots so an in-flight hook can finish.
-        for (uint32_t i = 0; i < SHARD_COUNT; ++i)
-        {
-            ret = pthread_mutex_init(&g_Shards[i].m_Mutex, 0);
-            assert(ret == 0);
-        }
-
-#endif
-
-        g_ExtStats = internal_data->m_Stats;
-
-        if (m_PropertyRegisterGroup)
-        {
-            g_ProfileGroup = m_PropertyRegisterGroup("Memory", "", 0);
-            g_ProfileAllocations = m_PropertyRegisterU32("Allocations", "Num allocations", 0, 0, GetProfileGroup);
-            g_ProfileAmount = m_PropertyRegisterU32("Amount", "Total amount (bytes)", 0, 0, GetProfileGroup);
-        }
-
-        char* trace = getenv("DMMEMPROFILE_TRACE");
-        if (trace && strlen(trace) > 0 && trace[0] != '0')
-        {
-            GetBaseAddress(&g_BaseAddress, &g_AppSize);
-            g_TraceFile = open("memprofile.trace", O_WRONLY|O_CREAT|O_TRUNC, S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
-            g_TraceEnabled = g_TraceFile != -1;
-            if (g_TraceFile == -1)
-            {
-                Log(STDERR_FILENO, "WARNING: Unable to open memprofile.trace\n");
-            }
-        }
-        dmAtomicStoreRelease32(&g_Active, 1);
-    }
-
-    void FinalizeLibrary()
-    {
-        if (!g_Mutex)
-        {
-            return;
-        }
-
-        int ret;
-        ret = pthread_mutex_lock(dmMemProfile::g_Mutex);
-        assert(ret == 0);
-
-        if (g_TraceFile != -1)
-            close(g_TraceFile);
-        g_TraceFile = -1;
-
-        ret = pthread_mutex_unlock(dmMemProfile::g_Mutex);
-        assert(ret == 0);
-        // NOTE: We don't destory the mutex here. DumpBacktrace can run *after* FinalizeLibrary
-        // We leak a mutex delibrity here
-    }
-
-    void DumpBacktracePlatform(int file)
-    {
-        char buf[256];
-        const int maxbt = 32;
-        void* backt[maxbt];
-
-        uintptr_t app_start = dmMemProfile::g_BaseAddress;
-        uintptr_t app_end = app_start + dmMemProfile::g_AppSize;
-
-        int n_bt = backtrace(backt, maxbt);
-
-        for (int i = 0; i < n_bt; ++i)
-        {
-            uintptr_t addr = (uintptr_t)backt[i];
-            if (addr >= app_start && addr < app_end)
-            {
-                addr -= app_start;
-            }
-            snprintf(buf, sizeof(buf), "%p ", (void*)addr);
-            Log(file, buf);
-        }
-    }
-
-    void DumpBacktrace(char type, void* ptr, uint32_t size)
-    {
-        static int32_atomic_t call_depth = 0;
-
-        if (!g_TraceEnabled)
-        {
-            return;
-        }
-
-        int ret = pthread_mutex_lock(dmMemProfile::g_Mutex);
-        assert(ret == 0);
-
-        if (g_TraceFile == -1)
-        {
-            ret = pthread_mutex_unlock(dmMemProfile::g_Mutex);
-            assert(ret == 0);
-            return;
-        }
-
-        // Avoid recursive calls to DumpBacktrace. backtrace can allocate memory...
-        if (dmAtomicIncrement32(&call_depth) > 0)
-        {
-            dmAtomicDecrement32(&call_depth);
-            pthread_mutex_unlock(dmMemProfile::g_Mutex);
-            return;
-        }
-
-        char buf[256];
-        snprintf(buf, sizeof(buf), "%c %p 0x%x ", type, ptr, (int32_t) size);
-        Log(g_TraceFile, buf);
-
-        DumpBacktracePlatform(g_TraceFile);
-
-        Log(g_TraceFile, "\n");
-
-        dmAtomicDecrement32(&call_depth);
-        ret = pthread_mutex_unlock(dmMemProfile::g_Mutex);
-        assert(ret == 0);
-    }
-#endif
 }
-
-#if defined(DM_MEMPROFILE_INTERPOSE)
-static size_t GetUsableSize(void* ptr)
-{
-#if defined(__linux__)
-    return malloc_usable_size(ptr);
-#elif defined(__MACH__)
-    return malloc_size(ptr);
-#else
-    #error "Unsupported platform"
-#endif
-}
-
-static void OnAllocation(void* ptr, size_t size)
-{
-    dmMemProfile::DumpBacktrace('M', ptr, size);
-    if (!ptr || !dmMemProfile::g_ExtStats)
-    {
-        return;
-    }
-
-    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalAllocated, (uint32_t)size);
-    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)size);
-    dmAtomicAdd32(&dmMemProfile::g_ExtStats->m_AllocationCount, 1U);
-
-    if (dmMemProfile::m_PropertyAddU32)
-    {
-        dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAllocations, 1U);
-        dmMemProfile::m_PropertyAddU32(dmMemProfile::g_ProfileAmount, size);
-    }
-}
-
-#endif
 
 static inline bool ShouldTrack()
 {
-    if (!dmAtomicLoadAcquire32(&dmMemProfile::g_Active))
-    {
-        return false;
-    }
-
-#if defined(DM_MEMORY_SCOPES)
-    return !dmMemProfile::g_Recording;
-#else
-    return true;
-#endif
+    return dmMemProfile::AreScopesEnabled() && !dmMemProfile::g_Recording;
 }
 
-#if defined(DM_MEMORY_SCOPES)
-static void ForgetPointer(void* ptr)
+static inline size_t AllocationSize(void* ptr, size_t requested)
 {
-    dmMemProfile::TrackingLock lock((uintptr_t)ptr);
-    if (lock.m_Shard->m_Live)
-    {
-        dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, (uintptr_t)ptr);
-    }
-}
-
+#if defined(DM_PLATFORM_LINUX)
+    return malloc_usable_size(ptr);
+#elif defined(DM_PLATFORM_MACOS)
+    return malloc_size(ptr);
+#else
+    return requested;
 #endif
+}
 
 static void* TrackAllocation(void* ptr, size_t size)
 {
-    if (!ShouldTrack())
-    {
-        return ptr;
-    }
-
-#if defined(DM_MEMPROFILE_INTERPOSE)
-    size = ptr ? GetUsableSize(ptr) : 0;
-#endif
-#if defined(DM_MEMORY_SCOPES)
-    if (ptr)
+    if (ptr && ShouldTrack())
     {
         dmMemProfile::TrackingLock lock((uintptr_t)ptr);
-        dmMemProfile::RecordAllocation(lock, (uintptr_t)ptr, size, 0);
+        dmMemProfile::RecordAllocation(lock, (uintptr_t)ptr, AllocationSize(ptr, size), 0);
     }
 
-#endif
-#if defined(DM_MEMPROFILE_INTERPOSE)
-    OnAllocation(ptr, size);
-#endif
     return ptr;
+}
+
+static void TrackFree(void* ptr)
+{
+    if (ptr && ShouldTrack())
+    {
+        dmMemProfile::TrackingLock lock((uintptr_t)ptr);
+        if (lock.m_Shard->m_Live)
+        {
+            dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, (uintptr_t)ptr);
+        }
+    }
+}
+
+static void* TrackRealloc(dmMemProfile::ReallocFn fn, void* context, void* ptr, size_t size)
+{
+    if (!ShouldTrack())
+    {
+        return fn(context, ptr, size);
+    }
+
+    if (!ptr)
+    {
+        return TrackAllocation(fn(context, 0, size), size);
+    }
+
+    // Keep the old address reserved until we know the outcome. Another
+    // thread can acquire a moved block's old address immediately.
+    uintptr_t address = (uintptr_t)ptr;
+    dmMemProfile::TrackingLock lock(address);
+    void* result = fn(context, ptr, size);
+    if (result)
+    {
+        dmMemProfile::RecordAllocation(lock, (uintptr_t)result, AllocationSize(result, size), address);
+    }
+
+#if !defined(DM_PLATFORM_MACOS)
+    // On macOS realloc(ptr, 0) allocates a minimal block and can fail.
+    else if (!size && lock.m_Shard->m_Live)
+    {
+        dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, address);
+    }
+#endif
+
+    return result;
 }
 
 #if defined(DM_MEMPROFILE_INTERPOSE)
@@ -1277,6 +904,11 @@ DM_DLLEXPORT void* calloc(size_t count, size_t size)
     return TrackAllocation(callocp(count, size), count * size);
 }
 
+static void* NativeRealloc(void*, void* ptr, size_t size)
+{
+    return reallocp(ptr, size);
+}
+
 extern "C"
 DM_DLLEXPORT void* realloc(void* ptr, size_t size)
 {
@@ -1290,62 +922,7 @@ DM_DLLEXPORT void* realloc(void* ptr, size_t size)
         CreateHooks();
     }
 
-    if (!ShouldTrack())
-    {
-        return reallocp(ptr, size);
-    }
-
-    size_t old_size = dmMemProfile::g_ExtStats || dmMemProfile::g_TraceEnabled ? GetUsableSize(ptr) : 0;
-    void* result;
-    size_t new_size;
-    {
-#if defined(DM_MEMORY_SCOPES)
-        // Keep the old address reserved until we know the outcome. Another
-        // thread can acquire a moved block's old address immediately.
-        uintptr_t address = (uintptr_t)ptr;
-        dmMemProfile::TrackingLock lock(address);
-#endif
-        result = reallocp(ptr, size);
-        if (!result)
-        {
-#if defined(__linux__)
-            // glibc releases the allocation on realloc(ptr, 0).
-            if (size != 0)
-            {
-                return 0;
-            }
-
-#else
-            return 0;
-#endif
-        }
-
-        new_size = result ? GetUsableSize(result) : 0;
-#if defined(DM_MEMORY_SCOPES)
-        if (result)
-        {
-            dmMemProfile::RecordAllocation(lock, (uintptr_t)result, new_size, address);
-        }
-        else if (lock.m_Shard->m_Live)
-        {
-            dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, address);
-        }
-
-#endif
-    }
-
-    dmMemProfile::DumpBacktrace('F', ptr, old_size);
-    if (dmMemProfile::g_ExtStats)
-    {
-        dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)old_size);
-    }
-
-    if (result)
-    {
-        OnAllocation(result, new_size);
-    }
-
-    return result;
+    return TrackRealloc(NativeRealloc, 0, ptr, size);
 }
 
 #ifdef __MACH__
@@ -1375,22 +952,7 @@ DM_DLLEXPORT void free(void* ptr)
         CreateHooks();
     }
 
-    if (!ShouldTrack())
-    {
-        freep(ptr);
-        return;
-    }
-
-    size_t size = dmMemProfile::g_ExtStats || dmMemProfile::g_TraceEnabled ? GetUsableSize(ptr) : 0;
-#if defined(DM_MEMORY_SCOPES)
-    ForgetPointer(ptr);
-#endif
-    if (dmMemProfile::g_ExtStats)
-    {
-        dmAtomicSub32(&dmMemProfile::g_ExtStats->m_TotalActive, (uint32_t)size);
-    }
-
-    dmMemProfile::DumpBacktrace('F', ptr, size);
+    TrackFree(ptr);
     freep(ptr);
 }
 
@@ -1414,17 +976,7 @@ DM_DLLEXPORT void operator delete[](void* ptr)
     free(ptr);
 }
 
-#else // Linked allocator hooks
-
-static void TrackFree(void* ptr)
-{
-    if (ptr && ShouldTrack())
-    {
-        ForgetPointer(ptr);
-    }
-}
-
-#if defined(DM_MEMPROFILE_WRAP)
+#elif defined(DM_MEMPROFILE_WRAP)
 // --wrap redirects calls at link time. Use the requested size because the
 // allocator's private bookkeeping is not available on every target.
 extern "C"
@@ -1486,84 +1038,18 @@ extern "C"
     }
 
 }
-#endif
 
 static void* NativeRealloc(void*, void* ptr, size_t size)
 {
-#if defined(DM_MEMPROFILE_WRAP)
     return __real_realloc(ptr, size);
-#else
-    return realloc(ptr, size);
-#endif
 }
 
-static void* TrackRealloc(dmMemProfile::ReallocFn fn, void* context, void* ptr, size_t size)
-{
-    if (!fn)
-    {
-        fn = NativeRealloc;
-    }
-
-    if (!ShouldTrack())
-    {
-        return fn(context, ptr, size);
-    }
-
-    if (!ptr)
-    {
-        return TrackAllocation(fn(context, 0, size), size);
-    }
-
-    uintptr_t address = (uintptr_t)ptr;
-    dmMemProfile::TrackingLock lock(address);
-    void* result = fn(context, ptr, size);
-    if (result)
-    {
-        dmMemProfile::RecordAllocation(lock, (uintptr_t)result, size, address);
-    }
-    else if (!size && lock.m_Shard->m_Live)
-    {
-        dmMemProfile::ForgetAllocation(lock.m_Shard->m_Live, address);
-    }
-
-    return result;
-}
-
-#if defined(DM_MEMPROFILE_WRAP)
 extern "C" void* __wrap_realloc(void* ptr, size_t size)
 {
     return TrackRealloc(NativeRealloc, 0, ptr, size);
 }
 
-#endif
-
-namespace dmMemProfile
-{
-    static void InitializeLibrary(InternalData* data)
-    {
-        *data->m_IsEnabled = true;
-#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
-        // Like the registry, these mutexes live across project restarts.
-        if (g_Shards[0].m_Mutex)
-        {
-            return;
-        }
-
-        for (uint32_t i = 0; i < SHARD_COUNT; ++i)
-        {
-            g_Shards[i].m_Mutex = dmMutex::New();
-        }
-
-#endif
-#if defined(DM_MEMPROFILE_PORTABLE)
-        static const AllocationHooks hooks = { TrackAllocation, TrackRealloc, TrackFree };
-        g_AllocationHooks = &hooks;
-#endif
-    }
-
-}
-
-#if defined(DM_MEMPROFILE_PORTABLE)
+#else
 // The remaining targets have no linker support for wrapping libc.
 void* operator new(size_t size)
 {
@@ -1599,6 +1085,38 @@ void operator delete[](void* ptr, size_t) throw()
 
 #endif
 #endif
-#endif // DM_MEMPROFILE_INTERPOSE
+
+namespace dmMemProfile
+{
+    void Initialize()
+    {
+        if (AreScopesEnabled() || !dLib::IsDebugMode())
+        {
+            return;
+        }
+
+#if !defined(DM_MEMPROFILE_SINGLE_THREADED)
+        // Allocate before enabling hooks. These locks survive project restarts.
+        if (!g_Shards[0].m_Mutex)
+        {
+            GetNameMutex();
+            for (uint32_t i = 0; i < SHARD_COUNT; ++i)
+            {
+                g_Shards[i].m_Mutex = dmMutex::New();
+            }
+        }
 
 #endif
+#if defined(DM_MEMPROFILE_PORTABLE)
+        static const AllocationHooks hooks = { TrackAllocation, TrackRealloc, TrackFree };
+        if (!g_AllocationHooks)
+        {
+            g_AllocationHooks = &hooks;
+        }
+
+#endif
+        ResetAllocations(true);
+    }
+
+}
+#endif // DM_LIBMEMPROFILE

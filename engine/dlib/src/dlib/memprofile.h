@@ -19,23 +19,33 @@
 #include <dmsdk/dlib/memprofile.hpp>
 #include <stddef.h>
 
-// Only the desktop tracer needs dynamic symbol lookup. Other targets link
-// the profiler into the executable, including builds without pthreads.
-#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_LINUX)
-    #define DM_MEMPROFILE_INTERPOSE
-#elif defined(__EMSCRIPTEN__) || defined(__ANDROID__)
-    #define DM_MEMPROFILE_WRAP
-#elif defined(DM_MEMORY_SCOPES)
-    #define DM_MEMPROFILE_PORTABLE
-#endif
-
 namespace dmMemProfile
 {
+    typedef void* (*ReallocFn)(void* context, void* ptr, size_t size);
+
+    // Explicit reporting is needed only when the allocator cannot be intercepted.
+    struct AllocationHooks
+    {
+        void* (*m_Allocate)(void* ptr, size_t size);
+        void* (*m_Reallocate)(ReallocFn fn, void* context, void* ptr, size_t size);
+        void  (*m_Free)(void* ptr);
+    };
+
 #if defined(DM_MEMORY_SCOPES)
     const uint32_t MAX_SCOPES = 512;
+    extern const AllocationHooks* g_AllocationHooks;
 #else
     const uint32_t MAX_SCOPES = 1;
 #endif
+
+    inline const AllocationHooks* GetAllocationHooks()
+    {
+#if defined(DM_MEMORY_SCOPES)
+        return AreScopesEnabled() ? g_AllocationHooks : 0;
+#else
+        return 0;
+#endif
+    }
 
     struct ScopeStats
     {
@@ -54,7 +64,6 @@ namespace dmMemProfile
     uint32_t GetScopeStats(ScopeStats* stats);
 
 #if defined(DM_MEMORY_SCOPES)
-    void   InitializeEmbedded();
     HScope RegisterScope(HScope parent, const char* name);
 
     // Resolve a fixed slash-separated path independently of the current thread's scope.
@@ -82,21 +91,6 @@ namespace dmMemProfile
     void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size);
     void ReleaseHeap(Heap* heap);
 
-    typedef void* (*ReallocFn)(void* context, void* ptr, size_t size);
-#if defined(DM_MEMPROFILE_PORTABLE)
-    // Targets without libc interposition track C++ new/delete and explicit
-    // allocator calls. Only the real profiler supplies the callbacks.
-    struct AllocationHooks
-    {
-        void* (*m_Allocate)(void* ptr, size_t size);
-        void* (*m_Reallocate)(ReallocFn fn, void* context, void* ptr, size_t size);
-        void  (*m_Free)(void* ptr);
-    };
-
-    extern const AllocationHooks* g_AllocationHooks;
-#endif
-
-#if defined(DM_MEMPROFILE_WRAP)
     // A private heap backed by libc already reports each resize itself.
     extern DM_MEMORY_THREAD_LOCAL bool g_Recording;
     struct IgnoreAllocations
@@ -113,7 +107,6 @@ namespace dmMemProfile
         }
 
     };
-#endif
 #endif
 
     /**

@@ -186,7 +186,6 @@ endif()
 sound_configure_test(test_sound ${SOUND_RUN_TESTS})
 if(WITH_MEMORY_SCOPES)
   target_link_libraries(test_sound PRIVATE dlib_memprofile)
-  set_target_properties(test_sound PROPERTIES SKIP_BUILD_RPATH FALSE)
 endif()
 
 defold_add_executable(test_sound_buffers "${SOUND_TEST_ROOT}/test_sound_buffers.cpp")
