@@ -66,6 +66,7 @@ namespace dmRender
         RenderFrameDynamicBlock* m_CurrentDynamicBlock;
         RenderFrameStorageState  m_State;
         RenderFrameResult        m_Error;
+        uint8_t                  m_AllowGrowth : 1;
     };
 
     uint64_t GetRenderFrameStorageSize(const RenderFrameLimits& limits)
@@ -75,7 +76,7 @@ namespace dmRender
                + (uint64_t)limits.m_MaxReferences * sizeof(RenderFrameReference);
     }
 
-    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits)
+    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits, bool allow_growth)
     {
         const uint64_t table_bytes = (uint64_t)limits.m_MaxTables * sizeof(RenderFrameTable);
         const uint64_t reference_bytes = (uint64_t)limits.m_MaxReferences * sizeof(RenderFrameReference);
@@ -87,7 +88,12 @@ namespace dmRender
         }
 
         RenderFrameStorage* frame = (RenderFrameStorage*)calloc(1, sizeof(RenderFrameStorage));
+        if (!frame)
+        {
+            return 0;
+        }
         frame->m_Limits = limits;
+        frame->m_AllowGrowth = allow_growth;
         frame->m_State = RENDER_FRAME_STORAGE_FREE;
         frame->m_Error = RENDER_FRAME_OK;
 
@@ -104,8 +110,12 @@ namespace dmRender
 
         frame->m_Tables = (RenderFrameTable*) malloc((size_t) table_bytes);
         frame->m_References = (RenderFrameReference*) malloc((size_t) reference_bytes);
+        if ((table_bytes && !frame->m_Tables) || (reference_bytes && !frame->m_References))
+        {
+            DeleteRenderFrame(frame);
+            return 0;
+        }
         frame->m_View.m_Payload = frame->m_Payload;
-        frame->m_View.m_Tables = frame->m_Tables;
         return frame;
     }
 
@@ -149,6 +159,38 @@ namespace dmRender
         return result != RENDER_FRAME_OK ? result : FailCapture(frame, error);
     }
 
+    // During capture, callers keep table indices and pointers to separately stored
+    // payloads. Both stay valid if realloc moves the table or reference array.
+    // SealRenderFrame gives readers a direct pointer to the table array, so it
+    // must stay at the same address until the frame is reset.
+    template <typename T>
+    static RenderFrameResult GrowMetadata(HRenderFrameStorage frame, T*& entries, uint32_t& capacity, const char* budget)
+    {
+        const uint32_t max_count = UINT32_MAX / sizeof(T);
+        if (!frame->m_AllowGrowth || capacity == max_count)
+        {
+            return FailCapacity(frame, budget, (uint64_t)capacity + 1, capacity);
+        }
+
+        uint32_t next = capacity ? capacity * 2 : 16;
+        if (next > max_count)
+        {
+            next = max_count;
+        }
+
+        T* grown = (T*)realloc(entries, next * sizeof(T));
+        if (!grown)
+        {
+            dmLogError("Unable to grow render frame %s to %u.", budget, next);
+            return FailCapture(frame, RENDER_FRAME_OUT_OF_MEMORY);
+        }
+
+        entries = grown;
+        capacity = next;
+        ++frame->m_View.m_Usage.m_DynamicAllocationCount;
+        return RENDER_FRAME_OK;
+    }
+
     static RenderFrameResult CheckTableAllocation(HRenderFrameStorage frame, uint32_t count, uint32_t stride,
                                                   uint32_t alignment, uint32_t* table_index, void** data)
     {
@@ -164,7 +206,7 @@ namespace dmRender
 
         if (frame->m_View.m_Usage.m_TableCount == frame->m_Limits.m_MaxTables)
         {
-            return FailCapacity(frame, "table count", (uint64_t)frame->m_View.m_Usage.m_TableCount + 1, frame->m_Limits.m_MaxTables);
+            return GrowMetadata(frame, frame->m_Tables, frame->m_Limits.m_MaxTables, "table count");
         }
 
         return RENDER_FRAME_OK;
@@ -197,6 +239,11 @@ namespace dmRender
         const uint64_t offset = DM_ALIGN64(usage.m_PayloadBytes, alignment);
         if (offset + bytes > frame->m_Limits.m_PayloadBytes)
         {
+            if (frame->m_AllowGrowth)
+            {
+                return AllocateRenderFrameDynamicTable(frame, type, count, stride, alignment, table_index, data);
+            }
+
             return FailCapacity(frame, "fixed payload bytes", offset + bytes, frame->m_Limits.m_PayloadBytes);
         }
 
@@ -314,6 +361,40 @@ namespace dmRender
         return RENDER_FRAME_OK;
     }
 
+    RenderFrameResult AppendRenderFrameDynamicBytes(HRenderFrameStorage frame, uint32_t type, uint32_t bytes, uint32_t* table_index, void** data)
+    {
+        RenderFrameResult result = CheckCapture(frame);
+        if (result != RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        if (!bytes || !table_index || !data)
+        {
+            return FailCapture(frame, RENDER_FRAME_INVALID_ARGUMENT);
+        }
+
+        // Fixed tables can be interleaved with these ranges. Only extend a table
+        // that still ends at the dynamic cursor, without padding or relocation.
+        RenderFrameUsage& usage = frame->m_View.m_Usage;
+        RenderFrameDynamicBlock* block = frame->m_CurrentDynamicBlock;
+        if (block && *table_index < usage.m_TableCount && !(block->m_Used & 15) && bytes <= block->m_Capacity - block->m_Used)
+        {
+            RenderFrameTable& table = frame->m_Tables[*table_index];
+            uint8_t* next = block->m_Payload + block->m_Used;
+            if (table.m_Type == type && table.m_Stride == 1 && (const uint8_t*)table.m_Data + table.m_Count == next)
+            {
+                *data = next;
+                table.m_Count += bytes;
+                block->m_Used += bytes;
+                usage.m_DynamicPayloadBytes += bytes;
+                return RENDER_FRAME_OK;
+            }
+        }
+
+        return AllocateRenderFrameDynamicTable(frame, type, bytes, 1, 16, table_index, data);
+    }
+
     RenderFrameResult CopyRenderFrameTable(HRenderFrameStorage frame, uint32_t type, uint32_t count,
                                            uint32_t stride, uint32_t alignment, const void* data, uint32_t* table_index, void** copied_data)
     {
@@ -386,7 +467,11 @@ namespace dmRender
         RenderFrameUsage& usage = frame->m_View.m_Usage;
         if (usage.m_ReferenceCount == frame->m_Limits.m_MaxReferences)
         {
-            return FailCapacity(frame, "reference count", (uint64_t)usage.m_ReferenceCount + 1, frame->m_Limits.m_MaxReferences);
+            result = GrowMetadata(frame, frame->m_References, frame->m_Limits.m_MaxReferences, "reference count");
+            if (result != RENDER_FRAME_OK)
+            {
+                return result;
+            }
         }
 
         RenderFrameReference& reference = frame->m_References[usage.m_ReferenceCount++];
@@ -403,6 +488,8 @@ namespace dmRender
         {
             return result;
         }
+
+        frame->m_View.m_Tables = frame->m_Tables;
         frame->m_State = RENDER_FRAME_STORAGE_SEALED;
         return RENDER_FRAME_OK;
     }

@@ -13,28 +13,26 @@
 // specific language governing permissions and limitations under the License.
 
 #include "comp_sprite.h"
+#include "comp_sprite_render.h"
 
 #include <string.h>
-#include <float.h>
-#include <algorithm>
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
-#include <dlib/double_linked_list.h>
 #include <dlib/log.h>
 #include <dlib/message.h>
-#include <dlib/profile.h>
 #include <dlib/dstrings.h>
 #include <dlib/object_pool.h>
 #include <dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
 #include <graphics/graphics.h>
 #include <render/render.h>
+#include <render/render_command.h>
 #include <gameobject/gameobject_ddf.h>
 
 #include "../resources/res_sprite.h"
+#include "../component_render.h"
 #include "../gamesys.h"
-#include "../geometry.h"
 #include "../gamesys_private.h"
 #include "comp_private.h"
 
@@ -46,12 +44,6 @@
 
 #include <dmsdk/gamesys/resources/res_material.h>
 #include <dmsdk/gamesys/resources/res_textureset.h>
-
-DM_PROPERTY_EXTERN(rmtp_Components);
-DM_PROPERTY_U32(rmtp_Sprite, 0, PROFILE_PROPERTY_FRAME_RESET, "# components", &rmtp_Components);
-DM_PROPERTY_U32(rmtp_SpriteVertexCount, 0, PROFILE_PROPERTY_FRAME_RESET, "# vertices", &rmtp_Sprite);
-DM_PROPERTY_U32(rmtp_SpriteVertexSize, 0, PROFILE_PROPERTY_FRAME_RESET, "size of vertices in bytes", &rmtp_Sprite);
-DM_PROPERTY_U32(rmtp_SpriteIndexSize, 0, PROFILE_PROPERTY_FRAME_RESET, "size of indices in bytes", &rmtp_Sprite);
 
 namespace dmGameSystem
 {
@@ -68,61 +60,8 @@ namespace dmGameSystem
         SpriteResourceOverrides() : m_Material(0) {}
     };
 
-    const uint32_t MAX_TEXTURE_COUNT = dmRender::RenderObject::MAX_TEXTURE_COUNT;
-    const uint8_t CACHE_EVICTION_FRAMES = 10; // how many frames cache entry is stored before eviction
-    const uint8_t MINIMUM_CACHE_CAPACITY = 100; // minimum hashtable capacity for AnimationData cache
-
-    /* AnimationData is used for storing calculation of sprite geometry.
-     * Those information is used during several parts of engine tick:
-     * 1. CompSpriteRender
-     * 2. RenderBatch
-     * 3. Pivot points which should be taken into account during frustrum culling
-     * So to avoid multiple calculation during the frame we caclulate it once and use in different places.
-     * Also some static sprites (without animations or with stopped animations) have the same AnimationData during several
-     * frames.
-     *
-     * AnimationData stores in hashtable to speedup accessing during the frame. Also AnimationData stores in double linked list
-     * to implement LRU cache.
-     * Every AnimationData entry stores engine tick when it was last accessed. Then every engine tick we check if AnimationData
-     * entry is old enough (see CACHE_EVICTION_FRAMES) and remove it from LRU and from hashtable.
-     *
-     * We use cache instead of resources here because AnimationData presents intemidiate calculations which can updates frequently
-     * and for different sprites it can be the same AnimationData entry (because they share the same texture set and same animation).
-     * So instead of storing cached information per component it stores as cache in sprite world to be sahrable between sprites.
-     */
-    struct AnimationData
-    {
-        dmDoubleLinkedList::ListNode    m_ListNode;
-        // Used after resolving info from all textures
-        dmhash_t                        m_AnimationID;                      // The animation of the driving atlas
-        uint32_t                        m_Frames[MAX_TEXTURE_COUNT];        // The resolved frame indices
-        uint32_t                        m_LastAccessTick;
-        uint32_t                        m_CacheKey;
-        uint32_t                        m_VertexCount;
-        uint32_t                        m_IndicesCount;
-        float                           m_PageIndices[MAX_TEXTURE_COUNT];
-        // Packed column-major 3x3 (9 floats) for vertex attribute: full 2D affine from unit square to atlas quad.
-        float                           m_TextureTransformsPacked[MAX_TEXTURE_COUNT][9];
-
-        const dmGameSystemDDF::TextureSetAnimation* m_Animations[MAX_TEXTURE_COUNT];
-        const dmGameSystemDDF::SpriteGeometry*      m_Geometries[MAX_TEXTURE_COUNT];
-        bool                                        m_CanUseQuads;
-    };
-
-#if __cplusplus >= 201103L
-    DM_STATIC_ASSERT(offsetof(AnimationData, m_ListNode) == 0, "m_ListNode must be first in struct!");
-#endif
-
-    struct AnimationDataCache
-    {
-        dmHashTable32<AnimationData*> m_Cache;
-        dmDoubleLinkedList::List      m_LRU;
-        uint32_t                      m_CurrentEngineTick;
-    };
-
     struct SpriteComponent
     {
-        Matrix4                     m_World;
         Vector3                     m_Position;
         Quat                        m_Rotation;
         Vector3                     m_Scale;
@@ -130,10 +69,10 @@ namespace dmGameSystem
         Vector4                     m_Slice9;
 
         dmGameObject::HInstance     m_Instance;
+        const Matrix4*              m_GameObjectWorld;
         SpriteResource*             m_Resource;
         SpriteResourceOverrides*    m_Overrides;
         HComponentRenderConstants   m_RenderConstants;
-        dmRender::HRenderItem       m_RenderItem;
 
         dmMessage::URL              m_Listener;
         int32_t                     m_FunctionRef; // Animation callback function
@@ -145,21 +84,15 @@ namespace dmGameSystem
         /// Currently playing animation
         dmhash_t                    m_CurrentAnimation;
         uint32_t                    m_CurrentAnimationFrame;
+        uint32_t                    m_RenderOrder;
         /// Used to scale the time step when updating the timer
         float                       m_AnimInvDuration;
         /// Timer in local space: [0,1]
         float                       m_AnimTimer;
         float                       m_PlaybackRate;
-        float                       m_PivotX;
-        float                       m_PivotY;
         uint16_t                    m_AnimationID; // index into array
         uint16_t                    m_DynamicVertexAttributeIndex;
         uint16_t                    m_ComponentIndex;
-        //------------------- cached values related to vertex/index buffer allocation----------
-        uint16_t                    m_VertexCount;
-        uint16_t                    m_IndexCount;
-        uint16_t                    m_VertexStride;
-        //-------------------------------------------------------------------------------------
         uint16_t                    m_Enabled : 1;
         uint16_t                    m_DoTick : 1;
         uint16_t                    m_FlipHorizontal : 1;
@@ -173,40 +106,14 @@ namespace dmGameSystem
         // texture set
         uint16_t                    m_AnimationPlayback : 7; // narrowed enum dmGameSystemDDF::Playback
         uint8_t                     m_NumTextures; // cached value from m_Resource->m_NumTextures
-        uint8_t                     m_RenderItemEnabled : 1;
-        uint8_t                     m_BoundsDirty : 1;
-        uint8_t                     m_LocalPoseIsIdentity : 1; // Fixed component position/rotation; scale is checked separately.
-        uint8_t                     m_GeometryFlipHorizontal : 1; // Animation flips that also mirror the pivot (polygon geometry only)
-        uint8_t                     m_GeometryFlipVertical : 1;
+        uint8_t                     m_LocalTransformIsIdentity : 1;
     };
 
     struct SpriteWorld
     {
-        dmRender::HRenderItemDispatch       m_RenderDispatch;
-        dmRender::HRenderContext            m_RenderContext;
-        AnimationDataCache                  m_AnimationDataCache;
-        dmObjectPool<SpriteComponent>       m_Components;
-        DynamicAttributePool                m_DynamicVertexAttributePool;
-        dmArray<dmRender::RenderObject*>    m_RenderObjects;
-        // We currently assume the vertex format uses 2-tuple UVs
-        dmArray<float>                      m_ScratchUVs[MAX_TEXTURE_COUNT];
-        dmArray<Vector4>                    m_ScratchPositionWorld;
-        dmArray<Vector4>                    m_ScratchPositionLocal;
-        uint32_t                            m_RenderObjectsInUse;
-        dmRender::HBufferedRenderBuffer     m_VertexBuffer;
-        uint8_t*                            m_VertexBufferData;
-        uint8_t*                            m_VertexBufferWritePtr;
-        dmRender::HBufferedRenderBuffer     m_IndexBuffer;
-        uint32_t                            m_VerticesWritten;
-        uint32_t                            m_VertexMemorySize;
-        uint32_t                            m_VertexCount;
-        uint32_t                            m_IndexCount;
-        uint32_t                            m_DispatchCount;
-        uint32_t                            m_EnabledRenderItemCount;
-        uint8_t*                            m_IndexBufferData;
-        uint8_t*                            m_IndexBufferWritePtr;
-        uint8_t                             m_Is16BitIndex : 1;
-        uint8_t                             m_ReallocBuffers : 1;
+        dmObjectPool<SpriteComponent> m_Components;
+        DynamicAttributePool          m_DynamicVertexAttributePool;
+        uint8_t                       m_Subpixels : 1;
     };
 
     DM_GAMESYS_PROP_VECTOR3(SPRITE_PROP_SCALE, scale, false);
@@ -217,85 +124,23 @@ namespace dmGameSystem
     static const dmhash_t SPRITE_PROP_PLAYBACK_RATE = dmHashString64("playback_rate");
     static const dmhash_t SPRITE_PROP_FRAME_COUNT   = dmHashString64("frame_count");
 
-    // For the legacy version, we produce a single quad with 4 vertices
-    // and 6 indices, 2 triangles per quad and three points each.
-    static const uint8_t SPRITE_VERTEX_COUNT_LEGACY = 4;
-    static const uint8_t SPRITE_INDEX_COUNT_LEGACY  = 6;
-
     static float GetCursor(SpriteComponent* component);
     static void SetCursor(SpriteComponent* component, float cursor);
     static float GetPlaybackRate(SpriteComponent* component);
     static void SetPlaybackRate(SpriteComponent* component, float playback_rate);
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params);
-    static void RenderListDispatch(const dmRender::RenderListDispatchParams& params);
-
-    static void UpdateRenderItemEnabled(dmRender::HRenderContext render_context, SpriteWorld* world, SpriteComponent* component)
-    {
-        bool enabled = component->m_Enabled && component->m_AddedToUpdate && component->m_VertexCount && component->m_IndexCount;
-        if (component->m_RenderItemEnabled == enabled)
-            return;
-        component->m_RenderItemEnabled = enabled;
-        if (enabled)
-            ++world->m_EnabledRenderItemCount;
-        else
-            --world->m_EnabledRenderItemCount;
-        dmRender::Enable(render_context, component->m_RenderItem, enabled);
-    }
-
-    static void ReAllocateBuffers(SpriteWorld* sprite_world, dmRender::HRenderContext render_context)
-    {
-        if (sprite_world->m_VertexBuffer)
-        {
-            dmRender::DeleteBufferedRenderBuffer(render_context, sprite_world->m_VertexBuffer);
-            sprite_world->m_VertexBuffer = 0;
-        }
-
-        sprite_world->m_VertexBuffer     = dmRender::NewBufferedRenderBuffer(render_context, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
-        uint32_t vertex_memsize          = sprite_world->m_VertexMemorySize;
-        sprite_world->m_VertexBufferData = (uint8_t*) realloc(sprite_world->m_VertexBufferData, vertex_memsize);
-
-        uint32_t index_data_type_size   = sprite_world->m_VertexCount <= 65536 ? sizeof(uint16_t) : sizeof(uint32_t);
-        size_t indices_memsize          = sprite_world->m_IndexCount * index_data_type_size;
-        sprite_world->m_Is16BitIndex    = index_data_type_size == sizeof(uint16_t) ? 1 : 0;
-        sprite_world->m_IndexBufferData = (uint8_t*)realloc(sprite_world->m_IndexBufferData, indices_memsize);
-
-        if (sprite_world->m_IndexBuffer)
-        {
-            dmRender::DeleteBufferedRenderBuffer(render_context, sprite_world->m_IndexBuffer);
-            sprite_world->m_IndexBuffer = 0;
-        }
-
-        sprite_world->m_IndexBuffer    = dmRender::NewBufferedRenderBuffer(render_context, dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER);
-        sprite_world->m_ReallocBuffers = 0;
-    }
 
     dmGameObject::CreateResult CompSpriteNewWorld(const dmGameObject::ComponentNewWorldParams& params)
     {
         SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
         SpriteWorld* sprite_world = new SpriteWorld();
-        sprite_world->m_RenderDispatch = 0;
-        sprite_world->m_RenderContext = sprite_context->m_RenderContext;
+        sprite_world->m_Subpixels = sprite_context->m_Subpixels;
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, sprite_context->m_MaxSpriteCount);
         sprite_world->m_Components.SetCapacity(comp_count);
-        sprite_world->m_AnimationDataCache.m_Cache.SetCapacity(MINIMUM_CACHE_CAPACITY);
-        dmDoubleLinkedList::ListInit(&sprite_world->m_AnimationDataCache.m_LRU);
         if (comp_count)
+        {
             memset(sprite_world->m_Components.GetRawObjects().Begin(), 0, sizeof(SpriteComponent) * comp_count);
-        sprite_world->m_RenderObjectsInUse   = 0;
-        sprite_world->m_VertexBuffer         = 0;
-        sprite_world->m_VertexBufferData     = 0;
-        sprite_world->m_VertexBufferWritePtr = 0;
-        sprite_world->m_IndexBuffer          = 0;
-        sprite_world->m_VerticesWritten      = 0;
-        sprite_world->m_VertexMemorySize     = 0;
-        sprite_world->m_VertexCount          = 0;
-        sprite_world->m_IndexCount           = 0;
-        sprite_world->m_DispatchCount        = 0;
-        sprite_world->m_EnabledRenderItemCount = 0;
-        sprite_world->m_IndexBufferData      = 0;
-        sprite_world->m_IndexBufferWritePtr  = 0;
-        sprite_world->m_Is16BitIndex         = 0;
-        sprite_world->m_ReallocBuffers       = 1;
+        }
 
         InitializeMaterialAttributeInfos(sprite_world->m_DynamicVertexAttributePool, 8);
 
@@ -308,29 +153,8 @@ namespace dmGameSystem
     dmGameObject::CreateResult CompSpriteDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params)
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
-
-        DestroyMaterialAttributeInfos(sprite_world->m_DynamicVertexAttributePool);
-
-        for (uint32_t i = 0; i < sprite_world->m_RenderObjects.Size(); ++i)
-        {
-            delete sprite_world->m_RenderObjects[i];
-        }
-
         SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
-        if (sprite_world->m_RenderDispatch != 0)
-            dmRender::UnregisterRenderListDispatch(sprite_context->m_RenderContext, sprite_world->m_RenderDispatch);
-        dmRender::DeleteBufferedRenderBuffer(sprite_context->m_RenderContext, sprite_world->m_VertexBuffer);
-        free(sprite_world->m_VertexBufferData);
-        dmRender::DeleteBufferedRenderBuffer(sprite_context->m_RenderContext, sprite_world->m_IndexBuffer);
-        free(sprite_world->m_IndexBufferData);
-
-        dmHashTable32<AnimationData*>::Iterator iter = sprite_world->m_AnimationDataCache.m_Cache.GetIterator();
-        while(iter.Next())
-        {
-            AnimationData* data = iter.GetValue();
-            free(data);
-        }
-
+        DestroyMaterialAttributeInfos(sprite_world->m_DynamicVertexAttributePool);
         dmResource::UnregisterResourceReloadedCallback(sprite_context->m_Factory, ResourceReloadedCallback, sprite_world);
         delete sprite_world;
         return dmGameObject::CREATE_RESULT_OK;
@@ -511,12 +335,6 @@ namespace dmGameSystem
         return GetMaterialResource(component)->m_Material;
     }
 
-    static inline dmRender::HMaterial GetRenderMaterial(dmRender::HRenderContext render_context, const SpriteComponent* component)
-    {
-        dmRender::HMaterial context_material = dmRender::GetContextMaterial(render_context);
-        return context_material ? context_material : GetComponentMaterial(component);
-    }
-
     static inline TextureSetResource* GetTextureSetByIndex(const SpriteComponent* component, uint32_t index)
     {
         const SpriteResourceOverrides* overrides = component->m_Overrides;
@@ -556,20 +374,6 @@ namespace dmGameSystem
         return GetTextureSetByIndex(component, 0);
     }
 
-    TextureResource* GetTextureResource(const SpriteComponent* component, uint32_t texture_unit)
-    {
-        if(texture_unit >= component->m_Resource->m_NumTextures)
-            return 0;
-
-        const SpriteResourceOverrides* overrides = component->m_Overrides;
-        if (overrides && texture_unit < overrides->m_Textures.Size())
-        {
-            if (overrides->m_Textures[texture_unit].m_TextureSet)
-                return overrides->m_Textures[texture_unit].m_TextureSet->m_Texture;
-        }
-        return component->m_Resource->m_Textures[texture_unit].m_TextureSet->m_Texture;
-    }
-
     uint8_t GetTextureResourceGeneration(const SpriteComponent* component, uint32_t texture_unit)
     {
         if(texture_unit >= component->m_Resource->m_NumTextures)
@@ -582,12 +386,6 @@ namespace dmGameSystem
                 return overrides->m_Textures[texture_unit].m_TextureSet->m_TexturesGeneration;
         }
         return component->m_Resource->m_Textures[texture_unit].m_TextureSet->m_TexturesGeneration;
-    }
-
-    dmGraphics::HTexture GetMaterialTexture(const SpriteComponent* component, uint32_t texture_unit)
-    {
-        TextureResource* texture = GetTextureResource(component, texture_unit);
-        return texture ? texture->m_Texture : 0;
     }
 
     static void UpdateCurrentAnimationFrame(SpriteComponent* component)
@@ -752,14 +550,32 @@ namespace dmGameSystem
 
     static void AnimationReHash(SpriteComponent* component)
     {
-        // component, component->m_MixedHash, component->m_CurrentAnimation, component->m_CurrentAnimationFrame
+        // Match SameAnimationFrame in the renderer. Different tints split draw
+        // batches but can still share the same atlas geometry and UVs.
         HashState32 state;
         dmHashInit32(&state, false);
-        dmHashUpdateBuffer32(&state, &component->m_MixedHash, sizeof(component->m_MixedHash));
+        for (uint32_t i = 0; i < component->m_Resource->m_NumTextures; ++i)
+        {
+            TextureSetResource* texture_set = GetTextureSetByIndex(component, i);
+            dmHashUpdateBuffer32(&state, &texture_set, sizeof(texture_set));
+        }
+
         dmHashUpdateBuffer32(&state, &component->m_CurrentAnimation, sizeof(component->m_CurrentAnimation));
         dmHashUpdateBuffer32(&state, &component->m_CurrentAnimationFrame, sizeof(component->m_CurrentAnimationFrame));
         component->m_AnimationDataHash = dmHashFinal32(&state);
         component->m_AnimationReHash = 0;
+    }
+
+    // Position and rotation are fixed at creation. Only a scale change can
+    // make us start or stop applying a local transform during capture.
+    static void SetSpriteScale(SpriteComponent* component, const Vector3& scale)
+    {
+        component->m_Scale = scale;
+        component->m_LocalTransformIsIdentity =
+            scale.getX() == 1 && scale.getY() == 1 && scale.getZ() == 1 &&
+            dmVMath::LengthSqr(component->m_Position) == 0 &&
+            component->m_Rotation.getX() == 0 && component->m_Rotation.getY() == 0 &&
+            component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
     }
 
     dmGameObject::CreateResult CompSpriteCreate(const dmGameObject::ComponentCreateParams& params)
@@ -771,27 +587,17 @@ namespace dmGameSystem
             ShowFullBufferError("Sprite", SPRITE_MAX_COUNT_KEY, sprite_world->m_Components.Capacity());
             return dmGameObject::CREATE_RESULT_TOO_MANY_COMPONENTS;
         }
-        SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
-        if (sprite_world->m_RenderDispatch == 0)
-        {
-            sprite_world->m_RenderDispatch = dmRender::RegisterRenderListDispatch(sprite_context->m_RenderContext, RenderListDispatch, 0, sprite_world);
-            if (sprite_world->m_RenderDispatch == 0)
-                return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
-        }
         uint32_t index = sprite_world->m_Components.Alloc();
         SpriteComponent* component = &sprite_world->m_Components.Get(index);
         memset(component, 0, sizeof(SpriteComponent));
 
         component->m_Instance = params.m_Instance;
-        component->m_World = Matrix4::identity();
-        component->m_RenderItem = dmRender::NewRenderItem(sprite_context->m_RenderContext, sprite_world->m_RenderDispatch, index);
+        // The game object keeps the same matrix slot for its lifetime. Capture
+        // copies the current matrix into the frame, so the pointer stays here.
+        component->m_GameObjectWorld = &dmGameObject::GetWorldMatrix(params.m_Instance);
         component->m_Position = Vector3(params.m_Position);
         component->m_Rotation = params.m_Rotation;
-        component->m_LocalPoseIsIdentity = dmVMath::LengthSqr(component->m_Position) == 0 &&
-            component->m_Rotation.getX() == 0 && component->m_Rotation.getY() == 0 &&
-            component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
-        component->m_BoundsDirty = 1;
-        component->m_Scale = params.m_Scale;
+        SetSpriteScale(component, params.m_Scale);
         SpriteResource* resource = (SpriteResource*)params.m_Resource;
         component->m_Resource = resource;
         // narrow to 8 bits because I don't believe that sprite can have more than 255 textures
@@ -800,10 +606,9 @@ namespace dmGameSystem
 
         dmMessage::ResetURL(&component->m_Listener);
 
-        component->m_VertexCount = 0;
-        component->m_VertexStride = 1;
-        component->m_IndexCount = 0;
         component->m_ComponentIndex = params.m_ComponentIndex;
+        // The logical pool index stays with the sprite when deletion compacts the array.
+        component->m_RenderOrder = index;
         component->m_Enabled = 1;
         component->m_FunctionRef = 0;
         component->m_ReHash = 1;
@@ -817,8 +622,6 @@ namespace dmGameSystem
         component->m_AnimationID = 0;
         component->m_AnimationPlayback = dmGameSystemDDF::PLAYBACK_NONE;
         component->m_AnimationFrameCount = 1;
-        component->m_PivotX = 0.5f;
-        component->m_PivotY = 0.5f;
 
         if (component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_MANUAL || component->m_NumTextures == 0)
         {
@@ -848,11 +651,6 @@ namespace dmGameSystem
         uint32_t index = *params.m_UserData;
         SpriteComponent* component = &sprite_world->m_Components.Get(index);
         dmResource::HFactory factory = dmGameObject::GetFactory(params.m_Instance);
-        SpriteContext*       sprite_context = (SpriteContext*)params.m_Context;
-        dmRender::DeleteRenderItem(sprite_context->m_RenderContext, component->m_RenderItem);
-        if (component->m_RenderItemEnabled)
-            --sprite_world->m_EnabledRenderItemCount;
-
         HComponentRenderConstants constants = GetRenderConstants(component);
         if (constants)
         {
@@ -867,1047 +665,30 @@ namespace dmGameSystem
         return dmGameObject::CREATE_RESULT_OK;
     }
 
-    static inline void FillWriteVertexAttributeParams(dmGraphics::WriteAttributeParams* params,
-        const dmGraphics::VertexAttributeInfos* attribute_infos,
-        const float** world_matrix,
-        const float** positions_world_space,
-        const float** positions_local_space,
-        const float** uv_channels, uint8_t uv_channels_count,
-        const float** pi_channels, uint8_t pi_channels_count,
-        const float** tt_channels, uint8_t tt_channels_count)
+    static const DynamicAttributeInfo* GetSpriteAttributes(SpriteWorld* world, const SpriteComponent* component)
     {
-        memset(params, 0, sizeof(dmGraphics::WriteAttributeParams));
-        params->m_VertexAttributeInfos = attribute_infos;
-        params->m_StepFunction         = dmGraphics::VERTEX_STEP_FUNCTION_VERTEX;
-
-        // Per vertex channels
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_PositionsWorldSpace, positions_world_space, dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4, 1, false);
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_PositionsLocalSpace, positions_local_space, dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4, 1, false);
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_TexCoords, uv_channels, dmGraphics::VertexAttribute::VECTOR_TYPE_VEC2, uv_channels_count, false);
-
-        // Global channels (data repeated per vertex)
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_WorldMatrix, world_matrix, dmGraphics::VertexAttribute::VECTOR_TYPE_MAT4, 1, true);
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_PageIndices, pi_channels, dmGraphics::VertexAttribute::VECTOR_TYPE_SCALAR, pi_channels_count, true);
-        dmGraphics::SetWriteAttributeStreamDesc(&params->m_TextureTransform2D, tt_channels, dmGraphics::VertexAttribute::VECTOR_TYPE_MAT3, tt_channels_count, true);
+        uint16_t index = component->m_DynamicVertexAttributeIndex;
+        return index == INVALID_DYNAMIC_ATTRIBUTE_INDEX ? 0 : &world->m_DynamicVertexAttributePool.Get(index);
     }
 
-    static inline void GetPivot(const AnimationData* animation_data, float* out_x_pivot, float* out_y_pivot)
+    static Matrix4 GetSpriteWorldTransform(const SpriteComponent* component, bool sub_pixels)
     {
-        // We always use the first geometry for the vertices
-        *out_x_pivot = 0.f;
-        *out_y_pivot = 0.f;
-        const dmGameSystemDDF::SpriteGeometry* geometry = animation_data->m_Geometries[0]; // textures_num == 0 then all elements in the array should 0x0
-        if (geometry)
-        {
-            *out_x_pivot = geometry->m_PivotX;
-            *out_y_pivot = geometry->m_PivotY;
-        }
-    }
-
-    // The component flips mirror the pivot, so flipping matches a negative scale on the unflipped sprite.
-    static inline void GetFlippedPivot(const SpriteComponent* component, float* out_x_pivot, float* out_y_pivot)
-    {
-        *out_x_pivot = component->m_FlipHorizontal ? -component->m_PivotX : component->m_PivotX;
-        *out_y_pivot = component->m_FlipVertical ? -component->m_PivotY : component->m_PivotY;
-    }
-
-    static inline void UpdateVertexMetricsCache(SpriteComponent* component, const AnimationData* anim_data, dmRender::HRenderContext render_context)
-    {
-        dmRender::HMaterial material           = GetRenderMaterial(render_context, component);
-        dmGraphics::HVertexDeclaration vx_decl = dmRender::GetVertexDeclaration(material);
-        component->m_VertexStride              = dmGraphics::GetVertexDeclarationStride(vx_decl);
-        uint8_t textures_num                   = component->m_NumTextures;
-
-        if (textures_num == 0 || anim_data->m_CanUseQuads)
-        {
-            if (component->m_UseSlice9)
-            {
-                component->m_VertexCount   = SLICE9_VERTEX_COUNT;
-                component->m_IndexCount    = SLICE9_INDEX_COUNT;
-            }
-            else
-            {
-                component->m_VertexCount   = SPRITE_VERTEX_COUNT_LEGACY;
-                component->m_IndexCount    = SPRITE_INDEX_COUNT_LEGACY;
-            }
-        }
-        else
-        {
-            component->m_VertexCount = anim_data->m_VertexCount;
-            component->m_IndexCount = anim_data->m_IndicesCount;
-        }
-    }
-
-    static void CreateVertexDataSlice9(
-        const SpriteComponent* component,
-        uint8_t* vertices,
-        uint8_t* indices,
-        bool is_indices_16_bit,
-        bool has_world_position_attribute,
-        bool has_local_position_attribute,
-        const Matrix4& world_matrix,
-        uint32_t vertex_offset,
-        AnimationData* anim_data,
-        dmArray<float>* scratch_uvs,
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_tt_ptrs[MAX_TEXTURE_COUNT],
-        dmArray<dmVMath::Vector4>* scratch_positions_world,
-        dmArray<dmVMath::Vector4>* scratch_positions_local,
-        dmGraphics::VertexAttributeInfos* sprite_infos)
-    {
-        const Vector3 sprite_size = component->m_Size;
-        const Vector4 slice9 = component->m_Slice9;
-        const uint8_t texture_num = component->m_NumTextures;
-        float pivot_x, pivot_y;
-        GetFlippedPivot(component, &pivot_x, &pivot_y);
-        Slice9Params slice9_params = {};
-        slice9_params.m_Width = sprite_size.getX();
-        slice9_params.m_Height = sprite_size.getY();
-        slice9_params.m_Slice9[0] = slice9.getX();
-        slice9_params.m_Slice9[1] = slice9.getY();
-        slice9_params.m_Slice9[2] = slice9.getZ();
-        slice9_params.m_Slice9[3] = slice9.getW();
-        slice9_params.m_PivotX = 0.5f + pivot_x;
-        slice9_params.m_PivotY = 0.5f + pivot_y;
-        slice9_params.m_FlipHorizontal = component->m_FlipHorizontal != 0;
-        slice9_params.m_FlipVertical = component->m_FlipVertical != 0;
-
-        // The driving animation determines the geometry, including flipped borders.
-        if (texture_num != 0 && anim_data->m_Animations[0])
-        {
-            slice9_params.m_FlipHorizontal ^= anim_data->m_Animations[0]->m_FlipHorizontal != 0;
-            slice9_params.m_FlipVertical ^= anim_data->m_Animations[0]->m_FlipVertical != 0;
-        }
-
-        const uint8_t uv_channels_count = texture_num != 0 ? texture_num : 1;
-        for (uint8_t i = 0; i < uv_channels_count; ++i)
-        {
-            dmArray<float>& uvs = scratch_uvs[i];
-            uvs.EnsureSize(SLICE9_VERTEX_COUNT * 2);
-            scratch_uv_ptrs[i] = uvs.Begin();
-            scratch_pi_ptrs[i] = &anim_data->m_PageIndices[i];
-            scratch_tt_ptrs[i] = &anim_data->m_TextureTransformsPacked[i][0];
-
-            if (texture_num == 0)
-            {
-                const float tc[8] = {0, 0, 0, 1, 1, 1, 1, 0};
-                GenerateSlice9TexCoords(slice9_params, sprite_size.getX(), sprite_size.getY(), tc, uvs.Begin());
-                continue;
-            }
-
-            const uint32_t frame_index = anim_data->m_Frames[i];
-            const dmGameSystemDDF::TextureSetAnimation* animation = anim_data->m_Animations[i];
-            if (frame_index == 0xFFFFFFFF || !animation)
-            {
-                // Keep missing texture channels in their original slots.
-                memset(uvs.Begin(), 0, uvs.Size() * sizeof(float));
-                continue;
-            }
-
-            const TextureSetResource* texture_set_resource = GetTextureSetByIndex(component, i);
-            const dmGameSystemDDF::TextureSet* texture_set_ddf = texture_set_resource->m_TextureSet;
-            const float* tc = (const float*) texture_set_ddf->m_TexCoords.m_Data + frame_index * 8;
-            Slice9Params uv_params = slice9_params;
-            uv_params.m_FlipHorizontal = (component->m_FlipHorizontal != 0) ^ (animation->m_FlipHorizontal != 0);
-            uv_params.m_FlipVertical = (component->m_FlipVertical != 0) ^ (animation->m_FlipVertical != 0);
-            GenerateSlice9TexCoords(uv_params, texture_set_ddf->m_Width, texture_set_ddf->m_Height, tc, uvs.Begin());
-        }
-
-        if (has_world_position_attribute)
-        {
-            scratch_positions_world->EnsureSize(SLICE9_VERTEX_COUNT);
-        }
-
-        if (has_local_position_attribute)
-        {
-            scratch_positions_local->EnsureSize(SLICE9_VERTEX_COUNT);
-        }
-
-        const float* world_matrix_channels[] = { (float*) &world_matrix };
-        const float* local_position_channels[] = { (float*) scratch_positions_local->Begin() };
-        const float* world_position_channels[] = { (float*) scratch_positions_world->Begin() };
-
-        dmGraphics::WriteAttributeParams params = {};
-        FillWriteVertexAttributeParams(&params,
-            sprite_infos,
-            world_matrix_channels, 
-            world_position_channels,
-            local_position_channels,
-            (const float**) scratch_uv_ptrs,
-            uv_channels_count,
-            (const float**) scratch_pi_ptrs,
-            uv_channels_count,
-            (const float**) scratch_tt_ptrs,
-            uv_channels_count);
-
-        float positions[SLICE9_VERTEX_COUNT * 2];
-        if (has_local_position_attribute || has_world_position_attribute)
-        {
-            GenerateSlice9Positions(slice9_params, positions);
-        }
-        for (uint32_t vertex_index = 0; vertex_index < SLICE9_VERTEX_COUNT; ++vertex_index)
-        {
-            if (has_local_position_attribute || has_world_position_attribute)
-            {
-                // Local space includes size; the world matrix supplies the component transform.
-                const Vector4 local_pos(positions[vertex_index * 2] * sprite_size.getX(),
-                                       positions[vertex_index * 2 + 1] * sprite_size.getY(), 0.0f, 1.0f);
-                if (has_local_position_attribute)
-                {
-                    (*scratch_positions_local)[vertex_index] = local_pos;
-                }
-                if (has_world_position_attribute)
-                {
-                    (*scratch_positions_world)[vertex_index] = world_matrix * local_pos;
-                }
-            }
-            vertices = dmGraphics::WriteAttributes(vertices, vertex_index, 1, params);
-        }
-
-        const uint16_t* slice9_indices = GetSlice9Indices();
-        if (is_indices_16_bit)
-        {
-            for (uint32_t i = 0; i < SLICE9_INDEX_COUNT; ++i)
-                ((uint16_t*) indices)[i] = vertex_offset + slice9_indices[i];
-        }
-        else
-        {
-            for (uint32_t i = 0; i < SLICE9_INDEX_COUNT; ++i)
-                ((uint32_t*) indices)[i] = vertex_offset + slice9_indices[i];
-        }
-    }
-
-    static void ResolveAnimationData(const SpriteComponent* component, AnimationData* data)
-    {
-        dmhash_t anim_id = component->m_CurrentAnimation;
-        uint32_t current_anim_frame_index = component->m_CurrentAnimationFrame;
-        data->m_AnimationID = anim_id;
-
-        // For the first texture set, we figure out the actual frame index,
-        // and from that index we figure out the name of that single frame animation.
-        // We can then use that frame animation name to lookup an animation with same name in another atlas
-        dmhash_t frame_anim_id = 0xFFFFFFFFFFFFFFFF;
-
-        bool uses_geometries = false;
-
-        uint8_t texture_num = component->m_NumTextures;
-        for (uint8_t i = 0; i < texture_num; ++i)
-        {
-            TextureSetResource* resource = GetTextureSetByIndex(component, i);
-
-            const dmGameSystemDDF::TextureSet* texture_set_ddf = resource->m_TextureSet;
-            const uint32_t* frame_indices = texture_set_ddf->m_FrameIndices.m_Data;
-            const uint32_t* page_indices = texture_set_ddf->m_PageIndices.m_Data;
-            const dmGameSystemDDF::SpriteGeometry* geometries = texture_set_ddf->m_Geometries.m_Data;
-
-            uint32_t* anim_index = resource->m_AnimationIds.Get(anim_id);
-            if (anim_index)
-                data->m_Animations[i] = &texture_set_ddf->m_Animations[*anim_index];
-            else
-                data->m_Animations[i] = &texture_set_ddf->m_Animations[0]; // If the animation doesn't exist in the atlas, then fallback to the first animation (old behavior)
-
-            uint32_t frame_index = 0xFFFFFFFF;
-            if (frame_anim_id == 0xFFFFFFFFFFFFFFFF)
-            {
-                uint32_t anim_frame_index = data->m_Animations[i]->m_Start + current_anim_frame_index;
-                frame_index = frame_indices[anim_frame_index];
-
-                // The name hash of the current single frame animation
-                if (frame_index < texture_set_ddf->m_ImageNameHashes.m_Count)
-                    frame_anim_id = texture_set_ddf->m_ImageNameHashes[frame_index];
-            }
-            else
-            {
-                // Use the name hash of the current single frame animation from the driving atlas
-                // to lookup the frame number in this atlas
-                uint32_t* resource_frame_index = resource->m_FrameIds.Get(frame_anim_id);
-                if (!resource_frame_index)
-                {
-                    // Missing image in this atlas, we need to skip this texture slot
-                    data->m_Frames[i] = 0xFFFFFFFF;
-                    continue;
-                }
-
-                frame_index = *resource_frame_index;
-            }
-
-            data->m_Frames[i]       = frame_index;
-            data->m_PageIndices[i]  = (float) page_indices[frame_index];
-            data->m_Geometries[i]   = &geometries[frame_index];
-
-            const float* tex_coords = (const float*) texture_set_ddf->m_TexCoords.m_Data;
-            const float* tc         = &tex_coords[frame_index * 4 * 2];
-
-            // Full 2D affine from unit square (s,t) to atlas: p = mat * vec3(s,t,1). GLSL mat3 columns are
-            // [0]=∂p/∂s, [1]=∂p/∂t, [2]=translation (BL). Corner order from TextureSetGenerator.putRect:
-            // unrotated: BL, TL, TR, BR; rotated 90° CW in atlas: TL, TR, BR, BL.
-            // Same uv_rotated test as slice-9 in this file (geometry->m_Rotated is not needed here — particles can match).
-            const bool uv_rotated = (tc[0] != tc[2]) && (tc[3] != tc[5]);
-            float* tt_packed = data->m_TextureTransformsPacked[i];
-            if (uv_rotated)
-            {
-                tt_packed[0] = tc[4] - tc[6];
-                tt_packed[1] = tc[5] - tc[7];
-                tt_packed[2] = 0.0f;
-                tt_packed[3] = tc[0] - tc[6];
-                tt_packed[4] = tc[1] - tc[7];
-                tt_packed[5] = 0.0f;
-                tt_packed[6] = tc[6];
-                tt_packed[7] = tc[7];
-                tt_packed[8] = 1.0f;
-            }
-            else
-            {
-                tt_packed[0] = tc[6] - tc[0];
-                tt_packed[1] = tc[7] - tc[1];
-                tt_packed[2] = 0.0f;
-                tt_packed[3] = tc[2] - tc[0];
-                tt_packed[4] = tc[3] - tc[1];
-                tt_packed[5] = 0.0f;
-                tt_packed[6] = tc[0];
-                tt_packed[7] = tc[1];
-                tt_packed[8] = 1.0f;
-            }
-
-            uses_geometries |= data->m_Geometries[i]->m_TrimMode != dmGameSystemDDF::SPRITE_TRIM_MODE_OFF;
-        }
-
-        data->m_CanUseQuads = !uses_geometries || data->m_Geometries[0]->m_TrimMode == dmGameSystemDDF::SPRITE_TRIM_MODE_OFF;
-
-        if (!data->m_CanUseQuads)
-        {
-            TextureSetResource* texture_set                     = GetFirstTextureSet(component);
-            dmGameSystemDDF::TextureSet* texture_set_ddf        = texture_set->m_TextureSet;
-            dmGameSystemDDF::TextureSetAnimation* animations    = texture_set_ddf->m_Animations.m_Data;
-            dmGameSystemDDF::TextureSetAnimation* animation_ddf = &animations[component->m_AnimationID];
-            uint32_t* frame_indices                             = texture_set_ddf->m_FrameIndices.m_Data;
-            uint32_t frame_index                                = frame_indices[animation_ddf->m_Start + component->m_CurrentAnimationFrame];
-            dmGameSystemDDF::SpriteGeometry* geometries         = texture_set_ddf->m_Geometries.m_Data;
-            dmGameSystemDDF::SpriteGeometry* geometry           = &geometries[frame_index];
-            uint32_t geometry_vx_count                          = geometry->m_Vertices.m_Count / 2;
-
-            data->m_VertexCount   = geometry_vx_count; // (x,y) coordinates
-            data->m_IndicesCount  = geometry->m_Indices.m_Count;
-        }
-    }
-
-    static void ResolveUVDataFromQuads(
-        const SpriteComponent* component,
-        AnimationData* data,
-        dmArray<float>* scratch_uvs,
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-        float* tex_transform_ptrs[MAX_TEXTURE_COUNT])
-    {
-        static int tex_coord_order[] = {
-            0,1,2,2,3,0,    // no flip
-            3,2,1,1,0,3,    // flip h
-            1,0,3,3,2,1,    // flip v
-            2,3,0,0,1,2     // flip hv
-        };
-        uint16_t flip_horizontal = component->m_FlipHorizontal;
-        uint16_t flip_vertical = component->m_FlipVertical;
-        uint8_t texture_num = component->m_NumTextures;
-
-        for (uint8_t i = 0; i < texture_num; ++i)
-        {
-            dmArray<float>& uvs = scratch_uvs[i];
-
-            uint32_t frame_index = data->m_Frames[i];
-            if (frame_index == 0xFFFFFFFF)
-            {
-                // The animation frame wasn't found in the textureset.
-                uvs.EnsureSize(4*2);
-                memset(uvs.Begin(), 0, uvs.Size());
-                continue;
-            }
-
-            const TextureSetResource* texture_set_resource = GetTextureSetByIndex(component, i);
-            const dmGameSystemDDF::TextureSet* texture_set_ddf = texture_set_resource->m_TextureSet;
-            const dmGameSystemDDF::TextureSetAnimation* animation_ddf = data->m_Animations[i];
-            if (!animation_ddf)
-            {
-                uvs.EnsureSize(4*2);
-                memset(uvs.Begin(), 0, sizeof(float)*uvs.Size());
-                continue;
-            }
-
-            const float* tex_coords     = (const float*) texture_set_ddf->m_TexCoords.m_Data;
-            const float* tc             = &tex_coords[frame_index * 4 * 2];
-            uint32_t flip_flag          = 0;
-
-            // ddf values are guaranteed to be 0 or 1 when saved by the editor
-            // component values are guaranteed to be 0 or 1
-            if (animation_ddf->m_FlipHorizontal ^ flip_horizontal)
-            {
-                flip_flag = 1;
-            }
-            if (animation_ddf->m_FlipVertical ^ flip_vertical)
-            {
-                flip_flag |= 2;
-            }
-
-            if (i == 0 && flip_flag == 0)
-            {
-                // The driving atlas always resolves a frame. Its UVs already have quad order
-                // and can be read directly until this sprite's vertices have been written.
-                scratch_uv_ptrs[i] = (float*) tc;
-            }
-            else
-            {
-                uvs.EnsureSize(4*2);
-                const int* tex_lookup = &tex_coord_order[flip_flag * 6];
-                uvs[0] = tc[tex_lookup[0] * 2 + 0];
-                uvs[1] = tc[tex_lookup[0] * 2 + 1];
-                uvs[2] = tc[tex_lookup[1] * 2 + 0];
-                uvs[3] = tc[tex_lookup[1] * 2 + 1];
-                uvs[4] = tc[tex_lookup[2] * 2 + 0];
-                uvs[5] = tc[tex_lookup[2] * 2 + 1];
-                uvs[6] = tc[tex_lookup[4] * 2 + 0];
-                uvs[7] = tc[tex_lookup[4] * 2 + 1];
-                scratch_uv_ptrs[i] = uvs.Begin();
-            }
-            scratch_pi_ptrs[i] = &data->m_PageIndices[i];
-            tex_transform_ptrs[i] = (float*) &data->m_TextureTransformsPacked[i][0];
-        }
-
-        if (texture_num == 0)
-        {
-            dmArray<float>& uvs = scratch_uvs[0];
-            uvs.EnsureSize(4*2);
-
-            // top left
-            uvs[0] = 0.0f;
-            uvs[1] = 0.0f;
-
-            // bottom left
-            uvs[2] = 0.0f;
-            uvs[3] = 1.0f;
-
-            // bottom right
-            uvs[4] = 1.0f;
-            uvs[5] = 1.0f;
-
-            // top right
-            uvs[6] = 1.0f;
-            uvs[7] = 0.0f;
-
-            scratch_uv_ptrs[0] = uvs.Begin();
-            scratch_pi_ptrs[0] = &data->m_PageIndices[0];
-        }
-    }
-
-    // Since each texture set may have different trimming, the geometry for each image may not map 1:1.
-    // We therefore use the geometry of the first texture set as vertices.
-    // Then, for each texture set, we map local vertex ([-0.5,0.5]) into a final UV for each image
-    // It of course has some caveats:
-    //   * The geometry may not map 1:1, and for polygon packed atlases, it may result in texture bleeding
-    static void ResolvePositionAndUVDataFromGeometry(const SpriteComponent *component,
-        AnimationData* anim_data,
-        dmArray<Vector4>& scratch_pos,
-        dmArray<float>* scratch_uvs,
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT],
-        float* scratch_tt_ptrs[MAX_TEXTURE_COUNT],
-        float scale_x, float scale_y, int reverse)
-    {
-        uint32_t num_vertices = anim_data->m_Geometries[0]->m_Vertices.m_Count / 2;
-        float* orig_vertices = anim_data->m_Geometries[0]->m_Vertices.m_Data;
-        int step = reverse ? -2 : 2;
-
-        scratch_pos.EnsureSize(num_vertices);
-
-        uint8_t textures_num = component->m_NumTextures;
-        for (uint8_t i = 0; i < textures_num; ++i)
-        {
-            dmArray<float>& uvs = scratch_uvs[i];
-            uvs.EnsureSize(num_vertices * 2);
-
-            scratch_uv_ptrs[i] = uvs.Begin();
-            scratch_pi_ptrs[i] = &anim_data->m_PageIndices[i];
-            scratch_tt_ptrs[i] = (float*) &anim_data->m_TextureTransformsPacked[i][0];
-
-            TextureSetResource* texture_set_resource = GetTextureSetByIndex(component, i);
-            dmGameSystemDDF::TextureSet* texture_set = texture_set_resource->m_TextureSet;
-            uint32_t width = texture_set->m_Width;
-            uint32_t height = texture_set->m_Height;
-
-            const dmGameSystemDDF::SpriteGeometry* geometry = anim_data->m_Geometries[i];
-            bool rotated = geometry->m_Rotated; // if true, rotate 90 deg (CCW)
-            // width/height are not rotated
-            float image_width = geometry->m_Width;
-            float image_height = geometry->m_Height;
-            if (rotated)
-            {
-                float t = image_width;
-                image_width = image_height;
-                image_height = t;
-            }
-            // center X/Y may be rotated, if the image is stored rotated
-            float center_x = geometry->m_CenterX;
-            float center_y = geometry->m_CenterY;
-
-            const float* vertices = reverse ? orig_vertices + num_vertices*2 - 2 : orig_vertices;
-
-            for (uint32_t j = 0; j < num_vertices; ++j, vertices += step)
-            {
-                // local coordinates in range [-0.5, 0.5]
-                // No need to rotate these, instead we transform these vertices into correct uv space for each image
-                float px = vertices[0];
-                float py = vertices[1];
-
-                // local coordinates in range ([-image_width, image_width], [-image_height, image_height])
-                float ix = px;
-                float iy = py;
-
-                // A rotated image is stored with a 90 deg CW rotation
-                // so we need to convert the vertices into the uv space of that image
-                if (rotated) // rotate 90 degrees CW
-                {
-                    float t = iy;
-                    iy = -ix;
-                    ix = t;
-                }
-
-                float u = (center_x + ix * image_width) / width;
-                float v = (center_y + -iy * image_height) / height;
-
-                uvs[j*2+0] = u;
-                uvs[j*2+1] = 1.0f - v;
-
-                // We grab the geometry as positions from the first texture
-                if (i == 0)
-                {
-                    float vx = px - component->m_PivotX;
-                    float vy = py - component->m_PivotY;
-                    scratch_pos[j] = Vector4(vx * scale_x, vy * scale_y, 0.0f, 1.0f);
-                }
-            }
-        }
-    }
-
-    static AnimationData* GetOrCreateAnimationData(SpriteWorld* sprite_world, const SpriteComponent* component)
-    {
-        // 1. Search in hastable
-        uint32_t hash = component->m_AnimationDataHash;
-        AnimationData** found = sprite_world->m_AnimationDataCache.m_Cache.Get(hash);
-        if (found != 0x0)
-        {
-            // updates only once per frame
-            if ((*found)->m_LastAccessTick != sprite_world->m_AnimationDataCache.m_CurrentEngineTick)
-            {
-                dmDoubleLinkedList::ListNode* node = (dmDoubleLinkedList::ListNode*)(*found);
-                dmDoubleLinkedList::ListRemove(&sprite_world->m_AnimationDataCache.m_LRU, node);
-                dmDoubleLinkedList::ListAdd(&sprite_world->m_AnimationDataCache.m_LRU, node);
-                (*found)->m_LastAccessTick = sprite_world->m_AnimationDataCache.m_CurrentEngineTick;
-            }
-
-            return *found;
-        }
-
-        // 2. Create if doesn't exist
-        // Get the correct animation frames, and other meta data
-        AnimationData* anim_data = (AnimationData*)malloc(sizeof(AnimationData));
-        memset(anim_data, 0, sizeof(AnimationData));
-        ResolveAnimationData(component, anim_data);
-
-        anim_data->m_LastAccessTick = sprite_world->m_AnimationDataCache.m_CurrentEngineTick;
-        anim_data->m_CacheKey = hash;
-        if (sprite_world->m_AnimationDataCache.m_Cache.Full())
-        {
-            sprite_world->m_AnimationDataCache.m_Cache.OffsetCapacity(30);
-        }
-        sprite_world->m_AnimationDataCache.m_Cache.Put(hash, anim_data);
-        dmDoubleLinkedList::ListAdd(&sprite_world->m_AnimationDataCache.m_LRU, (dmDoubleLinkedList::ListNode*)anim_data);
-        return anim_data;
-    }
-
-    static bool HasDefaultQuadVertexFormat(const dmGraphics::VertexAttributeInfos& infos)
-    {
-        if (infos.m_NumInfos != 2 || infos.m_VertexStride != 6 * sizeof(float))
-            return false;
-
-        const dmGraphics::VertexAttributeInfo& position = infos.m_Infos[0];
-        const dmGraphics::VertexAttributeInfo& uv = infos.m_Infos[1];
-        return position.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_POSITION &&
-               position.m_CoordinateSpace == dmGraphics::COORDINATE_SPACE_WORLD &&
-               position.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4 &&
-               position.m_DataType == dmGraphics::VertexAttribute::TYPE_FLOAT &&
-               position.m_StepFunction == dmGraphics::VERTEX_STEP_FUNCTION_VERTEX &&
-               position.m_ElementCount == 4 && !position.m_Normalize &&
-               uv.m_SemanticType == dmGraphics::VertexAttribute::SEMANTIC_TYPE_TEXCOORD &&
-               uv.m_VectorType == dmGraphics::VertexAttribute::VECTOR_TYPE_VEC2 &&
-               uv.m_DataType == dmGraphics::VertexAttribute::TYPE_FLOAT &&
-               uv.m_StepFunction == dmGraphics::VERTEX_STEP_FUNCTION_VERTEX &&
-               uv.m_ElementCount == 2 && !uv.m_Normalize;
-    }
-
-    static inline uint8_t* WriteDefaultQuadVertex(uint8_t* vertices, const Matrix4& world_matrix, float x, float y, const float* uv)
-    {
-        const Vector4 position = world_matrix * Vector4(x, y, 0.0f, 1.0f);
-        memcpy(vertices, &position, 4 * sizeof(float));
-        memcpy(vertices + 4 * sizeof(float), uv, 2 * sizeof(float));
-        return vertices + 6 * sizeof(float);
-    }
-
-    static void CreateVertexData(SpriteWorld* sprite_world, dmGraphics::VertexAttributeInfos* material_attribute_info,
-        uint8_t** vb_where, uint8_t** ib_where, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
-    {
-        DM_PROFILE("CreateVertexData");
-
-        uint8_t* vertices        = *vb_where;
-        uint8_t* indices         = *ib_where;
-        uint32_t index_type_size = sprite_world->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
-
-        // The offset for the indices
-        uint32_t vertex_offset = sprite_world->m_VerticesWritten;
-        uint32_t vertex_stride = material_attribute_info->m_VertexStride;
-
-        // The list of pointers to the scratch uvs and page indices
-        float* scratch_uv_ptrs[MAX_TEXTURE_COUNT] = {};
-        float* scratch_pi_ptrs[MAX_TEXTURE_COUNT] = {};
-        float* scratch_tt_ptrs[MAX_TEXTURE_COUNT] = {};
-
-        dmGraphics::VertexAttributeInfos* scratch_attribute_infos = GetScratchVertexAttributeInfos(material_attribute_info->m_NumInfos);
-        dmGraphics::WriteAttributeParams write_params = {};
-        CopyAttributeInfos(scratch_attribute_infos, material_attribute_info, dmGraphics::COORDINATE_SPACE_WORLD);
-        // Attribute overrides change values, not semantics or coordinate spaces.
-        const dmGraphics::VertexAttributeInfoMetadata attribute_infos_meta = dmGraphics::GetVertexAttributeInfosMetaData(*scratch_attribute_infos);
-        const bool has_local_position_attribute = attribute_infos_meta.m_HasAttributeLocalPosition;
-        const bool has_world_position_attribute = attribute_infos_meta.m_HasAttributeWorldPosition;
-        const bool has_default_quad_vertex_format = HasDefaultQuadVertexFormat(*scratch_attribute_infos);
-        bool has_default_attribute_infos = true;
-
-        for (uint32_t* i = begin; i != end; ++i)
-        {
-            uint32_t component_index         = (uint32_t)buf[*i].m_UserData;
-            const SpriteComponent* component = &sprite_world->m_Components.Get(component_index);
-            const Matrix4& world_matrix      = component->m_World;
-
-            float sp_width  = component->m_Size.getX();
-            float sp_height = component->m_Size.getY();
-            uint8_t textures_num = component->m_NumTextures;
-            AnimationData* animations = GetOrCreateAnimationData(sprite_world, component);
-
-            // Fill in the custom sprite attributes (if specified), otherwise fallback to use the material attributes
-            if (component->m_Resource->m_DDF->m_Attributes.m_Count > 0 || component->m_DynamicVertexAttributeIndex != INVALID_DYNAMIC_ATTRIBUTE_INDEX)
-            {
-                FillAttributeInfos(&sprite_world->m_DynamicVertexAttributePool,
-                    component->m_DynamicVertexAttributeIndex,
-                    component->m_Resource->m_DDF->m_Attributes.m_Data,
-                    component->m_Resource->m_DDF->m_Attributes.m_Count,
-                    material_attribute_info,
-                    scratch_attribute_infos,
-                    dmGraphics::COORDINATE_SPACE_WORLD);
-                has_default_attribute_infos = false;
-            }
-            else if (!has_default_attribute_infos)
-            {
-                CopyAttributeInfos(scratch_attribute_infos, material_attribute_info, dmGraphics::COORDINATE_SPACE_WORLD);
-                has_default_attribute_infos = true;
-            }
-
-            // We need to pad the buffer if the vertex stride doesn't start at an even byte offset from the start
-            const uint32_t vb_buffer_offset = vertices - sprite_world->m_VertexBufferData;
-            vertex_offset = vb_buffer_offset / vertex_stride;
-
-            if (vb_buffer_offset % vertex_stride != 0)
-            {
-                vertices      += vertex_stride - vb_buffer_offset % vertex_stride;
-                vertex_offset += 1;
-            }
-
-            // if textures_num == 0, then we don't have a texture set to get any vertex/uv coordinates from
-            if (textures_num != 0 && !animations->m_CanUseQuads)
-            {
-                const dmGameSystemDDF::TextureSetAnimation* animation_ddf = animations->m_Animations[0];
-
-                int flipx = animation_ddf->m_FlipHorizontal ^ component->m_FlipHorizontal;
-                int flipy = animation_ddf->m_FlipVertical ^ component->m_FlipVertical;
-                float scaleX = flipx ? -1 : 1;
-                float scaleY = flipy ? -1 : 1;
-
-                // Depending on the sprite is flipped or not, we loop the vertices forward or backward
-                // to respect face winding (and backface culling)
-                int reverse = flipx ^ flipy;
-
-                ResolvePositionAndUVDataFromGeometry(component, animations, sprite_world->m_ScratchPositionWorld, sprite_world->m_ScratchUVs, scratch_uv_ptrs, scratch_pi_ptrs, scratch_tt_ptrs, scaleX, scaleY, reverse);
-
-                if (has_local_position_attribute)
-                {
-                    sprite_world->m_ScratchPositionLocal.EnsureSize(sprite_world->m_ScratchPositionWorld.Size());
-                }
-
-                const float* world_matrix_channel[]    = { (float*) &world_matrix };
-                const float* world_position_channels[] = { (float*) sprite_world->m_ScratchPositionWorld.Begin() };
-                const float* local_position_channels[] = { (float*) sprite_world->m_ScratchPositionLocal.Begin() };
-
-                FillWriteVertexAttributeParams(&write_params, scratch_attribute_infos,
-                    world_matrix_channel,
-                    world_position_channels,
-                    local_position_channels,
-                    (const float**) scratch_uv_ptrs,
-                    textures_num,
-                    (const float**) scratch_pi_ptrs,
-                    textures_num,
-                    (const float**) scratch_tt_ptrs,
-                    textures_num);
-
-                uint32_t num_vertices = sprite_world->m_ScratchPositionWorld.Size();
-                for (uint32_t vertex_index = 0; vertex_index < num_vertices; ++vertex_index)
-                {
-                    if (has_local_position_attribute || has_world_position_attribute)
-                    {
-                        // Local space has size applied; world = mtx_world * local (mtx_world has no scale)
-                        Vector4 local_pos(
-                            sprite_world->m_ScratchPositionWorld[vertex_index].getX() * sp_width,
-                            sprite_world->m_ScratchPositionWorld[vertex_index].getY() * sp_height,
-                            0.0f, 1.0f);
-                        if (has_local_position_attribute)
-                        {
-                            sprite_world->m_ScratchPositionLocal[vertex_index] = local_pos;
-                        }
-                        if (has_world_position_attribute)
-                        {
-                            sprite_world->m_ScratchPositionWorld[vertex_index] = world_matrix * local_pos;
-                        }
-                    }
-                    vertices = dmGraphics::WriteAttributes(vertices, vertex_index, 1, write_params);
-                }
-
-                const dmGameSystemDDF::SpriteGeometry* geometry = animations->m_Geometries[0];
-                uint32_t index_count = geometry->m_Indices.m_Count;
-                uint32_t* geom_indices = geometry->m_Indices.m_Data;
-                if (sprite_world->m_Is16BitIndex)
-                {
-                    for (uint32_t index = 0; index < index_count; ++index)
-                    {
-                        ((uint16_t*)indices)[index] = vertex_offset + geom_indices[index];
-                    }
-                }
-                else
-                {
-                    for (uint32_t index = 0; index < index_count; ++index)
-                    {
-                        ((uint32_t*)indices)[index] = vertex_offset + geom_indices[index];
-                    }
-                }
-
-                indices       += index_type_size * geometry->m_Indices.m_Count;
-                vertex_offset += num_vertices;
-            }
-            else
-            {
-                // Output vertices in either a single quad format or slice-9 format
-                // ****************************************************************************
-                // Note regarding how we decide how the vertices should be generated:
-                //      Currently in the code below, we only support generating slice-9
-                //      quads when any components of the slice-9 property are set
-                //      and the size mode is set to manual. The reason why we only allow
-                //      slice-9 together with SIZE_MODE_MANUAL is more from a performance standpoint
-                //      than a functionality standpoint. The slice-9 limits are specified in pixel
-                //      coordinates and not in UV coordinates (or any other coordinate space),
-                //      so a sprite with the same size as the source texture will yield a
-                //      1:1 mapping between any area of the slice-9 quads and the texture.
-                //      Meaning, the result of using slice-9 will look exactly the same
-                //      as outputting a single quad since the density of the texture coordinates
-                //      are the same everywhere across the surface, and we would just be
-                //      submitting more vertices than needed.
-                if (component->m_UseSlice9)
-                {
-                    CreateVertexDataSlice9(
-                        component,
-                        vertices,
-                        indices,
-                        sprite_world->m_Is16BitIndex,
-                        has_world_position_attribute,
-                        has_local_position_attribute,
-                        world_matrix,
-                        vertex_offset,
-                        animations,
-                        sprite_world->m_ScratchUVs,
-                        scratch_uv_ptrs,
-                        scratch_pi_ptrs,
-                        scratch_tt_ptrs,
-                        &sprite_world->m_ScratchPositionWorld,
-                        &sprite_world->m_ScratchPositionLocal,
-                        scratch_attribute_infos);
-
-                    indices       += index_type_size * SLICE9_INDEX_COUNT;
-                    vertices      += SLICE9_VERTEX_COUNT * vertex_stride;
-                    vertex_offset += SLICE9_VERTEX_COUNT;
-                }
-                else
-                {
-                    // We have two use cases:
-                    // A) We know that no image is using sprite trimming
-                    //    Thus we can use the corresponding quad for each image
-                    // B) The first image is a quad, and any remapping
-                    //    for any subsequent geometry would yield a quad anyways.
-                    ResolveUVDataFromQuads(component, animations, sprite_world->m_ScratchUVs, scratch_uv_ptrs, scratch_pi_ptrs, scratch_tt_ptrs);
-
-                    float pivot_x, pivot_y;
-                    GetFlippedPivot(component, &pivot_x, &pivot_y);
-                    float x0 = -0.5f - pivot_x;
-                    float x1 =  0.5f - pivot_x;
-                    float y0 = -0.5f - pivot_y;
-                    float y1 =  0.5f - pivot_y;
-
-                    if (has_default_quad_vertex_format && has_default_attribute_infos)
-                    {
-                        vertices = WriteDefaultQuadVertex(vertices, world_matrix, x0 * sp_width, y0 * sp_height, scratch_uv_ptrs[0]);
-                        vertices = WriteDefaultQuadVertex(vertices, world_matrix, x0 * sp_width, y1 * sp_height, scratch_uv_ptrs[0] + 2);
-                        vertices = WriteDefaultQuadVertex(vertices, world_matrix, x1 * sp_width, y1 * sp_height, scratch_uv_ptrs[0] + 4);
-                        vertices = WriteDefaultQuadVertex(vertices, world_matrix, x1 * sp_width, y0 * sp_height, scratch_uv_ptrs[0] + 6);
-                    }
-                    else
-                    {
-                        Vector4 positions_local[4];
-                        Vector4 positions_world[4];
-
-                        if (has_local_position_attribute || has_world_position_attribute)
-                        {
-                            positions_local[0] = Vector4(x0 * sp_width, y0 * sp_height, 0.0f, 1.0f);
-                            positions_local[1] = Vector4(x0 * sp_width, y1 * sp_height, 0.0f, 1.0f);
-                            positions_local[2] = Vector4(x1 * sp_width, y1 * sp_height, 0.0f, 1.0f);
-                            positions_local[3] = Vector4(x1 * sp_width, y0 * sp_height, 0.0f, 1.0f);
-
-                            if (has_world_position_attribute)
-                            {
-                                positions_world[0] = world_matrix * positions_local[0];
-                                positions_world[1] = world_matrix * positions_local[1];
-                                positions_world[2] = world_matrix * positions_local[2];
-                                positions_world[3] = world_matrix * positions_local[3];
-                            }
-                        }
-
-                        const float* world_matrix_channel[]    = { (float*) &world_matrix };
-                        const float* local_position_channels[] = { (float*) &positions_local };
-                        const float* world_position_channels[] = { (float*) &positions_world };
-                        const uint8_t uv_channels_count = textures_num != 0 ? textures_num : 1;
-
-                        FillWriteVertexAttributeParams(&write_params,
-                            scratch_attribute_infos,
-                            world_matrix_channel,
-                            world_position_channels,
-                            local_position_channels,
-                            (const float**) scratch_uv_ptrs,
-                            uv_channels_count,
-                            (const float**) scratch_pi_ptrs,
-                            uv_channels_count,
-                            (const float**) scratch_tt_ptrs,
-                            uv_channels_count);
-                        vertices = dmGraphics::WriteAttributes(vertices, 0, 4, write_params);
-                    }
-
-                #if 0
-                    for (int f = 0; f < 4; ++f)
-                        printf("  %u: %.2f, %.2f\t%.2f, %.2f\n", f, vertices[f].x, vertices[f].y, vertices[f].u, vertices[f].v );
-                #endif
-
-                    // CCW winding order (OpenGL front-face default)
-                    // Vertices: [0]=BL, [1]=TL, [2]=TR, [3]=BR
-                    if (sprite_world->m_Is16BitIndex)
-                    {
-                        uint16_t* indices_16 = (uint16_t*) indices;
-                        indices_16[0] = vertex_offset + 0;
-                        indices_16[1] = vertex_offset + 3;
-                        indices_16[2] = vertex_offset + 2;
-                        indices_16[3] = vertex_offset + 0;
-                        indices_16[4] = vertex_offset + 2;
-                        indices_16[5] = vertex_offset + 1;
-                    }
-                    else
-                    {
-                        uint32_t* indices_32 = (uint32_t*) indices;
-                        indices_32[0] = vertex_offset + 0;
-                        indices_32[1] = vertex_offset + 3;
-                        indices_32[2] = vertex_offset + 2;
-                        indices_32[3] = vertex_offset + 0;
-                        indices_32[4] = vertex_offset + 2;
-                        indices_32[5] = vertex_offset + 1;
-                    }
-                    vertex_offset += SPRITE_VERTEX_COUNT_LEGACY;
-                    indices       += SPRITE_INDEX_COUNT_LEGACY * index_type_size;
-                }
-            }
-        }
-
-        sprite_world->m_VerticesWritten = vertex_offset;
-
-        *vb_where = vertices;
-        *ib_where = indices;
-    }
-
-    static void EnsureVertexBufferCapacity(SpriteWorld* sprite_world, uint32_t vertex_stride, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
-    {
-        uint32_t write_offset = sprite_world->m_VertexBufferWritePtr - sprite_world->m_VertexBufferData;
-        uint32_t required_size = write_offset;
-
-        for (uint32_t* i = begin; i != end; ++i)
-        {
-            uint32_t component_index = (uint32_t) buf[*i].m_UserData;
-            const SpriteComponent& component = sprite_world->m_Components.Get(component_index);
-            uint32_t remainder = required_size % vertex_stride;
-            if (remainder != 0)
-            {
-                required_size += vertex_stride - remainder;
-            }
-            required_size += component.m_VertexCount * vertex_stride;
-        }
-
-        if (required_size <= sprite_world->m_VertexMemorySize)
-        {
-            return;
-        }
-
-        sprite_world->m_VertexBufferData = (uint8_t*) realloc(sprite_world->m_VertexBufferData, required_size);
-        sprite_world->m_VertexBufferWritePtr = sprite_world->m_VertexBufferData + write_offset;
-        sprite_world->m_VertexMemorySize = required_size;
-    }
-
-    static void RenderBatch(SpriteWorld* sprite_world, dmRender::HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
-    {
-        DM_PROFILE("SpriteRenderBatch");
-
-        uint32_t component_index = (uint32_t)buf[*begin].m_UserData;
-        const SpriteComponent* first = &sprite_world->m_Components.Get(component_index);
-        assert(first->m_Enabled);
-
-        SpriteResource* resource = first->m_Resource;
-
-        // Although we generally like to preallocate it, we cannot since we
-        // 1) don't want to preallocate max_sprite number of render objects and
-        // 2) We cannot keep the render object in a (small) fixed array and then reallocate it, since we pass the pointer to the render engine
-        if (sprite_world->m_RenderObjectsInUse == sprite_world->m_RenderObjects.Capacity())
-        {
-            sprite_world->m_RenderObjects.OffsetCapacity(1);
-            dmRender::RenderObject* ro = new dmRender::RenderObject;
-            sprite_world->m_RenderObjects.Push(ro);
-        }
-
-        dmRender::RenderObject& ro = *sprite_world->m_RenderObjects[sprite_world->m_RenderObjectsInUse++];
-        dmRender::HMaterial material           = GetRenderMaterial(render_context, first);
-        dmGraphics::HVertexDeclaration vx_decl = dmRender::GetVertexDeclaration(material);
-
-        dmGraphics::VertexAttributeInfos material_attribute_info;
-        // Same default coordinate space as the editor
-        FillMaterialAttributeInfos(material, vx_decl, &material_attribute_info);
-
-        // The context material can have a larger vertex format than the component material
-        // used during update. Grow the CPU staging buffer before writing this batch.
-        EnsureVertexBufferCapacity(sprite_world, material_attribute_info.m_VertexStride, buf, begin, end);
-
-        // Fill in vertex buffer
-        uint8_t* vb_begin = sprite_world->m_VertexBufferWritePtr;
-        uint8_t* ib_begin = (uint8_t*)sprite_world->m_IndexBufferWritePtr;
-        uint8_t* vb_iter  = vb_begin;
-        uint8_t* ib_iter  = ib_begin;
-
-        CreateVertexData(sprite_world, &material_attribute_info, &vb_iter, &ib_iter, buf, begin, end);
-
-        sprite_world->m_VertexBufferWritePtr = vb_iter;
-        sprite_world->m_IndexBufferWritePtr = ib_iter;
-
-        if (dmRender::GetBufferIndex(render_context, sprite_world->m_VertexBuffer) < sprite_world->m_DispatchCount)
-        {
-            dmRender::AddRenderBuffer(render_context, sprite_world->m_VertexBuffer);
-        }
-        if (dmRender::GetBufferIndex(render_context, sprite_world->m_IndexBuffer) < sprite_world->m_DispatchCount)
-        {
-            dmRender::AddRenderBuffer(render_context, sprite_world->m_IndexBuffer);
-        }
-
-        ro.Init();
-        ro.m_VertexDeclaration = vx_decl;
-        ro.m_VertexBuffer = (dmGraphics::HVertexBuffer) dmRender::GetBuffer(render_context, sprite_world->m_VertexBuffer);
-        ro.m_IndexBuffer = (dmGraphics::HIndexBuffer) dmRender::GetBuffer(render_context, sprite_world->m_IndexBuffer);
-        ro.m_Material = GetComponentMaterial(first);
-        for(uint32_t i = 0; i < resource->m_NumTextures; ++i)
-        {
-            ro.m_Textures[i] = GetMaterialTexture(first, i);
-        }
-
-        ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
-        ro.m_IndexType = sprite_world->m_Is16BitIndex ? dmGraphics::TYPE_UNSIGNED_SHORT : dmGraphics::TYPE_UNSIGNED_INT;
-
-        // offset in bytes into element buffer
-        uint32_t index_offset = ib_begin - sprite_world->m_IndexBufferData;
-
-        // num elements = Number of bytes / sizeof(index_type)
-        uint32_t index_type_size = sprite_world->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
-        uint32_t num_elements = ((uint8_t*)sprite_world->m_IndexBufferWritePtr - (uint8_t*)ib_begin) / index_type_size;
-
-        // These should be named "element" or "index" (as opposed to vertex)
-        ro.m_VertexStart = index_offset;
-        ro.m_VertexCount = num_elements;
-
-        HComponentRenderConstants constants = GetRenderConstants(first);
-        if (constants) {
-            dmGameSystem::EnableRenderObjectConstants(&ro, constants);
-        }
-
-        dmGameSystemDDF::SpriteDesc::BlendMode blend_mode = resource->m_DDF->m_BlendMode;
-        switch (blend_mode)
-        {
-            case dmGameSystemDDF::SpriteDesc::BLEND_MODE_ALPHA:
-                ro.m_SourceBlendFactor = dmGraphics::BLEND_FACTOR_ONE;
-                ro.m_DestinationBlendFactor = dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            break;
-
-            case dmGameSystemDDF::SpriteDesc::BLEND_MODE_ADD:
-            case dmGameSystemDDF::SpriteDesc::BLEND_MODE_ADD_ALPHA:
-                ro.m_SourceBlendFactor = dmGraphics::BLEND_FACTOR_ONE;
-                ro.m_DestinationBlendFactor = dmGraphics::BLEND_FACTOR_ONE;
-            break;
-
-            case dmGameSystemDDF::SpriteDesc::BLEND_MODE_MULT:
-                ro.m_SourceBlendFactor = dmGraphics::BLEND_FACTOR_DST_COLOR;
-                ro.m_DestinationBlendFactor = dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            break;
-
-            case dmGameSystemDDF::SpriteDesc::BLEND_MODE_SCREEN:
-                ro.m_SourceBlendFactor = dmGraphics::BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-                ro.m_DestinationBlendFactor = dmGraphics::BLEND_FACTOR_ONE;
-            break;
-
-            default:
-                dmLogError("Unknown blend mode: %d\n", blend_mode);
-                assert(0);
-            break;
-        }
-
-        ro.m_SetBlendFactors = 1;
-
-        dmRender::AddToRender(render_context, &ro);
-    }
-
-    static bool UpdateTransform(SpriteComponent* component, bool sub_pixels)
-    {
-        // Compare XYZ only; Vector3's alignment padding is not initialized.
-        static const float unit_scale[3] = { 1.0f, 1.0f, 1.0f };
-        const Matrix4&     world = dmGameObject::GetWorldMatrix(component->m_Instance);
-        bool               local_identity = component->m_LocalPoseIsIdentity && memcmp(&component->m_Scale, unit_scale, sizeof(unit_scale)) == 0;
-        if (local_identity && sub_pixels && memcmp(&component->m_World, &world, sizeof(world)) == 0)
-            return false;
-        Matrix4 w = world;
-        if (!local_identity)
+        Matrix4 world = *component->m_GameObjectWorld;
+        if (!component->m_LocalTransformIsIdentity)
         {
             dmTransform::Transform transform = dmTransform::Transform(component->m_Position, component->m_Rotation, component->m_Scale);
-            w = world * dmTransform::ToMatrix4(transform);
+            world = world * dmTransform::ToMatrix4(transform);
         }
+
         if (!sub_pixels)
         {
-            Vector4 position = w.getCol3();
+            Vector4 position = world.getCol3();
             position.setX((int) position.getX());
             position.setY((int) position.getY());
-            w.setCol3(position);
+            world.setCol3(position);
         }
-        if (memcmp(&component->m_World, &w, sizeof(w)) == 0)
-            return false;
-        component->m_World = w;
-        return true;
+
+        return world;
     }
 
     static bool GetSender(SpriteComponent* component, dmMessage::URL* out_sender)
@@ -2008,236 +789,367 @@ namespace dmGameSystem
         uint32_t index = (uint32_t)*params.m_UserData;
         SpriteComponent* component = &sprite_world->m_Components.Get(index);
         component->m_AddedToUpdate = true;
-        SpriteContext* context = (SpriteContext*)params.m_Context;
-        UpdateRenderItemEnabled(context->m_RenderContext, sprite_world, component);
         return dmGameObject::CREATE_RESULT_OK;
     }
 
-    static void UpdateAnimationDataCache(SpriteWorld* sprite_world)
+    static void UpdateSpriteHashes(SpriteComponent* component)
     {
-        DM_PROFILE("UpdateAnimationDataCache");
-        // update current tick
-        sprite_world->m_AnimationDataCache.m_CurrentEngineTick++;
-        // evict all cache entries which older than CACHE_EVICTION_FRAMES ticks
-        dmDoubleLinkedList::List* list = &sprite_world->m_AnimationDataCache.m_LRU;
-        dmDoubleLinkedList::ListNode* current = dmDoubleLinkedList::ListGetLast(list);
-        while (current != 0x0)
+        HComponentRenderConstants constants = GetRenderConstants(component);
+        if (component->m_ReHash || (constants && AreRenderConstantsUpdated(constants)))
         {
-            // list node is used as pointer to memory block where AnimationData structure is placed
-            // cast to AnimationData allows to work with memory block as structure
-            AnimationData* data = (AnimationData*)current;
-            uint32_t cache_eviction_frame = data->m_LastAccessTick + CACHE_EVICTION_FRAMES;
-            uint32_t underflow_tick = sprite_world->m_AnimationDataCache.m_CurrentEngineTick - CACHE_EVICTION_FRAMES;
+            ReHash(component);
+        }
 
-            //in normal case we evict cache entry when CACHE_EVICTION_FRAMES passed
-            // but also in case if m_LastAccessTick tick or m_CurrentEngineTick is near overflow
-            if (cache_eviction_frame <= sprite_world->m_AnimationDataCache.m_CurrentEngineTick
-                && (data->m_LastAccessTick < cache_eviction_frame || underflow_tick > sprite_world->m_AnimationDataCache.m_CurrentEngineTick))
-            {
-                sprite_world->m_AnimationDataCache.m_Cache.Erase(data->m_CacheKey);
-                dmDoubleLinkedList::ListRemove(list, current);
-                free(data);
-            }
-            else
-            {
-                break;
-            }
-            current = dmDoubleLinkedList::ListGetLast(list);
+        if (component->m_AnimationReHash)
+        {
+            AnimationReHash(component);
         }
     }
 
     dmGameObject::UpdateResult CompSpriteUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)
     {
-        /*
-         * NOTES:
-         * * When/if transparency the batching predicates must be updated in order to
-         *   support per sprite correct sorting.
-         */
-
         SpriteWorld* world = (SpriteWorld*)params.m_World;
-        SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
-        dmRender::HRenderContext render_context = sprite_context->m_RenderContext;
-
-        UpdateAnimationDataCache(world);
-
         dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
-        uint32_t n = components.Size();
-
-        if (n == 0)
-        {
-            return dmGameObject::UPDATE_RESULT_OK;
-        }
-
-        for (uint32_t i = 0; i < n; ++i)
+        for (uint32_t i = 0; i < components.Size(); ++i)
         {
             SpriteComponent* component = &components[i];
             if (!component->m_Enabled || !component->m_AddedToUpdate)
+            {
                 continue;
+            }
+
             Animate(component, params.m_UpdateContext->m_DT);
-
-            HComponentRenderConstants constants = GetRenderConstants(component);
-            bool is_component_changed = component->m_ReHash || component->m_AnimationReHash;
-            if (component->m_ReHash || (constants && dmGameSystem::AreRenderConstantsUpdated(constants)))
+            if (component->m_IsPlaying)
             {
-                ReHash(component);
-                dmRender::SetBatchKey(render_context, component->m_RenderItem, component->m_MixedHash);
-                dmRender::SetMaterial(render_context, component->m_RenderItem, GetComponentMaterial(component));
+                PostMessages(component);
             }
-            if (component->m_AnimationReHash)
-            {
-                AnimationReHash(component);
-            }
-
-            // Get the correct animation frames, and other meta data
-            AnimationData* anim_data = GetOrCreateAnimationData(world, component);
-            // update cached pivot
-            if (is_component_changed)
-            {
-                GetPivot(anim_data, &component->m_PivotX, &component->m_PivotY);
-                const dmGameSystemDDF::TextureSetAnimation* animation_ddf = anim_data->m_Animations[0];
-                bool uses_geometry = component->m_NumTextures != 0 && !anim_data->m_CanUseQuads && animation_ddf;
-                component->m_GeometryFlipHorizontal = uses_geometry && animation_ddf->m_FlipHorizontal;
-                component->m_GeometryFlipVertical = uses_geometry && animation_ddf->m_FlipVertical;
-                UpdateVertexMetricsCache(component, anim_data, render_context);
-                component->m_BoundsDirty = 1;
-                UpdateRenderItemEnabled(render_context, world, component);
-            }
-
-            // TODO: check when we need send messages
-            if (!component->m_IsPlaying)
-                continue;
-            PostMessages(component);
         }
-
-        dmRender::TrimBuffer(render_context, world->m_VertexBuffer);
-        dmRender::RewindBuffer(render_context, world->m_VertexBuffer);
-
-        dmRender::TrimBuffer(render_context, world->m_IndexBuffer);
-        dmRender::RewindBuffer(render_context, world->m_IndexBuffer);
-        world->m_DispatchCount = 0;
 
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    dmGameObject::UpdateResult CompSpriteLateUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)
+    static dmRender::RenderFrameResult CaptureSpriteBindings(const ComponentRenderCaptureParams& params, const SpriteComponent* component, SpriteRenderData* input)
     {
-        SpriteWorld* world = (SpriteWorld*)params.m_World;
-        SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
-        dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
-        uint32_t n = components.Size();
-
-        if (n == 0)
+        // The sprite resource keeps the default material, atlases and DDF alive.
+        dmRender::RenderFrameResult result = RetainComponentRenderResource(params, component->m_Resource);
+        if (result != dmRender::RENDER_FRAME_OK)
         {
-            return dmGameObject::UPDATE_RESULT_OK;
+            return result;
         }
 
-        uint32_t num_vertices    = 0;
-        uint32_t num_indices     = 0;
-        uint32_t vertex_memsize  = 0;
+        input->m_Resource = component->m_Resource;
+        // A reload can replace the sprite's default bindings during inline
+        // script execution. Resolve those from the retained resource at draw time.
+        const SpriteResourceOverrides* overrides = component->m_Overrides;
+        input->m_MaterialOverride = overrides ? overrides->m_Material : 0;
+        input->m_TextureOverrides = 0;
+        input->m_NumTextureOverrides = 0;
 
-        bool sub_pixels = sprite_context->m_Subpixels;
+        if (input->m_MaterialOverride)
+        {
+            result = RetainComponentRenderResource(params, overrides->m_Material);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+        }
 
-        for (uint32_t i = 0; i < n; ++i)
+        if (overrides && !overrides->m_Textures.Empty())
+        {
+            uint32_t table;
+            void* data;
+            result = dmRender::CopyRenderFrameTable(params.m_Frame, SPRITE_TABLE_TEXTURES, overrides->m_Textures.Size(),
+                                                    sizeof(SpriteTexture), alignof(SpriteTexture), overrides->m_Textures.Begin(), &table, &data);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            input->m_TextureOverrides = (const SpriteTexture*)data;
+            input->m_NumTextureOverrides = overrides->m_Textures.Size();
+            for (uint32_t i = 0; i < input->m_NumTextureOverrides; ++i)
+            {
+                TextureSetResource* texture_set = input->m_TextureOverrides[i].m_TextureSet;
+                if (texture_set)
+                {
+                    result = RetainComponentRenderResource(params, texture_set);
+                    if (result != dmRender::RENDER_FRAME_OK)
+                    {
+                        return result;
+                    }
+                }
+            }
+        }
+
+        return dmRender::RENDER_FRAME_OK;
+    }
+
+    // Keep a small cache on the game thread for one capture. A batch hash is
+    // only a lookup hint: the frame must own an exact copy of every value.
+    struct SpriteConstantEntry
+    {
+        uint32_t                       m_Hash;
+        dmRender::HNamedConstantBuffer m_Buffer;
+    };
+
+    struct SpriteConstantCache
+    {
+        SpriteConstantEntry m_Entries[64];
+        uint32_t            m_BlockTable;
+    };
+
+    static bool MatchesSpriteConstants(HComponentRenderConstants constants, uint32_t count, dmRender::HNamedConstantBuffer buffer)
+    {
+        if (count != dmRender::GetNamedConstantCount(buffer))
+        {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            dmRender::HConstant constant = GetRenderConstant(constants, i);
+            uint32_t num_values, num_copied;
+            Vector4* values = dmRender::GetConstantValues(constant, &num_values);
+            Vector4* copied;
+            dmRenderDDF::MaterialDesc::ConstantType type;
+            if (!dmRender::GetNamedConstant(buffer, dmRender::GetConstantName(constant), &copied, &num_copied, &type) ||
+                type != dmRender::GetConstantType(constant) || num_values != num_copied ||
+                memcmp(values, copied, num_values * sizeof(Vector4)) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static dmRender::RenderFrameResult CaptureSpriteConstants(dmRender::HRenderFrameStorage frame, const SpriteComponent* component,
+                                                              SpriteConstantCache& cache, dmRender::HNamedConstantBuffer* buffer)
+    {
+        HComponentRenderConstants constants = GetRenderConstants(component);
+        uint32_t count = GetRenderConstantCount(constants);
+        if (!count)
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        // Bound the search even if every sprite has different constants. On
+        // eviction the old buffer remains valid for draws already captured.
+        uint32_t hash = component->m_MixedHash;
+        const uint32_t capacity = DM_ARRAY_SIZE(cache.m_Entries);
+        SpriteConstantEntry* slot = &cache.m_Entries[hash % capacity];
+        for (uint32_t i = 0; i < 8; ++i)
+        {
+            SpriteConstantEntry* entry = &cache.m_Entries[(hash + i) % capacity];
+            if (!entry->m_Buffer)
+            {
+                slot = entry;
+                break;
+            }
+
+            if (entry->m_Hash == hash && MatchesSpriteConstants(constants, count, entry->m_Buffer))
+            {
+                *buffer = entry->m_Buffer;
+                return dmRender::RENDER_FRAME_OK;
+            }
+        }
+
+        dmRender::RenderFrameResult result = dmRender::CopyRenderCommandConstants(frame, UpdateRenderConstantsNamedBuffer(constants), buffer, &cache.m_BlockTable);
+        if (result == dmRender::RENDER_FRAME_OK)
+        {
+            slot->m_Hash = hash;
+            slot->m_Buffer = *buffer;
+        }
+
+        return result;
+    }
+
+    static dmRender::RenderFrameResult CaptureSpriteDraw(const ComponentRenderCaptureParams& params, SpriteWorld* world,
+                                                         const SpriteComponent* component, dmRender::HNamedConstantBuffer constants, SpriteRenderData* input)
+    {
+        input->m_Count = 1;
+        input->m_Slice9 = component->m_Slice9;
+        input->m_CurrentAnimation = component->m_CurrentAnimation;
+        input->m_CurrentAnimationFrame = component->m_CurrentAnimationFrame;
+        input->m_MixedHash = component->m_MixedHash;
+        input->m_AnimationDataHash = component->m_AnimationDataHash;
+        input->m_UseSlice9 = component->m_UseSlice9;
+        input->m_Constants = constants;
+
+        dmRender::RenderFrameResult result = CaptureSpriteBindings(params, component, input);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        const DynamicAttributeInfo* attributes = GetSpriteAttributes(world, component);
+        input->m_Attributes.m_NumInfos = attributes ? attributes->m_NumInfos : 0;
+        input->m_Attributes.m_Infos = 0;
+        if (input->m_Attributes.m_NumInfos)
+        {
+            uint32_t attribute_table;
+            void* copied;
+            result = dmRender::CopyRenderFrameTable(params.m_Frame, SPRITE_TABLE_ATTRIBUTES, attributes->m_NumInfos,
+                                                    sizeof(DynamicAttributeInfo::Info), alignof(DynamicAttributeInfo::Info), attributes->m_Infos, &attribute_table, &copied);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            input->m_Attributes.m_Infos = (DynamicAttributeInfo::Info*)copied;
+        }
+
+        return dmRender::RENDER_FRAME_OK;
+    }
+
+    // Material overrides also carry the sampler layout. Check every binding
+    // before sharing, even for sprites with the same batch key.
+    static bool MatchesSpriteBindings(const SpriteResourceOverrides* overrides, const SpriteRenderData* draw)
+    {
+        if (!overrides)
+        {
+            return !draw->m_MaterialOverride && !draw->m_NumTextureOverrides;
+        }
+
+        if (draw->m_MaterialOverride != overrides->m_Material || draw->m_NumTextureOverrides != overrides->m_Textures.Size())
+        {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < draw->m_NumTextureOverrides; ++i)
+        {
+            const SpriteTexture& texture = overrides->m_Textures[i];
+            if (texture.m_SamplerNameHash != draw->m_TextureOverrides[i].m_SamplerNameHash ||
+                texture.m_TextureSet != draw->m_TextureOverrides[i].m_TextureSet)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static bool CanShareSpriteDraw(const SpriteComponent* component, dmRender::HNamedConstantBuffer constants, const SpriteRenderData* draw)
+    {
+        return draw->m_Resource == component->m_Resource &&
+               draw->m_CurrentAnimation == component->m_CurrentAnimation &&
+               draw->m_CurrentAnimationFrame == component->m_CurrentAnimationFrame &&
+               draw->m_MixedHash == component->m_MixedHash &&
+               draw->m_Constants == constants &&
+               draw->m_UseSlice9 == component->m_UseSlice9 &&
+               (!draw->m_UseSlice9 || memcmp(&draw->m_Slice9, &component->m_Slice9, sizeof(Vector4)) == 0) &&
+               MatchesSpriteBindings(component->m_Overrides, draw);
+    }
+
+    static dmRender::RenderFrameResult CaptureSprites(const ComponentRenderCaptureParams& params)
+    {
+        SpriteWorld* world = (SpriteWorld*)params.m_World;
+        dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
+        if (components.Empty())
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        uint32_t transform_table;
+        void* data;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(params.m_Frame, SPRITE_TABLE_TRANSFORMS, components.Size(),
+                                                                                sizeof(SpriteRenderTransform), alignof(SpriteRenderTransform), &transform_table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        SpriteRenderTransform* transforms = (SpriteRenderTransform*)data;
+        SpriteConstantCache constant_cache = {};
+        constant_cache.m_BlockTable = UINT32_MAX;
+        SpriteRenderData* draws = 0;
+        SpriteRenderData* previous = 0;
+        uint32_t draw_table = 0;
+        uint32_t capacity = 0;
+        uint32_t used = 0;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < components.Size(); ++i)
         {
             SpriteComponent* component = &components[i];
             if (!component->m_Enabled || !component->m_AddedToUpdate)
-                continue;
-            if (component->m_VertexCount == 0 || component->m_IndexCount == 0)
-                continue;
-            bool transform_changed = UpdateTransform(component, sub_pixels);
-            if (transform_changed)
-                dmRender::SetWorldTransform(sprite_context->m_RenderContext, component->m_RenderItem, component->m_World);
-            if (transform_changed || component->m_BoundsDirty)
             {
-                // Bounding radius: world matrix already contains component scale; incorporate only sprite size
-                Vector3 size = component->m_Size;
-                Vector3 half_diagonal = (component->m_World.getCol(0).getXYZ() * size.getX() + component->m_World.getCol(1).getXYZ() * size.getY()) * 0.5f;
-                float   radius = dmVMath::Length(half_diagonal);
-
-                float pivot_x = (component->m_FlipHorizontal ^ component->m_GeometryFlipHorizontal) ? -component->m_PivotX : component->m_PivotX;
-                float pivot_y = (component->m_FlipVertical ^ component->m_GeometryFlipVertical) ? -component->m_PivotY : component->m_PivotY;
-                Point3 pivot_scaled(-pivot_x * size.getX(), -pivot_y * size.getY(), 0.f);
-                Vector3 world_pos = (component->m_World * pivot_scaled).getXYZ();
-
-                dmRender::SetBoundingSphere(sprite_context->m_RenderContext, component->m_RenderItem, Point3(world_pos), radius);
-                component->m_BoundsDirty = 0;
+                continue;
             }
 
-            // We need to pad the buffer if the vertex stride doesn't start at an even byte offset from the start
-            vertex_memsize += component->m_VertexStride - vertex_memsize % component->m_VertexStride;
+            UpdateSpriteHashes(component);
+            SpriteRenderTransform& transform = transforms[count++];
+            transform.m_World = GetSpriteWorldTransform(component, world->m_Subpixels);
+            transform.m_Width = component->m_Size.getX();
+            transform.m_Height = component->m_Size.getY();
+            transform.m_RenderOrder = component->m_RenderOrder;
+            transform.m_FlipHorizontal = component->m_FlipHorizontal;
+            transform.m_FlipVertical = component->m_FlipVertical;
 
-            num_vertices += component->m_VertexCount;
-            num_indices += component->m_IndexCount;
-            vertex_memsize += component->m_VertexCount * component->m_VertexStride;
-        }
-
-        // In case if CompSpriteUpdate will be called several times before CompSpriteRender - assign flag with "bit or"
-        // to save flag state from previous update until ReallocBuffers will be called
-        world->m_ReallocBuffers   |= vertex_memsize > world->m_VertexMemorySize || num_indices > world->m_IndexCount;
-        world->m_VertexCount      = num_vertices;
-        world->m_IndexCount       = num_indices;
-        world->m_VertexMemorySize = dmMath::Max(world->m_VertexMemorySize, vertex_memsize);
-
-        return dmGameObject::UPDATE_RESULT_OK;
-    }
-
-    static void RenderListDispatch(dmRender::RenderListDispatchParams const &params)
-    {
-        SpriteWorld* world = (SpriteWorld*) params.m_UserData;
-
-        switch (params.m_Operation)
-        {
-            case dmRender::RENDER_LIST_OPERATION_BEGIN:
-                world->m_VertexBufferWritePtr = world->m_VertexBufferData;
-                world->m_IndexBufferWritePtr = world->m_IndexBufferData;
-                world->m_RenderObjectsInUse = 0;
-                break;
-            case dmRender::RENDER_LIST_OPERATION_END:
+            dmRender::HNamedConstantBuffer constants = 0;
+            if (component->m_RenderConstants)
             {
-                uint32_t vertex_data_size = world->m_VertexBufferWritePtr - world->m_VertexBufferData;
-                uint32_t index_data_size  = world->m_IndexBufferWritePtr - world->m_IndexBufferData;
-
-                dmRender::SetBufferData(params.m_Context, world->m_VertexBuffer, vertex_data_size, world->m_VertexBufferData, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
-                dmRender::SetBufferData(params.m_Context, world->m_IndexBuffer, index_data_size, world->m_IndexBufferData, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
-
-                DM_PROPERTY_ADD_U32(rmtp_SpriteVertexCount, world->m_VertexCount);
-                DM_PROPERTY_ADD_U32(rmtp_SpriteVertexSize, vertex_data_size);
-                DM_PROPERTY_ADD_U32(rmtp_SpriteIndexSize, index_data_size);
-
-                world->m_DispatchCount++;
-                break;
+                result = CaptureSpriteConstants(params.m_Frame, component, constant_cache, &constants);
+                if (result != dmRender::RENDER_FRAME_OK)
+                {
+                    return result;
+                }
             }
-            default:
-                assert(params.m_Operation == dmRender::RENDER_LIST_OPERATION_BATCH);
-                RenderBatch(world, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
+
+            bool share = component->m_DynamicVertexAttributeIndex == INVALID_DYNAMIC_ATTRIBUTE_INDEX;
+            if (share && previous && CanShareSpriteDraw(component, constants, previous))
+            {
+                ++previous->m_Count;
+                continue;
+            }
+
+            // A whole collection can share one draw. Allocate additional draws
+            // in blocks to avoid one frame allocation per distinct sprite.
+            if (used == capacity)
+            {
+                capacity = draws ? dmMath::Min(64u, components.Size() - i) : 1;
+                result = dmRender::AllocateRenderFrameTable(params.m_Frame, SPRITE_TABLE_DRAWS, capacity,
+                                                            sizeof(SpriteRenderData), alignof(SpriteRenderData), &draw_table, &data);
+                if (result != dmRender::RENDER_FRAME_OK)
+                {
+                    return result;
+                }
+
+                draws = (SpriteRenderData*)data;
+                used = 0;
+            }
+
+            SpriteRenderData* draw = &draws[used++];
+            result = CaptureSpriteDraw(params, world, component, constants, draw);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            previous = share ? draw : 0;
         }
+
+        if (used < capacity)
+        {
+            result = dmRender::TrimRenderFrameTable(params.m_Frame, draw_table, used);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+        }
+
+        if (count)
+        {
+            ReserveComponentRenderDispatch(params);
+        }
+
+        return dmRender::TrimRenderFrameTable(params.m_Frame, transform_table, count);
     }
 
-    dmGameObject::UpdateResult CompSpriteRender(const dmGameObject::ComponentsRenderParams& params)
+    void GetSpriteRenderType(const SpriteContext& context, ComponentRenderType* type)
     {
-        SpriteContext* sprite_context = (SpriteContext*)params.m_Context;
-        SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
-
-        dmRender::HRenderContext render_context = sprite_context->m_RenderContext;
-
-        sprite_world->m_VerticesWritten = 0;
-
-        dmArray<SpriteComponent>& components = sprite_world->m_Components.GetRawObjects();
-        uint32_t sprite_count = components.Size();
-
-        if (!sprite_count)
-            return dmGameObject::UPDATE_RESULT_OK;
-
-        if (sprite_world->m_ReallocBuffers)
-        {
-            ReAllocateBuffers(sprite_world, render_context);
-        }
-
-        dmRender::SubmitRenderListDispatch(render_context, sprite_world->m_RenderDispatch);
-
-        DM_PROPERTY_ADD_U32(rmtp_Sprite, sprite_world->m_EnabledRenderItemCount);
-
-        return dmGameObject::UPDATE_RESULT_OK;
+        type->m_Capture = CaptureSprites;
+        type->m_RenderContext = context.m_RenderContext;
+        GetSpriteRenderCallbacks(&type->m_RenderCallbacks);
     }
 
     static bool CompSpriteGetConstantCallback(void* user_data, dmhash_t name_hash, dmRender::Constant** out_constant)
@@ -2340,14 +1252,10 @@ namespace dmGameSystem
         if (message_id == dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash)
         {
             component->m_Enabled = 1;
-            SpriteContext* context = (SpriteContext*)params.m_Context;
-            UpdateRenderItemEnabled(context->m_RenderContext, sprite_world, component);
         }
         else if (message_id == dmGameObjectDDF::Disable::m_DDFDescriptor->m_NameHash)
         {
             component->m_Enabled = 0;
-            SpriteContext* context = (SpriteContext*)params.m_Context;
-            UpdateRenderItemEnabled(context->m_RenderContext, sprite_world, component);
         }
         else if (params.m_Message->m_Descriptor != 0x0)
         {
@@ -2371,13 +1279,11 @@ namespace dmGameSystem
             {
                 dmGameSystemDDF::SetFlipHorizontal* ddf = (dmGameSystemDDF::SetFlipHorizontal*)params.m_Message->m_Data;
                 component->m_FlipHorizontal = ddf->m_Flip != 0 ? 1 : 0;
-                component->m_BoundsDirty = 1;
             }
             else if (message_id == dmGameSystemDDF::SetFlipVertical::m_DDFDescriptor->m_NameHash)
             {
                 dmGameSystemDDF::SetFlipVertical* ddf = (dmGameSystemDDF::SetFlipVertical*)params.m_Message->m_Data;
                 component->m_FlipVertical = ddf->m_Flip != 0 ? 1 : 0;
-                component->m_BoundsDirty = 1;
             }
             else if (message_id == dmGameSystemDDF::ResetConstant::m_DDFDescriptor->m_NameHash)
             {
@@ -2390,7 +1296,7 @@ namespace dmGameSystem
             else if (message_id == dmGameSystemDDF::SetScale::m_DDFDescriptor->m_NameHash)
             {
                 dmGameSystemDDF::SetScale* ddf = (dmGameSystemDDF::SetScale*)params.m_Message->m_Data;
-                component->m_Scale = ddf->m_Scale;
+                SetSpriteScale(component, ddf->m_Scale);
             }
         }
 
@@ -2496,7 +1402,14 @@ namespace dmGameSystem
 
         if (IsReferencingProperty(SPRITE_PROP_SCALE, set_property))
         {
-            return SetProperty(set_property, params.m_Value, component->m_Scale, SPRITE_PROP_SCALE);
+            Vector3 scale = component->m_Scale;
+            dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, scale, SPRITE_PROP_SCALE);
+            if (result == dmGameObject::PROPERTY_RESULT_OK)
+            {
+                SetSpriteScale(component, scale);
+            }
+
+            return result;
         }
         else if (IsReferencingProperty(SPRITE_PROP_SIZE, set_property))
         {
@@ -2504,10 +1417,7 @@ namespace dmGameSystem
             {
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
             }
-            dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, component->m_Size, SPRITE_PROP_SIZE);
-            if (result == dmGameObject::PROPERTY_RESULT_OK)
-                component->m_BoundsDirty = 1;
-            return result;
+            return SetProperty(set_property, params.m_Value, component->m_Size, SPRITE_PROP_SIZE);
         }
         else if (IsReferencingProperty(SPRITE_PROP_SLICE, set_property))
         {
@@ -2543,8 +1453,6 @@ namespace dmGameSystem
         {
             dmGameObject::PropertyResult res = AddOverrideMaterial(dmGameObject::GetFactory(params.m_Instance), component, params.m_Value.m_Hash);
             component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
-            if (res == dmGameObject::PROPERTY_RESULT_OK)
-                dmRender::SetMaterial(sprite_world->m_RenderContext, component->m_RenderItem, GetComponentMaterial(component));
             return res;
         }
         else if (set_property == PROP_IMAGE)
@@ -2639,23 +1547,20 @@ namespace dmGameSystem
         uint32_t num_world_properties = DM_ARRAY_SIZE(world_property_names);
         if (index < num_world_properties)
         {
-            dmTransform::Transform transform = dmTransform::ToTransform(component->m_World);
-
             dmGameObject::SceneNodePropertyType type = dmGameObject::SCENE_NODE_PROPERTY_TYPE_VECTOR3;
             Vector4 value;
             switch(index)
             {
                 case 0:
-                    value = Vector4(transform.GetTranslation());
+                    value = Vector4(GetSpriteWorldTransform(component, sprite_world->m_Subpixels).getTranslation());
                     break;
                 case 1:
-                    value = Vector4(transform.GetRotation());
+                    value = Vector4(dmTransform::ToTransform(GetSpriteWorldTransform(component, sprite_world->m_Subpixels)).GetRotation());
                     type = dmGameObject::SCENE_NODE_PROPERTY_TYPE_VECTOR4;
                     break;
                 case 2:
                 {
-                    Matrix4 parent_world = dmGameObject::GetWorldMatrix(component->m_Instance);
-                    Vector3 parent_scale = dmTransform::ToTransform(parent_world).GetScale();
+                    Vector3 parent_scale = dmTransform::ToTransform(*component->m_GameObjectWorld).GetScale();
                     Vector3 world_scale = dmVMath::MulPerElem(parent_scale, component->m_Scale);
                     value = Vector4(world_scale);
                     break;
@@ -2725,7 +1630,6 @@ namespace dmGameSystem
                 {
                     component->m_NumTextures = component->m_Resource->m_NumTextures;
                     component->m_ReHash = 1;
-                    dmRender::SetMaterial(sprite_world->m_RenderContext, component->m_RenderItem, GetComponentMaterial(component));
                     continue;
                 }
                 if (name_hash != TEXTURE_SET_EXT_HASH)
@@ -2745,18 +1649,6 @@ namespace dmGameSystem
     }
 
     // For tests
-    void GetSpriteWorldRenderBuffers(void* sprite_world, dmRender::HBufferedRenderBuffer* vx_buffer, dmRender::HBufferedRenderBuffer* ix_buffer)
-    {
-        SpriteWorld* world = (SpriteWorld*) sprite_world;
-        *vx_buffer = world->m_VertexBuffer;
-        *ix_buffer = world->m_IndexBuffer;
-    }
-
-    uint32_t GetSpriteWorldVertexBufferCapacity(void* sprite_world)
-    {
-        return ((SpriteWorld*) sprite_world)->m_VertexMemorySize;
-    }
-
     void GetSpriteWorldDynamicAttributePool(void* sprite_world, DynamicAttributePool** pool_out)
     {
         *pool_out = &((SpriteWorld*) sprite_world)->m_DynamicVertexAttributePool;

@@ -19,6 +19,12 @@
 
 namespace dmGameSystem
 {
+    struct ComponentRenderType;
+    struct SpriteContext;
+
+    /** Fill in the callbacks that capture sprites on the game owner and draw them on the render owner. */
+    void GetSpriteRenderType(const SpriteContext& context, ComponentRenderType* type);
+
     dmGameObject::CreateResult CompSpriteNewWorld(const dmGameObject::ComponentNewWorldParams& params);
 
     dmGameObject::CreateResult CompSpriteDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params);
@@ -30,10 +36,6 @@ namespace dmGameSystem
     dmGameObject::CreateResult CompSpriteAddToUpdate(const dmGameObject::ComponentAddToUpdateParams& params);
 
     dmGameObject::UpdateResult CompSpriteUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result);
-
-    dmGameObject::UpdateResult CompSpriteLateUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result);
-
-    dmGameObject::UpdateResult CompSpriteRender(const dmGameObject::ComponentsRenderParams& params);
 
     dmGameObject::UpdateResult CompSpriteOnMessage(const dmGameObject::ComponentOnMessageParams& params);
 

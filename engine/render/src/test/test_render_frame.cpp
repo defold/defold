@@ -31,6 +31,7 @@ enum FrameAllocationFailure
     FRAME_ALLOCATION_FAILURE_NONE,
     FRAME_ALLOCATION_FAILURE_DESCRIPTOR,
     FRAME_ALLOCATION_FAILURE_PAYLOAD,
+    FRAME_ALLOCATION_FAILURE_METADATA,
 };
 
 static FrameAllocationFailure g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
@@ -45,6 +46,17 @@ extern "C" void* RenderFrameTestMalloc(size_t size)
         return 0;
     }
     return malloc(size);
+}
+
+extern "C" void* RenderFrameTestRealloc(void* ptr, size_t size)
+{
+    if (g_FrameAllocationFailure == FRAME_ALLOCATION_FAILURE_METADATA)
+    {
+        g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
+        return 0;
+    }
+
+    return realloc(ptr, size);
 }
 
 namespace dmMemory
@@ -73,6 +85,84 @@ static void ReleaseReference(void* context, void* resource)
     log->m_Values[log->m_Count++] = *(uint32_t*)resource;
 }
 
+static void CountRelease(void* context, void*)
+{
+    ++*(uint32_t*)context;
+}
+
+// Grow both metadata arrays beyond the old component reserve. The first table,
+// its index and the bulk payload must survive growth and reuse without moving.
+TEST(RenderFrame, GrowableCaptureReusesPayloadAndMetadata)
+{
+    const RenderFrameLimits limits = { 256 * 1024, 1024, 1024 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, true);
+    uint32_t releases = 0;
+    void* previous = 0;
+    for (uint32_t pass = 0; pass < 2; ++pass)
+    {
+        BeginRenderFrame(frame, pass + 1);
+        uint32_t index;
+        void* first;
+        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 1, 1, sizeof(pass), 4, &pass, &index, &first));
+        ASSERT_EQ(0u, index);
+
+        void* transforms;
+        ASSERT_EQ(RENDER_FRAME_OK, AllocateRenderFrameTable(frame, 2, 10000, 64, 16, &index, &transforms));
+        memset(transforms, 0x5a, 10000 * 64);
+        for (uint32_t i = 0; i < 2048; ++i)
+        {
+            ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 3, 1, sizeof(i), 4, &i, &index));
+            ASSERT_EQ(RENDER_FRAME_OK, AddRenderFrameReference(frame, first, CountRelease, &releases));
+        }
+
+        ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
+        const RenderFrameView* view = GetRenderFrameView(frame);
+        ASSERT_EQ(2050u, view->m_Usage.m_TableCount);
+        ASSERT_EQ(2048u, view->m_Usage.m_ReferenceCount);
+        ASSERT_EQ(first, GetRenderFrameTableData(*view, 0));
+        ASSERT_EQ(pass, *(const uint32_t*)first);
+        ASSERT_EQ(transforms, GetRenderFrameTableData(*view, 1));
+        ASSERT_EQ(0x5a, ((uint8_t*)transforms)[10000 * 64 - 1]);
+        ASSERT_EQ(2047u, *(const uint32_t*)GetRenderFrameTableData(*view, index));
+        if (previous)
+        {
+            ASSERT_EQ(previous, transforms);
+            ASSERT_EQ(0u, view->m_Usage.m_DynamicAllocationCount);
+        }
+
+        previous = transforms;
+        ResetRenderFrame(frame);
+        ASSERT_EQ((pass + 1) * 2048, releases);
+    }
+
+    DeleteRenderFrame(frame);
+}
+
+// Failed growth must preserve previously adopted references for cancellation.
+// The rejected reference stays with its caller, and the slot can be used again.
+TEST(RenderFrame, MetadataGrowthFailureCancelsWholePacket)
+{
+    const RenderFrameLimits limits = { 0, 0, 1 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, true);
+    uint32_t releases = 0;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        BeginRenderFrame(frame, i + 1);
+        ASSERT_EQ(RENDER_FRAME_OK, AddRenderFrameReference(frame, &releases, CountRelease, &releases));
+        g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_METADATA;
+        uint32_t index;
+        RenderFrameResult result = i ? AddRenderFrameReference(frame, &releases, CountRelease, &releases)
+                                     : CopyRenderFrameTable(frame, 1, 1, sizeof(i), 4, &i, &index);
+        ASSERT_EQ(RENDER_FRAME_OUT_OF_MEMORY, result);
+        ASSERT_EQ(RENDER_FRAME_OUT_OF_MEMORY, SealRenderFrame(frame));
+        ASSERT_EQ((const RenderFrameView*)0, GetRenderFrameView(frame));
+        ResetRenderFrame(frame);
+        ASSERT_EQ(i + 1, releases);
+    }
+
+    DeleteRenderFrame(frame);
+}
+
 static void AssertUsage(const RenderFrameUsage& expected, const RenderFrameUsage& actual)
 {
     ASSERT_EQ(expected.m_DynamicPayloadBytes, actual.m_DynamicPayloadBytes);
@@ -89,7 +179,7 @@ static void AssertUsage(const RenderFrameUsage& expected, const RenderFrameUsage
 TEST(RenderFrame, EmptyFrame)
 {
     RenderFrameLimits limits = {};
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     ASSERT_EQ((const RenderFrameView*)0, GetRenderFrameView(frame));
     BeginRenderFrame(frame, 123);
@@ -118,7 +208,7 @@ TEST(RenderFrame, EmptyFrame)
 TEST(RenderFrame, CopiedAndDirectTables)
 {
     RenderFrameLimits limits = { 32, 2, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 17);
     uint32_t input[] = { 10, 20, 30 };
@@ -164,7 +254,7 @@ TEST(RenderFrame, CopiedAndDirectTables)
 TEST(RenderFrame, CompoundTableCopies)
 {
     RenderFrameLimits limits = { 16, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 1);
     uint32_t input[] = { 10, 20 };
     uint32_t table_index;
@@ -189,7 +279,7 @@ TEST(RenderFrame, CompoundTableCopies)
 TEST(RenderFrame, Alignment)
 {
     RenderFrameLimits limits = { 17, 5, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     const uint32_t expected_offsets[] = { 0, 2, 4, 8, 16 };
@@ -219,7 +309,7 @@ TEST(RenderFrame, Alignment)
 TEST(RenderFrame, PayloadOverflowIsSticky)
 {
     RenderFrameLimits limits = { 4, 3, 1 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t value = 7;
@@ -251,7 +341,7 @@ TEST(RenderFrame, PayloadOverflowIsSticky)
 TEST(RenderFrame, DynamicGrowthPreservesPointersAndReusesStorage)
 {
     RenderFrameLimits limits = { 0, 3, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     void* previous[3] = {};
     const uint32_t sizes[] = { 1, 16, 128 * 1024 };
@@ -313,7 +403,7 @@ TEST(RenderFrame, DynamicGrowthPreservesPointersAndReusesStorage)
 TEST(RenderFrame, DynamicSizeClassesReuseSmallGrowth)
 {
     RenderFrameLimits limits = { 0, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     void* previous = 0;
     uint64_t retained_capacity = 0;
@@ -351,7 +441,7 @@ TEST(RenderFrame, DynamicSizeClassBoundaries)
     const uint32_t requested[] = { 1, 65536, 65537, 0x7fffffffu, 0x80000000u, 0x80000001u, UINT32_MAX };
     const uint32_t expected[] = { 65536, 65536, 131072, 0x80000000u, 0x80000000u, UINT32_MAX, UINT32_MAX };
     const RenderFrameLimits limits = { 0, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     for (uint32_t i = 0; i < sizeof(requested) / sizeof(requested[0]); ++i)
     {
         BeginRenderFrame(frame, i);
@@ -373,7 +463,7 @@ TEST(RenderFrame, DynamicSizeClassBoundaries)
 TEST(RenderFrame, TrimReservedTable)
 {
     const RenderFrameLimits limits = { 64, 2, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 1);
     uint32_t table, operand;
     void* commands;
@@ -406,7 +496,7 @@ TEST(RenderFrame, TrimReservedTable)
 TEST(RenderFrame, FixedAndDynamicPayloadAreIndependent)
 {
     RenderFrameLimits limits = { 4, 3, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t index;
@@ -428,13 +518,70 @@ TEST(RenderFrame, FixedAndDynamicPayloadAreIndependent)
     DeleteRenderFrame(frame);
 }
 
+// Packing can span fixed tables but must never overwrite another dynamic
+// payload or extend an already sealed frame.
+TEST(RenderFrame, AppendDynamicBytes)
+{
+    const RenderFrameLimits limits = { 1, 4, 0 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
+    BeginRenderFrame(frame, 1);
+    uint32_t first = UINT32_MAX;
+    uint32_t second = UINT32_MAX;
+    void* data;
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 1, 16);
+    uint32_t fixed;
+    const uint8_t prefix = 0;
+    ASSERT_EQ(RENDER_FRAME_OK, CopyRenderFrameTable(frame, 2, 1, 1, 1, &prefix, &fixed));
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 2, 16);
+    ASSERT_EQ(0u, first);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &second, &data));
+    memset(data, 3, 16);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 4, 16);
+    ASSERT_EQ(3u, first);
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    memset(data, 5, 16);
+    ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
+    const RenderFrameView* view = GetRenderFrameView(frame);
+    ASSERT_EQ(32u, view->m_Tables[0].m_Count);
+    ASSERT_EQ(32u, view->m_Tables[first].m_Count);
+    ASSERT_EQ(2u, ((const uint8_t*)GetRenderFrameTableData(*view, 0))[16]);
+    ASSERT_EQ(3u, *(const uint8_t*)GetRenderFrameTableData(*view, second));
+    ASSERT_EQ(5u, ((const uint8_t*)GetRenderFrameTableData(*view, first))[16]);
+    ASSERT_EQ(RENDER_FRAME_INVALID_STATE, AppendRenderFrameDynamicBytes(frame, 1, 16, &first, &data));
+    ASSERT_EQ((uint64_t)80, GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
+    DeleteRenderFrame(frame);
+}
+
+// A misaligned tail needs a new table. If the table budget is exhausted,
+// leave the last range intact and reject publication of the partial capture.
+TEST(RenderFrame, AppendDynamicBytesAlignmentFailure)
+{
+    const RenderFrameLimits limits = { 0, 1, 0 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
+    BeginRenderFrame(frame, 1);
+    uint32_t table = UINT32_MAX;
+    void* data;
+    ASSERT_EQ(RENDER_FRAME_OK, AppendRenderFrameDynamicBytes(frame, 1, 1, &table, &data));
+    *(uint8_t*)data = 42;
+    void* original = data;
+    ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, AppendRenderFrameDynamicBytes(frame, 1, 16, &table, &data));
+    ASSERT_EQ(original, data);
+    ASSERT_EQ(42u, *(uint8_t*)data);
+    ASSERT_EQ((uint64_t)1, GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
+    ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, SealRenderFrame(frame));
+    DeleteRenderFrame(frame);
+}
+
 // Verify fixed and dynamic tables share the metadata limit and rejected growth is atomic and sticky.
 TEST(RenderFrame, DynamicTableLimitIsAtomic)
 {
     for (uint32_t dynamic_first = 0; dynamic_first < 2; ++dynamic_first)
     {
         RenderFrameLimits limits = { 1, 1, 0 };
-        HRenderFrameStorage frame = NewRenderFrame(limits);
+        HRenderFrameStorage frame = NewRenderFrame(limits, false);
         ASSERT_NE((HRenderFrameStorage)0, frame);
         BeginRenderFrame(frame, 1);
         uint32_t first_index;
@@ -477,7 +624,7 @@ TEST(RenderFrame, DynamicTableLimitIsAtomic)
 TEST(RenderFrame, DynamicCaptureState)
 {
     RenderFrameLimits limits = { 0, 2, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     uint32_t index = 123;
     void* data = &index;
@@ -510,7 +657,7 @@ TEST(RenderFrame, DynamicFailureCleanup)
     for (uint32_t i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i)
     {
         RenderFrameLimits limits = { 0, 3, 1 };
-        HRenderFrameStorage frame = NewRenderFrame(limits);
+        HRenderFrameStorage frame = NewRenderFrame(limits, false);
         ASSERT_NE((HRenderFrameStorage)0, frame);
         ReleaseLog releases = {};
         uint32_t resource = 42;
@@ -551,7 +698,7 @@ TEST(RenderFrame, DynamicFailureCleanup)
 TEST(RenderFrame, PaddingOverflow)
 {
     RenderFrameLimits limits = { 17, 2, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t index;
@@ -568,7 +715,7 @@ TEST(RenderFrame, PaddingOverflow)
 TEST(RenderFrame, CountStrideOverflow)
 {
     RenderFrameLimits limits = { 32, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     const uint32_t counts[] = { UINT32_MAX, UINT32_MAX, 0x80000001u };
     const uint32_t strides[] = { UINT32_MAX, 2, 2 };
@@ -619,7 +766,7 @@ TEST(RenderFrame, InvalidTableArguments)
         { 1, 1, 1, false, true },
     };
     RenderFrameLimits limits = { 32, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     for (uint32_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
     {
@@ -659,7 +806,7 @@ TEST(RenderFrame, InvalidTableArguments)
 TEST(RenderFrame, TableOverflow)
 {
     RenderFrameLimits limits = { 32, 1, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t index;
@@ -676,7 +823,7 @@ TEST(RenderFrame, TableOverflow)
 TEST(RenderFrame, ReferenceOverflowAndCleanup)
 {
     RenderFrameLimits limits = { 0, 0, 2 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t resources[] = { 10, 20, 30 };
@@ -705,7 +852,7 @@ TEST(RenderFrame, ReferenceOverflowAndCleanup)
 TEST(RenderFrame, SealedReferenceLifetime)
 {
     RenderFrameLimits limits = { 0, 0, 1 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     uint32_t resource = 42;
     ReleaseLog releases = {};
@@ -728,7 +875,7 @@ TEST(RenderFrame, SealedReferenceLifetime)
 TEST(RenderFrame, DeletePartialCapture)
 {
     RenderFrameLimits limits = { 1, 1, 2 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     uint32_t resources[] = { 10, 20 };
@@ -748,7 +895,7 @@ TEST(RenderFrame, DeletePartialCapture)
 TEST(RenderFrame, InvalidReferenceArguments)
 {
     RenderFrameLimits limits = { 0, 0, 1 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     uint32_t resource = 42;
     ReleaseLog releases = {};
@@ -769,7 +916,7 @@ TEST(RenderFrame, InvalidReferenceArguments)
 TEST(RenderFrame, CaptureState)
 {
     RenderFrameLimits limits = { 4, 1, 1 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     uint32_t index = 123;
     uint32_t value = 42;
@@ -814,15 +961,15 @@ TEST(RenderFrame, StorageBudget)
     RenderFrameLimits oversized_references = { 0, 0, UINT32_MAX };
     ASSERT_GT(GetRenderFrameStorageSize(oversized_tables), (uint64_t)UINT32_MAX);
     ASSERT_GT(GetRenderFrameStorageSize(oversized_references), (uint64_t)UINT32_MAX);
-    ASSERT_EQ((HRenderFrameStorage)0, NewRenderFrame(oversized_tables));
-    ASSERT_EQ((HRenderFrameStorage)0, NewRenderFrame(oversized_references));
+    ASSERT_EQ((HRenderFrameStorage)0, NewRenderFrame(oversized_tables, false));
+    ASSERT_EQ((HRenderFrameStorage)0, NewRenderFrame(oversized_references, false));
 }
 
 // Verify reset reuses the original payload/table allocations and clears per-capture counters rather than growing storage.
 TEST(RenderFrame, RepeatedReuse)
 {
     RenderFrameLimits limits = { 16, 1, 1 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     const uint8_t* payload = 0;
     const RenderFrameTable* tables = 0;
@@ -866,7 +1013,7 @@ TEST(RenderFrame, RepeatedReuse)
 TEST(RenderFrame, BeginRequiresReset)
 {
     RenderFrameLimits limits = {};
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, frame);
     BeginRenderFrame(frame, 1);
     ASSERT_DEATH(BeginRenderFrame(frame, 2), "");

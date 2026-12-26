@@ -185,7 +185,7 @@ static bool CreateResourceCaptureFixture(ResourceCaptureFixture* fixture, Execut
     dmResource::Result result = dmResource::RegisterType(fixture->m_Factory, "capture", &fixture->m_Probe, 0,
                                                          CreateCapturedResource, 0, DestroyCapturedResource, RecreateCapturedResource);
     RenderFrameLimits limits = { 64, 2, references };
-    fixture->m_Frame = NewRenderFrame(limits);
+    fixture->m_Frame = NewRenderFrame(limits, false);
     return result == dmResource::RESULT_OK && fixture->m_Frame;
 }
 

@@ -36,6 +36,11 @@ namespace dmGameSystem
     struct ComponentRenderContext
     {
         dmHashTable32<ComponentRenderCollection*> m_Collections;
+        // Many sprites across worlds can share the same material or texture set.
+        // Track resource pointers so we increment each reference count and register
+        // its release callback only once per capture. The frame owns the references,
+        // so the next capture can clear this set while the renderer is still drawing.
+        dmHashTable64<uint8_t>                    m_RetainedResources;
         // Indexed by actual gameobject component index; null capture means legacy type.
         dmArray<ComponentRenderType>              m_Types;
         dmRender::RenderFrameTicket               m_Capture;
@@ -214,16 +219,15 @@ namespace dmGameSystem
         ComponentRenderType* type = GetRenderType(owner, component_index);
         if (!type)
         {
-            // Legacy callbacks can access live game worlds and persistent render
-            // items. A consumer-owned list would discard their submissions, even
-            // inline; only the serialized legacy adapter can run them safely.
-            if (render && (dmRender::GetRenderExecutionMode(owner->m_Execution) == dmRender::EXECUTION_MODE_THREADED ||
-                           (owner->m_RenderContext && owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER)))
+            // Proxies only visit child collections. Other legacy callbacks submit
+            // directly to the render list, which is unsafe during consumer preparation.
+            if (render && (owner->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
+                           dmGameObject::GetComponentType(owner->m_Register, component_index)->m_RenderTraversal))
             {
-                dmLogError("Component %u has not migrated to owned render inputs.", component_index);
-                return dmGameObject::UPDATE_RESULT_UNKNOWN_ERROR;
+                return render(params);
             }
-            return render ? render(params) : dmGameObject::UPDATE_RESULT_OK;
+
+            return dmGameObject::UPDATE_RESULT_OK;
         }
         if (!owner->m_ActiveFrame)
         {
@@ -234,6 +238,7 @@ namespace dmGameSystem
         ComponentRenderCollection* collection = *owner->m_Collections.Get(params.m_Collection);
         ComponentRenderCaptureContext capture;
         capture.m_Capture = type->m_Capture;
+        capture.m_Params.m_CaptureContext = owner;
         capture.m_Params.m_Collection = params.m_Collection;
         capture.m_Params.m_World = params.m_World;
         capture.m_Params.m_Context = params.m_Context;
@@ -243,7 +248,7 @@ namespace dmGameSystem
 
     HComponentRenderContext NewComponentRenderContext(dmGameObject::HRegister regist, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::HRenderContext render_context, dmRender::RenderFramePreparation preparation)
     {
-        if (render_context && preparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY &&
+        if (preparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY &&
             dmRender::GetRenderExecutionMode(execution) == dmRender::EXECUTION_MODE_THREADED)
         {
             dmLogError("Cannot use legacy frame preparation because it requires inline execution.");
@@ -391,10 +396,25 @@ namespace dmGameSystem
         }
         // Collection proxies recurse through gameobject's Render dispatcher and inherit
         // this scope. Only the root call owns submission; gameobject never sees a frame.
+        context->m_RetainedResources.Clear();
         context->m_ActiveFrame = frame;
         bool result = dmGameObject::Render(collection);
         context->m_ActiveFrame = 0;
         return result;
+    }
+
+    static void CancelComponentRenderFrame(HComponentRenderContext context)
+    {
+        // A skipped inline frame can still receive debug lines and text. Only
+        // clear them here if the cancelled consumer would have done so inline.
+        if (context->m_RenderContext && context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER &&
+            dmRender::GetRenderExecutionMode(context->m_Execution) == dmRender::EXECUTION_MODE_INLINE)
+        {
+            dmRender::ClearRenderObjects(context->m_RenderContext);
+        }
+
+        dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
+        context->m_Capture.m_Frame = 0;
     }
 
     dmRender::RenderFrameResult BeginComponentRenderFrame(HComponentRenderContext context)
@@ -421,8 +441,7 @@ namespace dmGameSystem
         result = GetComponentRenderResult(context);
         if (result != dmRender::RENDER_FRAME_OK)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
         }
         return result;
     }
@@ -442,8 +461,7 @@ namespace dmGameSystem
 
         if (!CaptureComponentRenderData(context, collection, context->m_Capture.m_Frame))
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
             return false;
         }
 
@@ -479,7 +497,8 @@ namespace dmGameSystem
         dmRender::RenderFrameResult result = dmRender::SubmitRenderFrame(context->m_Queue, context->m_Capture);
         if (result != dmRender::RENDER_FRAME_OK)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
+            CancelComponentRenderFrame(context);
+            return result;
         }
         context->m_Capture.m_Frame = 0;
         // Acceptance has the same meaning in both modes. Consumer errors are
@@ -493,8 +512,7 @@ namespace dmGameSystem
         // Non-drawing updates still acquired producer credit before simulation.
         if (context->m_Capture.m_Frame)
         {
-            dmRender::CancelRenderFrameCapture(context->m_Queue, context->m_Capture);
-            context->m_Capture.m_Frame = 0;
+            CancelComponentRenderFrame(context);
         }
         if (context->m_Queue)
             dmRender::RetireRenderFrames(context->m_Queue);
@@ -532,22 +550,7 @@ namespace dmGameSystem
 
     bool RequiresComponentRenderResourceBarrier(HComponentRenderContext context)
     {
-        if (context->m_FramePreparation != dmRender::RENDER_FRAME_PREPARATION_LEGACY ||
-            dmRender::GetRenderExecutionMode(context->m_Execution) != dmRender::EXECUTION_MODE_INLINE)
-        {
-            return true;
-        }
-
-        // Mixed migration can capture component inputs even with legacy list preparation.
-        for (uint32_t i = 0; i < context->m_Types.Size(); ++i)
-        {
-            if (context->m_Types[i].m_Capture)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER;
     }
 
     dmRender::RenderFrameResult BeginComponentRenderResourceMutation(HComponentRenderContext context)
@@ -607,6 +610,39 @@ namespace dmGameSystem
         {
             dmRender::EndRenderFrameMutation(context->m_Queue);
         }
+    }
+
+    void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params)
+    {
+        ComponentRenderContext* context = params.m_CaptureContext;
+        if (context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY && context->m_RenderContext)
+        {
+            ReserveInlineDispatch(context->m_StateContext, context->m_RenderContext, context->m_Capture.m_FrameId);
+        }
+    }
+
+    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)
+    {
+        dmHashTable64<uint8_t>& retained = params.m_CaptureContext->m_RetainedResources;
+        const uintptr_t key = (uintptr_t)resource;
+        if (retained.Get(key))
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        dmRender::RenderFrameResult result = RetainComponentRenderResource(dmGameObject::GetFactory(params.m_Collection), params.m_Frame, resource);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        if (retained.Full())
+        {
+            retained.SetCapacity(retained.Capacity() ? retained.Capacity() * 2 : 16);
+        }
+
+        retained.Put(key, 1);
+        return dmRender::RENDER_FRAME_OK;
     }
 
     static void ReleaseComponentRenderResourceCallback(void* context, void* resource)

@@ -281,7 +281,7 @@ TEST(ComponentRenderState, FrameScopePreservesSeparateCaptureRanges)
     HComponentRenderWorld world = CreateComponentWorld(&fixture, &probe, 7);
     ASSERT_NE((HComponentRenderWorld)0, world);
 
-    HRenderFrameStorage storage = NewRenderFrame(limits);
+    HRenderFrameStorage storage = NewRenderFrame(limits, false);
     ASSERT_NE((HRenderFrameStorage)0, storage);
     BeginRenderFrame(storage, 1);
     ComponentProducer first = { { 1, 2, 3, 4 }, 1, 0, RENDER_FRAME_OK };
@@ -340,11 +340,12 @@ TEST(ComponentRenderState, FrameScopePreservesSeparateCaptureRanges)
     DeleteComponentFixture(&fixture);
 }
 
-// Verify persistent renderer state initializes once across frames and survives CPU retirement while its game owner still exists.
+// Start with an empty slot. Capture must grow payload, tables and references
+// once, then reuse that storage and the same renderer state after retirement.
 TEST(ComponentRenderState, PersistentWorldAcrossFrames)
 {
     ComponentFixture fixture;
-    RenderFrameLimits limits = { 1024, 16, 16 };
+    RenderFrameLimits limits = {};
     ASSERT_TRUE(CreateComponentFixture(&fixture, limits));
     ComponentProbe probe = {};
     HComponentRenderWorld world = CreateComponentWorld(&fixture, &probe, 7);
@@ -355,6 +356,11 @@ TEST(ComponentRenderState, PersistentWorldAcrossFrames)
         RenderFrameTicket ticket;
         ASSERT_EQ(RENDER_FRAME_OK, BeginRenderFrameCapture(fixture.m_Queue, &ticket));
         ASSERT_EQ(RENDER_FRAME_OK, CaptureComponentRenderWorld(world, ticket.m_Frame, CaptureComponentValues, &producer));
+        RenderFrameUsage usage = GetRenderFrameUsage(ticket.m_Frame);
+        ASSERT_GT(usage.m_DynamicPayloadBytes, 0u);
+        ASSERT_EQ(2u, usage.m_TableCount);
+        ASSERT_EQ(1u, usage.m_ReferenceCount);
+        ASSERT_EQ(i == 0, usage.m_DynamicAllocationCount > 0);
         ASSERT_EQ(RENDER_FRAME_OK, PublishRenderFrame(fixture.m_Queue, ticket));
         ASSERT_EQ(1u, probe.m_Initialized);
         ASSERT_EQ(i + 1, probe.m_Consumed);
@@ -528,7 +534,8 @@ TEST(ComponentRenderState, EmptyCaptureFailureRejectsWholeFrame)
     DeleteComponentFixture(&fixture);
 }
 
-// Verify arena, table and retained-reference overflow reject publication and cancellation never leaks a world record.
+// Use fixed standalone storage to force each capacity failure. A partial
+// capture must fail to seal and release its world reference on reset.
 TEST(ComponentRenderState, CaptureCapacityFailures)
 {
     struct CapacityCase
@@ -552,14 +559,16 @@ TEST(ComponentRenderState, CaptureCapacityFailures)
         HComponentRenderWorld world = CreateComponentWorld(&fixture, &probe, 1);
         ASSERT_NE((HComponentRenderWorld)0, world);
         ComponentProducer producer = { { 1, 2, 3, 4 }, 1, 0, RENDER_FRAME_OK };
-        RenderFrameTicket ticket;
-        ASSERT_EQ(RENDER_FRAME_OK, BeginRenderFrameCapture(fixture.m_Queue, &ticket));
-        ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, CaptureComponentRenderWorld(world, ticket.m_Frame, CaptureComponentValues, &producer));
+        HRenderFrameStorage frame = NewRenderFrame(cases[i].m_Limits, false);
+        ASSERT_NE((HRenderFrameStorage)0, frame);
+        BeginRenderFrame(frame, 1);
+        ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, CaptureComponentRenderWorld(world, frame, CaptureComponentValues, &producer));
         ASSERT_EQ(cases[i].m_ProducerCalls, producer.m_Calls);
-        ASSERT_EQ(cases[i].m_References, GetRenderFrameUsage(ticket.m_Frame).m_ReferenceCount);
-        ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, PublishRenderFrame(fixture.m_Queue, ticket));
+        ASSERT_EQ(cases[i].m_References, GetRenderFrameUsage(frame).m_ReferenceCount);
+        ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, SealRenderFrame(frame));
         DeleteComponentRenderWorld(world);
-        ASSERT_EQ(RENDER_FRAME_OK, CancelRenderFrameCapture(fixture.m_Queue, ticket));
+        ResetRenderFrame(frame);
+        DeleteRenderFrame(frame);
         ASSERT_EQ(RENDER_FRAME_PUMP_IDLE, PumpRenderFrameQueue(fixture.m_Queue, false));
         ASSERT_EQ(0u, GetComponentRenderStateWorldCount(fixture.m_Components));
         ASSERT_EQ(0u, probe.m_Initialized);
@@ -599,15 +608,16 @@ TEST(ComponentRenderState, PartialCaptureReferenceCleanup)
         HComponentRenderWorld world = CreateComponentWorld(&fixture, &probe, 1);
         ASSERT_NE((HComponentRenderWorld)0, world);
         ReferenceProducer producer = { 1, 0 };
-        RenderFrameTicket ticket;
-        ASSERT_EQ(RENDER_FRAME_OK, BeginRenderFrameCapture(fixture.m_Queue, &ticket));
+        HRenderFrameStorage frame = NewRenderFrame(limits, false);
+        ASSERT_NE((HRenderFrameStorage)0, frame);
+        BeginRenderFrame(frame, 1);
         RenderFrameResult error = capacity == 1 ? RENDER_FRAME_CAPACITY_EXCEEDED : RENDER_FRAME_OUT_OF_MEMORY;
-        ASSERT_EQ(error, CaptureComponentRenderWorld(world, ticket.m_Frame, CaptureReferenceThenFail, &producer));
-        ASSERT_EQ(error, PublishRenderFrame(fixture.m_Queue, ticket));
+        ASSERT_EQ(error, CaptureComponentRenderWorld(world, frame, CaptureReferenceThenFail, &producer));
+        ASSERT_EQ(error, SealRenderFrame(frame));
         DeleteComponentRenderWorld(world);
-        ASSERT_EQ(RENDER_FRAME_OK, CancelRenderFrameCapture(fixture.m_Queue, ticket));
+        ResetRenderFrame(frame);
         ASSERT_EQ(capacity == 1 ? 0u : 1u, producer.m_Releases);
-        ASSERT_EQ(0u, RetireRenderFrames(fixture.m_Queue));
+        DeleteRenderFrame(frame);
         ASSERT_EQ(RENDER_FRAME_PUMP_IDLE, PumpRenderFrameQueue(fixture.m_Queue, false));
         ASSERT_EQ(0u, GetComponentRenderStateWorldCount(fixture.m_Components));
         if (capacity == 1)

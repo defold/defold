@@ -14,6 +14,8 @@
 
 #include "test_gamesys_private.h"
 #include <input/input.h>
+#include <dlib/thread.h>
+#include "gamesys/gamesys_context_private.h"
 extern "C" {
 #include <lua/lualib.h>
 }
@@ -563,6 +565,882 @@ TEST_F(ResourceComponentTest, ModelTexturePropertyAllTextureSlots)
     dmResource::Release(m_Factory, tex_res);
 }
 
+class MixedSpriteTest : public InlineRenderTest<ResourceComponentTest>
+{
+};
+
+// Sprites precede tilemaps in component traversal. They must keep that order
+// at equal depth even though the tilemap submits its items before consumption.
+TEST_F(MixedSpriteTest, SpriteAndTilemapDrawOrder)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/resource/sprite.goc", dmHashString64("/sprites")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/resource/tilemap.goc", dmHashString64("/tilemaps")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
+
+    // Both prototypes have three components and each tilemap covers one region.
+    ASSERT_EQ(6u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, index);
+        dmRender::TestRenderListDispatch dispatch = dmRender::TestGetRenderListDispatch(m_RenderContext, entry.m_Dispatch);
+        ASSERT_EQ(i < 3, dispatch.m_DispatchFn == dmGameSystem::GetSpriteRenderDispatch());
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Cancelling a frame must release its reserved position. Repeated visits to
+// the same world in the next frame share one dispatch and draw both snapshots.
+TEST_F(SpriteTest, InlineSpriteDispatchLifetime)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    dmGameSystem::BeginRender(m_GameSystem, 0, 0, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    dmGameSystem::BeginRender(m_GameSystem, 0, 0, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, 0, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    ASSERT_EQ(1u, dmRender::TestGetRenderListDispatchCount(m_RenderContext));
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Run real sprite assets through the same capture and submission calls as the engine.
+class CapturedSpriteTest : public SpriteTest
+{
+    protected:
+    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
+    {
+        m_GameSystem = dmGameSystem::NewContext(params, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
+        ASSERT_NE((dmGameSystem::HContext)0, m_GameSystem);
+    }
+
+    bool Capture()
+    {
+        if (!dmGameSystem::BeginFrame(m_GameSystem) || !dmGameObject::Update(m_Collection, &m_UpdateContext))
+        {
+            return false;
+        }
+
+        dmGameSystem::BeginRender(m_GameSystem, 0.0f, m_UpdateContext.m_DT, false);
+        return dmGameSystem::Render(m_GameSystem, m_Collection);
+    }
+
+    bool Draw()
+    {
+        dmGraphics::ResetDrawCount();
+        bool submitted = dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0);
+        bool retired = dmGameSystem::PostUpdate(m_GameSystem, m_Collection);
+        dmGameSystem::EndRender(m_GameSystem);
+        return submitted && retired;
+    }
+
+    dmRender::RenderFrameUsage CaptureUsage()
+    {
+        return dmRender::GetRenderFrameUsage(dmGameSystem::GetComponentRenderFrame(m_GameSystem->m_ComponentRenderContext));
+    }
+
+    void GetBuffers(dmRender::HBufferedRenderBuffer* vertices, dmRender::HBufferedRenderBuffer* indices)
+    {
+        const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, 0);
+        dmRender::TestRenderListDispatch dispatch = dmRender::TestGetRenderListDispatch(m_RenderContext, entry.m_Dispatch);
+        dmGameSystem::GetSpriteRenderBuffers(dispatch.m_UserData, vertices, indices);
+    }
+
+};
+
+class CapturedResourceTest : public CapturedSpriteTest
+{
+    public:
+    CapturedResourceTest()
+    {
+        SetContentFolder("resource");
+    }
+
+};
+
+// Reloading a live sprite as a tilemap must create the new components without
+// submitting their legacy draws to the consumer or leaving stale sprite draws.
+TEST_F(CapturedResourceTest, ReloadSpriteAsTilemap)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/resource/sprite.goc";
+    dmhash_t id = dmHashString64("/go");
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, id));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+
+    void* data;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/resource/tilemap.goc", &data, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), data, size);
+    free(data);
+    ASSERT_EQ(dmResource::RESULT_OK, result);
+
+    dmGameObject::HInstance go = dmGameObject::GetInstanceFromIdentifier(m_Collection, id);
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    uint32_t type;
+    dmGameObject::HComponent tilemap;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("tilemap_1_1"), &type, &tilemap, 0));
+    ASSERT_NE((dmGameObject::HComponent)0, tilemap);
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Destroy the component and its attribute pool entry before drawing. The frame
+// must still produce the original world transform and vertex colors.
+TEST_F(CapturedSpriteTest, DrawAfterDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/texture_transform_sprite.goc", dmHashString64("/go"),
+                                       0, Point3(17, 3, 5), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+
+    dmGameObject::PropertyOptions options;
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t color = dmHashString64("color");
+    dmGameObject::PropertyVar red(Vector4(1, 0, 0, 1));
+    dmGameObject::PropertyVar green(Vector4(0, 1, 0, 1));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, color, options, red));
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(0u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, color, options, green));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(17.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform.getTranslation().getX());
+
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/material_attributes_texture_transform_valid.materialc", (void**)&material));
+    dmGraphics::HVertexDeclaration declaration = dmRender::GetVertexDeclaration(material->m_Material);
+    uint32_t offset = dmGraphics::GetVertexStreamOffset(declaration, color);
+    uint32_t stride = dmGraphics::GetVertexDeclarationStride(declaration);
+    dmResource::Release(m_Factory, material);
+
+    dmRender::HBufferedRenderBuffer vertices, indices;
+    GetBuffers(&vertices, &indices);
+    ASSERT_EQ(4u * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertices, 0)));
+    const char* data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertices, 0));
+    ASSERT_EQ(1.0f, ReadUnalignedFloat(data + offset));
+    ASSERT_EQ(0.0f, ReadUnalignedFloat(data + offset + sizeof(float)));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_Enabled);
+}
+
+// Shared sprites batch into one draw. Shrinking and growing the set must not
+// submit stale items or allocate a fresh handle for a previously used slot.
+TEST_F(CapturedSpriteTest, ReuseRenderItems)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first"));
+    dmGameObject::HInstance second = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second"));
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+    ASSERT_NE((dmGameObject::HInstance)0, second);
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    uint32_t generation = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Generation;
+
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Enabled);
+
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/textureless.goc", dmHashString64("/third")));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+    ASSERT_EQ(generation, dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Generation);
+}
+
+// Deleting the first sprite moves the last one in memory. Equal-depth sprites
+// must keep their relative draw order even when their render slots change.
+TEST_F(CapturedSpriteTest, SpriteOrderAfterDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance sprites[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        sprites[i] = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1, 0,
+                           Point3(i + 1, 0, 0), Quat::identity(), Vector3(1));
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+    }
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    dmGameObject::Delete(m_Collection, sprites[0], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        ASSERT_EQ((float)(i + 2), dmRender::TestGetRenderListEntry(m_RenderContext, index).m_WorldPosition.getX());
+    }
+
+    // Moving a sprite across the other one in Z must still reverse their order.
+    dmGameObject::SetPosition(sprites[2], Point3(3, 0, 1));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+
+    dmGameObject::SetPosition(sprites[2], Point3(3, 0, -1));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_NE(first, dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0));
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// SORT_NONE must keep surviving sprites in submission order across depths
+// and batch keys when deleting the first sprite moves the last into its slot.
+TEST_F(SpriteTest, UnsortedSpriteOrderAfterDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const float depths[] = { 0, 2, 1, 3 };
+    dmGameObject::HInstance sprites[DM_ARRAY_SIZE(depths)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        const char* path = i == 2 ? "/sprite/textureless.goc" : "/sprite/valid_sprite.goc";
+        sprites[i] = Spawn(m_Factory, m_Collection, path, i + 1, 0, Point3(i + 1, 0, depths[i]), Quat::identity(), Vector3(1));
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+    }
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    dmGameObject::Delete(m_Collection, sprites[0], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGraphics::ResetDrawCount();
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        ASSERT_EQ((float)(i + 2), dmRender::TestGetRenderListEntry(m_RenderContext, index).m_WorldPosition.getX());
+    }
+
+    // The textureless sprite separates the two otherwise batchable sprites.
+    ASSERT_EQ(3u, dmGraphics::GetDrawCount());
+    dmGameObject::Delete(m_Collection, sprites[2], false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    // The remaining sprites share a batch but have different depths.
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGraphics::ResetDrawCount();
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_NONE);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+    ASSERT_EQ(2.0f, dmRender::TestGetRenderListEntry(m_RenderContext, first).m_WorldPosition.getX());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The game side follows the parent's live transform, but an already captured
+// frame must keep its own matrix. Both scale messages and properties affect capture.
+TEST_F(CapturedSpriteTest, CaptureParentTransformAndSpriteScale)
+{
+    dmGameObject::HInstance parent = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, parent);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance child = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/child"));
+    ASSERT_NE((dmGameObject::HInstance)0, child);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, parent));
+    dmGameObject::SetPosition(parent, Point3(10, 0, 0));
+
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmHashString64("/child");
+    receiver.m_Fragment = dmHashString64("sprite");
+    dmGameSystemDDF::SetScale scale;
+    scale.m_Scale = Vector3(2, 1, 1);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::PostDDF(&scale, &receiver, &receiver, 0, 0, 0));
+    ASSERT_TRUE(Capture());
+
+    dmGameObject::SetPosition(parent, Point3(20, 0, 0));
+    dmGameObject::UpdateTransforms(m_Collection);
+    ASSERT_EQ(20.0f, dmGameObject::GetWorldPosition(child).getX());
+    ASSERT_TRUE(Draw());
+    Matrix4 first = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(10.0f, first.getTranslation().getX());
+    ASSERT_EQ(2.0f, first.getCol0().getX());
+
+    dmGameObject::PropertyOptions options;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(child, receiver.m_Fragment, dmHashString64("scale.x"), options, dmGameObject::PropertyVar(1.0)));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    Matrix4 second = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(20.0f, second.getTranslation().getX());
+    ASSERT_EQ(1.0f, second.getCol0().getX());
+}
+
+// Adjacent quads can reuse UVs only while their flip settings match.
+TEST_F(CapturedSpriteTest, SharedDrawWithOppositeFlips)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/third")));
+    PostSpriteFlip(m_Collection, dmHashString64("/second"), dmHashString64("sprite"), true, false);
+    PostSpriteFlip(m_Collection, dmHashString64("/third"), dmHashString64("sprite"), true, false);
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+
+    dmRender::HBufferedRenderBuffer vertices, indices;
+    GetBuffers(&vertices, &indices);
+    dmGraphics::HVertexBuffer buffer = dmRender::TestGetBufferedBuffer(vertices, 0);
+    const uint32_t stride = 6 * sizeof(float);
+    ASSERT_EQ(12u * stride, dmGraphics::GetVertexBufferSize(buffer));
+
+    // The second and third quads both mirror the first horizontally.
+    const char* uv = dmGraphics::TestGetVertexBufferData(buffer) + 4 * sizeof(float);
+    ASSERT_NE(ReadUnalignedFloat(uv), ReadUnalignedFloat(uv + 3 * stride));
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        ASSERT_EQ(0, memcmp(uv + i * stride, uv + (7 - i) * stride, 2 * sizeof(float)));
+        ASSERT_EQ(0, memcmp(uv + i * stride, uv + (11 - i) * stride, 2 * sizeof(float)));
+    }
+}
+
+// Changing vertex stride between batches must align both the vertex data and its indices.
+TEST_F(CapturedSpriteTest, MixedVertexStrides)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/quad")));
+    dmGameObject::HInstance scalar = Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", dmHashString64("/scalar"));
+    ASSERT_NE((dmGameObject::HInstance)0, scalar);
+
+    // Move the scalar sprite across the quad in Z to test both batch orders.
+    uint32_t previous_first = 0;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmGameObject::SetPosition(scalar, Point3(1, 0, i == 0 ? -1 : 1));
+        ASSERT_TRUE(Capture());
+        ASSERT_TRUE(Draw());
+        ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+
+        // Four 24-byte vertices need 4 bytes of padding before a 20-byte vertex.
+        // In the opposite order, four 20-byte vertices need 16 bytes of padding.
+        uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+        if (i)
+        {
+            ASSERT_NE(previous_first, first);
+        }
+
+        previous_first = first;
+
+        bool quad_first = dmRender::TestGetRenderListEntry(m_RenderContext, first).m_WorldPosition.getX() == 0.0f;
+        uint32_t second_stride = quad_first ? 20 : 24;
+        uint32_t second_vertex = quad_first ? 5 : 4;
+
+        dmRender::HBufferedRenderBuffer vertices, indices;
+        GetBuffers(&vertices, &indices);
+        dmGraphics::HVertexBuffer vb = dmRender::TestGetBufferedBuffer(vertices, 0);
+        dmGraphics::HIndexBuffer ib = dmRender::TestGetBufferedBuffer(indices, 0);
+        ASSERT_EQ((second_vertex + 4) * second_stride, dmGraphics::GetVertexBufferSize(vb));
+        ASSERT_EQ(12u * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(ib));
+
+        uint16_t index;
+        memcpy(&index, dmGraphics::TestGetIndexBufferData(ib) + 6 * sizeof(uint16_t), sizeof(index));
+        ASSERT_EQ(second_vertex, index);
+        const char* position = dmGraphics::TestGetVertexBufferData(vb) + index * second_stride;
+        ASSERT_EQ(1.0f, ReadUnalignedFloat(position + 3 * sizeof(float)));
+    }
+}
+
+// Adjacent sprites can share draw inputs while keeping different sizes and
+// transforms. Alternating resources also exercise multiple draw tables.
+TEST_F(SpriteTest, SharedSpriteDrawInputs)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance sprites[72];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        const char* prototype = i < 4 || i % 2 == 0 ? "/sprite/textureless.goc" : "/sprite/valid_sprite.goc";
+        sprites[i] = Spawn(m_Factory, m_Collection, prototype, i + 1, 0, Point3(100 + i, 0, 0), Quat::identity(), Vector3(1));
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+    }
+
+    dmRender::FrustumOptions options;
+    options.m_Matrix = Matrix4::orthographic(-10, 10, -10, 10, -10, 10);
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
+    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+
+    dmGameObject::PropertyOptions property_options;
+    dmGameObject::PropertyVar size(Vector3(400, 400, 0));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); i += 2)
+    {
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[i], dmHashString64("sprite"),
+                                                                              dmHashString64("size"), property_options, size));
+    }
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
+    ASSERT_EQ(36u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        ASSERT_EQ((float)(100 + i), dmRender::TestGetRenderListEntry(m_RenderContext, i).m_WorldPosition.getX());
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The frame owns both overridden resources after the sprite releases them.
+// Polygon data must still come from the captured atlas until the frame retires.
+TEST_F(CapturedSpriteTest, RetainOverridesThroughDraw)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/cursor.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+
+    const char* atlas_path = "/sprite/image_stale_animation_id_in_range.a.texturesetc";
+    const char* material_path = "/sprite/material_attributes_texture_transform_valid.materialc";
+    dmGameSystem::TextureSetResource* atlas;
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, atlas_path, (void**)&atlas));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, material_path, (void**)&material));
+
+    dmhash_t sprite = dmHashString64("sprite");
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, dmHashString64("material"), dmHashString64(material_path)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, dmHashString64("image"), dmHashString64(atlas_path)));
+    uint32_t atlas_refs = dmResource::GetRefCount(m_Factory, atlas);
+    uint32_t material_refs = dmResource::GetRefCount(m_Factory, material);
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(atlas_refs + 1, dmResource::GetRefCount(m_Factory, atlas));
+    ASSERT_EQ(material_refs + 1, dmResource::GetRefCount(m_Factory, material));
+
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(atlas_refs, dmResource::GetRefCount(m_Factory, atlas));
+    ASSERT_EQ(material_refs, dmResource::GetRefCount(m_Factory, material));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(atlas_refs - 1, dmResource::GetRefCount(m_Factory, atlas));
+    ASSERT_EQ(material_refs - 1, dmResource::GetRefCount(m_Factory, material));
+
+    dmRender::HBufferedRenderBuffer vertices, indices;
+    GetBuffers(&vertices, &indices);
+    const dmGameSystemDDF::SpriteGeometry& geometry = atlas->m_TextureSet->m_Geometries[0];
+    ASSERT_NE(dmGameSystemDDF::SPRITE_TRIM_MODE_OFF, geometry.m_TrimMode);
+    ASSERT_EQ(geometry.m_Indices.m_Count * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(indices, 0)));
+    dmResource::Release(m_Factory, material);
+    dmResource::Release(m_Factory, atlas);
+}
+
+// A change to the live slice after capture must not turn a nine-slice into a quad.
+TEST_F(CapturedSpriteTest, FreezeSliceGeometry)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/sprite_slice9.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    ASSERT_TRUE(Capture());
+
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyVar slice(Vector4(0.0f));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, dmHashString64("sprite"), dmHashString64("slice"), options, slice));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    dmRender::HBufferedRenderBuffer vertices, indices;
+    GetBuffers(&vertices, &indices);
+    ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(indices, 0)));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    GetBuffers(&vertices, &indices);
+    ASSERT_EQ(6u * sizeof(uint16_t), dmGraphics::GetIndexBufferSize(dmRender::TestGetBufferedBuffer(indices, 0)));
+}
+
+// The middle pass culls the sprite. The last pass must draw it again using
+// a larger vertex layout and the same captured inputs.
+TEST_F(CapturedSpriteTest, MultiplePassesWithMaterialOverride)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", dmHashString64("/go")));
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/attribute_stride_mat4.materialc", (void**)&material));
+
+    const char* source =
+        "function init(self) self.tiles = render.predicate({'tile'}) end\n"
+        "function update(self)\n"
+        "    render.draw(self.tiles)\n"
+        "    local outside = vmath.matrix4_orthographic(5000, 5100, 5000, 5100, -10, 10)\n"
+        "    render.draw(self.tiles, {frustum = outside})\n"
+        "    render.enable_material('larger')\n"
+        "    render.draw(self.tiles)\n"
+        "    render.disable_material()\n"
+        "end\n";
+    dmLuaDDF::LuaSource lua_source = {};
+    lua_source.m_Script.m_Data = (uint8_t*)source;
+    lua_source.m_Script.m_Count = strlen(source);
+    lua_source.m_Filename = "captured-sprite-passes";
+    dmRender::HRenderScript script = dmRender::NewRenderScript(m_RenderContext, &lua_source);
+    ASSERT_NE((dmRender::HRenderScript)0, script);
+    dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_RenderContext, script);
+    ASSERT_NE((dmRender::HRenderScriptInstance)0, instance);
+    dmRender::AddRenderScriptInstanceRenderResource(instance, "larger", (uint64_t)material->m_Material, dmRender::RENDER_RESOURCE_TYPE_MATERIAL);
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::InitRenderScriptInstance(instance));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(instance));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, instance, m_UpdateContext.m_DT, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(1u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+
+    dmRender::DeleteRenderScriptInstance(instance);
+    dmRender::DeleteRenderScript(m_RenderContext, script);
+    dmResource::Release(m_Factory, material);
+}
+
+// Visiting the same collection twice must preserve both snapshots. The next
+// frame must disable the extra slot even though EndFrame ran for both captures.
+TEST_F(CapturedSpriteTest, RepeatedCollectionCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    ASSERT_TRUE(Capture());
+
+    dmGameObject::SetPosition(go, Point3(12, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(0.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform.getTranslation().getX());
+    ASSERT_EQ(12.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform.getTranslation().getX());
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Enabled);
+}
+
+// Matching material overrides should need only one draw record, just like
+// default bindings. A single override must still split the draw.
+TEST_F(CapturedSpriteTest, ShareMaterialOverride)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first"));
+    dmGameObject::HInstance second = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second"));
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+    ASSERT_NE((dmGameObject::HInstance)0, second);
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage shared = CaptureUsage();
+    ASSERT_TRUE(Draw());
+
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t property = dmHashString64("material");
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(first, sprite, property, dmHashString64(path)));
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage split = CaptureUsage();
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(second, sprite, property, dmHashString64(path)));
+    uint32_t refs = dmResource::GetRefCount(m_Factory, material);
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage matched = CaptureUsage();
+    EXPECT_EQ(refs + 1, dmResource::GetRefCount(m_Factory, material));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(refs, dmResource::GetRefCount(m_Factory, material));
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_GT(split.m_PayloadBytes, matched.m_PayloadBytes);
+    ASSERT_EQ(shared.m_PayloadBytes, matched.m_PayloadBytes);
+}
+
+// Interleaved A/B/A constants must copy only two values. Editing the live B
+// after capture must not affect this frame or keep stale copies in the next.
+TEST_F(CapturedSpriteTest, ShareCapturedConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyVar a(Vector4(0.25f));
+    dmGameObject::PropertyVar b(Vector4(0.25f, 0.25f, 0.25f, 0.75f));
+    dmGameObject::HInstance sprites[3];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        sprites[i] = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(sprites[i], sprite, dmHashString64("material"), dmHashString64(path)));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[i], sprite, name, options, i == 1 ? b : a));
+    }
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage alternating = CaptureUsage();
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[1], sprite, name, options, a));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage identical = CaptureUsage();
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[0], sprite, name, options, b));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(material->m_Material);
+    dmGraphics::HUniformLocation location = dmRender::GetMaterialConstantLocation(material->m_Material, name);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
+    const char* data = (const char*)dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location);
+    ASSERT_NE((const char*)0, data);
+    ASSERT_EQ(0.25f, ReadUnalignedFloat(data + 3 * sizeof(float)));
+    dmResource::Release(m_Factory, material);
+    ASSERT_GT(identical.m_CopiedBytes, 0u);
+    ASSERT_EQ(2 * identical.m_CopiedBytes, alternating.m_CopiedBytes);
+    ASSERT_GT(alternating.m_PayloadBytes, identical.m_PayloadBytes);
+}
+
+// Different constants must keep separate draws while sharing the same atlas
+// frame, even when another texture set or frame appears between the sprites.
+TEST_F(CapturedSpriteTest, ShareAnimationAcrossConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    const dmhash_t sprite = dmHashString64("sprite");
+    const dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::HInstance sprites[4];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(sprites); ++i)
+    {
+        const char* prototype = i == 1 ? "/sprite/valid_sprite.goc" : "/sprite/cursor.goc";
+        sprites[i] = Spawn(m_Factory, m_Collection, prototype, i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, sprites[i]);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(sprites[i], sprite, dmHashString64("material"), dmHashString64(path)));
+        dmGameObject::PropertyVar value(Vector4((float)i));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[i], sprite, name, options, value));
+    }
+
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[2], sprite, dmHashString64("cursor"), options, dmGameObject::PropertyVar(0.5)));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(4u, dmGraphics::GetDrawCount());
+    void* state = GetSpriteRenderState(m_RenderContext);
+    ASSERT_NE((void*)0, state);
+    uint32_t first = dmGameSystem::GetSpriteRenderAnimationIndex(state, 0);
+    ASSERT_NE(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 1));
+    ASSERT_NE(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 2));
+    ASSERT_EQ(first, dmGameSystem::GetSpriteRenderAnimationIndex(state, 3));
+}
+
+// Distinct values must survive cache eviction and draw block boundaries
+// without allocating a separate frame table for every sprite.
+TEST_F(CapturedSpriteTest, PackDistinctSpriteConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    const dmhash_t sprite = dmHashString64("sprite");
+    const dmhash_t name = dmHashString64("user_var1");
+    dmGameObject::PropertyOptions options;
+    const uint32_t count = 96;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", i + 1);
+        ASSERT_NE((dmGameObject::HInstance)0, go);
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, dmHashString64("material"), dmHashString64(path)));
+        dmGameObject::PropertyVar value(Vector4((float)i));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, name, options, value));
+    }
+
+    ASSERT_TRUE(Capture());
+    dmRender::RenderFrameUsage usage = CaptureUsage();
+    ASSERT_TRUE(Draw());
+    dmResource::Release(m_Factory, material);
+    ASSERT_EQ(count, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(count, dmGraphics::GetDrawCount());
+    ASSERT_LT(usage.m_TableCount, count / 2);
+}
+
+// A constant changed after capture must first reach the shader on the next frame.
+TEST_F(CapturedSpriteTest, FreezeMaterialConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+
+    const char* path = "/sprite/material_local_vertexspace.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmhash_t sprite = dmHashString64("sprite");
+    dmhash_t name = dmHashString64("user_var1");
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, dmHashString64("material"), dmHashString64(path)));
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(material->m_Material);
+    dmGraphics::HUniformLocation location = dmRender::GetMaterialConstantLocation(material->m_Material, name);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
+
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyVar first(Vector4(0.25f));
+    dmGameObject::PropertyVar second(Vector4(0.75f));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, name, options, first));
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, sprite, name, options, second));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0.25f, ReadUnalignedFloat((const char*)dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location)));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0.75f, ReadUnalignedFloat((const char*)dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location)));
+    dmResource::Release(m_Factory, material);
+}
+
+// Cancelling a capture must release its single shared reference without drawing.
+TEST_F(CapturedSpriteTest, CancelSharedSprite)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/first")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/second")));
+    dmhash_t id = dmHashString64("/sprite/valid.spritec");
+    uint32_t refs = dmResource::GetRefCount(m_Factory, id);
+    ASSERT_GT(refs, 0u);
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(refs + 1, dmResource::GetRefCount(m_Factory, id));
+
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(refs, dmResource::GetRefCount(m_Factory, id));
+    ASSERT_EQ(0u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+}
+
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING && defined(DM_HAS_THREADS)
+// Use the test executor only on native threaded builds. The engine still consumes
+// captured frames inline until platform executors are enabled.
+class ThreadedSpriteTest : public CapturedSpriteTest
+{
+    protected:
+    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
+    {
+        dmRender::ExecutionSelection selection;
+        m_Execution = dmRender::NewRenderExecution(dmRender::EXECUTION_MODE_THREADED, true, &selection);
+        ASSERT_NE((dmRender::HRenderExecution)0, m_Execution);
+        const dmRender::RenderFrameLimits limits = { 4096, 16, 16 };
+        m_GameSystem = dmGameSystem::NewContext(params, m_Execution, limits, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
+        ASSERT_NE((dmGameSystem::HContext)0, m_GameSystem);
+
+        m_Queue = dmGameSystem::GetComponentRenderQueue(m_GameSystem->m_ComponentRenderContext);
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SetRenderFrameExecutorShutdown(m_Queue, Join, this));
+        m_Thread = dmThread::New(Consume, 0x80000, this, "sprite-render");
+    }
+
+    static void Consume(void* data)
+    {
+        ThreadedSpriteTest* test = (ThreadedSpriteTest*)data;
+        bool bound = dmRender::BindRenderExecutionOwner(test->m_Execution);
+        assert(bound);
+        (void)bound;
+        for (;;)
+        {
+            dmRender::RenderFramePumpResult result = dmRender::PumpRenderFrameQueue(test->m_Queue, true);
+            if (result == dmRender::RENDER_FRAME_PUMP_DRAINED)
+            {
+                break;
+            }
+
+            if (result == dmRender::RENDER_FRAME_PUMP_IDLE || result == dmRender::RENDER_FRAME_PUMP_BUSY)
+            {
+                dmRender::WaitForRenderFrameWork(test->m_Queue);
+            }
+        }
+
+        dmRender::ReleaseRenderExecutionOwner(test->m_Execution);
+    }
+
+    static void Join(void* data)
+    {
+        dmThread::Join(((ThreadedSpriteTest*)data)->m_Thread);
+    }
+
+    void TearDown() override
+    {
+        CapturedSpriteTest::TearDown();
+        dmRender::DeleteRenderExecution(m_Execution);
+    }
+
+    dmRender::HRenderExecution  m_Execution;
+    dmRender::HRenderFrameQueue m_Queue;
+    dmThread::Thread            m_Thread;
+};
+
+// Destroy the entire game world before publishing. The native reader must be
+// able to create its renderer, draw the sprite and release it from the packet alone.
+TEST_F(ThreadedSpriteTest, ConsumeAfterCollectionDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go")));
+    ASSERT_TRUE(Capture());
+    dmGameObject::DeleteCollection(m_Collection);
+    dmGameObject::PostUpdate(m_Register);
+    m_Collection = 0;
+
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    // Wait on queue notifications so the test observes the completed draw.
+    dmRender::RenderFrameQueueStatus status = dmRender::GetRenderFrameQueueStatus(m_Queue);
+    while (!status.m_Consumed)
+    {
+        dmRender::WaitForRenderFrameProgress(m_Queue, status.m_Revision);
+        status = dmRender::GetRenderFrameQueueStatus(m_Queue);
+    }
+
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, 0));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(1u, dmRender::GetRenderFrameQueueStatus(m_Queue).m_Retired);
+}
+#endif
+
 // A sprite with a sampler-free material should update and render without a texture set.
 TEST_F(SpriteTest, TexturelessMaterial)
 {
@@ -584,7 +1462,7 @@ TEST_F(SpriteTest, TexturelessMaterial)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    RenderCollection(m_RenderContext, m_Collection);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 }
 
 // Verify quad positions, pivots, UV flips and 16-bit winding for the common position/UV layout.
@@ -627,7 +1505,6 @@ TEST_F(SpriteTest, QuadVertexData)
     const uint32_t uv_order[4][4] = {{0, 1, 2, 3}, {3, 2, 1, 0}, {1, 0, 3, 2}, {2, 3, 0, 1}};
     const uint32_t flips[] = {0, 1, 2, 3, 0};
 
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
     dmRender::HRenderContext render_context = (dmRender::HRenderContext)m_RenderContext;
     struct QuadLayout
     {
@@ -679,11 +1556,11 @@ TEST_F(SpriteTest, QuadVertexData)
             PostSpriteFlip(m_Collection, go_id, sprite_id, (flips[f] & 1) != 0, (flips[f] & 2) != 0);
             ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
             ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-            RenderCollection(m_RenderContext, m_Collection);
+            DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
             dmRender::HBufferedRenderBuffer vertex_buffer = 0;
             dmRender::HBufferedRenderBuffer index_buffer = 0;
-            dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
+            dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vertex_buffer, &index_buffer);
             ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
             ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(index_buffer));
             ASSERT_EQ(4u * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
@@ -735,7 +1612,7 @@ TEST_F(SpriteTest, MixedDefaultAndDynamicVertexAttributes)
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(sprites[1], dmHashString64("sprite"), dmHashString64("color"), options, dmGameObject::PropertyVar(color)));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    RenderCollection(m_RenderContext, m_Collection);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
     dmGameSystem::MaterialResource* material_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/material_attributes_texture_transform_valid.materialc", (void**)&material_resource));
@@ -745,10 +1622,9 @@ TEST_F(SpriteTest, MixedDefaultAndDynamicVertexAttributes)
     const uint32_t color_offset = dmGraphics::GetVertexStreamOffset(declaration, dmHashString64("color"));
     ASSERT_NE(dmGraphics::INVALID_STREAM_OFFSET, color_offset);
 
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
     dmRender::HBufferedRenderBuffer vertex_buffer = 0;
     dmRender::HBufferedRenderBuffer index_buffer = 0;
-    dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
+    dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vertex_buffer, &index_buffer);
     ASSERT_EQ(12u * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
     const char* vertex_data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertex_buffer, 0));
     ASSERT_EQ(1.0f, ReadUnalignedFloat(vertex_data + 4 * stride + position_offset + 2 * sizeof(float)));
@@ -803,17 +1679,8 @@ TEST_F(SpriteTest, GoDeletion)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-static void DrawSpriteCollectionWithFrustum(dmRender::HRenderContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions& options)
-{
-    dmRender::ClearRenderObjects(context);
-    dmRender::RenderListBegin(context);
-    ASSERT_TRUE(dmGameObject::Render(collection));
-    dmRender::RenderListEnd(context);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
-}
-
-// Guards stable sprite registrations and culling data when deletion compacts
-// the component pool, a freed logical index is reused, or a sprite is disabled.
+// The renderer reuses slots as the game pool compacts. Verify that transforms,
+// culling results and visibility follow the current occupants after each change.
 TEST_F(SpriteTest, RetainedRenderItems)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -828,36 +1695,33 @@ TEST_F(SpriteTest, RetainedRenderItems)
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-128, 128, -128, 128, -10, 10);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
     ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
     ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(context));
-    dmRender::HRenderItem first_item = ((uint64_t)dmRender::TestGetPersistentRenderItem(context, 0).m_Generation << 32);
-    uint32_t              third_generation = dmRender::TestGetPersistentRenderItem(context, 2).m_Generation;
-    uint32_t              third_hash = dmRender::TestGetRenderListEntry(context, 2).m_FrustumHash;
+    uint32_t first_generation = dmRender::TestGetPersistentRenderItem(context, 0).m_Generation;
+    uint32_t third_generation = dmRender::TestGetPersistentRenderItem(context, 2).m_Generation;
 
     dmGameObject::Delete(m_Collection, first, false);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListEntry(context, 0));
-    ASSERT_FALSE(dmRender::Enable(m_RenderContext, first_item, true));
-    ASSERT_EQ(third_generation, dmRender::TestGetPersistentRenderItem(context, 2).m_Generation);
-    ASSERT_EQ(third_hash, dmRender::TestGetRenderListEntry(context, 2).m_FrustumHash);
-    ASSERT_EQ(2u, dmRender::TestGetRenderListEntry(context, 2).m_UserData);
-    ASSERT_EQ(1000.0f, dmRender::TestGetRenderListEntry(context, 2).m_WorldPosition.getX());
+    ASSERT_EQ(first_generation, dmRender::TestGetPersistentRenderItem(context, 0).m_Generation);
+    ASSERT_EQ(1000.0f, dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform.getTranslation().getX());
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(context, 2).m_Enabled);
 
     dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, "/sprite/texture_transform_sprite.goc", dmHashString64("/replacement"));
     ASSERT_NE((dmGameObject::HInstance)0, replacement);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     ASSERT_EQ(3u, dmRender::TestGetPersistentRenderItemCount(context));
     ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(context));
-    ASSERT_NE((uint32_t)(first_item >> 32), dmRender::TestGetPersistentRenderItem(context, 0).m_Generation);
-    ASSERT_FALSE(dmRender::Enable(m_RenderContext, first_item, true));
+    ASSERT_EQ(third_generation, dmRender::TestGetPersistentRenderItem(context, 2).m_Generation);
+    ASSERT_EQ(0.0f, dmRender::TestGetPersistentRenderItem(context, 2).m_WorldTransform.getTranslation().getX());
 
     dmMessage::URL receiver;
     receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
@@ -866,11 +1730,11 @@ TEST_F(SpriteTest, RetainedRenderItems)
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmGameObjectDDF::Disable::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmGameObjectDDF::Disable::m_DDFDescriptor, 0, 0, 0));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
-    ASSERT_EQ(0u, dmRender::TestGetSortedRenderListEntry(context, 0));
-    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(context, 1).m_Enabled);
-    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(context, 1).m_Alive);
+    ASSERT_EQ(1u, dmRender::TestGetSortedRenderListEntry(context, 0));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(context, 2).m_Enabled);
+    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(context, 2).m_Alive);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -886,7 +1750,7 @@ TEST_F(SpriteTest, RetainedRenderItemVisibility)
     dmRender::FrustumOptions options;
     options.m_Matrix = Matrix4::orthographic(-10, 10, -10, 10, -10, 10);
     options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
     ASSERT_EQ(1u, dmRender::TestGetPersistentRenderItemCount(context));
     ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(context));
@@ -896,7 +1760,7 @@ TEST_F(SpriteTest, RetainedRenderItemVisibility)
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instance, dmHashString64("sprite"), dmHashString64("size"), property_options, dmGameObject::PropertyVar(Vector3(200, 200, 0))));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
     Matrix4 updated_world_transform = dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform;
     ASSERT_EQ(0, memcmp(&world_transform, &updated_world_transform, sizeof(world_transform)));
@@ -910,7 +1774,7 @@ TEST_F(SpriteTest, RetainedRenderItemVisibility)
     dmGameObject::SetPosition(instance, Point3(400, 0, 0));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    DrawSpriteCollectionWithFrustum(m_RenderContext, m_Collection, options);
+    DrawInlineCollection(m_GameSystem, m_Collection, &options, 1);
     ASSERT_EQ(0u, dmRender::TestGetSortedRenderListCount(context));
     ASSERT_EQ(400.0f, dmRender::TestGetRenderListEntry(context, 0).m_WorldPosition.getX());
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -999,7 +1863,7 @@ TEST_F(SpriteTest, Slice9FlipGeometry)
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    RenderCollection(m_RenderContext, m_Collection);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
     dmGameSystem::MaterialResource* material_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/sprite/sprite.materialc", (void**)&material_resource));
@@ -1008,11 +1872,9 @@ TEST_F(SpriteTest, Slice9FlipGeometry)
     const uint32_t position_offset = dmGraphics::GetVertexStreamOffset(vertex_declaration, dmHashString64("position"));
     ASSERT_NE(dmGraphics::INVALID_STREAM_OFFSET, position_offset);
 
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    ASSERT_NE((void*)0, sprite_world);
     dmRender::HBufferedRenderBuffer vertex_buffer = 0;
     dmRender::HBufferedRenderBuffer index_buffer = 0;
-    dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
+    dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vertex_buffer, &index_buffer);
     ASSERT_NE((void*)0, vertex_buffer);
     ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
 
@@ -1080,7 +1942,6 @@ TEST_F(SpriteTest, Slice9AnimationFlips)
     const uint32_t uv_offset = dmGraphics::GetVertexStreamOffset(declaration, dmHashString64("texcoord0"));
     ASSERT_NE(dmGraphics::INVALID_STREAM_OFFSET, position_offset);
     ASSERT_NE(dmGraphics::INVALID_STREAM_OFFSET, uv_offset);
-    void* world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
 
     const float expected_x[2][4] = {{-128, -118, 98, 128}, {-128, -98, 118, 128}};
     const float expected_y[2][4] = {{-128, -88, 108, 128}, {-128, -108, 88, 128}};
@@ -1095,10 +1956,10 @@ TEST_F(SpriteTest, Slice9AnimationFlips)
             PostSpriteFlip(m_Collection, go_id, sprite_id, (component_flip & 1) != 0, (component_flip & 2) != 0);
             ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
             ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-            RenderCollection(m_RenderContext, m_Collection);
+            DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
             dmRender::HBufferedRenderBuffer vertices = 0;
             dmRender::HBufferedRenderBuffer indices = 0;
-            dmGameSystem::GetSpriteWorldRenderBuffers(world, &vertices, &indices);
+            dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vertices, &indices);
             ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertices));
             ASSERT_EQ(dmGameSystem::SLICE9_VERTEX_COUNT * stride, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertices, 0)));
             const char* data = dmGraphics::TestGetVertexBufferData(dmRender::TestGetBufferedBuffer(vertices, 0));
@@ -1181,27 +2042,29 @@ TEST_F(SpriteTest, RenderScriptMaterialOverrideGrowsVertexBuffer)
     ASSERT_NE(0, go);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(render_script_instance));
-    dmRender::RenderListEnd(m_RenderContext);
-
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    ASSERT_NE((void*) 0, sprite_world);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
+    void* state = GetSpriteRenderState(m_RenderContext);
+    ASSERT_NE((void*)0, state);
 
     const uint32_t vertex_count = 4;
     dmGraphics::HVertexDeclaration mat4_vertex_declaration = dmRender::GetVertexDeclaration(mat4_material_resource->m_Material, dmGraphics::VERTEX_STEP_FUNCTION_VERTEX);
     const uint32_t mat4_vertex_stride = dmGraphics::GetVertexDeclarationStride(mat4_vertex_declaration);
     const uint32_t required_capacity = vertex_count * mat4_vertex_stride;
-    ASSERT_LT(dmGameSystem::GetSpriteWorldVertexBufferCapacity(sprite_world), required_capacity);
+    ASSERT_LT(dmGameSystem::GetSpriteVertexBufferCapacity(state), required_capacity);
 
     dmGraphics::BeginFrame(m_GraphicsContext);
-    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::UpdateRenderScriptInstance(render_script_instance, m_UpdateContext.m_DT));
-    ASSERT_EQ(required_capacity, dmGameSystem::GetSpriteWorldVertexBufferCapacity(sprite_world));
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    dmGameSystem::BeginRender(m_GameSystem, 0, m_UpdateContext.m_DT, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ASSERT_EQ(dmRender::RENDER_SCRIPT_RESULT_OK, dmRender::DispatchRenderScriptInstance(render_script_instance));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, render_script_instance, m_UpdateContext.m_DT, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(required_capacity, dmGameSystem::GetSpriteVertexBufferCapacity(state));
 
     dmRender::HBufferedRenderBuffer vertex_buffer = 0;
     dmRender::HBufferedRenderBuffer index_buffer = 0;
-    dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vertex_buffer, &index_buffer);
+    dmGameSystem::GetSpriteRenderBuffers(state, &vertex_buffer, &index_buffer);
     ASSERT_EQ(1u, dmRender::TestGetBufferedBufferCount(vertex_buffer));
     ASSERT_EQ(required_capacity, dmGraphics::GetVertexBufferSize(dmRender::TestGetBufferedBuffer(vertex_buffer, 0)));
 
@@ -1296,7 +2159,7 @@ TEST_F(SpriteTest, SetImageKeepsSharedAnimationWithoutLogging)
 
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        RenderCollection(m_RenderContext, m_Collection);
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
         ASSERT_EQ(shared_animation_id, GetHashProperty(go, sprite_comp_id, animation_prop_id));
         ASSERT_TRUE(GamesysErrorLogCaptureEmpty(log_capture));
@@ -1335,7 +2198,7 @@ TEST_F(SpriteTest, SetImageFallsBackToFirstAnimationWithoutLogging)
 
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        RenderCollection(m_RenderContext, m_Collection);
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
         ASSERT_EQ(new_animation_id, GetHashProperty(go, sprite_comp_id, animation_prop_id));
 
         PostSpritePlayAnimation(m_Collection, go_id, sprite_comp_id, new_animation_id, 0.0f, 1.0f);
@@ -1387,7 +2250,7 @@ TEST_F(SpriteTest, SetImageFallsBackToFirstTrimmedAnimationWithoutLogging)
 
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        RenderCollection(m_RenderContext, m_Collection);
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
         ASSERT_EQ(fallback_animation_id, GetHashProperty(go, sprite_comp_id, animation_prop_id));
         ASSERT_EQ(0u, dmGameSystem::GetSpriteComponentAnimationIndex(sprite_component));
@@ -1444,7 +2307,6 @@ TEST_F(SpriteTest, ScaleAffectsWorldSize)
 // the game-object transform when the sprite returns to unit scale.
 TEST_F(SpriteTest, UnitScaleTransform)
 {
-    m_SpriteContext.m_Subpixels = 1;
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     dmGameObject::HInstance instance = Spawn(m_Factory, m_Collection, "/sprite/texture_transform_sprite.goc", dmHashString64("/go"), 0, Point3(3, 4, 5), Quat::rotationZ(0.3f), Vector3(2, 3, 4));
     ASSERT_NE((dmGameObject::HInstance)0, instance);
@@ -1462,6 +2324,7 @@ TEST_F(SpriteTest, UnitScaleTransform)
         ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(instance, dmHashString64("sprite"), dmHashString64("scale"), options, dmGameObject::PropertyVar(scales[i])));
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
         ASSERT_EQ(1u, dmRender::TestGetPersistentRenderItemCount(context));
         Matrix4        expected = dmGameObject::GetWorldMatrix(instance) * Matrix4::scale(scales[i]);
         const Matrix4& actual = dmRender::TestGetPersistentRenderItem(context, 0).m_WorldTransform;
@@ -3710,15 +4573,13 @@ TEST_F(VelocityThreshold2DTest, VelocityThresholdTest)
     dmGameSystem::FinalizeScriptLibs(scriptlibcontext);
 }
 
-TEST_F(MiscComponentTest, DispatchBuffersTest)
+TEST_F(InlineDispatchTest, DispatchBuffersTest)
 {
     dmHashEnableReverseHash(true);
 
     dmRender::HRenderContext render_context_ptr  = (dmRender::HRenderContext) m_RenderContext;
     dmRender::TestSetMultiBufferingRequired(render_context_ptr, 1);
 
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    ASSERT_NE((void*) 0, sprite_world);
 
     void* model_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("modelc")));
     ASSERT_NE((void*) 0, model_world);
@@ -3766,16 +4627,9 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     dmTime::Sleep(16*1000);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    dmRender::RenderListEnd(m_RenderContext);
-
-    // Do a couple of dispatches, this should allocate multiple buffers since we have forced multi-buffering
+    // All four passes draw the captured sprites and the unmigrated components.
     const uint8_t num_draws = 4;
-    for (int i = 0; i < num_draws; ++i)
-    {
-        dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    }
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, num_draws);
 
     // Vertex format for /misc/dispatch_buffers_test_vs_format_a.vp:
     // attribute vec4 position;
@@ -3833,7 +4687,7 @@ TEST_F(MiscComponentTest, DispatchBuffersTest)
     {
         dmRender::HBufferedRenderBuffer vx_buffer;
         dmRender::HBufferedRenderBuffer ix_buffer;
-        dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world,  &vx_buffer, &ix_buffer);
+        dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vx_buffer, &ix_buffer);
 
         ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(vx_buffer));
         ASSERT_EQ(num_draws, dmRender::TestGetBufferedBufferCount(ix_buffer));

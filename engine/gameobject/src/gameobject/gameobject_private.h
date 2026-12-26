@@ -277,7 +277,8 @@ namespace dmGameObject
         // Level 1 contains level 1 indices in [0..m_LevelIndices[1].Size()-1]
         dmArray<uint32_t>        m_LevelIndices[MAX_HIERARCHICAL_DEPTH];
 
-        // Array of world transforms. Calculated using m_LevelIndices above
+        // Updated in place using m_LevelIndices. Components can keep a pointer
+        // to their game object's matrix until they are destroyed.
         dmArray<Matrix4>         m_WorldTransforms;
 
         // Fixed-capacity transform storage, indexed by the stable instance slot.

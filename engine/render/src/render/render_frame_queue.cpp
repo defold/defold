@@ -68,7 +68,7 @@ namespace dmRender
 
         for (uint32_t i = 0; i < queue->m_SlotCount; ++i)
         {
-            queue->m_Slots[i].m_Frame = NewRenderFrame(params.m_Limits);
+            queue->m_Slots[i].m_Frame = NewRenderFrame(params.m_Limits, true);
             if (!queue->m_Slots[i].m_Frame)
             {
                 for (uint32_t j = 0; j < i; ++j)
