@@ -505,6 +505,19 @@ namespace dmGraphics
     uint32_t GetVertexBufferSize(HVertexBuffer vertex_buffer);
     uint32_t GetIndexBufferSize(HIndexBuffer buffer);
 
+    // The renderer owns the graphics state for this scope. Do not nest scopes or issue native draws inside one.
+    struct ScopedDrawStateCache
+    {
+        explicit ScopedDrawStateCache(HContext context);
+        ~ScopedDrawStateCache();
+
+    private:
+        ScopedDrawStateCache(const ScopedDrawStateCache&);
+        ScopedDrawStateCache& operator=(const ScopedDrawStateCache&);
+
+        HContext m_Context;
+    };
+
     void     DrawElements(HContext context, PrimitiveType prim_type, uint32_t first, uint32_t count, Type type, HIndexBuffer index_buffer, uint32_t instance_count);
     void     DispatchCompute(HContext context, uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z);
     // Prepare the compute pipeline for an indirect draw without binding the

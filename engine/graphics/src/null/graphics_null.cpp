@@ -789,6 +789,7 @@ namespace dmGraphics
         }
 
         context->m_VertexDeclarations[binding_index] = vertex_declaration;
+        ++context->m_VertexDeclarationEnableCount;
     }
 
     static void NullEnableVertexDeclaration(HContext context, HVertexDeclaration vertex_declaration, uint32_t binding_index, uint32_t base_offset, HProgram program)
@@ -926,6 +927,8 @@ namespace dmGraphics
             VertexStreamBuffer& vs = lst[i];
             if (vs.m_Size > 0)
             {
+                // Consecutive indexed draws can share an enabled vertex stream.
+                delete[] (char*)vs.m_Buffer;
                 vs.m_Buffer = new char[vs.m_Size * count];
             }
         }

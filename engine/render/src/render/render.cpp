@@ -2468,6 +2468,37 @@ namespace dmRender
         TrimTextureBindingTable(render_context);
     }
 
+    static bool MatchVertexInputs(const RenderObject* a, const RenderObject* b)
+    {
+        for (uint32_t i = 0; i < RenderObject::MAX_VERTEX_BUFFER_COUNT; ++i)
+        {
+            if (a->m_VertexBuffers[i] != b->m_VertexBuffers[i] ||
+                a->m_VertexDeclarations[i] != b->m_VertexDeclarations[i] ||
+                a->m_VertexBufferOffsets[i] != b->m_VertexBufferOffsets[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static void DisableVertexInputs(dmGraphics::HContext context, const RenderObject* ro)
+    {
+        for (uint32_t i = 0; i < RenderObject::MAX_VERTEX_BUFFER_COUNT; ++i)
+        {
+            if (ro->m_VertexBuffers[i])
+            {
+                dmGraphics::DisableVertexBuffer(context, ro->m_VertexBuffers[i]);
+            }
+
+            if (ro->m_VertexDeclarations[i])
+            {
+                dmGraphics::DisableVertexDeclaration(context, ro->m_VertexDeclarations[i]);
+            }
+        }
+    }
+
     // NOTE: Currently only used externally in 1 test (fontview.cpp)
     // TODO: Replace that occurrance with DrawRenderList
     Result Draw(HRenderContext render_context, HPredicate predicate, HNamedConstantBuffer constant_buffer)
@@ -2483,6 +2514,8 @@ namespace dmRender
         HMaterial material         = render_context->m_Material;
         HMaterial context_material = render_context->m_Material;
         dmGraphics::HProgram active_program = context_material ? GetMaterialProgram(context_material) : 0;
+        const RenderObject* active_vertex_inputs = 0;
+        dmGraphics::ScopedDrawStateCache draw_state_cache(context);
 
         if (context_material)
         {
@@ -2530,6 +2563,13 @@ namespace dmRender
             // Bob checks that both programs use the same material bindings.
             HGpuRenderBatch      gpu_batch = render_context->m_GpuCullingContext.GetRenderBatch(i);
             dmGraphics::HProgram material_program = gpu_batch && gpu_batch->m_VisibleInstanceProgram ? gpu_batch->m_VisibleInstanceProgram : GetMaterialProgram(material);
+            // Declarations resolve attribute locations against the active program.
+            if (active_vertex_inputs && (active_program != material_program || !MatchVertexInputs(active_vertex_inputs, ro)))
+            {
+                DisableVertexInputs(context, active_vertex_inputs);
+                active_vertex_inputs = 0;
+            }
+
             if (active_program != material_program)
             {
                 dmGraphics::EnableProgram(context, material_program);
@@ -2579,17 +2619,22 @@ namespace dmRender
             ApplyMaterialProgramLightBuffers(render_context, material);
             EnableRenderObjectUniformBuffers(render_context, material, ro);
 
-            for (int i = 0; i < RenderObject::MAX_VERTEX_BUFFER_COUNT; ++i)
+            if (!active_vertex_inputs)
             {
-                if (ro->m_VertexBuffers[i])
+                for (uint32_t i = 0; i < RenderObject::MAX_VERTEX_BUFFER_COUNT; ++i)
                 {
-                    dmGraphics::EnableVertexBuffer(context, ro->m_VertexBuffers[i], i);
+                    if (ro->m_VertexBuffers[i])
+                    {
+                        dmGraphics::EnableVertexBuffer(context, ro->m_VertexBuffers[i], i);
+                    }
+
+                    if (ro->m_VertexDeclarations[i])
+                    {
+                        dmGraphics::EnableVertexDeclaration(context, ro->m_VertexDeclarations[i], i, ro->m_VertexBufferOffsets[i], material_program);
+                    }
                 }
 
-                if (ro->m_VertexDeclarations[i])
-                {
-                    dmGraphics::EnableVertexDeclaration(context, ro->m_VertexDeclarations[i], i, ro->m_VertexBufferOffsets[i], material_program);
-                }
+                active_vertex_inputs = ro;
             }
 
             if (gpu_batch)
@@ -2624,19 +2669,6 @@ namespace dmRender
 
             DisableRenderObjectUniformBuffers(render_context, ro);
 
-            for (int i = 0; i < RenderObject::MAX_VERTEX_BUFFER_COUNT; ++i)
-            {
-                if (ro->m_VertexBuffers[i])
-                {
-                    dmGraphics::DisableVertexBuffer(context, ro->m_VertexBuffers[i]);
-                }
-
-                if (ro->m_VertexDeclarations[i])
-                {
-                    dmGraphics::DisableVertexDeclaration(context, ro->m_VertexDeclarations[i]);
-                }
-            }
-
             next_texture_unit = 0;
             for (uint32_t i = 0; i < RenderObject::MAX_TEXTURE_COUNT; ++i)
             {
@@ -2656,6 +2688,11 @@ namespace dmRender
                     }
                 }
             }
+        }
+
+        if (active_vertex_inputs)
+        {
+            DisableVertexInputs(context, active_vertex_inputs);
         }
 
         ResetRenderStateIfChanged(context, ps_orig, dmGraphics::GetPipelineState(context));
