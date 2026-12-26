@@ -134,6 +134,7 @@ struct EngineEventObservations
     bool              m_InitSucceeded;
     bool              m_InitializedContexts;
     bool              m_ReadyAtInitialization;
+    bool              m_ConnectionAppMode;
     bool              m_DeletedContexts;
     bool              m_DeletedBeforeFinalize;
     bool              m_CollectionAliveAtDelete;
@@ -169,7 +170,8 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
         if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             ++g_EngineEvents.m_Initialized;
-            g_EngineEvents.m_ReadyAtInitialization = dmEngine::IsProjectReady(engine);
+            g_EngineEvents.m_ReadyAtInitialization = event->m_Data.m_Initialized.m_ProjectReady;
+            g_EngineEvents.m_ConnectionAppMode = event->m_Data.m_Initialized.m_ConnectionAppMode;
             g_EngineEvents.m_InitializedContexts = params->m_L && params->m_ResourceFactory;
         }
         else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
@@ -3304,7 +3306,14 @@ TEST_F(EngineTest, ExtensionEngineContext)
     ASSERT_TRUE(source);
 }
 
-static EngineEventObservations RunEngineEventCycle(bool fail_initialization)
+enum EventTestStartup
+{
+    EVENT_TEST_PROJECT,
+    EVENT_TEST_CONNECTION_APP,
+    EVENT_TEST_MISSING_COLLECTION,
+};
+
+static EngineEventObservations RunEngineEventCycle(EventTestStartup startup)
 {
     InitializeTestEngine();
     memset(&g_EngineEvents, 0, sizeof(g_EngineEvents));
@@ -3316,10 +3325,19 @@ static EngineEventObservations RunEngineEventCycle(bool fail_initialization)
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
-    const char* argv[] = {
-        "dmengine", "--config=dmengine.unload_builtins=0", project_path, "--config=bootstrap.main_collection=/missing_event_test.collectionc"
-    };
-    g_EngineEvents.m_InitSucceeded = dmEngine::Init(g_EngineEvents.m_Engine, fail_initialization ? DM_ARRAY_SIZE(argv) : DM_ARRAY_SIZE(argv) - 1, (char**)argv, true);
+    const char* argv[4] = { "dmengine", "--config=dmengine.unload_builtins=0" };
+    int argc = 2;
+    if (startup == EVENT_TEST_MISSING_COLLECTION)
+    {
+        argv[argc++] = "--config=bootstrap.main_collection=/missing_event_test.collectionc";
+    }
+
+    if (startup != EVENT_TEST_CONNECTION_APP)
+    {
+        argv[argc++] = project_path;
+    }
+
+    g_EngineEvents.m_InitSucceeded = dmEngine::Init(g_EngineEvents.m_Engine, argc, (char**)argv, true);
     if (g_EngineEvents.m_InitSucceeded)
     {
         g_EngineEvents.m_Resized = 0;
@@ -3535,13 +3553,14 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
 {
     for (uint32_t run = 0; run < 2; ++run)
     {
-        EngineEventObservations events = RunEngineEventCycle(false);
+        EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_PROJECT);
         ASSERT_TRUE(events.m_InitSucceeded);
         ASSERT_EQ(1u, events.m_Initialized);
         ASSERT_EQ(1u, events.m_Deleted);
         ASSERT_EQ(1u, events.m_Finalized);
         ASSERT_TRUE(events.m_InitializedContexts);
         ASSERT_TRUE(events.m_ReadyAtInitialization);
+        ASSERT_FALSE(events.m_ConnectionAppMode);
         ASSERT_TRUE(events.m_DeletedContexts);
         ASSERT_TRUE(events.m_DeletedBeforeFinalize);
         ASSERT_TRUE(events.m_CollectionAliveAtDelete);
@@ -3556,10 +3575,20 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
     }
 }
 
+// The built-in connection app initializes the engine without making a project ready.
+TEST_F(EngineTest, ConnectionAppInitializationEvent)
+{
+    EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_CONNECTION_APP);
+    ASSERT_TRUE(events.m_InitSucceeded);
+    ASSERT_EQ(1u, events.m_Initialized);
+    ASSERT_TRUE(events.m_ConnectionAppMode);
+    ASSERT_FALSE(events.m_ReadyAtInitialization);
+}
+
 // Failed bootstrap initialization still emits generic engine-delete while the initialized systems remain alive.
 TEST_F(EngineTest, GenericEngineDeleteAfterInitializationFailure)
 {
-    EngineEventObservations events = RunEngineEventCycle(true);
+    EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_MISSING_COLLECTION);
     ASSERT_FALSE(events.m_InitSucceeded);
     ASSERT_EQ(0u, events.m_Initialized);
     ASSERT_EQ(1u, events.m_Deleted);
@@ -3579,7 +3608,7 @@ TEST_F(EngineTest, AppFinalizeBroadcastContexts)
         g_AppFinalizeBroadcast.m_ContextsCleared = true;
         g_AppFinalizeBroadcast.m_LiveContextsValid = true;
         g_ObserveAppFinalizeBroadcast = true;
-        EngineEventObservations events = RunEngineEventCycle(fail_initialization != 0);
+        EngineEventObservations events = RunEngineEventCycle(fail_initialization ? EVENT_TEST_MISSING_COLLECTION : EVENT_TEST_PROJECT);
         g_ObserveAppFinalizeBroadcast = false;
 
         ASSERT_EQ(fail_initialization == 0, events.m_InitSucceeded);

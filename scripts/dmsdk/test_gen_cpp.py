@@ -158,6 +158,8 @@ class CppDocumentationTests(unittest.TestCase):
         self.assertIn('static const State STATE_DELETE_BEGIN = ::ENGINE_STATE_DELETE_BEGIN;', header)
         self.assertIn('typedef EngineStateEvent StateEvent;', header)
         self.assertIn('static const dmhash_t EVENT_STATE = ENGINE_STATE_EVENT;', header)
+        self.assertIn('m_Data.m_Initialized.m_ProjectReady', header)
+        self.assertIn('m_Data.m_Initialized.m_ConnectionAppMode', header)
 
     # A generated window alias must retain the canonical C union and enum identity.
     def test_window_event_aliases(self):

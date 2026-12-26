@@ -133,11 +133,14 @@ namespace dmEngine
     /*# engine state event payload
      * Payload for EVENT_STATE. Check data_size >= sizeof(StateEvent)
      * before reading the event. Future versions may append fields.
+     * Read m_Data.m_Initialized only for STATE_INITIALIZED.
      * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
      * @struct
      * @name StateEvent
      * @language C++
      * @member m_State [type:State] notification being delivered
+     * @member  m_Data.m_Initialized.m_ProjectReady [type:bool] true if a project and its bootstrap collection initialized successfully
+     * @member  m_Data.m_Initialized.m_ConnectionAppMode [type:bool] true if the built-in connection app was started instead of a project
      */
     typedef EngineStateEvent StateEvent;
 
@@ -229,11 +232,14 @@ namespace dmEngine
 /*# engine state event payload
  * Payload for ENGINE_STATE_EVENT. Check data_size >= sizeof(EngineStateEvent)
  * before reading the event. Future versions may append fields.
+ * Read m_Data.m_Initialized only for ENGINE_STATE_INITIALIZED.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineStateEvent
  * @language C
  * @member m_State [type:EngineState] notification being delivered
+ * @member  m_Data.m_Initialized.m_ProjectReady [type:bool] true if a project and its bootstrap collection initialized successfully
+ * @member  m_Data.m_Initialized.m_ConnectionAppMode [type:bool] true if the built-in connection app was started instead of a project
  */
 
 /*# engine window event payload

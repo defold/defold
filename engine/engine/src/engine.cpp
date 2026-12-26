@@ -1949,6 +1949,8 @@ namespace dmEngine
         engine->m_Ready = bootstrap_initialized && !engine->m_ConnectionAppMode;
         {
             dmEngine::StateEvent event = { dmEngine::STATE_INITIALIZED };
+            event.m_Data.m_Initialized.m_ProjectReady = engine->m_Ready;
+            event.m_Data.m_Initialized.m_ConnectionAppMode = engine->m_ConnectionAppMode;
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
         }
 
