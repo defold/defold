@@ -3026,3 +3026,44 @@ liveupdate.no-match.warn = Warn
 liveupdate.no-match.error = Error
 liveupdate.no-match.ignore = Ignore
 property.liveupdate-rule.package = Package
+
+# XcTrace editor script dialog
+
+dialog.xctrace.command = XcTrace…
+dialog.xctrace.title = XcTrace
+dialog.xctrace.description = Debug and Record uses the editor’s Start/Attach command. To record a running game directly, set its service port in Settings and choose Start Recording. Closing this window stops recording.
+dialog.xctrace.settings = Settings…
+dialog.xctrace.settings-title = XcTrace Settings
+dialog.xctrace.summary = Port {port}   •   Delay {delay} ms   •   Duration {duration, select, 0 {until stopped} other {{duration} ms}}
+dialog.xctrace.port = Running game port
+dialog.xctrace.output = Output folder (optional)
+dialog.xctrace.delay = Delay (ms)
+dialog.xctrace.duration = Duration (ms, 0 = until stopped)
+dialog.xctrace.receiver = Message receiver
+dialog.xctrace.messages = Start messages
+dialog.xctrace.messages-description = The engine queues messages when it accepts the recording request. Enter a receiver such as main:/controller#script and comma-separated Lua messages such as reset, start_test.
+dialog.xctrace.energy = Energy consumption
+dialog.xctrace.energy-description = Energy collection requires administrator authorization for powermetrics.
+dialog.xctrace.open = Open in Instruments when finished
+dialog.xctrace.debug = Debug and Record
+dialog.xctrace.start = Start Recording
+dialog.xctrace.stop = Stop Recording
+dialog.xctrace.state.idle = Ready
+dialog.xctrace.state.missing = Cannot find xctrace. Install or select the full Xcode toolchain, then reopen this window.
+dialog.xctrace.state.debugging = Starting the debugger…
+dialog.xctrace.state.scheduled = Waiting for the recording delay…
+dialog.xctrace.state.starting = Starting recording…
+dialog.xctrace.state.recording = Recording…
+dialog.xctrace.state.stopping = Stopping and saving…
+dialog.xctrace.state.complete = Recording saved
+dialog.xctrace.state.cancelled = Recording cancelled
+dialog.xctrace.state.error = Recording failed
+dialog.xctrace.state.unsupported = Native recording is unavailable
+dialog.xctrace.error.settings = Use a port from 1 to 65535, integer times from 0 to 4294967295 ms, and an absolute output folder or an empty field. Start messages require a receiver URL.
+dialog.xctrace.error.debugger = The editor could not start debugging. Check the console and Build Errors. If the debugger is already running, use Start Recording.
+dialog.xctrace.error.target = The editor did not return a local game. Select a local macOS target and try again.
+dialog.xctrace.error.busy = This engine already has a recording scheduled, running, or saving.
+dialog.xctrace.error.unsupported = This engine does not support XcTrace. Use a macOS debug engine with native recording support.
+dialog.xctrace.error.http = The engine returned HTTP {status}.
+dialog.xctrace.error.response = The engine returned an invalid recording status.
+dialog.xctrace.error.replaced = Another recording replaced this capture.
