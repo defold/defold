@@ -25,6 +25,9 @@
     #include "align.h"
     #include "static_assert.h"
     #include "mutex.h"
+    #if defined(__ANDROID__)
+        #include "thread.h"
+    #endif
     #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         // A single thread can use one allocation table and plain counters without locks.
         #define DM_MEMPROFILE_SINGLE_THREADED
@@ -162,12 +165,50 @@ namespace dmMemProfile
 namespace dmMemProfile
 {
 #if defined(DM_MEMORY_SCOPES)
-    DM_MEMORY_THREAD_LOCAL HScope g_CurrentScope;
+#if defined(__ANDROID__)
+    // Android's emulated TLS calls malloc on first access from each thread.
+    // The allocator hooks must be able to read both values without allocating.
+    // The keys survive project reboots and store the values directly.
+    static dmThread::TlsKey GetScopeKey()
+    {
+        static const dmThread::TlsKey key = dmThread::AllocTls();
+        return key;
+    }
+
+    static dmThread::TlsKey GetRecordingKey()
+    {
+        static const dmThread::TlsKey key = dmThread::AllocTls();
+        return key;
+    }
+
+    HScope GetCurrentScope()
+    {
+        return (HScope)(uintptr_t)dmThread::GetTlsValue(GetScopeKey());
+    }
+
+    void SetCurrentScope(HScope scope)
+    {
+        dmThread::SetTlsValue(GetScopeKey(), (void*)(uintptr_t)scope);
+    }
+
+    bool IsRecording()
+    {
+        return dmThread::GetTlsValue(GetRecordingKey()) != 0;
+    }
+
+    void SetRecording(bool recording)
+    {
+        dmThread::SetTlsValue(GetRecordingKey(), (void*)(uintptr_t)recording);
+    }
+
+#else
+    DM_MEMORY_THREAD_LOCAL volatile HScope g_CurrentScope;
 #if defined(DM_PLATFORM_LINUX)
     // Looking up dynamic TLS from inside malloc can itself allocate.
     __thread bool g_Recording __attribute__((tls_model("initial-exec")));
 #else
     DM_MEMORY_THREAD_LOCAL bool g_Recording;
+#endif
 #endif
     const AllocationHooks* g_AllocationHooks;
     int32_atomic_t         g_ScopesEnabled;
@@ -478,7 +519,7 @@ HMemoryScope MemoryScopeGetCurrent(void)
 #if defined(DM_MEMORY_SCOPES)
     if (dmMemProfile::AreScopesEnabled())
     {
-        return dmMemProfile::g_CurrentScope;
+        return dmMemProfile::GetCurrentScope();
     }
 
 #endif
@@ -490,8 +531,8 @@ HMemoryScope MemoryScopeBegin(const char* name)
 #if defined(DM_MEMORY_SCOPES)
     if (dmMemProfile::AreScopesEnabled())
     {
-        HMemoryScope previous = dmMemProfile::g_CurrentScope;
-        dmMemProfile::g_CurrentScope = dmMemProfile::RegisterScope(previous, name);
+        HMemoryScope previous = dmMemProfile::GetCurrentScope();
+        dmMemProfile::SetCurrentScope(dmMemProfile::RegisterScope(previous, name));
         return previous;
     }
 
@@ -506,8 +547,8 @@ HMemoryScope MemoryScopeBeginHandle(HMemoryScope scope)
 #if defined(DM_MEMORY_SCOPES)
     if (dmMemProfile::AreScopesEnabled())
     {
-        HMemoryScope previous = dmMemProfile::g_CurrentScope;
-        dmMemProfile::g_CurrentScope = dmMemProfile::ScopedTag::ValidateHandle(scope);
+        HMemoryScope previous = dmMemProfile::GetCurrentScope();
+        dmMemProfile::SetCurrentScope(dmMemProfile::ScopedTag::ValidateHandle(scope));
         return previous;
     }
 
@@ -521,7 +562,7 @@ void MemoryScopeEnd(HMemoryScope previous)
 {
 #if defined(DM_MEMORY_SCOPES)
     // Tracking can stop between begin and end on a thread that survives a reboot.
-    dmMemProfile::g_CurrentScope = dmMemProfile::ScopedTag::ValidateHandle(previous);
+    dmMemProfile::SetCurrentScope(dmMemProfile::ScopedTag::ValidateHandle(previous));
 #else
     (void)previous;
 #endif
@@ -650,14 +691,14 @@ namespace dmMemProfile
         TrackingLock(uintptr_t address)
         : m_Shard(GetShard(address))
         {
-            g_Recording = true;
+            SetRecording(true);
             m_Shard->Lock();
         }
 
         ~TrackingLock()
         {
             m_Shard->Unlock();
-            g_Recording = false;
+            SetRecording(false);
         }
 
         bool MoveTo(uintptr_t address)
@@ -745,7 +786,7 @@ namespace dmMemProfile
         // change once and keep the live block count stable even when it moves.
         Allocation* old = old_address ? table->Get(old_address) : 0;
         bool new_block = old == 0;
-        HScope scope = old ? old->m_Scope : g_CurrentScope;
+        HScope scope = old ? old->m_Scope : GetCurrentScope();
         size_t old_size = old ? old->m_Size : 0;
         if (old)
         {
@@ -780,7 +821,7 @@ namespace dmMemProfile
 
 static inline bool ShouldTrack()
 {
-    return dmMemProfile::AreScopesEnabled() && !dmMemProfile::g_Recording;
+    return dmMemProfile::AreScopesEnabled() && !dmMemProfile::IsRecording();
 }
 
 static inline size_t AllocationSize(void* ptr, size_t requested)

@@ -92,18 +92,34 @@ namespace dmMemProfile
     void ReleaseHeap(Heap* heap);
 
     // A private heap backed by libc already reports each resize itself.
+#if defined(__ANDROID__)
+    bool IsRecording();
+    void SetRecording(bool recording);
+#else
     extern DM_MEMORY_THREAD_LOCAL bool g_Recording;
+
+    inline bool IsRecording()
+    {
+        return g_Recording;
+    }
+
+    inline void SetRecording(bool recording)
+    {
+        g_Recording = recording;
+    }
+
+#endif
     struct IgnoreAllocations
     {
         bool m_Previous;
-        IgnoreAllocations() : m_Previous(g_Recording)
+        IgnoreAllocations() : m_Previous(IsRecording())
         {
-            g_Recording = true;
+            SetRecording(true);
         }
 
         ~IgnoreAllocations()
         {
-            g_Recording = m_Previous;
+            SetRecording(m_Previous);
         }
 
     };

@@ -44,7 +44,24 @@ namespace dmMemProfile
 
 #if defined(DM_MEMORY_SCOPES)
     extern int32_atomic_t g_ScopesEnabled;
-    extern DM_MEMORY_THREAD_LOCAL HScope g_CurrentScope;
+#if defined(__ANDROID__)
+    HScope GetCurrentScope();
+    void   SetCurrentScope(HScope scope);
+#else
+    // Keep scope writes visible even when the compiler treats malloc as a builtin.
+    extern DM_MEMORY_THREAD_LOCAL volatile HScope g_CurrentScope;
+
+    DM_FORCE_INLINE HScope GetCurrentScope()
+    {
+        return g_CurrentScope;
+    }
+
+    DM_FORCE_INLINE void SetCurrentScope(HScope scope)
+    {
+        g_CurrentScope = scope;
+    }
+
+#endif
 
     DM_FORCE_INLINE bool AreScopesEnabled()
     {
@@ -54,10 +71,8 @@ namespace dmMemProfile
     // Internal guard used by the scope macros. The disabled path skips TLS entirely.
     struct ScopedTag
     {
-        // A compiler builtin such as malloc appears to have no observers of
-        // the tag. Keep the writes visible to the interposed implementation.
-        volatile HScope* m_Current;
-        HScope           m_Previous;
+        HScope m_Previous;
+        bool   m_Active;
 
         // A caller-supplied handle must be valid before it indexes the counters.
         static HScope ValidateHandle(HScope scope);
@@ -67,54 +82,51 @@ namespace dmMemProfile
         static HScope CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first);
 
         DM_FORCE_INLINE ScopedTag(HScope scope)
-        : m_Current(0)
+        : m_Active(AreScopesEnabled())
         {
-            if (AreScopesEnabled())
+            if (m_Active)
             {
-                m_Current = &g_CurrentScope;
-                m_Previous = *m_Current;
-                *m_Current = ValidateHandle(scope);
+                m_Previous = GetCurrentScope();
+                SetCurrentScope(ValidateHandle(scope));
             }
         }
 
         DM_FORCE_INLINE ScopedTag(const char* name)
-        : m_Current(0)
+        : m_Active(AreScopesEnabled())
         {
-            if (AreScopesEnabled())
+            if (m_Active)
             {
-                m_Current = &g_CurrentScope;
-                m_Previous = *m_Current;
-                *m_Current = MemoryScopeRegister(m_Previous, name);
+                m_Previous = GetCurrentScope();
+                SetCurrentScope(MemoryScopeRegister(m_Previous, name));
             }
         }
 
         DM_FORCE_INLINE ScopedTag(const char* name, int32_atomic_t* cache)
-        : m_Current(0)
+        : m_Active(AreScopesEnabled())
         {
-            if (!AreScopesEnabled())
+            if (!m_Active)
             {
                 return;
             }
 
-            m_Current = &g_CurrentScope;
-            m_Previous = *m_Current;
+            m_Previous = GetCurrentScope();
 
             uint32_t pair = dmAtomicLoadAcquire32(cache);
             uint32_t parent = pair >> 16;
             if (parent == (uint32_t)m_Previous + 1 || parent == FIXED_PATH)
             {
-                *m_Current = (HScope)pair;
+                SetCurrentScope((HScope)pair);
                 return;
             }
 
-            *m_Current = CacheLiteral(m_Previous, name, cache, pair == 0);
+            SetCurrentScope(CacheLiteral(m_Previous, name, cache, pair == 0));
         }
 
         DM_FORCE_INLINE ~ScopedTag()
         {
-            if (m_Current)
+            if (m_Active)
             {
-                *m_Current = m_Previous;
+                SetCurrentScope(m_Previous);
             }
         }
 

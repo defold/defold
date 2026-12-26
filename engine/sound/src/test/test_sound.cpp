@@ -3263,8 +3263,9 @@ INSTANTIATE_TEST_CASE_P(dmSoundMixerTest, dmSoundMixerTest, jc_test_values_in(pa
 DM_DECLARE_SOUND_DEVICE(LoopBackDevice, "loopback", DeviceLoopbackOpen, DeviceLoopbackClose, DeviceLoopbackQueue,
                         DeviceLoopbackFreeBufferSlots, 0, DeviceLoopbackDeviceInfo, DeviceLoopbackRestart, DeviceLoopbackStop);
 
-#if defined(DM_MEMORY_SCOPES)
-// Replacing a clip and growing the mixer buffers must leave only the live allocations in each scope.
+#if defined(DM_MEMORY_SCOPES) && !defined(DM_TEST_SOUND_USE_OPENAL)
+// Only the software mixer owns these buffers. Replacing a clip and growing the buffers
+// must leave only the live allocations in each scope.
 TEST(SoundSdk, MixerMemory)
 {
     dmMemProfile::Initialize();

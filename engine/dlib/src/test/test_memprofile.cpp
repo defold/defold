@@ -207,7 +207,7 @@ TEST(dmMemProfile, ReverseHashOwnership)
         DM_MEMORY_SCOPE("HashCaller");
         dmHashEnableReverseHash(true);
         dmHashString32("memory_test_reverse_32");
-        EXPECT_EQ(caller, g_CurrentScope);
+        EXPECT_EQ(caller, MemoryScopeGetCurrent());
     }
     {
         DM_MEMORY_SCOPE("OtherHashCaller");
@@ -218,7 +218,7 @@ TEST(dmMemProfile, ReverseHashOwnership)
         dmHashClone64(&clone, &state, true);
         dmHashFinal64(&state);
         dmHashFinal64(&clone);
-        EXPECT_EQ(other, g_CurrentScope);
+        EXPECT_EQ(other, MemoryScopeGetCurrent());
     }
     uint32_t after_count = GetScopeStats(after);
     dmHashEnableReverseHash(enabled);
@@ -231,7 +231,7 @@ TEST(dmMemProfile, ReverseHashOwnership)
 static dmMemProfile::HScope NestedTextureScope()
 {
     DM_MEMORY_SCOPE("Textures");
-    return dmMemProfile::g_CurrentScope;
+    return MemoryScopeGetCurrent();
 }
 
 // A static call site must follow its current parent, and dynamic names must survive buffer reuse.
@@ -243,12 +243,12 @@ TEST(dmMemProfile, ScopeRegistration)
     HScope textures;
     {
         DM_MEMORY_SCOPE_DYN(name);
-        ASSERT_EQ(graphics, g_CurrentScope);
+        ASSERT_EQ(graphics, MemoryScopeGetCurrent());
         memcpy(name, "Models", sizeof("Models"));
         textures = NestedTextureScope();
-        ASSERT_EQ(graphics, g_CurrentScope);
+        ASSERT_EQ(graphics, MemoryScopeGetCurrent());
     }
-    ASSERT_EQ(0U, g_CurrentScope);
+    ASSERT_EQ(0U, MemoryScopeGetCurrent());
     ASSERT_STREQ("Graphics/Textures", GetScopeName(textures));
     {
         DM_MEMORY_SCOPE_DYN(name);
@@ -259,9 +259,9 @@ TEST(dmMemProfile, ScopeRegistration)
             DM_MEMORY_SCOPE_DYN(graphics);
             ASSERT_EQ(textures, NestedTextureScope());
         }
-        ASSERT_EQ(RegisterScope(0, name), g_CurrentScope);
+        ASSERT_EQ(RegisterScope(0, name), MemoryScopeGetCurrent());
     }
-    ASSERT_EQ(0U, g_CurrentScope);
+    ASSERT_EQ(0U, MemoryScopeGetCurrent());
 }
 
 static HMemoryScope GetUploadScope()
