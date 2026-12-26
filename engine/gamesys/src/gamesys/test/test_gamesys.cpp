@@ -2264,6 +2264,39 @@ TEST_F(CollectionProxyComponentTest, ReleaseDynamicResourceFromAnotherCollection
     ASSERT_TRUE(proxy_unloaded);
 }
 
+// Verifies that scripts can reverse hash the proxy_loaded and proxy_unloaded message ids.
+// Regression for #13128, where the ids were hashed before reverse hashing was enabled.
+TEST_F(CollectionProxyComponentTest, ProxyMessageIdsHaveReverseHashNames)
+{
+    lua_State* L = dmScript::GetLuaState(m_ScriptContext);
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/collection_proxy/message_names.goc", dmHashString64("/go"), 0,
+                                       Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+
+    bool proxy_unloaded = false;
+    for (uint32_t i = 0; i < 64 && !proxy_unloaded; ++i)
+    {
+        UpdateAndPostUpdateCollection(m_Collection, &m_UpdateContext, m_Register);
+
+        lua_getglobal(L, "issue_13128_proxy_unloaded_name");
+        proxy_unloaded = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+    }
+
+    ASSERT_TRUE(proxy_unloaded);
+
+    lua_getglobal(L, "issue_13128_proxy_loaded_name");
+    ASSERT_STREQ("hash: [proxy_loaded]", lua_tostring(L, -1));
+    lua_pop(L, 1);
+
+    lua_getglobal(L, "issue_13128_proxy_unloaded_name");
+    ASSERT_STREQ("hash: [proxy_unloaded]", lua_tostring(L, -1));
+    lua_pop(L, 1);
+
+    dmGameObject::Delete(m_Collection, go, true);
+    UpdateAndPostUpdateCollection(m_Collection, &m_UpdateContext, m_Register);
+}
+
 // Wait for the load callbacks and legacy message without assuming worker progress per update.
 TEST_F(CollectionProxyComponentTest, CollectionProxyScriptLoadApi)
 {
