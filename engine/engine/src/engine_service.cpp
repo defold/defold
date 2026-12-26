@@ -1206,6 +1206,14 @@ namespace dmEngineService
         {
             OnEngineDelete(service);
         }
+        else if (event->m_State == dmEngine::STATE_RENDER_BEGIN)
+        {
+            BeginFrame(service);
+        }
+        else if (event->m_State == dmEngine::STATE_RENDER_END)
+        {
+            EndFrame(service);
+        }
     }
 
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)

@@ -48,16 +48,22 @@
 #define ENGINE_STATE_EVENT ((dmhash_t)0xd92614b3c5b3e228ULL) // DM_HASH: dmHashString64("_dm_event_engine_state")
 
 /*# engine state notification kind
- * Identifies the initialization or deletion notification in EngineStateEvent.
+ * Identifies a lifecycle or rendering notification in EngineStateEvent.
+ * Each render begin has a matching render end, even if a resize prevents
+ * presentation. Steps that skip rendering send neither notification.
  * @enum
  * @name EngineState
  * @member ENGINE_STATE_INITIALIZED Successful engine initialization has completed.
  * @member ENGINE_STATE_DELETE_BEGIN Engine deletion begins, before collections and systems are torn down. Also delivered after initialization failure if AppInitialize succeeded.
+ * @member ENGINE_STATE_RENDER_BEGIN The engine is about to prepare rendering, before extension PreRender callbacks.
+ * @member ENGINE_STATE_RENDER_END The engine finished rendering the frame, after calling Flip if a graphics frame was opened. GPU work may still be in flight.
  */
 typedef enum EngineState
 {
-    ENGINE_STATE_INITIALIZED          = 4,
-    ENGINE_STATE_DELETE_BEGIN         = 5,
+    ENGINE_STATE_INITIALIZED  = 4,
+    ENGINE_STATE_DELETE_BEGIN = 5,
+    ENGINE_STATE_RENDER_BEGIN = 6,
+    ENGINE_STATE_RENDER_END   = 7,
 } EngineState;
 
 /*# engine window notification

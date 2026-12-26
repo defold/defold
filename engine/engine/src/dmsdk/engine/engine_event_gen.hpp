@@ -92,16 +92,22 @@ namespace dmEngine
     static const dmhash_t EVENT_INPUT_ACTIONS = ENGINE_EVENT_INPUT_ACTIONS;
 
     /*# engine state notification kind
-     * Identifies the initialization or deletion notification in StateEvent.
+     * Identifies a lifecycle or rendering notification in StateEvent.
+     * Each render begin has a matching render end, even if a resize prevents
+     * presentation. Steps that skip rendering send neither notification.
      * @enum
      * @name State
      * @language C++
      * @member  STATE_INITIALIZED Successful engine initialization has completed.
      * @member  STATE_DELETE_BEGIN Engine deletion begins, before collections and systems are torn down. Also delivered after initialization failure if AppInitialize succeeded.
+     * @member  STATE_RENDER_BEGIN The engine is about to prepare rendering, before extension PreRender callbacks.
+     * @member  STATE_RENDER_END The engine finished rendering the frame, after calling Flip if a graphics frame was opened. GPU work may still be in flight.
      */
     typedef ::EngineState State;
     static const State STATE_INITIALIZED = ::ENGINE_STATE_INITIALIZED;
     static const State STATE_DELETE_BEGIN = ::ENGINE_STATE_DELETE_BEGIN;
+    static const State STATE_RENDER_BEGIN = ::ENGINE_STATE_RENDER_BEGIN;
+    static const State STATE_RENDER_END = ::ENGINE_STATE_RENDER_END;
 
     /*# window notification kind
      * Identifies the active payload in WindowEvent.
@@ -187,12 +193,16 @@ namespace dmEngine
  */
 
 /*# engine state notification kind
- * Identifies the initialization or deletion notification in EngineStateEvent.
+ * Identifies a lifecycle or rendering notification in EngineStateEvent.
+ * Each render begin has a matching render end, even if a resize prevents
+ * presentation. Steps that skip rendering send neither notification.
  * @enum
  * @name EngineState
  * @language C
  * @member  ENGINE_STATE_INITIALIZED Successful engine initialization has completed.
  * @member  ENGINE_STATE_DELETE_BEGIN Engine deletion begins, before collections and systems are torn down. Also delivered after initialization failure if AppInitialize succeeded.
+ * @member  ENGINE_STATE_RENDER_BEGIN The engine is about to prepare rendering, before extension PreRender callbacks.
+ * @member  ENGINE_STATE_RENDER_END The engine finished rendering the frame, after calling Flip if a graphics frame was opened. GPU work may still be in flight.
  */
 
 /*# engine window notification

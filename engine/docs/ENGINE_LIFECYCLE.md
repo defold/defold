@@ -90,4 +90,6 @@ A normal frame polls input, processes jobs and resource reloads, updates scripts
 
 The engine service handles HTTP requests during extension `Update`. When the running engine skips all extension updates in a loop iteration, it broadcasts `EVENT_UPDATE_SKIPPED` once so the service remains responsive.
 
+For each step that enters rendering, the engine broadcasts `STATE_RENDER_BEGIN` before `BeginRender()` and `STATE_RENDER_END` after `PresentFrame()`. The pair surrounds the extension `PreRender` and `PostRender` callbacks. A resize can prevent a frame from being presented, but the engine still sends the matching end notification. Steps that skip rendering send neither notification.
+
 See `StepFrame` and `StepFrames` in [engine.cpp](../engine/src/engine.cpp) for the full order, including service updates and the frame flip.

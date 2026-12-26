@@ -550,12 +550,15 @@ namespace dmEngine
         DataStoreSchedulerSync(engine->m_DataStore);
     }
 
+    static void BroadcastStateEvent(HEngine engine, State state)
+    {
+        StateEvent event = { state };
+        dmExtension::BroadcastEvent(engine->m_ContextRegistry, EVENT_STATE, &event, sizeof(event));
+    }
+
     void Delete(HEngine engine)
     {
-        {
-            dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
-            dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
-        }
+        BroadcastStateEvent(engine, STATE_DELETE_BEGIN);
 
         // Let producers stop first, then finish callbacks before deleting their data.
         dmRender::DrainGraphicsService(engine->m_RenderContext);
@@ -2186,8 +2189,7 @@ bail:
                 if (!dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED) && do_render)
                 {
                     frame_rendered = true;
-                    if (engine->m_EngineService)
-                        dmEngineService::BeginFrame(engine->m_EngineService);
+                    BroadcastStateEvent(engine, STATE_RENDER_BEGIN);
 
                     dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
@@ -2276,11 +2278,7 @@ bail:
             {
                 // A resize can invalidate the surface before or after BeginFrame.
                 dmGameSystem::PresentFrame(engine->m_GameSystem, frame_begun);
-            }
-
-            if (engine->m_EngineService && frame_rendered)
-            {
-                dmEngineService::EndFrame(engine->m_EngineService);
+                BroadcastStateEvent(engine, STATE_RENDER_END);
             }
         }
         dmProfiler::EndFrame(profile);

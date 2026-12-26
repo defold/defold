@@ -665,6 +665,8 @@ TEST(dmExtension, BuiltinEventHashes)
     DM_STATIC_ASSERT(ENGINE_EVENT_INPUT_ACTIONS == dmEngine::EVENT_INPUT_ACTIONS, Engine_Event_INPUT_ACTIONS_Mismatch);
     DM_STATIC_ASSERT(ENGINE_STATE_INITIALIZED == dmEngine::STATE_INITIALIZED, Engine_State_INITIALIZED_Mismatch);
     DM_STATIC_ASSERT(ENGINE_STATE_DELETE_BEGIN == dmEngine::STATE_DELETE_BEGIN, Engine_State_DELETE_Mismatch);
+    DM_STATIC_ASSERT(ENGINE_STATE_RENDER_BEGIN == dmEngine::STATE_RENDER_BEGIN, Engine_State_RENDER_BEGIN_Mismatch);
+    DM_STATIC_ASSERT(ENGINE_STATE_RENDER_END == dmEngine::STATE_RENDER_END, Engine_State_RENDER_END_Mismatch);
     DM_STATIC_ASSERT(ENGINE_WINDOW_EVENT_RESIZED == dmEngine::WINDOW_EVENT_RESIZED, Engine_Window_RESIZED_Mismatch);
     DM_STATIC_ASSERT(ENGINE_WINDOW_EVENT_MINIMIZED == dmEngine::WINDOW_EVENT_MINIMIZED, Engine_Window_MINIMIZED_Mismatch);
     DM_STATIC_ASSERT(ENGINE_WINDOW_EVENT_RESTORED == dmEngine::WINDOW_EVENT_RESTORED, Engine_Window_RESTORED_Mismatch);
@@ -739,6 +741,25 @@ TEST(dmExtension, ExtendedStateEvent)
     FinalizeEventTest(&context);
 }
 
+// Both SDKs receive render states without turning them into deprecated lifecycle notifications.
+TEST(dmExtension, RenderStateEvents)
+{
+    EventTestContext context;
+    InitializeEventTest(&context);
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&context.m_AppParams));
+    int legacy_count = g_TestEventCount;
+    const dmEngine::State states[] = { dmEngine::STATE_RENDER_BEGIN, dmEngine::STATE_RENDER_END };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(states); ++i)
+    {
+        BroadcastStateEvent(context.m_Registry, states[i]);
+        EXPECT_EQ(states[i], g_EventTest.m_State);
+        EXPECT_EQ(states[i], g_TypeCEventState);
+    }
+
+    EXPECT_EQ(legacy_count, g_TestEventCount);
+    FinalizeEventTest(&context);
+}
+
 // Unknown states and payloads without a complete state never become deprecated lifecycle notifications.
 TEST(dmExtension, StateEventLegacyValidation)
 {
@@ -746,7 +767,7 @@ TEST(dmExtension, StateEventLegacyValidation)
     InitializeEventTest(&context);
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&context.m_AppParams));
     int legacy_count = g_TestEventCount;
-    dmEngine::StateEvent event = { (dmEngine::State)7 };
+    dmEngine::StateEvent event = { (dmEngine::State)1 };
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &event, sizeof(event));
     event.m_State = (dmEngine::State)0;
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &event, sizeof(event));

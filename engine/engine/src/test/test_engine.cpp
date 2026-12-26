@@ -135,6 +135,12 @@ struct EngineEventObservations
     uint32_t          m_Resized;
     uint32_t          m_Width;
     uint32_t          m_Height;
+    uint32_t          m_RenderBegin;
+    uint32_t          m_RenderEnd;
+    uint32_t          m_PreRender;
+    uint32_t          m_PostRender;
+    uint32_t          m_FlipsAtRenderEnd;
+    bool              m_ResizeInPreRender;
     bool              m_InitSucceeded;
     bool              m_InitializedContexts;
     bool              m_ReadyAtInitialization;
@@ -193,6 +199,17 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
             dmhash_t collection_path;
             g_EngineEvents.m_CollectionAliveAtDelete = g_EngineEvents.m_Engine->m_MainCollectionResource &&
                                                        ResourceGetPath(params->m_ResourceFactory, g_EngineEvents.m_Engine->m_MainCollectionResource, &collection_path) == RESOURCE_RESULT_OK;
+        }
+        else if (event->m_State == dmEngine::STATE_RENDER_BEGIN)
+        {
+            EXPECT_EQ(g_EngineEvents.m_RenderEnd, g_EngineEvents.m_RenderBegin);
+            ++g_EngineEvents.m_RenderBegin;
+        }
+        else if (event->m_State == dmEngine::STATE_RENDER_END)
+        {
+            ++g_EngineEvents.m_RenderEnd;
+            EXPECT_EQ(g_EngineEvents.m_RenderBegin, g_EngineEvents.m_RenderEnd);
+            g_EngineEvents.m_FlipsAtRenderEnd = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
         }
     }
     else if (event_id == dmEngine::EVENT_WINDOW)
@@ -273,6 +290,32 @@ static dmExtension::Result EngineEventAppFinalize(dmExtension::AppParams* params
     return dmExtension::RESULT_OK;
 }
 
+static dmExtension::Result EngineEventPreRender(dmExtension::Params*)
+{
+    if (g_ObserveEngineEvents)
+    {
+        EXPECT_EQ(g_EngineEvents.m_RenderEnd + 1, g_EngineEvents.m_RenderBegin);
+        ++g_EngineEvents.m_PreRender;
+        if (g_EngineEvents.m_ResizeInPreRender)
+        {
+            dmPlatform::SetWindowSize(g_EngineEvents.m_Engine->m_Window, 0, 0);
+        }
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+static dmExtension::Result EngineEventPostRender(dmExtension::Params*)
+{
+    if (g_ObserveEngineEvents)
+    {
+        EXPECT_EQ(g_EngineEvents.m_RenderEnd + 1, g_EngineEvents.m_RenderBegin);
+        ++g_EngineEvents.m_PostRender;
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
 static dmExtension::Result RegisterDeltaTimeTest(dmExtension::HExtension extension)
 {
     dmExtension::SetAppFinalizeFn(extension, EngineEventAppFinalize);
@@ -280,6 +323,8 @@ static dmExtension::Result RegisterDeltaTimeTest(dmExtension::HExtension extensi
     dmExtension::SetUpdateFn(extension, DeltaTimeTestUpdate);
     dmExtension::SetFinalizeFn(extension, DeltaTimeTestFinalize);
     dmExtension::SetEventFn(extension, EngineEvent);
+    dmExtension::SetPreRenderFn(extension, EngineEventPreRender);
+    dmExtension::SetPostRenderFn(extension, EngineEventPostRender);
     return dmExtension::RESULT_OK;
 }
 
@@ -3669,6 +3714,46 @@ TEST_F(EngineTest, ExtensionDeltaTime)
         ASSERT_EQ(engine_stats[i].m_FrameCount, extension_stats[i].m_FrameCount);
         ASSERT_EQ(engine_stats[i].m_TotalTime, extension_stats[i].m_TotalTime);
     }
+}
+
+// Render states bracket extension callbacks and presentation, even if a resize cancels the flip.
+TEST_F(EngineTest, RenderStateEvents)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New();
+    char project_path[512];
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc") };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+
+    uint32_t flips = dmGraphics::TestGetFlipCount(engine->m_GraphicsContext);
+    memset(&g_EngineEvents, 0, sizeof(g_EngineEvents));
+    g_EngineEvents.m_Engine = engine;
+    g_ObserveEngineEvents = true;
+    dmEngine::StepFrames(engine, m_DT, 0);
+    dmEngine::SetRenderEnabled(false);
+    dmEngine::StepFrames(engine, m_DT, 1);
+    dmEngine::SetRenderEnabled(true);
+    EXPECT_EQ(0u, g_EngineEvents.m_RenderBegin);
+    EXPECT_EQ(0u, g_EngineEvents.m_RenderEnd);
+
+    dmEngine::StepFrames(engine, m_DT, 2);
+    EXPECT_EQ(2u, g_EngineEvents.m_RenderBegin);
+    EXPECT_EQ(2u, g_EngineEvents.m_PreRender);
+    EXPECT_EQ(2u, g_EngineEvents.m_PostRender);
+    EXPECT_EQ(2u, g_EngineEvents.m_RenderEnd);
+    EXPECT_EQ(flips + 2, g_EngineEvents.m_FlipsAtRenderEnd);
+
+    g_EngineEvents.m_ResizeInPreRender = true;
+    dmEngine::StepFrames(engine, m_DT, 1);
+    EXPECT_EQ(3u, g_EngineEvents.m_RenderBegin);
+    EXPECT_EQ(3u, g_EngineEvents.m_PreRender);
+    EXPECT_EQ(2u, g_EngineEvents.m_PostRender);
+    EXPECT_EQ(3u, g_EngineEvents.m_RenderEnd);
+    EXPECT_EQ(flips + 2, g_EngineEvents.m_FlipsAtRenderEnd);
+
+    g_ObserveEngineEvents = false;
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
 }
 
 // Notify extensions once per iteration without updates, even when several steps were skipped.
