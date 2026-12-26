@@ -1892,10 +1892,11 @@ FontRendererResult FontcGenerateTexture(HFontRenderer renderer,
     {
         TextGlyph& text_glyph = glyphs[i];
 
-        if (dmUtf8::IsWhiteSpace(text_glyph.m_Codepoint) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
+        if (!TextLayoutIsDrawable(text_glyph))
         {
             continue;
         }
+
         GetOrCreateGlyph(renderer, text_glyph.m_Font, text_glyph.m_GlyphIndex, &texture_update);
     }
     TextLayoutRelease(layout);
@@ -2624,15 +2625,17 @@ FontRendererResult FontcGetVertices(HFontRenderer renderer,
         for (uint32_t glyph_index = 0; glyph_index < glyph_count; ++glyph_index)
         {
             const TextGlyph& text_glyph = glyphs[glyph_index];
-            if (dmUtf8::IsWhiteSpace(text_glyph.m_Codepoint) || (text_glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT))
+            if (!TextLayoutIsDrawable(text_glyph))
             {
                 continue;
             }
+
             CachedGlyph* cached = FindGlyph(renderer, text_glyph.m_Font, text_glyph.m_GlyphIndex);
             if (!cached)
             {
                 continue;
             }
+
             for (uint32_t vertex_index = 0; vertex_index < 6; ++vertex_index)
             {
                 const FontGlyphVertex& source = face_vertices[quad_index * 6 + source_order[vertex_index]];

@@ -129,11 +129,11 @@ static TestGlyphBank* CreateGlyphBank(uint32_t max_ascent, uint32_t max_descent,
     for (uint32_t i = 0; i < glyph_count; ++i)
     {
         bank->m_Glyphs[i].m_Codepoint = i;
-        bank->m_Glyphs[i].m_Width = 1;
+        bank->m_Glyphs[i].m_Width = i == ' ' ? 0 : 1;
         bank->m_Glyphs[i].m_LeftBearing = 1;
         bank->m_Glyphs[i].m_Advance = 2;
-        bank->m_Glyphs[i].m_Ascent = 2;
-        bank->m_Glyphs[i].m_Descent = 1;
+        bank->m_Glyphs[i].m_Ascent = i == ' ' ? 0 : 2;
+        bank->m_Glyphs[i].m_Descent = i == ' ' ? 0 : 1;
     }
 
     bank->m_Provider.m_Context = bank;
@@ -252,6 +252,7 @@ protected:
         font_map_params.m_CacheHeight = 128;
         font_map_params.m_CacheCellWidth = 8;
         font_map_params.m_CacheCellHeight = 8;
+        font_map_params.m_CacheCellMaxAscent = 2;
         font_map_params.m_MaxAscent = 2;
         font_map_params.m_MaxDescent = 1;
         font_map_params.m_OutlineWidth = 4.0f;
@@ -4861,6 +4862,120 @@ TEST_F(dmRenderTest, MarkupBitmapShadowDoesNotRevealUntaggedOutline)
     MarkupDestroy(markup);
 }
 
+// Verifies visible whitespace bitmaps emit nonzero quads while blank whitespace only advances, guarding against #13794.
+TEST_F(dmRenderTest, DrawTextRendersVisibleWhitespace)
+{
+    dmGraphics::ShaderDescBuilder shader_desc;
+    shader_desc.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shader_desc.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, shader_desc.Get(), 0, 0);
+    dmRender::HMaterial old_material = dmRender::GetFontMapMaterial(m_SystemFontMap);
+    dmRender::HMaterial material = dmRender::NewMaterial(m_Context, program);
+    dmRender::SetMaterialTags(material, 0, 0);
+    dmRender::SetFontMapMaterial(m_SystemFontMap, material);
+
+    static const uint8_t space_pixels[] = { 0xff, 0xff, 0xff };
+    m_GlyphBank->m_Provider.m_GlyphChannels = 1;
+
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Data = 0;
+    space.m_DataSize = 0;
+    space.m_Width = 0.0f;
+    space.m_LeftBearing = 0.0f;
+    space.m_Advance = 2.0f;
+    space.m_Ascent = 0.0f;
+    space.m_Descent = 0.0f;
+
+    dmRender::DrawTextParams params;
+    params.m_Text = "A A";
+
+    TextLayoutSettings settings = {};
+    settings.m_Leading = 1.0f;
+    dmRender::TextMetrics blank_metrics = {};
+    GetTextMetrics(m_SystemFontMap, params.m_Text, &settings, &blank_metrics);
+    ASSERT_EQ(6.0f, blank_metrics.m_Width);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> blank_vertices;
+    const uint32_t blank_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, blank_vertices, 0, 0);
+    ASSERT_EQ(12u, blank_count);
+
+    space.m_Data = space_pixels;
+    space.m_DataSize = sizeof(space_pixels);
+    space.m_Width = 1.0f;
+    space.m_Ascent = 2.0f;
+    space.m_Descent = 1.0f;
+
+    dmRender::TextMetrics visible_metrics = {};
+    GetTextMetrics(m_SystemFontMap, params.m_Text, &settings, &visible_metrics);
+    ASSERT_EQ(blank_metrics.m_Width, visible_metrics.m_Width);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> visible_vertices;
+    const uint32_t visible_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, visible_vertices, 0, 0);
+    ASSERT_EQ(18u, visible_count);
+
+    const dmRender::FontDefaultVertex* vertices = (const dmRender::FontDefaultVertex*)m_Context->m_TextContext.m_ClientBuffer;
+    float min_x = vertices[6].m_Position[0];
+    float max_x = min_x;
+    float min_y = vertices[6].m_Position[1];
+    float max_y = min_y;
+    float max_u = 0.0f;
+    float max_v = 0.0f;
+    for (uint32_t i = 7; i < 12; ++i)
+    {
+        min_x = dmMath::Min(min_x, vertices[i].m_Position[0]);
+        max_x = dmMath::Max(max_x, vertices[i].m_Position[0]);
+        min_y = dmMath::Min(min_y, vertices[i].m_Position[1]);
+        max_y = dmMath::Max(max_y, vertices[i].m_Position[1]);
+        max_u = dmMath::Max(max_u, vertices[i].m_UV[0]);
+        max_v = dmMath::Max(max_v, vertices[i].m_UV[1]);
+    }
+
+    ASSERT_GT(max_x - min_x, 0.0f);
+    ASSERT_GT(max_y - min_y, 0.0f);
+    ASSERT_GT(max_u, 0.0f);
+    ASSERT_GT(max_v, 0.0f);
+
+    TextLayoutSettings wrapped_settings = {};
+    wrapped_settings.m_Size = 1.0f;
+    wrapped_settings.m_Width = 2.0f;
+    wrapped_settings.m_Leading = 1.0f;
+    wrapped_settings.m_LineBreak = true;
+    HTextLayout wrapped_layout = CreateTextLayout(m_SystemFontMap, params.m_Text, wrapped_settings);
+    dmRender::DrawTextParams wrapped_params = params;
+    wrapped_params.m_Width = wrapped_settings.m_Width;
+    wrapped_params.m_LineBreak = true;
+    wrapped_params.m_TextLayout = wrapped_layout;
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> wrapped_vertices;
+    const uint32_t wrapped_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, wrapped_params, wrapped_vertices, 0, 0);
+    ASSERT_EQ(12u, wrapped_count);
+    ASSERT_EQ(2u, TextLayoutGetLineCount(wrapped_layout));
+    const TextLine* wrapped_lines = TextLayoutGetLines(wrapped_layout);
+    const TextGlyph* wrapped_glyphs = TextLayoutGetGlyphs(wrapped_layout);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(1u, wrapped_lines[i].m_Length);
+        EXPECT_EQ((uint32_t)'A', wrapped_glyphs[wrapped_lines[i].m_Index].m_Codepoint);
+    }
+
+    EXPECT_NE(0, wrapped_glyphs[1].m_Flags & TEXT_GLYPH_FLAG_NOT_DRAWABLE);
+    TextLayoutRelease(wrapped_layout);
+
+    // A missing whitespace glyph must not render the legacy fallback character.
+    m_GlyphBank->m_Glyphs[' '].m_Codepoint = '!';
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmArray<uint8_t> missing_vertices;
+    const uint32_t missing_count = QueueTextAndCopyVertices(m_Context, m_SystemFontMap, params, missing_vertices, 0, 0);
+    ASSERT_EQ(12u, missing_count);
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    dmRender::SetFontMapMaterial(m_SystemFontMap, old_material);
+    dmRender::DeleteMaterial(m_Context, material);
+    dmGraphics::DeleteProgram(m_GraphicsContext, program);
+}
+
 TEST_F(dmRenderTest, DrawTextPreservesNodeShadowAlpha)
 {
     const float old_shadow_alpha = m_SystemFontMap->m_ShadowAlpha;
@@ -5383,6 +5498,75 @@ protected:
         FontDestroy(font);
     }
 };
+
+// Verifies visible whitespace vector outlines emit quads while blank whitespace only advances, guarding against #13794.
+TEST_F(VectorFontTest, DrawTextRendersVisibleVectorWhitespace)
+{
+    static const float curve[] = { 0, 0, .5f, 1, 1, 0, 0, 0 };
+    dmRender::FontDefaultVertex vertices[18];
+
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Width = 0.0f;
+    space.m_Ascent = 0.0f;
+    space.m_Descent = 0.0f;
+    ASSERT_EQ(12u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+
+    space.m_VectorData = (const uint8_t*)curve;
+    space.m_VectorDataSize = sizeof(curve);
+    space.m_OutlineWidth = 1.0f;
+    space.m_OutlineAscent = 2.0f;
+    space.m_OutlineDescent = 1.0f;
+    ASSERT_EQ(18u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+
+    float min_x = vertices[6].m_Position[0];
+    float max_x = vertices[6].m_Position[0];
+    float min_y = vertices[6].m_Position[1];
+    float max_y = vertices[6].m_Position[1];
+    float center_x[3] = {};
+    for (uint32_t quad = 0; quad < 3; ++quad)
+    {
+        for (uint32_t vertex = 0; vertex < 6; ++vertex)
+        {
+            const dmRender::FontDefaultVertex& v = vertices[quad * 6 + vertex];
+            center_x[quad] += v.m_Position[0] / 6.0f;
+            if (quad != 1)
+            {
+                continue;
+            }
+
+            EXPECT_EQ(1.0f, v.m_VectorTexcoord[2]);
+            min_x = dmMath::Min(min_x, v.m_Position[0]);
+            max_x = dmMath::Max(max_x, v.m_Position[0]);
+            min_y = dmMath::Min(min_y, v.m_Position[1]);
+            max_y = dmMath::Max(max_y, v.m_Position[1]);
+        }
+    }
+
+    EXPECT_GT(max_x, min_x);
+    EXPECT_GT(max_y, min_y);
+    EXPECT_LT(center_x[0], center_x[1]);
+    EXPECT_LT(center_x[1], center_x[2]);
+}
+
+// Verifies positive-metric whitespace with no vector curves neither budgets nor emits an empty quad, guarding against #13794.
+TEST_F(VectorFontTest, DrawTextSkipsEmptyVectorWhitespace)
+{
+    dmRender::FontDefaultVertex vertices[18];
+    FontGlyphBankGlyph& space = m_GlyphBank->m_Glyphs[' '];
+    space.m_Width = 1.0f;
+    space.m_Ascent = 2.0f;
+    space.m_Descent = 1.0f;
+
+    ASSERT_EQ(12u, Render("A A", false, vertices, 12));
+    EXPECT_EQ(1.0f, vertices[0].m_VectorTexcoord[2]);
+    EXPECT_EQ(1.0f, vertices[6].m_VectorTexcoord[2]);
+    EXPECT_GT(vertices[6].m_Position[0], vertices[0].m_Position[0]);
+
+    ASSERT_EQ(12u, Render("A A", false, vertices, DM_ARRAY_SIZE(vertices)));
+    EXPECT_EQ(1.0f, vertices[0].m_VectorTexcoord[2]);
+    EXPECT_EQ(1.0f, vertices[6].m_VectorTexcoord[2]);
+    EXPECT_GT(vertices[6].m_Position[0], vertices[0].m_Position[0]);
+}
 
 // The configured band count must reach both the lookup tables and every glyph vertex.
 TEST_F(VectorFontTest, BandCountMatchesCacheAndVertices)

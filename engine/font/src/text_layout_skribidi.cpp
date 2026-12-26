@@ -974,6 +974,17 @@ static bool LayoutText(LayoutContext* ctx,
                 glyph.m_Flags           = object_run ? TEXT_GLYPH_FLAG_OBJECT : 0;
                 glyph.m_MarkupSpanIndex = resolved_span_indices.Empty() ? MARKUP_INVALID_INDEX : resolved_span_indices[codepoint_index];
 
+                if (!object_run && dmUtf8::IsWhiteSpace(cp))
+                {
+                    const bool     consumed_by_wrap = settings->m_LineBreak && codepoint_index >= content_end;
+                    const uint32_t source_glyph_index = FontGetGlyphIndex(glyph.m_Font, cp);
+                    if (consumed_by_wrap || glyph.m_GlyphIndex == 0 || source_glyph_index != glyph.m_GlyphIndex ||
+                        glyph.m_Width <= 0.0f || glyph.m_Height <= 0.0f)
+                    {
+                        glyph.m_Flags |= TEXT_GLYPH_FLAG_NOT_DRAWABLE;
+                    }
+                }
+
                 if (glyph.m_MarkupSpanIndex != MARKUP_INVALID_INDEX)
                 {
                     glyph.m_StyleIndex = layout->m_ResolvedSpans[glyph.m_MarkupSpanIndex].m_StyleIndex;

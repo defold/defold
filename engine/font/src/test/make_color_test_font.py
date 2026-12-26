@@ -107,7 +107,8 @@ def make_font(path):
     tables[b"glyf"] = b"".join(outlines)
     tables[b"loca"] = pack(f">{count + 1}I", *offsets)
     tables[b"hmtx"] = pack(">Hh", 1000, 0) * count
-    tables[b"cmap"] = pack(">HHHHI", 0, 1, 3, 10, 12) + pack(">HHIIIIII", 12, 0, 28, 0, 1, 65, 80, 1)
+    # U+0020 reuses glyph 1 so whitespace tests can use an inked space without moving A-P.
+    tables[b"cmap"] = pack(">HHHHI", 0, 1, 3, 10, 12) + pack(">HHIIIIIIIII", 12, 0, 40, 0, 2, 32, 32, 1, 65, 80, 1)
     tables[b"CPAL"] = pack(">HHHHIH", 0, 4, 1, 4, 14, 0) + bytes([0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255, 8, 8, 8, 255])
     source, backdrop = glyph(0, solid(1, 8192)), glyph(0, solid(0))
     paints = [glyph(0, gradient(0, 1)), glyph(0, solid(1)), glyph(2, solid(1)), composite(source, backdrop),

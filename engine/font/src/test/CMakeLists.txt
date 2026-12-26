@@ -218,7 +218,7 @@ if(FONT_RENDERER_IS_DESKTOP)
       INSTALL_RPATH "$<TARGET_FILE_DIR:fontc_shared>")
   endif()
   defold_target_link_socket(test_fontc_markup_api "${TARGET_PLATFORM}" PRIVATE)
-  defold_register_test_target(test_fontc_markup_api ON "${CMAKE_CURRENT_BINARY_DIR}/../.." RUN_GROUP font)
+  defold_register_test_target(test_fontc_markup_api ON "${FONT_ROOT}" RUN_GROUP font)
 endif()
 
 defold_add_executable(benchmark_text_layout EXCLUDE_FROM_ALL

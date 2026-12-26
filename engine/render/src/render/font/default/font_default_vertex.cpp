@@ -39,7 +39,6 @@
 namespace dmRender
 {
 
-static const uint32_t FALLBACK_CODEPOINT = 126U; // '~'
 static const dmhash_t FONT_EFFECTS_HASH = dmHashString64("font_effects");
 typedef FontDefaultVertex GlyphVertex;
 
@@ -298,6 +297,23 @@ static void ApplyVectorSpatialGradient(const FontLayoutVertexConfig& config, con
     }
 }
 
+struct VectorGlyphMetricsContext
+{
+    HFontMap m_FontMap;
+    bool     m_ColorEnabled;
+};
+
+static bool ResolveVectorGlyphMetrics(void* context, const TextGlyph& text_glyph, FontLayoutCachedGlyph* output)
+{
+    VectorGlyphMetricsContext* metrics_context = (VectorGlyphMetricsContext*)context;
+    uint32_t  resolved_glyph_index;
+    FontGlyph* glyph;
+    output->m_Glyph = 0;
+    output->m_CellX = 0;
+    output->m_CellY = 0;
+    return ResolveVectorGlyphOutput(metrics_context->m_FontMap, text_glyph.m_Font, text_glyph.m_GlyphIndex, metrics_context->m_ColorEnabled, &resolved_glyph_index, &glyph);
+}
+
 static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                                            uint32_t frame,
                                            TextLayout* layout,
@@ -359,16 +375,29 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
     config.m_VerticalAlign = te.m_VAlign;
     config.m_MonospacePadding = font_map->m_IsMonospaced ? font_map->m_Padding : 0.0f;
 
-    FontLayoutVertexMetrics metrics;
-    if (!FontGetLayoutVertexMetrics(config, &metrics))
-        return 0;
-    if (metrics.m_Truncated)
-        dmLogWarning("Character buffer exceeded (size: %u), increase the \"graphics.max_characters\" property in your game.project file.", num_vertices / 6);
-
     const HMaterial material = te.m_Material ? te.m_Material : font_map->m_Material;
     const bool      color_enabled = GetMaterialSamplerUnit(material, dmHashString64("paint_texture")) != INVALID_SAMPLER_UNIT;
+    VectorGlyphMetricsContext glyph_metrics_context = { font_map, color_enabled };
+    config.m_ResolveGlyph = ResolveVectorGlyphMetrics;
+    config.m_ResolveGlyphContext = &glyph_metrics_context;
+    config.m_ResolveGlyphsForMetrics = true;
+
+    FontLayoutVertexMetrics metrics;
+    if (!FontGetLayoutVertexMetrics(config, &metrics))
+    {
+        return 0;
+    }
+
+    if (metrics.m_Truncated)
+    {
+        dmLogWarning("Character buffer exceeded (size: %u), increase the \"graphics.max_characters\" property in your game.project file.", num_vertices / 6);
+    }
+
     if (color_enabled)
+    {
         PrepareVectorPaintGlyphs(font_map, layout, frame, metrics.m_GlyphQuadCount);
+    }
+
     // Layer offsets come from the bounded shared plan, including span effects.
     // Missing glyphs leave transparent quads.
     memset(vertices, 0, metrics.m_VertexCount * sizeof(*vertices));
@@ -432,10 +461,23 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 clip = view_proj * cluster_transform;
                 padding = GetVectorGlyphPadding(clip, half_width, half_height, 0, 0, 0, 0);
             }
-            if ((g->m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(g->m_Codepoint))
+            if (!TextLayoutIsDrawable(*g))
+            {
                 continue;
+            }
+
+            uint32_t glyph_index = g->m_GlyphIndex;
+            HFont font = g->m_Font;
+            FontGlyph* glyph = 0;
+            if (!ResolveVectorGlyphOutput(font_map, font, glyph_index, color_enabled, &glyph_index, &glyph))
+            {
+                continue;
+            }
+
             if (glyph_slot == metrics.m_GlyphQuadCount)
+            {
                 continue;
+            }
 
             TextGlyphRenderData render_data;
             TextLayoutGetGlyphRenderData(layout, *g, config.m_FaceColor, &render_data, true);
@@ -489,18 +531,8 @@ static uint32_t CreateFontVectorVertexData(HFontMap font_map,
                 continue;
             }
 
-            uint32_t glyph_index = g->m_GlyphIndex;
-            HFont font = g->m_Font;
-            FontGlyph* glyph = 0;
-            FontResult r = dmRender::GetOrCreateGlyphByIndex(font_map, font, glyph_index, &glyph);
-            if (FONT_RESULT_OK != r)
-            {
-                glyph_index = FontGetGlyphIndex(font, FALLBACK_CODEPOINT);
-                r = dmRender::GetOrCreateGlyphByIndex(font_map, font, glyph_index, &glyph);
-            }
-
             CacheGlyph* cache_glyph = 0;
-            if (FONT_RESULT_OK == r && glyph &&
+            if (glyph &&
                 (glyph->m_Outline.m_CommandCount > 0 || glyph->m_Vector.m_CurveCount > 0))
             {
                 uint64_t glyph_key = dmRender::MakeGlyphIndexKey(font, glyph_index);

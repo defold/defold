@@ -38,6 +38,7 @@ namespace dmRender
     static const dmhash_t CURVE_TEXTURE_HASH = dmHashString64("curve_texture");
     static const dmhash_t PAINT_TEXTURE_HASH = dmHashString64("paint_texture");
     static const uint32_t VECTOR_SLUG_TEXTURE_HEIGHT = 8;
+    static const uint32_t FALLBACK_CODEPOINT = 126U; // '~'
 
     static void ResetVectorCache(HFontMap font_map);
 
@@ -717,6 +718,34 @@ namespace dmRender
         return r;
     }
 
+    bool ResolveVectorGlyphOutput(HFontMap font_map, HFont font, uint32_t glyph_index, bool allow_color_paint, uint32_t* resolved_glyph_index, FontGlyph** glyph)
+    {
+        if (allow_color_paint && FontVectorPaintHasGlyph(font, glyph_index))
+        {
+            *resolved_glyph_index = glyph_index;
+            *glyph = 0;
+            return true;
+        }
+
+        uint32_t  resolved_index = glyph_index;
+        FontGlyph* resolved_glyph = 0;
+        FontResult r = GetOrCreateGlyphByIndex(font_map, font, resolved_index, &resolved_glyph);
+        if (FONT_RESULT_OK != r)
+        {
+            resolved_index = FontGetGlyphIndex(font, FALLBACK_CODEPOINT);
+            r = GetOrCreateGlyphByIndex(font_map, font, resolved_index, &resolved_glyph);
+        }
+
+        if (FONT_RESULT_OK != r || !resolved_glyph)
+        {
+            return false;
+        }
+
+        *resolved_glyph_index = resolved_index;
+        *glyph = resolved_glyph;
+        return resolved_glyph->m_Outline.m_CommandCount > 0 || resolved_glyph->m_Vector.m_CurveCount > 0;
+    }
+
     // Used for test
     FontResult GetOrCreateGlyph(dmRender::HFontMap font_map, HFont font, uint32_t codepoint, FontGlyph** glyph)
     {
@@ -1146,11 +1175,24 @@ namespace dmRender
         for (uint32_t i = 0; i < TextLayoutGetGlyphCount(layout) && glyph_slot < max_glyph_count; ++i)
         {
             const TextGlyph& glyph = glyphs[i];
-            if (glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT || dmUtf8::IsWhiteSpace(glyph.m_Codepoint))
+            if (!TextLayoutIsDrawable(glyph))
+            {
                 continue;
+            }
+
+            uint32_t  resolved_glyph_index;
+            FontGlyph* vector_glyph;
+            if (!ResolveVectorGlyphOutput(font_map, glyph.m_Font, glyph.m_GlyphIndex, true, &resolved_glyph_index, &vector_glyph))
+            {
+                continue;
+            }
+
             ++glyph_slot;
             if (!FontVectorPaintHasGlyph(glyph.m_Font, glyph.m_GlyphIndex))
+            {
                 continue;
+            }
+
             uint32_t index;
             bool     has_color;
             if (!FontVectorPaintAddGlyph(cache, glyph.m_Font, glyph.m_GlyphIndex, &index, &has_color) && cache->m_Slug->m_Overflow)

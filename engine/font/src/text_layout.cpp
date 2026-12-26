@@ -35,6 +35,43 @@ TextGlyph* TextLayoutGetGlyphs(HTextLayout layout)
     return layout->m_Glyphs.Begin();
 }
 
+bool TextLayoutIsDrawable(const TextGlyph& glyph)
+{
+    return (glyph.m_Flags & (TEXT_GLYPH_FLAG_OBJECT | TEXT_GLYPH_FLAG_NOT_DRAWABLE)) == 0;
+}
+
+void TextLayoutMarkUncoveredWhitespaceNotDrawable(TextLayout* layout)
+{
+    TextGlyph* glyphs = layout->m_Glyphs.Begin();
+    uint32_t   cursor = 0;
+
+    for (uint32_t line_index = 0; line_index < layout->m_Lines.Size(); ++line_index)
+    {
+        const TextLine& line = layout->m_Lines[line_index];
+        for (; cursor < line.m_Index; ++cursor)
+        {
+            if (dmUtf8::IsWhiteSpace(glyphs[cursor].m_Codepoint))
+            {
+                glyphs[cursor].m_Flags |= TEXT_GLYPH_FLAG_NOT_DRAWABLE;
+            }
+        }
+
+        const uint32_t line_end = line.m_Index + line.m_Length;
+        if (line_end > cursor)
+        {
+            cursor = line_end;
+        }
+    }
+
+    for (; cursor < layout->m_Glyphs.Size(); ++cursor)
+    {
+        if (dmUtf8::IsWhiteSpace(glyphs[cursor].m_Codepoint))
+        {
+            glyphs[cursor].m_Flags |= TEXT_GLYPH_FLAG_NOT_DRAWABLE;
+        }
+    }
+}
+
 uint32_t TextLayoutGetLineCount(HTextLayout layout)
 {
     return layout->m_Lines.Size();

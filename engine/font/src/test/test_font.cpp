@@ -1543,6 +1543,137 @@ static uint32_t ResolveTestEffect(void* context, const FontEffectRecord& record)
     return captured->m_Index;
 }
 
+// Verifies shaping marks substituted whitespace non-drawable while a real inked U+0020 still emits vertices, guarding against #13794.
+TEST_F(FontTest, SubstitutedWhitespaceStaysInvisible)
+{
+    HFont font = 0;
+    LoadFont("src/test/data/color-test.ttf", &font);
+    HFontCollection collection = FontCollectionCreate();
+    ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(collection, font));
+
+    const char text[] = "A \xe2\x80\x8b\t\xe3\x80\x80" "A";
+    dmArray<uint32_t> codepoints;
+    TextToCodePoints(text, codepoints);
+    TextLayoutSettings settings = {};
+    settings.m_Size = 16.0f;
+    settings.m_Leading = 1.0f;
+    HTextLayout layout = 0;
+    ASSERT_EQ(TEXT_RESULT_OK, TextLayoutCreate(collection, codepoints.Begin(), codepoints.Size(), &settings, &layout));
+
+    const TextGlyph* glyphs = TextLayoutGetGlyphs(layout);
+    const uint32_t glyph_count = TextLayoutGetGlyphCount(layout);
+    const uint32_t invisible[] = { 0x200b, '\t', 0x3000 };
+    bool found_space = false;
+    bool found_invisible[DM_ARRAY_SIZE(invisible)] = {};
+    for (uint32_t i = 0; i < glyph_count; ++i)
+    {
+        if (glyphs[i].m_Codepoint == ' ')
+        {
+            found_space = true;
+            EXPECT_TRUE(TextLayoutIsDrawable(glyphs[i]));
+        }
+
+        for (uint32_t j = 0; j < DM_ARRAY_SIZE(invisible); ++j)
+        {
+            if (glyphs[i].m_Codepoint == invisible[j])
+            {
+                found_invisible[j] = true;
+                EXPECT_FALSE(TextLayoutIsDrawable(glyphs[i]));
+            }
+        }
+    }
+
+    ASSERT_TRUE(found_space);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(invisible); ++i)
+    {
+        ASSERT_TRUE(found_invisible[i]);
+    }
+
+    FontGlyphOptions options;
+    options.m_Scale = FontGetScaleFromSize(font, settings.m_Size);
+    FontGlyph glyph;
+    ASSERT_EQ(FONT_RESULT_OK, FontGetGlyph(font, 'A', &options, &glyph));
+    glyph.m_Bitmap.m_Width = 1;
+    TestLayoutCachedGlyph cached = { &glyph };
+    FontLayoutVertexConfig config = {};
+    config.m_Layout = layout;
+    config.m_ResolveGlyph = ResolveTestLayoutGlyph;
+    config.m_ResolveGlyphContext = &cached;
+    config.m_BaseLayerMask = FONT_RENDER_LAYER_FACE;
+    config.m_MaxVertexCount = 18;
+    FontLayoutVertexMetrics metrics;
+    ASSERT_TRUE(FontGetLayoutVertexMetrics(config, &metrics));
+    ASSERT_EQ(3u, metrics.m_GlyphQuadCount);
+    ASSERT_EQ(18u, metrics.m_VertexCount);
+    FontGlyphVertex vertices[18];
+    ASSERT_EQ(18u, FontCreateLayoutVertices(config, metrics, vertices, DM_ARRAY_SIZE(vertices)));
+
+    FontFreeGlyph(font, &glyph);
+    TextLayoutRelease(layout);
+    FontCollectionDestroy(collection);
+    FontDestroy(font);
+}
+
+// Verifies a visible space consumed by wrapping emits no vertices while both lines retain their content, guarding against #13794.
+TEST_F(FontTest, WrappedWhitespaceStaysInvisible)
+{
+    HFont font = 0;
+    LoadFont("src/test/data/color-test.ttf", &font);
+    HFontCollection collection = FontCollectionCreate();
+    ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(collection, font));
+
+    dmArray<uint32_t> codepoints;
+    TextToCodePoints("A A", codepoints);
+    TextLayoutSettings settings = {};
+    settings.m_Size = 16.0f;
+    settings.m_Width = 20.0f;
+    settings.m_Leading = 1.0f;
+    settings.m_LineBreak = true;
+    HTextLayout layout = 0;
+    ASSERT_EQ(TEXT_RESULT_OK, TextLayoutCreate(collection, codepoints.Begin(), codepoints.Size(), &settings, &layout));
+
+    ASSERT_EQ(2u, TextLayoutGetLineCount(layout));
+    const TextLine* lines = TextLayoutGetLines(layout);
+    const TextGlyph* glyphs = TextLayoutGetGlyphs(layout);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        bool has_a = false;
+        for (uint32_t j = lines[i].m_Index; j < lines[i].m_Index + lines[i].m_Length; ++j)
+        {
+            has_a |= glyphs[j].m_Codepoint == 'A';
+        }
+
+        EXPECT_TRUE(has_a);
+    }
+
+    ASSERT_EQ((uint32_t)' ', glyphs[1].m_Codepoint);
+    EXPECT_FALSE(TextLayoutIsDrawable(glyphs[1]));
+
+    FontGlyphOptions options;
+    options.m_Scale = FontGetScaleFromSize(font, settings.m_Size);
+    FontGlyph glyph;
+    ASSERT_EQ(FONT_RESULT_OK, FontGetGlyph(font, 'A', &options, &glyph));
+    glyph.m_Bitmap.m_Width = 1;
+    TestLayoutCachedGlyph cached = { &glyph };
+    FontLayoutVertexConfig config = {};
+    config.m_Layout = layout;
+    config.m_ResolveGlyph = ResolveTestLayoutGlyph;
+    config.m_ResolveGlyphContext = &cached;
+    config.m_BaseLayerMask = FONT_RENDER_LAYER_FACE;
+    config.m_MaxVertexCount = 12;
+    FontLayoutVertexMetrics metrics;
+    ASSERT_TRUE(FontGetLayoutVertexMetrics(config, &metrics));
+    ASSERT_EQ(2u, metrics.m_GlyphQuadCount);
+    ASSERT_EQ(12u, metrics.m_VertexCount);
+    FontGlyphVertex vertices[12];
+    ASSERT_EQ(12u, FontCreateLayoutVertices(config, metrics, vertices, DM_ARRAY_SIZE(vertices)));
+
+    FontFreeGlyph(font, &glyph);
+    TextLayoutRelease(layout);
+    FontCollectionDestroy(collection);
+    FontDestroy(font);
+}
+
 // An inner gradient replaces enclosing gradients and inherited text RGB.
 TEST_F(FontTest, InnermostGradientWins)
 {
