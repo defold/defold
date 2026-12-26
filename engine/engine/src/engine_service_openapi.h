@@ -111,7 +111,7 @@ namespace dmEngineService
                 "properties": {
                   "connection_mode": {
                     "type": "boolean",
-                    "description": "True when the engine is waiting for a project connection."
+                    "description": "True when the built-in connection app has initialized and is waiting for a project connection."
                   },
                   "engine_instance_id": {
                     "type": "string",

@@ -57,8 +57,8 @@ namespace dmEngineService
     // Notify the service before rendering and after command submission in Flip().
     void BeginFrame(HEngineService engine_service);
     void EndFrame(HEngineService engine_service);
-    // Allocate an instance ID when the service extension attaches to an engine.
-    void OnEngineInit(HEngineService engine_service, bool connection_app_mode);
+    // Allocate an instance ID and leave both flags false until STATE_INITIALIZED.
+    void OnEngineInit(HEngineService engine_service);
     // Finish service operations that depend on the engine before its contexts are destroyed.
     // Called on shutdown and reboot; the service itself remains alive across reboots.
     void OnEngineDelete(HEngineService engine_service);

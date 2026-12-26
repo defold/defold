@@ -1968,11 +1968,6 @@ bail:
         return engine->m_Window;
     }
 
-    bool IsConnectionAppMode(HEngine engine)
-    {
-        return engine->m_ConnectionAppMode;
-    }
-
     uint16_t GetHttpPort(HEngine engine)
     {
         if (engine->m_EngineService)

@@ -656,7 +656,7 @@ namespace dmEngineService
 #endif
     }
 
-    void OnEngineInit(HEngineService engine_service, bool connection_app_mode)
+    void OnEngineInit(HEngineService engine_service)
     {
 #if defined(_WIN32)
         uint32_t process_id = GetCurrentProcessId();
@@ -671,7 +671,8 @@ namespace dmEngineService
         dmSnPrintf(engine_service->m_InstanceId, sizeof(engine_service->m_InstanceId), "%llx-%llx-%x-%llu",
                    (unsigned long long)engine_service->m_StartTime, (unsigned long long)engine_service->m_StartMonotonicTime,
                    process_id, (unsigned long long)++engine_service->m_Generation);
-        engine_service->m_ConnectionAppMode = connection_app_mode;
+        engine_service->m_Ready = false;
+        engine_service->m_ConnectionAppMode = false;
         engine_service->m_FrameCount = 0;
     }
 
@@ -1158,8 +1159,7 @@ namespace dmEngineService
 
         if (service)
         {
-            dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-            OnEngineInit(service, dmEngine::IsConnectionAppMode(engine));
+            OnEngineInit(service);
             ContextRegistrySet(registry, WEBSERVER_CONTEXT_NAME, GetWebServer(service));
         }
 

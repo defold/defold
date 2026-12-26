@@ -48,7 +48,7 @@ void dmEngineService::OnEngineDelete(HEngineService)
 {
 }
 
-void dmEngineService::OnEngineInit(HEngineService, bool)
+void dmEngineService::OnEngineInit(HEngineService)
 {
 }
 

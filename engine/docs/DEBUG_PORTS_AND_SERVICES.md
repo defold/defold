@@ -183,7 +183,7 @@ Returns one consistent observation, with HTTP `200` even when not ready:
 {"connection_mode": false, "engine_instance_id": "<opaque-token>", "ready": true, "frame": 42}
 ```
 
-* `connection_mode` retains its boolean meaning: the engine is running the built-in connection app.
+* `connection_mode` is true once the built-in connection app has initialized successfully. It stays false if startup fails before `STATE_INITIALIZED`.
 * `engine_instance_id` is allocated when the engine service attaches in `AppInitialize`. It changes on restart or reboot, including rebooting the same project, and is retained by hot reload. It is `null` while detached, including when a project fails to load before `AppInitialize`. Use this opaque token to correlate observations. It cannot authenticate a client or identify a project.
 * `ready` is true only after engine initialization and bootstrap collection initialization succeed for a real project. It is false during initialization, in connection mode, after failure, and after teardown. It does not promise completion of application loading, collection proxy loading, or frame presentation. Bootstrap failure retains the existing engine startup policy.
 * `frame` is the authoritative unsigned 32-bit engine frame counter, sampled immediately before service polling. It starts at zero and is `null` without an attached engine. The normal poll excludes the frame still being processed: the counter increments at the end of the frame, after `Flip()` when rendering is enabled. Complete render-disabled iterations count; skipped simulation iterations do not. This is not a GPU-completion or scene-snapshot sequence.
