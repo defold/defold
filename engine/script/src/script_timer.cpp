@@ -820,7 +820,7 @@ namespace dmScript
             return 1;
         }
 
-        lua_newtable(L);
+        lua_createtable(L, 0, 3);
         lua_pushnumber(L,timer->m_Remaining);
         lua_setfield(L, -2, "time_remaining");
         lua_pushnumber(L,timer->m_Delay);

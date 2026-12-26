@@ -992,6 +992,9 @@ TEST_F(ScriptTimerTest, TestLuaTimerGetInfo)
         "assert(data1.delay == 1)\n"
         "assert(data1.time_remaining == 1)\n"
         "assert(data1.repeating == true)\n"
+        "data1.delay = -1\n"
+        "local fresh = timer.get_info(handle_1)\n"
+        "assert(fresh ~= data1 and fresh.delay == 1)\n"
 
         "local data2 = timer.get_info(handle_2)\n"
         "assert(data2.delay == 2)\n"
