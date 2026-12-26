@@ -152,35 +152,22 @@ namespace dmProfilerRemotery
 
 } // namespace dmProfilerRemotery
 
-static const uint32_t g_MaxPropertyCount = 256;
-static uint32_t g_PropertyCount = 0;
-static rmtProperty g_Properties[g_MaxPropertyCount];
-
-static inline rmtProperty* AllocateProperty(ProfileIdx idx)
-{
-    if (g_PropertyCount >= g_MaxPropertyCount)
-        return 0;
-    return &g_Properties[idx];
-}
-
-#define ALLOC_PROP_AND_CHECK() \
-    rmtProperty* prop = AllocateProperty(idx); \
-    if (!prop) \
-        return;
+static rmtProperty g_Properties[PROFILER_MAX_NUM_PROPERTIES];
 
 static rmtProperty* GetPropertyFromIdx(ProfileIdx idx)
 {
-    if (idx < g_PropertyCount || idx == PROFILE_PROPERTY_INVALID_IDX)
-        return 0;
-    return &g_Properties[idx];
+    return idx < PROFILER_MAX_NUM_PROPERTIES ? &g_Properties[idx] : 0;
 }
+
+#define ALLOC_PROP_AND_CHECK() \
+    rmtProperty* prop = GetPropertyFromIdx(idx); \
+    if (!prop) \
+        return;
 
 #define GET_PROP_AND_CHECK(IDX) \
     if (!ProfileIsInitialized()) \
         return; \
-    if (idx == PROFILE_PROPERTY_INVALID_IDX) \
-        return; \
-    rmtProperty* prop = &g_Properties[IDX]; \
+    rmtProperty* prop = GetPropertyFromIdx(IDX); \
     if (!prop) \
         return;
 
@@ -191,7 +178,7 @@ static void SetupProperty(rmtProperty* prop, const char* name, const char* desc,
     prop->flags          = (flags == PROFILE_PROPERTY_FRAME_RESET) ? RMT_PropertyFlags_FrameReset : RMT_PropertyFlags_NoFlags;
     prop->name           = name;
     prop->description    = desc;
-    prop->parent         = parentidx != PROFILE_PROPERTY_INVALID_IDX ? GetPropertyFromIdx(parentidx) : 0;
+    prop->parent         = GetPropertyFromIdx(parentidx);
 }
 
 static void ProfileCreatePropertyGroup(void*, const char* name, const char* desc, ProfileIdx idx, ProfileIdx parent)
