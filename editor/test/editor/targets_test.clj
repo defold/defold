@@ -16,6 +16,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.test :refer :all]
+            [editor.app-view :as app-view]
             [editor.console :as console]
             [editor.engine :as engine]
             [editor.prefs :as prefs]
@@ -171,6 +172,37 @@
                    (targets/kill-launched-target! ~'target)))))
            (finally
              (ui/run-now (.close stage#))))))))
+
+;; Apply the saved resolution once both startup lines have arrived, in either
+;; order, and once more on reboot without a second port announcement.
+(deftest launched-log-sink-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [version-line "INFO:ENGINE: Defold Engine 1.14.4 (0123456)"
+          service-line "INFO:ENGINE: Engine service started on port 8001"
+          service-url (:url local-target)]
+      (doseq [[first-line second-line] [[version-line service-line]
+                                        [service-line version-line]]]
+        (testing (str first-line " before " second-line)
+          (let [launched-target
+                (targets/update-launched-target! target {:url nil})
+
+                urls (atom [])
+
+                sink
+                (#'app-view/make-launched-log-sink
+                  launched-target
+                  (fn record-service-url [updated-target]
+                    (swap! urls conj (:url updated-target))))]
+            (sink "INFO:DLIB: Log server started on port 8002")
+            (sink first-line)
+            (is (= [] @urls))
+            (sink second-line)
+            (is (= [service-url] @urls))
+
+            (sink "Lua DAP debugger listening on 127.0.0.1:49152")
+            (is (= [service-url] @urls))
+            (sink version-line)
+            (is (= [service-url service-url] @urls))))))))
 
 ;; Discovered devices expose their display name and engine URL only.
 (deftest remote-target-info-test
