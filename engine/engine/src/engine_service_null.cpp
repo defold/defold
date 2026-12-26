@@ -14,6 +14,11 @@
 
 #include "engine_service.h"
 
+// Custom debug and headless manifests can keep the extension symbol when replacing the service.
+extern "C" void EngineStateService()
+{
+}
+
 dmEngineService::HEngineService dmEngineService::New(uint16_t)
 {
 	return 0;
@@ -23,7 +28,7 @@ void dmEngineService::Delete(dmEngineService::HEngineService)
 {
 }
 
-void dmEngineService::Update(dmEngineService::HEngineService, HProfile)
+void dmEngineService::Update(dmEngineService::HEngineService)
 {
 }
 
@@ -59,9 +64,5 @@ dmWebServer::HServer dmEngineService::GetWebServer(dmEngineService::HEngineServi
 }
 
 void dmEngineService::InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist)
-{
-}
-
-void dmEngineService::SetState(HEngineService engine_service, const EngineState* state)
 {
 }

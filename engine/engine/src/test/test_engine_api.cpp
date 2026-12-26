@@ -32,7 +32,7 @@ extern "C" HWindow TestEngineGetWindowCpp(HEngine engine)
 extern "C" HEngine TestEngineNew(HContextRegistry* registry)
 {
     dmEngineInitialize();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     *registry = engine->m_ContextRegistry;
     return engine;
 }

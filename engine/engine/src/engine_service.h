@@ -29,8 +29,6 @@ namespace dmGameObject
     typedef struct Register* HRegister;
 }
 
-typedef uint32_t HProfile; // dlib/profile.h
-
 namespace dmWebServer
 {
     typedef struct Server* HServer;
@@ -38,6 +36,7 @@ namespace dmWebServer
 
 namespace dmEngineService
 {
+    static const char CONTEXT_NAME[] = "engine_service";
     typedef struct EngineService* HEngineService;
 
     // Parses the environment flag DM_SERVICE_PORT=xxxx for a port, or returns the default port
@@ -45,7 +44,9 @@ namespace dmEngineService
 
     HEngineService New(uint16_t port);
     void Delete(HEngineService engine_service);
-    void Update(HEngineService engine_service, HProfile);
+    // Process pending HTTP requests and discovery on the engine thread.
+    void Update(HEngineService engine_service);
+
     uint16_t GetPort(HEngineService engine_service);
     dmWebServer::HServer GetWebServer(HEngineService engine_service);
 
@@ -54,7 +55,7 @@ namespace dmEngineService
     // Notify the service before rendering and after command submission in Flip().
     void BeginFrame(HEngineService engine_service);
     void EndFrame(HEngineService engine_service);
-    // Attach a new instance before each initialization attempt, including reboot.
+    // Allocate an instance ID and leave both flags false until STATE_INITIALIZED.
     void OnEngineInit(HEngineService engine_service);
     // Finish service operations that depend on the engine before its contexts are destroyed.
     // Called on shutdown and reboot; the service itself remains alive across reboots.
@@ -65,15 +66,6 @@ namespace dmEngineService
         dmResource::HFactory      m_Factory;
         dmGameObject::HRegister   m_Regist;
     };
-
-    struct EngineState
-    {
-        bool     m_ConnectionAppMode;
-        bool     m_Ready;
-        uint32_t m_FrameCount;
-    };
-
-    void SetState(HEngineService engine_service, const EngineState* state);
 }
 
 #endif // DM_ENGINE_SERVICE

@@ -74,7 +74,7 @@ static void OnEvent(ExtensionParams* params, dmhash_t event_id, const void* data
 {
     CheckUserData(ExtensionParamsGetUserData(params));
     ++g_TypeCEventCount;
-    if (event_id == ENGINE_STATE_EVENT && data && data_size == sizeof(EngineStateEvent))
+    if (event_id == ENGINE_STATE_EVENT && data && data_size >= sizeof(EngineStateEvent))
     {
         const EngineStateEvent* event = (const EngineStateEvent*)data;
         g_TypeCEventState = event->m_State;

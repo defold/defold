@@ -2,4 +2,7 @@ function init(self)
     if sys.get_config_int("test.fail_bootstrap", 0) == 1 then
         error("intentional M0 bootstrap failure")
     end
+    if sys.get_config_int("test.exit_on_init", 0) == 1 then
+        sys.exit(0)
+    end
 end

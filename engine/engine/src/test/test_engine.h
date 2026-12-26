@@ -16,6 +16,7 @@
 
 #include <jc_test/jc_test.h>
 
+#include <dlib/webserver.h>
 #include <resource/resource.h>
 #include <graphics/graphics.h>
 
@@ -33,6 +34,20 @@ static inline void InitializeTestEngine()
     // Tests using New/Init bypass dmEngineCreate. Finalize clears the adapter,
     // so each engine lifecycle must install it again.
     ASSERT_EQ(dmGraphics::RESULT_OK, dmGraphics::InstallAdapter());
+}
+
+static inline uint16_t GetTestHttpPort(dmEngine::HEngine engine)
+{
+    dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
+    if (!server)
+    {
+        return 0;
+    }
+
+    dmSocket::Address address;
+    uint16_t port;
+    dmWebServer::GetName(server, &address, &port);
+    return port;
 }
 
 class EngineTest : public jc_test_base_class
@@ -59,7 +74,7 @@ protected:
     {
         m_DT = 1.0f / 60.0f;
         InitializeTestEngine();
-        m_Engine = dmEngine::New(0);
+        m_Engine = dmEngine::New();
     }
 
     void TearDown() override

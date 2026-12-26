@@ -67,6 +67,9 @@
 #endif
 
 extern "C" void dmExportedSymbols();
+#if !defined(__EMSCRIPTEN__)
+extern "C" void TestEngineServiceObserver();
+#endif
 
 #ifndef CONTENT_ROOT
 #define CONTENT_ROOT "src/test/build/default"
@@ -120,6 +123,7 @@ static void*    g_TextCtx = 0;
 
 static float    g_ExtensionTotalDT              = 0.0f;
 static uint32_t g_ExtensionUpdateCount          = 0;
+static uint32_t g_ExtensionSkippedCount         = 0;
 static bool     g_ExtensionFloatLookupSucceeded = true;
 
 struct EngineEventObservations
@@ -133,6 +137,8 @@ struct EngineEventObservations
     uint32_t          m_Height;
     bool              m_InitSucceeded;
     bool              m_InitializedContexts;
+    bool              m_ReadyAtInitialization;
+    bool              m_ConnectionAppMode;
     bool              m_DeletedContexts;
     bool              m_DeletedBeforeFinalize;
     bool              m_CollectionAliveAtDelete;
@@ -147,13 +153,19 @@ static bool g_ObserveEngineEvents = false;
 
 static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const void* data, uint32_t data_size)
 {
+    if (event_id == dmEngine::EVENT_UPDATE_SKIPPED && !data && data_size == 0)
+    {
+        ++g_ExtensionSkippedCount;
+        return;
+    }
+
     if (!g_ObserveEngineEvents)
     {
         return;
     }
     if (event_id == dmEngine::EVENT_STATE)
     {
-        bool valid = data && data_size == sizeof(dmEngine::StateEvent);
+        bool valid = data && data_size >= sizeof(dmEngine::StateEvent);
         g_EngineEvents.m_PayloadValid &= valid;
         if (!valid)
         {
@@ -168,6 +180,8 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
         if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             ++g_EngineEvents.m_Initialized;
+            g_EngineEvents.m_ReadyAtInitialization = event->m_Data.m_Initialized.m_ProjectReady;
+            g_EngineEvents.m_ConnectionAppMode = event->m_Data.m_Initialized.m_ConnectionAppMode;
             g_EngineEvents.m_InitializedContexts = params->m_L && params->m_ResourceFactory;
         }
         else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
@@ -759,7 +773,7 @@ TEST_F(EngineTest, GraphicsAdapterReinstalledAfterFinalize)
     {
         InitializeTestEngine();
         ASSERT_EQ(dmGraphics::ADAPTER_FAMILY_NULL, dmGraphics::GetInstalledAdapterFamily());
-        dmEngine::HEngine engine = dmEngine::New(0);
+        dmEngine::HEngine engine = dmEngine::New();
         bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**) argv, true);
         bool has_graphics_context = engine->m_GraphicsContext != 0;
         dmEngine::Delete(engine);
@@ -919,7 +933,7 @@ static void CompleteDatastoreStreamingJob(HJobContext, HJob, JobSystemStatus sta
 static void TestDatastoreUpdateStages(bool threaded, bool block_streaming)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char              project_path[256];
     const char*       argv[] = {
         "test_engine",
@@ -1208,7 +1222,7 @@ TEST_F(EngineTest, RenderExecutionBuildGateStartupCleanup)
     bool partial_graphics_cleaned = true;
     if (!expected_success)
     {
-        dmEngine::HEngine partial = dmEngine::New(0);
+        dmEngine::HEngine partial = dmEngine::New();
         bool initialized = dmEngine::Init(partial, DM_ARRAY_SIZE(argv), (char**)argv, true);
         // Earlier startup failures must not masquerade as execution-mode rejection.
         rejected_at_render_context = !initialized && partial->m_Config && !partial->m_ConnectionAppMode && partial->m_Window &&
@@ -1560,7 +1574,7 @@ TEST_F(EngineTest, GameSystemReadyBeforeExtensions)
     SKIP(); // The development gate rejects startup before gamesys is created.
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     GraphicsServiceProbe probe = {};
     g_GameSystemStartupProbe = &probe;
     bool initialized = InitGraphicsServiceTestEngine(engine);
@@ -1585,7 +1599,7 @@ TEST_F(EngineTest, EarlyRenderContextStartupCleanup)
     SKIP(); // The development gate rejects startup before a render context is created.
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     const char* argv[] = {
         "dmengine", "--config=resource.uri=unsupported://render-startup-test",
@@ -1622,7 +1636,7 @@ TEST_F(EngineTest, GraphicsServiceWithoutRenderFrames)
     SKIP(); // The development gate rejects production threaded startup.
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
     dmRender::HGraphicsService service = dmRender::GetGraphicsService(engine->m_RenderContext);
     ASSERT_EQ(dmRender::GetRenderExecution(engine->m_RenderContext), dmRender::GetGraphicsServiceExecution(service));
@@ -1707,7 +1721,7 @@ TEST_F(EngineTest, GraphicsShutdownStopsProducersBeforeDraining)
     SKIP(); // Production threaded startup is still gated.
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
     GraphicsShutdownProbe probe = {};
     probe.m_Service = dmRender::GetGraphicsService(engine->m_RenderContext);
@@ -1749,7 +1763,7 @@ TEST_F(EngineTest, GameSystemContextStartupCleanup)
         };
 
         InitializeTestEngine();
-        dmEngine::HEngine engine = dmEngine::New(0);
+        dmEngine::HEngine engine = dmEngine::New();
         bool initialized = dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true);
         bool configured = false;
         HResourceType sprite_type = 0;
@@ -1834,7 +1848,7 @@ TEST_F(EngineTest, Project)
 TEST_F(EngineTest, JobContextReleasedOnShutdown)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     ASSERT_EQ((HJobContext) 0, engine->m_JobThreadContext);
 
     char project_path[512];
@@ -1930,7 +1944,7 @@ static int DrawFromRenderScript(lua_State* L)
 TEST_F(EngineTest, RenderScriptGraphicsFrameBoundary)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     const char* argv[] = {
         "dmengine",
@@ -1994,7 +2008,7 @@ TEST_F(EngineTest, LegacyInlineResourceMutationCompatibility)
     SKIP();
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     const char* argv[] = {
         "dmengine", "--config=bootstrap.main_collection=/resource_mutation/main.collectionc",
@@ -2034,7 +2048,7 @@ TEST_F(EngineTest, GraphicsServiceDrainsExtensionCleanup)
     SKIP();
 #endif
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     ASSERT_TRUE(InitGraphicsServiceTestEngine(engine));
     ExtensionCleanupProbe probe = {};
     probe.m_Engine = engine;
@@ -2064,7 +2078,7 @@ TEST_F(EngineTest, DepthStencilDisabled)
     InitializeTestEngine();
     g_DepthStencilWarnings = 0;
     dmLogRegisterListener(CountDepthStencilWarnings);
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     const char* argv[] = {
         "dmengine",
@@ -2188,7 +2202,7 @@ static void CollectWindowResize(dmMessage::Message* message, void* user_data)
 TEST_F(EngineTest, WindowResizeBeforeRenderContext)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     dmEngine::OnWindowResize(engine, 64, 32);
     dmEngine::OnWindowResize(engine, 128, 96);
     ASSERT_TRUE(engine->m_HasPendingWindowResize);
@@ -2225,7 +2239,7 @@ TEST_F(EngineTest, WindowResizeBeforeRenderContext)
 TEST_F(EngineTest, ZeroSizeDuringStartupBeginFrame)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -2253,7 +2267,7 @@ TEST_F(EngineTest, ZeroSizeDuringStartupBeginFrame)
 TEST_F(EngineTest, ZeroSizeInitialWindow)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=display.width=640", "--config=display.height=480", project_path };
@@ -2349,7 +2363,7 @@ TEST_F(EngineTest, ZeroSizeInitialWindow)
 TEST_F(EngineTest, ZeroSizeWindowResize)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     dmEngine::OnWindowResize(engine, 128, 96);
     dmEngine::OnWindowResize(engine, 0, 0);
     ASSERT_EQ(0u, engine->m_PendingWindowResizeWidth);
@@ -2483,7 +2497,7 @@ TEST_F(EngineTest, ZeroSizeWindowResize)
 TEST_F(EngineTest, OutOfBoundsPointerRelease)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=display.width=960", "--config=display.height=640", project_path };
@@ -2681,7 +2695,7 @@ class ZeroSizeProjectionTest : public jc_test_params_class<const char*>
 TEST_P(ZeroSizeProjectionTest, ZeroSizeProjectionMessage)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.render=/builtins/render/default.renderc", project_path };
@@ -2753,7 +2767,7 @@ INSTANTIATE_TEST_CASE_P(ZeroSizeProjection, ZeroSizeProjectionTest, jc_test_valu
 TEST_F(EngineTest, ZeroSizeDrawBufferCleanup)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -2809,7 +2823,7 @@ TEST_F(EngineTest, ZeroSizeDrawBufferCleanup)
 TEST_F(EngineTest, ZeroSizeResizeDuringRender)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -2865,7 +2879,7 @@ TEST_F(EngineTest, ZeroSizeResizeDuringRender)
 TEST_F(EngineTest, ZeroSizeResizeFromRenderTimer)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -2912,7 +2926,7 @@ TEST_F(EngineTest, ZeroSizeResizeFromRenderTimer)
 TEST_F(EngineTest, ZeroSizeBeginFrameTimerRestoration)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -2969,7 +2983,7 @@ TEST_F(EngineTest, ZeroSizeBeginFrameTimerRestoration)
 TEST_F(EngineTest, ZeroSizeRenderTimerRestoresWindow)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", project_path };
@@ -3273,7 +3287,7 @@ TEST(dmEngine, DeprecatedContextAccessors)
 TEST_F(EngineTest, ExtensionEngineContext)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     dmExtension::Params params;
     dmExtension::ParamsInitialize(&params);
     dmExtension::AppParams app_params;
@@ -3302,22 +3316,38 @@ TEST_F(EngineTest, ExtensionEngineContext)
     ASSERT_TRUE(source);
 }
 
-static EngineEventObservations RunEngineEventCycle(bool fail_initialization)
+enum EventTestStartup
+{
+    EVENT_TEST_PROJECT,
+    EVENT_TEST_CONNECTION_APP,
+    EVENT_TEST_MISSING_COLLECTION,
+};
+
+static EngineEventObservations RunEngineEventCycle(EventTestStartup startup)
 {
     InitializeTestEngine();
     memset(&g_EngineEvents, 0, sizeof(g_EngineEvents));
     g_EngineEvents.m_PayloadValid = true;
     g_EngineEvents.m_WindowStateApplied = true;
-    g_EngineEvents.m_Engine = dmEngine::New(0);
+    g_EngineEvents.m_Engine = dmEngine::New();
     g_EngineEvents.m_WindowAccessorValid = dmEngine::GetWindow(g_EngineEvents.m_Engine) == 0;
     g_ObserveEngineEvents = true;
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
-    const char* argv[] = {
-        "dmengine", "--config=dmengine.unload_builtins=0", project_path, "--config=bootstrap.main_collection=/missing_event_test.collectionc"
-    };
-    g_EngineEvents.m_InitSucceeded = dmEngine::Init(g_EngineEvents.m_Engine, fail_initialization ? DM_ARRAY_SIZE(argv) : DM_ARRAY_SIZE(argv) - 1, (char**)argv, true);
+    const char* argv[4] = { "dmengine", "--config=dmengine.unload_builtins=0" };
+    int argc = 2;
+    if (startup == EVENT_TEST_MISSING_COLLECTION)
+    {
+        argv[argc++] = "--config=bootstrap.main_collection=/missing_event_test.collectionc";
+    }
+
+    if (startup != EVENT_TEST_CONNECTION_APP)
+    {
+        argv[argc++] = project_path;
+    }
+
+    g_EngineEvents.m_InitSucceeded = dmEngine::Init(g_EngineEvents.m_Engine, argc, (char**)argv, true);
     if (g_EngineEvents.m_InitSucceeded)
     {
         g_EngineEvents.m_Resized = 0;
@@ -3334,7 +3364,7 @@ static EngineEventObservations RunEngineEventCycle(bool fail_initialization)
 TEST_F(EngineTest, InputObserversBeforeFocusedDispatch)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = {
@@ -3428,7 +3458,7 @@ TEST_F(EngineTest, InputObserversBeforeFocusedDispatch)
 TEST_F(EngineTest, GamepadActionMetadata)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = {
@@ -3501,7 +3531,7 @@ TEST_F(EngineTest, GamepadActionMetadata)
 TEST_F(EngineTest, SkippedInputResolutionHasNoEvent)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
     const char* argv[] = {
@@ -3533,12 +3563,14 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
 {
     for (uint32_t run = 0; run < 2; ++run)
     {
-        EngineEventObservations events = RunEngineEventCycle(false);
+        EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_PROJECT);
         ASSERT_TRUE(events.m_InitSucceeded);
         ASSERT_EQ(1u, events.m_Initialized);
         ASSERT_EQ(1u, events.m_Deleted);
         ASSERT_EQ(1u, events.m_Finalized);
         ASSERT_TRUE(events.m_InitializedContexts);
+        ASSERT_TRUE(events.m_ReadyAtInitialization);
+        ASSERT_FALSE(events.m_ConnectionAppMode);
         ASSERT_TRUE(events.m_DeletedContexts);
         ASSERT_TRUE(events.m_DeletedBeforeFinalize);
         ASSERT_TRUE(events.m_CollectionAliveAtDelete);
@@ -3553,10 +3585,20 @@ TEST_F(EngineTest, GenericLifecycleEventsBeforeTeardown)
     }
 }
 
+// The built-in connection app initializes the engine without making a project ready.
+TEST_F(EngineTest, ConnectionAppInitializationEvent)
+{
+    EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_CONNECTION_APP);
+    ASSERT_TRUE(events.m_InitSucceeded);
+    ASSERT_EQ(1u, events.m_Initialized);
+    ASSERT_TRUE(events.m_ConnectionAppMode);
+    ASSERT_FALSE(events.m_ReadyAtInitialization);
+}
+
 // Failed bootstrap initialization still emits generic engine-delete while the initialized systems remain alive.
 TEST_F(EngineTest, GenericEngineDeleteAfterInitializationFailure)
 {
-    EngineEventObservations events = RunEngineEventCycle(true);
+    EngineEventObservations events = RunEngineEventCycle(EVENT_TEST_MISSING_COLLECTION);
     ASSERT_FALSE(events.m_InitSucceeded);
     ASSERT_EQ(0u, events.m_Initialized);
     ASSERT_EQ(1u, events.m_Deleted);
@@ -3576,7 +3618,7 @@ TEST_F(EngineTest, AppFinalizeBroadcastContexts)
         g_AppFinalizeBroadcast.m_ContextsCleared = true;
         g_AppFinalizeBroadcast.m_LiveContextsValid = true;
         g_ObserveAppFinalizeBroadcast = true;
-        EngineEventObservations events = RunEngineEventCycle(fail_initialization != 0);
+        EngineEventObservations events = RunEngineEventCycle(fail_initialization ? EVENT_TEST_MISSING_COLLECTION : EVENT_TEST_PROJECT);
         g_ObserveAppFinalizeBroadcast = false;
 
         ASSERT_EQ(fail_initialization == 0, events.m_InitSucceeded);
@@ -3591,7 +3633,7 @@ TEST_F(EngineTest, AppFinalizeBroadcastContexts)
 TEST_F(EngineTest, ExtensionDeltaTime)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -3629,11 +3671,49 @@ TEST_F(EngineTest, ExtensionDeltaTime)
     }
 }
 
+// Notify extensions once per iteration without updates, even when several steps were skipped.
+TEST_F(EngineTest, ExtensionUpdateSkipped)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New();
+    char project_path[512];
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc") };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+
+    g_ExtensionUpdateCount = 0;
+    g_ExtensionSkippedCount = 0;
+    dmEngine::StepFrames(engine, m_DT, 0);
+    EXPECT_EQ(0u, g_ExtensionUpdateCount);
+    EXPECT_EQ(1u, g_ExtensionSkippedCount);
+
+    dmEngine::SetUpdateEnabled(false);
+    dmEngine::StepFrames(engine, m_DT, 2);
+    dmEngine::SetUpdateEnabled(true);
+    EXPECT_EQ(0u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    dmEngine::StepFrames(engine, m_DT, 2);
+    EXPECT_EQ(2u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    // Let the first step run and throttle the second. The iteration already had an Update.
+    dmEngine::SetEngineThrottle(engine, true, 0);
+    dmEngine::StepFrames(engine, m_DT, 2);
+    EXPECT_EQ(3u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    dmEngine::StepFrames(engine, m_DT, 1);
+    EXPECT_EQ(3u, g_ExtensionUpdateCount);
+    EXPECT_EQ(3u, g_ExtensionSkippedCount);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
 TEST_F(EngineTest, SetEngineThrottle)
 {
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -3755,7 +3835,7 @@ TEST_F(EngineTest, FramePacingWithoutRendering)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -3817,7 +3897,7 @@ TEST_F(EngineTest, FramePacingPreservesMissedDeadlineTime)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4049,7 +4129,7 @@ TEST_F(EngineTest, LowFrameCapToVariableUpdateResumesImmediately)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4126,7 +4206,7 @@ TEST_F(EngineTest, UpdateFrequencyChangePreservesTimeBalance)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4204,7 +4284,7 @@ TEST_F(EngineTest, HeadlessVariableUpdateRunsUnpaced)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4245,7 +4325,7 @@ TEST_F(EngineTest, NegativeUpdateFrequencyUsesVariableRate)
     // rate pacing instead of wrapping to a large unsigned frequency.
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4298,7 +4378,7 @@ TEST_F(EngineTest, FramePacingWithRenderingAndNoPresenter)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4349,7 +4429,7 @@ TEST_F(EngineTest, SwapIntervalChangePreservesFramePacingDeadline)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4401,7 +4481,7 @@ TEST_F(EngineTest, RepeatedUpdateFrequencyPreservesFramePacingDeadline)
 
     InitializeTestEngine();
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
 
     char project_path[512];
     MAKE_PATH(project_path, "/game.projectc");
@@ -4512,7 +4592,7 @@ static void PreRunHttpPort(dmEngine::HEngine engine, void* ctx)
     if (http_ctx->m_PreCount == 0)
     {
         // Only for first callback in order to avoid loops when testing reboot
-        http_ctx->m_Port = dmEngine::GetHttpPort(engine);
+        http_ctx->m_Port = GetTestHttpPort(engine);
         http_ctx->m_Thread = dmThread::New(HttpPostThread, 0x8000, http_ctx, "post");
     }
     http_ctx->m_PreCount++;
@@ -4838,6 +4918,10 @@ int main(int argc, char **argv)
 {
 #if defined(_WIN32)
     dmLog::CloseConsoleWindow();
+#endif
+#if !defined(__EMSCRIPTEN__)
+    // Extensions are prepended. Observe the delete event after EngineStateService has handled it.
+    TestEngineServiceObserver();
 #endif
     dmExportedSymbols();
     TestDatastoreExtension();

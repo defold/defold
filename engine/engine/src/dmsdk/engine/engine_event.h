@@ -15,6 +15,7 @@
 #ifndef DMSDK_ENGINE_EVENT_H
 #define DMSDK_ENGINE_EVENT_H
 
+#include <stdbool.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/engine/engine.h>
 #include <dmsdk/platform/window.h>
@@ -85,6 +86,16 @@ typedef enum EngineWindowEventType
     ENGINE_WINDOW_EVENT_FOCUS_LOST   = 4,
 } EngineWindowEventType;
 
+/*# extension update skipped
+ * Sent once on the engine thread when a running engine completes a loop
+ * iteration without calling extension Update. This includes throttling,
+ * iconification and iterations with zero scheduled steps. The event has no
+ * payload. Use it for work that must continue while simulation is paused.
+ * @constant
+ * @name ENGINE_EVENT_UPDATE_SKIPPED
+ */
+#define ENGINE_EVENT_UPDATE_SKIPPED ((dmhash_t)0x747c7fce33cef2d8ULL) // DM_HASH: dmHashString64("_dm_event_update_skipped")
+
 /*# input actions have been resolved
  * Event identifier for EngineInputActionsEvent notifications.
  * @constant
@@ -115,15 +126,27 @@ typedef struct EngineInputActionsEvent
 } EngineInputActionsEvent;
 
 /*# engine state event payload
- * Payload for ENGINE_STATE_EVENT with data_size equal to sizeof(EngineStateEvent).
+ * Payload for ENGINE_STATE_EVENT. Check data_size >= sizeof(EngineStateEvent)
+ * before reading the event. Future versions may append fields.
+ * Read m_Data.m_Initialized only for ENGINE_STATE_INITIALIZED.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineStateEvent
  * @member m_State [type:EngineState] notification being delivered
+ * @member m_Data.m_Initialized.m_ProjectReady [type:bool] true if a project and its bootstrap collection initialized successfully
+ * @member m_Data.m_Initialized.m_ConnectionAppMode [type:bool] true if the built-in connection app was started instead of a project
  */
 typedef struct EngineStateEvent
 {
     enum EngineState m_State;
+    union
+    {
+        struct
+        {
+            bool m_ProjectReady;
+            bool m_ConnectionAppMode;
+        } m_Initialized;
+    } m_Data;
 } EngineStateEvent;
 
 /*# engine window event payload

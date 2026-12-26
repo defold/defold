@@ -43,14 +43,16 @@ close the connection without waiting for the body. Rejection happens before
 instance validation or handler dispatch, so oversized headers cannot bypass an
 instance precondition.
 
-Handlers run on the engine thread and response bytes are copied into an
-asynchronous sender. Slow readers do not retain engine contexts. Observation
-requests continue to be polled when the application loop skips simulation,
-including throttling, iconification, and an iteration with zero simulation
-steps. They do not advance simulation or rendering. Responsiveness follows the
-application loop's pacing: OS suspension, a debugger stop, or a blocked callback
-can prevent polling. Other existing service handlers can perform synchronous
-work; a responsive observation does not confirm that a queued command executed.
+The engine service processes requests on the engine thread during its extension
+`Update`, before input bindings and system message dispatch. Other extensions
+may run before or after it. If the running engine skips all updates in an
+iteration, `EVENT_UPDATE_SKIPPED` lets the service process requests once without
+advancing simulation or rendering. This covers throttling, iconification and
+iterations with zero scheduled steps.
+
+Response bytes are copied into an asynchronous sender. Slow readers do not
+retain engine contexts. OS suspension, a debugger stop or a blocked callback can
+prevent polling. A response does not guarantee that a queued command has run.
 
 Graphical and headless debug engines expose these endpoints where socket-server
 support is available. Release engines link the null service. The current web
@@ -183,8 +185,8 @@ Returns one consistent observation, with HTTP `200` even when not ready:
 {"connection_mode": false, "engine_instance_id": "<opaque-token>", "ready": true, "frame": 42}
 ```
 
-* `connection_mode` retains its boolean meaning: the engine is running the built-in connection app.
-* `engine_instance_id` identifies the current initialization attempt. It changes on restart or reboot, including rebooting the same project, and is retained by hot reload. It is `null` without an attached engine. Treat it as an opaque correlation token, not authentication or a project identifier.
+* `connection_mode` is true once the built-in connection app has initialized successfully. It stays false if startup fails before `STATE_INITIALIZED`.
+* `engine_instance_id` is allocated when the engine service attaches in `AppInitialize`. It changes on restart or reboot, including rebooting the same project, and is retained by hot reload. It is `null` while detached, including when a project fails to load before `AppInitialize`. Use this opaque token to correlate observations. It cannot authenticate a client or identify a project.
 * `ready` is true only after engine initialization and bootstrap collection initialization succeed for a real project. It is false during initialization, in connection mode, after failure, and after teardown. It does not promise completion of application loading, collection proxy loading, or frame presentation. Bootstrap failure retains the existing engine startup policy.
 * `frame` is the authoritative unsigned 32-bit engine frame counter, sampled immediately before service polling. It starts at zero and is `null` without an attached engine. The normal poll excludes the frame still being processed: the counter increments at the end of the frame, after `Flip()` when rendering is enabled. Complete render-disabled iterations count; skipped simulation iterations do not. This is not a GPU-completion or scene-snapshot sequence.
 
@@ -197,11 +199,16 @@ changing the instance identity. Already queued responses keep the identity and
 state sampled before teardown. Intermediate startup/teardown states need not be
 observable; the service provides no event history.
 
+The engine service publishes the shared HTTP server in `AppInitialize`. Extension
+initialization order is unspecified within each phase. Platform, Recording and
+Screenshot look up `WEBSERVER_CONTEXT_NAME` in `Initialize`, after all
+`AppInitialize` callbacks have run. The listener stays open across reboots.
+
 ### Window metrics and resizing
 
 The debug-only `platform_service` library registers the `EnginePlatform` native
-extension. It borrows the engine service's HTTP server, registers routes in
-`AppInitialize`, and attaches the window in `Initialize`. It owns only window
+extension. In `Initialize` it borrows the engine service's HTTP server,
+registers routes and attaches the window. It owns only window
 metrics and resize operations. Its internal typed observation API exposes the
 same geometry revision as HTTP. Engine identity, readiness, and frame count
 remain in `/state`.

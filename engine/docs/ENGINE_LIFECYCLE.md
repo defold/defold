@@ -43,7 +43,9 @@ The reboot sequence is connected to the lua function [sys.reboot()](https://defo
 ### App Create / Destroy
 
 The app create/destroy are calling [dmEngineInitialize()](../engine/src/engine.cpp)/[dmEngineFinalize()](../engine/src/engine.cpp) respectively.
-Here we run things that are only supposed to be initialized/destroyed once per session, e.g. Logs, Sockets, Debug service etc.
+Logs and sockets live for the session. The engine service extension starts the debug HTTP listener in `AppInitialize()` and keeps it open on `APP_EXIT_CODE_REBOOT`. For any other exit status, the extension closes its listener during unregistration, after all `AppFinalize()` callbacks have removed their HTTP routes.
+
+If a reboot fails before the next `AppInitialize()`, the extension receives no further callbacks. The standalone engine exits and the OS releases the listener. A host that retries in the same process reuses the listener on the next initialization.
 
 The initialize/finalize functions are also calling any platform specific functions that are needed to setup the app.
 
@@ -59,6 +61,7 @@ The init function is responsible for:
 
 * Loading the `game.projectc`
 * Native Extensions `AppInitialize()`
+  * The engine service creates or reuses the debug web server and publishes it in the context registry.
 * Setting up each internal systems
   * HID + Input
   * Window
@@ -72,7 +75,7 @@ The init function is responsible for:
   * Scripting
     * Lua context
     * Native Extensions `Initialize()`
-  * Debug web server
+      * Platform, Recording and Screenshot register their HTTP routes when the server is available.
   * ...
 
 The engine initializes the Lua context with `dmScript::Initialize()`, then passes it to `dmExtension::Initialize()` so native extensions can register their Lua modules. Both calls are in [engine.cpp](../engine/src/engine.cpp).
@@ -85,4 +88,6 @@ The engine update is calling [dmEngineUpdate()](../engine/src/engine.cpp), which
 
 A normal frame polls input, processes jobs and resource reloads, updates scripts and native extensions, dispatches input to game objects, then updates the collection and sound. The engine submits rendering when rendering is enabled and the window is visible. Collection post-update and system message dispatch follow. The `engine.run_while_iconified` setting controls whether simulation continues while the window is minimized.
 
-See `StepFrame` in [engine.cpp](../engine/src/engine.cpp) for the full order, including service updates and the frame flip.
+The engine service handles HTTP requests during extension `Update`. When the running engine skips all extension updates in a loop iteration, it broadcasts `EVENT_UPDATE_SKIPPED` once so the service remains responsive.
+
+See `StepFrame` and `StepFrames` in [engine.cpp](../engine/src/engine.cpp) for the full order, including service updates and the frame flip.

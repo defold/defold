@@ -21,19 +21,14 @@
 
 namespace dmRecorder
 {
-    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
+    static dmExtension::Result Initialize(dmExtension::Params* params)
     {
-        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
         dmWebServer::HServer server = registry ? (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME) : 0;
         if (server && !RegisterService(server, GetRecordingWindow))
         {
             dmLogError("Unable to register the recording service");
         }
-        return dmExtension::RESULT_OK;
-    }
-
-    static dmExtension::Result Initialize(dmExtension::Params*)
-    {
         return dmExtension::RESULT_OK;
     }
 
@@ -47,7 +42,7 @@ namespace dmRecorder
     static void OnEvent(dmExtension::Params*, dmhash_t event_id, const void* data, uint32_t data_size)
     {
         // Join native capture before sound, render and window teardown begins.
-        if (event_id == dmEngine::EVENT_STATE && data && data_size == sizeof(dmEngine::StateEvent) &&
+        if (event_id == dmEngine::EVENT_STATE && data && data_size >= sizeof(dmEngine::StateEvent) &&
             ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
         {
             FinalizeService();
@@ -56,7 +51,6 @@ namespace dmRecorder
 
     static dmExtension::Result AppFinalize(dmExtension::AppParams*)
     {
-        // Also handles initialization failures before any script context exists.
         FinalizeService();
         return dmExtension::RESULT_OK;
     }
@@ -64,7 +58,6 @@ namespace dmRecorder
 
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
-    dmExtension::SetAppInitializeFn(extension, dmRecorder::AppInitialize);
     dmExtension::SetAppFinalizeFn(extension, dmRecorder::AppFinalize);
     dmExtension::SetInitializeFn(extension, dmRecorder::Initialize);
     dmExtension::SetFinalizeFn(extension, dmRecorder::FinalizeExtension);

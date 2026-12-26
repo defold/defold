@@ -224,6 +224,17 @@ if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
 endif()
 
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  # Verify the editor can discover the service port after project logging takes effect.
+  set(_service_port_command "${CMAKE_COMMAND}"
+    "-DENGINE=$<TARGET_FILE:dmengine_headless>"
+    "-DCONTENT_ROOT=${ENGINE_TEST_RUNTIME_ROOT}/build/default"
+    -P "${ENGINE_TEST_ROOT}/test_service_port.cmake")
+  add_custom_target(run_test_service_port COMMAND ${_service_port_command}
+    DEPENDS dmengine_headless engine_test_content VERBATIM)
+  add_dependencies(build_tests dmengine_headless engine_test_content)
+  defold_add_to_run_tests(run_test_service_port SEQUENTIAL_NAME service_port
+    COMMAND ${_service_port_command} DEPENDS dmengine_headless engine_test_content)
+
   # Exercise the software mixer without registering a device. The regular headless
   # engine links sound_null, which always accepts new voices.
   block()
@@ -313,7 +324,9 @@ if(TARGET debugger AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     DEPENDS dap_debuggee_instances engine_test_content)
 endif()
 
+# Extensions are prepended. Exercise a consumer registered to run before its HTTP provider.
 set(ENGINE_TEST_SYMBOLS
+  EngineStateService
   EnginePlatform
   ProfilerExt
   GraphicsAdapterNull
@@ -351,6 +364,7 @@ defold_target_link_libraries(test_engine "${TARGET_PLATFORM}" testmain resource_
 engine_configure_executable(test_engine test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
 defold_test_run_on_pthread(test_engine)
 defold_register_test_target(test_engine ON "${ENGINE_TEST_ENGINE_ROOT}"
+  ENVIRONMENT "DM_SERVICE_PORT=dynamic"
   STAGE_FILES
     "build/src/test" "build/src/test")
 if(DEFOLD_MSVC_IDE_SOLUTION)

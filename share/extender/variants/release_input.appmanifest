@@ -4,7 +4,7 @@ platforms:
         context:
             defines: ["DM_RELEASE"]
             excludeLibs: ["platform_service", "debugger", "record", "record_script", "record_service", "openh264", "screenshot", "screenshot_script", "screenshot_service"]
-            excludeSymbols: ["EnginePlatform", "LuaDebugger", "ScriptRecord", "EngineRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService"]
+            excludeSymbols: ["EnginePlatform", "EngineStateService", "LuaDebugger", "ScriptRecord", "EngineRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService"]
 
     osx:
         context:

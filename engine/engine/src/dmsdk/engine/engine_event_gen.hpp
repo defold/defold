@@ -72,6 +72,17 @@ namespace dmEngine
      */
     static const dmhash_t EVENT_WINDOW = ENGINE_WINDOW_EVENT;
 
+    /*# extension update skipped
+     * Sent once on the engine thread when a running engine completes a loop
+     * iteration without calling extension Update. This includes throttling,
+     * iconification and iterations with zero scheduled steps. The event has no
+     * payload. Use it for work that must continue while simulation is paused.
+     * @constant
+     * @name EVENT_UPDATE_SKIPPED
+     * @language C++
+     */
+    static const dmhash_t EVENT_UPDATE_SKIPPED = ENGINE_EVENT_UPDATE_SKIPPED;
+
     /*# input actions have been resolved
      * Event identifier for InputActionsEvent notifications.
      * @constant
@@ -131,12 +142,16 @@ namespace dmEngine
     typedef EngineInputActionsEvent InputActionsEvent;
 
     /*# engine state event payload
-     * Payload for EVENT_STATE with data_size equal to sizeof(StateEvent).
+     * Payload for EVENT_STATE. Check data_size >= sizeof(StateEvent)
+     * before reading the event. Future versions may append fields.
+     * Read m_Data.m_Initialized only for STATE_INITIALIZED.
      * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
      * @struct
      * @name StateEvent
      * @language C++
      * @member m_State [type:State] notification being delivered
+     * @member  m_Data.m_Initialized.m_ProjectReady [type:bool] true if a project and its bootstrap collection initialized successfully
+     * @member  m_Data.m_Initialized.m_ConnectionAppMode [type:bool] true if the built-in connection app was started instead of a project
      */
     typedef EngineStateEvent StateEvent;
 
@@ -199,6 +214,16 @@ namespace dmEngine
  * @member  ENGINE_WINDOW_EVENT_FOCUS_LOST The window or app screen lost focus.
  */
 
+/*# extension update skipped
+ * Sent once on the engine thread when a running engine completes a loop
+ * iteration without calling extension Update. This includes throttling,
+ * iconification and iterations with zero scheduled steps. The event has no
+ * payload. Use it for work that must continue while simulation is paused.
+ * @constant
+ * @name ENGINE_EVENT_UPDATE_SKIPPED
+ * @language C
+ */
+
 /*# input actions have been resolved
  * Event identifier for EngineInputActionsEvent notifications.
  * @constant
@@ -226,12 +251,16 @@ namespace dmEngine
  */
 
 /*# engine state event payload
- * Payload for ENGINE_STATE_EVENT with data_size equal to sizeof(EngineStateEvent).
+ * Payload for ENGINE_STATE_EVENT. Check data_size >= sizeof(EngineStateEvent)
+ * before reading the event. Future versions may append fields.
+ * Read m_Data.m_Initialized only for ENGINE_STATE_INITIALIZED.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineStateEvent
  * @language C
  * @member m_State [type:EngineState] notification being delivered
+ * @member  m_Data.m_Initialized.m_ProjectReady [type:bool] true if a project and its bootstrap collection initialized successfully
+ * @member  m_Data.m_Initialized.m_ConnectionAppMode [type:bool] true if the built-in connection app was started instead of a project
  */
 
 /*# engine window event payload
