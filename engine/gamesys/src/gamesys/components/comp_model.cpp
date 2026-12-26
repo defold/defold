@@ -1274,6 +1274,11 @@ namespace dmGameSystem
         }
     }
 
+    // Refresh this slot when the component joins the update loop, its render items
+    // are rebuilt, or the component or a mesh is enabled or disabled.
+    // UpdateTransforms skips entries with no owner. A cached render item lets it
+    // apply the owner's world matrix directly to a single mesh. Otherwise it reads
+    // the component at the same index to compute the individual mesh transforms.
     static void RefreshRenderEntry(ModelWorld* world, ModelComponent* component)
     {
         if (!component->m_AddedToUpdate)
