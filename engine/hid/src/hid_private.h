@@ -85,6 +85,8 @@ namespace dmHID
         void*              m_NativeContext;
         void*              m_NativeContextUserData;
         dmhash_t           m_StateHash;
+        FSimulate          m_Simulate;
+        void*              m_SimulateUserData;
 
         uint32_t m_Finalizing : 1;
         uint32_t m_AccelerometerConnected : 1;

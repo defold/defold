@@ -330,6 +330,98 @@ Presets specify window client units, so high-DPI hosts may have more drawable
 pixels. Generic DDF HTTP dispatch remains unchanged, including `/post/@render/resize`.
 The updated editor requires an engine that supports `/window/resize`.
 
+### Input automation
+
+A debug engine registers `/input` after a real project's bootstrap succeeds.
+Check `/state` for readiness and save its `engine_instance_id`. Send that value
+as `X-Engine-Instance` on every input request except `GET /input/capabilities`.
+The engine rejects a stale instance with `410`. After a reboot, rediscover
+capabilities and discard all previous input IDs. Release builds omit the service.
+
+`GET /input/capabilities` reports `click`, `key`, `text` and the queue, text,
+hold and lease limits. Check these flags after the first HID poll. Desktop
+clicks require a connected mouse and a drawable. Keys and text require a
+connected keyboard. The headless engine's null HID backend supports keys and
+text. It has no drawable, so clicks return `501`.
+
+Send mutations as JSON objects with `Content-Type: application/json`. The
+media type is case-insensitive and accepts parameters such as `charset=utf-8`.
+Each mutation requires `client_id` and `session_id`. The three action requests also accept
+an optional `request_id` for correlation. Use 1–64 ASCII letters, digits or
+characters from `_.:-` for each ID. Retrying creates a new action. Request
+bodies are limited to 8192 bytes and must have unique, known fields.
+
+| Request | Additional JSON fields | Effect |
+| --- | --- | --- |
+| `PUT /input/configure` | Optional `lease_ms` from 100 to 60000 | Acquire control or renew the current lease. |
+| `POST /input/click` | Integer `x`, `y` and optional `button` and `expected_window_revision` | Press `left` (default), `right` or `middle` and release at the same point on the next input update. |
+| `POST /input/key` | `key` and optional `hold_ms` from 0 to 60000 | Press one input binding key such as `KEY_ENTER`. A tap (default) releases on the next input update. |
+| `POST /input/text` | `text` containing 1–4096 UTF-8 bytes after decoding, excluding NUL | Deliver literal text to the `TEXT` trigger. Longer strings span packets at character boundaries. |
+| `GET /input/pending` | No body | Read pending receipts in FIFO order, including any active action. |
+| `GET /input/status/{id}` | No body | Read a pending or retained terminal receipt. |
+| `POST /input/cancel` | Positive integer `input_id` | Cancel one pending action and return its receipt. |
+| `POST /input/flush` | None beyond the owner IDs | Cancel this controller's pending actions and relinquish control. |
+
+If the active binding has no `TEXT` trigger when a text action reaches the
+front of the queue, the engine discards the injected text and marks the action
+`released` in that update. Pending keyboard text stays available to the
+normal input pipeline. Adding a trigger later will not replay the discarded text.
+
+For a click, use zero-based drawable pixel indices with the origin at the
+top left, X right and Y down. Each coordinate must fit in 0–32767 and fall
+inside the current drawable. Scale a reduced screenshot point back to drawable
+pixels first. Pass the `revision` from `GET /window` to guard against a resize.
+If the requested button is down or a physical button or wheel direction
+activates the same action, the queued click waits until the input update
+after the physical release. The receipt stays `accepted` while it waits.
+The engine checks bounds and revision both at submission and before the press.
+
+For example, send this body to `POST /input/click` with the instance header
+and a revision from the same observation as the point.
+
+```json
+{"client_id":"runner","session_id":"case-7","request_id":"play","x":120,"y":64,"expected_window_revision":"w3"}
+```
+
+A successful submission returns `202`, an `accepted` receipt and a `Location`
+such as `/input/status/1`. Poll that location with the same instance header.
+The engine processes one action at a time through the project's regular input
+bindings and focus stack. `queue_position` starts at 1 and becomes 0 on completion.
+`accepted_frame` counts previously completed frames as in `/state`.
+`start_frame` and `release_frame` identify the input updates, using the same
+engine frame numbering as screenshots. Their values are null until each event
+occurs. A short text can start and finish in the same frame. Times are monotonic
+microseconds.
+
+Only one client and session pair controls input. A successful action or
+configuration acquires or renews the lease, initially 5000 ms. To keep control
+during a long queue or hold, repeat `PUT /input/configure` before expiry.
+Reads never renew the lease. Elapsed time continues while simulation is paused.
+Expiry cancels pending work even during a hold. Queued actions cancel immediately.
+A started action enters `cancelling` and completes cleanup on the next input
+update before a successor can start. Cancellation discards any unsent text.
+The service leaves physical HID state unchanged, so teardown cannot leave an
+injected button or key held. A click supplies coordinates for its button and
+the mouse movement action. Each consecutive click measures movement from
+the previous click, so repeating the same point produces no extra movement.
+Other buttons and the wheel keep their physical coordinates and deltas.
+If a physical button or wheel and an automated click activate the same
+action, the physical coordinates and deltas take priority.
+After a click or a series of queued clicks, the next input update reports
+the net physical mouse movement once.
+
+Terminal states are `released`, `cancelled` and `failed`. Check `reason` on
+cancellation or failure. A release only confirms completion of native input
+processing. Physical presses can overlap injected presses, bindings can be
+absent and a script may ignore an action. Verify the application result
+separately. The most recent 128 terminal receipts are retained. The FIFO holds
+up to 32 actions including the active one.
+
+Malformed requests return `400`, unknown IDs return `404` and unsupported
+methods return `405` with `Allow`. Controller conflicts, full queues and
+revision conflicts return `409`. Evicted receipts return `410`, oversized
+requests return `413` and unavailable devices return `501`.
+
 ### Profiler endpoints
 
 `/` serves the profiler HTML. `/scene_graph` returns a JSON scene graph with

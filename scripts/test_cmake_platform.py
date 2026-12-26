@@ -418,6 +418,30 @@ target_link_libraries(probe PRIVATE engine_service_null)
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
 
+    # Custom debug and headless engines need the HID service. Release engines must exclude both link inputs.
+    def test_extender_hid_service_variants(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            extender = self.build_extender(Path(directory), 'x86_64-linux', '')
+            config = yaml.safe_load((extender / 'build.yml').read_text())
+            self.assertIn('hid_service', config['context']['allowedLibs'])
+            self.assertIn('HIDService', config['context']['allowedSymbols'])
+            for variant in ('debug', 'headless', 'release'):
+                manifest = yaml.safe_load((extender / 'variants' / (variant + '.appmanifest')).read_text())
+                for platform in ('osx', 'ios', 'android', 'web', 'win32', 'linux'):
+                    with self.subTest(variant=variant, platform=platform):
+                        libs = set(config['platforms'][platform]['context']['engineLibs'])
+                        symbols = set(config['context']['symbols'])
+                        for key in ('common', platform):
+                            context = manifest['platforms'].get(key, {}).get('context', {})
+                            libs.update(context.get('libs', []))
+                            libs.difference_update(context.get('excludeLibs', []))
+                            symbols.update(context.get('symbols', []))
+                            symbols.difference_update(context.get('excludeSymbols', []))
+                        self.assertEqual(variant != 'release', 'hid_service' in libs)
+                        self.assertEqual(variant != 'release', 'HIDService' in symbols)
+
     def check_screenshot_links(self, extender, target, exclude):
         import yaml
 
@@ -1146,6 +1170,32 @@ target_link_libraries(profiled PRIVATE profile)
             self.assertIn('libprofile_null.a(', (build / 'standalone.map').read_text())
             self.assertIn('libprofile.a(', (build / 'profiled.map').read_text())
             self.assertNotIn('libprofile_null.a(', (build / 'profiled.map').read_text())
+
+    # A clean hid_service build needs input headers even though input is configured after HID.
+    def test_hid_service_stages_input_headers(self):
+        for in_tree in ('OFF', 'ON'):
+            with self.subTest(in_tree=in_tree), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(hid_service_headers LANGUAGES C CXX)
+set(DEFOLD_CMAKE_INCLUDED ON)
+set(DEFOLD_LANGUAGE_LIST C CXX)
+set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
+set(TARGET_PLATFORM arm64-linux)
+set(TARGET_PLATFORM_OS linux)
+set(BUILD_TESTS OFF)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+add_subdirectory("${DEFOLD_HOME}/engine/hid" hid)
+if(IN_TREE_INPUT)
+    file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
+    add_subdirectory("${DEFOLD_HOME}/engine/input" input)
+endif()
+''')
+                service = self.configure_target(root, 'hid_service', IN_TREE_INPUT=in_tree)
+                dependencies = {dep['id'].split('::')[0] for dep in service.get('dependencies', [])}
+                self.assertEqual(in_tree == 'ON', 'input_sdk_headers' in dependencies, dependencies)
 
     # Staging the service headers must preserve headless linking with in-tree or standalone graphics.
     def test_platform_service_graphics_headers_preserve_headless_linking(self):

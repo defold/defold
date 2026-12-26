@@ -2088,8 +2088,8 @@ bail:
                     has_input = dmHID::Update(engine->m_HidContext);
                 }
 
-                // Check if we should skip this frame
-                if (UpdateFrameThrottle(engine, dt, has_input))
+                // Keep processing queued presses and releases even when physical devices are idle.
+                if (UpdateFrameThrottle(engine, dt, has_input || dmHID::HasSimulator(engine->m_HidContext)))
                 {
                     dmProfiler::EndFrame(profile);
                     return;
@@ -2165,7 +2165,9 @@ bail:
                     dmGraphics::GetWindowWidth(engine->m_GraphicsContext),
                     dmGraphics::GetWindowHeight(engine->m_GraphicsContext)
                 };
-                dmInput::UpdateBinding(engine->m_GameInputBinding, dt, &window_metrics);
+                dmHID::DevicePackets packets = dmInput::ReadDevicePackets(engine->m_GameInputBinding);
+                dmHID::ApplySimulation(engine->m_HidContext, packets);
+                dmInput::UpdateBinding(engine->m_GameInputBinding, dt, &window_metrics, packets);
 
                 dmEngine::InputActionsEvent event = { engine->m_InputContext };
                 dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_INPUT_ACTIONS, &event, sizeof(event));

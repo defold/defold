@@ -110,6 +110,21 @@ if(HID_PRIVATE_SRC_DIR)
 endif()
 
 
+# The debug and headless engines register this extension. The executable
+# selects the HID backend and supplies the engine frame counter.
+defold_add_library(hid_service STATIC
+    "${HID_SRC_DIR}/service/hid_service.cpp"
+    "${HID_SRC_DIR}/service/hid_service_extension.cpp")
+defold_target_link_libraries(hid_service "${TARGET_PLATFORM}" SCOPE PUBLIC input platform_service extension)
+
+# Input is configured after HID in full builds. Standalone builds use installed headers.
+function(hid_service_require_input_headers)
+    if(TARGET input_sdk_headers)
+        add_dependencies(hid_service input_sdk_headers)
+    endif()
+endfunction()
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL hid_service_require_input_headers)
+
 # ===================== Tests =====================
 
 if(BUILD_TESTS)
@@ -239,7 +254,7 @@ endif()
 # ===================== Install =====================
 
 # Install static libraries to lib/<target-platform>
-defold_install_targets(TARGETS hid hid_null
+defold_install_targets(TARGETS hid hid_null hid_service
         ARCHIVE DESTINATION lib/${TARGET_PLATFORM}
         LIBRARY DESTINATION lib/${TARGET_PLATFORM}
         RUNTIME DESTINATION bin/${TARGET_PLATFORM}

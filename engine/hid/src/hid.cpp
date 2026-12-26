@@ -49,6 +49,25 @@ namespace dmHID
         return context;
     }
 
+    void SetSimulator(HContext context, FSimulate simulate, void* user_data)
+    {
+        context->m_Simulate = simulate;
+        context->m_SimulateUserData = user_data;
+    }
+
+    bool HasSimulator(HContext context)
+    {
+        return context->m_Simulate != 0;
+    }
+
+    void ApplySimulation(HContext context, DevicePackets& packets)
+    {
+        if (context->m_Simulate)
+        {
+            context->m_Simulate(context->m_SimulateUserData, packets);
+        }
+    }
+
     void SetGamepadConnectivityCallback(HContext context, FHIDGamepadFunc callback, void* callback_ctx)
     {
         context->m_GamepadConnectivityCallback = callback;
@@ -306,16 +325,25 @@ namespace dmHID
             return false;
     }
 
+    void SetPacketKey(KeyboardPacket* packet, Key key, bool value)
+    {
+        int key_index = (int) key - dmPlatform::PLATFORM_KEY_START;
+        uint32_t mask = 1u << (key_index % 32);
+        if (value)
+        {
+            packet->m_Keys[key_index / 32] |= mask;
+        }
+        else
+        {
+            packet->m_Keys[key_index / 32] &= ~mask;
+        }
+    }
+
     void SetKey(HKeyboard keyboard, Key key, bool value)
     {
-        if (keyboard != 0x0)
+        if (keyboard)
         {
-            int key_index = (int) key - dmPlatform::PLATFORM_KEY_START;
-
-            if (value)
-                keyboard->m_Packet.m_Keys[key_index / 32] |= (1 << (key_index % 32));
-            else
-                keyboard->m_Packet.m_Keys[key_index / 32] &= ~(1 << (key_index % 32));
+            SetPacketKey(&keyboard->m_Packet, key, value);
         }
     }
 

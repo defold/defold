@@ -4,7 +4,7 @@ platforms:
     common:
         context:
             defines: ["DM_DEBUG"]
-            symbols: ["EnginePlatform", "EngineStateService"]
+            symbols: ["EnginePlatform", "EngineStateService", "HIDService"]
 @EXTENDER_DEBUG_EXCLUSIONS@
     osx:
         context:

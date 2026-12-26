@@ -46,7 +46,15 @@ namespace dmInput
         dmHID::HMouse           m_Mouse;
         dmHID::MousePacket      m_PreviousPacket;
         dmHID::MousePacket      m_Packet;
+        // Clicks start from the previous movement position. Physical movement
+        // resumes from the last position sampled outside a click.
+        int32_t                 m_LastMoveX;
+        int32_t                 m_LastMoveY;
+        int32_t                 m_LastPhysicalMoveX;
+        int32_t                 m_LastPhysicalMoveY;
         dmArray<MouseTrigger>   m_Triggers;
+        bool                    m_WheelUp;
+        bool                    m_WheelDown;
     };
 
     struct GamepadTrigger
@@ -92,9 +100,10 @@ namespace dmInput
 
     struct TextBinding
     {
-        dmHID::TextPacket m_TextPacket;
+        dmHID::TextPacket       m_TextPacket;
         dmHID::MarkedTextPacket m_MarkedTextPacket;
-        dmArray<TextTrigger> m_Triggers;
+        dmArray<TextTrigger>    m_Triggers;
+        bool                    m_HasTextTrigger;
     };
 
     struct AccelerationBinding
