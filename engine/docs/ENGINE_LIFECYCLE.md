@@ -43,7 +43,7 @@ The reboot sequence is connected to the lua function [sys.reboot()](https://defo
 ### App Create / Destroy
 
 The app create/destroy are calling [dmEngineInitialize()](../engine/src/engine.cpp)/[dmEngineFinalize()](../engine/src/engine.cpp) respectively.
-Here we run things that are only supposed to be initialized/destroyed once per session, e.g. Logs, Sockets, Debug service etc.
+Logs and sockets live for the session. The debug HTTP listener starts when the engine service extension first initializes, survives reboots and closes in `dmEngineFinalize()` before socket shutdown.
 
 The initialize/finalize functions are also calling any platform specific functions that are needed to setup the app.
 
@@ -59,6 +59,7 @@ The init function is responsible for:
 
 * Loading the `game.projectc`
 * Native Extensions `AppInitialize()`
+  * The engine service creates or reuses the debug web server and publishes it in the context registry.
 * Setting up each internal systems
   * HID + Input
   * Window
@@ -72,7 +73,7 @@ The init function is responsible for:
   * Scripting
     * Lua context
     * Native Extensions `Initialize()`
-  * Debug web server
+      * Platform, Recording and Screenshot register their HTTP routes when the server is available.
   * ...
 
 The engine initializes the Lua context with `dmScript::Initialize()`, then passes it to `dmExtension::Initialize()` so native extensions can register their Lua modules. Both calls are in [engine.cpp](../engine/src/engine.cpp).

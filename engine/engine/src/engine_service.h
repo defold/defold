@@ -46,6 +46,8 @@ namespace dmEngineService
 
     HEngineService New(uint16_t port);
     void Delete(HEngineService engine_service);
+    // Close the extension's shared listener once, after the last engine is destroyed.
+    void Finalize();
     void Update(HEngineService engine_service, HProfile);
     uint16_t GetPort(HEngineService engine_service);
     dmWebServer::HServer GetWebServer(HEngineService engine_service);
@@ -55,7 +57,7 @@ namespace dmEngineService
     // Notify the service before rendering and after command submission in Flip().
     void BeginFrame(HEngineService engine_service);
     void EndFrame(HEngineService engine_service);
-    // Identify each startup attempt and its mode even if the selected project fails to load.
+    // Allocate an instance ID when the service extension attaches to an engine.
     void OnEngineInit(HEngineService engine_service, bool connection_app_mode);
     // Finish service operations that depend on the engine before its contexts are destroyed.
     // Called on shutdown and reboot; the service itself remains alive across reboots.

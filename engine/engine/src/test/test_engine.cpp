@@ -4874,6 +4874,10 @@ int main(int argc, char **argv)
 #if defined(_WIN32)
     dmLog::CloseConsoleWindow();
 #endif
+#if !defined(__EMSCRIPTEN__)
+    // Extensions are prepended. Observe the delete event after EngineStateService has handled it.
+    TestEngineServiceDelete();
+#endif
     dmExportedSymbols();
     TestDatastoreExtension();
     EngineDeltaTimeTestExt();
@@ -4884,10 +4888,6 @@ int main(int argc, char **argv)
     GameSystemStartupTestExt();
     GraphicsShutdownTestExt();
     EngineMutationTestExt();
-#if !defined(__EMSCRIPTEN__)
-    // Extensions are prepended. Poll before the engine service receives the delete event.
-    TestEngineServiceDelete();
-#endif
     TestMainPlatformInit();
 
     ProfileInitialize();

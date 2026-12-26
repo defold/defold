@@ -116,7 +116,7 @@ namespace dmEngineService
                   "engine_instance_id": {
                     "type": "string",
                     "nullable": true,
-                    "description": "Opaque instance token, changed on each initialization attempt including reboot. Null without an attached engine."
+                    "description": "Opaque instance token allocated when the engine service attaches in AppInitialize, including on reboot. Null while detached or if startup fails before attachment."
                   },
                   "ready": {
                     "type": "boolean",

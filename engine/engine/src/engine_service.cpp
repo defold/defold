@@ -13,9 +13,11 @@
 // specific language governing permissions and limitations under the License.
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <float.h>
 #include <dlib/webserver.h>
+#include <dlib/dlib.h>
 #include <dlib/message.h>
 #include <dlib/dstrings.h>
 #include <dlib/json.hpp>
@@ -57,6 +59,9 @@ extern uint32_t PROFILER_HTML_SIZE;
 
 namespace dmEngineService
 {
+    // Keep the listener and outstanding connections across engine reboots.
+    static HEngineService g_Service;
+
     static const char INFO_TEMPLATE[] =
         "{\"version\": \"${ENGINE_VERSION}\", \"platform\": \"${ENGINE_PLATFORM}\", \"sha1\": \"${ENGINE_SHA1}\", \"log_port\": \"${DEFOLD_LOG_PORT}\", \"service_api_version\": 2}";
     static const char STATE_TEMPLATE[] =
@@ -589,11 +594,14 @@ namespace dmEngineService
         HEngineService service = new EngineService();
         if (service->Init(port))
         {
-            /*
-             * This message is parsed by the editor - don't remove or change without
-             * corresponding changes in engine.clj
-             */
             dmLogInfo("Engine service started on port %u", (unsigned int) GetPort(service));
+            // The editor parses this line even when the project filters INFO before AppInitialize.
+            if (dmLogGetLevel() > LOG_SEVERITY_INFO)
+            {
+                printf("INFO:ENGINE: Engine service started on port %u\n", (unsigned int)GetPort(service));
+                fflush(stdout);
+            }
+
             dmLogInfo("OpenAPI: http://%s:%u/openapi.json", service->m_LocalAddress, (unsigned int) GetPort(service));
             return service;
         }
@@ -608,6 +616,15 @@ namespace dmEngineService
     {
         engine_service->Final();
         delete engine_service;
+    }
+
+    void Finalize()
+    {
+        if (g_Service)
+        {
+            Delete(g_Service);
+            g_Service = 0;
+        }
     }
 
     void BeginFrame(HEngineService engine_service)
@@ -1124,6 +1141,31 @@ namespace dmEngineService
         AddProfilerHandler(engine_service->m_WebServer, "/", &profile_params, PROFILE_OPENAPI, 0);
     }
 
+    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
+    {
+        HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (!service && dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_SOCKET_SERVER_UDP))
+        {
+            if (!g_Service)
+            {
+                g_Service = New(GetServicePort(8001));
+            }
+
+            service = g_Service;
+            ContextRegistrySet(registry, CONTEXT_NAME, service);
+        }
+
+        if (service)
+        {
+            dmEngine::HEngine engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
+            OnEngineInit(service, dmEngine::IsConnectionAppMode(engine));
+            ContextRegistrySet(registry, WEBSERVER_CONTEXT_NAME, GetWebServer(service));
+        }
+
+        return dmExtension::RESULT_OK;
+    }
+
     static void OnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
     {
         if (id != dmEngine::EVENT_STATE || !data || size < sizeof(dmEngine::StateEvent))
@@ -1131,24 +1173,32 @@ namespace dmEngineService
             return;
         }
 
-        const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
-        if (event->m_State != dmEngine::STATE_INITIALIZED)
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (!service)
         {
             return;
         }
 
-        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
-        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
-        if (service)
+        const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
+        if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
             service->m_Ready = event->m_Data.m_Initialized.m_ProjectReady;
             service->m_ConnectionAppMode = event->m_Data.m_Initialized.m_ConnectionAppMode;
+            dmResource::HFactory factory = (dmResource::HFactory)ContextRegistryGet(registry, RESOURCE_FACTORY_CONTEXT_NAME);
+            dmGameObject::HRegister regist = (dmGameObject::HRegister)ContextRegistryGet(registry, GAMEOBJECT_CONTEXT_NAME);
+            InitProfiler(service, factory, regist);
+        }
+        else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
+        {
+            OnEngineDelete(service);
         }
     }
 
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     {
+        dmExtension::SetAppInitializeFn(extension, AppInitialize);
         dmExtension::SetEventFn(extension, OnEvent);
         return dmExtension::RESULT_OK;
     }

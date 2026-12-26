@@ -20,7 +20,6 @@
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/dlib/jobsystem.h>
 #include <dmsdk/dlib/vmath.h>
-#include <dmsdk/dlib/webserver.h>
 #include <dmsdk/gameobject/gameobject.h>
 #include <dmsdk/gameobject/res_collection.h>
 #include <dmsdk/graphics/graphics.h>
@@ -168,8 +167,6 @@ namespace dmEngine
     static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
-    dmEngineService::HEngineService g_EngineService = 0;
-
     bool g_EngineUpdateEnabled = true;
     bool g_EngineRenderEnabled = true;
 
@@ -194,8 +191,6 @@ namespace dmEngine
     {
         ContextRegistrySet(engine->m_ContextRegistry, CONFIGFILE_CONTEXT_NAME, engine->m_Config);
         ContextRegistrySet(engine->m_ContextRegistry, DATASTORE_CONTEXT_NAME, engine->m_DataStore);
-        dmWebServer::HServer webserver = dmEngineService::GetWebServer(engine->m_EngineService);
-        ContextRegistrySet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME, webserver);
         ContextRegistrySet(engine->m_ContextRegistry, GAMEOBJECT_CONTEXT_NAME, engine->m_Register);
         ContextRegistrySet(engine->m_ContextRegistry, HID_CONTEXT_NAME, engine->m_HidContext);
         ContextRegistrySet(engine->m_ContextRegistry, RESOURCE_FACTORY_CONTEXT_NAME, engine->m_Factory);
@@ -558,11 +553,6 @@ namespace dmEngine
 
     void Delete(HEngine engine)
     {
-        if (engine->m_EngineService)
-        {
-            dmEngineService::OnEngineDelete(engine->m_EngineService);
-        }
-
         {
             dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
@@ -1108,14 +1098,7 @@ namespace dmEngine
         char resources_path[DMPATH_MAX_PATH];
         dmSys::GetResourcesPath(argc, argv, resources_path, sizeof(resources_path));
 
-        // Record the selected mode before loading can fail and skip STATE_INITIALIZED.
-        bool has_project_file = GetProjectFile(argc, argv, resources_path, project_file, sizeof(project_file));
-        if (engine->m_EngineService)
-        {
-            dmEngineService::OnEngineInit(engine->m_EngineService, !has_project_file);
-        }
-
-        if (has_project_file)
+        if (GetProjectFile(argc, argv, resources_path, project_file, sizeof(project_file)))
         {
             dmConfigFile::Result cr = dmConfigFile::Load(project_file, argc, (const char**) argv, &engine->m_Config);
             if (cr != dmConfigFile::RESULT_OK)
@@ -1323,6 +1306,8 @@ namespace dmEngine
             dmLogFatal("Failed to initialize extensions (%d)", er);
             return false;
         }
+
+        engine->m_EngineService = (dmEngineService::HEngineService)ContextRegistryGet(engine->m_ContextRegistry, dmEngineService::CONTEXT_NAME);
 
         int instance_index = 0;
 #if !defined(DM_RELEASE)
@@ -1939,11 +1924,6 @@ namespace dmEngine
         }
 #endif
 
-        if (engine->m_EngineService)
-        {
-            dmEngineService::InitProfiler(engine->m_EngineService, engine->m_Factory, engine->m_Register);
-        }
-
         {
             dmEngine::StateEvent event = { dmEngine::STATE_INITIALIZED };
             event.m_Data.m_Initialized.m_ProjectReady = bootstrap_initialized && !engine->m_ConnectionAppMode;
@@ -1986,6 +1966,11 @@ bail:
     HWindow GetWindow(HEngine engine)
     {
         return engine->m_Window;
+    }
+
+    bool IsConnectionAppMode(HEngine engine)
+    {
+        return engine->m_ConnectionAppMode;
     }
 
     uint16_t GetHttpPort(HEngine engine)
@@ -2842,20 +2827,11 @@ void dmEngineInitialize()
     dmMemProfile::Initialize();
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
-
-    if (dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_SOCKET_SERVER_UDP))
-    {
-        uint16_t engine_port = dmEngineService::GetServicePort(8001);
-        dmEngine::g_EngineService = dmEngineService::New(engine_port);
-    }
 }
 
 void dmEngineFinalize()
 {
-    if (dmEngine::g_EngineService)
-    {
-        dmEngineService::Delete(dmEngine::g_EngineService);
-    }
+    dmEngineService::Finalize();
     dmGraphics::Finalize();
     dmLog::LogFinalize();
     dmMemProfile::Finalize();
@@ -2907,12 +2883,11 @@ dmEngine::HEngine dmEngineCreate(int argc, char *argv[])
         return 0;
     }
 
-    dmEngine::HEngine engine = dmEngine::New(dmEngine::g_EngineService);
+    dmEngine::HEngine engine = dmEngine::New(0);
     bool initialized = dmEngine::Init(engine, argc, argv, arg_adapter_name == 0);
 
     if (!initialized)
     {
-        // Leave cleaning up of engine service to the finalize call
         dmEngine::Delete(engine);
         return 0;
     }

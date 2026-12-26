@@ -121,11 +121,16 @@ class EngineServiceOpenAPITest : public HttpServiceTest
     public:
     dmEngineService::HEngineService m_Service;
 
-    void SetUp()
+    void SetUpServer()
     {
         HttpServiceTest::SetUp();
         m_Service = dmEngineService::New(0);
         ASSERT_NE((dmEngineService::HEngineService)0, m_Service);
+    }
+
+    void SetUp()
+    {
+        SetUpServer();
         dmEngineService::OnEngineInit(m_Service, false);
     }
 
@@ -681,7 +686,7 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     void SetUp()
     {
         InitializeTestEngine();
-        EngineServiceOpenAPITest::SetUp();
+        SetUpServer();
         m_Engine = dmEngine::New(m_Service);
         m_PollEngine = 0;
         m_PollStepCount = UINT32_MAX;
@@ -764,9 +769,42 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     }
 };
 
+// The extension publishes its own listener to consumers and reuses it on the next engine.
+TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
+{
+    char project[512];
+    dmTestUtil::MakeHostPathf(project, sizeof(project), "%s/game.projectc", CONTENT_ROOT);
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.main_collection=/service/runtime.collectionc", project };
+    dmWebServer::HServer servers[2] = {};
+    uint16_t ports[2] = {};
+    bool window_services[2] = {};
+
+    InitializeTestEngine();
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(servers); ++i)
+    {
+        dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+        if (engine)
+        {
+            servers[i] = (dmWebServer::HServer)ContextRegistryGet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
+            ports[i] = dmEngine::GetHttpPort(engine);
+            window_services[i] = ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME) != 0;
+            dmEngineDestroy(engine);
+        }
+    }
+
+    dmEngineFinalize();
+
+    ASSERT_NE((dmWebServer::HServer)0, servers[0]);
+    ASSERT_EQ(servers[0], servers[1]);
+    ASSERT_NE(0, ports[0]);
+    ASSERT_EQ(ports[0], ports[1]);
+    ASSERT_TRUE(window_services[0] && window_services[1]);
+}
+
 // Headless observations report unavailable native metrics and resizing without advancing a frame.
 TEST_F(EngineServiceRuntimeTest, HeadlessWindow)
 {
+    ExpectDetachedState();
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
     ASSERT_TRUE(InitProject());
@@ -1031,8 +1069,8 @@ static dmExtension::Result RegisterEngineServiceDelete(dmExtension::HExtension e
 
 DM_DECLARE_EXTENSION(TestEngineServiceDelete, RegisterEngineServiceDelete, 0)
 
-// Even the first STATE_DELETE_BEGIN listener must see a detached engine when it polls /state.
-TEST_F(EngineServiceRuntimeTest, DetachedBeforeDeleteEvent)
+// A later STATE_DELETE_BEGIN listener must see a detached engine before finalization.
+TEST_F(EngineServiceRuntimeTest, DetachedDuringDeleteEvent)
 {
     ASSERT_TRUE(InitProject());
     ExpectState(true, 0); // The callback must replace this attached response.
@@ -1056,9 +1094,7 @@ TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
     dmEngineService::Update(m_Service, 0);
-    ExpectState(false, 0);
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    ExpectDetachedState();
 }
 
 // A bootstrap script error keeps readiness false without changing the engine's existing startup policy.
@@ -1093,9 +1129,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
 
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
-    ExpectState(false, 0);
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    ExpectDetachedState();
 }
 
 // Samples exclude the in-flight frame, retain 32-bit wrap, and advance for complete render-disabled updates.
