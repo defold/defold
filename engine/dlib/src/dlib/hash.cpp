@@ -22,6 +22,7 @@
 #include "index_pool.h"
 #include "align.h"
 #include <dlib/dstrings.h>
+#include <dlib/memory.h>
 #include <dlib/mutex.h>
 #include <dlib/hashtable.h>
 
@@ -66,7 +67,7 @@ struct ReverseHashContainer
         {
             if(m_HashStates[i].m_Value)
             {
-                free(m_HashStates[i].m_Value);
+                dmFree(m_HashStates[i].m_Value);
             }
         }
         dmMutex::Delete(m_Mutex);
@@ -75,7 +76,7 @@ struct ReverseHashContainer
     template <typename KEY>
     static inline void FreeEntryCallback(void* context, const KEY* key, ReverseHashEntry* value)
     {
-        free(value->m_Value);
+        dmFree(value->m_Value);
     }
 
     void Enable(bool enable)
@@ -87,6 +88,7 @@ struct ReverseHashContainer
 
         if(enable)
         {
+            DM_MEMORY_SCOPE("Debug/ReverseHash");
             if (m_HashTable32Entries.Full())
                 IncreaseTableCapacity(&m_HashTable32Entries, m_HashTableCapacityIncrement);
             if (m_HashTable64Entries.Full())
@@ -122,6 +124,7 @@ struct ReverseHashContainer
     {
         if(m_HashStatesSlots.Remaining() == 0)
         {
+            DM_MEMORY_SCOPE("Debug/ReverseHash");
             uint32_t old_size = m_HashStates.Size();
             m_HashStatesSlots.SetCapacity(m_HashStatesSlots.Capacity() + m_HashStatesCapacityIncrement);
             m_HashStates.SetCapacity(m_HashStates.Capacity() + m_HashStatesCapacityIncrement);
@@ -185,8 +188,9 @@ struct ReverseHashContainer
         {
             return false;
         }
+        DM_MEMORY_SCOPE("Debug/ReverseHash");
         uint32_t length = source_state->m_Length;
-        state->m_Value = malloc(DM_ALIGN(length + 1, 16));
+        state->m_Value = dmAlloc(DM_ALIGN(length + 1, 16));
         uint8_t* p = (uint8_t*) state->m_Value;
         if (length)
             memcpy(p, source_state->m_Value, length);
@@ -203,8 +207,9 @@ struct ReverseHashContainer
         {
             return false;
         }
+        DM_MEMORY_SCOPE("Debug/ReverseHash");
         size_t length = entry->m_Length + buffer_len;
-        entry->m_Value = realloc(entry->m_Value, DM_ALIGN(length + 1, 16) + 16);
+        entry->m_Value = dmRealloc(entry->m_Value, DM_ALIGN(length + 1, 16) + 16);
         uint8_t* p = (uint8_t*) entry->m_Value;
         if (buffer_len)
             memcpy(&p[entry->m_Length], buffer, buffer_len);
@@ -225,6 +230,7 @@ struct ReverseHashContainer
         {
             if (hash_table->Full())
             {
+                DM_MEMORY_SCOPE("Debug/ReverseHash");
                 IncreaseTableCapacity(hash_table, m_HashTableCapacityIncrement);
             }
             hash_table->Put(hash, *entry);
@@ -232,7 +238,7 @@ struct ReverseHashContainer
         }
         else
         {
-            free(entry->m_Value);
+            dmFree(entry->m_Value);
             entry->m_Value = 0;
         }
         entry->m_Length = 0;
@@ -248,7 +254,7 @@ struct ReverseHashContainer
         {
             return false;
         }
-        free(entry->m_Value);
+        dmFree(entry->m_Value);
         entry->m_Value = 0;
         entry->m_Length = 0;
         entry->m_Active = false;
@@ -334,11 +340,12 @@ uint32_t dmHashBuffer32(const void * key, uint32_t len)
         dmHashTable32<ReverseHashEntry>* hash_table = &dmHashContainer().m_HashTable32Entries;
         if (hash_table->Get(h) == 0)
         {
+            DM_MEMORY_SCOPE("Debug/ReverseHash");
             if (hash_table->Full())
             {
                 IncreaseTableCapacity(hash_table, dmHashContainer().m_HashTableCapacityIncrement);
             }
-            char* copy = (char*) malloc(len + 1);
+            char* copy = (char*) dmAlloc(len + 1);
             if (len)
                 memcpy(copy, key, len);
             copy[len] = '\0';
@@ -412,11 +419,12 @@ uint64_t dmHashBuffer64(const void * key, uint32_t len)
         dmHashTable64<ReverseHashEntry>* hash_table = &dmHashContainer().m_HashTable64Entries;
         if (hash_table->Get(h) == 0)
         {
+            DM_MEMORY_SCOPE("Debug/ReverseHash");
             if (hash_table->Full())
             {
                 IncreaseTableCapacity(hash_table, dmHashContainer().m_HashTableCapacityIncrement);
             }
-            char* copy = (char*) malloc(len + 1);
+            char* copy = (char*) dmAlloc(len + 1);
             if (len)
                 memcpy(copy, key, len);
             copy[len] = '\0';
@@ -840,7 +848,7 @@ DM_DLLEXPORT void dmHashReverseErase32(uint32_t hash)
         ReverseHashEntry* reverse = dmHashContainer().m_HashTable32Entries.Get(hash);
         if (reverse)
         {
-            free(reverse->m_Value);
+            dmFree(reverse->m_Value);
             dmHashContainer().m_HashTable32Entries.Erase(hash);
         }
     }
@@ -854,7 +862,7 @@ DM_DLLEXPORT void dmHashReverseErase64(uint64_t hash)
         ReverseHashEntry* reverse = dmHashContainer().m_HashTable64Entries.Get(hash);
         if (reverse)
         {
-            free(reverse->m_Value);
+            dmFree(reverse->m_Value);
             dmHashContainer().m_HashTable64Entries.Erase(hash);
         }
     }

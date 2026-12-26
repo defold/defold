@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dmsdk/dlib/memprofile.h>
 #include <dmsdk/extension/extension.h>
 #include <dmsdk/engine/engine_event.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@
 int g_TypeCRegisterCount;
 int g_TypeCUnregisterCount;
 int g_TypeCUpdateCount;
+HMemoryScope g_TypeCUpdateScope;
 float g_TypeCUpdateDT;
 int g_TypeCEventCount;
 int g_TypeCWindowCount;
@@ -101,7 +103,10 @@ static void OnEvent(ExtensionParams* params, dmhash_t event_id, const void* data
 static ExtensionResult Update(ExtensionParams* params)
 {
     CheckUserData(ExtensionParamsGetUserData(params));
+    HMemoryScope previous = MemoryScopeBegin("Update");
+    g_TypeCUpdateScope = MemoryScopeGetCurrent();
     ++g_TypeCUpdateCount;
+    MemoryScopeEnd(previous);
     return ExtensionParamsGetFloat(params, EXTENSION_PARAM_DT, &g_TypeCUpdateDT) ? EXTENSION_RESULT_OK : EXTENSION_RESULT_INIT_ERROR;
 }
 

@@ -319,10 +319,21 @@ namespace dmGraphics
         dmArray<HTexture>              m_PostDeleteTextures;
     };
 
+    struct MemoryTracker
+    {
+        bool     m_Enabled;
+        uint64_t m_Bytes[MEMORY_TYPE_COUNT];
+
+        void Initialize();
+        void Add(MemoryType type, int64_t delta);
+        void Snapshot(MemoryStats* stats, uint64_t* scope_bytes, uint32_t scope_count) const;
+    };
+
     // Shared fields embedded as m_BaseContext (first member) in each backend context struct.
     struct GraphicsContext
     {
         GraphicsContextLimits              m_Limits;
+        MemoryTracker                      m_Memory;
         uint16_t                           m_AdapterVersionMajor;
         uint16_t                           m_AdapterVersionMinor;
         HWindow                            m_Window;
@@ -489,6 +500,7 @@ namespace dmGraphics
     };
 
     bool                       GetTextureFormatCompressedBlockSize(TextureFormat format, TextureFormatCompressedBlockSize* out);
+    uint64_t                   EstimateTextureStorageSize(TextureFormat format, uint32_t width, uint32_t height, uint32_t depth, uint32_t layers, uint32_t mips, uint32_t samples);
     uint32_t                   GetGraphicsTypeDataSize(Type type);
     void                       InstallAdapterVendor();
     PipelineState              GetDefaultPipelineState();

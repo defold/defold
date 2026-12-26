@@ -164,6 +164,8 @@ namespace dmGraphics
 
         Texture                 m_Base;
         WGPUTexture             m_Texture;
+        uint64_t                m_MemorySize;
+        MemoryType              m_MemoryType;
         WGPUTextureView         m_TextureView;
         // Depth/stencil textures that are sampled use a depth-only view for
         // shader binding and a separate all-aspects view as an attachment.

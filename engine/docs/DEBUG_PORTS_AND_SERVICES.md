@@ -337,6 +337,199 @@ component-specific properties and recursive `children` arrays. `/resources_data`
 and `/gameobjects_data` return binary profiler streams. Their formats and error
 responses are described in `/openapi.json`.
 
+### /profiler/memory
+
+Debug engines on all targets support memory scopes, including single-threaded web builds.
+Tracking is off by default.
+Enable **Profiler → Detailed Memory** in `game.project` and restart the game.
+
+```ini
+[profiler]
+track_detailed_memory = 1
+```
+
+For one run, pass `--config=profiler.track_detailed_memory=1`. The null profiler
+and builds configured with `-DWITH_MEMORY_SCOPES=OFF` do not collect scopes.
+Reading the endpoint never starts tracking. Use the engine service port printed
+at startup.
+
+```sh
+curl -fsS http://127.0.0.1:8001/profiler/memory
+```
+
+`GET` returns JSON with `enabled`, `scopes` and `graphics`. When native scope
+tracking is unavailable, `enabled` is false and the single `Unscoped` row has
+zero heap counters. Check `graphics.enabled` separately.
+Each row has a
+`name`, current `live_bytes` and `live_count`, high-water mark `peak_bytes`,
+and cumulative `total_bytes` and `total_count` since profiler initialization.
+The counters change when memory is allocated, resized or released.
+A request samples each field independently, so values can reflect slightly
+different instants. Peaks can occur at different times.
+
+| Target | Native allocations captured | Bytes per allocation |
+| --- | --- | --- |
+| macOS and Linux | Intercepted libc and C++ allocations | Allocator's usable size |
+| Android and both web builds | C and C++ calls routed through the linked allocator hooks | Requested size |
+| Windows, iOS and other targets | C++ `new` and `new[]`, Defold's aligned allocator and instrumented C allocators | Requested size |
+
+All three paths track the Lua heap separately. A third-party library's direct
+calls to libc can bypass tracking on targets without libc hooks. These bytes
+do not appear in `Unscoped`.
+
+Rows follow registration order with the root `Debug` branch last.
+Nested scopes have slash-separated paths.
+For example, `Component/spritec` and `Extension/ProfilerExt` identify callbacks
+by their registered names. Parent rows exclude bytes charged to children,
+so adding the rows gives the tracked total.
+
+The shared reverse lookup tables and incremental hash strings use
+`Debug/ReverseHash`. Profiler storage uses `Profiler/Basic` and
+`Profiler/Remotery` across callers and threads. Screenshot capture, its Lua
+binding and the HTTP service share `Extension/Screenshot`.
+
+The innermost active scope on the allocating thread owns the block. Successful
+reallocation counts the new block size again and retains its original scope.
+Freeing on another thread debits the owner. `Unscoped` includes intercepted
+allocations with no active scope. It cannot account for private heaps, direct
+virtual memory mappings, GPU storage or other calls that bypass the hooks.
+
+`Lua/Heap` reports requested bytes across the VM heaps of all engine script
+contexts. It wraps LuaJIT's own allocator and uses the old and new sizes of
+successful requests without storing individual pointers. The initial bytes
+come from Lua's garbage collector. Lua does not expose the initial block count,
+so each initial state is counted as one allocation and block counts are
+approximate. Closing a state removes its remaining balances. JIT machine code
+is separate. Native allocations made by Lua bindings keep their own scopes.
+
+#### Estimated graphics storage
+
+With detailed memory enabled, Metal and WebGPU report live graphics storage
+even in builds without native allocation hooks. `graphics.enabled` is false
+on unsupported adapters and when profiling is off. In those cases graphics
+counters are zero.
+
+`graphics.estimated_bytes` sums six exclusive fields. `texture_bytes` covers
+ordinary textures. `render_target_bytes` covers owned color, depth, stencil,
+multisample and resolve attachments, including those also sampled as textures.
+The four buffer fields are `vertex_buffer_bytes`, `index_buffer_bytes`,
+`uniform_buffer_bytes` and `storage_buffer_bytes`. Uniforms include reusable
+constant and argument buffers.
+
+The `graphics_bytes` field maps the same six counters to `Graphics/Texture`,
+`Graphics/RenderTarget`, `Graphics/VertexBuffer`, `Graphics/IndexBuffer`,
+`Graphics/UniformBuffer` and `Graphics/StorageBuffer`. Framebuffer attachments count as render targets.
+All graphics storage appears under `Unscoped` when native scopes are unavailable.
+
+Temporary heap allocations during a texture upload follow the active scopes
+on that thread. An upload inside `Resource` records those bytes under
+`Resource/Graphics/Texture`. A worker with no active scope records them under
+`Graphics/Texture`.
+
+Metal uses each owned resource's allocated size until the backend releases it.
+WebGPU estimates storage from buffer capacity and texture descriptors,
+including format conversions, compressed blocks, mip levels, layers, depth
+and samples. Depth24Plus and Depth24PlusStencil8 are estimated at four bytes
+per texel per sample. Borrowed swapchain images, extra texture views,
+temporary upload and readback storage, driver overhead and pipelines are
+excluded. These counters do not measure physical residency or available VRAM.
+
+The resource listing already gives a size for individual assets. Loading an
+asset does not add that listing size to the graphics counters. For example, a
+sampled color attachment appears once under render targets, even if several
+materials reference it. A CPU copy can appear in the heap counters. Keep the
+graphics total separate from `live_bytes`, process memory and the resource
+listing because these views can overlap, especially on unified memory systems.
+
+#### Sound, GUI and ParticleFX memory
+
+The following byte and size properties have moved to **Detailed Memory**.
+Object, texture and vertex counts remain ordinary profiler properties.
+
+| Former property | Where to find the allocation |
+| --- | --- |
+| `rmtp_SoundDataSize` | `Sound/Data` for copied audio and `Sound/Mixer/DataPool` for the preallocated slots and indices |
+| `rmtp_ScratchBufferSize` | `Sound/Mixer/DecoderScratch` |
+| `rmtp_InstanceBufferSize` | `Sound/Mixer` includes the instance frame buffers |
+| `rmtp_GuiDynamicTexturesSizeMb` | `Graphics/Texture` includes dynamic textures. `Gui/DynamicTexture` covers the temporary heap copy for a flipped upload. |
+| `rmtp_ParticleVertexSize` | `Component/particlefxc/VertexBuffer` for the CPU buffer retained between draws |
+| `rmtp_ParticleVertexSizeGPU` | `Graphics/VertexBuffer` includes particle vertex buffers |
+
+Fixed heap paths such as `Sound/Data` group allocations across callers.
+For example, loading a sound under `Resource/Create` still charges `Sound/Data`.
+Metal and WebGPU count each texture or buffer once in the shared graphics
+totals. These totals cover all users of that resource type.
+
+### Memory in the profiler
+
+The engine samples memory once per profiler update. The in-game profiler,
+Remotery and the HTML5 profiler all read the same **Memory** property tree.
+Remotery and HTML5 report whole Kb. The in-game profiler converts these
+values to Mb (1 Mb = 1,024 Kb = 1,048,576 bytes).
+
+The in-game profiler shows **Memory (Mb)** and **Properties** separately.
+Both sections are visible by default in the full view. The minimized header
+shows the available memory totals in Mb. On narrow windows it uses shorter
+labels and omits readings that do not fit. The Memory toggle also controls
+these readings. Both toggles work on recorded frames and only affect the display.
+The overlay shows two decimal places, or three for nonzero values below 0.1 Mb.
+
+```lua
+profiler.enable_ui(true)
+profiler.set_ui_memory_visible(true)
+profiler.set_ui_properties_visible(false)
+```
+
+**Resident** shows the process's resident memory (working set on Windows).
+This can include pages from libraries, mapped files and the allocator itself.
+**Peak Resident** is the highest value sampled since startup or reboot.
+HTML5 shows **Wasm Memory** and **Peak Wasm Memory** instead.
+
+**Graphics** shows the estimated graphics total and its six categories
+in Mb when the adapter supports detailed tracking. Small categories below
+1 Kb remain available in bytes through the endpoint.
+
+**Heap** sums live allocations across all tracked scopes, including Lua,
+before conversion to whole Kb. The overlay shows the combined Lua heaps
+under **Heap** when native tracking is active. Otherwise it shows the Lua
+garbage collector count under the platform memory reading.
+
+Other scope rows show their own allocations, excluding children.
+**Unscoped** covers intercepted allocations outside a scope. Subtracting
+**Heap** from **Resident** cannot give **Unscoped** because resident pages
+and live allocation sizes measure different things.
+
+The overlay hides empty scope branches and rows below 1 Kb, except for
+**Unscoped**. Builds with native memory scopes have room for 512 scope rows
+alongside the regular 256 profiler properties. The overlay shows as many rows
+as fit on screen. Use `/profiler/memory` for all registered paths, exact bytes,
+peaks and allocation counts.
+
+In Remotery, look for **Memory** in **Global Properties**. **Current** and
+**Peak** report the platform readings. **Lua** is a child of **Current**.
+With detailed tracking enabled, native heap scopes appear under **Tracked**
+and graphics categories under **GraphicsEstimated** on supported platforms.
+
+On HTML5, enable `profiler.performance_timeline_enabled` to include memory in
+the browser's `frame` marks. The browser keeps the `rmtp_` prefix. A counter
+with children stores its own reading in `value`. Read the latest frame in
+the console with the following code.
+
+```js
+const frame = performance.getEntriesByName("frame", "mark").at(-1)
+const memory = frame?.detail?.Root?.rmtp_Memory
+if (memory) {
+    console.log(memory.rmtp_Current.value, memory.rmtp_Current.rmtp_Lua, memory.rmtp_Peak)
+    const graphics = memory.rmtp_GraphicsEstimated
+    if (graphics) console.log(graphics.value, graphics.Textures)
+}
+```
+
+By default this reports WebAssembly heap capacity. With
+`profiler.track_detailed_memory` enabled it reports the allocator's current
+in-use bytes converted to Kb. The web build does not collect native memory
+scopes or the browser's JavaScript heap.
+
 ### /profiler/gputrace
 
 Capture complete rendered frames to a Metal `.gputrace` document without a native

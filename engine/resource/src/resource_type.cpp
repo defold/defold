@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/resource/resource.h>
 #include "resource_private.h"
@@ -141,6 +142,7 @@ static const TypeCreatorDesc* GetFirstTypeCreatorDesc()
 // add already registered types
 Result RegisterTypes(HFactory factory, dmHashTable64<void*>* contexts)
 {
+    DM_MEMORY_SCOPE("Resource/Types");
     const TypeCreatorDesc* desc = GetFirstTypeCreatorDesc();
     while (desc)
     {

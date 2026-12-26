@@ -97,17 +97,28 @@ defold_extender_merge("${EXTENDER_BUILD_YML}"
   INPUTS "${EXTENDER_ROOT}/build_input.yml"
   OPTIONAL_INPUTS ${EXTENDER_BUILD_OPTIONAL_INPUTS})
 
-# SDK merging keeps the first copy of each platform section. Put exclusions
-# under the exact target so each architecture keeps its own screenshot setting.
-set(EXTENDER_DEBUG_EXCLUSIONS "")
+# SDK merging keeps the first copy of each platform section. Use exact targets
+# so each architecture retains the settings its engine was built with.
+set(_debug_settings "")
+if(WITH_MEMORY_SCOPES)
+  string(APPEND _debug_settings [=[
+            defines: ["DM_MEMORY_SCOPES"]
+]=])
+  if(DEFOLD_MEMORY_LINK_FLAGS)
+    list(JOIN DEFOLD_MEMORY_LINK_FLAGS "\", \"" _memory_flags)
+    string(APPEND _debug_settings "            linkFlags: [\"${_memory_flags}\"]\n")
+  endif()
+endif()
 if("screenshot" IN_LIST DEFOLD_DISABLED_FEATURES AND TARGET_PLATFORM MATCHES "-(macos|linux|win32)$")
-  string(REGEX REPLACE "-macos$" "-osx" _extender_target "${TARGET_PLATFORM}")
-  string(CONFIGURE [=[
-    @_extender_target@:
-        context:
+  string(APPEND _debug_settings [=[
             excludeLibs: ["screenshot", "screenshot_script", "screenshot_service"]
             excludeSymbols: ["Screenshot", "ScriptScreenshot", "ScreenshotService"]
-]=] EXTENDER_DEBUG_EXCLUSIONS @ONLY)
+]=])
+endif()
+set(EXTENDER_DEBUG_TARGET "")
+if(_debug_settings)
+  string(REGEX REPLACE "-macos$" "-osx" _extender_target "${TARGET_PLATFORM}")
+  set(EXTENDER_DEBUG_TARGET "    ${_extender_target}:\n        context:\n${_debug_settings}")
 endif()
 
 set(EXTENDER_APPMANIFESTS)

@@ -16,6 +16,7 @@
 #include <stdio.h> // printf
 #include <new>
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/thread.h> // We want the defines DM_HAS_THREADS
 
 #include <dmsdk/dlib/dstrings.h>
@@ -676,6 +677,7 @@ static void ProcessFinishedJobs(HJobContext context, jc::RingBuffer<HJob>& items
 
 HJobContext JobSystemCreate(const JobSystemCreateParams* create_params)
 {
+    DM_MEMORY_SCOPE("Jobs");
     if (create_params == 0)
         return 0;
 

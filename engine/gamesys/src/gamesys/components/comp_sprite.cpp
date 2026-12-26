@@ -22,6 +22,7 @@
 #include <dlib/hash.h>
 #include <dlib/double_linked_list.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/message.h>
 #include <dlib/profile.h>
 #include <dlib/dstrings.h>
@@ -1782,6 +1783,7 @@ namespace dmGameSystem
         // 2) We cannot keep the render object in a (small) fixed array and then reallocate it, since we pass the pointer to the render engine
         if (sprite_world->m_RenderObjectsInUse == sprite_world->m_RenderObjects.Capacity())
         {
+            DM_MEMORY_SCOPE("Render/SpriteObjects");
             sprite_world->m_RenderObjects.OffsetCapacity(1);
             dmRender::RenderObject* ro = new dmRender::RenderObject;
             sprite_world->m_RenderObjects.Push(ro);

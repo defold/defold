@@ -19,6 +19,7 @@
 #include <dlib/dalloca.h>
 #include <dlib/log.h>
 #include <dlib/memory.h>
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/array.h>
@@ -78,6 +79,7 @@ namespace dmBuffer
 
     void NewContext()
     {
+        DM_MEMORY_SCOPE("Buffer");
         const uint32_t initial_capacity = 128;
         g_BufferContext = new BufferContext(initial_capacity);
     }

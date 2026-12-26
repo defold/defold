@@ -74,6 +74,32 @@ namespace dmGraphics
     const static uint8_t DM_GRAPHICS_STATE_WRITE_B   = 0x4;
     const static uint8_t DM_GRAPHICS_STATE_WRITE_A   = 0x8;
 
+    // Each owned allocation belongs to exactly one category. Resource listing
+    // sizes and process memory are independent views and can overlap these bytes.
+    enum MemoryType : uint8_t
+    {
+        MEMORY_TYPE_TEXTURE,
+        MEMORY_TYPE_RENDER_TARGET,
+        MEMORY_TYPE_VERTEX_BUFFER,
+        MEMORY_TYPE_INDEX_BUFFER,
+        MEMORY_TYPE_UNIFORM_BUFFER,
+        MEMORY_TYPE_STORAGE_BUFFER,
+        MEMORY_TYPE_COUNT
+    };
+
+    struct MemoryStats
+    {
+        uint64_t m_Bytes[MEMORY_TYPE_COUNT];
+
+        uint64_t GetTotalBytes() const;
+    };
+
+    // Configure before creating a graphics context. Only participating adapters
+    // return a snapshot. All fields are zero when unavailable.
+    void SetMemoryTrackingEnabled(bool enabled);
+    // Optional scope_bytes maps the same totals to the Graphics category scopes.
+    bool GetMemoryStats(MemoryStats* stats, uint64_t* scope_bytes, uint32_t scope_count);
+
     enum AdapterFamilyPriority
     {
         ADAPTER_FAMILY_PRIORITY_NULL     = 32,

@@ -122,6 +122,12 @@ defold_add_executable(test_gui_null
 add_dependencies(test_gui_null gui_test_generated)
 gui_configure_test(test_gui_null gui_null particle OFF)
 
+if(WITH_MEMORY_SCOPES)
+  # Both targets compile the allocation tests in test_gui.cpp.
+  target_link_libraries(test_gui PRIVATE dlib_memprofile)
+  target_link_libraries(test_gui_null PRIVATE dlib_memprofile)
+endif()
+
 defold_add_executable(test_gui_script_null "${GUI_TEST_ROOT}/test_gui_script.cpp")
 gui_configure_test(test_gui_script_null gui_null particle OFF)
 

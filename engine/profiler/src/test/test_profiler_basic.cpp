@@ -531,6 +531,33 @@ TEST_F(ProfilerBasicTest, DisablingCaptureLetsActiveTreeUnwind)
     ASSERT_EQ(&td->m_Root, td->m_CurrentSample);
 }
 
+#if defined(DM_MEMORY_SCOPES)
+// Growing the sample tree in an extension must leave its memory with the Basic profiler.
+TEST_F(ProfilerBasicMemoryTest, SamplePageOwner)
+{
+    dmMemProfile::Initialize();
+    const HMemoryScope owner = MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Basic");
+    const HMemoryScope caller = MemoryScopeRegister(0, "Caller");
+    {
+        DM_MEMORY_SCOPE("Caller");
+        uint64_t name_hash = 0;
+        EXPECT_EQ(PROFILE_RESULT_OK, ProfileScopeBegin("sample", &name_hash));
+        EXPECT_EQ(PROFILE_RESULT_OK, ProfileScopeEnd("sample", name_hash));
+        EXPECT_EQ(caller, MemoryScopeGetCurrent());
+    }
+
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    uint32_t count = dmMemProfile::GetScopeStats(stats);
+    EXPECT_GE(stats[owner].m_LiveBytes, g_SamplePageSize * sizeof(Sample));
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        EXPECT_STRNE("Caller/Profiler", dmMemProfile::GetScopeName(i));
+    }
+
+    dmMemProfile::Finalize();
+}
+#endif
+
 // Verifies that small trees allocate and reuse one sample page, guarding against
 // reserving the full configured sample limit for every lightly used thread.
 TEST_F(ProfilerBasicMemoryTest, SmallTreesReuseOnePage)

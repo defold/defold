@@ -16,9 +16,115 @@
 #define DM_MEMPROFILE_H
 
 #include "atomic.h"
+#include <dmsdk/dlib/memprofile.hpp>
+#include <stddef.h>
 
 namespace dmMemProfile
 {
+    typedef void* (*ReallocFn)(void* context, void* ptr, size_t size);
+
+    // Explicit reporting is needed only when the allocator cannot be intercepted.
+    struct AllocationHooks
+    {
+        void* (*m_Allocate)(void* ptr, size_t size);
+        void* (*m_Reallocate)(ReallocFn fn, void* context, void* ptr, size_t size);
+        void  (*m_Free)(void* ptr);
+    };
+
+#if defined(DM_MEMORY_SCOPES)
+    const uint32_t MAX_SCOPES = 512;
+    extern const AllocationHooks* g_AllocationHooks;
+#else
+    const uint32_t MAX_SCOPES = 1;
+#endif
+
+    inline const AllocationHooks* GetAllocationHooks()
+    {
+#if defined(DM_MEMORY_SCOPES)
+        return AreScopesEnabled() ? g_AllocationHooks : 0;
+#else
+        return 0;
+#endif
+    }
+
+    struct ScopeStats
+    {
+        uint64_t m_LiveBytes;
+        uint64_t m_PeakBytes;
+        uint64_t m_TotalBytes;
+        uint64_t m_LiveCount;
+        uint64_t m_TotalCount;
+    };
+
+    // Returns a process-lifetime path for an index from the snapshot.
+    const char* GetScopeName(HScope scope);
+
+    // Copy exclusive counters into a MAX_SCOPES array and return the number
+    // of rows written. With tracking off only the empty Unscoped row is returned.
+    uint32_t GetScopeStats(ScopeStats* stats);
+
+#if defined(DM_MEMORY_SCOPES)
+    HScope RegisterScope(HScope parent, const char* name);
+
+    // Resolve a fixed slash-separated path independently of the current thread's scope.
+    HScope RegisterScopePath(const char* path);
+
+    // Sample only live bytes for the per-frame properties while tracking is active.
+    // The caller supplies MAX_SCOPES entries.
+    uint32_t GetScopeLiveBytes(uint64_t* bytes);
+
+    // The parent index precedes its children in a snapshot. Roots have parent zero.
+    HScope GetScopeParent(HScope scope);
+
+    // The local name without the parent path, for hierarchical displays.
+    const char* GetScopeLabel(HScope scope);
+
+    // Each private heap has one owner which serializes its resizes and release.
+    // Separate heaps can update the same scope concurrently.
+    struct Heap
+    {
+        uint64_t m_LiveBytes;
+        uint64_t m_LiveCount;
+        HScope   m_Scope;
+    };
+
+    void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size);
+    void ReleaseHeap(Heap* heap);
+
+    // A private heap backed by libc already reports each resize itself.
+#if defined(__ANDROID__)
+    bool IsRecording();
+    void SetRecording(bool recording);
+#else
+    extern DM_MEMORY_THREAD_LOCAL bool g_Recording;
+
+    inline bool IsRecording()
+    {
+        return g_Recording;
+    }
+
+    inline void SetRecording(bool recording)
+    {
+        g_Recording = recording;
+    }
+
+#endif
+    struct IgnoreAllocations
+    {
+        bool m_Previous;
+        IgnoreAllocations() : m_Previous(IsRecording())
+        {
+            SetRecording(true);
+        }
+
+        ~IgnoreAllocations()
+        {
+            SetRecording(m_Previous);
+        }
+
+    };
+#endif
+
     /**
      * Memory statistics
      */

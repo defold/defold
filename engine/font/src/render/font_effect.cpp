@@ -21,6 +21,7 @@
 #include <dlib/hash.h>
 #include <dlib/array.h>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <graphics/graphics.h>
 
@@ -53,6 +54,8 @@ static void ResizeEffectCache(FontEffectCache* cache, uint32_t height)
 
 FontEffectCache* FontCreateEffectCache(dmGraphics::HContext context)
 {
+    DM_MEMORY_SCOPE("Font/Effects");
+
     FontEffectCache* cache = new FontEffectCache;
     cache->m_Context = context;
     cache->m_Count = 1;
@@ -148,6 +151,8 @@ void FontUploadEffects(FontEffectCache* cache)
     {
         return;
     }
+
+    DM_MEMORY_SCOPE("Font/Effects");
     dmGraphics::TextureParams params;
     params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
     params.m_Width = FONT_EFFECT_TEXTURE_WIDTH;

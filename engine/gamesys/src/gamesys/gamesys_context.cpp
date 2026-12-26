@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/log.h>
 #include <gameobject/gameobject.h>
 #include <render/render_frame.h>
@@ -77,6 +78,7 @@ namespace dmGameSystem
 
     HContext NewContext(const ContextParams& params, dmRender::HRenderExecution execution, const dmRender::RenderFrameLimits& limits, dmRender::RenderFramePreparation preparation)
     {
+        DM_MEMORY_SCOPE("GameSystem");
         Context* context = new Context();
         context->m_Params = params;
         context->m_ComponentRenderContext = NewComponentRenderContext(params.m_Register, execution, limits, params.m_RenderContext, preparation);

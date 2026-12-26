@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <dlib/memory.h>
+#include <dlib/memprofile.h>
 #include <render/render.h>
 #include <render/render_private.h>
 #include <render/render_command.h>
@@ -186,6 +187,7 @@ static inline NamedConstantBuffer::Constant* FindNamedConstant(HNamedConstantBuf
 
 HNamedConstantBuffer NewNamedConstantBuffer()
 {
+    DM_MEMORY_SCOPE("Constants");
     HNamedConstantBuffer buffer = new NamedConstantBuffer();
     buffer->m_Constants.SetCapacity(16);
     return buffer;
@@ -282,6 +284,7 @@ Result SetNamedConstantAtIndex(HNamedConstantBuffer buffer, dmhash_t name_hash, 
 
         if (buffer->m_Values.Remaining() < value_size)
         {
+            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(value_size - buffer->m_Values.Remaining());
         }
 
@@ -308,6 +311,7 @@ Result SetNamedConstantAtIndex(HNamedConstantBuffer buffer, dmhash_t name_hash, 
 
         if (buffer->m_Values.Remaining() < num_values_expand)
         {
+            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(num_values_expand);
         }
 
@@ -357,7 +361,10 @@ void SetNamedConstant(HNamedConstantBuffer buffer, dmhash_t name_hash, dmVMath::
             constants.OffsetCapacity(8);
 
         if (buffer->m_Values.Remaining() < num_values)
+        {
+            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(num_values - buffer->m_Values.Remaining());
+        }
 
         uint32_t values_index = buffer->m_Values.Size();
 

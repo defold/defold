@@ -24,6 +24,7 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <dlib/memory.h>
+#include <dlib/memprofile.h>
 #include <dlib/message.h>
 #include <dlib/mutex.h>
 #include <dlib/time.h>
@@ -3261,6 +3262,67 @@ INSTANTIATE_TEST_CASE_P(dmSoundMixerTest, dmSoundMixerTest, jc_test_values_in(pa
 
 DM_DECLARE_SOUND_DEVICE(LoopBackDevice, "loopback", DeviceLoopbackOpen, DeviceLoopbackClose, DeviceLoopbackQueue,
                         DeviceLoopbackFreeBufferSlots, 0, DeviceLoopbackDeviceInfo, DeviceLoopbackRestart, DeviceLoopbackStop);
+
+#if defined(DM_MEMORY_SCOPES) && !defined(DM_TEST_SOUND_USE_OPENAL)
+// Only the software mixer owns these buffers. Replacing a clip and growing the buffers
+// must leave only the live allocations in each scope.
+TEST(SoundSdk, MixerMemory)
+{
+    dmMemProfile::Initialize();
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    const HMemoryScope sound = MemoryScopeRegister(0, "Sound");
+    const HMemoryScope data = MemoryScopeRegister(sound, "Data");
+    const HMemoryScope mixer = MemoryScopeRegister(sound, "Mixer");
+    const HMemoryScope pool = MemoryScopeRegister(mixer, "DataPool");
+    const HMemoryScope scratch = MemoryScopeRegister(mixer, "DecoderScratch");
+
+    dmSound::InitializeParams params;
+    params.m_OutputDevice = "loopback";
+    params.m_UseThread = false;
+    params.m_MaxInstances = 1;
+    params.m_FrameCount = 512;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Initialize(0, &params));
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_GT(stats[pool].m_LiveBytes, 0u);
+    const dmMemProfile::ScopeStats initial_mixer = stats[mixer];
+
+    dmSound::HSoundData clip;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundData(MONO_TONE_440_44100_11025_WAV, MONO_TONE_440_44100_11025_WAV_SIZE, dmSound::SOUND_DATA_TYPE_WAV, &clip, 0));
+    // Resampling 96 kHz to 44.1 kHz requires more history per channel.
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::SetSoundData(clip, STEREO_TONE_440_96000_24000_WAV, STEREO_TONE_440_96000_24000_WAV_SIZE));
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_EQ(2u, stats[data].m_TotalCount);
+    EXPECT_EQ(1u, stats[data].m_LiveCount);
+    EXPECT_GE(stats[data].m_LiveBytes, STEREO_TONE_440_96000_24000_WAV_SIZE);
+
+    dmSound::HSoundInstance instance;
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(clip, &instance));
+    ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(instance));
+    // Mix two buffers to exercise growth and reuse on the loopback device.
+    for (uint32_t i = 0; i < 2 * LOOPBACK_DEVICE_PROCESS_TIME && g_LoopbackDevice->m_TotalBuffersQueued < 2; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+    }
+
+    ASSERT_GE(g_LoopbackDevice->m_TotalBuffersQueued, 2u);
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_EQ(initial_mixer.m_TotalCount + SOUND_MAX_DECODE_CHANNELS, stats[mixer].m_TotalCount);
+    EXPECT_EQ(initial_mixer.m_LiveCount, stats[mixer].m_LiveCount);
+    EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS + 1, stats[scratch].m_TotalCount);
+    EXPECT_EQ(SOUND_MAX_DECODE_CHANNELS + 1, stats[scratch].m_LiveCount);
+
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::Stop(instance));
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(instance));
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundData(clip));
+    EXPECT_EQ(dmSound::RESULT_OK, dmSound::Finalize());
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_EQ(0u, stats[data].m_LiveBytes);
+    EXPECT_EQ(0u, stats[pool].m_LiveBytes);
+    EXPECT_EQ(0u, stats[mixer].m_LiveBytes);
+    EXPECT_EQ(0u, stats[scratch].m_LiveBytes);
+    dmMemProfile::Finalize();
+}
+#endif
 
 extern "C" void dmExportedSymbols();
 

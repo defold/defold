@@ -16,6 +16,7 @@
 #include <stdlib.h> // qsort
 #include <string.h>
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
@@ -504,6 +505,7 @@ namespace dmPhysics
 
     HContext3D NewContext3D(const NewContextParams& params)
     {
+        DM_MEMORY_SCOPE("Physics");
         if (params.m_Scale < MIN_SCALE || params.m_Scale > MAX_SCALE)
         {
             dmLogFatal("Physics scale is outside the valid range %.2f - %.2f.", MIN_SCALE, MAX_SCALE);

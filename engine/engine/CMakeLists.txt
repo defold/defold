@@ -716,9 +716,6 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/proto/engine/engine_ddf_pb2.py" DESTI
 if(TARGET_PLATFORM MATCHES "win32$")
   install(FILES "${ENGINE_SRC_DIR}/defold.ico" "${ENGINE_SRC_DIR}/engine.rc" DESTINATION lib/${TARGET_PLATFORM})
 endif()
-install(FILES "${ENGINE_ROOT}/scripts/dmengine_memprofile.sh"
-  DESTINATION bin
-  PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 install(DIRECTORY "${ENGINE_ROOT}/src/dmsdk/"
   DESTINATION sdk/include/dmsdk
   FILES_MATCHING

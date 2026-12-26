@@ -193,10 +193,7 @@ class MetalRenderTargetTest : public jc_test_base_class
     {
         dmGraphics::MetalResourcesToDestroyList resources;
         m_Context->m_ResourceRetirementQueue->TakePending(resources);
-        for (uint32_t i = 0; i < resources.Size(); ++i)
-        {
-            resources[i].m_Texture->release();
-        }
+        dmGraphics::MetalFlushResourcesToDestroy(m_Context, &resources);
         delete m_Context->m_ResourceRetirementQueue;
         dmMutex::Delete(m_Context->m_BaseContext.m_AssetHandleContainerMutex);
         m_Context->m_Device->release();
@@ -206,6 +203,48 @@ class MetalRenderTargetTest : public jc_test_base_class
         m_AutoreleasePool->release();
     }
 };
+
+// A sampled attachment owns one allocation. Resizing keeps the old allocation
+// live until its frame retires, even when the new size is already visible.
+TEST_F(MetalRenderTargetTest, GraphicsMemoryFollowsRetirement)
+{
+    using namespace dmGraphics;
+    HContext context = (HContext) m_Context;
+    MemoryTracker& memory = m_Context->m_BaseContext.m_Memory;
+    memory.m_Enabled = true;
+    RenderTargetCreationParams params;
+    params.m_SampleCount = 1;
+    params.m_ColorBufferParams[0].m_Format = TEXTURE_FORMAT_RGBA;
+    params.m_ColorBufferParams[0].m_Width = params.m_ColorBufferCreationParams[0].m_Width = 64;
+    params.m_ColorBufferParams[0].m_Height = params.m_ColorBufferCreationParams[0].m_Height = 64;
+    HRenderTarget target = NewRenderTarget(context, BUFFER_TYPE_COLOR0_BIT, params);
+    ASSERT_NE((HRenderTarget)0, target);
+    HTexture handle = GetRenderTargetTexture(context, target, BUFFER_TYPE_COLOR0_BIT);
+    MetalTexture* texture = GetAssetFromContainer<MetalTexture>(m_Context->m_BaseContext.m_AssetHandleContainer, handle);
+    ASSERT_NE((MetalTexture*)0, texture);
+    uint64_t original = texture->m_Texture->allocatedSize();
+    ASSERT_GT(original, 0u);
+    MemoryStats stats;
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(original, stats.m_Bytes[MEMORY_TYPE_RENDER_TARGET]);
+    ASSERT_EQ(original, stats.GetTotalBytes());
+
+    SetRenderTargetSize(context, target, 128, 128);
+    uint64_t resized = texture->m_Texture->allocatedSize();
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(original + resized, stats.GetTotalBytes());
+    MetalResourcesToDestroyList retired;
+    m_Context->m_ResourceRetirementQueue->TakePending(retired);
+    MetalFlushResourcesToDestroy(m_Context, &retired);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(resized, stats.GetTotalBytes());
+
+    DeleteRenderTarget(context, target);
+    m_Context->m_ResourceRetirementQueue->TakePending(retired);
+    MetalFlushResourcesToDestroy(m_Context, &retired);
+    memory.Snapshot(&stats, 0, 0);
+    ASSERT_EQ(0u, stats.GetTotalBytes());
+}
 
 // Sparse attachments must retain their own load/store operations and clear values after packing.
 TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)

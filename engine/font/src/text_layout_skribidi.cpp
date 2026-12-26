@@ -24,6 +24,7 @@
 #include <dlib/utf8.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/hashtable.h>
+#include <dmsdk/dlib/memprofile.hpp>
 
 #include "font.h"
 #include "fontcollection.h"
@@ -629,6 +630,7 @@ static void AddLineDecorations(TextLayout* layout, uint16_t line_index,
 
 static void AllocLayout(LayoutContext* ctx, HFontCollection collection)
 {
+    DM_MEMORY_SCOPE("Skribidi");
     ctx->m_Alloc = skb_temp_alloc_create(4 * 1024);
 }
 
@@ -841,8 +843,11 @@ static bool LayoutText(LayoutContext* ctx,
         runs[i].attributes.attributes = attributes[i].m_Attributes;
     }
 
-    skb_layout_t* skblayout = skb_layout_create_from_runs(ctx->m_Alloc, &params, runs.Begin(), runs.Size());
-    ctx->m_Layout = skblayout;
+    {
+        DM_MEMORY_SCOPE("Skribidi");
+        ctx->m_Layout = skb_layout_create_from_runs(ctx->m_Alloc, &params, runs.Begin(), runs.Size());
+    }
+    skb_layout_t* skblayout = ctx->m_Layout;
 
     if (resolve_single_paragraph_direction)
     {

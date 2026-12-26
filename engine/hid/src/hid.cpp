@@ -15,6 +15,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/utf8.h>
@@ -39,6 +40,7 @@ namespace dmHID
 
     HContext NewContext(const NewContextParams& params)
     {
+        DM_MEMORY_SCOPE("Input/HID");
         HContext context = new Context();
         context->m_IgnoreMouse = params.m_IgnoreMouse;
         context->m_IgnoreKeyboard = params.m_IgnoreKeyboard;

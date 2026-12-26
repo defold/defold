@@ -14,20 +14,77 @@
 
 #include <dlib/array.h>
 #include <dlib/configfile.h>
+#include <dlib/dstrings.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/profile.h>
 #include <dlib/thread.h>
 #include <extension/extension.hpp>
 #include <script/script.h>
 #include <testmain/testmain.h>
 
+#include "profiler.h"
 #include "profiler_private.h"
 
 #include <string.h>
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+
+#if defined(DM_MEMORY_SCOPES)
+// Reboots must switch tracking on and off without carrying counters between projects.
+TEST(ProfilerMemory, ProjectLifetime)
+{
+    using namespace dmMemProfile;
+    ScopeStats stats[MAX_SCOPES];
+    dmProfiler::InitializeMemoryProfiler(false);
+    ASSERT_FALSE(AreScopesEnabled());
+    dmProfiler::FinalizeMemoryProfiler();
+    for (int i = 0; i < 2; ++i)
+    {
+        dmProfiler::InitializeMemoryProfiler(true);
+        ASSERT_TRUE(AreScopesEnabled());
+        HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+        HScope script_context = RegisterScope(RegisterScope(0, "Script"), "Context");
+        GetScopeStats(stats);
+        ASSERT_EQ(0U, stats[lua_heap].m_TotalBytes);
+        ASSERT_EQ(0U, stats[script_context].m_TotalBytes);
+        dmScript::ContextParams params = {};
+        dmScript::HContext context = dmScript::NewContext(params);
+        GetScopeStats(stats);
+        EXPECT_GT(stats[lua_heap].m_LiveBytes, 0U);
+        EXPECT_GT(stats[script_context].m_LiveBytes, 0U);
+        // An allocation after context creation must still belong to Unscoped.
+        uint64_t before = stats[0].m_LiveBytes;
+        {
+            dmArray<uint8_t> unscoped;
+            unscoped.SetCapacity(64);
+            GetScopeStats(stats);
+            EXPECT_GE(stats[0].m_LiveBytes, before + 64);
+        }
+        dmScript::DeleteContext(context);
+        dmProfiler::FinalizeMemoryProfiler();
+        ASSERT_FALSE(AreScopesEnabled());
+        ASSERT_FALSE(IsEnabled());
+    }
+}
+
+// A C scope can end on a surviving thread after its project has stopped tracking.
+TEST(ProfilerMemory, EndScopeBetweenProjects)
+{
+    dmProfiler::InitializeMemoryProfiler(true);
+    HMemoryScope previous = MemoryScopeBegin("PreviousProject");
+    EXPECT_EQ(0u, previous);
+    EXPECT_NE(0u, MemoryScopeGetCurrent());
+    dmProfiler::FinalizeMemoryProfiler();
+    MemoryScopeEnd(previous);
+
+    dmProfiler::InitializeMemoryProfiler(true);
+    EXPECT_EQ(previous, MemoryScopeGetCurrent());
+    dmProfiler::FinalizeMemoryProfiler();
+}
+#endif
 
 namespace
 {
@@ -470,6 +527,157 @@ TEST_F(ProfilerExtLuaTest, GarbageCollectedCoroutineScopeStateIsReleasedOnPreRen
     ASSERT_NE((char*) 0, strstr(log, "Lua profiler scope 'coroutine_gc' was not closed before the end of the frame. Auto-closing it."));
 
 }
+
+static dmProfiler::HProperty FindChildProperty(dmProfiler::HProperty parent, const char* name)
+{
+    dmProfiler::PropertyIterator it;
+    dmProfiler::PropertyIterateChildren(parent, &it);
+    while (dmProfiler::PropertyIterateNext(&it))
+    {
+        if (strcmp(dmProfiler::PropertyGetName(it.m_Property), name) == 0)
+        {
+            return it.m_Property;
+        }
+    }
+
+    return 0;
+}
+
+struct MemorySummary
+{
+    uint32_t m_Current;
+    uint32_t m_Peak;
+    uint32_t m_Lua;
+};
+
+static void ReadMemorySummary(void* ctx, dmProfiler::HProperty root)
+{
+    using namespace dmProfiler;
+    HProperty memory = FindChildProperty(root, "rmtp_Memory");
+    ASSERT_NE((HProperty)0, memory);
+    ASSERT_EQ(PROFILE_PROPERTY_TYPE_GROUP, PropertyGetType(memory));
+    HProperty current = FindChildProperty(memory, "rmtp_Current");
+    HProperty peak = FindChildProperty(memory, "rmtp_Peak");
+    ASSERT_NE((HProperty)0, current);
+    ASSERT_NE((HProperty)0, peak);
+    HProperty lua = FindChildProperty(current, "rmtp_Lua");
+    ASSERT_NE((HProperty)0, lua);
+    MemorySummary* summary = (MemorySummary*)ctx;
+    summary->m_Current = PropertyGetValue(current).m_U32;
+    summary->m_Peak = PropertyGetValue(peak).m_U32;
+    summary->m_Lua = PropertyGetValue(lua).m_U32;
+}
+
+// Hiding either section must leave the platform peak and Lua summary available without allocation hooks.
+TEST_F(ProfilerExtLuaTest, MemorySummaryWithoutScopes)
+{
+    ASSERT_FALSE(dmMemProfile::AreScopesEnabled());
+    ASSERT_TRUE(RunString(
+                    "profiler.enable_ui(true)\n"
+                    "profiler.set_ui_memory_visible(false)\n"
+                    "profiler.set_ui_properties_visible(false)\n"
+                    "assert(not pcall(profiler.set_ui_memory_visible, 1))\n"
+                    "assert(not pcall(profiler.set_ui_properties_visible, 'yes'))\n"));
+    MemorySummary summary = {};
+    dmProfiler::SetPropertyTreeCallback(&summary, ReadMemorySummary);
+    uint32_t peak = 0;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        HProfile frame = ProfileFrameBegin();
+        // Standalone tests have no Android app for the platform profiler update.
+        dmProfiler::UpdateFrameProperties(m_L);
+        ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
+        peak = summary.m_Current > peak ? summary.m_Current : peak;
+        ASSERT_EQ(peak, summary.m_Peak);
+        ASSERT_GT(summary.m_Lua, 0U);
+        ASSERT_EQ(dmScript::GetLuaGCCount(m_L), summary.m_Lua);
+    }
+
+    dmProfiler::SetPropertyTreeCallback(0, 0);
+    ASSERT_FALSE(dmMemProfile::AreScopesEnabled());
+}
+
+#if defined(DM_MEMORY_SCOPES)
+static void CheckMemoryProperties(void* ctx, dmProfiler::HProperty root)
+{
+    using namespace dmProfiler;
+    using namespace dmMemProfile;
+    HProperty memory = FindChildProperty(root, "rmtp_Memory");
+    ASSERT_NE((HProperty)0, memory);
+    HProperty group = FindChildProperty(memory, "rmtp_Tracked");
+    ASSERT_NE((HProperty)0, group);
+    PropertyIterator iter;
+    PropertyIterateChildren(group, &iter);
+    HProperty last = 0;
+    while (PropertyIterateNext(&iter))
+    {
+        last = iter.m_Property;
+    }
+
+    ASSERT_NE((HProperty)0, last);
+    ASSERT_STREQ("Debug", PropertyGetName(last));
+    ASSERT_NE((HProperty)0, FindChildProperty(last, "ReverseHash"));
+    HProperty current = FindChildProperty(memory, "rmtp_Current");
+    ASSERT_NE((HProperty)0, current);
+    HProperty lua = FindChildProperty(current, "rmtp_Lua");
+    ASSERT_NE((HProperty)0, lua);
+    const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+    uint32_t sum = 0;
+    ScopeStats stats[MAX_SCOPES];
+    HProperty rows[MAX_SCOPES];
+    uint32_t count = GetScopeStats(stats);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        HScope parent = GetScopeParent(i);
+        rows[i] = i == lua_heap ? lua : FindChildProperty(parent ? rows[parent] : group, GetScopeLabel(i));
+        ASSERT_NE((HProperty)0, rows[i]);
+        ASSERT_EQ(PROFILE_PROPERTY_TYPE_U32, PropertyGetType(rows[i]));
+        sum += PropertyGetValue(rows[i]).m_U32;
+    }
+
+    ASSERT_GE(PropertyGetValue(group).m_U32, sum);
+    ASSERT_LT(PropertyGetValue(group).m_U32, sum + count);
+    ASSERT_EQ((HProperty)0, FindChildProperty(rows[GetScopeParent(lua_heap)], "Heap"));
+    *(uint32_t*)ctx = PropertyGetValue(lua).m_U32;
+}
+
+// The basic profiler must follow frees and keep Debug last as new scopes appear.
+TEST_F(ProfilerExtLuaTest, LiveMemoryProperties)
+{
+    dmProfiler::InitializeMemoryProfiler(true);
+    MemoryScopeRegister(MemoryScopeRegister(0, "Debug"), "ReverseHash");
+    dmMemProfile::Heap heap = {};
+    heap.m_Scope = dmMemProfile::RegisterScope(dmMemProfile::RegisterScope(0, "Lua"), "Heap");
+    dmMemProfile::RecordHeapResize(&heap, 0, 4096);
+    uint32_t lua_kib = ~0U;
+    dmProfiler::SetPropertyTreeCallback(&lua_kib, CheckMemoryProperties);
+    HProfile frame = ProfileFrameBegin();
+    dmProfiler::UpdateFrameProperties(m_L);
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
+    ASSERT_EQ(4U, lua_kib);
+
+    dmMemProfile::ReleaseHeap(&heap);
+    // Games can register more scopes than the original 256 property slots.
+    // CheckMemoryProperties must find even the last child on the next frame.
+    HMemoryScope parent = MemoryScopeRegister(0, "Late");
+    for (uint32_t i = 0; i < 320; ++i)
+    {
+        char name[32];
+        dmSnPrintf(name, sizeof(name), "Scope%u", i);
+        heap.m_Scope = MemoryScopeRegister(parent, name);
+        ASSERT_NE(0U, heap.m_Scope);
+    }
+
+    dmMemProfile::RecordHeapResize(&heap, 0, 2048);
+    frame = ProfileFrameBegin();
+    dmProfiler::UpdateFrameProperties(m_L);
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
+    ASSERT_EQ(0U, lua_kib);
+    dmMemProfile::ReleaseHeap(&heap);
+    dmProfiler::SetPropertyTreeCallback(0, 0);
+    dmProfiler::FinalizeMemoryProfiler();
+}
+#endif
 
 extern "C" void dmExportedSymbols();
 

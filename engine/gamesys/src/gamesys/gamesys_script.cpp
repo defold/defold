@@ -14,6 +14,7 @@
 
 #include "gamesys.h"
 
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <physics/physics.h>
@@ -526,6 +527,7 @@ namespace dmGameSystem
 
     bool InitializeScriptLibs(const ScriptLibContext& context)
     {
+        DM_MEMORY_SCOPE("Script/Libraries");
         lua_State* L = context.m_LuaState;
 
         int top = lua_gettop(L);

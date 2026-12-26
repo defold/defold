@@ -14,6 +14,7 @@
 
 #include <stdarg.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/dstrings.h>
 #include "gamesys_private.h"
 #include "components/comp_private.h"
@@ -31,6 +32,7 @@ namespace dmGameSystem
     {
         if (g_VertexAttributeInfoStreams.Size() < stream_count)
         {
+            DM_MEMORY_SCOPE("Render/VertexAttributes");
             g_VertexAttributeInfoStreams.SetCapacity(stream_count);
             g_VertexAttributeInfoStreams.SetSize(stream_count);
         }
