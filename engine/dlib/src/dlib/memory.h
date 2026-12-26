@@ -41,7 +41,7 @@ namespace dmMemory
         }
     }
 
-    inline void* Realloc(void* ptr, size_t size, dmMemProfile::ReallocFn fn, void* context)
+    inline void* ReallocWithCallback(void* ptr, size_t size, dmMemProfile::ReallocFn fn, void* context)
     {
         if (const dmMemProfile::AllocationHooks* hooks = dmMemProfile::GetAllocationHooks())
         {

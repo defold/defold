@@ -53,27 +53,27 @@ TEST(dmMemProfile, NestedScopes)
     void* c;
     {
         DM_MEMORY_SCOPE("Graphics");
-        a = dmMemory::Malloc(64);
+        a = dmAlloc(64);
         g_dont_optimize = a;
         {
             DM_MEMORY_SCOPE("Textures");
-            b = dmMemory::Malloc(256);
+            b = dmAlloc(256);
             g_dont_optimize = b;
-            a = dmMemory::Realloc(a, 1024);
+            a = dmRealloc(a, 1024);
             g_dont_optimize = a;
         }
-        c = dmMemory::Malloc(128);
+        c = dmAlloc(128);
         g_dont_optimize = c;
     }
-    void* d = dmMemory::Malloc(48);
+    void* d = dmAlloc(48);
     g_dont_optimize = d;
     GetScopeStats(live);
     uint64_t live_bytes[MAX_SCOPES];
     uint32_t live_count = GetScopeLiveBytes(live_bytes);
-    dmMemory::Free(a);
-    dmMemory::Free(b);
-    dmMemory::Free(c);
-    dmMemory::Free(d);
+    dmFree(a);
+    dmFree(b);
+    dmFree(c);
+    dmFree(d);
     GetScopeStats(after);
 
     ASSERT_EQ(count, live_count);
@@ -138,18 +138,18 @@ TEST(dmMemProfile, PrivateHeapBacking)
         void* ptr;
         {
             IgnoreAllocations inner;
-            ptr = dmMemory::Malloc(64);
+            ptr = dmAlloc(64);
             g_dont_optimize = ptr;
         }
-        ptr = dmMemory::Realloc(ptr, 128);
+        ptr = dmRealloc(ptr, 128);
         g_dont_optimize = ptr;
-        dmMemory::Free(ptr);
+        dmFree(ptr);
     }
 
-    void* ptr = dmMemory::Malloc(32);
+    void* ptr = dmAlloc(32);
     g_dont_optimize = ptr;
     GetScopeStats(stats);
-    dmMemory::Free(ptr);
+    dmFree(ptr);
     EXPECT_EQ(before.m_TotalCount + 1, stats[owner].m_TotalCount);
     EXPECT_EQ(before.m_LiveCount + 1, stats[owner].m_LiveCount);
 }
@@ -168,7 +168,8 @@ TEST(dmMemProfile, NativeAllocationOwnership)
         DM_MEMORY_SCOPE("Assets/Upload");
         array = new uint8_t[128];
         g_dont_optimize = array;
-        ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&aligned, 32, 256));
+        aligned = dmAlignedAlloc(32, 256);
+        ASSERT_TRUE(aligned != 0);
     }
 
     GetScopeStats(stats);
@@ -176,7 +177,7 @@ TEST(dmMemProfile, NativeAllocationOwnership)
     EXPECT_EQ(before.m_TotalCount + 2, stats[owner].m_TotalCount);
     EXPECT_GE(stats[owner].m_LiveBytes, before.m_LiveBytes + 384);
     delete[] array;
-    dmMemory::AlignedFree(aligned);
+    dmAlignedFree(aligned);
     GetScopeStats(stats);
     EXPECT_EQ(before.m_LiveCount, stats[owner].m_LiveCount);
     EXPECT_EQ(before.m_LiveBytes, stats[owner].m_LiveBytes);
@@ -463,13 +464,13 @@ TEST(dmMemProfile, ScopeTableGrowth)
         DM_MEMORY_SCOPE("Read");
         for (uint32_t i = 0; i < count; ++i)
         {
-            blocks[i] = dmMemory::Malloc(16);
+            blocks[i] = dmAlloc(16);
         }
     }
     GetScopeStats(live);
     for (uint32_t i = 0; i < count; ++i)
     {
-        dmMemory::Free(blocks[i]);
+        dmFree(blocks[i]);
     }
 
     GetScopeStats(after);
@@ -564,7 +565,7 @@ TEST(dmMemProfile, ConcurrentScopeRegistration)
 static void FreeOnWorker(void* data)
 {
     DM_MEMORY_SCOPE("Sound");
-    dmMemory::Free(data);
+    dmFree(data);
 }
 
 // A worker releasing a block must debit the allocating thread's original tag.
@@ -578,7 +579,7 @@ TEST(dmMemProfile, CrossThreadFree)
     void* ptr;
     {
         DM_MEMORY_SCOPE("Preload");
-        ptr = dmMemory::Malloc(512);
+        ptr = dmAlloc(512);
     }
     GetScopeStats(live);
     dmThread::Thread worker = dmThread::New(FreeOnWorker, 65536, ptr, "scope_free");
@@ -602,7 +603,7 @@ static void ResizeOnWorker(void* data)
     ResizeWorker* worker = (ResizeWorker*)data;
     for (uint32_t i = 0; i < RESIZE_COUNT; ++i)
     {
-        worker->m_Block = dmMemory::Realloc(worker->m_Block, i % 2 ? 64 : 1024);
+        worker->m_Block = dmRealloc(worker->m_Block, i % 2 ? 64 : 1024);
     }
 
     dmAtomicStoreRelease32(&worker->m_Done, 1);
@@ -619,7 +620,7 @@ TEST(dmMemProfile, SampleDuringRealloc)
     ResizeWorker worker = {};
     {
         DM_MEMORY_SCOPE("Recreate");
-        worker.m_Block = dmMemory::Malloc(64);
+        worker.m_Block = dmAlloc(64);
     }
 
     dmThread::Thread thread = dmThread::New(ResizeOnWorker, 65536, &worker, "scope_resize");
@@ -633,7 +634,7 @@ TEST(dmMemProfile, SampleDuringRealloc)
     } while (!dmAtomicLoadAcquire32(&worker.m_Done));
 
     dmThread::Join(thread);
-    dmMemory::Free(worker.m_Block);
+    dmFree(worker.m_Block);
     GetScopeStats(sample);
     ASSERT_TRUE(valid);
     ASSERT_EQ(RESIZE_COUNT + 1, sample[scope].m_TotalCount - before[scope].m_TotalCount);
@@ -660,14 +661,14 @@ static void AllocateOnWorker(void* data)
         DM_MEMORY_SCOPE("PostCreate");
         for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
         {
-            worker->m_Blocks[i] = dmMemory::Malloc(32);
+            worker->m_Blocks[i] = dmAlloc(32);
         }
     }
 
     DM_MEMORY_SCOPE("Destroy");
     for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
     {
-        worker->m_Blocks[i] = dmMemory::Realloc(worker->m_Blocks[i], 1024);
+        worker->m_Blocks[i] = dmRealloc(worker->m_Blocks[i], 1024);
     }
 }
 
@@ -700,7 +701,7 @@ TEST(dmMemProfile, ConcurrentNativeAllocations)
     GetScopeStats(live);
     for (uint32_t i = 0; i < blocks; ++i)
     {
-        dmMemory::Free(pointers[i]);
+        dmFree(pointers[i]);
     }
 
     delete[] pointers;

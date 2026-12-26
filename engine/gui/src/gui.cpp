@@ -994,13 +994,13 @@ namespace dmGui
     static void* MakeDynamicTextureData(uint32_t width, uint32_t height, dmImage::Type type, bool flip, const void* buffer, uint32_t buffer_size)
     {
         DM_MEMORY_SCOPE("Gui/DynamicTexture");
-        void* data = dmMemory::Malloc(buffer_size);
+        void* data = dmAlloc(buffer_size);
 
         if (flip)
         {
             if (!CopyImageBufferFlipped(width, height, (uint8_t*)buffer, buffer_size, type, (uint8_t*) data))
             {
-                dmMemory::Free(data);
+                dmFree(data);
                 return 0;
             }
         }
@@ -1060,7 +1060,7 @@ namespace dmGui
         }
 
         HTextureSource res = scene->m_NewTextureResourceCallback(scene, path, width, height, type, compression_type, data, buffer_size);
-        dmMemory::Free(flipped_data);
+        dmFree(flipped_data);
 
         if (!res)
         {
@@ -1122,7 +1122,7 @@ namespace dmGui
         }
 
         scene->m_SetTextureResourceCallback(scene, texture_hash, width, height, type, compression_type, data, buffer_size);
-        dmMemory::Free(flipped_data);
+        dmFree(flipped_data);
 
         t->m_OriginalWidth  = width;
         t->m_OriginalHeight = height;

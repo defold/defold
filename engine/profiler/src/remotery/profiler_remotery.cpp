@@ -68,7 +68,7 @@ namespace dmProfilerRemotery
     static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
     {
         DM_MEMORY_SCOPE("Profiler/Remotery");
-        return dmMemory::Realloc(ptr, size, Reallocate, context);
+        return dmMemory::ReallocWithCallback(ptr, size, Reallocate, context);
     }
 
     static void RestoreAllocator(rmtSettings* settings)

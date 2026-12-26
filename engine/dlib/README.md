@@ -20,19 +20,25 @@ in the debug engine. Tracking is off by default. The null profiler never
 installs allocation hooks. Building with `-DWITH_MEMORY_SCOPES=OFF` also
 compiles away the scope macro.
 
-For portable heap tracking, include `<dmsdk/dlib/memory.h>` in C or
-`<dmsdk/dlib/memory.hpp>` in C++. Use `dmAlloc`, `dmCalloc` and `dmRealloc`
-with `dmFree`. For aligned storage, pair `dmAlignedAlloc(alignment, size)`
+For portable heap tracking in C and C++, include `<dmsdk/dlib/memory.h>`.
+Use `dmAlloc`, `dmCalloc` and `dmRealloc` with `dmFree`.
+For aligned storage, pair `dmAlignedAlloc(alignment, size)`
 with `dmAlignedFree`. The alignment must be a power of two at least as large
 as `sizeof(void*)`. Resizing a block preserves the original scope.
+The C++ wrappers in `<dmsdk/dlib/memory.hpp>` use the same allocator.
 
 C extensions can include `<dmsdk/dlib/memprofile.h>`. Pair each begin with
 `MemoryScopeEnd` on the same thread, including on early returns.
 
 ```c
 HMemoryScope previous = MemoryScopeBegin("Decoder");
-DecodeImage(data);
+void* pixels = dmAlloc(size);
+if (pixels)
+{
+    DecodeImage(data, pixels);
+}
 MemoryScopeEnd(previous);
+dmFree(pixels);
 ```
 
 C++ extensions can include `<dmsdk/dlib/memprofile.hpp>` or `<dmsdk/sdk.h>`.

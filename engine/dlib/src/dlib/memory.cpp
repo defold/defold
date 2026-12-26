@@ -37,7 +37,7 @@ static void* NativeRealloc(void*, void* ptr, size_t size)
 
 void* dmRealloc(void* ptr, size_t size)
 {
-    return dmMemory::Realloc(ptr, size, NativeRealloc, 0);
+    return dmMemory::ReallocWithCallback(ptr, size, NativeRealloc, 0);
 }
 
 void dmFree(void* ptr)

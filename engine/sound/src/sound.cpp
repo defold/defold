@@ -58,9 +58,7 @@ namespace dmSound
 
     static void* AllocBuffer(uint32_t size)
     {
-        void* buffer = 0;
-        dmMemory::Result result = dmMemory::AlignedMalloc(&buffer, SOUND_DSP_BUFFER_ALIGNMENT, size);
-        return result == dmMemory::RESULT_OK ? buffer : 0;
+        return dmAlignedAlloc(SOUND_DSP_BUFFER_ALIGNMENT, size);
     }
 
     static void* ReallocBuffer(void* old_buffer, uint32_t old_size, uint32_t new_size)
@@ -74,7 +72,7 @@ namespace dmSound
         if (old_buffer)
         {
             memcpy(new_buffer, old_buffer, dmMath::Min(old_size, new_size));
-            dmMemory::AlignedFree(old_buffer);
+            dmAlignedFree(old_buffer);
         }
 
         return new_buffer;
@@ -656,26 +654,26 @@ namespace dmSound
                 instance->m_SoundDataIndex = 0xffff;
                 for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
                 {
-                    dmMemory::AlignedFree(instance->m_Frames[c]);
+                    dmAlignedFree(instance->m_Frames[c]);
                 }
                 memset(instance, 0, sizeof(*instance));
             }
 
-            dmMemory::AlignedFree(sound->m_DecoderTempOutput);
+            dmAlignedFree(sound->m_DecoderTempOutput);
             for (uint32_t i = 0; i < SOUND_MAX_DECODE_CHANNELS; ++i)
             {
-                dmMemory::AlignedFree(sound->m_DecoderOutput[i]);
+                dmAlignedFree(sound->m_DecoderOutput[i]);
             }
 
             for (int i = 0; i < sound->m_OutBufferCount; ++i) {
-                dmMemory::AlignedFree(sound->m_OutBuffers[i]);
+                dmAlignedFree(sound->m_OutBuffers[i]);
             }
 
             for (uint32_t i = 0; i < MAX_GROUPS; i++) {
                 SoundGroup* g = &sound->m_Groups[i];
                 for(uint32_t c=0; c<SOUND_MAX_MIX_CHANNELS; ++c)
                 {
-                    dmMemory::AlignedFree((void*) g->m_MixBuffer[c]);
+                    dmAlignedFree((void*) g->m_MixBuffer[c]);
                 }
             }
 
@@ -835,8 +833,8 @@ namespace dmSound
     static Result SetSoundDataNoLock(HSoundData sound_data, const void* sound_buffer, uint32_t sound_buffer_size)
     {
         DM_MEMORY_SCOPE("Sound/Data");
-        dmMemory::Free(sound_data->m_Data);
-        sound_data->m_Data = dmMemory::Malloc(sound_buffer_size);
+        dmFree(sound_data->m_Data);
+        sound_data->m_Data = dmAlloc(sound_buffer_size);
         sound_data->m_Size = sound_buffer_size;
         memcpy(sound_data->m_Data, sound_buffer, sound_buffer_size);
         return RESULT_OK;
@@ -936,7 +934,7 @@ namespace dmSound
             return RESULT_OK;
         }
 
-        dmMemory::Free((void*)sound_data->m_Data);
+        dmFree((void*)sound_data->m_Data);
 
         SoundSystem* sound = g_SoundSystem;
         sound->m_SoundDataPool.Push(sound_data->m_Index);
