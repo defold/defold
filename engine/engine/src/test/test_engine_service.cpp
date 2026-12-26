@@ -124,7 +124,7 @@ class EngineServiceOpenAPITest : public HttpServiceTest
         HttpServiceTest::SetUp();
         m_Service = dmEngineService::New(0);
         ASSERT_NE((dmEngineService::HEngineService)0, m_Service);
-        dmEngineService::OnEngineInit(m_Service);
+        dmEngineService::OnEngineInit(m_Service, false);
     }
 
     void TearDown()
@@ -485,7 +485,7 @@ TEST_F(EngineServiceOpenAPITest, ObservationLifetime)
     ExpectDetachedState();
     for (uint32_t i = 0; i < 4; ++i)
     {
-        dmEngineService::OnEngineInit(m_Service);
+        dmEngineService::OnEngineInit(m_Service, false);
         Fetch("GET", "/state");
         ASSERT_NE(0, strcmp(previous, m_Body.Begin()));
         ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"ready\": false"));
@@ -513,7 +513,7 @@ TEST_F(EngineServiceOpenAPITest, InstanceValidation)
     dmEngineService::OnEngineDelete(m_Service);
     Fetch("GET", "/test/instance");
     ASSERT_EQ(410, m_Status);
-    dmEngineService::OnEngineInit(m_Service);
+    dmEngineService::OnEngineInit(m_Service, false);
     Fetch("POST", "/test/instance", "", false, 10);
     ASSERT_EQ(410, m_Status);
     ASSERT_STREQ("close", m_Connection);
@@ -625,7 +625,7 @@ TEST_F(EngineServiceOpenAPITest, InstanceValidationDuringUpload)
     ASSERT_GT(calls[0], 0U);
     ASSERT_EQ(0U, calls[1]);
     dmEngineService::OnEngineDelete(m_Service);
-    dmEngineService::OnEngineInit(m_Service);
+    dmEngineService::OnEngineInit(m_Service, false);
     int sent;
     ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::Send(upload, "y", 1, &sent));
     ASSERT_EQ(1, sent);
@@ -1016,13 +1016,22 @@ TEST_F(EngineServiceRuntimeTest, BootstrapFailure)
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
-// A failed reboot must not inherit connection mode or readiness from the previous engine.
+// A failed connection app keeps its selected mode, but a failed project reboot must not inherit it.
 TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
 {
     const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
     ASSERT_TRUE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(connect), (char**)connect, true));
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+    dmEngine::Delete(m_Engine);
+    m_Engine = dmEngine::New(m_Service);
+    ExpectDetachedState();
+
+    const char* broken_connect[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
+    ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(broken_connect), (char**)broken_connect, true));
+    ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
     ExpectDetachedState();

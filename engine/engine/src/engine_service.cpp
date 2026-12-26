@@ -639,7 +639,7 @@ namespace dmEngineService
 #endif
     }
 
-    void OnEngineInit(HEngineService engine_service)
+    void OnEngineInit(HEngineService engine_service, bool connection_app_mode)
     {
 #if defined(_WIN32)
         uint32_t process_id = GetCurrentProcessId();
@@ -654,6 +654,7 @@ namespace dmEngineService
         dmSnPrintf(engine_service->m_InstanceId, sizeof(engine_service->m_InstanceId), "%llx-%llx-%x-%llu",
                    (unsigned long long)engine_service->m_StartTime, (unsigned long long)engine_service->m_StartMonotonicTime,
                    process_id, (unsigned long long)++engine_service->m_Generation);
+        engine_service->m_ConnectionAppMode = connection_app_mode;
         engine_service->m_FrameCount = 0;
     }
 
@@ -1137,12 +1138,10 @@ namespace dmEngineService
             return;
         }
 
-        // Connection mode and readiness are fixed for the lifetime of this engine.
         const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
         if (event->m_State == dmEngine::STATE_INITIALIZED)
         {
             service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-            service->m_ConnectionAppMode = dmEngine::IsConnectionAppMode(service->m_Engine);
             service->m_Ready = dmEngine::IsProjectReady(service->m_Engine);
         }
     }

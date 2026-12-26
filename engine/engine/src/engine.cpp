@@ -1083,10 +1083,6 @@ namespace dmEngine
     bool Init(HEngine engine, int argc, char* argv[], bool allow_graphics_fallback)
     {
         engine->m_Ready = false;
-        if (engine->m_EngineService)
-        {
-            dmEngineService::OnEngineInit(engine->m_EngineService);
-        }
         bool bootstrap_initialized = false;
 #if defined(DM_PLATFORM_VENDOR)
         dmLogInfo("Defold Engine %s (%.7s, %.7s)", dmEngineVersion::VERSION, dmEngineVersion::VERSION_SHA1, dmEngineVersion::PRIVATE_VERSION_SHA1);
@@ -1114,7 +1110,14 @@ namespace dmEngine
         char resources_path[DMPATH_MAX_PATH];
         dmSys::GetResourcesPath(argc, argv, resources_path, sizeof(resources_path));
 
-        if (GetProjectFile(argc, argv, resources_path, project_file, sizeof(project_file)))
+        // Record the selected mode before loading can fail and skip STATE_INITIALIZED.
+        bool has_project_file = GetProjectFile(argc, argv, resources_path, project_file, sizeof(project_file));
+        if (engine->m_EngineService)
+        {
+            dmEngineService::OnEngineInit(engine->m_EngineService, !has_project_file);
+        }
+
+        if (has_project_file)
         {
             dmConfigFile::Result cr = dmConfigFile::Load(project_file, argc, (const char**) argv, &engine->m_Config);
             if (cr != dmConfigFile::RESULT_OK)
@@ -2793,11 +2796,6 @@ bail:
     bool IsProjectReady(HEngine engine)
     {
         return engine->m_Ready;
-    }
-
-    bool IsConnectionAppMode(HEngine engine)
-    {
-        return engine->m_ConnectionAppMode;
     }
 
     uint32_t GetFrameCount(HEngine engine)
