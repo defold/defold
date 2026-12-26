@@ -186,7 +186,7 @@ namespace dmGraphics
                             uint32_t api_version,
                             const char** extensionNames, uint16_t extensionNameCount,
                             const char** validationLayers, uint16_t validationLayerCount,
-                            const char** validationLayerExtensions, uint16_t validationLayerExtensionCount)
+                            const char** validationLayerExtensions, uint16_t validationLayerExtensionCount, SwapChainPresentSync* present_sync)
     {
         VkApplicationInfo    vk_application_info     = {};
         VkInstanceCreateInfo vk_instance_create_info = {};
@@ -204,6 +204,13 @@ namespace dmGraphics
         for (uint16_t i = 0; i < extensionNameCount; ++i)
         {
             vk_required_extensions.Push(extensionNames[i]);
+#if defined(DM_PLATFORM_LINUX)
+            if (present_sync && strcmp(extensionNames[i], "VK_KHR_wayland_surface") == 0)
+            {
+                *present_sync = PRESENT_SYNC_HOST;
+            }
+
+#endif
         }
 
         int32_t enabled_layer_count = 0;
@@ -211,7 +218,13 @@ namespace dmGraphics
         GetExtensions(extensions);
 
         AddIfSupported(extensions, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, vk_required_extensions);
-        AddIfSupported(extensions, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, vk_required_extensions); // VK_EXT_fragment_shader_interlock
+        bool has_features2 = AddIfSupported(extensions, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, vk_required_extensions);
+        if (present_sync && *present_sync == PRESENT_SYNC_HOST && (has_features2 || api_version >= VK_API_VERSION_1_1) &&
+            AddIfSupported(extensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, vk_required_extensions) &&
+            AddIfSupported(extensions, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME, vk_required_extensions))
+        {
+            *present_sync = PRESENT_SYNC_FENCE;
+        }
 
     #ifdef __MACH__
         static const char* VK_EXT_metal_objects_str = "VK_EXT_metal_objects";

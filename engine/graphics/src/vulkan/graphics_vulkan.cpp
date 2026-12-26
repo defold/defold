@@ -1502,8 +1502,9 @@ namespace dmGraphics
         context->m_SwapChain->m_SurfaceFormat = SelectSwapChainSurfaceFormat(context->m_SwapChainCapabilities.m_SurfaceFormats,
                                                                              &context->m_SwapChain->m_SurfaceFormat);
 
-        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, context->m_SwapInterval != 0,
-                              context->m_SwapChainCapabilities, context->m_SwapChain);
+        context->m_SwapChainUnmapped = dmPlatform::VulkanIsSurfaceUnmapped(context->m_BaseContext.m_Window);
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, width, height, context->m_SwapInterval != 0 && !context->m_SwapChainUnmapped,
+                              context->m_SwapChainCapabilities, context->m_SwapChain, context->m_PresentSync);
         if (res != VK_SUCCESS)
         {
             goto bail;
@@ -1577,7 +1578,8 @@ namespace dmGraphics
         }
 
 #endif
-        bool force_rebuild = context->m_SwapChainNeedsRebuild || context->m_SwapIntervalChanged;
+        bool force_rebuild = context->m_SwapChainNeedsRebuild || context->m_SwapIntervalChanged ||
+                             context->m_SwapChainUnmapped != dmPlatform::VulkanIsSurfaceUnmapped(context->m_BaseContext.m_Window);
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         bool needs_recheck = force_rebuild || context->m_SwapChainNeedsRecheck || context->m_WindowSurfaceNeedsReplacement;
         if (!requested.width)
@@ -1974,7 +1976,8 @@ namespace dmGraphics
 
     static VkResult CreateVulkanLogicalDevice(VkInstance instance, VkSurfaceKHR surface, bool require_surface, bool enable_runtime_optional_extensions,
         bool use_validation_layers, PhysicalDevice* physical_device_out, LogicalDevice* logical_device_out, QueueFamily* queue_family_out,
-        SwapChainCapabilities* swap_chain_capabilities_out, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT* fragment_shader_interlock_features_out)
+        SwapChainCapabilities* swap_chain_capabilities_out, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT* fragment_shader_interlock_features_out,
+        SwapChainPresentSync* present_sync)
     {
         uint32_t device_count = GetPhysicalDeviceCount(instance);
 
@@ -2054,15 +2057,40 @@ namespace dmGraphics
         VkPhysicalDevicePresentIdFeaturesKHR device_present_id_features = {};
         VkPhysicalDevicePresentWaitFeaturesKHR device_present_wait_features = {};
         VkPhysicalDeviceFeatures2 present_features = {};
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance = {};
         VkPhysicalDeviceHostImageCopyFeaturesEXT host_image_copy_features = {};
 
         if (enable_runtime_optional_extensions)
         {
+            if (present_sync && *present_sync == PRESENT_SYNC_FENCE)
+            {
+                if (IsDeviceExtensionSupported(selected_device, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+                {
+                    maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
+                    VkPhysicalDeviceFeatures2 features = {};
+                    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                    features.pNext = &maintenance;
+                    vkGetPhysicalDeviceFeatures2(selected_device->m_Device, &features);
+                }
+
+                if (maintenance.swapchainMaintenance1)
+                {
+                    device_extensions.OffsetCapacity(1);
+                    device_extensions.Push(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+                    device_pNext_chain = &maintenance;
+                }
+                else
+                {
+                    *present_sync = PRESENT_SYNC_HOST;
+                }
+            }
+
             present_id_feature_support.sType   = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
             present_wait_feature_support.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
             present_id_feature_support.pNext   = &present_wait_feature_support;
 
             const bool supports_present_wait_extensions =
+                (!present_sync || *present_sync == PRESENT_SYNC_SEMAPHORE) &&
                 IsDeviceExtensionSupported(selected_device, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                 IsDeviceExtensionSupported(selected_device, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
 
@@ -2284,26 +2312,42 @@ namespace dmGraphics
 
         QueueFamily selected_queue_family;
         LogicalDevice logical_device;
-        PFN_vkWaitForPresentKHR wait_for_present;
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         if (!requested.width)
         {
+        #if defined(DM_PLATFORM_LINUX)
+            // Placement and Wayland scaling can change the drawable before the first frame.
+            requested.width  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+        #else
             requested.width  = context->m_BaseContext.m_Width;
             requested.height = context->m_BaseContext.m_Height;
+        #endif
         }
-        const bool want_vsync   = context->m_SwapInterval != 0;
+        context->m_LastCheckedWindowExtent = requested;
+
+        // Unmapped Wayland surfaces never receive frame callbacks. Mailbox lets
+        // offscreen captures continue rendering until the game is shown.
+        context->m_SwapChainUnmapped = dmPlatform::VulkanIsSurfaceUnmapped(context->m_BaseContext.m_Window);
+        const bool want_vsync = context->m_SwapInterval != 0 && !context->m_SwapChainUnmapped;
         const uint32_t buffer_flags = context->m_BaseContext.m_DisableDepthStencil ? BUFFER_TYPE_COLOR0_BIT : (BUFFER_TYPE_COLOR0_BIT | BUFFER_TYPE_DEPTH_BIT);
         VkSampleCountFlagBits vk_closest_multisample_flag;
+        PFN_vkWaitForPresentKHR wait_for_present = 0;
 
         res = CreateVulkanLogicalDevice(context->m_Instance, context->m_WindowSurface, true, true, context->m_UseValidationLayers,
-            &context->m_PhysicalDevice, &logical_device, &selected_queue_family, &context->m_SwapChainCapabilities, &context->m_FragmentShaderInterlockFeatures);
+                                        &context->m_PhysicalDevice, &logical_device, &selected_queue_family, &context->m_SwapChainCapabilities, &context->m_FragmentShaderInterlockFeatures,
+                                        &context->m_PresentSync);
         if (res != VK_SUCCESS)
         {
             goto bail;
         }
 
         context->m_LogicalDevice    = logical_device;
-        wait_for_present            = (PFN_vkWaitForPresentKHR) vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
+        if (context->m_PresentSync == PRESENT_SYNC_SEMAPHORE)
+        {
+            wait_for_present = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(logical_device.m_Device, "vkWaitForPresentKHR");
+        }
+
         SetupVulkanAdapterInfo(context);
         vk_closest_multisample_flag = GetClosestSampleCountFlag(&context->m_PhysicalDevice, buffer_flags, dmPlatform::GetWindowStateParam(context->m_BaseContext.m_Window, WINDOW_STATE_SAMPLE_COUNT));
 
@@ -2311,18 +2355,15 @@ namespace dmGraphics
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, vk_closest_multisample_flag, context->m_SwapChainCapabilities, selected_queue_family, &context->m_ResolveTexture, wait_for_present);
 
-        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &requested.width, &requested.height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain);
+        res = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice, &requested.width, &requested.height, want_vsync, context->m_SwapChainCapabilities, context->m_SwapChain, context->m_PresentSync);
         if (res != VK_SUCCESS)
         {
             dmLogError("Could not create a swap chain for Vulkan, reason: %s", VkResultToStr(res));
             goto bail;
         }
 
-        context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
-        context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
-
-        // GLFW3 handles window size changes differently, so we need to cater for that.
-    #ifndef __MACH__
+        // Desktop windows already report drawable pixels. Writing them back can trigger a resize during initialization.
+    #if !defined(__MACH__) && !defined(_WIN32) && !defined(DM_PLATFORM_LINUX)
         if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
@@ -2412,10 +2453,6 @@ namespace dmGraphics
         }
     #endif
 
-    #if defined(DM_PLATFORM_LINUX)
-        dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
-    #endif
-
         uint16_t extensionNameCount = 0;
         const char** extensionNames = GetExtensionNames(&extensionNameCount);
         if (!extensionNameCount)
@@ -2441,7 +2478,7 @@ namespace dmGraphics
         uint32_t vk_api_version = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
         VkInstance inst;
-        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0);
+        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0, 0);
         bool is_supported = res == VK_SUCCESS;
 
         if (res == VK_SUCCESS)
@@ -2456,7 +2493,7 @@ namespace dmGraphics
             memset(&logical_device, 0, sizeof(logical_device));
 
             res = CreateVulkanLogicalDevice(inst, VK_NULL_HANDLE, false, false, false,
-                &physical_device, &logical_device, &queue_family, 0x0, 0x0);
+                &physical_device, &logical_device, &queue_family, 0x0, 0x0, 0x0);
 
             if (res == VK_SUCCESS)
             {
@@ -2479,12 +2516,24 @@ namespace dmGraphics
 
     static void VulkanDeleteContext(HContext context);
 
-    static void RetirePresentBeforeWindowClose(void* user_data)
+    static void OnNativeWindowClose(void* user_data)
     {
         VulkanContext* context = (VulkanContext*)user_data;
         // The hook is consumed. The handle can be deleted or reopened before graphics teardown.
         context->m_WindowCloseCallbackInstalled = 0;
-        context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+        if (!dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE)
+        {
+            context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+            return;
+        }
+
+        // Keep the device alive for the owner's remaining resource cleanup.
+        context->m_BaseContext.m_Window = 0;
+        context->m_FrameBegun = 0;
+        SynchronizeDevice(&context->m_LogicalDevice);
+        DestroySwapChainResources(context);
+        context->m_SwapChain->m_Surface = VK_NULL_HANDLE;
+        DestroyWindowSurface(context);
     }
 
     static HContext VulkanNewContext(const ContextParams& params)
@@ -2497,7 +2546,7 @@ namespace dmGraphics
             }
 
             uint16_t extension_names_count;
-            const char** extension_names = GetExtensionNames(&extension_names_count);
+            const char** extension_names = GetExtensionNames(params.m_Window, &extension_names_count);
             if (!extension_names_count)
             {
                 return 0;
@@ -2511,11 +2560,12 @@ namespace dmGraphics
             uint32_t vk_api_version = VK_MAKE_API_VERSION(0, params.m_GraphicsApiVersionMajorHint, params.m_GraphicsApiVersionMinorHint, 0);
 
             VkInstance vk_instance;
+            SwapChainPresentSync present_sync = PRESENT_SYNC_SEMAPHORE;
             if (CreateInstance(&vk_instance,
                                 vk_api_version,
                                 extension_names, extension_names_count,
                                 validation_layers, validation_layers_count,
-                                validation_layers_ext, validation_layers_ext_count) != VK_SUCCESS)
+                                validation_layers_ext, validation_layers_ext_count, &present_sync) != VK_SUCCESS)
             {
                 dmLogError("Could not create Vulkan instance");
                 return 0x0;
@@ -2526,12 +2576,16 @@ namespace dmGraphics
         #endif
 
             g_VulkanContext = new VulkanContext(params, vk_instance);
+            g_VulkanContext->m_PresentSync = present_sync;
 
             if (NativeInitializeContext((HContext) g_VulkanContext))
             {
-                if (g_VulkanContext->m_SwapChain->m_WaitForPresent)
+                if (dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE || g_VulkanContext->m_SwapChain->m_WaitForPresent)
                 {
-                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, { RetirePresentBeforeWindowClose, g_VulkanContext });
+                    dmPlatform::WindowWillCloseCallback callback;
+                    callback.m_Callback = OnNativeWindowClose;
+                    callback.m_UserData = g_VulkanContext;
+                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, callback);
                     g_VulkanContext->m_WindowCloseCallbackInstalled = 1;
                 }
 
@@ -2750,7 +2804,7 @@ namespace dmGraphics
     static void VulkanBeginFrame(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        if (context->m_FrameBegun)
+        if (context->m_FrameBegun || !context->m_BaseContext.m_Window)
         {
             return;
         }
@@ -2858,7 +2912,7 @@ namespace dmGraphics
 
         // Determine the swapchain image we rendered to
         uint32_t swapchainImageIndex = context->m_SwapChain->m_ImageIndex;
-        VkSemaphore renderFinishedSemaphore = context->m_SwapChain->m_RenderFinishedSemaphores[swapchainImageIndex];
+        VkSemaphore renderFinishedSemaphore = context->m_SwapChain->m_ImageSync[swapchainImageIndex].m_RenderFinished;
 
         BeginPendingRenderTargetClear(context);
 
@@ -2895,17 +2949,16 @@ namespace dmGraphics
         submitInfo.pWaitDstStageMask    = &waitStages;
         submitInfo.commandBufferCount   = 1;
         submitInfo.pCommandBuffers      = &cmd;
-        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.signalSemaphoreCount = renderFinishedSemaphore ? 1 : 0;
         submitInfo.pSignalSemaphores    = &renderFinishedSemaphore;
 
         res = QueueSubmit(&context->m_LogicalDevice, 1, &submitInfo, currentFrame.m_SubmitFence);
-        CHECK_VK_ERROR(res);
         if (res == VK_SUCCESS)
         {
             context->m_SubmittedFrameSerial[frameInFlight] = context->m_FrameSerial;
+            res = context->m_SwapChain->Present(&context->m_LogicalDevice, currentFrame.m_SubmitFence);
         }
 
-        res = context->m_SwapChain->Present(&context->m_LogicalDevice);
         if (res == VK_ERROR_SURFACE_LOST_KHR)
         {
             context->m_WindowSurfaceNeedsReplacement = 1;

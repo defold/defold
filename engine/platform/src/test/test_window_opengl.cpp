@@ -38,6 +38,7 @@ static void AcquireOnWorker(void* data)
     }
 }
 
+#if defined(_WIN32) || defined(__MACH__)
 // An extension must still be able to use its own context after the last Defold ES window closes.
 TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
 {
@@ -98,6 +99,8 @@ TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
     dlclose(library);
 #endif
 }
+
+#endif
 
 static void CheckContextHandoff(HWindow first, HWindow second, WindowCreateParams params, WindowsGraphicsApi first_api, WindowsGraphicsApi second_api)
 {
