@@ -978,6 +978,15 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE(0, strcmp(previous, m_Body.Begin()));
 }
 
+// The first delete callback can poll /state before the service receives STATE_DELETE_BEGIN.
+TEST_F(EngineServiceRuntimeTest, DetachedBeforeDeleteEvent)
+{
+    ASSERT_TRUE(InitProject());
+    ExpectState(true, 0);
+    dmEngineService::OnEngineDelete(m_Service);
+    ExpectDetachedState();
+}
+
 // A server that outlives a ready engine must detach before a failed reboot can reuse its state.
 TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
 {

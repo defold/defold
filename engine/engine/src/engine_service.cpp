@@ -626,6 +626,9 @@ namespace dmEngineService
 
     void OnEngineDelete(HEngineService engine_service)
     {
+        engine_service->m_Engine = 0;
+        engine_service->m_Ready = false;
+        engine_service->m_ConnectionAppMode = false;
         engine_service->m_InstanceId[0] = 0;
         memset(&engine_service->m_ResourceHandlerParams, 0, sizeof(engine_service->m_ResourceHandlerParams));
 #if defined(DM_PLATFORM_MACOS)
@@ -1141,12 +1144,6 @@ namespace dmEngineService
             service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
             service->m_ConnectionAppMode = dmEngine::IsConnectionAppMode(service->m_Engine);
             service->m_Ready = dmEngine::IsProjectReady(service->m_Engine);
-        }
-        else if (event->m_State == dmEngine::STATE_DELETE_BEGIN)
-        {
-            service->m_Engine = 0;
-            service->m_ConnectionAppMode = false;
-            service->m_Ready = false;
         }
     }
 
