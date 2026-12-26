@@ -112,7 +112,7 @@ static void UpdateTrackedMemory(dmArray<ProfilePropertyU32>& batch)
     // profiler thread, even when the scope first ran on a worker.
     static ProfileIdx scopes[MAX_SCOPES];
     static uint32_t registered = 0;
-    static const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+    static const HScope lua_heap = RegisterScopePath("Lua/Heap");
 
     uint64_t live_bytes[MAX_SCOPES];
     uint32_t count = GetScopeLiveBytes(live_bytes);
@@ -224,7 +224,7 @@ void InitializeMemoryProfiler(bool enabled)
     {
         dmMemProfile::InitializeEmbedded();
         // The overlay callback can first run after the first frame's scope snapshot.
-        MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Overlay");
+        dmMemProfile::RegisterScopePath("Profiler/Overlay");
     }
 #else
     // Keep supporting the explicitly preloaded allocation tracer.
@@ -466,8 +466,7 @@ void ToggleProfiler()
     }
     else
     {
-        DM_MEMORY_SCOPE("Profiler");
-        DM_MEMORY_SCOPE("Overlay");
+        DM_MEMORY_SCOPE("Profiler/Overlay");
         gRenderProfile = dmProfileRender::NewRenderProfile(gUpdateFrequency);
     }
 }
@@ -507,8 +506,7 @@ void RenderProfiler(HProfile profile, dmGraphics::HContext graphics_context, dmR
 {
     if(gRenderProfile && g_ProfilerCurrentFrame)
     {
-        DM_MEMORY_SCOPE("Profiler");
-        DM_MEMORY_SCOPE("Overlay");
+        DM_MEMORY_SCOPE("Profiler/Overlay");
         DM_PROFILE("RenderProfiler");
 
         {
@@ -675,8 +673,7 @@ static int EnableProfilerUI(lua_State* L)
 
     if (enabled && !gRenderProfile)
     {
-        DM_MEMORY_SCOPE("Profiler");
-        DM_MEMORY_SCOPE("Overlay");
+        DM_MEMORY_SCOPE("Profiler/Overlay");
         gRenderProfile = dmProfileRender::NewRenderProfile(gUpdateFrequency);
     }
     else if (!enabled)
@@ -1128,8 +1125,7 @@ static void SampleTreeCallback(void* _ctx, const char* thread_name, dmProfiler::
 
     DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
-    DM_MEMORY_SCOPE("Profiler");
-    DM_MEMORY_SCOPE("Overlay");
+    DM_MEMORY_SCOPE("Profiler/Overlay");
     dmProfileRender::ProfilerFrame* frame = (dmProfileRender::ProfilerFrame*)_ctx;
     frame->m_Time = dmTime::GetMonotonicTime();
 
@@ -1212,8 +1208,7 @@ static void PropertyTreeCallback(void* _ctx, dmProfiler::HProperty root)
 
     DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
-    DM_MEMORY_SCOPE("Profiler");
-    DM_MEMORY_SCOPE("Overlay");
+    DM_MEMORY_SCOPE("Profiler/Overlay");
     const bool reverse_enabled = dmHashIsReverseHashEnabled();
     dmProfiler::PropertyIterator iter;
     dmProfiler::PropertyIterateChildren(root, &iter);
@@ -1320,8 +1315,7 @@ static dmExtension::Result FinalizeProfiler(dmExtension::Params* params)
 
 static dmExtension::Result AppInitializeProfiler(dmExtension::AppParams* params)
 {
-    DM_MEMORY_SCOPE("Profiler");
-    DM_MEMORY_SCOPE("Overlay");
+    DM_MEMORY_SCOPE("Profiler/Overlay");
     // Note that the callback might come from a different thread!
     g_ProfilerMutex = dmMutex::New();
 

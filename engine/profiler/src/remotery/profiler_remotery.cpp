@@ -42,12 +42,6 @@ namespace dmProfilerRemotery
     }
 
 #if defined(DM_MEMORY_SCOPES)
-    static HMemoryScope GetMemoryScope()
-    {
-        static const HMemoryScope scope = MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Remotery");
-        return scope;
-    }
-
     // Remotery also allocates on its server thread. Enter its scope on the
     // allocating thread and preserve the configured allocator and its context.
     static rmtMallocPtr g_Malloc;
@@ -55,13 +49,13 @@ namespace dmProfilerRemotery
 
     static void* ScopedMalloc(void* context, rmtU32 size)
     {
-        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+        DM_MEMORY_SCOPE("Profiler/Remotery");
         return g_Malloc(context, size);
     }
 
     static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
     {
-        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+        DM_MEMORY_SCOPE("Profiler/Remotery");
         return g_Realloc(context, ptr, size);
     }
 
@@ -537,4 +531,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_SCOPED_EXTENSION(ProfilerRemotery, RegisterExtension, 0, dmProfilerRemotery::GetMemoryScope);
+DM_DECLARE_SCOPED_EXTENSION(ProfilerRemotery, RegisterExtension, 0, "Profiler/Remotery");

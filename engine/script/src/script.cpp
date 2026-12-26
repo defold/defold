@@ -141,8 +141,7 @@ namespace dmScript
         // initial byte count, but not how many blocks make up that state.
         uint64_t bytes = (uint64_t)lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
         memset(&context->m_LuaHeap, 0, sizeof(context->m_LuaHeap));
-        dmMemProfile::HScope lua = dmMemProfile::RegisterScope(0, "Lua");
-        context->m_LuaHeap.m_Scope = dmMemProfile::RegisterScope(lua, "Heap");
+        context->m_LuaHeap.m_Scope = dmMemProfile::RegisterScopePath("Lua/Heap");
         dmMemProfile::RecordHeapResize(&context->m_LuaHeap, 0, bytes);
         lua_setallocf(L, LuaHeapAlloc, context);
     }

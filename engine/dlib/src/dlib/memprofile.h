@@ -46,6 +46,9 @@ namespace dmMemProfile
     void   InitializeEmbedded();
     HScope RegisterScope(HScope parent, const char* name);
 
+    // Resolve a fixed slash-separated path independently of the current thread's scope.
+    HScope RegisterScopePath(const char* path);
+
     // Sample only live bytes for the per-frame properties while tracking is active.
     // The caller supplies MAX_SCOPES entries.
     uint32_t GetScopeLiveBytes(uint64_t* bytes);

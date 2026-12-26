@@ -313,6 +313,42 @@ namespace dmMemProfile
         return scope;
     }
 
+    HScope RegisterScopePath(const char* path)
+    {
+        char buffer[sizeof(g_Names[0].m_Path)];
+        size_t length = dmStrlCpy(buffer, path, sizeof(buffer));
+        if (!length || length >= sizeof(buffer) || buffer[0] == '/' || buffer[length - 1] == '/' || strstr(buffer, "//"))
+        {
+            return 0;
+        }
+
+        HScope parent = 0;
+        char* name = buffer;
+        while (char* slash = strchr(name, '/'))
+        {
+            *slash = 0;
+            parent = RegisterScope(parent, name);
+            if (!parent)
+            {
+                return 0;
+            }
+
+            name = slash + 1;
+        }
+
+        return RegisterScope(parent, name);
+    }
+
+    HScope ScopedTag::CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first)
+    {
+        // After the first lookup only a relative name can miss its cached parent.
+        bool fixed = first && strchr(name, '/');
+        uint32_t key = fixed ? FIXED_PATH : (uint32_t)parent + 1;
+        HScope scope = fixed ? RegisterScopePath(name) : RegisterScope(parent, name);
+        dmAtomicStoreRelease32(cache, (key << 16) | scope);
+        return scope;
+    }
+
     void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size)
     {
         assert(heap->m_LiveBytes >= old_size);

@@ -31,15 +31,6 @@
 #include <assert.h>
 #include <stdio.h>
 
-#if defined(DM_MEMORY_SCOPES)
-static HMemoryScope GetMemoryScope()
-{
-    static const HMemoryScope scope = MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Basic");
-    return scope;
-}
-
-#endif
-
 struct Property
 {
     const char*             m_Name;
@@ -181,7 +172,7 @@ static Sample* AllocateNewSample(ThreadData* td)
     uint32_t page = td->m_SampleCount / g_SamplePageSize;
     if (page == td->m_SamplePages.Size())
     {
-        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+        DM_MEMORY_SCOPE("Profiler/Basic");
         if (td->m_SamplePages.Full())
         {
             td->m_SamplePages.OffsetCapacity(4);
@@ -304,7 +295,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
 
     if (g_ProfileContext->m_Names.Full())
     {
-        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = g_ProfileContext->m_Names.Capacity() + 64;
         g_ProfileContext->m_Names.SetCapacity((cap * 2) / 3, cap);
     }
@@ -315,7 +306,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
         return name_hash;
     }
 
-    DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ProfileName name;
     name.m_Name = strdup(original);
     // Scope IDs may contain the low bits of a cached 64-bit hash.
@@ -430,7 +421,7 @@ static ThreadData* GetOrCreateThreadData(ProfileContext* ctx, int32_t thread_id)
     if (pdata)
         return *pdata;
 
-    DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ThreadData* td = new ThreadData(thread_id);
 
     if (ctx->m_ThreadData.Full())
@@ -448,7 +439,7 @@ static void IndexChild(ChildIndex* index, Sample* sample)
 {
     if (index->Full())
     {
-        DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = index->Capacity();
         index->SetCapacity(cap ? cap * 2 : 32);
     }
@@ -511,7 +502,7 @@ static Sample* AllocateSample(ThreadData* td, uint32_t name_hash)
             {
                 if (!td->m_ChildIndex)
                 {
-                    DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+                    DM_MEMORY_SCOPE("Profiler/Basic");
                     td->m_ChildIndex = new ChildIndex;
                 }
 
@@ -755,7 +746,7 @@ static ProfileResult ThreadExited(void* ctx)
 static void* CreateListener()
 {
     assert(!IsProfileInitialized());
-    DM_MEMORY_SCOPE_DYN(GetMemoryScope());
+    DM_MEMORY_SCOPE("Profiler/Basic");
     g_ProfileContext = new ProfileContext;
 
     dmAtomicIncrement32(&g_ProfileInitialized);
@@ -1239,4 +1230,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_SCOPED_EXTENSION(ProfilerBasic, RegisterExtension, 0, GetMemoryScope);
+DM_DECLARE_SCOPED_EXTENSION(ProfilerBasic, RegisterExtension, 0, "Profiler/Basic");

@@ -63,7 +63,7 @@ typedef struct ExtensionDesc
     FExtensionRegister          m_Register;
     FExtensionUnregister        m_Unregister;
 #if defined(DM_MEMORY_SCOPES)
-    dmExtension::FScopeGetter   m_GetMemoryScope;
+    const char*                 m_MemoryScopePath;
     dmMemProfile::HScope        m_MemoryScope;
 #endif
     uint8_t                     m_AppInitialized:1;
@@ -444,9 +444,9 @@ namespace dmExtension
     }
 
 #if defined(DM_MEMORY_SCOPES)
-    void SetMemoryScopeFn(HExtension extension, FScopeGetter fn)
+    void SetMemoryScopePath(HExtension extension, const char* path)
     {
-        extension->m_GetMemoryScope = fn;
+        extension->m_MemoryScopePath = path;
     }
 
 #endif
@@ -466,7 +466,7 @@ namespace dmExtension
             extension->m_MemoryScope = 0;
             if (root)
             {
-                extension->m_MemoryScope = ed->m_GetMemoryScope ? ed->m_GetMemoryScope() : dmMemProfile::RegisterScope(root, ed->m_Name);
+                extension->m_MemoryScope = ed->m_MemoryScopePath ? dmMemProfile::RegisterScopePath(ed->m_MemoryScopePath) : dmMemProfile::RegisterScope(root, ed->m_Name);
             }
 
 #endif

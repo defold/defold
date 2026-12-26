@@ -110,9 +110,6 @@ namespace dmGameSystem
         dmParticle::HParticleContext            m_ParticleContext;
         dmRender::HBufferedRenderBuffer         m_VertexBuffer;
         dmArray<uint8_t>                        m_VertexBufferData;
-#if defined(DM_MEMORY_SCOPES)
-        HMemoryScope                            m_MemoryScope;
-#endif
         uint32_t                                m_VerticesWritten;
         uint32_t                                m_EmitterCount;
         uint32_t                                m_DispatchCount;
@@ -149,10 +146,6 @@ namespace dmGameSystem
         ParticleFXContext* ctx = (ParticleFXContext*)params.m_Context;
         ParticleFXWorld* world = new ParticleFXWorld();
         world->m_Context = ctx;
-#if defined(DM_MEMORY_SCOPES)
-        // RenderBatch runs after the component callback has left its scope.
-        world->m_MemoryScope = MemoryScopeGetCurrent();
-#endif
         world->m_RenderDispatch = 0;
         world->m_ActiveRenderItemCount = 0;
         uint32_t particle_fx_count = dmMath::Min(params.m_MaxComponentInstances, ctx->m_MaxParticleFXCount);
@@ -389,8 +382,7 @@ namespace dmGameSystem
         dmArray<uint8_t>& vertex_buffer = pfx_world->m_VertexBufferData;
         if (vertex_buffer.Capacity() < max_cpu_size)
         {
-            DM_MEMORY_SCOPE_DYN(pfx_world->m_MemoryScope);
-            DM_MEMORY_SCOPE("VertexBuffer");
+            DM_MEMORY_SCOPE("Component/particlefxc/VertexBuffer");
             vertex_buffer.SetCapacity(max_cpu_size);
             vertex_buffer.SetSize(max_cpu_size);
         }

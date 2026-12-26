@@ -54,6 +54,11 @@ the same code records `Resource/Graphics/Texture`. Each block restores its
 parent on exit. A thread can enter any number of roots in succession.
 Workers start with their own thread-local scope.
 
+For storage shared by all callers, give `DM_MEMORY_SCOPE` a slash-separated
+literal such as `DM_MEMORY_SCOPE("Debug/ReverseHash")`. This always selects
+`Debug/ReverseHash`, even inside `Resource` or on a worker thread. The call
+site resolves the path once and reuses the same handle across parents.
+
 Use `DM_MEMORY_SCOPE_DYN(name)` when the name varies. For frequent callbacks,
 register once and pass the cached handle to the same macro.
 
@@ -74,7 +79,8 @@ with `MemoryScopeBeginHandle(type->m_MemoryScope)` in C or
 `DM_MEMORY_SCOPE_DYN(type->m_MemoryScope)` in C++.
 
 The registry copies names. Use a bounded set of names such as component
-types. Each name is one path component and cannot contain `/`.
+types. Runtime names and C registration calls take a single component
+without `/`. A literal path cannot have empty components.
 Paths are limited to 127 bytes and the process can register 511 paths
 in addition to `Unscoped`. Requests beyond these limits fall back to `Unscoped`.
 

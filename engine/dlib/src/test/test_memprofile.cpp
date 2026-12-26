@@ -216,6 +216,42 @@ static HMemoryScope GetUploadScope()
     return MemoryScopeGetCurrent();
 }
 
+static HMemoryScope FixedTextureScope()
+{
+    DM_MEMORY_SCOPE("Assets/Graphics/Texture");
+    return MemoryScopeGetCurrent();
+}
+
+// A fixed literal shares the registered hierarchy across callers and restores each caller.
+TEST(dmMemProfile, FixedScopePath)
+{
+    using namespace dmMemProfile;
+    HScope texture;
+    {
+        DM_MEMORY_SCOPE("Loader");
+        HScope loader = MemoryScopeGetCurrent();
+        texture = FixedTextureScope();
+        ASSERT_STREQ("Assets/Graphics/Texture", GetScopeName(texture));
+        ASSERT_EQ(loader, MemoryScopeGetCurrent());
+    }
+
+    ASSERT_EQ(0U, MemoryScopeGetCurrent());
+    ASSERT_EQ(texture, FixedTextureScope());
+    DM_MEMORY_SCOPE("Assets");
+    ASSERT_EQ(texture, GetUploadScope());
+    DM_MEMORY_SCOPE("Other");
+    HScope other = MemoryScopeGetCurrent();
+    {
+        DM_MEMORY_SCOPE("Assets/Graphics/Texture");
+        ASSERT_EQ(texture, MemoryScopeGetCurrent());
+        DM_MEMORY_SCOPE("Pixels");
+        ASSERT_STREQ("Assets/Graphics/Texture/Pixels", GetScopeName(MemoryScopeGetCurrent()));
+    }
+    ASSERT_EQ(other, MemoryScopeGetCurrent());
+    ASSERT_EQ(texture, FixedTextureScope());
+    ASSERT_EQ(other, MemoryScopeGetCurrent());
+}
+
 // A call site can start at the root or run under another root, then restore its caller.
 TEST(dmMemProfile, ImplicitRoots)
 {
@@ -283,6 +319,31 @@ TEST(dmMemProfile, InvalidScopeNames)
     ASSERT_STREQ("Unscoped", GetScopeLabel(0));
 }
 
+// Invalid fixed paths must not leave partial branches or register their tail as a root.
+TEST(dmMemProfile, InvalidScopePaths)
+{
+    using namespace dmMemProfile;
+    ScopeStats stats[MAX_SCOPES];
+    uint32_t count = GetScopeStats(stats);
+    {
+        DM_MEMORY_SCOPE("/Leading");
+        ASSERT_EQ(0U, MemoryScopeGetCurrent());
+        DM_MEMORY_SCOPE("Trailing/");
+        ASSERT_EQ(0U, MemoryScopeGetCurrent());
+        DM_MEMORY_SCOPE("Empty//Part");
+        ASSERT_EQ(0U, MemoryScopeGetCurrent());
+        DM_MEMORY_SCOPE("Unscoped/Child");
+        ASSERT_EQ(0U, MemoryScopeGetCurrent());
+    }
+
+    char path[129];
+    memset(path, 'x', sizeof(path));
+    path[1] = '/';
+    path[sizeof(path) - 1] = 0;
+    ASSERT_EQ(0U, RegisterScopePath(path));
+    ASSERT_EQ(count, GetScopeStats(stats));
+}
+
 // A rejected root must populate the cache even when both handles are zero.
 TEST(dmMemProfile, CachedUnscopedRoot)
 {
@@ -337,6 +398,7 @@ struct ScopeWorker
 {
     int32_atomic_t* m_Start;
     HMemoryScope    m_Results[SCOPE_LOOKUPS];
+    HMemoryScope    m_Shared[SCOPE_LOOKUPS];
 };
 
 static void RegisterOnWorker(void* data)
@@ -350,6 +412,8 @@ static void RegisterOnWorker(void* data)
     {
         DM_MEMORY_SCOPE_DYN((i & 1) ? "Update" : "Samplers");
         worker->m_Results[i] = NestedTextureScope();
+        DM_MEMORY_SCOPE("Shared/Worker");
+        worker->m_Shared[i] = MemoryScopeGetCurrent();
     }
 }
 
@@ -375,11 +439,13 @@ TEST(dmMemProfile, ConcurrentScopeRegistration)
 
     ASSERT_STREQ("Samplers/Textures", dmMemProfile::GetScopeName(workers[0].m_Results[0]));
     ASSERT_STREQ("Update/Textures", dmMemProfile::GetScopeName(workers[0].m_Results[1]));
+    ASSERT_STREQ("Shared/Worker", dmMemProfile::GetScopeName(workers[0].m_Shared[0]));
     for (uint32_t i = 0; i < count; ++i)
     {
         for (uint32_t j = 0; j < SCOPE_LOOKUPS; ++j)
         {
             ASSERT_EQ(workers[0].m_Results[j & 1], workers[i].m_Results[j]);
+            ASSERT_EQ(workers[0].m_Shared[0], workers[i].m_Shared[j]);
         }
     }
 }

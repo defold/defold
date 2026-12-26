@@ -55,6 +55,10 @@ namespace dmMemProfile
         // A caller-supplied handle must be valid before it indexes the counters.
         static HScope ValidateHandle(HScope scope);
 
+        // The high half of a cache entry is the parent plus one, or FIXED_PATH for any caller.
+        static const uint32_t FIXED_PATH = UINT16_MAX;
+        static HScope CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first);
+
         DM_FORCE_INLINE ScopedTag(HScope scope)
         : m_Current(0)
         {
@@ -88,19 +92,15 @@ namespace dmMemProfile
             m_Current = &g_CurrentScope;
             m_Previous = *m_Current;
 
-            // Publish both handles together. Bias the parent so an empty cache
-            // differs from a root that fell back to Unscoped (both handles zero).
-            uint32_t parent = (uint32_t)m_Previous + 1;
             uint32_t pair = dmAtomicLoadAcquire32(cache);
-            if ((pair >> 16) == parent)
+            uint32_t parent = pair >> 16;
+            if (parent == (uint32_t)m_Previous + 1 || parent == FIXED_PATH)
             {
                 *m_Current = (HScope)pair;
                 return;
             }
 
-            HScope scope = MemoryScopeRegister(m_Previous, name);
-            dmAtomicStoreRelease32(cache, (parent << 16) | scope);
-            *m_Current = scope;
+            *m_Current = CacheLiteral(m_Previous, name, cache, pair == 0);
         }
 
         DM_FORCE_INLINE ~ScopedTag()
@@ -118,12 +118,13 @@ namespace dmMemProfile
         dmMemProfile::ScopedTag memory_scope_##line("" name, &memory_scope_cache_##line)
     #define DM_MEMORY_SCOPE_LINE(name, line) DM_MEMORY_SCOPE_IMPL(name, line)
 
-    /*# scope allocations under a literal name
-     * With no active scope this starts a root. Otherwise it creates a child
-     * of the active scope. The call site caches the last parent and child.
+    /*# scope allocations under a literal name or path
+     * A single name is relative to the current scope, or starts a root when
+     * none is active. A slash-separated path always starts at the root.
+     * The call site caches the resolved handle and restores the caller on exit.
      * @name DM_MEMORY_SCOPE
      * @macro
-     * @param name [type: const char*] Local name of the scope. Must be a string literal.
+     * @param name [type: const char*] A string literal such as "Decoder" or "Sound/Decoder".
      * @examples
      * ```cpp
      * DM_MEMORY_SCOPE("Decoder");

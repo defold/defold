@@ -236,4 +236,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_SCOPED_EXTENSION(ScriptScreenshot, RegisterExtension, 0, dmScreenshot::GetMemoryScope)
+DM_DECLARE_SCOPED_EXTENSION(ScriptScreenshot, RegisterExtension, 0, "Extension/Screenshot")
