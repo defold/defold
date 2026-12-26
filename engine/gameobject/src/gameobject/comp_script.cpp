@@ -107,6 +107,7 @@ namespace dmGameObject
             return CREATE_RESULT_UNKNOWN_ERROR;
         }
 
+        script_instance->m_WorldIndex = script_world->m_Instances.Size();
         script_world->m_Instances.Push(script_instance);
         *params.m_UserData = (uintptr_t)script_instance;
         return CREATE_RESULT_OK;
@@ -176,13 +177,12 @@ namespace dmGameObject
     {
         CompScriptWorld* script_world = (CompScriptWorld*)params.m_World;
         HScriptInstance script_instance = (HScriptInstance)*params.m_UserData;
-        for (uint32_t i = 0; i < script_world->m_Instances.Size(); ++i)
+        uint32_t index = script_instance->m_WorldIndex;
+        assert(script_world->m_Instances[index] == script_instance);
+        HScriptInstance moved = script_world->m_Instances.EraseSwap(index);
+        if (index < script_world->m_Instances.Size())
         {
-            if (script_instance == script_world->m_Instances[i])
-            {
-                script_world->m_Instances.EraseSwap(i);
-                break;
-            }
+            moved->m_WorldIndex = index;
         }
         DeleteScriptInstance(script_instance);
         return CREATE_RESULT_OK;

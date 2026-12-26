@@ -142,6 +142,37 @@ TEST_F(ScriptTest, WorldStorageUsesConfiguredCapacity)
     ASSERT_EQ(1024U, script_world->m_Instances.Capacity());
 }
 
+// Removing a moved script must still find its slot after another script takes the old last slot.
+TEST_F(ScriptTest, ScriptWorldIndexAfterSwapAndReuse)
+{
+    dmGameObject::CompScriptWorld* world = GetScriptWorld(m_Collection);
+    dmGameObject::HInstance first = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance middle = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance last = dmGameObject::New(m_Collection, "/null.goc");
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_EQ(3u, world->m_Instances.Size());
+
+    dmGameObject::Delete(m_Collection, middle, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, world->m_Instances.Size());
+    ASSERT_EQ(last, world->m_Instances[1]->m_Instance);
+    ASSERT_EQ(1u, world->m_Instances[1]->m_WorldIndex);
+
+    dmGameObject::HInstance replacement = dmGameObject::New(m_Collection, "/null.goc");
+    ASSERT_EQ(3u, world->m_Instances.Size());
+    dmGameObject::Delete(m_Collection, last, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, world->m_Instances.Size());
+    ASSERT_EQ(first, world->m_Instances[0]->m_Instance);
+    ASSERT_EQ(replacement, world->m_Instances[1]->m_Instance);
+    ASSERT_EQ(1u, world->m_Instances[1]->m_WorldIndex);
+
+    dmGameObject::Delete(m_Collection, replacement, false);
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(world->m_Instances.Empty());
+}
+
 void TestScript01SystemDispatch(dmMessage::Message* message, void* user_ptr)
 {
     TestGameObjectDDF::Factory* f = (TestGameObjectDDF::Factory*) message->m_Data;
