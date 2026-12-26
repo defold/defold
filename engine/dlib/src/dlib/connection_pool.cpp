@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "connection_pool.h"
+#include "atomic.h"
 #include "hashtable.h"
 #include "array.h"
 #include "time.h"
@@ -343,9 +344,9 @@ namespace dmConnectionPool
     }
 
 
-    static Result CreateSSLSocket(dmSocket::Socket socket, const char* host, int timeout, dmSSLSocket::Socket* sslsocket, dmSocket::Result* sock_res)
+    static Result CreateSSLSocket(dmSocket::Socket socket, const char* host, int timeout, int* cancelflag, dmSSLSocket::Socket* sslsocket, dmSocket::Result* sock_res)
     {
-        dmSSLSocket::Result result = dmSSLSocket::New(socket, host, timeout, sslsocket);
+        dmSSLSocket::Result result = dmSSLSocket::New(socket, host, timeout, cancelflag, sslsocket);
         if (dmSSLSocket::RESULT_OK != result)
         {
             if (dmSSLSocket::RESULT_WOULDBLOCK == result)
@@ -368,6 +369,11 @@ namespace dmConnectionPool
 
     Result CreateSSLSocket(HPool pool, HConnection connection, const char* host, int timeout, dmSocket::Result* sock_res)
     {
+        return CreateSSLSocket(pool, connection, host, timeout, 0, sock_res);
+    }
+
+    Result CreateSSLSocket(HPool pool, HConnection connection, const char* host, int timeout, int* cancelflag, dmSocket::Result* sock_res)
+    {
         dmSocket::Socket socket = dmSocket::INVALID_SOCKET_HANDLE;
         dmSSLSocket::Socket sslsocket = dmSSLSocket::INVALID_SOCKET_HANDLE;
         bool delete_socket = false;
@@ -384,7 +390,7 @@ namespace dmConnectionPool
             socket = c->m_Socket;
         }
 
-        Result r = CreateSSLSocket(socket, host, timeout, &sslsocket, sock_res);
+        Result r = CreateSSLSocket(socket, host, timeout, cancelflag, &sslsocket, sock_res);
 
         {
             DM_MUTEX_SCOPED_LOCK(pool->m_Mutex);
@@ -421,28 +427,34 @@ namespace dmConnectionPool
         return r;
     }
 
-    static Result Connect(HPool pool, Connection* connection, const char* host, dmSocket::Address address, uint16_t port, int timeout,
-                                    dmSocket::Socket* socket, dmSocket::Result* sr)
+    /**
+     * Update the time available for the next step of a connection attempt.
+     * @param deadline [type:uint64_t] Absolute deadline in microseconds on the dmTime::GetMonotonicTime() clock,
+     *     or 0 for an unlimited wait.
+     * @param timeout [type:int*] Receives the remaining microseconds if the deadline is in the future.
+     *     Otherwise unchanged. Initialize it to 0 for an unlimited wait.
+     * @param sock_res [type:dmSocket::Result*] Receives dmSocket::RESULT_WOULDBLOCK if the deadline
+     *     has expired. Otherwise unchanged.
+     * @return true if time remains or no deadline is set, false if the deadline has expired.
+     */
+    static bool UpdateDialTimeout(uint64_t deadline, int* timeout, dmSocket::Result* sock_res)
     {
-        uint64_t connectstart = dmTime::GetMonotonicTime();
-
-        Result r = ConnectSocket(pool, connection, address, port, timeout, socket, sr);
-        if( r != RESULT_OK )
+        if (deadline)
         {
-            *socket = dmSocket::INVALID_SOCKET_HANDLE;
-            return r;
+            uint64_t now = dmTime::GetMonotonicTime();
+            if (now >= deadline)
+            {
+                *sock_res = dmSocket::RESULT_WOULDBLOCK;
+                return false;
+            }
+
+            *timeout = (int)(deadline - now);
         }
 
-        uint64_t now = dmTime::GetMonotonicTime();
-        if( timeout > 0 && (now - connectstart) > (uint64_t)timeout )
-        {
-            CloseInProgressSocket(pool, connection, socket);
-            return RESULT_SOCKET_ERROR;
-        }
-        return r;
+        return true;
     }
 
-    Result DoDial(HPool pool, const char* host, uint16_t port, bool ssl, int timeout, int* cancelflag, HConnection* connection, dmSocket::Result* sock_res, bool ipv4, bool ipv6)
+    static Result DoDial(HPool pool, const char* host, uint16_t port, bool ssl, uint64_t deadline, int* cancelflag, HConnection* connection, dmSocket::Result* sock_res, bool ipv4, bool ipv6)
     {
         if (!pool->m_AllowNewConnections) {
             return RESULT_SHUT_DOWN;
@@ -456,15 +468,16 @@ namespace dmConnectionPool
         // that the caller can try to connect first to ipv4 and then to ipv6 if ipv4 failed.
         dmSocket::Address address;
 
-        uint64_t dial_started = dmTime::GetMonotonicTime();
-        bool gethost_did_succeed = dmSocket::GetHostByNameT(host, &address, timeout, cancelflag, ipv4, ipv6) == dmSocket::RESULT_OK;
-        if (timeout > 0)
+        int timeout = 0;
+        if (!UpdateDialTimeout(deadline, &timeout, sock_res))
         {
-            timeout = timeout - (int)(dmTime::GetMonotonicTime() - dial_started);
-            if (timeout <= 0)
-            {
-                return RESULT_SOCKET_ERROR;
-            }
+            return RESULT_SOCKET_ERROR;
+        }
+
+        bool gethost_did_succeed = dmSocket::GetHostByNameT(host, &address, timeout, cancelflag, ipv4, ipv6) == dmSocket::RESULT_OK;
+        if (!UpdateDialTimeout(deadline, &timeout, sock_res))
+        {
+            return RESULT_SOCKET_ERROR;
         }
 
         dmhash_t conn_id = CalculateConnectionID(address, port, ssl);
@@ -499,10 +512,15 @@ namespace dmConnectionPool
         dmSocket::Socket socket = dmSocket::INVALID_SOCKET_HANDLE;
         dmSSLSocket::Socket sslsocket = dmSSLSocket::INVALID_SOCKET_HANDLE;
 
-        Result r = Connect(pool, c, host, address, port, timeout, &socket, sock_res);
+        Result r = ConnectSocket(pool, c, address, port, timeout, &socket, sock_res);
+        if (r == RESULT_OK && !UpdateDialTimeout(deadline, &timeout, sock_res))
+        {
+            r = RESULT_SOCKET_ERROR;
+        }
+
         if ((r == RESULT_OK) && ssl)
         {
-            r = CreateSSLSocket(socket, host, timeout, &sslsocket, sock_res);
+            r = CreateSSLSocket(socket, host, timeout, cancelflag, &sslsocket, sock_res);
         }
 
         {
@@ -552,29 +570,21 @@ namespace dmConnectionPool
 
     Result Dial(HPool pool, const char* host, uint16_t port, bool ssl, int timeout, int* cancelflag, HConnection* connection, dmSocket::Result* sock_res)
     {
-        // try connecting to the host using ipv4 first
-        bool ipv4 = true;
-        bool ipv6 = false;
-        uint64_t dial_started = dmTime::GetMonotonicTime();
-        Result r = DoDial(pool, host, port, ssl, timeout, cancelflag, connection, sock_res, ipv4, ipv6);
-        // Only if handshake failed NOT because of timeout
+        // DNS, TCP connect and the TLS handshake share one deadline across both address families.
+        uint64_t deadline = timeout > 0 ? dmTime::GetMonotonicTime() + timeout : 0;
+        Result r = DoDial(pool, host, port, ssl, deadline, cancelflag, connection, sock_res, true, false);
+
+        // A cancelled TLS handshake can report RESULT_WOULDBLOCK just like a timeout.
+        // Check the flag so we don't retry a cancelled request over IPv6.
         if (r == RESULT_OK || r == RESULT_SHUT_DOWN || r == RESULT_OUT_OF_RESOURCES ||
+            (cancelflag && dmAtomicGet32(cancelflag)) ||
             (r == RESULT_HANDSHAKE_FAILED && *sock_res != dmSocket::RESULT_WOULDBLOCK))
         {
             return r;
         }
-        // ipv4 connection failed - reduce timeout (if needed) and try using ipv6 instead
-        ipv4 = false;
-        ipv6 = true;
-        if (timeout > 0)
-        {
-            timeout = timeout - (int)(dmTime::GetMonotonicTime() - dial_started);
-            if (timeout <= 0)
-            {
-                return RESULT_SOCKET_ERROR;
-            }
-        }
-        return DoDial(pool, host, port, ssl, timeout, cancelflag, connection, sock_res, ipv4, ipv6);
+
+        // IPv4 failed. Try IPv6 with the remaining time.
+        return DoDial(pool, host, port, ssl, deadline, cancelflag, connection, sock_res, false, true);
     }
 
     Result Dial(HPool pool, const char* host, uint16_t port, bool ssl, int timeout, HConnection* connection, dmSocket::Result* sock_res)

@@ -46,6 +46,20 @@ namespace dmSSLSocket
      * @return RESULT_OK on success
      */
     Result SetSslPublicKeys(const uint8_t* key, uint32_t keylen);
+
+    /**
+     * Create a secure socket for a request in the connection pool.
+     * @param socket [type:dmSocket::Socket] Connected TCP socket.
+     * @param host [type:const char*] Server hostname for the TLS handshake.
+     * @param timeout [type:uint64_t] Handshake timeout in microseconds, or 0 for no timeout.
+     * @param cancelflag [type:int*] Optional flag checked during verified Apple TLS handshakes.
+     *     Keep it valid until this call returns and set it atomically to a nonzero value to cancel.
+     *     Pass 0 to disable cancellation. Other backends ignore the flag.
+     * @param sslsocket [type:Socket*] Receives the secure socket on success.
+     * @return RESULT_OK on success. Verified Apple handshakes return RESULT_WOULDBLOCK
+     *     on timeout or cancellation.
+     */
+    Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, int* cancelflag, Socket* sslsocket);
 }
 
 #endif // DM_SSLSOCKET_H

@@ -33,6 +33,12 @@ namespace dmSSLSocket
         return RESULT_SSL_INIT_FAILED;
     }
 
+    Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, int* cancelflag, Socket* sslsocket)
+    {
+        (void)cancelflag;
+        return New(socket, host, timeout, sslsocket);
+    }
+
     Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, Socket* sslsocket)
     {
         (void) socket;
