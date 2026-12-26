@@ -186,6 +186,25 @@ TEST_F(ScriptTestLua, TestRandom)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// Coroutines share their context's sequence, while a second context seeds and advances independently.
+TEST_F(ScriptTestLua, RandomSeedPerContext)
+{
+    ASSERT_TRUE(RunString(L, "assert(rawget(_G, '__random_seed') == nil)\n"
+                          "coroutine.wrap(function() math.randomseed(123) end)()\n"
+                          "assert(math.random(0, 100) == 58)"));
+
+    dmScript::ContextParams params = {};
+    dmScript::HContext other = dmScript::NewContext(params);
+    dmScript::Initialize(other);
+    EXPECT_TRUE(RunString(dmScript::GetLuaState(other), "math.randomseed(123)"));
+    EXPECT_TRUE(RunString(L, "assert(math.random(0, 100) == 71)"));
+    EXPECT_TRUE(RunString(dmScript::GetLuaState(other), "assert(math.random(0, 100) == 58)"));
+    dmScript::Finalize(other);
+    dmScript::DeleteContext(other);
+
+    ASSERT_TRUE(RunString(L, "assert(math.random() == 0.39990234375)"));
+}
+
 static int LuaCallCallback(lua_State* L)
 {
     luaL_checktype(L, -1, LUA_TFUNCTION);

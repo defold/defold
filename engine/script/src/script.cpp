@@ -159,16 +159,12 @@ namespace dmScript
     int LuaPrint(lua_State* L);
     int LuaPPrint(lua_State* L);
 
-#define RANDOM_SEED "__random_seed"
-
     static int Lua_Math_Random (lua_State *L)
     {
         // More or less from lmathlib.c
         DM_LUA_STACK_CHECK(L, 1);
 
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
-        lua_pop(L, 1);
+        uint32_t* seed = (uint32_t*)lua_touserdata(L, lua_upvalueindex(1));
 
         // NOTE: + 1 changed from original lua implementation
         // Otherwise upper + 1 when dmMath::Rand() returns DM_RAND_MAX
@@ -202,12 +198,10 @@ namespace dmScript
     {
         // More or less from lmathlib.c
         DM_LUA_STACK_CHECK(L, 0);
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
+        uint32_t* seed = (uint32_t*)lua_touserdata(L, lua_upvalueindex(1));
         *seed = luaL_checkint(L, 1);
         // discard first value to avoid repeated values
         dmMath::Rand(seed);
-        lua_pop(L, 1);
         return 0;
     }
 
@@ -245,20 +239,22 @@ namespace dmScript
         lua_register(L, "pprint", LuaPPrint);
 
         lua_getglobal(L, "math");
-        if (!lua_isnil(L, -1)) {
-            uint32_t *seed = (uint32_t*) malloc(sizeof(uint32_t));
-            *seed = 0;
-            lua_pushlightuserdata(L, seed);
-            lua_setglobal(L, RANDOM_SEED);
-            // discard first value to avoid repeated values
-            dmMath::Rand(seed);
+        if (!lua_isnil(L, -1))
+        {
+            // Both functions share the context's seed for the lifetime of the Lua state.
+            context->m_RandomSeed = 0;
+            dmMath::Rand(&context->m_RandomSeed); // Discard the first value as in randomseed.
 
-            lua_pushcfunction(L, Lua_Math_Random);
+            lua_pushlightuserdata(L, &context->m_RandomSeed);
+            lua_pushcclosure(L, Lua_Math_Random, 1);
             lua_setfield(L, -2, "random");
 
-            lua_pushcfunction(L, Lua_Math_Randomseed);
+            lua_pushlightuserdata(L, &context->m_RandomSeed);
+            lua_pushcclosure(L, Lua_Math_Randomseed, 1);
             lua_setfield(L, -2, "randomseed");
-        } else {
+        }
+        else
+        {
             dmLogWarning("math library not loaded")
         }
 
@@ -336,11 +332,6 @@ namespace dmScript
                 (*l)->Finalize(context);
             }
         }
-
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
-        free(seed);
-        lua_pop(L, 1);
 
         Unref(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
         Unref(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);
