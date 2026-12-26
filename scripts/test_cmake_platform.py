@@ -371,7 +371,7 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
         subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
         return root / 'build/extender'
 
-    # Custom engines should register the state extension only when the HTTP service is linked.
+    # A real service without its state extension serves stale readiness and frame counts.
     def test_extender_engine_state_variants(self):
         import yaml
 
@@ -385,6 +385,38 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
                     context = manifest['platforms']['common']['context']
                     key = 'excludeSymbols' if variant == 'release' else 'symbols'
                     self.assertIn('EngineStateService', context[key])
+                    libs = set(config['platforms']['linux']['context']['engineLibs'])
+                    symbols = set(config['context']['symbols'])
+                    for platform in ('common', 'linux', 'x86_64-linux'):
+                        context = manifest['platforms'].get(platform, {}).get('context', {})
+                        libs.update(context.get('libs', []))
+                        libs.difference_update(context.get('excludeLibs', []))
+                        symbols.update(context.get('symbols', []))
+                        symbols.difference_update(context.get('excludeSymbols', []))
+                    service = 'engine_service_null' if variant == 'release' else 'engine_service'
+                    self.assertEqual({service}, libs & {'engine_service', 'engine_service_null'})
+                    self.assertEqual('engine_service' in libs, 'EngineStateService' in symbols)
+
+    # Custom debug and headless manifests can swap the service without changing the exported symbols.
+    def test_engine_service_null_exports_state_symbol(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(engine_service_null_test LANGUAGES CXX)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+defold_create_exported_symbols_file("${CMAKE_BINARY_DIR}/exports.cpp" "EngineStateService")
+add_library(engine_service_null STATIC "${DEFOLD_HOME}/engine/engine/src/engine_service_null.cpp")
+add_executable(probe main.cpp "${CMAKE_BINARY_DIR}/exports.cpp")
+target_link_libraries(probe PRIVATE engine_service_null)
+''')
+            (root / 'main.cpp').write_text('extern "C" void dmExportedSymbols(); int main() { dmExportedSymbols(); }')
+            result = self.configure_project(root)
+            self.assertEqual(0, result.returncode, result.stdout)
+            result = subprocess.run(['cmake', '--build', str(root / 'build'), '--target', 'probe'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(0, result.returncode, result.stdout)
 
     def check_screenshot_links(self, extender, target, exclude):
         import yaml
