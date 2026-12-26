@@ -507,7 +507,7 @@ NSString *const FAKE_STRING = @"Abcd";
 
 - (void)insertText:(NSString *)theText
 {
-    int length = [theText length];
+    NSUInteger length = [theText length];
 
     if (length == 1 && [theText characterAtIndex: 0] == 10) {
         dmNativeInputKey( NATIVE_KEY_ENTER, NATIVE_PRESS );
@@ -515,10 +515,28 @@ NSString *const FAKE_STRING = @"Abcd";
         return;
     }
 
-    for(int i = 0;  i < length;  i++) {
-        // Trick to "fool" dmNative. Otherwise repeated characters will be filtered due to repeat
-        dmNativeInputChar( [theText characterAtIndex:i], NATIVE_RELEASE );
-        dmNativeInputChar( [theText characterAtIndex:i], NATIVE_PRESS );
+    for (NSUInteger i = 0; i < length; ++i)
+    {
+        // NSString indexes UTF-16 units. The keyboard callback takes one Unicode scalar.
+        UTF32Char scalar = [theText characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(scalar) && i + 1 < length)
+        {
+            unichar low = [theText characterAtIndex:i + 1];
+            if (CFStringIsSurrogateLowCharacter(low))
+            {
+                scalar = CFStringGetLongCharacterForSurrogatePair(scalar, low);
+                ++i;
+            }
+        }
+
+        if (scalar >= 0xd800 && scalar <= 0xdfff)
+        {
+            continue;
+        }
+
+        // Keep the iOS release/press sequence for each complete character.
+        dmNativeInputChar(scalar, NATIVE_RELEASE);
+        dmNativeInputChar(scalar, NATIVE_PRESS);
     }
 }
 

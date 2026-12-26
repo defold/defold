@@ -15,6 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <platform/window.hpp>
+#include <platform/window_desktop.h>
 #include "../vulkan/graphics_vulkan_private.h"
 
 #if defined(__MACH__)
@@ -81,6 +82,29 @@ static uint32_t g_FailureStage;
 static uint32_t g_ResourceCreationAttempts;
 static VkAttachmentDescription g_DepthStencilAttachments[4];
 static uint32_t g_CapturedRenderPassCount;
+
+static PFN_vkWaitForPresentKHR g_WaitForPresent;
+static HWindow g_PresentWindow;
+static uint32_t g_PresentWaitCount;
+static uint64_t g_PresentedId;
+
+static VkResult VKAPI_CALL RecordPresent(VkQueue, const VkPresentInfoKHR* info)
+{
+    const VkPresentIdKHR* ids = (const VkPresentIdKHR*)info->pNext;
+    g_PresentedId = ids ? ids->pPresentIds[0] : 0;
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL RecordWait(VkDevice device, VkSwapchainKHR chain, uint64_t id, uint64_t timeout)
+{
+    ++g_PresentWaitCount;
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)device]);
+    EXPECT_TRUE(g_LiveHandles[(uintptr_t)chain]);
+    EXPECT_TRUE(dmPlatform::GetWindowStateParam(g_PresentWindow, WINDOW_STATE_OPENED));
+    EXPECT_EQ(g_PresentedId, id);
+    EXPECT_EQ(UINT64_MAX, timeout);
+    return VK_SUCCESS;
+}
 
 template <typename T>
 static T NewHandle()
@@ -316,7 +340,8 @@ namespace dmGraphics
         QueueFamily queues;
         InitializeVulkanTexture(&context->m_ResolveTexture);
         context->m_SwapChain = new SwapChain(context->m_WindowSurface, VK_SAMPLE_COUNT_1_BIT,
-                                             capabilities, queues, &context->m_ResolveTexture, 0);
+                                             capabilities, queues, &context->m_ResolveTexture, g_WaitForPresent);
+        context->m_SwapChain->m_ImageIndex = 0;
         if (g_FailureStage == 3 || g_FailureStage == 4)
         {
             memset(&capabilities.m_SurfaceCapabilities, 0, sizeof(capabilities.m_SurfaceCapabilities));
@@ -383,6 +408,10 @@ class VulkanInitializationTest : public jc_test_base_class
         g_ExpectPortabilityEnumeration = false;
         g_FailureStage = 0;
         g_ResourceCreationAttempts = 0;
+        g_PresentWaitCount = 0;
+        g_PresentedId = 0;
+        g_WaitForPresent = 0;
+        vkQueuePresentKHR = RecordPresent;
         vkDestroyInstance = DestroyInstance;
         vkDestroySurfaceKHR = DestroySurface;
         vkDestroyDevice = DestroyDevice;
@@ -404,6 +433,7 @@ class VulkanInitializationTest : public jc_test_base_class
         vkCreateSemaphore = CreateDeviceResource<VkSemaphoreCreateInfo, VkSemaphore>;
         m_Params = dmGraphics::ContextParams();
         m_Params.m_Window = dmPlatform::NewWindow();
+        g_PresentWindow = m_Params.m_Window;
         WindowCreateParams window_params;
         WindowCreateParamsInitialize(&window_params);
         m_ResizeCallbacks = 0;
@@ -839,6 +869,122 @@ TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
     EXPECT_EQ(1u, g_DestroyedSurfaces);
     EXPECT_EQ(1u, g_DestroyedInstances);
     dmGraphics::VulkanDeleteContext(context);
+}
+
+static void CountWindowClose(void* data)
+{
+    ++*(uint32_t*)data;
+}
+
+// Native close consumes the pending ID and the hook, even when the handle is reused before graphics cleanup.
+TEST_F(VulkanInitializationTest, RetirePresentBeforeNativeClose)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    g_WaitForPresent = RecordWait;
+    dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_TRUE(handle);
+    dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
+    ASSERT_EQ(VK_SUCCESS, context->m_SwapChain->Present(&context->m_LogicalDevice));
+    ASSERT_EQ(1U, g_PresentedId);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+    EXPECT_EQ(0U, context->m_SwapChain->m_LastPresentId);
+    EXPECT_TRUE(context->m_SwapChain->m_WaitForPresent == RecordWait);
+
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Params.m_Window, params));
+    uint32_t closes = 0;
+    dmPlatform::SetWindowWillCloseCallback(m_Params.m_Window, { CountWindowClose, &closes });
+    dmGraphics::VulkanCloseWindow(handle);
+    dmGraphics::VulkanDeleteContext(handle);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    EXPECT_EQ(1U, closes);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+}
+
+static int VetoClose(void* data)
+{
+    ++*(uint32_t*)data;
+    return 0;
+}
+
+// A veto leaves presentation active. Graphics-first teardown must wait only for the newer frame.
+TEST_F(VulkanInitializationTest, RetirePresentAfterVeto)
+{
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    uint32_t requests = 0;
+    params.m_CloseCallback = VetoClose;
+    params.m_CloseCallbackUserData = &requests;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Params.m_Window, params));
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    g_WaitForPresent = RecordWait;
+    dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_TRUE(handle);
+    dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
+    ASSERT_EQ(VK_SUCCESS, context->m_SwapChain->Present(&context->m_LogicalDevice));
+    dmPlatform::RequestClose(m_Params.m_Window);
+    EXPECT_EQ(1U, requests);
+    EXPECT_EQ(0U, g_PresentWaitCount);
+    ASSERT_EQ(VK_SUCCESS, context->m_SwapChain->Present(&context->m_LogicalDevice));
+    EXPECT_EQ(2U, g_PresentedId);
+    dmGraphics::VulkanCloseWindow(handle);
+    dmGraphics::VulkanDeleteContext(handle);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+}
+
+// Direct context deletion must retire the last present and detach the callback before the window closes.
+TEST_F(VulkanInitializationTest, DeleteContextBeforeNativeClose)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    g_WaitForPresent = RecordWait;
+    dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_TRUE(handle);
+    dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
+    ASSERT_EQ(VK_SUCCESS, context->m_SwapChain->Present(&context->m_LogicalDevice));
+
+    dmGraphics::VulkanDeleteContext(handle);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+    EXPECT_EQ(1U, g_DestroyedDevices);
+    EXPECT_EQ(1U, g_DestroyedSurfaces);
+    EXPECT_EQ(1U, g_DestroyedInstances);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    EXPECT_EQ(1U, g_PresentWaitCount);
+}
+
+// A swapchain closed before the first frame has no presentation to wait for.
+TEST_F(VulkanInitializationTest, NoPendingPresent)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    g_WaitForPresent = RecordWait;
+    dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_TRUE(handle);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    dmGraphics::VulkanCloseWindow(handle);
+    dmGraphics::VulkanDeleteContext(handle);
+    EXPECT_EQ(0U, g_PresentWaitCount);
+}
+
+// Without present-wait support the adapter must neither submit an ID nor take the window's close hook.
+TEST_F(VulkanInitializationTest, NoPresentWaitExtension)
+{
+    g_FailureStage = NO_INITIALIZATION_FAILURE;
+    uint32_t closes = 0;
+    dmPlatform::SetWindowWillCloseCallback(m_Params.m_Window, { CountWindowClose, &closes });
+    dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
+    ASSERT_TRUE(handle);
+    dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
+    ASSERT_EQ(VK_SUCCESS, context->m_SwapChain->Present(&context->m_LogicalDevice));
+    EXPECT_EQ(0U, g_PresentedId);
+    dmGraphics::VulkanCloseWindow(handle);
+    dmGraphics::VulkanDeleteContext(handle);
+    dmPlatform::CloseWindow(m_Params.m_Window);
+    EXPECT_EQ(1U, closes);
+    EXPECT_EQ(0U, g_PresentWaitCount);
 }
 
 // A failure partway through swap-chain allocation must not destroy uninitialized array entries.

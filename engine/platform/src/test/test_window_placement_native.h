@@ -20,9 +20,11 @@
 namespace dmWindowTest
 {
     const char* Backend();
-    void        Position(HWindow window, int* x, int* y);
-    void        ClientSize(HWindow window, int* width, int* height);
-    void        DrawableSize(HWindow window, int* width, int* height);
+    WindowsGraphicsApi GraphicsApi();
+    void               CheckNativeWindowId(HWindow window, dmPlatform::NativeWindowId identity);
+    void               Position(HWindow window, int* x, int* y);
+    void               ClientSize(HWindow window, int* width, int* height);
+    void               DrawableSize(HWindow window, int* width, int* height);
 #if defined(_WIN32) || defined(__MACH__)
     void        SendFocusEvent(HWindow window, bool focused);
 #endif

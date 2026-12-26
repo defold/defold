@@ -490,6 +490,7 @@ namespace dmGraphics
 
     bool                       GetTextureFormatCompressedBlockSize(TextureFormat format, TextureFormatCompressedBlockSize* out);
     uint32_t                   GetGraphicsTypeDataSize(Type type);
+    const char*                GetAdapterFamilyLiteral(AdapterFamily family);
     void                       InstallAdapterVendor();
     PipelineState              GetDefaultPipelineState();
     Type                       GetGraphicsTypeFromShaderDataType(ShaderDesc::ShaderDataType shader_type);

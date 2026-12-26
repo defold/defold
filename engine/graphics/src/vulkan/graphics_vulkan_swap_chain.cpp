@@ -83,17 +83,52 @@ namespace dmGraphics
     {
     }
 
-    static void WaitForLastPresent(const VkDevice vk_device, PFN_vkWaitForPresentKHR wait_for_present, VkSwapchainKHR vk_swap_chain, uint64_t last_present_id)
+    VkResult SwapChain::Present(LogicalDevice* device)
     {
-        if (wait_for_present == 0 || vk_swap_chain == VK_NULL_HANDLE || last_present_id == 0)
+        uint32_t image_index = m_ImageIndex;
+        VkPresentInfoKHR presentInfo = {};
+        presentInfo.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        presentInfo.waitSemaphoreCount = 1;
+        presentInfo.pWaitSemaphores    = &m_RenderFinishedSemaphores[image_index];
+        presentInfo.swapchainCount     = 1;
+        presentInfo.pSwapchains        = &m_SwapChain;
+        presentInfo.pImageIndices      = &image_index;
+
+        VkPresentIdKHR present_id_info = {};
+        uint64_t present_id = 0;
+        if (m_WaitForPresent)
+        {
+            present_id = m_LastPresentId + 1;
+            present_id_info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+            present_id_info.swapchainCount = 1;
+            present_id_info.pPresentIds = &present_id;
+            presentInfo.pNext = &present_id_info;
+        }
+
+        VkResult res = QueuePresent(device, &presentInfo);
+        if ((res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) && present_id != 0)
+        {
+            m_LastPresentId = present_id;
+        }
+
+        return res;
+    }
+
+    void SwapChain::RetireLastPresent(VkDevice device)
+    {
+        if (!m_WaitForPresent || m_SwapChain == VK_NULL_HANDLE || !m_LastPresentId)
         {
             return;
         }
 
-        VkResult res = wait_for_present(vk_device, vk_swap_chain, last_present_id, UINT64_MAX);
+        // A wait can no longer make progress after the native window is destroyed.
+        // Consume this ID even on failure so the second teardown path never waits again.
+        uint64_t id = m_LastPresentId;
+        m_LastPresentId = 0;
+        VkResult res = m_WaitForPresent(device, m_SwapChain, id, UINT64_MAX);
         if (res != VK_SUCCESS)
         {
-            dmLogWarning("vkWaitForPresentKHR failed while waiting for swapchain present completion: %d", res);
+            dmLogWarning("Failed to wait for the last swapchain present (%d).", res);
         }
     }
 
@@ -372,7 +407,7 @@ namespace dmGraphics
     void DestroySwapChain(VkDevice vk_device, SwapChain* swapChain)
     {
         assert(swapChain);
-        WaitForLastPresent(vk_device, swapChain->m_WaitForPresent, swapChain->m_SwapChain, swapChain->m_LastPresentId);
+        swapChain->RetireLastPresent(vk_device);
         DestroyVkSwapChain(vk_device, swapChain->m_SwapChain, swapChain->m_ImageViews);
         for (uint32_t i = 0; i < swapChain->m_RenderFinishedSemaphores.Size(); ++i)
         {

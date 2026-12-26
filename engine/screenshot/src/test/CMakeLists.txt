@@ -2,9 +2,13 @@ if(NOT TARGET_PLATFORM STREQUAL HOST_PLATFORM)
   return()
 endif()
 
+# Link the HID consumers before hid_null in both headless tests. Otherwise MSVC
+# can resolve their calls from native HID and pull in a second window backend.
+set(_CAPTURE_TEST_LIBS gamesys gameobject input hid_null)
+
 if(TARGET test_record_script)
   target_compile_definitions(test_record_script PRIVATE DM_TEST_SCREENSHOT)
-  target_link_libraries(test_record_script PRIVATE screenshot_script)
+  defold_target_link_libraries(test_record_script "${TARGET_PLATFORM}" screenshot_script ${_CAPTURE_TEST_LIBS})
   target_sources(test_record_script PRIVATE screenshot_test_graphics.cpp)
   target_include_directories(test_record_script PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
@@ -19,7 +23,7 @@ target_compile_definitions(screenshot_test_host PRIVATE DLIB_LOG_DOMAIN="SCREENS
 set_property(TARGET screenshot_test_host PROPERTY DEFOLD_USE_IMAGE_NULL ON)
 # The ScriptLibContext constructor pulls in the gamesys script registrations on Windows and Linux.
 defold_target_link_libraries(screenshot_test_host "${TARGET_PLATFORM}"
-  screenshot_script screenshot_service screenshot gamesys gamesys_model_null gamesys_rig_null
+  screenshot_script screenshot_service screenshot ${_CAPTURE_TEST_LIBS} gamesys_model_null gamesys_rig_null
   physics_null font_gen graphics_transcoder_null
   script resource extension ddf graphics_null platform_null image_null zip mbedtls dlib profile_null)
 defold_target_link_lua(screenshot_test_host "${TARGET_PLATFORM}")

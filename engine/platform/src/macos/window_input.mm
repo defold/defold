@@ -199,11 +199,17 @@ static NSString* PlainText(id text)
     @public
     HWindow handle;
     NSString* marked;
+    BOOL handCursor;
     NSRange selection;
 }
 @end
 
 @implementation DMInputView
+- (void)resetCursorRects
+{
+    [self addCursorRect:self.visibleRect cursor:(handCursor ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor])];
+}
+
 - (BOOL)acceptsFirstResponder {
     return YES;
 }
@@ -454,6 +460,33 @@ static NSString* PlainText(id text)
 
 namespace dmPlatform
 {
+    void SetCursorShape(HWindow window, CursorShape shape)
+    {
+        if (window && window->m_View)
+        {
+            DMInputView* view = (DMInputView*)window->m_View;
+            view->handCursor = shape == CURSOR_SHAPE_HAND;
+            [window->m_Window invalidateCursorRectsForView:view];
+        }
+    }
+
+    void SetClipboardText(HWindow window, const char* text, uint32_t length)
+    {
+        if (!window || !window->m_Window || !text)
+        {
+            return;
+        }
+
+        NSString* string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+        if (string)
+        {
+            NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+            [pasteboard clearContents];
+            [pasteboard setString:string forType:NSPasteboardTypeString];
+            [string release];
+        }
+    }
+
     NSView* NewContentView(HWindow window, NSRect frame)
     {
         DMInputView* view = [[DMInputView alloc] initWithFrame:frame];
