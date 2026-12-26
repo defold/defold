@@ -578,6 +578,34 @@ TEST_F(HierarchyTest, TransformOrderSurvivesDeletionAndSlotReuse)
         ASSERT_EQ(0U, collection->m_LevelIndices[level].Size());
 }
 
+// Equal owner slots in two collections must read their respective transforms.
+// Resolving a deleted collection for a later pass must fail.
+TEST_F(HierarchyTest, ComponentWorldMatrixUsesCallbackCollection)
+{
+    dmGameObject::HCollection other = dmGameObject::NewCollection("other", m_Factory, m_Register, 1024, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, other);
+    dmGameObject::HGameObject first = dmGameObject::New(m_Collection, 0);
+    dmGameObject::HGameObject second = dmGameObject::New(other, 0);
+    ASSERT_NE((dmGameObject::HGameObject)0, first);
+    ASSERT_NE((dmGameObject::HGameObject)0, second);
+    ASSERT_EQ(dmGameObject::GetInstanceFromHandle(first)->m_Index, dmGameObject::GetInstanceFromHandle(second)->m_Index);
+    dmGameObject::SetPosition(first, Point3(2, 0, 0));
+    dmGameObject::SetPosition(second, Point3(7, 0, 0));
+    dmGameObject::UpdateTransforms(m_Collection);
+    dmGameObject::UpdateTransforms(other);
+
+    const dmGameObject::Collection* a = dmGameObject::GetComponentCollection(m_Collection);
+    const dmGameObject::Collection* b = dmGameObject::GetComponentCollection(other);
+    ASSERT_NE((const dmGameObject::Collection*)0, a);
+    ASSERT_NE((const dmGameObject::Collection*)0, b);
+    ASSERT_EQ(2.0f, dmGameObject::GetComponentWorldMatrix(a, first).getTranslation().getX());
+    ASSERT_EQ(7.0f, dmGameObject::GetComponentWorldMatrix(b, second).getTranslation().getX());
+
+    dmGameObject::DeleteCollection(other);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Register));
+    ASSERT_EQ((const dmGameObject::Collection*)0, dmGameObject::GetComponentCollection(other));
+}
+
 // Repeated depth changes and slot reuse must preserve all world matrices, including
 // when entries cross several depth boundaries in a single hierarchy operation.
 TEST_F(HierarchyTest, TransformOrderMatchesReferenceDuringChurn)
@@ -627,10 +655,14 @@ TEST_F(HierarchyTest, TransformOrderMatchesReferenceDuringChurn)
             }
         }
         dmGameObject::UpdateTransforms(m_Collection);
+        const dmGameObject::Collection* component_collection = dmGameObject::GetComponentCollection(m_Collection);
+        ASSERT_EQ(collection, component_collection);
         for (uint32_t i = 0; i < count; ++i)
         {
             dmGameObject::Instance* instance = dmGameObject::GetInstanceFromHandle(collection, instances[i]);
             const Matrix4& actual = dmGameObject::GetWorldMatrix(collection, instance);
+            const Matrix4& component_world = dmGameObject::GetComponentWorldMatrix(component_collection, instances[i]);
+            ASSERT_EQ(0, memcmp(&actual, &component_world, sizeof(actual)));
             for (uint32_t column = 0; column < 4; ++column)
             {
                 for (uint32_t row = 0; row < 4; ++row)

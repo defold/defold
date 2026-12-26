@@ -27,6 +27,16 @@ namespace dmGameObject
         HContextRegistry m_ContextRegistry;
     };
 
+    struct Collection;
+
+    // Resolve once per component update or render callback. The read-only collection
+    // is borrowed for this callback only. An invalid collection handle returns null.
+    const Collection* GetComponentCollection(HCollection collection);
+
+    // Only for a live component's own game object in this collection. The lookup
+    // skips owner generation validation. Use the matrix within the same callback.
+    const dmVMath::Matrix4& GetComponentWorldMatrix(const Collection* collection, HGameObject owner);
+
     // Called after an existing collection's component socket has been recreated.
     typedef void (*FWorldReattached)(HComponentWorld world, dmMessage::HSocket socket);
 
