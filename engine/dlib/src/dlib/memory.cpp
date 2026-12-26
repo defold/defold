@@ -13,59 +13,99 @@
 // specific language governing permissions and limitations under the License.
 
 #include "memory.h"
-#include "dalloca.h"
 #include <stdlib.h>
 #include <errno.h>
 #if defined(__ANDROID__) || defined(_MSC_VER)
 #include <malloc.h>
 #endif
 
-namespace dmMemory
+void* dmAlloc(size_t size)
 {
+    return dmMemory::RecordAllocation(malloc(size), size);
+}
 
-    Result AlignedMalloc(void **memptr, unsigned alignment, unsigned size)
+void* dmCalloc(size_t count, size_t size)
+{
+    void* ptr = calloc(count, size);
+    return ptr ? dmMemory::RecordAllocation(ptr, count * size) : 0;
+}
+
+static void* NativeRealloc(void*, void* ptr, size_t size)
+{
+    return realloc(ptr, size);
+}
+
+void* dmRealloc(void* ptr, size_t size)
+{
+    return dmMemory::Realloc(ptr, size, NativeRealloc, 0);
+}
+
+void dmFree(void* ptr)
+{
+    dmMemory::RecordFree(ptr);
+    free(ptr);
+}
+
+static dmMemory::Result AllocateAligned(void** memptr, size_t alignment, size_t size)
+{
+    if (!alignment || (alignment & (alignment - 1)))
     {
-        int error = 0;
-
-        if (alignment == 0 || alignment % 2 != 0) {
-            return RESULT_INVAL;
-        }
+        return dmMemory::RESULT_INVAL;
+    }
 
 #if defined(__ANDROID__)
-        *(memptr) = memalign(alignment, size);
-        if (*(memptr) == 0) {
-            error = errno;
-        }
-#elif defined(__GNUC__)
-        error = posix_memalign(memptr, alignment, size);
+    *memptr = memalign(alignment, size);
 #elif defined(_MSC_VER)
-        *(memptr) = _aligned_malloc(size, alignment);
-        if (*(memptr) == 0) {
-            error = errno;
-        }
+    *memptr = _aligned_malloc(size, alignment);
+#elif defined(__GNUC__)
+    int error = posix_memalign(memptr, alignment, size);
+    if (error)
+    {
+        return error == EINVAL ? dmMemory::RESULT_INVAL : dmMemory::RESULT_NOMEM;
+    }
+
 #else
-        #error "dmMemory::AlignedMalloc not implemented for this platform."
+    #error "Aligned allocation not implemented for this platform."
 #endif
+    if (!*memptr)
+    {
+        return dmMemory::RESULT_NOMEM;
+    }
 
-        if (error == EINVAL) {
-            return RESULT_INVAL;
-        } else if (error == ENOMEM) {
-            return RESULT_NOMEM;
-        }
+    dmMemory::RecordAllocation(*memptr, size);
+    return dmMemory::RESULT_OK;
+}
 
-        RecordAllocation(*memptr, size);
-        return RESULT_OK;
+void* dmAlignedAlloc(size_t alignment, size_t size)
+{
+    void* ptr = 0;
+    if (alignment < sizeof(void*) || AllocateAligned(&ptr, alignment, size) != dmMemory::RESULT_OK)
+    {
+        return 0;
+    }
+
+    return ptr;
+}
+
+void dmAlignedFree(void* ptr)
+{
+    dmMemory::RecordFree(ptr);
+#if defined(_MSC_VER)
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
+namespace dmMemory
+{
+    Result AlignedMalloc(void** memptr, unsigned alignment, unsigned size)
+    {
+        return AllocateAligned(memptr, alignment, size);
     }
 
     void AlignedFree(void* memptr)
     {
-        RecordFree(memptr);
-#if defined(__GNUC__)
-        free(memptr);
-#elif defined(_MSC_VER)
-        _aligned_free(memptr);
-#else
-        #error "dmMemory::AlignedFree not implemented for this platform."
-#endif
+        dmAlignedFree(memptr);
     }
 }

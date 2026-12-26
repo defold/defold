@@ -91,6 +91,39 @@ TEST(dmMemProfile, NestedScopes)
     }
 }
 
+// The C allocator must report each block once and keep its original owner across a resize.
+TEST(dmMemProfile, CAllocationOwnership)
+{
+    using namespace dmMemProfile;
+    const HScope owner = RegisterScopePath("Assets/Decode");
+    ScopeStats stats[MAX_SCOPES];
+    GetScopeStats(stats);
+    const ScopeStats before = stats[owner];
+    void* pixels;
+    void* indices;
+    void* aligned;
+    {
+        DM_MEMORY_SCOPE("Assets/Decode");
+        pixels = dmAlloc(256);
+        indices = dmCalloc(16, 8);
+        aligned = dmAlignedAlloc(64, 512);
+    }
+
+    ASSERT_TRUE(pixels && indices && aligned);
+    pixels = dmRealloc(pixels, 1024);
+    ASSERT_TRUE(pixels != 0);
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount + 3, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_TotalCount + 4, stats[owner].m_TotalCount);
+    EXPECT_GE(stats[owner].m_LiveBytes, before.m_LiveBytes + 1024 + 128 + 512);
+    dmFree(indices);
+    dmFree(pixels);
+    dmAlignedFree(aligned);
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_LiveBytes, stats[owner].m_LiveBytes);
+}
+
 // Nested private heap calls must not count backing storage or suppress the next native allocation.
 TEST(dmMemProfile, PrivateHeapBacking)
 {

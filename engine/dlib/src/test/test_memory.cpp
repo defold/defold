@@ -16,33 +16,51 @@
 #include <stdio.h>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
-#include "../dlib/memory.h"
+#include <dmsdk/dlib/memory.hpp>
 
+// The C and C++ entry points share ownership and preserve bytes when resizing a block.
 TEST(dmMemory, Malloc)
 {
-    void* memory = malloc(1024*1024);
-    ASSERT_TRUE(memory != 0);
-    free(memory);//
+    uint8_t* bytes = (uint8_t*)dmMemory::Malloc(16);
+    ASSERT_TRUE(bytes != 0);
+    bytes[15] = 42;
+    bytes = (uint8_t*)dmRealloc(bytes, 32);
+    ASSERT_TRUE(bytes != 0);
+    ASSERT_EQ(42, bytes[15]);
+    dmMemory::Free(bytes);
+
+    bytes = (uint8_t*)dmMemory::Calloc(4, 8);
+    ASSERT_TRUE(bytes != 0);
+    ASSERT_EQ(0, bytes[31]);
+    bytes = (uint8_t*)dmMemory::Realloc(bytes, 64);
+    ASSERT_TRUE(bytes != 0);
+    dmFree(bytes);
+
+    void* aligned = dmMemory::AlignedAlloc(64, 77);
+    ASSERT_TRUE(aligned != 0);
+    ASSERT_EQ(0U, (uintptr_t)aligned % 64);
+    dmMemory::AlignedFree(aligned);
 }
 
+// The original result-returning C++ API must still honor alignments larger than the block.
 TEST(dmMemory, AlignedMalloc)
 {
     void* dummy = 0;
     ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 8, 1024));
     ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0u, ((unsigned long)dummy % 8));
+    ASSERT_EQ(0U, (uintptr_t)dummy % 8);
     dmMemory::AlignedFree(dummy);
     dummy = 0;
 
     ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 16, 1024));
     ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0u, ((unsigned long)dummy % 16));
+    ASSERT_EQ(0U, (uintptr_t)dummy % 16);
     dmMemory::AlignedFree(dummy);
     dummy = 0;
 
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 1024*16, 1024));
+    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 1024 * 16, 1024));
     ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0u, ((unsigned long)dummy % 1024*16));
+    ASSERT_EQ(0U, (uintptr_t)dummy % (1024 * 16));
     dmMemory::AlignedFree(dummy);
     dummy = 0;
 

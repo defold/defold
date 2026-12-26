@@ -16,8 +16,9 @@
 #define DM_MEMORY_H
 
 #include <dmsdk/dlib/memory.h>
+
+#if defined(__cplusplus)
 #include "memprofile.h"
-#include <stdlib.h>
 
 namespace dmMemory
 {
@@ -40,17 +41,7 @@ namespace dmMemory
         }
     }
 
-    inline void* Malloc(size_t size)
-    {
-        return RecordAllocation(malloc(size), size);
-    }
-
-    inline void* NativeRealloc(void*, void* ptr, size_t size)
-    {
-        return realloc(ptr, size);
-    }
-
-    inline void* Realloc(void* ptr, size_t size, dmMemProfile::ReallocFn fn = NativeRealloc, void* context = 0)
+    inline void* Realloc(void* ptr, size_t size, dmMemProfile::ReallocFn fn, void* context)
     {
         if (const dmMemProfile::AllocationHooks* hooks = dmMemProfile::GetAllocationHooks())
         {
@@ -60,12 +51,7 @@ namespace dmMemory
         return fn(context, ptr, size);
     }
 
-    inline void Free(void* ptr)
-    {
-        RecordFree(ptr);
-        free(ptr);
-    }
-
 }
+#endif
 
 #endif // DM_MEMORY_H

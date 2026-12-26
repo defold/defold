@@ -110,6 +110,7 @@ function(dlib_add_test name)
 endfunction()
 
 dlib_add_test(test_memory)
+dlib_add_test(test_memory C TARGET_NAME test_memory_c)
 dlib_add_test(test_align)
 dlib_add_test(test_align C TARGET_NAME test_align_c)
 dlib_add_test(test_buffer)
