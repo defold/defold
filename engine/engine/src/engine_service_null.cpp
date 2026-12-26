@@ -32,7 +32,7 @@ void dmEngineService::Finalize()
 {
 }
 
-void dmEngineService::Update(dmEngineService::HEngineService, HProfile)
+void dmEngineService::Update(dmEngineService::HEngineService)
 {
 }
 

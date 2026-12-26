@@ -86,4 +86,6 @@ The engine update is calling [dmEngineUpdate()](../engine/src/engine.cpp), which
 
 A normal frame polls input, processes jobs and resource reloads, updates scripts and native extensions, dispatches input to game objects, then updates the collection and sound. The engine submits rendering when rendering is enabled and the window is visible. Collection post-update and system message dispatch follow. The `engine.run_while_iconified` setting controls whether simulation continues while the window is minimized.
 
-See `StepFrame` in [engine.cpp](../engine/src/engine.cpp) for the full order, including service updates and the frame flip.
+The engine service handles HTTP requests during extension `Update`. When the running engine skips all extension updates in a loop iteration, it broadcasts `EVENT_UPDATE_SKIPPED` once so the service remains responsive.
+
+See `StepFrame` and `StepFrames` in [engine.cpp](../engine/src/engine.cpp) for the full order, including service updates and the frame flip.

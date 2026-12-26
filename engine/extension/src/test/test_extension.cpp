@@ -661,6 +661,7 @@ TEST(dmExtension, BuiltinEventHashes)
 {
     DM_STATIC_ASSERT(ENGINE_STATE_EVENT == dmEngine::EVENT_STATE, Engine_State_Event_Mismatch);
     DM_STATIC_ASSERT(ENGINE_WINDOW_EVENT == dmEngine::EVENT_WINDOW, Engine_Window_Event_Mismatch);
+    DM_STATIC_ASSERT(ENGINE_EVENT_UPDATE_SKIPPED == dmEngine::EVENT_UPDATE_SKIPPED, Engine_Event_UPDATE_SKIPPED_Mismatch);
     DM_STATIC_ASSERT(ENGINE_EVENT_INPUT_ACTIONS == dmEngine::EVENT_INPUT_ACTIONS, Engine_Event_INPUT_ACTIONS_Mismatch);
     DM_STATIC_ASSERT(ENGINE_STATE_INITIALIZED == dmEngine::STATE_INITIALIZED, Engine_State_INITIALIZED_Mismatch);
     DM_STATIC_ASSERT(ENGINE_STATE_DELETE_BEGIN == dmEngine::STATE_DELETE_BEGIN, Engine_State_DELETE_Mismatch);
@@ -672,6 +673,7 @@ TEST(dmExtension, BuiltinEventHashes)
 
     EXPECT_EQ(dmHashString64("_dm_event_engine_state"), dmEngine::EVENT_STATE);
     EXPECT_EQ(dmHashString64("_dm_event_engine_window"), dmEngine::EVENT_WINDOW);
+    EXPECT_EQ(dmHashString64("_dm_event_update_skipped"), dmEngine::EVENT_UPDATE_SKIPPED);
     EXPECT_EQ(dmHashString64("_dm_event_input_actions"), dmEngine::EVENT_INPUT_ACTIONS);
     EventTestContext context;
     InitializeEventTest(&context);

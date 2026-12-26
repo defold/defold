@@ -86,6 +86,16 @@ typedef enum EngineWindowEventType
     ENGINE_WINDOW_EVENT_FOCUS_LOST   = 4,
 } EngineWindowEventType;
 
+/*# extension update skipped
+ * Sent once on the engine thread when a running engine completes a loop
+ * iteration without calling extension Update. This includes throttling,
+ * iconification and iterations with zero scheduled steps. The event has no
+ * payload. Use it for work that must continue while simulation is paused.
+ * @constant
+ * @name ENGINE_EVENT_UPDATE_SKIPPED
+ */
+#define ENGINE_EVENT_UPDATE_SKIPPED ((dmhash_t)0x747c7fce33cef2d8ULL) // DM_HASH: dmHashString64("_dm_event_update_skipped")
+
 /*# input actions have been resolved
  * Event identifier for EngineInputActionsEvent notifications.
  * @constant

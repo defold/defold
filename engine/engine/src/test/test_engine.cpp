@@ -68,7 +68,7 @@
 
 extern "C" void dmExportedSymbols();
 #if !defined(__EMSCRIPTEN__)
-extern "C" void TestEngineServiceDelete();
+extern "C" void TestEngineServiceObserver();
 #endif
 
 #ifndef CONTENT_ROOT
@@ -123,6 +123,7 @@ static void*    g_TextCtx = 0;
 
 static float    g_ExtensionTotalDT              = 0.0f;
 static uint32_t g_ExtensionUpdateCount          = 0;
+static uint32_t g_ExtensionSkippedCount         = 0;
 static bool     g_ExtensionFloatLookupSucceeded = true;
 
 struct EngineEventObservations
@@ -152,6 +153,12 @@ static bool g_ObserveEngineEvents = false;
 
 static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const void* data, uint32_t data_size)
 {
+    if (event_id == dmEngine::EVENT_UPDATE_SKIPPED && !data && data_size == 0)
+    {
+        ++g_ExtensionSkippedCount;
+        return;
+    }
+
     if (!g_ObserveEngineEvents)
     {
         return;
@@ -3664,6 +3671,44 @@ TEST_F(EngineTest, ExtensionDeltaTime)
     }
 }
 
+// Notify extensions once per iteration without updates, even when several steps were skipped.
+TEST_F(EngineTest, ExtensionUpdateSkipped)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    char project_path[512];
+    const char* argv[] = { "dmengine", "--config=dmengine.unload_builtins=0", MAKE_PATH(project_path, "/game.projectc") };
+    ASSERT_TRUE(dmEngine::Init(engine, DM_ARRAY_SIZE(argv), (char**)argv, true));
+
+    g_ExtensionUpdateCount = 0;
+    g_ExtensionSkippedCount = 0;
+    dmEngine::StepFrames(engine, m_DT, 0);
+    EXPECT_EQ(0u, g_ExtensionUpdateCount);
+    EXPECT_EQ(1u, g_ExtensionSkippedCount);
+
+    dmEngine::SetUpdateEnabled(false);
+    dmEngine::StepFrames(engine, m_DT, 2);
+    dmEngine::SetUpdateEnabled(true);
+    EXPECT_EQ(0u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    dmEngine::StepFrames(engine, m_DT, 2);
+    EXPECT_EQ(2u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    // Let the first step run and throttle the second. The iteration already had an Update.
+    dmEngine::SetEngineThrottle(engine, true, 0);
+    dmEngine::StepFrames(engine, m_DT, 2);
+    EXPECT_EQ(3u, g_ExtensionUpdateCount);
+    EXPECT_EQ(2u, g_ExtensionSkippedCount);
+
+    dmEngine::StepFrames(engine, m_DT, 1);
+    EXPECT_EQ(3u, g_ExtensionUpdateCount);
+    EXPECT_EQ(3u, g_ExtensionSkippedCount);
+    dmEngine::Delete(engine);
+    dmEngineFinalize();
+}
+
 TEST_F(EngineTest, SetEngineThrottle)
 {
     InitializeTestEngine();
@@ -4876,7 +4921,7 @@ int main(int argc, char **argv)
 #endif
 #if !defined(__EMSCRIPTEN__)
     // Extensions are prepended. Observe the delete event after EngineStateService has handled it.
-    TestEngineServiceDelete();
+    TestEngineServiceObserver();
 #endif
     dmExportedSymbols();
     TestDatastoreExtension();

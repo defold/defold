@@ -148,7 +148,7 @@ class EngineServiceOpenAPITest : public HttpServiceTest
     void Poll()
     {
         uint64_t start = dmTime::GetMonotonicTime();
-        dmEngineService::Update(m_Service, 0);
+        dmEngineService::Update(m_Service);
         uint64_t elapsed = dmTime::GetMonotonicTime() - start;
         m_PollTime += elapsed;
         if (elapsed > m_MaxPollTime)
@@ -958,15 +958,17 @@ TEST_F(EngineServiceRuntimeTest, WindowResizeWaitsForSimulation)
         ASSERT_EQ(height, WindowGetHeight(m_Engine->m_Window));
         ASSERT_EQ(frame, m_Engine->m_Stats.m_FrameCount);
 
-        m_PollStepCount = 1;
         dmEngine::SetEngineThrottle(m_Engine, false, 0);
         dmEngine::SetUpdateEnabled(true);
+        // Let Platform apply the resize before checking the receipt, regardless of extension order.
+        dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+        m_PollStepCount = 0;
         Fetch("GET", receipt);
         ASSERT_EQ(200, m_Status);
         ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"state\":\"complete\""));
         ASSERT_EQ(sizes[i][0], WindowGetWidth(m_Engine->m_Window));
         ASSERT_EQ(sizes[i][1], WindowGetHeight(m_Engine->m_Window));
-        ASSERT_GT(m_Engine->m_Stats.m_FrameCount, frame);
+        ASSERT_EQ(frame + 1, m_Engine->m_Stats.m_FrameCount);
     }
 }
 
@@ -1047,13 +1049,14 @@ TEST_F(EngineServiceRuntimeTest, InitializationPayload)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
 }
 
-static void FetchStateOnDelete(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
+static void FetchStateOnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
 {
-    if (id == dmEngine::EVENT_STATE && data && size >= sizeof(dmEngine::StateEvent) &&
-        ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
+    if (id == dmEngine::EVENT_INPUT_ACTIONS ||
+        (id == dmEngine::EVENT_STATE && data && size >= sizeof(dmEngine::StateEvent) &&
+         ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN))
     {
         HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
-        EngineServiceRuntimeTest* test = (EngineServiceRuntimeTest*)ContextRegistryGet(registry, "test_engine_service_delete");
+        EngineServiceRuntimeTest* test = (EngineServiceRuntimeTest*)ContextRegistryGet(registry, "test_engine_service_observer");
         if (test)
         {
             test->Fetch("GET", "/state");
@@ -1061,20 +1064,34 @@ static void FetchStateOnDelete(dmExtension::Params* params, dmhash_t id, const v
     }
 }
 
-static dmExtension::Result RegisterEngineServiceDelete(dmExtension::HExtension extension)
+static dmExtension::Result RegisterEngineServiceObserver(dmExtension::HExtension extension)
 {
-    dmExtension::SetEventFn(extension, FetchStateOnDelete);
+    dmExtension::SetEventFn(extension, FetchStateOnEvent);
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(TestEngineServiceDelete, RegisterEngineServiceDelete, 0)
+DM_DECLARE_EXTENSION(TestEngineServiceObserver, RegisterEngineServiceObserver, 0)
+
+// Extension Update must sample the completed frame count before input dispatch, even without rendering.
+TEST_F(EngineServiceRuntimeTest, StateAtInputDispatch)
+{
+    ASSERT_TRUE(InitProject());
+    dmEngine::SetRenderEnabled(false);
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+    ExpectState(true, 0);
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", this);
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", 0);
+    ASSERT_EQ(200, m_Status);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 1}"));
+}
 
 // A later STATE_DELETE_BEGIN listener must see a detached engine before finalization.
 TEST_F(EngineServiceRuntimeTest, DetachedDuringDeleteEvent)
 {
     ASSERT_TRUE(InitProject());
     ExpectState(true, 0); // The callback must replace this attached response.
-    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_delete", this);
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", this);
     dmEngine::Delete(m_Engine);
     m_Engine = 0;
     CheckDetachedResponse();
@@ -1088,12 +1105,12 @@ TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
     ExpectState(true, 1);
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
-    dmEngineService::Update(m_Service, 0);
+    dmEngineService::Update(m_Service);
     ExpectDetachedState();
 
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
-    dmEngineService::Update(m_Service, 0);
+    dmEngineService::Update(m_Service);
     ExpectDetachedState();
 }
 

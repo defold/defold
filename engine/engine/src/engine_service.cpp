@@ -531,7 +531,6 @@ namespace dmEngineService
             m_WebServer = web_server;
             m_WebServerRedirect = web_server_redirect;
             m_DiscoveryService = discovery_service;
-            m_Profile = 0; // Set during the update
 
             dmLogInfo("Target listening with name: %s", m_Name);
 
@@ -580,7 +579,6 @@ namespace dmEngineService
         uint64_t             m_StartMonotonicTime;
 
         ResourceHandlerParams m_ResourceHandlerParams;
-        HProfile             m_Profile;
 #if defined(DM_PLATFORM_MACOS)
         GPUTrace             m_GPUTrace;
 #endif
@@ -676,7 +674,7 @@ namespace dmEngineService
         engine_service->m_FrameCount = 0;
     }
 
-    void Update(HEngineService engine_service, HProfile profile)
+    void Update(HEngineService engine_service)
     {
         DM_PROFILE("Service");
         // A service poll can run without an extension update when simulation is skipped.
@@ -686,7 +684,6 @@ namespace dmEngineService
             engine_service->m_FrameCount = dmEngine::GetFrameCount(engine_service->m_Engine);
         }
 
-        engine_service->m_Profile = profile;
 #if defined(DM_PLATFORM_ANDROID)
         UpdateSystemTrace(&engine_service->m_SystemTrace);
 #endif
@@ -695,8 +692,6 @@ namespace dmEngineService
         {
             dmWebServer::Update(engine_service->m_WebServerRedirect);
         }
-
-        engine_service->m_Profile = 0; // Don't leave a dangling pointer
 
         DiscoveryServiceUpdate(engine_service->m_DiscoveryService);
     }
@@ -1166,8 +1161,26 @@ namespace dmEngineService
         return dmExtension::RESULT_OK;
     }
 
+    static dmExtension::Result UpdateExtension(dmExtension::Params* params)
+    {
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (service)
+        {
+            Update(service);
+        }
+
+        return dmExtension::RESULT_OK;
+    }
+
     static void OnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
     {
+        if (id == dmEngine::EVENT_UPDATE_SKIPPED)
+        {
+            UpdateExtension(params);
+            return;
+        }
+
         if (id != dmEngine::EVENT_STATE || !data || size < sizeof(dmEngine::StateEvent))
         {
             return;
@@ -1199,6 +1212,7 @@ namespace dmEngineService
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     {
         dmExtension::SetAppInitializeFn(extension, AppInitialize);
+        dmExtension::SetUpdateFn(extension, UpdateExtension);
         dmExtension::SetEventFn(extension, OnEvent);
         return dmExtension::RESULT_OK;
     }

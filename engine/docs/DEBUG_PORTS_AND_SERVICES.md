@@ -43,14 +43,16 @@ close the connection without waiting for the body. Rejection happens before
 instance validation or handler dispatch, so oversized headers cannot bypass an
 instance precondition.
 
-Handlers run on the engine thread and response bytes are copied into an
-asynchronous sender. Slow readers do not retain engine contexts. Observation
-requests continue to be polled when the application loop skips simulation,
-including throttling, iconification, and an iteration with zero simulation
-steps. They do not advance simulation or rendering. Responsiveness follows the
-application loop's pacing: OS suspension, a debugger stop, or a blocked callback
-can prevent polling. Other existing service handlers can perform synchronous
-work; a responsive observation does not confirm that a queued command executed.
+The engine service processes requests on the engine thread during its extension
+`Update`, before input bindings and system message dispatch. Other extensions
+may run before or after it. If the running engine skips all updates in an
+iteration, `EVENT_UPDATE_SKIPPED` lets the service process requests once without
+advancing simulation or rendering. This covers throttling, iconification and
+iterations with zero scheduled steps.
+
+Response bytes are copied into an asynchronous sender. Slow readers do not
+retain engine contexts. OS suspension, a debugger stop or a blocked callback can
+prevent polling. A response does not guarantee that a queued command has run.
 
 Graphical and headless debug engines expose these endpoints where socket-server
 support is available. Release engines link the null service. The current web

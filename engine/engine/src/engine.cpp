@@ -2016,7 +2016,7 @@ bail:
         return skip;
     }
 
-    static void StepFrame(HEngine engine, float dt, bool& service_updated)
+    static void StepFrame(HEngine engine, float dt, bool& extensions_updated)
     {
         dmProfiler::SetUpdateFrequency((uint32_t)(1.0f / dt));
 
@@ -2120,6 +2120,7 @@ bail:
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
                     dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
+                    extensions_updated = true;
                 }
 
                 bool esc_pressed = false;
@@ -2262,12 +2263,6 @@ bail:
                 // Flushing stdout/stderr solves this problem.
                 fflush(stdout);
                 fflush(stderr);
-            }
-
-            if (engine->m_EngineService)
-            {
-                dmEngineService::Update(engine->m_EngineService, profile);
-                service_updated = true;
             }
 
             do_render = do_render && frame_begun && IsDrawable(engine);
@@ -2555,13 +2550,13 @@ bail:
 
     void StepFrames(HEngine engine, float step_dt, uint32_t num_steps)
     {
-        bool service_updated = false;
+        bool extensions_updated = false;
         for (uint32_t i = 0; i < num_steps; ++i)
         {
             DM_PROFILE("Step");
             // We currently cannot separate the update from the render,
             // since some of the update is done in the render updates (e.g. sprite transforms)
-            StepFrame(engine, step_dt, service_updated);
+            StepFrame(engine, step_dt, extensions_updated);
 
             if (!engine->m_Alive)
             {
@@ -2572,12 +2567,10 @@ bail:
         // Progress graphics requests and game callbacks even when no frame was rendered.
         dmRender::UpdateGraphicsService(engine->m_RenderContext);
 
-        // Throttling, iconification and callback pacing can skip every simulation
-        // step. Keep the owning-thread service responsive without rendering or a profile.
-        if (!service_updated && engine->m_EngineService && engine->m_Alive &&
-            engine->m_RunResult.m_Action == dmEngine::RunResult::NONE)
+        // Throttling, iconification and callback pacing can skip every step in this iteration.
+        if (!extensions_updated && engine->m_Alive && engine->m_RunResult.m_Action == dmEngine::RunResult::NONE)
         {
-            dmEngineService::Update(engine->m_EngineService, 0);
+            dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_UPDATE_SKIPPED, 0, 0);
         }
     }
 

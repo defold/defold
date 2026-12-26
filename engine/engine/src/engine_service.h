@@ -29,8 +29,6 @@ namespace dmGameObject
     typedef struct Register* HRegister;
 }
 
-typedef uint32_t HProfile; // dlib/profile.h
-
 namespace dmWebServer
 {
     typedef struct Server* HServer;
@@ -48,7 +46,9 @@ namespace dmEngineService
     void Delete(HEngineService engine_service);
     // Close the extension's shared listener once, after the last engine is destroyed.
     void Finalize();
-    void Update(HEngineService engine_service, HProfile);
+    // Process pending HTTP requests and discovery on the engine thread.
+    void Update(HEngineService engine_service);
+
     uint16_t GetPort(HEngineService engine_service);
     dmWebServer::HServer GetWebServer(HEngineService engine_service);
 

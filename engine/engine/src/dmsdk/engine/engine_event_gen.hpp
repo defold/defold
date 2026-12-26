@@ -72,6 +72,17 @@ namespace dmEngine
      */
     static const dmhash_t EVENT_WINDOW = ENGINE_WINDOW_EVENT;
 
+    /*# extension update skipped
+     * Sent once on the engine thread when a running engine completes a loop
+     * iteration without calling extension Update. This includes throttling,
+     * iconification and iterations with zero scheduled steps. The event has no
+     * payload. Use it for work that must continue while simulation is paused.
+     * @constant
+     * @name EVENT_UPDATE_SKIPPED
+     * @language C++
+     */
+    static const dmhash_t EVENT_UPDATE_SKIPPED = ENGINE_EVENT_UPDATE_SKIPPED;
+
     /*# input actions have been resolved
      * Event identifier for InputActionsEvent notifications.
      * @constant
@@ -201,6 +212,16 @@ namespace dmEngine
  * @member  ENGINE_WINDOW_EVENT_RESTORED The window was restored from minimization; not a show notification.
  * @member  ENGINE_WINDOW_EVENT_FOCUS_GAINED The window or app screen gained focus.
  * @member  ENGINE_WINDOW_EVENT_FOCUS_LOST The window or app screen lost focus.
+ */
+
+/*# extension update skipped
+ * Sent once on the engine thread when a running engine completes a loop
+ * iteration without calling extension Update. This includes throttling,
+ * iconification and iterations with zero scheduled steps. The event has no
+ * payload. Use it for work that must continue while simulation is paused.
+ * @constant
+ * @name ENGINE_EVENT_UPDATE_SKIPPED
+ * @language C
  */
 
 /*# input actions have been resolved
