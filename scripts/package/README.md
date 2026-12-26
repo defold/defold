@@ -19,17 +19,19 @@ or by specifying the `DM_PACKAGES_URL` environment variable.
 As a result, all packages should be unpacked under the path `$DYNAMO_HOME/ext/SDKs`:
 
 	./tmp/dynamo_home/ext/SDKs
-	├── android-ndk-r25b
+	├── android-ndk-r30
 	└── android-sdk
 
 ## Android
 
 ### Prerequisites
 
-To package the SDK, you need to run it on Linux/macOS/Windows.
-The NDK can be packaged on any host for any host.
+The SDK packager uses Command-line Tools 24.0 and Java 25. On macOS it selects the
+native Intel or Apple silicon tools. The NDK packager uses bsdtar (on Linux,
+install `libarchive-tools`) to preserve case-sensitive names and symlinks.
 
-The [Package Android SDKs workflow](../../.github/workflows/pack-android-sdks.yml) shows the host setup. On Apple silicon it runs the SDK tools with x64 Java 11 under Rosetta.
+The [Package Android SDKs workflow](../../.github/workflows/pack-android-sdks.yml)
+produces the full SDK and NDK archives for all three build hosts.
 
 ### Packaging
 
@@ -44,22 +46,22 @@ Run the script (on any host):
 and it will output the package in:
 
 ```
-	local_sdks/android-ndk-r25b-darwin.tar.gz
-	local_sdks/android-ndk-r25b-linux.tar.gz
-	local_sdks/android-ndk-r25b-windows.tar.gz
+	local_sdks/android-ndk-r30-darwin.tar.gz
+	local_sdks/android-ndk-r30-linux.tar.gz
+	local_sdks/android-ndk-r30-windows.tar.gz
 ```
 
 #### Android SDK
 
-*Since this step is running an actual installer, it is required to be run on the respective host platform.*
+SDK Manager defaults to the current host. Pass `darwin`, `linux`, or `win` to package another host with its `REPO_OS_OVERRIDE` setting.
 
-Run the script from the repository root on each host:
+Run the script from the repository root:
 
 ```sh
 ./scripts/package/package_android_sdk.sh
 ```
 
-The script downloads the command-line tools, installs the selected platform and build tools, and writes `local_sdks/android-sdk-<host>-android-<api>-<build-tools>.tar.gz`. The archive uses `darwin`, `linux`, or `win` for the host. For example, the Windows archive for API 36 and Build Tools 36.1.0 is `android-sdk-win-android-36-36.1.0.tar.gz`.
+The script downloads the command-line tools, installs the selected platform and build tools, and writes `local_sdks/android-sdk-<host>-android-<api>-<build-tools>.tar.gz`. The archive uses `darwin`, `linux`, or `win` for the host. For example, the Windows archive for platform 37.2 and Build Tools 37.0.0 is `android-sdk-win-android-37.2-37.0.0.tar.gz`.
 
 #### Android strip tool
 
@@ -68,7 +70,7 @@ Bob strips the Android engine and native extension libraries when bundling with
 package covers armv7/arm64/x86_64.
 
 Run the script once per host (`linux` and `windows` package from any host, `darwin` needs macOS
-because it uses `lipo` to thin the NDK's universal binary, and `linux` needs `patchelf`):
+because it uses `lipo` to thin the NDK's universal binary,):
 
 	$ ./scripts/package/package_android_strip.sh linux
 	$ ./scripts/package/package_android_strip.sh windows
@@ -77,16 +79,14 @@ because it uses `lipo` to thin the NDK's universal binary, and `linux` needs `pa
 and it will output packages named after the NDK's LLVM version in `local_sdks`:
 
 ```
-	local_sdks/strip_android-14.0.6-x86_64-linux.tar.gz
-	local_sdks/strip_android-14.0.6-x86_64-win32.tar.gz
-	local_sdks/strip_android-14.0.6-x86_64-macos.tar.gz
-	local_sdks/strip_android-14.0.6-arm64-macos.tar.gz
+	local_sdks/strip_android-21.0.0-x86_64-linux.tar.gz
+	local_sdks/strip_android-21.0.0-x86_64-win32.tar.gz
+	local_sdks/strip_android-21.0.0-x86_64-macos.tar.gz
+	local_sdks/strip_android-21.0.0-arm64-macos.tar.gz
 ```
 
-Only the macOS tool is self contained. The linux package also carries the NDK's `libc++.so.1`
-(and the script rewrites the tool's runpath to `$ORIGIN` so it is found next to the executable),
-and the windows package carries `libwinpthread-1.dll`. Bob unpacks everything in a `libexec`
-platform folder side by side, so both are found at runtime.
+The Windows package carries `libwinpthread-1.dll` next to `strip_android.exe`.
+The r30 Linux strip binary links against the system runtime.
 
 Unlike the SDKs above these are small enough to live in `packages/`, so copy them there and update
 the version in the `PACKAGES_*` lists in `scripts/build.py`.

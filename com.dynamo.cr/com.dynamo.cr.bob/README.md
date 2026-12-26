@@ -60,8 +60,8 @@ Tool packaging is defined by two additional manifests:
 - `tools.json` maps full Bob's JAR entry paths to installed files relative to
   `$DYNAMO_HOME`. It includes external tools and their supporting libraries/data.
 - `bob-light-tools.json` lists Ant-style JAR path patterns for Bob Light's tools,
-  compiler libraries, and LuaJIT modules. Android bundling tools such as `aapt2`
-  are included only in full Bob.
+  compiler libraries, and LuaJIT modules. Full Bob also includes `bundletool-all.jar`
+  with the host AAPT2 executables. [Updating bundletool and AAPT2](../../README_ANDROID.md#updating-bundletool-and-aapt2-in-bob)
 
 Compiler libraries resolve from local engine builds or archive paths listed in
 `archive-artifacts.json`. `sync_archive` installs archived LuaJIT and Ogg tools
