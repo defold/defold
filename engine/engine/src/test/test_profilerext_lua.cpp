@@ -652,7 +652,7 @@ TEST_F(ProfilerExtLuaTest, LiveMemoryProperties)
     uint32_t lua_kib = ~0U;
     dmProfiler::SetPropertyTreeCallback(&lua_kib, CheckMemoryProperties);
     HProfile frame = ProfileFrameBegin();
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0, 0));
+    dmProfiler::UpdateFrameProperties(m_L);
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
     ASSERT_EQ(4U, lua_kib);
 
@@ -670,7 +670,7 @@ TEST_F(ProfilerExtLuaTest, LiveMemoryProperties)
 
     dmMemProfile::RecordHeapResize(&heap, 0, 2048);
     frame = ProfileFrameBegin();
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Update(&m_Params, 0, 0));
+    dmProfiler::UpdateFrameProperties(m_L);
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
     ASSERT_EQ(0U, lua_kib);
     dmMemProfile::ReleaseHeap(&heap);
