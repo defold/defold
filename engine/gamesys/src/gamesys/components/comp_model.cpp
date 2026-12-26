@@ -180,7 +180,6 @@ namespace dmGameSystem
         dmArray<ModelComponent>            m_Components;
         dmArray<ModelComponentRenderEntry> m_RenderEntries;
         dmIndexPool32                      m_IndexPool;
-        uint32_t                           m_ComponentEnd; // One past the last live slot.
 
         dmArray<dmRender::RenderObject>    m_RenderObjects;
         DynamicAttributePool               m_DynamicVertexAttributePool;
@@ -258,7 +257,6 @@ namespace dmGameSystem
         world->m_IndexPool.SetCapacity(comp_count);
         world->m_Components.SetCapacity(comp_count);
         world->m_RenderEntries.SetCapacity(comp_count);
-        world->m_ComponentEnd = 0;
         world->m_RenderObjects.SetCapacity(comp_count);
         // position, normal, tangent, color, texcoord0, texcoord1 * sizeof(float)
         DM_STATIC_ASSERT( sizeof(dmRig::RigModelVertex) == ((3+3+4+4+2+2)*4), Invalid_Struct_Size);
@@ -1448,8 +1446,6 @@ namespace dmGameSystem
             world->m_RenderEntries.Push(ModelComponentRenderEntry());
         }
 
-        world->m_ComponentEnd = dmMath::Max(world->m_ComponentEnd, index + 1);
-
         ModelComponent* component = &world->m_Components[index];
         component->m_Instance = params.m_Instance;
         component->m_Transform = dmTransform::Transform(Vector3(params.m_Position), params.m_Rotation, 1.0f);
@@ -1527,10 +1523,6 @@ namespace dmGameSystem
         component->~ModelComponent();
         new (component) ModelComponent();
         world->m_IndexPool.Push(index);
-        while (world->m_ComponentEnd && !world->m_Components[world->m_ComponentEnd - 1].m_Instance)
-        {
-            --world->m_ComponentEnd;
-        }
     }
 
     dmGameObject::CreateResult CompModelDestroy(const dmGameObject::ComponentDestroyParams& params)
@@ -2660,8 +2652,9 @@ namespace dmGameSystem
         DM_PROFILE(__FUNCTION__);
 
         const dmArray<ModelComponentRenderEntry>& entries = world->m_RenderEntries;
+        const uint32_t count = world->m_Components.Size();
         uint32_t num_render_items = 0;
-        for (uint32_t i = 0; i < world->m_ComponentEnd; ++i)
+        for (uint32_t i = 0; i < count; ++i)
         {
             const ModelComponentRenderEntry& entry = entries[i];
             if (!entry.m_Instance)
@@ -2769,7 +2762,7 @@ namespace dmGameSystem
         dmRig::ResetPoseMatrixCache(world->m_RigContext);
 
         dmArray<ModelComponent>& components = world->m_Components;
-        const uint32_t count = world->m_ComponentEnd;
+        const uint32_t count = components.Size();
 
         // Updating a profiler property takes a lock, so publish the count once per world.
         uint32_t num_enabled = 0;
@@ -3373,7 +3366,7 @@ namespace dmGameSystem
         const void* resource = dmResource::GetResource(params->m_Resource);
         dmArray<ModelComponent>& components = world->m_Components;
 
-        for (uint32_t i = 0; i < world->m_ComponentEnd; ++i)
+        for (uint32_t i = 0; i < components.Size(); ++i)
         {
             ModelComponent* component = &components[i];
             if (component->m_Resource)
