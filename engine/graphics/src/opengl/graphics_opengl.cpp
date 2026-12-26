@@ -5177,6 +5177,8 @@ static void LogFrameBufferError(GLenum status)
         if (count > 1)
         {
 #if defined(__EMSCRIPTEN__)
+            // WebGL 1 exposes draw buffers through WEBGL_draw_buffers. WebGL 2 provides glDrawBuffers
+            // in core, so use Emscripten's entry point even when PFN_glDrawBuffers is unset.
             glDrawBuffers(count, buffers);
 #else
             if (PFN_glDrawBuffers)
@@ -5233,8 +5235,6 @@ static void LogFrameBufferError(GLenum status)
             stencil_texture = depth_texture;
         }
 
-        // Emscripten: WebGL 1 requires the "WEBGL_draw_buffers" extension to load the PFN_glDrawBuffers pointer,
-        //             but for WebGL 2 we have support natively and no way of loading the pointer via glfwGetprocAddress
     #if __EMSCRIPTEN__
         if (!WebGLValidateFramebufferAttachmentDimensions(context, buffer_type_flags, color_buffer_flags, params))
         {
