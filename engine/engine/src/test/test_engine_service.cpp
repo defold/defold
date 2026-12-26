@@ -1054,16 +1054,44 @@ TEST_F(InputServiceTest, Utf8PacketBoundary)
     ExpectResponse(200, "\"state\":\"released\"");
 }
 
-// Idle throttling must wake for the whole hold and its release. Explicitly disabled updates must stay paused.
+// A key accepted during the service's Update must reach bindings in that same step.
+TEST_F(InputServiceTest, KeyDuringServiceUpdate)
+{
+    m_PollEngine = m_Engine;
+    m_PollStepCount = 1;
+    Fetch("POST", "/input/key", INPUT_KEY);
+    m_PollEngine = 0;
+    ExpectResponse(202, "\"state\":\"accepted\"");
+
+    // The client may finish on the press step or later. Allow at least one step for release.
+    Step();
+    ExpectLua("input_events", "K+K-");
+    Fetch("GET", "/input/status/1");
+    ExpectResponse(200, "\"state\":\"released\"");
+    dmJson::Document json(64);
+    ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+    uint32_t accepted, start, release;
+    ASSERT_TRUE(json.UnsignedInteger(json.Field(0, "accepted_frame"), &accepted));
+    ASSERT_TRUE(json.UnsignedInteger(json.Field(0, "start_frame"), &start));
+    ASSERT_TRUE(json.UnsignedInteger(json.Field(0, "release_frame"), &release));
+    EXPECT_EQ(accepted + 1, start);
+    EXPECT_EQ(start + 1, release);
+}
+
+// Skipped updates must accept input without advancing simulation. Idle throttling must then allow the hold and release.
 TEST_F(InputServiceTest, HeldKeyAndThrottle)
 {
     UseTestClock();
     dmEngine::SetEngineThrottle(m_Engine, true, 0);
     m_Engine->m_ThrottleCooldown = 1;
     dmEngine::SetUpdateEnabled(false);
+    m_PollEngine = m_Engine;
+    m_PollStepCount = 1;
     Fetch("POST", "/input/key", INPUT_HOLD);
+    m_PollEngine = 0;
     ExpectResponse(202, "\"state\":\"accepted\"");
     Step();
+    EXPECT_EQ(1u, m_Engine->m_Stats.m_FrameCount);
     ExpectLua("input_events", "");
     dmEngine::SetUpdateEnabled(true);
     Step();
