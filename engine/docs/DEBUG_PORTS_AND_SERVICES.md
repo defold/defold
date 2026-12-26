@@ -55,8 +55,10 @@ retain engine contexts. OS suspension, a debugger stop or a blocked callback can
 prevent polling. A response does not guarantee that a queued command has run.
 
 Graphical and headless debug engines expose these endpoints where socket-server
-support is available. Release engines link the null service. The current web
-engine has no HTTP engine service.
+support is available. Release builds omit both `engine_service` and
+`engine_service_null`. Custom debug and headless manifests can use
+`engine_service_null` to keep the `EngineStateService` registration symbol
+without starting a listener. The current web engine has no HTTP engine service.
 
 ### /openapi.json
 
