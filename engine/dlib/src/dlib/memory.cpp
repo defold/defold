@@ -53,11 +53,13 @@ namespace dmMemory
             return RESULT_NOMEM;
         }
 
+        RecordAllocation(*memptr, size);
         return RESULT_OK;
     }
 
     void AlignedFree(void* memptr)
     {
+        RecordFree(memptr);
 #if defined(__GNUC__)
         free(memptr);
 #elif defined(_MSC_VER)

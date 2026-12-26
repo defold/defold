@@ -442,7 +442,6 @@ namespace dmSound
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params)
     {
         DM_MEMORY_SCOPE("Sound");
-        DM_MEMORY_SCOPE("Mixer");
 
         SoundSystem* sound = g_SoundSystem;
         if (sound && sound->m_DeviceType)
@@ -468,7 +467,7 @@ namespace dmSound
             use_linear_gain = dmConfigFile::GetInt(config, "sound.use_linear_gain", (int32_t) use_linear_gain) != 0;
         }
 
-        // Resources and group settings remain usable while the output device is unavailable.
+        // The platform audio session can outlive the mixer.
         if (!sound)
         {
             Result result = PlatformInitialize(config, params);
@@ -476,7 +475,12 @@ namespace dmSound
             {
                 return result;
             }
+        }
 
+        // Resources and group settings remain usable while the output device is unavailable.
+        DM_MEMORY_SCOPE("Mixer");
+        if (!sound)
+        {
             g_SoundSystem = new SoundSystem();
             sound = g_SoundSystem;
             sound->m_HasWindowFocus = true; // Assume we startup with the window focused
@@ -835,8 +839,8 @@ namespace dmSound
     {
         DM_MEMORY_SCOPE("Sound");
         DM_MEMORY_SCOPE("Data");
-        free(sound_data->m_Data);
-        sound_data->m_Data = malloc(sound_buffer_size);
+        dmMemory::Free(sound_data->m_Data);
+        sound_data->m_Data = dmMemory::Malloc(sound_buffer_size);
         sound_data->m_Size = sound_buffer_size;
         memcpy(sound_data->m_Data, sound_buffer, sound_buffer_size);
         return RESULT_OK;
@@ -936,8 +940,7 @@ namespace dmSound
             return RESULT_OK;
         }
 
-        if (sound_data->m_Data != 0x0)
-            free((void*) sound_data->m_Data);
+        dmMemory::Free((void*)sound_data->m_Data);
 
         SoundSystem* sound = g_SoundSystem;
         sound->m_SoundDataPool.Push(sound_data->m_Index);

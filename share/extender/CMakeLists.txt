@@ -104,6 +104,10 @@ if(WITH_MEMORY_SCOPES)
   string(APPEND _debug_settings [=[
             defines: ["DM_MEMORY_SCOPES"]
 ]=])
+  if(DEFOLD_MEMORY_LINK_FLAGS)
+    list(JOIN DEFOLD_MEMORY_LINK_FLAGS "\", \"" _memory_flags)
+    string(APPEND _debug_settings "            linkFlags: [\"${_memory_flags}\"]\n")
+  endif()
 endif()
 if("screenshot" IN_LIST DEFOLD_DISABLED_FEATURES AND TARGET_PLATFORM MATCHES "-(macos|linux|win32)$")
   string(APPEND _debug_settings [=[

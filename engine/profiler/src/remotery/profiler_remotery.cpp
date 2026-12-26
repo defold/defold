@@ -17,7 +17,7 @@
 
 #include <dmsdk/dlib/log.h>
 #include <dlib/atomic.h>
-#include <dlib/memprofile.h>
+#include <dlib/memory.h>
 #include <dmsdk/dlib/configfile.h>
 #include <dmsdk/dlib/spinlock.h>
 #include <dmsdk/dlib/profile.h>
@@ -47,15 +47,38 @@ namespace dmProfilerRemotery
     static rmtMallocPtr g_Malloc;
     static rmtReallocPtr g_Realloc;
 
+#if defined(DM_MEMPROFILE_PORTABLE)
+    static rmtFreePtr g_Free;
+
+    static void ScopedFree(void* context, void* ptr)
+    {
+        dmMemory::RecordFree(ptr);
+        g_Free(context, ptr);
+    }
+
+    static void* Reallocate(void* context, void* ptr, size_t size)
+    {
+        return g_Realloc(context, ptr, (rmtU32)size);
+    }
+
+#endif
+
     static void* ScopedMalloc(void* context, rmtU32 size)
     {
         DM_MEMORY_SCOPE("Profiler/Remotery");
-        return g_Malloc(context, size);
+        return dmMemory::RecordAllocation(g_Malloc(context, size), size);
     }
 
     static void* ScopedRealloc(void* context, void* ptr, rmtU32 size)
     {
         DM_MEMORY_SCOPE("Profiler/Remotery");
+#if defined(DM_MEMPROFILE_PORTABLE)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            return dmMemProfile::g_AllocationHooks->m_Reallocate(Reallocate, context, ptr, size);
+        }
+
+#endif
         return g_Realloc(context, ptr, size);
     }
 
@@ -63,6 +86,9 @@ namespace dmProfilerRemotery
     {
         settings->malloc = g_Malloc;
         settings->realloc = g_Realloc;
+#if defined(DM_MEMPROFILE_PORTABLE)
+        settings->free = g_Free;
+#endif
     }
 
 #endif
@@ -93,6 +119,10 @@ namespace dmProfilerRemotery
         g_Realloc = settings->realloc;
         settings->malloc = ScopedMalloc;
         settings->realloc = ScopedRealloc;
+#if defined(DM_MEMPROFILE_PORTABLE)
+        g_Free = settings->free;
+        settings->free = ScopedFree;
+#endif
 #endif
         rmtError result = rmt_CreateGlobalInstance(&g_Remotery);
         if (result != RMT_ERROR_NONE)

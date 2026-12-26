@@ -24,10 +24,14 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include "../dlib/memprofile.h"
+#if defined(DM_PLATFORM_MACOS)
+    #include <malloc/malloc.h>
+#endif
 #include "../dlib/profile/profile.h"
 #if defined(DM_MEMORY_SCOPES)
     #include <dlib/buffer.h>
     #include <dlib/hash.h>
+    #include <dlib/memory.h>
     #include <dlib/thread.h>
 #endif
 
@@ -58,27 +62,27 @@ TEST(dmMemProfile, NestedScopes)
     void* c;
     {
         DM_MEMORY_SCOPE("Graphics");
-        a = malloc(64);
+        a = dmMemory::Malloc(64);
         g_dont_optimize = a;
         {
             DM_MEMORY_SCOPE("Textures");
-            b = calloc(32, 8);
+            b = dmMemory::Malloc(256);
             g_dont_optimize = b;
-            a = realloc(a, 1024);
+            a = dmMemory::Realloc(a, 1024);
             g_dont_optimize = a;
         }
-        c = malloc(128);
+        c = dmMemory::Malloc(128);
         g_dont_optimize = c;
     }
-    void* d = malloc(48);
+    void* d = dmMemory::Malloc(48);
     g_dont_optimize = d;
     GetScopeStats(live);
     uint64_t live_bytes[MAX_SCOPES];
     uint32_t live_count = GetScopeLiveBytes(live_bytes);
-    free(a);
-    free(b);
-    free(c);
-    free(d);
+    dmMemory::Free(a);
+    dmMemory::Free(b);
+    dmMemory::Free(c);
+    dmMemory::Free(d);
     GetScopeStats(after);
 
     ASSERT_EQ(count, live_count);
@@ -96,6 +100,35 @@ TEST(dmMemProfile, NestedScopes)
     }
 }
 
+// A C++ array and a Defold aligned block must each be charged once, even without libc interposition.
+TEST(dmMemProfile, NativeAllocationOwnership)
+{
+    using namespace dmMemProfile;
+    const HScope owner = RegisterScopePath("Assets/Upload");
+    ScopeStats stats[MAX_SCOPES];
+    GetScopeStats(stats);
+    const ScopeStats before = stats[owner];
+    uint8_t* array;
+    void* aligned;
+    {
+        DM_MEMORY_SCOPE("Assets/Upload");
+        array = new uint8_t[128];
+        g_dont_optimize = array;
+        ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&aligned, 32, 256));
+    }
+
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount + 2, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_TotalCount + 2, stats[owner].m_TotalCount);
+    EXPECT_GE(stats[owner].m_LiveBytes, before.m_LiveBytes + 384);
+    delete[] array;
+    dmMemory::AlignedFree(aligned);
+    GetScopeStats(stats);
+    EXPECT_EQ(before.m_LiveCount, stats[owner].m_LiveCount);
+    EXPECT_EQ(before.m_LiveBytes, stats[owner].m_LiveBytes);
+}
+
+#if defined(DM_MEMPROFILE_INTERPOSE) || defined(__EMSCRIPTEN__)
 // Box2D v3 uses aligned_alloc on desktop. Count each allocation once and retain its owner through free.
 TEST(dmMemProfile, AlignedAllocationOwnership)
 {
@@ -121,6 +154,7 @@ TEST(dmMemProfile, AlignedAllocationOwnership)
     EXPECT_EQ(before.m_LiveCount, stats[owner].m_LiveCount);
     EXPECT_EQ(before.m_LiveBytes, stats[owner].m_LiveBytes);
 }
+#endif
 
 // Direct callers must get the Buffer scope without an engine startup wrapper.
 TEST(dmMemProfile, BufferContextOwnership)
@@ -375,13 +409,13 @@ TEST(dmMemProfile, ScopeTableGrowth)
         DM_MEMORY_SCOPE("Read");
         for (uint32_t i = 0; i < count; ++i)
         {
-            blocks[i] = malloc(16);
+            blocks[i] = dmMemory::Malloc(16);
         }
     }
     GetScopeStats(live);
     for (uint32_t i = 0; i < count; ++i)
     {
-        free(blocks[i]);
+        dmMemory::Free(blocks[i]);
     }
 
     GetScopeStats(after);
@@ -389,6 +423,29 @@ TEST(dmMemProfile, ScopeTableGrowth)
     ASSERT_EQ(count, live[read_scope].m_LiveCount - before[read_scope].m_LiveCount);
     ASSERT_EQ(count, live[read_scope].m_TotalCount - before[read_scope].m_TotalCount);
     ASSERT_EQ(before[read_scope].m_LiveBytes, after[read_scope].m_LiveBytes);
+}
+
+// The aggregate statistics must include separate scopes and retain cumulative totals after release.
+TEST(dmMemProfile, TotalsAcrossScopes)
+{
+    using namespace dmMemProfile;
+    Heap first = {};
+    Heap second = {};
+    first.m_Scope = RegisterScope(0, "FirstHeap");
+    second.m_Scope = RegisterScope(0, "SecondHeap");
+    Stats before, live, after;
+    GetStats(&before);
+    RecordHeapResize(&first, 0, 64);
+    RecordHeapResize(&second, 0, 128);
+    RecordHeapResize(&first, 64, 32);
+    GetStats(&live);
+    ReleaseHeap(&first);
+    ReleaseHeap(&second);
+    GetStats(&after);
+    ASSERT_EQ(160, live.m_TotalActive - before.m_TotalActive);
+    ASSERT_EQ(before.m_TotalActive, after.m_TotalActive);
+    ASSERT_EQ(224, after.m_TotalAllocated - before.m_TotalAllocated);
+    ASSERT_EQ(3, after.m_AllocationCount - before.m_AllocationCount);
 }
 
 #if defined(DM_HAS_THREADS)
@@ -453,7 +510,7 @@ TEST(dmMemProfile, ConcurrentScopeRegistration)
 static void FreeOnWorker(void* data)
 {
     DM_MEMORY_SCOPE("Sound");
-    free(data);
+    dmMemory::Free(data);
 }
 
 // A worker releasing a block must debit the allocating thread's original tag.
@@ -467,7 +524,7 @@ TEST(dmMemProfile, CrossThreadFree)
     void* ptr;
     {
         DM_MEMORY_SCOPE("Preload");
-        ptr = malloc(512);
+        ptr = dmMemory::Malloc(512);
     }
     GetScopeStats(live);
     dmThread::Thread worker = dmThread::New(FreeOnWorker, 65536, ptr, "scope_free");
@@ -491,7 +548,7 @@ static void ResizeOnWorker(void* data)
     ResizeWorker* worker = (ResizeWorker*)data;
     for (uint32_t i = 0; i < RESIZE_COUNT; ++i)
     {
-        worker->m_Block = realloc(worker->m_Block, i % 2 ? 64 : 1024);
+        worker->m_Block = dmMemory::Realloc(worker->m_Block, i % 2 ? 64 : 1024);
     }
 
     dmAtomicStoreRelease32(&worker->m_Done, 1);
@@ -508,7 +565,7 @@ TEST(dmMemProfile, SampleDuringRealloc)
     ResizeWorker worker = {};
     {
         DM_MEMORY_SCOPE("Recreate");
-        worker.m_Block = malloc(64);
+        worker.m_Block = dmMemory::Malloc(64);
     }
 
     dmThread::Thread thread = dmThread::New(ResizeOnWorker, 65536, &worker, "scope_resize");
@@ -522,7 +579,7 @@ TEST(dmMemProfile, SampleDuringRealloc)
     } while (!dmAtomicLoadAcquire32(&worker.m_Done));
 
     dmThread::Join(thread);
-    free(worker.m_Block);
+    dmMemory::Free(worker.m_Block);
     GetScopeStats(sample);
     ASSERT_TRUE(valid);
     ASSERT_EQ(RESIZE_COUNT + 1, sample[scope].m_TotalCount - before[scope].m_TotalCount);
@@ -549,14 +606,14 @@ static void AllocateOnWorker(void* data)
         DM_MEMORY_SCOPE("PostCreate");
         for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
         {
-            worker->m_Blocks[i] = malloc(32);
+            worker->m_Blocks[i] = dmMemory::Malloc(32);
         }
     }
 
     DM_MEMORY_SCOPE("Destroy");
     for (uint32_t i = 0; i < NATIVE_BLOCKS; ++i)
     {
-        worker->m_Blocks[i] = realloc(worker->m_Blocks[i], 1024);
+        worker->m_Blocks[i] = dmMemory::Realloc(worker->m_Blocks[i], 1024);
     }
 }
 
@@ -589,7 +646,7 @@ TEST(dmMemProfile, ConcurrentNativeAllocations)
     GetScopeStats(live);
     for (uint32_t i = 0; i < blocks; ++i)
     {
-        free(pointers[i]);
+        dmMemory::Free(pointers[i]);
     }
 
     delete[] pointers;
@@ -628,29 +685,6 @@ static void GrowHeapOnWorker(void* data)
         RecordHeapResize(&worker->m_Heap, 0, HEAP_BLOCK_SIZE);
         RecordHeapResize(&worker->m_Heap, HEAP_BLOCK_SIZE, HEAP_BLOCK_SIZE * 2);
     }
-}
-
-// The aggregate statistics must include separate scopes and retain cumulative totals after release.
-TEST(dmMemProfile, TotalsAcrossScopes)
-{
-    using namespace dmMemProfile;
-    Heap first = {};
-    Heap second = {};
-    first.m_Scope = RegisterScope(0, "FirstHeap");
-    second.m_Scope = RegisterScope(0, "SecondHeap");
-    Stats before, live, after;
-    GetStats(&before);
-    RecordHeapResize(&first, 0, 64);
-    RecordHeapResize(&second, 0, 128);
-    RecordHeapResize(&first, 64, 32);
-    GetStats(&live);
-    ReleaseHeap(&first);
-    ReleaseHeap(&second);
-    GetStats(&after);
-    ASSERT_EQ(160, live.m_TotalActive - before.m_TotalActive);
-    ASSERT_EQ(before.m_TotalActive, after.m_TotalActive);
-    ASSERT_EQ(224, after.m_TotalAllocated - before.m_TotalAllocated);
-    ASSERT_EQ(3, after.m_AllocationCount - before.m_AllocationCount);
 }
 
 // Concurrent heaps sharing a category must preserve 64-bit totals and the peak after release.
@@ -699,24 +733,34 @@ TEST(dmMemProfile, ConcurrentHeaps)
 
 #endif
 
+// Desktop hooks charge the usable size, which can vary with allocator bin reuse.
+// Linked hooks see the requested size, including a four-byte new int[1] on web.
+static int32_t ExpectedBytes(void* ptr, size_t requested)
+{
+#if defined(DM_PLATFORM_LINUX)
+    return (int32_t)malloc_usable_size(ptr);
+#elif defined(DM_PLATFORM_MACOS)
+    return (int32_t)malloc_size(ptr);
+#else
+    return (int32_t)requested;
+#endif
+}
+
+#if !defined(DM_MEMPROFILE_PORTABLE)
 TEST(dmMemProfile, TestMalloc)
 {
-    // We assume that the memory (actual size) allocated is 1024 <= x <= 1024 + sizeof(size_t)
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
     void* p = malloc(1024);
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, 1024);
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, 1024);
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 1024 + sizeof(size_t));
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     free(p);
@@ -726,29 +770,24 @@ TEST(dmMemProfile, TestMalloc)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 
 TEST(dmMemProfile, TestCalloc)
 {
-    // We assume that the memory (actual size) allocated is 1024 <= x <= 1024 + sizeof(size_t)
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
     void* p = calloc(1024, 1);
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, 1024);
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, 1024);
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 1024 + sizeof(size_t));
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     free(p);
@@ -758,34 +797,30 @@ TEST(dmMemProfile, TestCalloc)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 
 TEST(dmMemProfile, TestRealloc)
 {
-    // We assume that the memory (actual size) allocated is 1024 <= x <= 1024 + sizeof(size_t)
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
     void* p = malloc(1024);
     g_dont_optimize = p;
+    int32_t original_bytes = ExpectedBytes(p, 1024);
     memset(p, 0xcc, 1024);
     p = realloc(p, 1024);
     uint8_t *p8 = (uint8_t*) p;
     for (int i = 0; i < 1024; ++i)
         ASSERT_EQ((uint8_t) 0xcc, p8[i]);
+    int32_t bytes = ExpectedBytes(p, 1024);
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(2, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, 1024);
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 1024 + sizeof(size_t));
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 2*1024);
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 2*(1024 + sizeof(size_t)));
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(original_bytes + bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     free(p);
@@ -795,8 +830,7 @@ TEST(dmMemProfile, TestRealloc)
     {
         ASSERT_EQ(2, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 2*1024);
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 2*(1024 + sizeof(size_t)));
+        ASSERT_EQ(original_bytes + bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 
@@ -805,23 +839,19 @@ TEST(dmMemProfile, TestRealloc)
 #if !defined(__MACH__)
 TEST(dmMemProfile, TestMemAlign)
 {
-    // We assume that the memory (actual size) allocated is 1024 <= x <= 1044
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
 
     void* p = memalign(16, 1024);
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, 1024);
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, 1024);
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 1044);
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1044);
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     free(p);
@@ -831,8 +861,7 @@ TEST(dmMemProfile, TestMemAlign)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1044);
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 #endif
@@ -841,24 +870,20 @@ TEST(dmMemProfile, TestMemAlign)
 #if !defined(ANDROID)
 TEST(dmMemProfile, TestPosixMemAlign)
 {
-    // We assume that the memory (actual size) allocated is 1024 <= x <= 1044
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
 
     void* p;
     posix_memalign(&p, 16, 1024);
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, 1024);
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, 1024);
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 1044);
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 1044);
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     free(p);
@@ -868,32 +893,29 @@ TEST(dmMemProfile, TestPosixMemAlign)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1024);
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 1044);
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 #endif
 
 #endif
 
+#endif
+
 TEST(dmMemProfile, TestNewDelete1)
 {
-    // We assume that the memory (actual size) allocated is sizeof(int) <= x <= 20
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
     int* p = new int;
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, sizeof(int));
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, (int) sizeof(int));
-        ASSERT_LE(stats2.m_TotalActive - stats1.m_TotalActive, 16 + sizeof(size_t));
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, (int) sizeof(int));
-        ASSERT_LE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, 16 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     delete p;
@@ -903,29 +925,24 @@ TEST(dmMemProfile, TestNewDelete1)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, (int) sizeof(int));
-        ASSERT_LE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, 16 + sizeof(size_t));
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 
 TEST(dmMemProfile, TestNewDelete2)
 {
-    // We assume that the memory (actual size) allocated is sizeof(int) <= x <= 12
-    // This is by inspection...
-
     dmMemProfile::Stats stats1, stats2, stats3;
     dmMemProfile::GetStats(&stats1);
     int* p = new int[1];
     g_dont_optimize = p;
+    int32_t bytes = ExpectedBytes(p, sizeof(int));
     dmMemProfile::GetStats(&stats2);
 
     if (g_MemprofileActive)
     {
         ASSERT_EQ(1, stats2.m_AllocationCount - stats1.m_AllocationCount);
-        ASSERT_GE(stats2.m_TotalActive - stats1.m_TotalActive, (int) sizeof(int));
-        ASSERT_LE(12, stats2.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats2.m_TotalAllocated - stats1.m_TotalAllocated, (int) sizeof(int));
-        ASSERT_LE(12, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
+        ASSERT_EQ(bytes, stats2.m_TotalActive - stats1.m_TotalActive);
+        ASSERT_EQ(bytes, stats2.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 
     delete[] p;
@@ -935,8 +952,7 @@ TEST(dmMemProfile, TestNewDelete2)
     {
         ASSERT_EQ(1, stats3.m_AllocationCount - stats1.m_AllocationCount);
         ASSERT_EQ(0, stats3.m_TotalActive - stats1.m_TotalActive);
-        ASSERT_GE(stats3.m_TotalAllocated - stats1.m_TotalAllocated, (int) sizeof(int));
-        ASSERT_LE(12, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
+        ASSERT_EQ(bytes, stats3.m_TotalAllocated - stats1.m_TotalAllocated);
     }
 }
 

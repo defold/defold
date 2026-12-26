@@ -29,6 +29,13 @@
 #if defined(DM_MEMORY_SCOPES)
     #include <dmsdk/dlib/atomic.h>
     #include <dmsdk/dlib/inline.h>
+    #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        #define DM_MEMORY_THREAD_LOCAL
+    #elif defined(_MSC_VER)
+        #define DM_MEMORY_THREAD_LOCAL __declspec(thread)
+    #else
+        #define DM_MEMORY_THREAD_LOCAL __thread
+    #endif
 #endif
 
 namespace dmMemProfile
@@ -37,7 +44,7 @@ namespace dmMemProfile
 
 #if defined(DM_MEMORY_SCOPES)
     extern int32_atomic_t g_ScopesEnabled;
-    extern __thread HScope g_CurrentScope;
+    extern DM_MEMORY_THREAD_LOCAL HScope g_CurrentScope;
 
     DM_FORCE_INLINE bool AreScopesEnabled()
     {

@@ -409,6 +409,31 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
             extender = self.build_extender(Path(directory), 'arm64-macos', '', WITH_ASAN='ON', WITH_MEMORY_SCOPES='ON')
             self.check_debug_manifest(extender, 'arm64-osx', False, False)
 
+    # Every debug SDK, including wasm-web without pthreads, must match the engine's allocator hooks.
+    def test_extender_memory_scopes_across_platforms(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            for target in ('wasm-web', 'wasm_pthread-web', 'arm64-ios', 'arm64_sim-ios', 'armv7-android',
+                           'arm64-android', 'x86_64-android', 'x86_64-win32', 'arm64-macos', 'x86_64-linux'):
+                with self.subTest(target=target):
+                    extender = self.build_extender(Path(directory), target, '')
+                    platform = target.replace('-macos', '-osx')
+                    variants = extender / 'variants'
+                    debug = yaml.safe_load((variants / 'debug.appmanifest').read_text())['platforms']
+                    context = debug[platform]['context']
+                    self.assertIn('DM_MEMORY_SCOPES', context['defines'])
+                    hooks = set()
+                    if target.endswith(('-web', '-android')):
+                        hooks.update(('calloc', 'realloc', 'memalign', 'posix_memalign'))
+                    if target.endswith('-android'):
+                        hooks.update(('malloc', 'free'))
+                    self.assertEqual({'-Wl,--wrap=' + name for name in hooks}, set(context.get('linkFlags', [])))
+                    for variant in ('release', 'headless'):
+                        contents = (variants / (variant + '.appmanifest')).read_text()
+                        self.assertNotIn('DM_MEMORY_SCOPES', contents)
+                        self.assertNotIn('--wrap=', contents)
+
     # Each architecture must retain its screenshot and memory scope settings in either merge order.
     def test_combined_sdk_debug_manifest(self):
         targets = [('x86_64-linux', 'x86_64-linux', False, True),

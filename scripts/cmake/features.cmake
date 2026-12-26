@@ -20,10 +20,21 @@ option(WITH_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(WITH_TSAN "Enable ThreadSanitizer" OFF)
 # Sanitizers that replace the allocator own the hooks while enabled.
 include(CMakeDependentOption)
-cmake_dependent_option(WITH_MEMORY_SCOPES "Build support for opt-in desktop heap profiling" ON
-    "TARGET_PLATFORM MATCHES \"^(arm64|x86_64)-(macos|linux)$\";NOT WITH_ASAN;NOT WITH_HWASAN;NOT WITH_MSAN;NOT WITH_TSAN" OFF)
-if(WITH_MEMORY_SCOPES)
+cmake_dependent_option(WITH_MEMORY_SCOPES "Build support for opt-in memory profiling" ON
+    "NOT WITH_ASAN;NOT WITH_HWASAN;NOT WITH_MSAN;NOT WITH_TSAN" OFF)
+set(DEFOLD_MEMORY_LINK_FLAGS "")
+if(WITH_MEMORY_SCOPES AND TARGET defold_sdk)
     target_compile_definitions(defold_sdk INTERFACE DM_MEMORY_SCOPES)
+    # Keep these on the real profiler and its tests. The null profiler needs no allocator hooks.
+    if(TARGET_PLATFORM MATCHES "-(web|android)$")
+        foreach(_function calloc realloc memalign posix_memalign)
+            list(APPEND DEFOLD_MEMORY_LINK_FLAGS "-Wl,--wrap=${_function}")
+        endforeach()
+        # Web exports malloc and free to JS. Its hooks use Emscripten's builtin allocator.
+        if(TARGET_PLATFORM MATCHES "-android$")
+            list(APPEND DEFOLD_MEMORY_LINK_FLAGS "-Wl,--wrap=malloc" "-Wl,--wrap=free")
+        endif()
+    endif()
 endif()
 option(WITH_OPENAL "Enable OpenAL sound backend" OFF)
 option(WITH_OPENGL "Enable OpenGL graphics backend" OFF)

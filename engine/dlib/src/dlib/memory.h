@@ -16,5 +16,58 @@
 #define DM_MEMORY_H
 
 #include <dmsdk/dlib/memory.h>
+#include "memprofile.h"
+#include <stdlib.h>
+
+namespace dmMemory
+{
+    // Keep libc's allocator and ownership rules, including failed realloc.
+    inline void* RecordAllocation(void* ptr, size_t size)
+    {
+#if defined(DM_MEMPROFILE_PORTABLE)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            return dmMemProfile::g_AllocationHooks->m_Allocate(ptr, size);
+        }
+
+#endif
+        return ptr;
+    }
+
+    inline void RecordFree(void* ptr)
+    {
+#if defined(DM_MEMPROFILE_PORTABLE)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            dmMemProfile::g_AllocationHooks->m_Free(ptr);
+        }
+
+#endif
+    }
+
+    inline void* Malloc(size_t size)
+    {
+        return RecordAllocation(malloc(size), size);
+    }
+
+    inline void* Realloc(void* ptr, size_t size)
+    {
+#if defined(DM_MEMPROFILE_PORTABLE)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            return dmMemProfile::g_AllocationHooks->m_Reallocate(0, 0, ptr, size);
+        }
+
+#endif
+        return realloc(ptr, size);
+    }
+
+    inline void Free(void* ptr)
+    {
+        RecordFree(ptr);
+        free(ptr);
+    }
+
+}
 
 #endif // DM_MEMORY_H

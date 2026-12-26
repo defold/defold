@@ -182,7 +182,7 @@ dlib_add_test(test_profile
   SKIP_RUN)
 
 dlib_add_test(test_poolallocator)
-dlib_add_test(test_memprofile)
+dlib_add_test(test_memprofile RUN_ON_PTHREAD)
 if(WITH_MEMORY_SCOPES)
   target_link_libraries(test_memprofile PRIVATE dlib_memprofile)
   set_target_properties(test_memprofile PROPERTIES SKIP_BUILD_RPATH FALSE)

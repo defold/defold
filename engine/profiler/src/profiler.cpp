@@ -219,8 +219,11 @@ void InitializeMemoryProfiler(bool enabled)
     g_TrackDetailedMemory = enabled;
     dmGraphics::SetMemoryTrackingEnabled(enabled && dLib::IsDebugMode());
 #if defined(DM_MEMORY_SCOPES)
+#if defined(DM_MEMPROFILE_INTERPOSE)
     const char* trace = getenv("DMMEMPROFILE_TRACE");
-    if (enabled || (trace && trace[0] && trace[0] != '0'))
+    enabled = enabled || (trace && trace[0] && trace[0] != '0');
+#endif
+    if (enabled)
     {
         dmMemProfile::InitializeEmbedded();
         // The overlay callback can first run after the first frame's scope snapshot.

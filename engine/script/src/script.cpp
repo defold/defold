@@ -123,6 +123,10 @@ namespace dmScript
     static void* LuaHeapAlloc(void* data, void* ptr, size_t old_size, size_t new_size)
     {
         Context* context = (Context*)data;
+#if defined(DM_MEMPROFILE_WRAP)
+        // LuaJIT can delegate to libc. Only the VM knows the requested byte count.
+        dmMemProfile::IgnoreAllocations ignore;
+#endif
         void* result = context->m_LuaAllocator(context->m_LuaAllocatorData, ptr, old_size, new_size);
         // Failed growth leaves the original allocation intact. Free returns null.
         if (result || new_size == 0)
@@ -160,7 +164,15 @@ namespace dmScript
         context->m_ConfigFile = params.m_ConfigFile;
         context->m_ResourceFactory = params.m_Factory;
         context->m_GraphicsContext = params.m_GraphicsContext;
+#if defined(DM_MEMORY_SCOPES) && defined(DM_MEMPROFILE_WRAP)
+        {
+            // TrackLuaHeap accounts for the complete initial state.
+            dmMemProfile::IgnoreAllocations ignore;
+            context->m_LuaState = lua_open();
+        }
+#else
         context->m_LuaState = lua_open();
+#endif
 #if defined(DM_SANITIZE_THREAD) && defined(__linux__) && !defined(ANDROID) && defined(__aarch64__)
         // Linux arm64 TSan reserves large shadow-memory ranges. This can make
         // LuaJIT's mmap probe fail to reserve a valid Lua state range, so retry

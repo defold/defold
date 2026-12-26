@@ -19,7 +19,7 @@
 #include <new>
 #include <algorithm>
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memory.h>
 #include <dlib/dlib.h>
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
@@ -995,13 +995,13 @@ namespace dmGui
     {
         DM_MEMORY_SCOPE("Gui");
         DM_MEMORY_SCOPE("DynamicTexture");
-        void* data = malloc(buffer_size);
+        void* data = dmMemory::Malloc(buffer_size);
 
         if (flip)
         {
             if (!CopyImageBufferFlipped(width, height, (uint8_t*)buffer, buffer_size, type, (uint8_t*) data))
             {
-                free(data);
+                dmMemory::Free(data);
                 return 0;
             }
         }
@@ -1061,7 +1061,7 @@ namespace dmGui
         }
 
         HTextureSource res = scene->m_NewTextureResourceCallback(scene, path, width, height, type, compression_type, data, buffer_size);
-        free(flipped_data);
+        dmMemory::Free(flipped_data);
 
         if (!res)
         {
@@ -1123,7 +1123,7 @@ namespace dmGui
         }
 
         scene->m_SetTextureResourceCallback(scene, texture_hash, width, height, type, compression_type, data, buffer_size);
-        free(flipped_data);
+        dmMemory::Free(flipped_data);
 
         t->m_OriginalWidth  = width;
         t->m_OriginalHeight = height;

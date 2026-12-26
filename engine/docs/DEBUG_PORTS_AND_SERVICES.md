@@ -339,7 +339,8 @@ responses are described in `/openapi.json`.
 
 ### /profiler/memory
 
-The macOS and Linux debug engines support heap profiling. It is off by default.
+Debug engines on all targets support memory scopes, including single-threaded web builds.
+Tracking is off by default.
 Enable **Profiler → Detailed Memory** in `game.project` and restart the game.
 
 ```ini
@@ -362,9 +363,19 @@ zero heap counters. Check `graphics.enabled` separately.
 Each row has a
 `name`, current `live_bytes` and `live_count`, high-water mark `peak_bytes`,
 and cumulative `total_bytes` and `total_count` since profiler initialization.
-Native bytes use the allocator's usable block size. Threads update the counters
-as they allocate and free memory. A request samples each field independently,
-so values can reflect slightly different instants. Peaks can occur at different times.
+The counters change when memory is allocated, resized or released.
+A request samples each field independently, so values can reflect slightly
+different instants. Peaks can occur at different times.
+
+| Target | Native allocations captured | Bytes per allocation |
+| --- | --- | --- |
+| macOS and Linux | Intercepted libc and C++ allocations | Allocator's usable size |
+| Android and both web builds | C and C++ calls routed through the linked allocator hooks | Requested size |
+| Windows, iOS and other targets | C++ `new` and `new[]`, Defold's aligned allocator and instrumented C allocators | Requested size |
+
+All three paths track the Lua heap separately. A third-party library's direct
+calls to libc can bypass tracking on targets without libc hooks. These bytes
+do not appear in `Unscoped`.
 
 Rows follow registration order with the root `Debug` branch last.
 Nested scopes have slash-separated paths.

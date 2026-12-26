@@ -367,8 +367,12 @@ if(TARGET_PLATFORM MATCHES "^(x86_64-linux|arm64-linux|x86_64-win32|x86_64-macos
   endif()
 endif()
 
-if(WITH_MEMORY_SCOPES AND NOT TARGET dlib_memprofile)
-  message(FATAL_ERROR "WITH_MEMORY_SCOPES requires the macOS or Linux desktop memory profiler")
+if(WITH_MEMORY_SCOPES AND BUILD_TESTS AND NOT TARGET dlib_memprofile)
+  # Targets without a preloadable library use the same hooks as profilerext.
+  defold_add_library(dlib_memprofile STATIC "${DLIB_CORE_DIR}/memprofile.cpp")
+  target_include_directories(dlib_memprofile PRIVATE "${DLIB_SRC_DIR}")
+  target_compile_definitions(dlib_memprofile PRIVATE DM_LIBMEMPROFILE DM_EMBEDDED_MEMPROFILE)
+  target_link_options(dlib_memprofile INTERFACE ${DEFOLD_MEMORY_LINK_FLAGS})
 endif()
 
 set(DLIB_INSTALL_TARGETS
@@ -378,7 +382,7 @@ set(DLIB_INSTALL_TARGETS
 if(TARGET dlib_shared)
   list(APPEND DLIB_INSTALL_TARGETS dlib_shared)
 endif()
-if(TARGET dlib_memprofile)
+if(TARGET dlib_memprofile AND TARGET_PLATFORM MATCHES "-(linux|macos)$")
   list(APPEND DLIB_INSTALL_TARGETS dlib_memprofile)
 endif()
 
