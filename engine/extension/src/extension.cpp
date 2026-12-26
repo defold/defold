@@ -655,7 +655,7 @@ namespace dmExtension
 
     static bool GetLegacyEvent(dmhash_t event_id, const void* data, uint32_t data_size, Event* out_event)
     {
-        if (event_id == dmEngine::EVENT_STATE && data && data_size == sizeof(dmEngine::StateEvent))
+        if (event_id == dmEngine::EVENT_STATE && data && data_size >= sizeof(dmEngine::StateEvent))
         {
             switch (((const dmEngine::StateEvent*)data)->m_State)
             {

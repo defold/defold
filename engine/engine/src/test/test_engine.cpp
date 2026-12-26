@@ -154,7 +154,7 @@ static void EngineEvent(dmExtension::Params* params, dmhash_t event_id, const vo
     }
     if (event_id == dmEngine::EVENT_STATE)
     {
-        bool valid = data && data_size == sizeof(dmEngine::StateEvent);
+        bool valid = data && data_size >= sizeof(dmEngine::StateEvent);
         g_EngineEvents.m_PayloadValid &= valid;
         if (!valid)
         {

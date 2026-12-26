@@ -202,7 +202,7 @@ static void TypeEvent(dmExtension::Params* params, dmhash_t event_id, const void
     g_EventTest.m_LastId = event_id;
     g_EventTest.m_LastData = data;
     g_EventTest.m_LastDataSize = data_size;
-    if (event_id == dmEngine::EVENT_STATE && data && data_size == sizeof(dmEngine::StateEvent))
+    if (event_id == dmEngine::EVENT_STATE && data && data_size >= sizeof(dmEngine::StateEvent))
     {
         const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
         g_EventTest.m_State = event->m_State;
@@ -716,6 +716,27 @@ TEST(dmExtension, BuiltinEventHashes)
     FinalizeEventTest(&context);
 }
 
+// Appending fields must keep the original state readable by both SDK callbacks and the legacy adapter.
+TEST(dmExtension, ExtendedStateEvent)
+{
+    EventTestContext context;
+    InitializeEventTest(&context);
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&context.m_AppParams));
+    struct
+    {
+        dmEngine::StateEvent m_Event;
+        uint32_t             m_Extra;
+    } extended = {};
+    extended.m_Event.m_State = dmEngine::STATE_DELETE_BEGIN;
+    int legacy_count = g_TestEventCount;
+    dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &extended, sizeof(extended));
+    EXPECT_EQ(1u, g_EventTest.m_DeleteCount);
+    EXPECT_EQ(1, g_TypeCDeleteCount);
+    EXPECT_EQ(legacy_count + 1, g_TestEventCount);
+    EXPECT_EQ((int)EXTENSION_EVENT_ID_ENGINE_DELETE, g_TestLastEvent);
+    FinalizeEventTest(&context);
+}
+
 // Unknown states and payloads without a complete state never become deprecated lifecycle notifications.
 TEST(dmExtension, StateEventLegacyValidation)
 {
@@ -727,8 +748,8 @@ TEST(dmExtension, StateEventLegacyValidation)
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &event, sizeof(event));
     event.m_State = (dmEngine::State)0;
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &event, sizeof(event));
-    uint8_t short_payload = 0;
-    dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &short_payload, sizeof(short_payload));
+    event.m_State = dmEngine::STATE_INITIALIZED;
+    dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, &event, sizeof(event) - 1);
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_STATE, 0, 0);
     EXPECT_EQ(4u, g_EventTest.m_Count);
     EXPECT_EQ(4, g_TypeCEventCount);

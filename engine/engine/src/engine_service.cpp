@@ -1126,7 +1126,7 @@ namespace dmEngineService
 
     static void OnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
     {
-        if (id != dmEngine::EVENT_STATE || !data || size != sizeof(dmEngine::StateEvent))
+        if (id != dmEngine::EVENT_STATE || !data || size < sizeof(dmEngine::StateEvent))
         {
             return;
         }

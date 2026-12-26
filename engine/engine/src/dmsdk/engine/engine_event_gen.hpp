@@ -131,7 +131,8 @@ namespace dmEngine
     typedef EngineInputActionsEvent InputActionsEvent;
 
     /*# engine state event payload
-     * Payload for EVENT_STATE with data_size equal to sizeof(StateEvent).
+     * Payload for EVENT_STATE. Check data_size >= sizeof(StateEvent)
+     * before reading the event. Future versions may append fields.
      * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
      * @struct
      * @name StateEvent
@@ -226,7 +227,8 @@ namespace dmEngine
  */
 
 /*# engine state event payload
- * Payload for ENGINE_STATE_EVENT with data_size equal to sizeof(EngineStateEvent).
+ * Payload for ENGINE_STATE_EVENT. Check data_size >= sizeof(EngineStateEvent)
+ * before reading the event. Future versions may append fields.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineStateEvent

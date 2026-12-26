@@ -115,7 +115,8 @@ typedef struct EngineInputActionsEvent
 } EngineInputActionsEvent;
 
 /*# engine state event payload
- * Payload for ENGINE_STATE_EVENT with data_size equal to sizeof(EngineStateEvent).
+ * Payload for ENGINE_STATE_EVENT. Check data_size >= sizeof(EngineStateEvent)
+ * before reading the event. Future versions may append fields.
  * Obtain the source engine from the extension context registry using ENGINE_CONTEXT_NAME.
  * @struct
  * @name EngineStateEvent
