@@ -481,7 +481,7 @@ class ProfiledComponentTest : public ComponentTest
     static dmGameObject::UpdateResult CaptureComponentScope(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult&)
     {
         ProfiledComponentTest* test = (ProfiledComponentTest*)params.m_Context;
-        test->m_Observed[test->m_UpdateCount++] = dmMemProfile::g_CurrentScope;
+        test->m_Observed[test->m_UpdateCount++] = MemoryScopeGetCurrent();
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
@@ -499,7 +499,7 @@ TEST_F(ProfiledComponentTest, UpdateMemoryScopes)
     DM_MEMORY_SCOPE("Caller");
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_EQ(3U, m_UpdateCount);
-    ASSERT_STREQ("Caller", dmMemProfile::GetScopeName(dmMemProfile::g_CurrentScope));
+    ASSERT_STREQ("Caller", dmMemProfile::GetScopeName(MemoryScopeGetCurrent()));
     ASSERT_STREQ("Component/c", dmMemProfile::GetScopeName(m_Observed[0]));
     ASSERT_STREQ("Component/b", dmMemProfile::GetScopeName(m_Observed[1]));
     ASSERT_STREQ("Component/a", dmMemProfile::GetScopeName(m_Observed[2]));

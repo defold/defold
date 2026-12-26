@@ -304,7 +304,7 @@ static dmExtension::Result TypeUpdate(dmExtension::Params* params)
     }
 
 #if defined(DM_MEMORY_SCOPES)
-    g_TypeTest.m_UpdateScope = dmMemProfile::g_CurrentScope;
+    g_TypeTest.m_UpdateScope = MemoryScopeGetCurrent();
 #endif
     ++g_TypeTest.m_Update;
     g_TypeTest.m_OrderValid &= g_TypeTest.m_EngineLive;
@@ -571,7 +571,7 @@ TEST(dmExtension, UpdateMemoryScope)
     {
         DM_MEMORY_SCOPE("Caller");
         EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
-        EXPECT_STREQ("Caller", dmMemProfile::GetScopeName(dmMemProfile::g_CurrentScope));
+        EXPECT_STREQ("Caller", dmMemProfile::GetScopeName(MemoryScopeGetCurrent()));
     }
     g_DispatchDuringUpdate = false;
     dmMemProfile::Finalize();
