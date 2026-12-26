@@ -135,6 +135,9 @@ DM_REGISTER_GRAPHICS_ADAPTER(GraphicsAdapterWebGPU, &g_webgpu_adapter, WebGPUIsS
 
 static WGPUSampler WebGPUGetOrCreateSampler(WebGPUContext* context, TextureFilter minfilter, TextureFilter magfilter, TextureWrap uwrap, TextureWrap vwrap, TextureWrap wwrap, float max_anisotropy)
 {
+    if (!(max_anisotropy >= 1.0f))
+        max_anisotropy = 1.0f;
+
     HashState64 sampler_hash_state;
     dmHashInit64(&sampler_hash_state, false);
     dmHashUpdateBuffer64(&sampler_hash_state, &minfilter, sizeof(minfilter));
