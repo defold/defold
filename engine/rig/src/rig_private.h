@@ -192,7 +192,9 @@ namespace dmRig
         uint8_t                       m_RequiresUpdate : 1;
         /// Recompose held poses after removing a layer, even when no animation is playing
         uint8_t                       m_LayerPoseDirty : 1;
-        uint8_t : 3;
+        /// Until the first update, the pose holds the skeleton's own world transforms
+        uint8_t                       m_PoseUpdated : 1;
+        uint8_t : 2;
     };
 
     /*

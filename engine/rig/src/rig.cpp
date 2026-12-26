@@ -40,7 +40,7 @@ namespace dmRig
 
     static void DoAnimate(HRigContext context, RigInstance* instance, float dt);
     static bool DoPostUpdate(RigInstance* instance);
-    static void UpdatePoseTransforms(const dmRigDDF::Skeleton* skeleton, dmArray<BonePose>& pose);
+    static void UpdatePoseTransforms(RigInstance* instance);
 
     struct RigContext
     {
@@ -431,7 +431,7 @@ namespace dmRig
         if (!instance->m_BasePose.Empty())
         {
             memcpy(instance->m_Pose.Begin(), instance->m_BasePose.Begin(), instance->m_Pose.Size() * sizeof(BonePose));
-            UpdatePoseTransforms(instance->m_Skeleton, instance->m_Pose);
+            UpdatePoseTransforms(instance);
         }
         ClearLayers(instance);
         instance->m_HasPoseMatrixCacheAnimatedPose = 0;
@@ -991,8 +991,11 @@ namespace dmRig
         }
     }
 
-    static void UpdatePoseTransforms(const dmRigDDF::Skeleton* skeleton, dmArray<BonePose>& pose)
+    static void UpdatePoseTransforms(RigInstance* instance)
     {
+        const dmRigDDF::Skeleton* skeleton = instance->m_Skeleton;
+        dmArray<BonePose>& pose = instance->m_Pose;
+        instance->m_PoseUpdated = 1;
         uint32_t bone_count = pose.Size();
         for (uint32_t bi = 0; bi < bone_count; ++bi)
         {
@@ -1015,12 +1018,22 @@ namespace dmRig
         }
     }
 
-    static void PoseToMatrix(const dmArray<BonePose>& pose, Matrix4* out_matrices)
+    static void PoseToMatrix(const RigInstance* instance, Matrix4* out_matrices)
     {
+        const dmArray<BonePose>& pose = instance->m_Pose;
         uint32_t bone_count = pose.Size();
         for (uint32_t bi = 0; bi < bone_count; ++bi)
         {
-            out_matrices[bi] = dmTransform::ToMatrix4(pose[bi].m_World);
+            const BonePose& bp = pose[bi];
+            if (instance->m_PoseUpdated && bp.m_ParentIndex != INVALID_BONE_INDEX)
+            {
+                // Compose as matrices: a rotated child of a non-uniformly scaled parent is sheared, which a Transform cannot hold.
+                out_matrices[bi] = out_matrices[bp.m_ParentIndex] * dmTransform::ToMatrix4(bp.m_Local);
+            }
+            else
+            {
+                out_matrices[bi] = dmTransform::ToMatrix4(bp.m_World);
+            }
         }
     }
 
@@ -1036,7 +1049,7 @@ namespace dmRig
         uint32_t cache_entry_offset = cache->m_CacheEntryOffsets[instance->m_PoseMatrixCacheIndex];
 
         Matrix4* pose_matrix_write_ptr = cache->m_PoseMatrices.Begin() + cache_entry_offset;
-        PoseToMatrix(instance->m_Pose, pose_matrix_write_ptr);
+        PoseToMatrix(instance, pose_matrix_write_ptr);
 
         // Premultiply pose matrices with the bind pose inverse so they
         // can be directly be used to transform each vertex.
@@ -1169,7 +1182,7 @@ namespace dmRig
             // Held poses still need publishing to the skinning cache each frame.
             if (instance->m_Skeleton && instance->m_PoseMatrixCacheIndex != INVALID_POSE_MATRIX_CACHE_ENTRY)
             {
-                UpdatePoseTransforms(instance->m_Skeleton, instance->m_Pose);
+                UpdatePoseTransforms(instance);
                 CommitPoseMatrixToCache(context, instance);
             }
             return;
@@ -1220,7 +1233,7 @@ namespace dmRig
                 }
             }
         }
-        UpdatePoseTransforms(skeleton, pose);
+        UpdatePoseTransforms(instance);
         CommitPoseMatrixToCache(context, instance);
         instance->m_HasPoseMatrixCacheAnimatedPose = skeleton && instance->m_PoseMatrixCacheIndex != INVALID_POSE_MATRIX_CACHE_ENTRY;
     }
@@ -1330,6 +1343,25 @@ namespace dmRig
     dmArray<BonePose>* GetPose(HRigInstance instance)
     {
         return &instance->m_Pose;
+    }
+
+    Matrix4 GetBoneMatrix(HRigInstance instance, uint32_t bone_index)
+    {
+        const dmArray<BonePose>& pose = instance->m_Pose;
+        const BonePose* bp = &pose[bone_index];
+        // The skeleton's world transforms may include nodes that are missing from the bones' local transforms.
+        if (!instance->m_PoseUpdated)
+        {
+            return dmTransform::ToMatrix4(bp->m_World);
+        }
+
+        Matrix4 matrix = Matrix4::identity();
+        while (bp->m_ParentIndex != INVALID_BONE_INDEX)
+        {
+            matrix = dmTransform::ToMatrix4(bp->m_Local) * matrix;
+            bp = &pose[bp->m_ParentIndex];
+        }
+        return dmTransform::ToMatrix4(bp->m_World) * matrix;
     }
 
 
@@ -1900,7 +1932,7 @@ namespace dmRig
             if (bone_count)
             {
                 pose_matrices.EnsureSize(bone_count);
-                PoseToMatrix(instance->m_Pose, pose_matrices.Begin());
+                PoseToMatrix(instance, pose_matrices.Begin());
 
                 // Premultiply pose matrices with the bind pose inverse so they
                 // can be directly be used to transform each vertex.
@@ -1960,7 +1992,7 @@ namespace dmRig
         if (bone_count)
         {
             pose_matrices.EnsureSize(bone_count);
-            PoseToMatrix(instance->m_Pose, pose_matrices.Begin());
+            PoseToMatrix(instance, pose_matrices.Begin());
 
             // Premultiply pose matrices with the bind pose inverse so they
             // can be directly be used to transform each vertex.

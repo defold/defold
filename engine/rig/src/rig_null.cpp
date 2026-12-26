@@ -113,6 +113,11 @@ namespace dmRig
         return 0;
     }
 
+    dmVMath::Matrix4 GetBoneMatrix(HRigInstance instance, uint32_t bone_index)
+    {
+        return dmVMath::Matrix4::identity();
+    }
+
 
     float GetCursor(HRigInstance instance, bool normalized)
     {
