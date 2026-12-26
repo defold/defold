@@ -69,6 +69,12 @@ namespace dmScript
 
     #define SCRIPT_TYPE_NAME_HASH "hash"
 
+    static uint32_t NextHashCapacity(uint32_t capacity)
+    {
+        // Keep small pools compact, then amortize the cost of copying slots and rehashing entries.
+        return capacity + dmMath::Max(256u, capacity / 4);
+    }
+
     static int AcquireHashWeakSlot(HContext context)
     {
         dmIndexPool32& slots = context->m_HashWeakSlots;
@@ -80,7 +86,7 @@ namespace dmScript
                 return 0;
             }
 
-            slots.SetCapacity(dmMath::Min(capacity + 256, (uint32_t) INT_MAX));
+            slots.SetCapacity(dmMath::Min(NextHashCapacity(capacity), (uint32_t)INT_MAX));
         }
 
         return (int) slots.Pop() + 1;
@@ -238,7 +244,7 @@ namespace dmScript
         lua_rawseti(L, weak_table, weak_slot);
         if (instances.Full())
         {
-            instances.SetCapacity(instances.Size(), instances.Capacity() + 256);
+            instances.SetCapacity(instances.Size(), NextHashCapacity(instances.Capacity()));
         }
 
         HashReference reference = { strong_ref, weak_slot };
