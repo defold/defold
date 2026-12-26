@@ -214,8 +214,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
-        DM_MEMORY_SCOPE("Platform");
-        DM_MEMORY_SCOPE("Window");
+        DM_MEMORY_SCOPE("Platform/Window");
         if (g_Window == 0)
         {
             dmWindow* wnd = new dmWindow;
@@ -238,8 +237,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
-        DM_MEMORY_SCOPE("Platform");
-        DM_MEMORY_SCOPE("Window");
+        DM_MEMORY_SCOPE("Platform/Window");
         if (window->m_WindowOpened)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;

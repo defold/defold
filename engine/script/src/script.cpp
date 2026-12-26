@@ -152,8 +152,7 @@ namespace dmScript
 
     HContext NewContext(const ContextParams& params)
     {
-        DM_MEMORY_SCOPE("Script");
-        DM_MEMORY_SCOPE("Context");
+        DM_MEMORY_SCOPE("Script/Context");
         Context* context = new Context();
         context->m_Modules.SetCapacity(127, 256);
         context->m_PathToModule.SetCapacity(127, 256);
@@ -303,8 +302,7 @@ namespace dmScript
 
         lua_getglobal(L, "math");
         if (!lua_isnil(L, -1)) {
-            DM_MEMORY_SCOPE("Script");
-            DM_MEMORY_SCOPE("Context");
+            DM_MEMORY_SCOPE("Script/Context");
             uint32_t *seed = (uint32_t*) malloc(sizeof(uint32_t));
             *seed = 0;
             lua_pushlightuserdata(L, seed);

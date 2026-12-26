@@ -269,8 +269,7 @@ namespace dmRender
                 return FailCapture(frame, RENDER_FRAME_CAPACITY_EXCEEDED);
             }
 
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("Frame");
+            DM_MEMORY_SCOPE("Render/Frame");
             block = (RenderFrameDynamicBlock*)malloc(sizeof(RenderFrameDynamicBlock));
             if (!block)
             {

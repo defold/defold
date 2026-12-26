@@ -72,17 +72,16 @@ public:
 };
 
 #if defined(DM_MEMORY_SCOPES)
-// Buffer creation and growth each nest Render/Buffer under the caller active at allocation.
+// Creation and growth share Render/Buffer and restore their respective callers.
 TEST_F(dmRenderBufferTest, BufferedRenderBufferMemoryCategory)
 {
     dmMemProfile::Initialize();
     dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
     const HMemoryScope creator = MemoryScopeRegister(0, "Creator");
     const HMemoryScope draw = MemoryScopeRegister(0, "Draw");
-    const HMemoryScope creation = MemoryScopeRegister(MemoryScopeRegister(creator, "Render"), "Buffer");
-    const HMemoryScope growth = MemoryScopeRegister(MemoryScopeRegister(draw, "Render"), "Buffer");
+    const HMemoryScope scope = dmMemProfile::RegisterScopePath("Render/Buffer");
     dmMemProfile::GetScopeStats(stats);
-    uint64_t before = stats[creation].m_TotalBytes;
+    const uint64_t before = stats[scope].m_TotalBytes;
     dmRender::HBufferedRenderBuffer buffer;
     {
         DM_MEMORY_SCOPE("Creator");
@@ -90,9 +89,8 @@ TEST_F(dmRenderBufferTest, BufferedRenderBufferMemoryCategory)
         EXPECT_EQ(creator, MemoryScopeGetCurrent());
     }
     dmMemProfile::GetScopeStats(stats);
-    EXPECT_GT(stats[creation].m_TotalBytes, before);
-    const uint64_t created = stats[creation].m_TotalBytes;
-    before = stats[growth].m_TotalBytes;
+    const uint64_t created = stats[scope].m_TotalBytes;
+    EXPECT_GT(created, before);
 
     m_RenderContext->m_MultiBufferingRequired = 1;
     {
@@ -101,8 +99,7 @@ TEST_F(dmRenderBufferTest, BufferedRenderBufferMemoryCategory)
         EXPECT_EQ(draw, MemoryScopeGetCurrent());
     }
     dmMemProfile::GetScopeStats(stats);
-    EXPECT_GT(stats[growth].m_TotalBytes, before);
-    EXPECT_EQ(created, stats[creation].m_TotalBytes);
+    EXPECT_GT(stats[scope].m_TotalBytes, created);
     dmRender::DeleteBufferedRenderBuffer(m_RenderContext, buffer);
     m_RenderContext->m_MultiBufferingRequired = m_MultiBufferingRequired;
     dmMemProfile::Finalize();

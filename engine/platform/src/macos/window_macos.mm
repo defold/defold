@@ -244,8 +244,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
-        DM_MEMORY_SCOPE("Platform");
-        DM_MEMORY_SCOPE("Window");
+        DM_MEMORY_SCOPE("Platform/Window");
         @autoreleasepool
         {
             if (![NSThread isMainThread])
@@ -452,8 +451,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
-        DM_MEMORY_SCOPE("Platform");
-        DM_MEMORY_SCOPE("Window");
+        DM_MEMORY_SCOPE("Platform/Window");
         @autoreleasepool
         {
             if (window->m_Window)
@@ -665,8 +663,7 @@ namespace dmPlatform
             DispatchPendingWindowFocus();
 
             {
-                DM_MEMORY_SCOPE("Platform");
-                DM_MEMORY_SCOPE("Events");
+                DM_MEMORY_SCOPE("Platform/Events");
                 NSEvent* event;
                 while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]))
                 {

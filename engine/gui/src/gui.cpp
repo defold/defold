@@ -993,8 +993,7 @@ namespace dmGui
 
     static void* MakeDynamicTextureData(uint32_t width, uint32_t height, dmImage::Type type, bool flip, const void* buffer, uint32_t buffer_size)
     {
-        DM_MEMORY_SCOPE("Gui");
-        DM_MEMORY_SCOPE("DynamicTexture");
+        DM_MEMORY_SCOPE("Gui/DynamicTexture");
         void* data = dmMemory::Malloc(buffer_size);
 
         if (flip)

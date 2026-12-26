@@ -32,8 +32,7 @@ namespace dmGameSystem
     {
         if (g_VertexAttributeInfoStreams.Size() < stream_count)
         {
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("VertexAttributes");
+            DM_MEMORY_SCOPE("Render/VertexAttributes");
             g_VertexAttributeInfoStreams.SetCapacity(stream_count);
             g_VertexAttributeInfoStreams.SetSize(stream_count);
         }

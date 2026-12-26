@@ -217,8 +217,7 @@ namespace dmResource
     {
         if (items.Full())
         {
-            DM_MEMORY_SCOPE("Resource");
-            DM_MEMORY_SCOPE("Preload");
+            DM_MEMORY_SCOPE("Resource/Preload");
             items.SetCapacity(items.Capacity() ? items.Capacity() * 2 : 16);
         }
 
@@ -795,8 +794,7 @@ namespace dmResource
 
     LoadContext* NewLoadContext(HFactory factory)
     {
-        DM_MEMORY_SCOPE("Resource");
-        DM_MEMORY_SCOPE("Preload");
+        DM_MEMORY_SCOPE("Resource/Preload");
         LoadContext* context = new LoadContext();
         context->m_Factory = factory;
         context->m_Creating = INVALID_LOAD_INDEX;
@@ -989,8 +987,7 @@ namespace dmResource
             uint32_t previous = context->m_Creating;
             context->m_Creating = index;
             {
-                DM_MEMORY_SCOPE("Resource");
-                DM_MEMORY_SCOPE("Create");
+                DM_MEMORY_SCOPE("Resource/Create");
                 DM_PROFILE("ResourceCreate");
                 DM_PROFILE_DYN(path, 0);
                 uint64_t start = LoadProfileTime(&load->m_Profile);
@@ -1061,8 +1058,7 @@ namespace dmResource
         uint32_t previous = context->m_Creating;
         context->m_Creating = index;
         {
-            DM_MEMORY_SCOPE("Resource");
-            DM_MEMORY_SCOPE("PostCreate");
+            DM_MEMORY_SCOPE("Resource/PostCreate");
             DM_PROFILE("ResourcePostCreate");
             DM_PROFILE_DYN(params.m_Filename, 0);
             uint64_t start = LoadProfileTime(&load->m_Profile);

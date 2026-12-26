@@ -191,8 +191,7 @@ namespace dmEngine
 
     static void PopulateContextRegistry(HEngine engine)
     {
-        DM_MEMORY_SCOPE("Engine");
-        DM_MEMORY_SCOPE("ContextRegistry");
+        DM_MEMORY_SCOPE("Engine/ContextRegistry");
         ContextRegistrySet(engine->m_ContextRegistry, CONFIGFILE_CONTEXT_NAME, engine->m_Config);
         ContextRegistrySet(engine->m_ContextRegistry, DATASTORE_CONTEXT_NAME, engine->m_DataStore);
         dmWebServer::HServer webserver = dmEngineService::GetWebServer(engine->m_EngineService);

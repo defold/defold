@@ -837,8 +837,7 @@ namespace dmInput
 
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf)
     {
-        DM_MEMORY_SCOPE("Input");
-        DM_MEMORY_SCOPE("Gamepads");
+        DM_MEMORY_SCOPE("Input/Gamepads");
 
         const uint32_t config_count = ddf->m_Mappings.m_Count + 2;
         if (config_count > context->m_GamepadConfigs.Capacity())
@@ -1562,8 +1561,7 @@ namespace dmInput
         dmArray<InputAction>& actions = data->m_Binding->m_Context->m_InputActions;
         if (actions.Full())
         {
-            DM_MEMORY_SCOPE("Input");
-            DM_MEMORY_SCOPE("Actions");
+            DM_MEMORY_SCOPE("Input/Actions");
             actions.OffsetCapacity(64);
         }
         actions.SetSize(actions.Size() + 1);

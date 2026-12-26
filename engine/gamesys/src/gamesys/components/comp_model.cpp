@@ -1736,8 +1736,7 @@ namespace dmGameSystem
 
         if (!gpu_driven && world->m_InstanceBufferDataLocalSpace.Remaining() < required_instance_buffer_memory)
         {
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("ModelInstances");
+            DM_MEMORY_SCOPE("Render/ModelInstances");
             world->m_InstanceBufferDataLocalSpace.OffsetCapacity(required_instance_buffer_memory - world->m_InstanceBufferDataLocalSpace.Remaining());
         }
 

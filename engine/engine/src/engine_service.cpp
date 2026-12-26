@@ -1133,8 +1133,7 @@ namespace dmEngineService
 
     void InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist)
     {
-        DM_MEMORY_SCOPE("Engine");
-        DM_MEMORY_SCOPE("OpenAPI");
+        DM_MEMORY_SCOPE("Engine/OpenAPI");
         dmWebServer::HandlerParams memory_params = {};
         memory_params.m_Handler = MemoryRequest;
         AddProfilerHandler(engine_service->m_WebServer, "/profiler/memory", &memory_params, MEMORY_OPENAPI, OBSERVATION_FLAGS);

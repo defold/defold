@@ -54,8 +54,7 @@ static void ResizeEffectCache(FontEffectCache* cache, uint32_t height)
 
 FontEffectCache* FontCreateEffectCache(dmGraphics::HContext context)
 {
-    DM_MEMORY_SCOPE("Font");
-    DM_MEMORY_SCOPE("Effects");
+    DM_MEMORY_SCOPE("Font/Effects");
 
     FontEffectCache* cache = new FontEffectCache;
     cache->m_Context = context;
@@ -153,8 +152,7 @@ void FontUploadEffects(FontEffectCache* cache)
         return;
     }
 
-    DM_MEMORY_SCOPE("Font");
-    DM_MEMORY_SCOPE("Effects");
+    DM_MEMORY_SCOPE("Font/Effects");
     dmGraphics::TextureParams params;
     params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
     params.m_Width = FONT_EFFECT_TEXTURE_WIDTH;

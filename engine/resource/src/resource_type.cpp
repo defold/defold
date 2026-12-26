@@ -142,8 +142,7 @@ static const TypeCreatorDesc* GetFirstTypeCreatorDesc()
 // add already registered types
 Result RegisterTypes(HFactory factory, dmHashTable64<void*>* contexts)
 {
-    DM_MEMORY_SCOPE("Resource");
-    DM_MEMORY_SCOPE("Types");
+    DM_MEMORY_SCOPE("Resource/Types");
     const TypeCreatorDesc* desc = GetFirstTypeCreatorDesc();
     while (desc)
     {

@@ -316,8 +316,7 @@ namespace dmGraphics
     bool Transcode(const char* path, dmGraphics::TextureImage::Image* image, uint8_t image_count, uint8_t* image_bytes, dmGraphics::TextureFormat format,
                     uint8_t** images, uint32_t* sizes, uint32_t* num_transcoded_mips)
     {
-        DM_MEMORY_SCOPE("Graphics");
-        DM_MEMORY_SCOPE("Transcode");
+        DM_MEMORY_SCOPE("Graphics/Transcode");
         DM_PROFILE(__FUNCTION__);
 
         assert(image_count > 0);

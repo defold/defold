@@ -190,8 +190,7 @@ namespace dmHID
 
     bool Init(HContext context)
     {
-        DM_MEMORY_SCOPE("Input");
-        DM_MEMORY_SCOPE("HID");
+        DM_MEMORY_SCOPE("Input/HID");
         if (context != 0x0)
         {
             if (!context->m_Window)

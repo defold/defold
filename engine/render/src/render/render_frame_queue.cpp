@@ -52,8 +52,7 @@ namespace dmRender
 
     HRenderFrameQueue NewRenderFrameQueue(const RenderFrameQueueParams& params)
     {
-        DM_MEMORY_SCOPE("Render");
-        DM_MEMORY_SCOPE("Frame");
+        DM_MEMORY_SCOPE("Render/Frame");
 
         assert(IsRenderExecutionOwner(params.m_Execution, EXECUTION_OWNER_GAME));
         if (!params.m_Consume)

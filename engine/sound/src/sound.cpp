@@ -766,9 +766,7 @@ namespace dmSound
         if (!grow_decoder_buffers && !grow_temp_buffer)
             return RESULT_OK;
 
-        DM_MEMORY_SCOPE("Sound");
-        DM_MEMORY_SCOPE("Mixer");
-        DM_MEMORY_SCOPE("DecoderScratch");
+        DM_MEMORY_SCOPE("Sound/Mixer/DecoderScratch");
         if (grow_decoder_buffers)
         {
             const uint32_t old_decoder_output_size = sound->m_DecoderBufferFrameCapacity ? sound->m_DecoderBufferFrameCapacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES : 0;
@@ -803,8 +801,7 @@ namespace dmSound
         if (required_frame_capacity <= instance->m_FrameCapacity)
             return RESULT_OK;
 
-        DM_MEMORY_SCOPE("Sound");
-        DM_MEMORY_SCOPE("Mixer");
+        DM_MEMORY_SCOPE("Sound/Mixer");
         const uint32_t old_frame_size = instance->m_FrameCapacity * sizeof(float);
         const uint32_t new_frame_size = required_frame_capacity * sizeof(float);
         for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
@@ -837,8 +834,7 @@ namespace dmSound
 
     static Result SetSoundDataNoLock(HSoundData sound_data, const void* sound_buffer, uint32_t sound_buffer_size)
     {
-        DM_MEMORY_SCOPE("Sound");
-        DM_MEMORY_SCOPE("Data");
+        DM_MEMORY_SCOPE("Sound/Data");
         dmMemory::Free(sound_data->m_Data);
         sound_data->m_Data = dmMemory::Malloc(sound_buffer_size);
         sound_data->m_Size = sound_buffer_size;

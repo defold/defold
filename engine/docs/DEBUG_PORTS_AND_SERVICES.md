@@ -455,7 +455,8 @@ Object, texture and vertex counts remain ordinary profiler properties.
 | `rmtp_ParticleVertexSize` | `Component/particlefxc/VertexBuffer` for the CPU buffer retained between draws |
 | `rmtp_ParticleVertexSizeGPU` | `Graphics/VertexBuffer` includes particle vertex buffers |
 
-Heap paths can include the caller, such as `Resource/Create/Sound/Data`.
+Fixed heap paths such as `Sound/Data` group allocations across callers.
+For example, loading a sound under `Resource/Create` still charges `Sound/Data`.
 Metal and WebGPU count each texture or buffer once in the shared graphics
 totals. These totals cover all users of that resource type.
 

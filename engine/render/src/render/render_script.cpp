@@ -1349,8 +1349,7 @@ namespace dmRender
 
         dmGraphics::HRenderTarget render_target;
         {
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("ScriptTargets");
+            DM_MEMORY_SCOPE("Render/ScriptTargets");
             render_target = dmGraphics::NewRenderTarget(i->m_RenderContext->m_GraphicsContext, buffer_type_flags, params);
         }
         if (render_target == 0)

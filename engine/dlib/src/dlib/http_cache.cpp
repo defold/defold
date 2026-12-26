@@ -186,8 +186,7 @@ namespace dmHttpCache
 
     Result Open(NewParams* params, HCache* cache)
     {
-        DM_MEMORY_SCOPE("Network");
-        DM_MEMORY_SCOPE("HttpCache");
+        DM_MEMORY_SCOPE("Network/HttpCache");
         const char* path = params->m_Path;
         if (dmSys::Exists(path))
         {

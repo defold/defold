@@ -1154,8 +1154,7 @@ namespace dmGraphics
     {
         if (streams.Capacity() < declaration->m_StreamCount)
         {
-            DM_MEMORY_SCOPE("Graphics");
-            DM_MEMORY_SCOPE("VertexStreams");
+            DM_MEMORY_SCOPE("Graphics/VertexStreams");
             streams.SetCapacity(declaration->m_StreamCount);
         }
 
@@ -3955,8 +3954,7 @@ namespace dmGraphics
 
     HTexture NewTexture(HContext context, const TextureCreationParams& params)
     {
-        DM_MEMORY_SCOPE("Graphics");
-        DM_MEMORY_SCOPE("Texture");
+        DM_MEMORY_SCOPE("Graphics/Texture");
         return g_functions.m_NewTexture(context, params);
     }
 

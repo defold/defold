@@ -198,8 +198,7 @@ namespace dmRender
     HRenderContext NewRenderContext(dmGraphics::HContext graphics_context, const RenderContextParams& render_params,
                                     ExecutionMode mode, bool run_while_iconified)
     {
-        DM_MEMORY_SCOPE("Render");
-        DM_MEMORY_SCOPE("Context");
+        DM_MEMORY_SCOPE("Render/Context");
         GraphicsServiceParams params = {};
         params.m_GraphicsContext = graphics_context;
         params.m_MaxRequests = GRAPHICS_SERVICE_REQUEST_CAPACITY;
@@ -1675,8 +1674,7 @@ namespace dmRender
         // Otherwise, we add a new binding to the end of the list
         if (render_context->m_TextureBindTable.Full())
         {
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("TextureBindings");
+            DM_MEMORY_SCOPE("Render/TextureBindings");
             render_context->m_TextureBindTable.OffsetCapacity(4);
         }
 
@@ -1690,8 +1688,7 @@ namespace dmRender
     {
         if (unit >= render_context->m_TextureBindTable.Size())
         {
-            DM_MEMORY_SCOPE("Render");
-            DM_MEMORY_SCOPE("TextureBindings");
+            DM_MEMORY_SCOPE("Render/TextureBindings");
             render_context->m_TextureBindTable.SetCapacity(unit + 1);
 
             // Make sure new data area is zeroed out
@@ -2178,8 +2175,7 @@ namespace dmRender
                                       FrustumPlanes frustum_num_planes, SortOrder sort_order,
                                       bool (& dispatch_used)[RENDERLIST_MAX_DISPATCHES])
     {
-        DM_MEMORY_SCOPE("Render");
-        DM_MEMORY_SCOPE("List");
+        DM_MEMORY_SCOPE("Render/List");
         // Reconcile membership/tag caches once per frame, or after item edits.
         if (context->m_RenderListScratch.m_Ranges.Empty())
         {
@@ -2692,8 +2688,7 @@ namespace dmRender
 
     HPredicate NewPredicate()
     {
-        DM_MEMORY_SCOPE("Render");
-        DM_MEMORY_SCOPE("Predicates");
+        DM_MEMORY_SCOPE("Render/Predicates");
         HPredicate predicate = new Predicate();
         return predicate;
     }

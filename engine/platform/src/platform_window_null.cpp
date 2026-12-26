@@ -68,8 +68,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
-        DM_MEMORY_SCOPE("Platform");
-        DM_MEMORY_SCOPE("Window");
+        DM_MEMORY_SCOPE("Platform/Window");
         dmWindow* wnd = new dmWindow();
         memset(wnd, 0, sizeof(dmWindow));
         return wnd;

@@ -32,7 +32,11 @@ MemoryScopeEnd(previous);
 C++ extensions can include `<dmsdk/dlib/memprofile.hpp>` or `<dmsdk/sdk.h>`.
 The C++ macros restore the previous scope automatically at block exit.
 
-Give each level a string literal. The profiler registers paths on first use
+Use a slash-separated literal for a fixed owner, for example
+`DM_MEMORY_SCOPE("Font/Effects")`. The call site resolves this path once and
+reuses the handle regardless of the caller or thread.
+
+A single name is relative to the caller. The profiler registers paths on first use
 and caches the last parent and child at the call site. When the parent
 changes, it looks up the parent handle and local name in a fixed hash table.
 Reads are lock-free. A mutex serializes registration of new paths.
@@ -53,11 +57,6 @@ With no active scope, `Graphics` becomes a root and allocations inside
 the same code records `Resource/Graphics/Texture`. Each block restores its
 parent on exit. A thread can enter any number of roots in succession.
 Workers start with their own thread-local scope.
-
-For storage shared by all callers, give `DM_MEMORY_SCOPE` a slash-separated
-literal such as `DM_MEMORY_SCOPE("Debug/ReverseHash")`. This always selects
-`Debug/ReverseHash`, even inside `Resource` or on a worker thread. The call
-site resolves the path once and reuses the same handle across parents.
 
 Use `DM_MEMORY_SCOPE_DYN(name)` when the name varies. For frequent callbacks,
 register once and pass the cached handle to the same macro.

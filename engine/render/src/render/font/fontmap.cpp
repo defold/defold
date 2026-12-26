@@ -618,8 +618,7 @@ namespace dmRender
             return FONT_RESULT_OK;
         }
 
-        DM_MEMORY_SCOPE("Font");
-        DM_MEMORY_SCOPE("Glyphs");
+        DM_MEMORY_SCOPE("Font/Glyphs");
         FontResult r;
         FontType type = FontGetType(font);
 

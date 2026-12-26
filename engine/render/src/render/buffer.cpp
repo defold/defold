@@ -49,8 +49,7 @@ namespace dmRender
 
     HBufferedRenderBuffer NewBufferedRenderBuffer(HRenderContext render_context, RenderBufferType type)
     {
-        DM_MEMORY_SCOPE("Render");
-        DM_MEMORY_SCOPE("Buffer");
+        DM_MEMORY_SCOPE("Render/Buffer");
         BufferedRenderBuffer* buffer = new BufferedRenderBuffer();
         memset(buffer, 0, sizeof(BufferedRenderBuffer));
 
@@ -88,8 +87,7 @@ namespace dmRender
             // when the next buffer does not already exist.
             if (buffer->m_BufferIndex == buffer->m_Buffers.Size())
             {
-                DM_MEMORY_SCOPE("Render");
-                DM_MEMORY_SCOPE("Buffer");
+                DM_MEMORY_SCOPE("Render/Buffer");
                 if (buffer->m_Buffers.Full())
                 {
                     buffer->m_Buffers.OffsetCapacity(4);
