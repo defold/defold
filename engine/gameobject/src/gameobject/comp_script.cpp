@@ -262,7 +262,8 @@ namespace dmGameObject
         for (uint32_t i = 0; i < size; ++i)
         {
             HScriptInstance script_instance = script_world->m_Instances[i];
-            if (script_instance->m_Update)
+            // A scheduled script may only implement one phase. Reload can change which one.
+            if (script_instance->m_Update && script_instance->m_Script->m_FunctionReferences[function] != LUA_NOREF)
             {
                 ScriptResult ret = RunScript(L, script_instance->m_Script, function, script_instance, run_params);
                 if (ret == SCRIPT_RESULT_FAILED)

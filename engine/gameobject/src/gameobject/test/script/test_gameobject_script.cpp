@@ -368,6 +368,32 @@ TEST_F(ScriptTest, UpdateWithoutTransformChangeDoesNotRefreshWorldTransform)
     dmGameObject::Delete(m_Collection, go, false);
 }
 
+// A scheduled script can switch from update to fixed_update and late_update on reload.
+TEST_F(ScriptTest, UpdatePhasesFollowReloadedScript)
+{
+    dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/update_transform_cache_no_change.goc");
+    ASSERT_NE(0, go);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+
+    const char* path = "/update_transform_cache_no_change.scriptc";
+    const char* source =
+        "function fixed_update(self, dt) self.counter = self.counter + 1 end\n"
+        "function late_update(self, dt) go.set_position(vmath.vector3(self.counter, 0, 0)) end\n";
+    dmLuaDDF::LuaModule module = {};
+    module.m_Source.m_Filename = path;
+    module.m_Source.m_Script.m_Data = (uint8_t*)source;
+    module.m_Source.m_Script.m_Count = strlen(source);
+    dmArray<uint8_t> data;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&module, dmLuaDDF::LuaModule::m_DDFDescriptor, data));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(path), data.Begin(), data.Size()));
+
+    m_UpdateContext.m_FixedUpdateFrequency = 4;
+    m_UpdateContext.m_DT = 0.25f;
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(2.0f, dmGameObject::GetPosition(go).getX());
+}
+
 TEST_F(ScriptTest, UpdateWithTransformChangeRefreshesWorldTransform)
 {
     const char* go_resource_name = "/update_transform_cache_change.goc";
