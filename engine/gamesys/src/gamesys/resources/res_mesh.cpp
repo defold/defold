@@ -81,18 +81,34 @@ namespace dmGameSystem
         return (dmGraphics::PrimitiveType) -1;
     }
 
-    bool BuildVertexDeclaration(BufferResource* buffer_resource, dmGraphics::HVertexDeclaration* out_vert_decl)
+    static bool IsExcludedStream(dmhash_t stream_name, const dmhash_t* excluded_streams, uint32_t excluded_stream_count)
+    {
+        for (uint32_t i = 0; i < excluded_stream_count; ++i)
+        {
+            if (stream_name == excluded_streams[i])
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool BuildVertexDeclaration(BufferResource* buffer_resource, const dmhash_t* excluded_streams, uint32_t excluded_stream_count, dmGraphics::HVertexDeclaration* out_vert_decl)
     {
         assert(buffer_resource);
 
         dmBuffer::HBuffer buffer = buffer_resource->m_Buffer;
+        *out_vert_decl = 0;
 
         uint32_t stream_count;
         if (dmBuffer::GetNumStreams(buffer, &stream_count) != dmBuffer::RESULT_OK)
+        {
             return false;
+        }
 
         dmArray<uint32_t> offsets;
-        offsets.EnsureSize(stream_count);
+        offsets.SetCapacity(stream_count);
         dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(g_GraphicsContext);
 
         for (uint32_t i = 0; i < stream_count; ++i)
@@ -100,20 +116,33 @@ namespace dmGameSystem
             dmhash_t stream_name;
             dmBuffer::ValueType stream_value_type;
             uint32_t stream_value_count;
-            if (dmBuffer::GetStreamName(buffer, i, &stream_name) != dmBuffer::RESULT_OK ||
-                dmBuffer::GetStreamType(buffer, stream_name, &stream_value_type, &stream_value_count) != dmBuffer::RESULT_OK ||
-                dmBuffer::GetStreamOffset(buffer, i, &offsets[i]) != dmBuffer::RESULT_OK)
+            uint32_t offset;
+            if (dmBuffer::GetStreamName(buffer, i, &stream_name) != dmBuffer::RESULT_OK)
             {
                 dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
                 return false;
             }
 
-            if (!IsBufferTypeSupportedGraphicsType(stream_value_type)) {
+            if (IsExcludedStream(stream_name, excluded_streams, excluded_stream_count))
+            {
+                continue;
+            }
+
+            if (dmBuffer::GetStreamType(buffer, stream_name, &stream_value_type, &stream_value_count) != dmBuffer::RESULT_OK ||
+                dmBuffer::GetStreamOffset(buffer, i, &offset) != dmBuffer::RESULT_OK)
+            {
+                dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
+                return false;
+            }
+
+            if (!IsBufferTypeSupportedGraphicsType(stream_value_type))
+            {
                 dmLogError("Value type for stream %s is not supported.", dmHashReverseSafe64(stream_name));
                 dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
                 return false;
             }
 
+            offsets.Push(offset);
             dmGraphics::AddVertexStream(stream_declaration, stream_name, stream_value_count, BufferValueTypeToGraphicsType(stream_value_type), false);
         }
 
@@ -121,6 +150,11 @@ namespace dmGameSystem
         *out_vert_decl = dmGraphics::NewVertexDeclaration(g_GraphicsContext, stream_declaration, dmBuffer::GetStructSize(buffer), offsets.Begin());
         dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
         return *out_vert_decl != 0;
+    }
+
+    bool BuildVertexDeclaration(BufferResource* buffer_resource, dmGraphics::HVertexDeclaration* out_vert_decl)
+    {
+        return BuildVertexDeclaration(buffer_resource, 0, 0, out_vert_decl);
     }
 
     static bool BuildVertices(MeshResource* mesh_resource)
