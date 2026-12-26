@@ -371,7 +371,7 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
         subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
         return root / 'build/extender'
 
-    # A real service without its state extension serves stale readiness and frame counts.
+    # Debug and headless register the service. Release must link without either service library.
     def test_extender_engine_state_variants(self):
         import yaml
 
@@ -393,8 +393,8 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
                         libs.difference_update(context.get('excludeLibs', []))
                         symbols.update(context.get('symbols', []))
                         symbols.difference_update(context.get('excludeSymbols', []))
-                    service = 'engine_service_null' if variant == 'release' else 'engine_service'
-                    self.assertEqual({service}, libs & {'engine_service', 'engine_service_null'})
+                    expected = set() if variant == 'release' else {'engine_service'}
+                    self.assertEqual(expected, libs & {'engine_service', 'engine_service_null'})
                     self.assertEqual('engine_service' in libs, 'EngineStateService' in symbols)
 
     # Custom debug and headless manifests can swap the service without changing the exported symbols.

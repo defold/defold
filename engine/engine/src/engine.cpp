@@ -75,7 +75,6 @@
     #include <timeapi.h>
 #endif
 
-#include "engine_service.h"
 #include "engine_version.h"
 #include "physics_debug_render.h"
 #include "script/script_engine.h"
@@ -460,8 +459,7 @@ namespace dmEngine
 }
 
 Engine::Engine()
-: m_EngineService(0)
-, m_Config(0)
+: m_Config(0)
 , m_Window(0)
 , m_Alive(true)
 , m_MainCollectionResource(0)
@@ -1308,8 +1306,6 @@ namespace dmEngine
             dmLogFatal("Failed to initialize extensions (%d)", er);
             return false;
         }
-
-        engine->m_EngineService = (dmEngineService::HEngineService)ContextRegistryGet(engine->m_ContextRegistry, dmEngineService::CONTEXT_NAME);
 
         int instance_index = 0;
 #if !defined(DM_RELEASE)

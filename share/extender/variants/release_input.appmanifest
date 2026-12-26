@@ -9,42 +9,42 @@ platforms:
     osx:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']
 
     linux:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']
 
     web:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_js"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerJS']
 
     win32:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             linkFlags: ["-Wl,/subsystem:windows"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']
 
     android:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']
 
     arm64-ios:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']
 
     arm64_sim-ios:
         context:
             excludeLibs: ["debugger", "engine", "engine_service", "profile", "profilerext", "profiler_remotery"]
-            libs: ["engine_release", "engine_service_null", "profile_null", "profilerext_null"]
+            libs: ["engine_release", "profile_null", "profilerext_null"]
             excludeSymbols: ['LuaDebugger', 'ProfilerExt', 'ProfilerBasic', 'ProfilerRemotery']

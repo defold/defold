@@ -52,9 +52,6 @@ namespace dmEngineService
 
     void InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist);
 
-    // Notify the service before rendering and after command submission in Flip().
-    void BeginFrame(HEngineService engine_service);
-    void EndFrame(HEngineService engine_service);
     // Allocate an instance ID and leave both flags false until STATE_INITIALIZED.
     void OnEngineInit(HEngineService engine_service);
     // Finish service operations that depend on the engine before its contexts are destroyed.

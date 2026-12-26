@@ -617,20 +617,6 @@ namespace dmEngineService
         delete engine_service;
     }
 
-    void BeginFrame(HEngineService engine_service)
-    {
-#if defined(DM_PLATFORM_MACOS)
-        GPUTraceBeginFrame(&engine_service->m_GPUTrace);
-#endif
-    }
-
-    void EndFrame(HEngineService engine_service)
-    {
-#if defined(DM_PLATFORM_MACOS)
-        GPUTraceEndFrame(&engine_service->m_GPUTrace);
-#endif
-    }
-
     void OnEngineDelete(HEngineService engine_service)
     {
         engine_service->m_Engine = 0;
@@ -1206,14 +1192,17 @@ namespace dmEngineService
         {
             OnEngineDelete(service);
         }
+
+#if defined(DM_PLATFORM_MACOS)
         else if (event->m_State == dmEngine::STATE_RENDER_BEGIN)
         {
-            BeginFrame(service);
+            GPUTraceBeginFrame(&service->m_GPUTrace);
         }
         else if (event->m_State == dmEngine::STATE_RENDER_END)
         {
-            EndFrame(service);
+            GPUTraceEndFrame(&service->m_GPUTrace);
         }
+#endif
     }
 
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)

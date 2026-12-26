@@ -344,7 +344,6 @@ add_dependencies(engine
   datastore_sdk_headers
   liveupdate_sdk_headers)
 defold_target_link_libraries(engine "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES})
-target_link_libraries(engine PUBLIC engine_service)
 
 defold_add_library(engine_release STATIC ${ENGINE_COMMON_SOURCES} $<TARGET_OBJECTS:engine_ddf_generated>)
 target_include_directories(engine_release PUBLIC
@@ -371,7 +370,6 @@ add_dependencies(engine_release
   liveupdate_sdk_headers)
 defold_target_link_libraries(engine_release "${TARGET_PLATFORM}" SCOPE PUBLIC ${ENGINE_DEPENDENCIES})
 set_target_properties(engine_release PROPERTIES DEFOLD_SDK_HEADERS_TARGET engine_sdk_headers)
-target_link_libraries(engine_release PUBLIC engine_service_null)
 
 defold_feature_enabled(box2dv3 ENGINE_WITH_BOX2DV3)
 defold_feature_enabled(font_layout ENGINE_WITH_FONT_LAYOUT)
@@ -585,7 +583,7 @@ set(ENGINE_RELEASE_SYMBOLS
 set(ENGINE_RELEASE_EXPORTS "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_dmengine_release.cpp")
 defold_create_exported_symbols_file("${ENGINE_RELEASE_EXPORTS}" "${ENGINE_RELEASE_SYMBOLS}")
 engine_add_binary(dmengine_release ${ENGINE_MAIN_SOURCES} "${ENGINE_RELEASE_EXPORTS}")
-engine_configure_executable(dmengine_release release engine_release engine_service_null graphics "profile_null;profilerext_null" "ProfilerExt")
+engine_configure_executable(dmengine_release release engine_release "" graphics "profile_null;profilerext_null" "ProfilerExt")
 if(COMMAND defold_bundle_target)
   defold_bundle_target(dmengine_release)
 endif()

@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_engine.h"
+#include "../engine_service.h"
 #include "../engine_service_private.h"
 #include <resource/resource_test.hpp>
 #include <dlib/atomic.h>
