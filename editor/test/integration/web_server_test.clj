@@ -487,6 +487,41 @@
               (is (= 200 status))
               (is (= "application/json" (get headers "content-type")))
               (is (string/includes? body "\"lines\":")))
+            ;; Bob and the browser share the console until the next launch.
+            (testing "Only the active HTML5 launch can post to the console"
+              (let [prefs (test-util/make-test-prefs)
+                    editor-log-url (str url "/console/html5")
+                    options (bob/build-html5-bob-options project prefs)
+                    editor-log-token (:editor-log-token options)
+                    bob-output (.getBytes "Bob output\n" StandardCharsets/UTF_8)
+
+                    post!
+                    (fn post! [token body]
+                      (:status
+                        @(http/request editor-log-url
+                                       :method "POST"
+                                       :headers (when token {"x-defold-log-token" token})
+                                       :body body)))]
+                (try
+                  (console/pipe-log-stream-to-console! (ByteArrayInputStream. bob-output) editor-log-token)
+                  (is (= 403 (post! nil "unrelated")))
+                  (is (= 403 (post! (:editor-log-token (bob/build-html5-bob-options project prefs)) "other launch")))
+                  (is (= 413 (post! editor-log-token (byte-array 262145))))
+                  (let [stream-url (str url "/console/stream")
+                        response @(http/request stream-url :as :input-stream)]
+                    (with-open [^java.io.InputStream body (:body response)]
+                      (let [^BufferedReader reader
+                            (io/reader body :encoding "UTF-8")]
+                        (is (= "Bob output" (deref (future (.readLine reader)) 2000 ::timeout)))
+                        (is (= 204 (post! editor-log-token "DEBUG:SCRIPT: héllo\r\n\nERROR:SCRIPT: oops\n")))
+                        (is (= 204 (post! editor-log-token "last line")))
+                        (is (= ["DEBUG:SCRIPT: héllo" "" "ERROR:SCRIPT: oops" "last line"]
+                               (deref (future (mapv (fn [_] (.readLine reader)) (range 4))) 2000 ::timeout))))))
+                  (console/set-log-service-stream nil)
+                  (is (= 403 (post! editor-log-token "stale")))
+                  (is (= 403 (post! nil "missing")))
+                  (finally
+                    (console/set-log-service-stream nil)))))
             (testing "Console streaming"
               (console/clear-console!)
               (console/append-console-line! "before")

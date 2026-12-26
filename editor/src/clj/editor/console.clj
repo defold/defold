@@ -34,6 +34,7 @@
             [editor.code.util :as util :refer [re-match-result-seq split-lines]]
             [editor.code.view :as view]
             [editor.error-reporting :as error-reporting]
+            [editor.future :as future]
             [editor.fxui :as fxui]
             [editor.graph-util :as gu]
             [editor.handler :as handler]
@@ -47,7 +48,8 @@
             [util.http-server :as http-server]
             [util.http-server.types :as http-server.types])
   (:import [editor.code.data Cursor CursorRange LayoutInfo Rect]
-           [java.io BufferedReader IOException]
+           [java.io BufferedReader IOException InputStream]
+           [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue]
            [java.util.regex MatchResult]
            [javafx.beans.property SimpleStringProperty]
@@ -146,9 +148,9 @@
   (reset-remote-log-pump-thread! (when log-stream
                                    (start-log-pump! log-stream (make-remote-log-sink log-stream)))))
 
-(defn pipe-log-stream-to-console! [input-stream]
-  (reset-console-stream! input-stream)
-  (reset-remote-log-pump-thread! (start-log-pump! input-stream (make-remote-log-sink input-stream))))
+(defn pipe-log-stream-to-console! [input-stream stream-id]
+  (reset-console-stream! stream-id)
+  (reset-remote-log-pump-thread! (start-log-pump! input-stream (make-remote-log-sink stream-id))))
 
 (defn- consume-entries-in-state [state ^long n]
   (let [{:keys [^long index entries]} state]
@@ -905,6 +907,20 @@
             (finally
               (swap! pending-atom update :stream-subscribers disj subscriber))))))))
 
+(defn- post-html5-log! [{:keys [headers ^InputStream body]}]
+  (let [token (get headers "x-defold-log-token")]
+    (if-not (and (string? token) (current-stream? token))
+      http-server/forbidden
+      (future/io
+        ;; dmloader queues up to 64 Ki UTF-16 code units before UTF-8 encoding.
+        (let [max-size (* 256 1024)
+              bytes (.readNBytes body (inc max-size))]
+          (if (> (alength bytes) max-size)
+            (http-server/response 413)
+            (let [text (String. bytes StandardCharsets/UTF_8)]
+              (.forEach (.lines text) (make-remote-log-sink token))
+              (http-server/response 204))))))))
+
 (defn routes [console-view]
   (let [console-node (g/node-value console-view :resource-node)]
     (assert (g/node-instance? ConsoleNode console-node))
@@ -939,6 +955,8 @@
                                                            :col {:type "integer"}}}
                                          :type {:type "string"
                                                 :description "Region type, e.g. extension-output, extension-error, resource-reference, repeat, eval-expression, eval-result, or eval-error."}}}}}}}}}}}})}
+     "/console/html5"
+     {"POST" post-html5-log!}
      "/console/stream"
      {"GET" (with-meta
               (bound-fn [_]

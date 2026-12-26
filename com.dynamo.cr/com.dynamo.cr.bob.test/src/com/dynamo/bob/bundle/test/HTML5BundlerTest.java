@@ -75,6 +75,18 @@ public class HTML5BundlerTest {
         assertEquals(Long.toString(expectedSize), heapSize);
     }
 
+    private String renderLoader(Project project, Platform platform) throws IOException {
+        BobProjectProperties projectProperties = project.getProjectProperties();
+        Map<String, Map<String, Object>> propertiesMap = projectProperties.createTypedMap(
+                new BobProjectProperties.PropertyType[] {BobProjectProperties.PropertyType.BOOL});
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("exe-name", "game");
+        new HTML5Bundler().updateManifestProperties(project, platform, projectProperties, propertiesMap, properties);
+        try (InputStream input = HTML5Bundler.class.getResourceAsStream("resources/web/dmloader.js")) {
+            return BundleHelper.formatResource(propertiesMap, properties, input.readAllBytes(), "dmloader.js");
+        }
+    }
+
     private void assertLoaderWebGPU(Platform platform, String architectures, String manifest, boolean expected) throws Exception {
         try (Project project = createHeapSizeProject()) {
             BobProjectProperties projectProperties = project.getProjectProperties();
@@ -88,16 +100,31 @@ public class HTML5BundlerTest {
             }
             project.configurePreBuildProjectOptions();
 
-            Map<String, Map<String, Object>> propertiesMap = projectProperties.createTypedMap(
-                    new BobProjectProperties.PropertyType[] {BobProjectProperties.PropertyType.BOOL});
-            Map<String, Object> properties = new HashMap<>();
-            properties.put("exe-name", "game");
-            new HTML5Bundler().updateManifestProperties(project, platform, projectProperties, propertiesMap, properties);
-            try (InputStream input = HTML5Bundler.class.getResourceAsStream("resources/web/dmloader.js")) {
-                String loader = BundleHelper.formatResource(propertiesMap, properties, input.readAllBytes(), "dmloader.js");
-                assertEquals(expected, loader.contains("navigator.gpu"));
-                assertEquals(expected, loader.contains("probeWebGPUSupport"));
-                assertEquals(expected, loader.contains("hasWebGPUSupport"));
+            String loader = renderLoader(project, platform);
+            assertEquals(expected, loader.contains("navigator.gpu"));
+            assertEquals(expected, loader.contains("probeWebGPUSupport"));
+            assertEquals(expected, loader.contains("hasWebGPUSupport"));
+        }
+    }
+
+    // Keep log forwarding and the launch token out of standalone bundles.
+    @Test
+    public void testEditorLogDestinationOnlyForLocalLaunch() throws Exception {
+        try (Project project = createHeapSizeProject()) {
+            project.getProjectProperties().loadDefaultMetaFile();
+            project.getProjectProperties().putStringValue("html5", "cssfile", "/style.css");
+            project.setOption("platform", "wasm-web");
+            project.setOption("architectures", "wasm-web");
+            project.setOption("local-launch", "true");
+            assertFalse(renderLoader(project, Platform.WasmWeb).contains("X-Defold-Log-Token"));
+
+            project.setOption("editor-log-token", "launch-token");
+            for (boolean localLaunch : List.of(true, false)) {
+                project.setOption("local-launch", Boolean.toString(localLaunch));
+                String loader = renderLoader(project, Platform.WasmWeb);
+                assertEquals(localLaunch, loader.contains("/console/html5"));
+                assertEquals(localLaunch, loader.contains("launch-token"));
+                assertEquals(localLaunch, loader.contains("X-Defold-Log-Token"));
             }
         }
     }
