@@ -52,6 +52,8 @@ namespace dmRender
         }
 
         debug_renderer.m_RenderContext = render_context;
+        debug_renderer.m_ShaderProgramDesc = sp_desc;
+        debug_renderer.m_ShaderProgramDescSize = sp_desc_size;
 
         dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(render_context->m_GraphicsContext);
 
@@ -131,6 +133,33 @@ namespace dmRender
         }
         dmGraphics::DeleteVertexBuffer(debug_renderer.m_VertexBuffer);
         dmGraphics::DeleteVertexDeclaration(debug_renderer.m_VertexDeclaration);
+    }
+
+    void RestoreDebugRenderer(HRenderContext context)
+    {
+        DebugRenderer& debug_renderer = context->m_DebugRenderer;
+        if (!debug_renderer.m_RenderContext)
+            return;
+
+        HMaterial material = debug_renderer.m_TypeData[DEBUG_RENDER_TYPE_FACE_3D].m_RenderObject.m_Material;
+        dmGraphics::HProgram program = GetMaterialProgram(material);
+        if (program == dmGraphics::INVALID_PROGRAM_HANDLE)
+            return;
+
+        dmGraphics::ShaderDesc* shader_desc;
+        dmDDF::Result e = dmDDF::LoadMessage(debug_renderer.m_ShaderProgramDesc, debug_renderer.m_ShaderProgramDescSize, &dmGraphics_ShaderDesc_DESCRIPTOR, (void**) &shader_desc);
+        if (e != dmDDF::RESULT_OK)
+        {
+            dmLogWarning("Failed to restore DebugRenderer shader (%d)", e);
+            return;
+        }
+
+        char error_buffer[256] = {};
+        if (!dmGraphics::ReloadProgram(context->m_GraphicsContext, program, shader_desc, error_buffer, sizeof(error_buffer)))
+        {
+            dmLogWarning("Failed to restore DebugRenderer shader: %s", error_buffer);
+        }
+        dmDDF::FreeMessage(shader_desc);
     }
 
     void ClearDebugRenderObjects(HRenderContext context)

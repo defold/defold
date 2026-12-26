@@ -400,6 +400,53 @@ namespace dmRender
     bool IsRenderPaused(HRenderContext context);
 
     /**
+     * Native listener for graphics context loss/restore, used by the engine to forward the events
+     * to extensions. CONTEXT_LOST is dispatched right after rendering has been paused and the
+     * graphics handles invalidated. CONTEXT_RESTORED is dispatched at the point where the context
+     * is safe to use again — after the context-level objects (extensions, VAO, render targets)
+     * have been recreated at the start of a resource reload — NOT at the raw platform restore
+     * event (the GPU objects are still dead there). The two events alternate: a loss before the reload of the
+     * previous restore began is not reported again, and a reload without a loss reports no restore.
+     */
+    typedef void (*RenderContextEventListener)(void* user_data, RenderContextEvent event);
+    void SetRenderContextEventListener(HRenderContext context, RenderContextEventListener listener, void* user_data);
+
+    /**
+     * Get the version of the graphics context. It changes once when a lost context can be used again, just before the
+     * listener gets CONTEXT_RESTORED, and not for a reload without a loss. GPU data uploaded only when its source
+     * changes must be uploaded again when the version differs from the one it was uploaded with.
+     */
+    uint32_t GetGraphicsContextVersion(HRenderContext context);
+
+    /**
+     * Start recreating, in chunks across frames, all GPU resources that were created from resource
+     * files (textures, shaders, buffers, meshes, render targets). Intended to be called from a render
+     * script after a graphics context has been restored (e.g. WebGL context restore on HTML5).
+     * The reload is only queued here; its GPU work begins in the next UpdateResourceReload.
+     * The two callbacks are owned by the render context until the reload finishes:
+     *   - finish_callback(self) is invoked once when all resources have been recreated.
+     *   - progress_callback(self, done, total) is invoked each frame with the running progress (optional, may be 0).
+     * Rendering stays paused until the reload completes, at which point it is automatically un-paused.
+     * A context loss cancels a reload in flight without invoking its callbacks.
+     * @return true if the reload was started, false if one is already in flight or the context is
+     * lost and not yet restored.
+     */
+    bool StartResourceReload(HRenderContext context, dmScript::LuaCallbackInfo* finish_callback, dmScript::LuaCallbackInfo* progress_callback);
+
+    /**
+     * Advances an in-flight resource reload by one chunk (bounded by a per-frame time budget). Safe to
+     * call every frame regardless of state; it is a no-op when no reload is in flight. Must be driven
+     * even while rendering is paused (i.e. from the main loop, outside the normal render update).
+     */
+    void UpdateResourceReload(HRenderContext context, float dt);
+
+    /**
+     * Forwards a context loss or restore detected by the graphics adapter itself (e.g. a lost WebGPU
+     * device) like the platform context events. Must be called every frame, also while paused.
+     */
+    void UpdateContextEvents(HRenderContext context);
+
+    /**
      * Render debug square. The upper left corner of the screen is (-1,-1) and the bottom right is (1,1).
      * @param context Render context handle
      * @param x0 x coordinate of the left edge of the square

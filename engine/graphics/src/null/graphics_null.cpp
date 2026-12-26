@@ -73,6 +73,7 @@ namespace dmGraphics
     NullContext::NullContext(const ContextParams& params)
     {
         memset(this, 0, sizeof(*this));
+        m_GpuGeneration = 1; // testing: assets created/uploaded at this generation are GPU-valid
         m_BaseContext.m_DefaultTextureMinFilter = params.m_DefaultTextureMinFilter;
         m_BaseContext.m_DefaultTextureMagFilter = params.m_DefaultTextureMagFilter;
         m_BaseContext.m_Width                   = params.m_Width;
@@ -558,6 +559,7 @@ namespace dmGraphics
         vb->m_Buffer = new char[size];
         vb->m_Copy = 0x0;
         vb->m_Base.m_Size = size;
+        vb->m_GpuGeneration = g_NullContext->m_GpuGeneration;
         vb->m_DataSetCount = 0;
         vb->m_DataSetBytes = 0;
         vb->m_SubDataSetCount = 0;
@@ -586,6 +588,7 @@ namespace dmGraphics
         delete [] vb->m_Buffer;
         vb->m_Buffer = new char[size];
         vb->m_Base.m_Size = size;
+        vb->m_GpuGeneration = g_NullContext->m_GpuGeneration; // re-uploading data revalidates the GPU object
         if (data != 0x0)
             memcpy(vb->m_Buffer, data, size);
     }
@@ -614,6 +617,7 @@ namespace dmGraphics
         ib->m_Buffer = new char[size];
         ib->m_Copy = 0x0;
         ib->m_Base.m_Size = size;
+        ib->m_GpuGeneration = g_NullContext->m_GpuGeneration;
         if (size > 0 && data != 0x0)
             memcpy(ib->m_Buffer, data, size);
         return (uintptr_t)ib;
@@ -638,6 +642,7 @@ namespace dmGraphics
         delete [] ib->m_Buffer;
         ib->m_Buffer = new char[size];
         ib->m_Base.m_Size = size;
+        ib->m_GpuGeneration = g_NullContext->m_GpuGeneration; // re-uploading data revalidates the GPU object
         if (data != 0x0)
             memcpy(ib->m_Buffer, data, size);
     }
@@ -1015,7 +1020,7 @@ namespace dmGraphics
         program->m_UniformData              = new uint8_t[binding_info.m_UniformDataSize];
         memset(program->m_UniformData, 0, binding_info.m_UniformDataSize);
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
         BuildUniformBuffers(program);
     }
 
@@ -1055,6 +1060,8 @@ namespace dmGraphics
 
         CreateShaderMeta(&ddf->m_Reflection, &p->m_BaseProgram);
         CreateProgramResourceBindings(p, p->m_VP, p->m_FP, p->m_Compute);
+
+        p->m_GpuGeneration = g_NullContext->m_GpuGeneration;
 
         return (HProgram) p;
     }
@@ -1115,6 +1122,7 @@ namespace dmGraphics
             memcpy((char*)p->m_FP->m_Data, ddf_fp->m_Source.m_Data, ddf_fp->m_Source.m_Count);
         }
 
+        p->m_GpuGeneration = g_NullContext->m_GpuGeneration; // reloading the program revalidates the GPU object
         delete[] p->m_UniformData;
         p->m_UniformBuffers.SetSize(0);
         CreateShaderMeta(&ddf->m_Reflection, &p->m_BaseProgram);
@@ -1441,6 +1449,7 @@ namespace dmGraphics
             }
         }
 
+        rt->m_GpuGeneration = context->m_GpuGeneration;
         UpdateNullCubeMapFrameBuffers(rt);
         return StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, rt, ASSET_TYPE_RENDER_TARGET);
     }
@@ -1611,6 +1620,7 @@ namespace dmGraphics
         tex->m_Data          = 0;
         tex->m_AllocatedMipMapMask = 0;
         tex->m_LastBoundUnit = new int32_t[num_texture_ids];
+        tex->m_GpuGeneration = context->m_GpuGeneration;
 
         Texture& b     = tex->m_Base;
         b.m_Type           = texture_type;
@@ -1795,6 +1805,7 @@ namespace dmGraphics
             delete [] (char*)tex->m_Data;
         }
 
+        tex->m_GpuGeneration = g_NullContext->m_GpuGeneration; // uploading data (re)validates the GPU object
         tex->m_UploadSize = params.m_Data && !params.m_SubUpdate ? params.m_DataSize : 0;
         tex->m_UploadMip = params.m_MipMap;
         tex->m_Base.m_Format = params.m_Format;
@@ -2134,7 +2145,63 @@ namespace dmGraphics
         return "";
     }
 
-    static void NullInvalidateGraphicsHandles(HContext context) { }
+    static void NullInvalidateGraphicsHandles(HContext context)
+    {
+        // Simulate a WebGL context loss: bumping the generation makes every existing asset's recorded
+        // generation stale, i.e. GPU-invalid, until it is recreated/re-uploaded (which restamps it).
+        NullContext* ctx = (NullContext*) context;
+        ctx->m_GpuGeneration++;
+    }
+
+    static void NullRecreateGraphicsHandles(HContext context)
+    {
+        // Mirror the OpenGL adapter: render targets (and the attachment textures they own) have no
+        // resource recreate path — runtime-created ones are not resources at all — and their contents
+        // are transient, so a context restore revalidates them wholesale here. Every other asset is
+        // revalidated by its own re-upload/reload path.
+        NullContext* ctx = (NullContext*) context;
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(ctx->m_BaseContext.m_AssetHandleContainerMutex);
+        dmArray<HRenderTarget>& render_targets = ctx->m_BaseContext.m_RenderTargets;
+        for (uint32_t i = 0; i < render_targets.Size(); ++i)
+        {
+            NullRenderTarget* rt = GetAssetFromContainer<NullRenderTarget>(ctx->m_BaseContext.m_AssetHandleContainer, render_targets[i]);
+            if (rt == 0x0)
+            {
+                continue;
+            }
+            rt->m_GpuGeneration = ctx->m_GpuGeneration;
+
+            HTexture attachments[MAX_BUFFER_COLOR_ATTACHMENTS + 3];
+            uint32_t num_attachments = 0;
+            for (int j = 0; j < MAX_BUFFER_COLOR_ATTACHMENTS; ++j)
+            {
+                attachments[num_attachments++] = rt->m_Base.m_TextureColor[j];
+            }
+            attachments[num_attachments++] = rt->m_Base.m_TextureDepth;
+            attachments[num_attachments++] = rt->m_Base.m_TextureStencil;
+            attachments[num_attachments++] = rt->m_Base.m_TextureDepthStencil;
+
+            for (uint32_t j = 0; j < num_attachments; ++j)
+            {
+                if (attachments[j])
+                {
+                    NullTexture* tex = GetAssetFromContainer<NullTexture>(ctx->m_BaseContext.m_AssetHandleContainer, attachments[j]);
+                    if (tex)
+                    {
+                        tex->m_GpuGeneration = ctx->m_GpuGeneration;
+                    }
+                }
+            }
+        }
+    }
+
+    static ContextEvent NullPollContextEvent(HContext context)
+    {
+        NullContext* ctx = (NullContext*) context;
+        ContextEvent event = ctx->m_PendingContextEvent;
+        ctx->m_PendingContextEvent = CONTEXT_EVENT_NONE;
+        return event;
+    }
 
     static void NullGetViewport(HContext context, int32_t* x, int32_t* y, uint32_t* width, uint32_t* height)
     {

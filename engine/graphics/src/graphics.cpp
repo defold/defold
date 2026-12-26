@@ -2075,6 +2075,7 @@ namespace dmGraphics
         char*                                   instance_name,
         dmArray<char>*                          canonical_name_buffer,
         uint32_t                                canonical_name_buffer_offset,
+        bool                                    expand_struct_arrays,
         uint32_t                                base_offset = 0)
     {
         const ShaderResourceTypeInfo& type_info = type_infos[type.m_TypeIndex];
@@ -2112,7 +2113,12 @@ namespace dmGraphics
             if (member.m_Type.m_UseTypeIndex)
             {
                 uint32_t sub_name_offset = canonical_name_buffer_offset + name_length + (int) add_prefixed_dot;
-                VisitUniformLeafNodes(callback, user_data, resource, type_infos, member.m_Type, namespace_name, instance_name, canonical_name_buffer, sub_name_offset, member.m_Offset + base_offset);
+                // OpenGL reports the members of each element of an array of structs as uniforms of their own
+                uint32_t element_count = expand_struct_arrays ? dmMath::Max((uint32_t) 1, member.m_ElementCount) : 1;
+                for (uint32_t e = 0; e < element_count; ++e)
+                {
+                    VisitUniformLeafNodes(callback, user_data, resource, type_infos, member.m_Type, namespace_name, instance_name, canonical_name_buffer, sub_name_offset, expand_struct_arrays, member.m_Offset + base_offset);
+                }
             }
             else
             {
@@ -2129,6 +2135,11 @@ namespace dmGraphics
     }
 
     void IterateUniforms(Program* program, bool prepend_instance_name, IterateUniformsCallback callback, void* user_data)
+    {
+        IterateUniforms(program, prepend_instance_name, false, callback, user_data);
+    }
+
+    void IterateUniforms(Program* program, bool prepend_instance_name, bool expand_struct_arrays, IterateUniformsCallback callback, void* user_data)
     {
         ProgramResourceBindingIterator it(program);
 
@@ -2171,7 +2182,7 @@ namespace dmGraphics
                 }
 
                 const dmArray<ShaderResourceTypeInfo>& type_infos = *next->m_TypeInfos;
-                VisitUniformLeafNodes(callback, user_data, next, type_infos, next->m_Res->m_Type, next->m_Res->m_Name, next->m_Res->m_InstanceName, &canonical_name_buffer, canonical_name_buffer_offset);
+                VisitUniformLeafNodes(callback, user_data, next, type_infos, next->m_Res->m_Type, next->m_Res->m_Name, next->m_Res->m_InstanceName, &canonical_name_buffer, canonical_name_buffer_offset, expand_struct_arrays);
             }
         }
     }
@@ -2228,12 +2239,40 @@ namespace dmGraphics
         return false;
     }
 
+    void SetContextLost(HContext context, bool lost)
+    {
+        ((GraphicsContext*) context)->m_ContextLost = lost;
+    }
+
+    bool IsContextLost(HContext context)
+    {
+        return ((GraphicsContext*) context)->m_ContextLost;
+    }
+
     uint64_t GetProgramVersion(HProgram program)
     {
         return ((Program*) program)->m_Version;
     }
 
-    void BuildUniforms(Program* program)
+    static uint32_t CountUniformLeafMembers(const dmArray<ShaderResourceTypeInfo>& type_infos, ShaderResourceType type, bool expand_struct_arrays)
+    {
+        if (!type.m_UseTypeIndex)
+        {
+            return 1;
+        }
+
+        uint32_t count = 0;
+        const ShaderResourceTypeInfo& type_info = type_infos[type.m_TypeIndex];
+        for (int i = 0; i < type_info.m_MemberCount; ++i)
+        {
+            const ShaderResourceMember& member = type_info.m_Members[i];
+            uint32_t element_count = expand_struct_arrays && member.m_Type.m_UseTypeIndex ? dmMath::Max((uint32_t) 1, member.m_ElementCount) : 1;
+            count += element_count * CountUniformLeafMembers(type_infos, member.m_Type, expand_struct_arrays);
+        }
+        return count;
+    }
+
+    void BuildUniforms(Program* program, bool prepend_instance_name, bool expand_struct_arrays)
     {
         uint32_t uniform_count = 0;
 
@@ -2250,12 +2289,12 @@ namespace dmGraphics
             }
 
             const dmArray<ShaderResourceTypeInfo>& type_infos = *next->m_TypeInfos;
-            uniform_count += CountShaderResourceLeafMembers(type_infos, next->m_Res->m_Type);
+            uniform_count += CountUniformLeafMembers(type_infos, next->m_Res->m_Type, expand_struct_arrays);
         }
 
         program->m_Uniforms.SetCapacity(uniform_count);
 
-        IterateUniforms(program, true, CreateUniformLeafMembersCallback, &program->m_Uniforms);
+        IterateUniforms(program, prepend_instance_name, expand_struct_arrays, CreateUniformLeafMembersCallback, &program->m_Uniforms);
     }
 
     void DestroyProgram(Program* program)
@@ -3740,12 +3779,30 @@ namespace dmGraphics
             DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
             RenderTarget* rt = GetAssetFromContainer<RenderTarget>(context->m_AssetHandleContainer, handle);
             rt->m_BufferTypes = buffer_type_flags;
+            if (context->m_RenderTargets.Full())
+            {
+                context->m_RenderTargets.OffsetCapacity(8);
+            }
+            context->m_RenderTargets.Push(handle);
         }
         return handle;
     }
 
     void DeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
+        GraphicsContext* graphics_context = (GraphicsContext*) context;
+        {
+            DM_MUTEX_OPTIONAL_SCOPED_LOCK(graphics_context->m_AssetHandleContainerMutex);
+            dmArray<HRenderTarget>& render_targets = graphics_context->m_RenderTargets;
+            for (uint32_t i = 0; i < render_targets.Size(); ++i)
+            {
+                if (render_targets[i] == render_target)
+                {
+                    render_targets.EraseSwap(i);
+                    break;
+                }
+            }
+        }
         g_functions.m_DeleteRenderTarget(context, render_target);
         if (context->m_BoundRenderTarget == render_target)
         {
@@ -4237,6 +4294,16 @@ namespace dmGraphics
     void InvalidateGraphicsHandles(HContext context)
     {
         g_functions.m_InvalidateGraphicsHandles(context);
+    }
+
+    void RecreateGraphicsHandles(HContext context)
+    {
+        g_functions.m_RecreateGraphicsHandles(context);
+    }
+
+    ContextEvent PollContextEvent(HContext context)
+    {
+        return g_functions.m_PollContextEvent(context);
     }
 
     void GetViewport(HContext context, int32_t* x, int32_t* y, uint32_t* width, uint32_t* height)

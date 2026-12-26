@@ -335,6 +335,27 @@ namespace dmGameSystem
 
     dmResource::Result ResMeshRecreate(const dmResource::ResourceRecreateParams* params)
     {
+        MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
+        if (params->m_IsGraphicsRestore)
+        {
+            // Keep the referenced resources: releasing the buffer would reload it from its file and
+            // lose the edits made to it at runtime.
+            // An empty buffer resource has no vertices to upload.
+            if (!mesh_resource->m_VertexBuffer || !mesh_resource->m_BufferResource->m_Buffer)
+            {
+                return dmResource::RESULT_OK;
+            }
+
+            void* bytes;
+            uint32_t size;
+            if (dmBuffer::GetBytes(mesh_resource->m_BufferResource->m_Buffer, &bytes, &size) != dmBuffer::RESULT_OK)
+            {
+                return dmResource::RESULT_INVALID_DATA;
+            }
+            dmGraphics::SetVertexBufferData(mesh_resource->m_VertexBuffer, size, bytes, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
+            return dmResource::RESULT_OK;
+        }
+
         MeshResource replacement = {};
         dmDDF::Result e = dmDDF::LoadMessage(params->m_Buffer, params->m_BufferSize, &dmMeshDDF_MeshDesc_DESCRIPTOR, (void**) &replacement.m_MeshDDF);
         if (e != dmDDF::RESULT_OK)
@@ -349,7 +370,6 @@ namespace dmGameSystem
             return result;
         }
 
-        MeshResource* mesh_resource = (MeshResource*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, mesh_resource);
         replacement.m_BufferVersion = mesh_resource->m_BufferVersion;
         *mesh_resource = replacement;

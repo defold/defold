@@ -18,6 +18,11 @@
 #include "../resources/res_rig_scene.h"
 #include "../resources/res_skeleton.h"
 #include <gamesys/model_ddf.h>
+#include <dlib/log.h>
+#include <dlib/time.h>
+#include <graphics/null/graphics_null_private.h>
+#include <resource/providers/provider.h>
+#include <resource/resource_mounts.h>
 
 #if defined(DM_SANITIZE_ADDRESS) && !defined(_MSC_VER)
 #include <sanitizer/allocator_interface.h>
@@ -1462,6 +1467,58 @@ TEST_F(MaterialTest, TestLightBufferSmallerThanProjectMax)
     dmResource::Release(m_Factory, material_res);
 }
 
+struct LightBufferBindingLayout
+{
+    uint16_t                        m_Set;
+    uint16_t                        m_Binding;
+    dmGraphics::UniformBufferLayout m_Layout;
+};
+
+static void GetLightBufferBindingLayoutCallback(uint16_t set, uint16_t binding, const dmGraphics::ShaderResourceTypeInfo* types, uint32_t num_types, uint32_t root_type_index, dmGraphics::UniformBufferLayout* layout, void* user_data)
+{
+    LightBufferBindingLayout* result = (LightBufferBindingLayout*) user_data;
+    if (set == result->m_Set && binding == result->m_Binding)
+    {
+        result->m_Layout = *layout;
+    }
+}
+
+static dmGraphics::UniformBufferLayout GetLightBufferBindingLayout(dmGraphics::HProgram program, const dmRender::TestLightBufferInfo& info)
+{
+    LightBufferBindingLayout result = { info.m_Set, info.m_Binding, 0 };
+    dmGraphics::IterateProgramResourceBindings(program, dmGraphics::BINDING_FAMILY_UNIFORM_BUFFER, GetLightBufferBindingLayoutCallback, &result);
+    return result.m_Layout;
+}
+
+// Recreating a shader program (a restored graphics context, or hot reload) builds its uniform buffer layouts
+// again from the shader reflection. Verifies that the material gives its LightBuffer binding the engine light
+// buffer layout again. Guards against the light buffer being rejected as incompatible after
+// render.reload_resources(), which left lit materials black.
+TEST_F(MaterialResourceTest, LightBufferLayoutAfterProgramRecreate)
+{
+    dmGameSystem::MaterialResource* material_res;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/material/light_buffer.materialc", (void**) &material_res));
+    dmRender::HMaterial material = material_res->m_Material;
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(material);
+    const dmGraphics::UniformBufferLayout light_buffer_layout = GetLightBufferBindingLayout(program, dmRender::TestGetMaterialLightBufferInfo(material));
+    ASSERT_NE(0u, light_buffer_layout);
+
+    ReloadResources(m_RenderContext);
+    ASSERT_EQ(program, dmRender::GetMaterialProgram(material));
+
+    dmRender::RenderObject ro;
+    ro.m_Material = material;
+    dmGraphics::EnableProgram(m_GraphicsContext, program);
+    dmRender::ApplyMaterialConstants(m_RenderContext, material, &ro);
+    dmGraphics::DisableProgram(m_GraphicsContext);
+
+    ASSERT_TRUE(dmRender::TestGetMaterialLightBufferInfo(material).m_Enabled);
+    ASSERT_EQ(32u, dmRender::TestGetMaterialLightBufferInfo(material).m_Capacity);
+    ASSERT_EQ(light_buffer_layout, GetLightBufferBindingLayout(program, dmRender::TestGetMaterialLightBufferInfo(material)));
+
+    dmResource::Release(m_Factory, material_res);
+}
+
 TEST_F(MaterialResourceTest, TestLightBufferWriteIntoUbo)
 {
     // Spawns ambient and point-light components, updates their persistent instance data, renders the
@@ -1717,6 +1774,31 @@ TEST_F(MaterialResourceTest, TestLightBufferWriteIntoUboCompute)
     dmResource::Release(m_Factory, (void*) compute_res);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
+
+// Same as LightBufferLayoutAfterProgramRecreate, for a compute program dispatched after its shader program
+// was recreated. Guards against compute programs keeping a light buffer binding that is rejected as incompatible.
+TEST_F(MaterialResourceTest, ComputeLightBufferLayoutAfterProgramRecreate)
+{
+    dmRender::HRenderContext render_ctx = (dmRender::HRenderContext) m_RenderContext;
+    dmGameSystem::ComputeResource* compute_res = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/shader/light_buffer.computec", (void**) &compute_res));
+    dmRender::HComputeProgram compute_program = compute_res->m_Program;
+    dmGraphics::HProgram program = dmRender::GetComputeProgram(compute_program);
+    const dmGraphics::UniformBufferLayout light_buffer_layout = GetLightBufferBindingLayout(program, dmRender::TestGetComputeLightBufferInfo(compute_program));
+    ASSERT_NE(0u, light_buffer_layout);
+
+    ReloadResources(m_RenderContext);
+    ASSERT_EQ(program, dmRender::GetComputeProgram(compute_program));
+
+    dmRender::TestSetComputeProgram(render_ctx, compute_program);
+    dmRender::DispatchCompute(m_RenderContext, 1, 1, 1, 0);
+    dmRender::TestSetComputeProgram(render_ctx, 0);
+
+    ASSERT_TRUE(dmRender::TestGetComputeLightBufferInfo(compute_program).m_Enabled);
+    ASSERT_EQ(light_buffer_layout, GetLightBufferBindingLayout(program, dmRender::TestGetComputeLightBufferInfo(compute_program)));
+
+    dmResource::Release(m_Factory, (void*) compute_res);
+}
 #endif // DM_HAVE_PLATFORM_COMPUTE_SUPPORT
 
 #endif // !defined(DM_PLATFORM_VENDOR)
@@ -1899,6 +1981,17 @@ TEST_F(ShaderTest, ComputeLightBuffer)
     ASSERT_TRUE(found_light_buffer);
 
     dmResource::Release(m_Factory, (void*) compute_res);
+}
+
+// A compute program owns no GPU objects: its shader program and textures are restored as resources of
+// their own. Restoring the compute program itself would run its hot reload path, which takes its
+// textures again and counts them again on every context restore.
+TEST_F(ShaderTest, ComputeNotRestoredWithGraphicsContext)
+{
+    uint8_t order;
+    ASSERT_FALSE(GetGraphicsRestoreOrder(m_Factory, "computec", &order));
+    ASSERT_TRUE(GetGraphicsRestoreOrder(m_Factory, "spc", &order));
+    ASSERT_EQ((uint8_t)RESOURCE_GRAPHICS_RESTORE_ORDER_PROGRAMS, order);
 }
 
 TEST_F(ShaderTest, ComputeLightBufferAbsent)
@@ -2301,6 +2394,165 @@ TEST_F(ModelTest, ModelBuffersValidation)
     ASSERT_EQ(dmResource::RESULT_INVALID_DATA, dmGameSystem::ResModelBuffersPreload(&params));
     free(bytes);
     dmResource::Release(m_Factory, model);
+}
+
+// A graphics context restore must upload the shared geometry once into the handles all mesh ranges hold,
+// and refuse bytes whose layout differs from the uploaded buffers instead of writing past them.
+TEST_F(ModelTest, ModelBuffersContextRestore)
+{
+    dmGameSystem::ModelResource* model;
+    dmGameSystem::ModelResource* other;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/several_meshes.modelc", (void**)&model));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/valid.modelc", (void**)&other));
+    ASSERT_GT(model->m_Meshes.Size(), 1u);
+
+    uint8_t order;
+    ASSERT_TRUE(GetGraphicsRestoreOrder(m_Factory, "modelbuffersc", &order));
+    ASSERT_EQ((uint8_t)RESOURCE_GRAPHICS_RESTORE_ORDER_BUFFERS, order);
+    ASSERT_FALSE(GetGraphicsRestoreOrder(m_Factory, "modelc", &order));
+
+    const dmGraphics::HVertexBuffer vertex_buffer = model->m_Meshes[0].m_Buffers->m_VertexBuffer;
+    const dmGraphics::HIndexBuffer index_buffer = model->m_Meshes[0].m_Buffers->m_IndexBuffer;
+    const uint32_t vertex_size = dmGraphics::GetVertexBufferSize(vertex_buffer);
+    const uint32_t index_size = dmGraphics::GetIndexBufferSize(index_buffer);
+    ASSERT_GT(vertex_size, 0u);
+    ASSERT_GT(index_size, 0u);
+
+    uint8_t* vertices = (uint8_t*)malloc(vertex_size);
+    uint8_t* indices = (uint8_t*)malloc(index_size);
+    memcpy(vertices, dmGraphics::TestGetVertexBufferData(vertex_buffer), vertex_size);
+    memcpy(indices, dmGraphics::TestGetIndexBufferData(index_buffer), index_size);
+
+    uint8_t* zeros = (uint8_t*)calloc(dmMath::Max(vertex_size, index_size), 1);
+    dmGraphics::SetVertexBufferData(vertex_buffer, vertex_size, zeros, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::SetIndexBufferData(index_buffer, index_size, zeros, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    free(zeros);
+    const uint32_t uploads = dmGraphics::TestGetVertexBufferUploads(vertex_buffer).m_DataSetCount;
+
+    dmResource::HDescriptor descriptor;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetDescriptor(m_Factory, model->m_Model->m_Buffers, &descriptor));
+    void* other_bytes;
+    uint32_t other_size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, other->m_Model->m_Buffers, &other_bytes, &other_size));
+    dmResource::ResourceRecreateParams params = {};
+    params.m_Factory = m_Factory;
+    params.m_Context = m_GraphicsContext;
+    params.m_Buffer = other_bytes;
+    params.m_BufferSize = other_size;
+    params.m_Resource = descriptor;
+    params.m_IsGraphicsRestore = 1;
+    ASSERT_EQ(dmResource::RESULT_INVALID_DATA, dmGameSystem::ResModelBuffersRecreate(&params));
+    free(other_bytes);
+    ASSERT_EQ(uploads, dmGraphics::TestGetVertexBufferUploads(vertex_buffer).m_DataSetCount);
+
+    ReloadResources(m_RenderContext);
+    ASSERT_EQ(uploads + 1, dmGraphics::TestGetVertexBufferUploads(vertex_buffer).m_DataSetCount);
+    for (uint32_t i = 0; i < model->m_Meshes.Size(); ++i)
+    {
+        ASSERT_EQ(vertex_buffer, model->m_Meshes[i].m_Buffers->m_VertexBuffer);
+        ASSERT_EQ(index_buffer, model->m_Meshes[i].m_Buffers->m_IndexBuffer);
+    }
+    ASSERT_EQ(vertex_size, dmGraphics::GetVertexBufferSize(vertex_buffer));
+    ASSERT_EQ(index_size, dmGraphics::GetIndexBufferSize(index_buffer));
+    ASSERT_EQ(0, memcmp(vertices, dmGraphics::TestGetVertexBufferData(vertex_buffer), vertex_size));
+    ASSERT_EQ(0, memcmp(indices, dmGraphics::TestGetIndexBufferData(index_buffer), index_size));
+
+    free(vertices);
+    free(indices);
+    dmResource::Release(m_Factory, other);
+    dmResource::Release(m_Factory, model);
+}
+
+static uint32_t g_SkippedRestoreWarnings = 0;
+static uint32_t g_MissingMountWarnings = 0;
+
+static void CaptureSkippedRestoreWarning(LogSeverity severity, const char* domain, const char* formatted_string)
+{
+    if (severity != LOG_SEVERITY_WARNING || strstr(formatted_string, "Skipped resource") == 0)
+    {
+        return;
+    }
+
+    ++g_SkippedRestoreWarnings;
+    if (strstr(formatted_string, "Skipped resource /texture_valid_png.texturec during context restore: it isn't in any mount") != 0)
+    {
+        ++g_MissingMountWarnings;
+    }
+}
+
+// A context restore reads the resources again from the mounts present at that time. Verifies that a resource
+// whose mount was removed after it was loaded is skipped with a warning that names it and the missing mount,
+// and that a resource released while the restore runs is skipped without a warning. Guards against a restore
+// that leaves resources empty without saying why, and against that warning for resources that no longer exist.
+static void* g_ReleaseOnRestore = 0;
+static dmResource::HFactory g_ReleaseOnRestoreFactory = 0;
+
+// Runs once the reload built its worklist and before it recreates any resource
+static void ReleaseOnRestore(void*, dmRender::RenderContextEvent event)
+{
+    if (event == dmRender::CONTEXT_RESTORED && g_ReleaseOnRestore)
+    {
+        dmResource::Release(g_ReleaseOnRestoreFactory, g_ReleaseOnRestore);
+        g_ReleaseOnRestore = 0;
+    }
+}
+
+TEST_F(ModelTest, ContextRestoreSkipsResourcesMissingFromMounts)
+{
+    dmHashEnableReverseHash(true);
+    char mount_path[512];
+    dmTestUtil::MakeHostPathf(mount_path, sizeof(mount_path), "build/src/gamesys/test/model/model");
+    dmURI::Parts uri;
+    ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse(mount_path, &uri));
+    dmResourceProvider::HArchiveLoader loader = dmResourceProvider::FindLoaderByName(dmHashString64("file"));
+    ASSERT_NE((dmResourceProvider::HArchiveLoader)0, loader);
+    dmResourceProvider::HArchive archive = 0;
+    ASSERT_EQ(dmResourceProvider::RESULT_OK, dmResourceProvider::CreateMount(loader, &uri, 0, &archive));
+    dmResourceMounts::HContext mounts = dmResource::GetMountsContext(m_Factory);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResourceMounts::AddMount(mounts, dmHashString64("restore_test"), archive, 10));
+
+    // The extra mount is the only one that has this path.
+    void* missing = 0;
+    void* released = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/texture_valid_png.texturec", &missing));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/model/texture_valid_png.texturec", &released));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResourceMounts::RemoveMount(mounts, archive));
+    ASSERT_EQ(dmResourceProvider::RESULT_OK, dmResourceProvider::Unmount(archive));
+
+    g_ReleaseOnRestore = released;
+    g_ReleaseOnRestoreFactory = m_Factory;
+    dmRender::SetRenderContextEventListener(m_RenderContext, ReleaseOnRestore, 0);
+
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+
+    g_SkippedRestoreWarnings = 0;
+    g_MissingMountWarnings = 0;
+    dmLogRegisterListener(CaptureSkippedRestoreWarning);
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(m_RenderContext); ++i)
+    {
+        dmRender::UpdateResourceReload(m_RenderContext, 0.0f);
+    }
+
+    uint64_t stop_time = dmTime::GetMonotonicTime() + 5000000;
+    while (dmLog::GetPendingLogCount() != 0 && dmTime::GetMonotonicTime() < stop_time)
+    {
+        dmTime::Sleep(1000);
+    }
+
+    dmLogUnregisterListener(CaptureSkippedRestoreWarning);
+    dmRender::SetRenderContextEventListener(m_RenderContext, 0, 0);
+
+    ASSERT_EQ((void*)0, g_ReleaseOnRestore);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+    ASSERT_EQ(1u, g_MissingMountWarnings);
+    ASSERT_EQ(1u, g_SkippedRestoreWarnings);
+    dmResource::Release(m_Factory, missing);
 }
 
 // Guards retained model registration across unchanged frames, component
@@ -4620,6 +4872,176 @@ TEST_F(ModelTest, DynamicVertexAttributes)
 
     dmGraphics::UnmapVertexBuffer(m_GraphicsContext, vx_buffer);
 
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+static void FinishResourceReload(dmRender::HRenderContext render_context)
+{
+    for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(render_context); ++i)
+    {
+        dmRender::UpdateResourceReload(render_context, 0.0f);
+    }
+}
+
+// render.reload_resources() can also be called without a preceding context loss. Verifies that rendering is
+// paused from the start of the reload until it finishes, as documented. Guards against draws seeing partially
+// reloaded resources while a manual reload spans several frames.
+TEST_F(ModelTest, ManualResourceReloadPausesRendering)
+{
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    FinishResourceReload(m_RenderContext);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+}
+
+// The resume_rendering system message clears a pause. Verifies that it can't resume rendering while the context is
+// lost or while a reload runs, and that it still resumes after a restore without a reload. Guards against drawing
+// into a lost context, or with partially reloaded resources.
+TEST_F(ModelTest, ResumeRenderingKeepsContextAndReloadPause)
+{
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)m_GraphicsContext;
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::StartResourceReload(m_RenderContext, 0, 0));
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    FinishResourceReload(m_RenderContext);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(m_RenderContext);
+    ASSERT_TRUE(dmRender::IsRenderPaused(m_RenderContext));
+    dmRender::SetRenderPause(m_RenderContext, 0u);
+    ASSERT_FALSE(dmRender::IsRenderPaused(m_RenderContext));
+}
+
+static void UpdateAndRenderCollection(dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context, dmRender::HRenderContext render_context)
+{
+    ASSERT_TRUE(dmGameObject::Update(collection, update_context));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+    dmRender::RenderListBegin(render_context);
+    dmGameObject::Render(collection);
+    dmRender::RenderListEnd(render_context);
+    dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+}
+
+// The custom vertex attributes are uploaded only when they change, so a restored graphics context
+// must upload them again: without it the content lost with the context is never replaced.
+TEST_F(ModelTest, DynamicVertexAttributesGraphicsContextRestored)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/dynamic_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    UpdateAndRenderCollection(m_Collection, &m_UpdateContext, m_RenderContext);
+
+    uint32_t component_type;
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(go, dmHashString64("model"), &component_type, &component, &world));
+
+    dmGraphics::HVertexBuffer vx_buffer;
+    dmGraphics::HVertexDeclaration vx_decl;
+    dmGraphics::HVertexDeclaration inst_decl;
+    dmGameSystem::GetModelComponentAttributeRenderData(component, 0, &vx_buffer, &vx_decl, &inst_decl);
+    ASSERT_NE((dmGraphics::HVertexBuffer)0, vx_buffer);
+
+    const uint32_t size = dmGraphics::GetVertexBufferSize(vx_buffer);
+    ASSERT_GT(size, 0u);
+    uint8_t* expected = (uint8_t*)malloc(size);
+    memcpy(expected, dmGraphics::TestGetVertexBufferData(vx_buffer), size);
+    uint8_t* zeros = (uint8_t*)calloc(size, 1);
+    ASSERT_NE(0, memcmp(expected, zeros, size));
+    dmGraphics::SetVertexBufferData(vx_buffer, size, zeros, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+
+    UpdateAndRenderCollection(m_Collection, &m_UpdateContext, m_RenderContext);
+    ASSERT_EQ(0, memcmp(zeros, dmGraphics::TestGetVertexBufferData(vx_buffer), size));
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    UpdateAndRenderCollection(m_Collection, &m_UpdateContext, m_RenderContext);
+
+    dmGraphics::HVertexBuffer restored_buffer;
+    dmGameSystem::GetModelComponentAttributeRenderData(component, 0, &restored_buffer, &vx_decl, &inst_decl);
+    ASSERT_EQ(vx_buffer, restored_buffer);
+    ASSERT_EQ(0, memcmp(expected, dmGraphics::TestGetVertexBufferData(vx_buffer), size));
+
+    free(zeros);
+    free(expected);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Draws a pass with each material, 0 for the model's own
+static void RenderCollectionWithMaterials(dmGameObject::HCollection collection, dmGameObject::UpdateContext* update_context, dmRender::HRenderContext render_context, dmRender::HMaterial first, dmRender::HMaterial second)
+{
+    ASSERT_TRUE(dmGameObject::Update(collection, update_context));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+    dmRender::RenderListBegin(render_context);
+    dmGameObject::Render(collection);
+    dmRender::RenderListEnd(render_context);
+    dmRender::TestSetMaterial(render_context, first);
+    dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::TestSetMaterial(render_context, second);
+    dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    dmRender::TestSetMaterial(render_context, 0);
+}
+
+// A model keeps a custom vertex attribute buffer per material it is drawn with, as with a shadow pass drawn with
+// render.enable_material() before the main pass. Verifies that a restored graphics context uploads the buffers of
+// both materials, also when the other material draws the model first, and doesn't upload them in the next frame. Guards
+// against models losing their custom vertex attributes in one of the passes after a context restore.
+TEST_F(ModelTest, DynamicVertexAttributesRestoredForEveryMaterial)
+{
+    void* bytes;
+    uint32_t bytes_size;
+    dmGameSystem::MaterialResource* first_pass;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/model/dynamic_vertex_attributes.materialc", &bytes, &bytes_size));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, "/first_pass.materialc", bytes, bytes_size, (void**)&first_pass));
+    free(bytes);
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/dynamic_vertex_attributes.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    dmGraphics::HVertexBuffer vx_buffers[2];
+    uint8_t* expected[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        // The render object of the last draw is left to look at
+        RenderCollectionWithMaterials(m_Collection, &m_UpdateContext, m_RenderContext, i == 0 ? first_pass->m_Material : 0, i == 0 ? 0 : first_pass->m_Material);
+        ASSERT_EQ(1u, dmRender::TestGetRenderObjectCount(m_RenderContext));
+        vx_buffers[i] = dmRender::TestGetRenderObject(m_RenderContext, 0)->m_VertexBuffers[1];
+        ASSERT_NE((dmGraphics::HVertexBuffer)0, vx_buffers[i]);
+        const uint32_t size = dmGraphics::GetVertexBufferSize(vx_buffers[i]);
+        expected[i] = (uint8_t*)malloc(size);
+        memcpy(expected[i], dmGraphics::TestGetVertexBufferData(vx_buffers[i]), size);
+        uint8_t* zeros = (uint8_t*)calloc(size, 1);
+        ASSERT_NE(0, memcmp(expected[i], zeros, size));
+        dmGraphics::SetVertexBufferData(vx_buffers[i], size, zeros, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+        free(zeros);
+    }
+    ASSERT_NE(vx_buffers[0], vx_buffers[1]);
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    RenderCollectionWithMaterials(m_Collection, &m_UpdateContext, m_RenderContext, first_pass->m_Material, 0);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const uint32_t size = dmGraphics::GetVertexBufferSize(vx_buffers[i]);
+        ASSERT_EQ(0, memcmp(expected[i], dmGraphics::TestGetVertexBufferData(vx_buffers[i]), size));
+        memset(expected[i], 0, size);
+        dmGraphics::SetVertexBufferData(vx_buffers[i], size, expected[i], dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    }
+
+    RenderCollectionWithMaterials(m_Collection, &m_UpdateContext, m_RenderContext, first_pass->m_Material, 0);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(0, memcmp(expected[i], dmGraphics::TestGetVertexBufferData(vx_buffers[i]), dmGraphics::GetVertexBufferSize(vx_buffers[i])));
+        free(expected[i]);
+    }
+
+    dmResource::Release(m_Factory, first_pass);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

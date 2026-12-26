@@ -667,6 +667,26 @@ namespace dmGameSystem
         info.m_Normalize       = false;
     }
 
+    static void UploadWhiteTexture(dmRender::HRenderContext render_context, GuiWorld* gui_world)
+    {
+        uint8_t white_texture[] = { 0xff, 0xff, 0xff, 0xff,
+                                    0xff, 0xff, 0xff, 0xff,
+                                    0xff, 0xff, 0xff, 0xff,
+                                    0xff, 0xff, 0xff, 0xff };
+
+        dmGraphics::TextureParams tex_params;
+        tex_params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
+        tex_params.m_Data = white_texture;
+        tex_params.m_DataSize = sizeof(white_texture);
+        tex_params.m_Width = 2;
+        tex_params.m_Height = 2;
+        tex_params.m_Depth = 1;
+        tex_params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        tex_params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        dmGraphics::SetTexture(dmRender::GetGraphicsContext(render_context), gui_world->m_WhiteTexture, tex_params);
+        gui_world->m_WhiteTextureContextVersion = dmRender::GetGraphicsContextVersion(render_context);
+    }
+
     static dmGameObject::CreateResult CompGuiNewWorld(const dmGameObject::ComponentNewWorldParams& params)
     {
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
@@ -727,30 +747,14 @@ namespace dmGameSystem
         gui_world->m_ClientVertexBuffer.SetCapacity(512);
         gui_world->m_VertexBuffer = dmGraphics::NewVertexBuffer(graphics_context, 0, 0, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
 
-        uint8_t white_texture[] = { 0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff };
-
         dmGraphics::TextureCreationParams tex_create_params;
-        dmGraphics::TextureParams tex_params;
-
         tex_create_params.m_Width = 2;
         tex_create_params.m_Height = 2;
         tex_create_params.m_OriginalWidth = 2;
         tex_create_params.m_OriginalHeight = 2;
 
-        tex_params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-        tex_params.m_Data = white_texture;
-        tex_params.m_DataSize = sizeof(white_texture);
-        tex_params.m_Width = 2;
-        tex_params.m_Height = 2;
-        tex_params.m_Depth = 1;
-        tex_params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
-        tex_params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
-
         gui_world->m_WhiteTexture = dmGraphics::NewTexture(graphics_context, tex_create_params);
-        dmGraphics::SetTexture(graphics_context, gui_world->m_WhiteTexture, tex_params);
+        UploadWhiteTexture(gui_context->m_RenderContext, gui_world);
 
         // Grows automatically
         gui_world->m_GuiRenderObjects.SetCapacity(128);
@@ -3272,6 +3276,12 @@ namespace dmGameSystem
     {
         GuiWorld* gui_world = (GuiWorld*)params.m_World;
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
+
+        // Nodes without a texture sample the white texture, which is not a resource
+        if (gui_world->m_WhiteTextureContextVersion != dmRender::GetGraphicsContextVersion(gui_context->m_RenderContext))
+        {
+            UploadWhiteTexture(gui_context->m_RenderContext, gui_world);
+        }
 
         dmGui::RenderSceneParams rp;
         rp.m_RenderNodes = &RenderNodes;

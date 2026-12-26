@@ -108,6 +108,7 @@ namespace dmRender
         dmGraphics::VertexAttributeInfoMetadata     m_VertexAttributeInfoMetadata;
         dmRenderDDF::MaterialDesc::PbrParameters    m_PbrParameters;
         uint64_t                                    m_UniformBufferProgramVersion;
+        uint64_t                                    m_UniformLocationProgramVersion;
         dmRender::HRenderContext                    m_RenderContext;
         dmGraphics::HProgram                        m_Program;
         dmGraphics::HVertexDeclaration              m_VertexDeclarationShared;
@@ -134,6 +135,7 @@ namespace dmRender
         dmArray<RenderConstant>                     m_Constants;
         dmArray<Sampler>                            m_Samplers;
         dmHashTable64<dmGraphics::HUniformLocation> m_NameHashToLocation;
+        uint64_t                                    m_UniformLocationProgramVersion;
         uint16_t                                    m_LightBufferSet;
         uint16_t                                    m_LightBufferBinding;
         uint16_t                                    m_LightBufferCapacity;
@@ -163,6 +165,9 @@ namespace dmRender
         dmRender::HRenderContext        m_RenderContext;
         dmGraphics::HVertexBuffer       m_VertexBuffer;
         dmGraphics::HVertexDeclaration  m_VertexDeclaration;
+        // Embedded in the engine, kept to reload the program after a lost graphics context
+        const void*                     m_ShaderProgramDesc;
+        uint32_t                        m_ShaderProgramDescSize;
         uint32_t                        m_MaxVertexCount;
         uint32_t                        m_RenderBatchVersion;
         uint32_t                        m_UploadedVertexCount;
@@ -430,6 +435,10 @@ namespace dmRender
         dmVMath::Vector4 m_Params;
     };
 
+    // Drives the chunked recreation of GPU resources after a graphics context restore.
+    // Defined in render.cpp; only ever referenced by pointer here.
+    struct ResourceReloadState;
+
     enum LightBufferLayout
     {
         LIGHT_BUFFER_HEADER_SIZE  = 16,
@@ -601,6 +610,7 @@ namespace dmRender
 
     // Persistent GPU inputs used only by eligible model draws.
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params);
+    void RestoreGpuIndirect(HRenderContext context);
     void FinalizeGpuIndirect(HRenderContext context);
     void TrimGpuRenderBatches(HRenderContext context, uint32_t count);
     void MarkGpuWorldDirty(HRenderContext context, uint32_t slot);
@@ -623,6 +633,12 @@ namespace dmRender
     // list updates still access this context inline. Before enabling the production
     // threaded executor, components must publish inputs for the render owner to use
     // when building lists, rather than modify execution state on the game owner.
+    enum RenderPauseReason
+    {
+        RENDER_PAUSE_REASON_MANUAL       = 1 << 0,
+        RENDER_PAUSE_REASON_CONTEXT_LOST = 1 << 1,
+    };
+
     struct RenderContext
     {
         RenderRecordingContext      m_Recording;
@@ -633,6 +649,7 @@ namespace dmRender
         HRenderExecution            m_Execution;
         HGraphicsService            m_GraphicsService;
         dmArray<RenderObject*>      m_RenderObjects;
+        ResourceReloadState*        m_ResourceReload; // != 0 while a render.reload_resources() is in flight
 
         dmArray<RenderListEntry>    m_RenderList;
         // Retained entries occupy the draw-list prefix. Legacy allocations have
@@ -677,22 +694,31 @@ namespace dmRender
         HComputeProgram             m_ComputeProgram;
         dmMessage::HSocket          m_Socket;
 
+        // See SetRenderContextEventListener (render.h)
+        RenderContextEventListener  m_ContextEventListener;
+        void*                       m_ContextEventListenerUserData;
+
+        uint32_t                    m_GraphicsContextVersion; // See GetGraphicsContextVersion (render.h)
+
         uint32_t                    m_LightBufferInfoWriteStart;
         uint32_t                    m_LightBufferDataWriteStart;
         // Full type for atomic access between context events and the graphics owner.
         int32_atomic_t              m_IsContextLost;
         int32_atomic_t              m_NextVertexLayoutVersion;
         uint16_t                    m_MaxLightCount;
+        // RenderPauseReason bits, rendering is paused while any is set
+        uint8_t                     m_RenderPauseReasons;
         uint16_t                    m_LightBufferDirty             : 1;
         uint16_t                    m_OutOfResources                : 1;
         uint16_t                    m_StencilBufferCleared          : 1;
         uint16_t                    m_MultiBufferingRequired        : 1;
         uint16_t                    m_UseAdjustedNDC               : 1;
         uint16_t                    m_CurrentRenderCameraUseFrustum : 1;
-        uint16_t                    m_IsRenderPaused                : 1;
         uint16_t                    m_RendererInitialized           : 1;
         uint16_t                    m_OwnsGraphicsService           : 1;
         uint16_t                    m_RunWhileIconified             : 1;
+        // CONTEXT_LOST was sent to the native listener and CONTEXT_RESTORED not yet, so that the two alternate
+        uint16_t                    m_ContextLostNotified           : 1;
     };
 
     struct BufferedRenderBuffer
@@ -714,6 +740,8 @@ namespace dmRender
     const Matrix4& GetViewProjectionMatrixForProgram(HRenderContext render_context);
     void     GetProgramUniformCount(dmGraphics::HProgram program, uint32_t total_constants_count, uint32_t* constant_count_out, uint32_t* samplers_count_out);
     void     SetProgramConstantValues(dmGraphics::HContext graphics_context, dmGraphics::HProgram program, uint32_t total_constants_count, dmHashTable64<dmGraphics::HUniformLocation>& name_hash_to_location, dmArray<RenderConstant>& constants, dmArray<Sampler>& samplers);
+    // Reads the locations again from a reloaded program, keeping the constant values and the sampler settings
+    void     UpdateProgramUniformLocations(dmGraphics::HProgram program, dmHashTable64<dmGraphics::HUniformLocation>& name_hash_to_location, dmArray<RenderConstant>& constants, dmArray<Sampler>& samplers);
     void     SetProgramConstant(dmRender::HRenderContext render_context, dmGraphics::HContext graphics_context, const dmVMath::Matrix4& world_matrix, const dmVMath::Matrix4& texture_matrix, dmRenderDDF::MaterialDesc::ConstantType type, dmGraphics::HUniformLocation location, HConstant constant);
     void     SetProgramRenderConstant(const dmArray<RenderConstant>& constants, dmhash_t name_hash, const dmVMath::Vector4* values, uint32_t count);
     void     SetProgramConstantType(const dmArray<RenderConstant>& constants, dmhash_t name_hash, dmRenderDDF::MaterialDesc::ConstantType type);

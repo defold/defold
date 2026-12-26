@@ -612,7 +612,7 @@ namespace dmRender
 
         HFontMap font_map = first_te.m_FontMap;
         if (!font_map->m_IsVector)
-            UpdateCacheTexture(font_map);
+            UpdateCacheTexture(font_map, GetGraphicsContextVersion(render_context));
         HMaterial material = first_te.m_Material;
         if (!material)
         {
@@ -788,7 +788,7 @@ namespace dmRender
                 {
                     HFontMap font_map = text_context.m_TextEntries[i].m_FontMap;
                     if (font_map->m_IsVector)
-                        PrepareVectorCache(font_map, text_context.m_Frame);
+                        PrepareVectorCache(font_map, text_context.m_Frame, GetGraphicsContextVersion(render_context));
                 }
                 break;
             case dmRender::RENDER_LIST_OPERATION_END:

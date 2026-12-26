@@ -14,6 +14,7 @@
 
 // Creating a small app test for initializing an running a small graphics app
 
+#include <algorithm>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,11 @@
 
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
+#endif
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+#include "../opengl/graphics_opengl_defines.h"
+#include "../opengl/graphics_opengl_private.h"
 #endif
 
 #if defined(DM_TEST_APP_GRAPHICS_HAS_VULKAN)
@@ -1831,6 +1837,2326 @@ struct BufferReplacementTest : ITest
     }
 };
 
+// Verify uniform buffers keep their content through a simulated context loss and restore, guarding
+// against draws binding an invalidated buffer: one buffer is never written again (as material
+// buffers), the other gets only a partial write after the restore (as the light buffer).
+struct UniformBufferRestoreTest : ITest
+{
+    dmGraphics::ShaderDesc         m_ShaderDesc;
+    dmGraphics::HProgram           m_Program;
+    dmGraphics::HVertexDeclaration m_VertexDeclaration;
+    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    dmGraphics::HUniformBuffer     m_Buffers[2];
+    uint32_t                       m_FrameIndex;
+    bool                           m_Restored;
+
+    UniformBufferRestoreTest()
+    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_FrameIndex(0), m_Restored(false)
+    {
+        m_Buffers[0] = m_Buffers[1] = 0;
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Uniform buffer restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        const char* fragment_source =
+            "#version 330\n"
+            "layout(std140) uniform RestoreColors { vec4 color; vec4 tint; };\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = color + tint; }\n";
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+        dmGraphics::ShaderDesc::ResourceTypeInfo* colors = AddShaderType(&m_ShaderDesc, "RestoreColors");
+        AddShaderTypeMember(&m_ShaderDesc, colors, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderTypeMember(&m_ShaderDesc, colors, "tint", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, sizeof(dmVMath::Vector4), 1);
+        AddShaderResource(&m_ShaderDesc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResourceUniformBuffer(&m_ShaderDesc, "RestoreColors", 0, 0, 0, 2 * sizeof(dmVMath::Vector4));
+
+        char error_buffer[1024] = {};
+        m_Program = dmGraphics::NewProgram(context, &m_ShaderDesc, error_buffer, sizeof(error_buffer));
+        if (!m_Program)
+        {
+            dmLogError("Uniform buffer restore test program creation failed: %s", error_buffer);
+            engine->m_Failed = true;
+            return;
+        }
+
+        dmGraphics::ShaderResourceMember members[2] = {};
+        members[0].m_Name               = (char*) "color";
+        members[0].m_NameHash           = dmHashString64("color");
+        members[0].m_Type.m_ShaderType  = dmGraphics::ShaderDesc::SHADER_TYPE_VEC4;
+        members[0].m_ElementCount       = 1;
+        members[0].m_Offset             = 0;
+        members[1]                      = members[0];
+        members[1].m_Name               = (char*) "tint";
+        members[1].m_NameHash           = dmHashString64("tint");
+        members[1].m_Offset             = sizeof(dmVMath::Vector4);
+        dmGraphics::ShaderResourceTypeInfo type = { (char*) "RestoreColors", dmHashString64("RestoreColors"), members, DM_ARRAY_SIZE(members) };
+        dmGraphics::UniformBufferLayout layout = dmGraphics::GetUniformBufferLayout(0, &type, 1);
+
+        const dmVMath::Vector4 contents[2][2] = {
+            { dmVMath::Vector4(1, 0, 0, 1), dmVMath::Vector4(0, 0, 0, 0) },
+            { dmVMath::Vector4(0, 1, 0, 1), dmVMath::Vector4(0, 0, 0, 0) },
+        };
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Buffers); ++i)
+        {
+            m_Buffers[i] = dmGraphics::NewUniformBuffer(context, layout, sizeof(contents[i]));
+            dmGraphics::SetUniformBuffer(context, m_Buffers[i], 0, sizeof(contents[i]), contents[i]);
+        }
+
+        // The triangle covers the viewport
+        const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / 2;
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::EnableProgram(context, m_Program);
+        dmGraphics::EnableVertexBuffer(context, m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+        for (uint32_t cell = 0; cell < DM_ARRAY_SIZE(m_Buffers); ++cell)
+        {
+            dmGraphics::SetViewport(context, cell * cell_width, 0, cell_width, dmGraphics::GetWindowHeight(context));
+            dmGraphics::EnableUniformBuffer(context, m_Buffers[cell], 0, 0);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        }
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
+        dmGraphics::DisableProgram(context);
+
+        // BGRA, as returned by ReadPixels()
+        const uint8_t expected[2][4] = { { 0, 0, 255, 255 }, { (uint8_t) (m_Restored ? 255 : 0), 255, 0, 255 } };
+        for (uint32_t cell = 0; cell < DM_ARRAY_SIZE(m_Buffers); ++cell)
+        {
+            uint8_t pixel[4] = {};
+            dmGraphics::ReadPixels(context, cell * cell_width + cell_width / 2, dmGraphics::GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
+            if (memcmp(pixel, expected[cell], sizeof(pixel)) != 0)
+            {
+                dmLogError("Uniform buffer restore frame %u, cell %u%s: expected %u,%u,%u,%u, got %u,%u,%u,%u",
+                           m_FrameIndex, cell, m_Restored ? " after restore" : "",
+                           expected[cell][0], expected[cell][1], expected[cell][2], expected[cell][3], pixel[0], pixel[1], pixel[2], pixel[3]);
+                engine->m_Failed = true;
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        ++m_FrameIndex;
+        if (m_FrameIndex == 2)
+        {
+            // The live desktop context keeps the old GL objects; only the handles are dropped, as on a WebGL loss
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            char error_buffer[1024] = {};
+            if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Uniform buffer restore test program reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+            const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+            dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+
+            const dmVMath::Vector4 tint(0, 0, 1, 0);
+            dmGraphics::SetUniformBuffer(context, m_Buffers[1], sizeof(dmVMath::Vector4), sizeof(tint), &tint);
+            m_Restored = true;
+        }
+
+        if (engine->m_Failed || m_FrameIndex == 4)
+        {
+            if (!engine->m_Failed)
+            {
+                dmLogInfo("Uniform buffer restore: content preserved across a simulated context loss");
+            }
+            engine->m_Running = 0;
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Buffers); ++i)
+        {
+            if (m_Buffers[i])
+            {
+                dmGraphics::DeleteUniformBuffer(engine->m_GraphicsContext, m_Buffers[i]);
+            }
+        }
+        if (m_VertexDeclaration)
+        {
+            dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        }
+        if (m_VertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        }
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+        DeleteShaderDesc(&m_ShaderDesc);
+    }
+};
+
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+// The simulated loss leaves GL errors behind
+static void DrainGLErrors()
+{
+    while (glGetError() != GL_NO_ERROR)
+    {
+    }
+}
+
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
+// The platform GL headers don't declare functions newer than GL 1.1 everywhere
+template <typename T>
+static void LoadGLFunction(dmGraphics::HContext context, const char* name, T* function)
+{
+    *function = (T) dmPlatform::GetProcAddress(dmGraphics::GetWindow(context), name);
+    if (!*function)
+    {
+        dmLogFatal("Could not find GL function '%s'", name);
+        abort();
+    }
+}
+
+// Reads the first texel of a texture level. The layer is for GL_TEXTURE_2D_ARRAY and GL_TEXTURE_3D.
+static void ReadTextureLevel(dmGraphics::HContext context, dmGraphics::HTexture texture, GLenum target, GLint level, GLint layer, uint8_t pixel[4])
+{
+    void (APIENTRY* gen_framebuffers)(GLsizei, GLuint*);
+    void (APIENTRY* bind_framebuffer)(GLenum, GLuint);
+    void (APIENTRY* delete_framebuffers)(GLsizei, const GLuint*);
+    GLenum (APIENTRY* check_framebuffer_status)(GLenum);
+    LoadGLFunction(context, "glCheckFramebufferStatus", &check_framebuffer_status);
+    LoadGLFunction(context, "glGenFramebuffers", &gen_framebuffers);
+    LoadGLFunction(context, "glBindFramebuffer", &bind_framebuffer);
+    LoadGLFunction(context, "glDeleteFramebuffers", &delete_framebuffers);
+
+    void* handle = 0;
+    dmGraphics::GetTextureHandle(texture, &handle);
+    GLuint gl_texture = *(GLuint*) handle;
+
+    // Without all its mips, a texture can only be attached with its base level (Mesa checks it)
+    const bool is_cube = target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
+    const GLenum bind_target = is_cube ? GL_TEXTURE_CUBE_MAP : target;
+    GLint previous_texture = 0;
+    GLint previous_base_level = 0;
+    glGetIntegerv(is_cube ? GL_TEXTURE_BINDING_CUBE_MAP : target == GL_TEXTURE_2D_ARRAY ? GL_TEXTURE_BINDING_2D_ARRAY : target == GL_TEXTURE_3D ? GL_TEXTURE_BINDING_3D : GL_TEXTURE_BINDING_2D, &previous_texture);
+    glBindTexture(bind_target, gl_texture);
+    glGetTexParameteriv(bind_target, GL_TEXTURE_BASE_LEVEL, &previous_base_level);
+    glTexParameteri(bind_target, GL_TEXTURE_BASE_LEVEL, level);
+
+    GLuint fbo = 0;
+    GLint previous_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+    gen_framebuffers(1, &fbo);
+    bind_framebuffer(GL_FRAMEBUFFER, fbo);
+    if (target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D)
+    {
+        void (APIENTRY* framebuffer_texture_layer)(GLenum, GLenum, GLuint, GLint, GLint);
+        LoadGLFunction(context, "glFramebufferTextureLayer", &framebuffer_texture_layer);
+        framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, gl_texture, level, layer);
+    }
+    else
+    {
+        void (APIENTRY* framebuffer_texture_2d)(GLenum, GLenum, GLenum, GLuint, GLint);
+        LoadGLFunction(context, "glFramebufferTexture2D", &framebuffer_texture_2d);
+        framebuffer_texture_2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, gl_texture, level);
+    }
+    memset(pixel, 0, 4);
+    GLenum status = check_framebuffer_status(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        dmLogError("Can't read texture level %d: framebuffer status 0x%x", level, status);
+    }
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    bind_framebuffer(GL_FRAMEBUFFER, previous_fbo);
+    delete_framebuffers(1, &fbo);
+    glTexParameteri(bind_target, GL_TEXTURE_BASE_LEVEL, previous_base_level);
+    glBindTexture(bind_target, previous_texture);
+    DrainGLErrors();
+}
+
+// Run with "opengl pipeline-state-restore". A restored context starts with the GL default state, so blending
+// enabled before the loss must be enabled again before the first draw after the restore, and the viewport and the
+// polygon offset must be set again even if the game set them only once. Guards against the applied state cache
+// skipping glEnable(GL_BLEND), which drew transparent objects opaque after a WebGL restore, and against state that
+// is set past that cache and stayed at the GL defaults.
+struct PipelineStateRestoreTest : ITest
+{
+    dmGraphics::ShaderDesc         m_ShaderDesc;
+    dmGraphics::HProgram           m_Program;
+    dmGraphics::HVertexDeclaration m_VertexDeclaration;
+    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    uint32_t                       m_FrameIndex;
+    bool                           m_Restored;
+
+    PipelineStateRestoreTest()
+    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_FrameIndex(0), m_Restored(false)
+    {
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Pipeline state restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        const char* fragment_source =
+            "#version 330\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = vec4(1.0, 1.0, 1.0, 0.5); }\n";
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+        AddShaderResource(&m_ShaderDesc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+
+        char error_buffer[1024] = {};
+        m_Program = dmGraphics::NewProgram(context, &m_ShaderDesc, error_buffer, sizeof(error_buffer));
+        if (!m_Program)
+        {
+            dmLogError("Pipeline state restore test program creation failed: %s", error_buffer);
+            engine->m_Failed = true;
+            return;
+        }
+
+        // The triangle covers the viewport
+        const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+
+        // Set only once
+        dmGraphics::SetViewport(context, 1, 2, dmGraphics::GetWindowWidth(context) - 1, dmGraphics::GetWindowHeight(context) - 2);
+        dmGraphics::SetPolygonOffset(context, 1.0f, 2.0f);
+    }
+
+    static void CheckStateSetOnce(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        GLint viewport[4] = {};
+        float factor = 0.0f;
+        float units = 0.0f;
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+        glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+        if (viewport[0] != 1 || viewport[1] != 2 || viewport[2] != (GLint) dmGraphics::GetWindowWidth(context) - 1 ||
+            viewport[3] != (GLint) dmGraphics::GetWindowHeight(context) - 2 || factor != 1.0f || units != 2.0f)
+        {
+            dmLogError("Pipeline state restore: got viewport %d,%d,%d,%d and polygon offset %f,%f", viewport[0], viewport[1], viewport[2], viewport[3], factor, units);
+            engine->m_Failed = true;
+        }
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        CheckStateSetOnce(engine);
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::EnableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::SetBlendFunc(context, dmGraphics::BLEND_FACTOR_SRC_ALPHA, dmGraphics::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+        dmGraphics::EnableProgram(context, m_Program);
+        dmGraphics::EnableVertexBuffer(context, m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
+        dmGraphics::DisableProgram(context);
+
+        // Half of white blended over black
+        uint8_t pixel[4] = {};
+        dmGraphics::ReadPixels(context, dmGraphics::GetWindowWidth(context) / 2, dmGraphics::GetWindowHeight(context) / 2, 1, 1, pixel, sizeof(pixel));
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            if (pixel[i] < 120 || pixel[i] > 136)
+            {
+                dmLogError("Pipeline state restore frame %u%s: expected a blended 128, got %u,%u,%u,%u",
+                           m_FrameIndex, m_Restored ? " after restore" : "", pixel[0], pixel[1], pixel[2], pixel[3]);
+                engine->m_Failed = true;
+                break;
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        ++m_FrameIndex;
+        if (m_FrameIndex == 2)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+
+            // The live desktop context keeps its state, so reset it to the GL defaults as a restored context has it
+            glDisable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ZERO);
+            glViewport(0, 0, dmGraphics::GetWindowWidth(context), dmGraphics::GetWindowHeight(context));
+            glPolygonOffset(0.0f, 0.0f);
+
+            dmGraphics::RecreateGraphicsHandles(context);
+            char error_buffer[1024] = {};
+            if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Pipeline state restore test program reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+            const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+            dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            m_Restored = true;
+        }
+
+        if (engine->m_Failed || m_FrameIndex == 4)
+        {
+            if (!engine->m_Failed)
+            {
+                dmLogInfo("Pipeline state restore: state applied again after a simulated context loss");
+            }
+            engine->m_Running = 0;
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_VertexDeclaration)
+        {
+            dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        }
+        if (m_VertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        }
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(engine->m_GraphicsContext, m_Program);
+        }
+        DeleteShaderDesc(&m_ShaderDesc);
+    }
+};
+
+// Run with "opengl texture-subupdate-restore". A texture whose GL object was lost with the context has no storage, so
+// a sub-update has nothing to write into until the mip level is uploaded again. Verifies that such a sub-update is
+// rejected and skipped, also for a mip level that the upload after the restore didn't allocate, and that it works again
+// after a full upload of the level. Guards against glTexSubImage2D failing with GL_INVALID_OPERATION on a fresh
+// texture after a WebGL restore.
+// A whole page of a texture array is accepted then, as games can't upload all pages at once: verifies that it
+// allocates its level with every page again, also for mip 1, compressed pages and a second loss, and that other
+// sizes, formats and levels without an earlier upload are still rejected. Guards against runtime texture arrays
+// that stay black after a restore.
+// An RGB array with mips is stored as RGBA: verifies that a level restored page by page gets the storage format
+// of the other levels, also when the other level was restored with a whole upload. Guards against an incomplete
+// mip chain that samples black after a restore.
+struct TextureSubUpdateRestoreTest : ITest
+{
+    dmGraphics::HTexture m_Texture;
+
+    TextureSubUpdateRestoreTest() : m_Texture(0)
+    {
+    }
+
+    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update, uint8_t mip = 0)
+    {
+        uint32_t level_size = 4 >> mip;
+        dmGraphics::TextureParams params;
+        params.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_Data      = data;
+        params.m_DataSize  = size;
+        params.m_MipMap    = mip;
+        params.m_Width     = sub_update ? level_size / 2 : level_size;
+        params.m_Height    = sub_update ? level_size / 2 : level_size;
+        params.m_X         = sub_update ? 1 : 0;
+        params.m_Y         = sub_update ? 1 : 0;
+        params.m_SubUpdate = sub_update;
+        params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        return params;
+    }
+
+    void Check(EngineCtx* engine, bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            dmLogError("Texture sub-update restore: %s", message);
+            engine->m_Failed = true;
+        }
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Texture sub-update restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Width          = 4;
+        creation_params.m_Height         = 4;
+        creation_params.m_OriginalWidth  = 4;
+        creation_params.m_OriginalHeight = 4;
+        creation_params.m_MipMapCount    = 2;
+        m_Texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t full[4 * 4 * 4] = {};
+        uint8_t part[2 * 2 * 4] = {};
+        dmGraphics::TextureParams full_params = MakeParams(full, sizeof(full), false);
+        dmGraphics::TextureParams part_params = MakeParams(part, sizeof(part), true);
+        dmGraphics::TextureParams mip1_full_params = MakeParams(full, 2 * 2 * 4, false, 1);
+        dmGraphics::TextureParams mip1_part_params = MakeParams(part, 1 * 1 * 4, true, 1);
+        dmGraphics::SetTexture(context, m_Texture, full_params);
+        dmGraphics::SetTexture(context, m_Texture, mip1_full_params);
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected before the loss");
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, mip1_part_params), "mip 1 sub-update rejected before the loss");
+
+        dmGraphics::InvalidateGraphicsHandles(context);
+        dmGraphics::RecreateGraphicsHandles(context);
+        DrainGLErrors();
+
+        Check(engine, !dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update accepted without storage");
+        dmGraphics::SetTexture(context, m_Texture, part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "sub-update without storage raised a GL error");
+
+        dmGraphics::SetTexture(context, m_Texture, full_params);
+        Check(engine, dmGraphics::IsTextureUploadValid(context, m_Texture, part_params), "sub-update rejected after a full upload");
+        dmGraphics::SetTexture(context, m_Texture, part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "sub-update after a full upload raised a GL error");
+
+        // The upload of mip 0 recreated the GL object, but mip 1 has no storage until it is uploaded too
+        Check(engine, !dmGraphics::IsTextureUploadValid(context, m_Texture, mip1_part_params), "mip 1 sub-update accepted before mip 1 was uploaded");
+        dmGraphics::SetTexture(context, m_Texture, mip1_part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "mip 1 sub-update before mip 1 was uploaded raised a GL error");
+
+        dmGraphics::SetTexture(context, m_Texture, mip1_full_params);
+        dmGraphics::SetTexture(context, m_Texture, mip1_part_params);
+        Check(engine, glGetError() == GL_NO_ERROR, "mip 1 sub-update after a full upload of mip 1 raised a GL error");
+
+        CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA);
+        if (dmGraphics::IsTextureFormatSupported(context, dmGraphics::TEXTURE_FORMAT_RGBA_BC3))
+        {
+            CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA_BC3);
+        }
+        CheckRgbArray(engine);
+    }
+
+    static GLint GetArrayLevelFormat(dmGraphics::HContext context, dmGraphics::HTexture texture, GLint level)
+    {
+        void (APIENTRY* get_tex_level_parameteriv)(GLenum, GLint, GLenum, GLint*);
+        LoadGLFunction(context, "glGetTexLevelParameteriv", &get_tex_level_parameteriv);
+        void* handle = 0;
+        dmGraphics::GetTextureHandle(texture, &handle);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, *(GLuint*) handle);
+        GLint format = 0;
+        get_tex_level_parameteriv(GL_TEXTURE_2D_ARRAY, level, GL_TEXTURE_INTERNAL_FORMAT, &format);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        return format;
+    }
+
+    void CheckRgbArray(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = ARRAY_SIZE;
+        creation_params.m_Height         = ARRAY_SIZE;
+        creation_params.m_OriginalWidth  = ARRAY_SIZE;
+        creation_params.m_OriginalHeight = ARRAY_SIZE;
+        creation_params.m_LayerCount     = ARRAY_PAGES;
+        creation_params.m_MipMapCount    = 2;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[ARRAY_SIZE * ARRAY_SIZE * 3 * ARRAY_PAGES];
+        memset(data, 0x11, sizeof(data));
+        for (uint8_t mip = 0; mip < 2; ++mip)
+        {
+            dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, mip, 0);
+            params.m_DataSize   = (ARRAY_SIZE >> mip) * (ARRAY_SIZE >> mip) * 3;
+            params.m_LayerCount = ARRAY_PAGES;
+            params.m_SubUpdate  = false;
+            dmGraphics::SetTexture(context, texture, params);
+        }
+        const GLint formats[2] = { GetArrayLevelFormat(context, texture, 0), GetArrayLevelFormat(context, texture, 1) };
+
+        for (uint8_t loss = 0; loss < 2; ++loss)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            DrainGLErrors();
+
+            // The first loss restores mip 0 with a whole upload, the second one page by page
+            for (uint8_t mip = 0; mip < 2; ++mip)
+            {
+                const uint8_t value = (uint8_t) (0x21 + 16 * loss + 4 * mip);
+                memset(data, value, sizeof(data));
+                if (loss == 0 && mip == 0)
+                {
+                    dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, 0, 0);
+                    params.m_DataSize   = ARRAY_SIZE * ARRAY_SIZE * 3;
+                    params.m_LayerCount = ARRAY_PAGES;
+                    params.m_SubUpdate  = false;
+                    dmGraphics::SetTexture(context, texture, params);
+                }
+                else
+                {
+                    for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+                    {
+                        dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, mip, page);
+                        params.m_DataSize = (ARRAY_SIZE >> mip) * (ARRAY_SIZE >> mip) * 3;
+                        dmGraphics::SetTexture(context, texture, params);
+                    }
+                }
+                Check(engine, glGetError() == GL_NO_ERROR, "RGB array upload after a loss raised a GL error");
+                Check(engine, GetArrayLevelFormat(context, texture, mip) == formats[mip], "a restored RGB array level has another storage format");
+                for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+                {
+                    uint8_t pixel[4];
+                    ReadTextureLevel(context, texture, GL_TEXTURE_2D_ARRAY, mip, page, pixel);
+                    Check(engine, pixel[0] == value && pixel[3] == 255, "wrong content of a restored RGB array page");
+                }
+            }
+        }
+        dmGraphics::DeleteTexture(context, texture);
+    }
+
+    enum { ARRAY_SIZE = 8, ARRAY_PAGES = 3 };
+
+    static dmGraphics::TextureParams MakePageParams(dmGraphics::TextureFormat format, const uint8_t* data, uint8_t mip, uint8_t page)
+    {
+        uint32_t level_size = ARRAY_SIZE >> mip;
+        dmGraphics::TextureParams params = MakeParams(data, 0, false);
+        params.m_Format     = format;
+        params.m_DataSize   = level_size * level_size * (format == dmGraphics::TEXTURE_FORMAT_RGBA ? 4 : 1);
+        params.m_MipMap     = mip;
+        params.m_Width      = level_size;
+        params.m_Height     = level_size;
+        params.m_Slice      = page;
+        params.m_LayerCount = 1;
+        params.m_SubUpdate  = true;
+        return params;
+    }
+
+    void CheckPages(EngineCtx* engine, dmGraphics::HTexture texture, dmGraphics::TextureFormat format, uint8_t mip, const uint8_t* expected)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (format == dmGraphics::TEXTURE_FORMAT_RGBA)
+        {
+            // The content of an uncompressed page without an upload is undefined outside WebGL
+            for (uint8_t page = 1; page < ARRAY_PAGES; ++page)
+            {
+                uint8_t pixel[4];
+                ReadTextureLevel(context, texture, GL_TEXTURE_2D_ARRAY, mip, page, pixel);
+                Check(engine, pixel[0] == expected[page] && pixel[3] == expected[page], "wrong content of a restored array page");
+            }
+            return;
+        }
+
+        void (APIENTRY* get_compressed_tex_image)(GLenum, GLint, void*);
+        LoadGLFunction(context, "glGetCompressedTexImage", &get_compressed_tex_image);
+        const uint32_t page_size = MakePageParams(format, 0, mip, 0).m_DataSize;
+        uint8_t pages[ARRAY_SIZE * ARRAY_SIZE * ARRAY_PAGES];
+        memset(pages, 0xff, sizeof(pages));
+        void* handle = 0;
+        dmGraphics::GetTextureHandle(texture, &handle);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, *(GLuint*) handle);
+        get_compressed_tex_image(GL_TEXTURE_2D_ARRAY, mip, pages);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+        {
+            const uint8_t* data = pages + page * page_size;
+            Check(engine, data[0] == expected[page] && data[page_size - 1] == expected[page], "wrong content of a restored compressed array page");
+        }
+        Check(engine, glGetError() == GL_NO_ERROR, "reading a restored compressed array raised a GL error");
+    }
+
+    void CheckArray(EngineCtx* engine, dmGraphics::TextureFormat format)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = ARRAY_SIZE;
+        creation_params.m_Height         = ARRAY_SIZE;
+        creation_params.m_OriginalWidth  = ARRAY_SIZE;
+        creation_params.m_OriginalHeight = ARRAY_SIZE;
+        creation_params.m_LayerCount     = ARRAY_PAGES;
+        creation_params.m_MipMapCount    = 3;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[ARRAY_SIZE * ARRAY_SIZE * 4 * ARRAY_PAGES];
+        memset(data, 0x11, sizeof(data));
+        for (uint8_t mip = 0; mip < 2; ++mip)
+        {
+            dmGraphics::TextureParams params = MakePageParams(format, data, mip, 0);
+            params.m_LayerCount = ARRAY_PAGES;
+            params.m_SubUpdate  = false;
+            dmGraphics::SetTexture(context, texture, params);
+        }
+
+        for (uint8_t loss = 0; loss < 2; ++loss)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            DrainGLErrors();
+
+            dmGraphics::TextureParams part = MakePageParams(format, data, 0, 1);
+            part.m_Width /= 2;
+            part.m_DataSize /= 2;
+            dmGraphics::TextureParams moved = part;
+            moved.m_X = part.m_Width;
+            dmGraphics::TextureParams other_format = MakePageParams(format, data, 0, 1);
+            other_format.m_Format = dmGraphics::TEXTURE_FORMAT_LUMINANCE;
+            dmGraphics::SetTexture(context, texture, part);
+            dmGraphics::SetTexture(context, texture, moved);
+            dmGraphics::SetTexture(context, texture, other_format);
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 0, ARRAY_PAGES));
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 2, 0));
+            void* handle = 0;
+            dmGraphics::GetTextureHandle(texture, &handle);
+            Check(engine, *(GLuint*) handle == 0, "an upload that isn't a page of a lost level created the array again");
+
+            for (uint8_t mip = 0; mip < 2; ++mip)
+            {
+                const uint8_t expected[ARRAY_PAGES] = { 0, (uint8_t) (0x21 + loss + 16 * mip), (uint8_t) (0x51 + loss + 16 * mip) };
+                for (uint8_t page = 1; page < ARRAY_PAGES; ++page)
+                {
+                    memset(data, expected[page], sizeof(data));
+                    dmGraphics::SetTexture(context, texture, MakePageParams(format, data, mip, page));
+                }
+                Check(engine, glGetError() == GL_NO_ERROR, "array page upload after a loss raised a GL error");
+                CheckPages(engine, texture, format, mip, expected);
+            }
+            dmGraphics::SetTexture(context, texture, part);
+            dmGraphics::SetTexture(context, texture, MakePageParams(format, data, 2, 0));
+            Check(engine, glGetError() == GL_NO_ERROR, "sub-update of a restored array raised a GL error");
+        }
+        dmGraphics::DeleteTexture(context, texture);
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (!engine->m_Failed)
+        {
+            dmLogInfo("Texture sub-update restore: sub-updates wait for a full upload after a simulated context loss");
+        }
+        engine->m_Running = 0;
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        if (m_Texture)
+        {
+            dmGraphics::DeleteTexture(engine->m_GraphicsContext, m_Texture);
+        }
+    }
+};
+
+// Run with "opengl program-created-while-lost". A program can't be compiled while the context is lost, but a
+// collection loaded then still creates its shaders and the materials built from them. Verifies that the program
+// is then described from the shader reflection with every uniform and attribute the linked program reports, under
+// the same names (also for a named uniform block, and for blocks declared as plain uniforms without uniform buffer
+// support, as on WebGL1), with the element count of a sampler array, and with a sampler per page for a texture
+// array in the shader variant for contexts without texture arrays (also with the longest names), that it ignores constants and draws until its reload, as does a
+// program the restore didn't reload, that the reload after the restore links it, and that a vertex declaration bound
+// to it before the reload gets the linked attribute locations. Guards against proxy loads failing during a WebGL
+// context loss, against materials created then missing constants or samplers or keeping constants the linked program
+// names differently, against draws with unrestored programs asserting on GL errors, and against vertex attributes
+// left unbound after the reload.
+struct ProgramCreatedWhileLostTest : ITest
+{
+    static void BuildShaderDesc(dmGraphics::ShaderDesc* desc, const char* fragment_source)
+    {
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "in vec2 uv;\n"
+            "in vec4 unused_input;\n"
+            "out vec2 var_uv;\n"
+            "void main() { var_uv = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        AddShaderWithType(desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+
+        dmGraphics::ShaderDesc::ResourceTypeInfo* light = AddShaderType(desc, "Light");
+        AddShaderTypeMember(desc, light, "color", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderTypeMember(desc, light, "params", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 16, 1);
+        dmGraphics::ShaderDesc::ResourceTypeInfo* block = AddShaderType(desc, "LostUniforms");
+        AddShaderTypeMember(desc, block, "tint", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderTypeMember(desc, block, "view", dmGraphics::ShaderDesc::SHADER_TYPE_MAT4, 16, 1);
+        AddShaderTypeMember(desc, block, "lights", 0, 80, 2);
+        dmGraphics::ShaderDesc::ResourceTypeInfo* named_block = AddShaderType(desc, "LostMaterial");
+        AddShaderTypeMember(desc, named_block, "shade", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 0, 1);
+
+        uint8_t vertex = dmGraphics::SHADER_STAGE_FLAG_VERTEX;
+        uint8_t fragment = dmGraphics::SHADER_STAGE_FLAG_FRAGMENT;
+        AddShaderResource(desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, vertex);
+        AddShaderResource(desc, "uv", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 1, 0, BINDING_TYPE_INPUT, vertex);
+        // The reflection keeps what the shader declares, the driver drops what it doesn't use
+        AddShaderResource(desc, "unused_input", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4, 2, 0, BINDING_TYPE_INPUT, vertex);
+        AddShaderResource(desc, "unused_tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 3, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "unused_tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 4, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "LostUniforms", (dmGraphics::ShaderDesc::ShaderDataType) -1, 1, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 144, fragment);
+        AddShaderResource(desc, "LostMaterial", (dmGraphics::ShaderDesc::ShaderDataType) -1, 2, 5, 0, BINDING_TYPE_UNIFORM_BUFFER, 16, fragment);
+        dmGraphics::ShaderDesc::ResourceBinding& named_binding = desc->m_Reflection.m_UniformBuffers[desc->m_Reflection.m_UniformBuffers.m_Count - 1];
+        named_binding.m_InstanceName     = "material";
+        named_binding.m_InstanceNameHash = dmHashString64("material");
+        // The texture and the sampler apart, as the shader builder describes them for the backends that need it
+        AddShaderResource(desc, "tex", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, -1, 1, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+        AddShaderResource(desc, "tex_separated", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER, -1, 2, 0, BINDING_TYPE_TEXTURE, 0, fragment);
+    }
+
+    static void Describe(dmGraphics::HProgram program, dmArray<uint64_t>& out)
+    {
+        uint32_t uniform_count = dmGraphics::GetUniformCount(program);
+        uint32_t attribute_count = dmGraphics::GetAttributeCount(program);
+        out.SetCapacity(uniform_count + attribute_count);
+        for (uint32_t i = 0; i < uniform_count; ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION)
+            {
+                out.Push(uniform.m_NameHash ^ ((uint64_t) uniform.m_Type << 56) ^ ((uint64_t) uniform.m_Count << 48));
+            }
+        }
+        for (uint32_t i = 0; i < attribute_count; ++i)
+        {
+            dmhash_t name_hash;
+            dmGraphics::Type type;
+            uint32_t element_count, num_values;
+            int32_t location;
+            dmGraphics::GetAttribute(program, i, &name_hash, &type, &element_count, &num_values, &location);
+            out.Push(name_hash ^ ((uint64_t) type << 56) ^ ((uint64_t) element_count << 48) ^ 1);
+        }
+        std::sort(out.Begin(), out.End());
+    }
+
+    // Fails on the GL error of a uniform set or draw made without a linked program
+    static void DrawUnlinked(dmGraphics::HContext context, dmGraphics::HProgram program)
+    {
+        const dmVMath::Vector4 tint(1.0f);
+        dmGraphics::EnableProgram(context, program);
+        DrainGLErrors();
+        for (uint32_t i = 0; i < dmGraphics::GetUniformCount(program); ++i)
+        {
+            dmGraphics::Uniform uniform;
+            dmGraphics::GetUniform(program, i, &uniform);
+            if (uniform.m_Type == dmGraphics::TYPE_FLOAT_VEC4)
+            {
+                dmGraphics::SetConstantV4(context, &tint, 1, uniform.m_Location);
+            }
+        }
+        dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+        dmGraphics::DisableProgram(context);
+    }
+
+    static int32_t GetAttributeLocation(dmGraphics::HProgram program, dmhash_t name)
+    {
+        for (uint32_t i = 0; i < dmGraphics::GetAttributeCount(program); ++i)
+        {
+            dmhash_t name_hash;
+            dmGraphics::Type type;
+            uint32_t element_count, num_values;
+            int32_t location;
+            dmGraphics::GetAttribute(program, i, &name_hash, &type, &element_count, &num_values, &location);
+            if (name_hash == name)
+            {
+                return location;
+            }
+        }
+        return -1;
+    }
+
+    static bool Equal(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
+    {
+        return a.Size() == b.Size() && memcmp(a.Begin(), b.Begin(), a.Size() * sizeof(uint64_t)) == 0;
+    }
+
+    static bool Includes(dmArray<uint64_t>& a, dmArray<uint64_t>& b)
+    {
+        return std::includes(a.Begin(), a.End(), b.Begin(), b.End());
+    }
+
+    // Compares the placeholder with the linked program, also the uniforms the driver dropped are left over
+    static bool CheckDescription(dmGraphics::HProgram linked, dmGraphics::HProgram placeholder, const char* label)
+    {
+        dmArray<uint64_t> linked_description, placeholder_description;
+        Describe(linked, linked_description);
+        Describe(placeholder, placeholder_description);
+        if (!Includes(placeholder_description, linked_description) || placeholder_description.Size() != linked_description.Size() + 2)
+        {
+            dmLogError("Program created while lost (%s): %u uniforms and attributes described, the linked program has %u and 2 unused",
+                       label, placeholder_description.Size(), linked_description.Size());
+            return false;
+        }
+        return true;
+    }
+
+    // Without uniform buffers (WebGL1), the shader builder declares the uniform blocks as plain struct uniforms
+    static bool CheckPlainUniformNames(dmGraphics::HContext context)
+    {
+        const char* fragment_source =
+            "#version 330\n"
+            "struct Light { vec4 color; vec4 params; };\n"
+            "struct LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "struct LostMaterial { vec4 shade; };\n"
+            "uniform LostUniforms _25;\n"
+            "uniform LostMaterial material;\n"
+            "uniform sampler2D tex;\n"
+            "uniform sampler2D unused_tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = _25.view * _25.tint * texture(tex, var_uv) + _25.lights[0].color + _25.lights[1].params + material.shade; }\n";
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+
+        dmGraphics::ShaderDesc desc = {};
+        BuildShaderDesc(&desc, fragment_source);
+        dmGraphics::ShaderDesc lost_desc = {};
+        BuildShaderDesc(&lost_desc, "not compiled while the context is lost");
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (plain uniforms): linked %d, placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+        }
+        else
+        {
+            ok = CheckDescription(linked, placeholder, "plain uniforms");
+        }
+
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        DeleteShaderDesc(&lost_desc);
+        return ok;
+    }
+
+    // The placeholder describes the sampler uniforms like the linked program, and a material built from it finds its
+    // samplers again in the program the reload links
+    static bool CheckSamplers(dmGraphics::HContext context, const char* label, const char* linked_fragment, const char* variant_fragment,
+                                 const char** names, const dmGraphics::ShaderDesc::ShaderDataType* types, const uint32_t* element_counts, uint32_t count,
+                                 bool has_unused_page = false)
+    {
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "out vec2 var_uv;\n"
+            "void main() { var_uv = pos; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        dmGraphics::ShaderDesc desc = {};
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) linked_fragment, strlen(linked_fragment));
+        if (variant_fragment)
+        {
+            AddShaderWithType(&desc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, (uint8_t*) variant_fragment, strlen(variant_fragment));
+            desc.m_Shaders.m_Data[desc.m_Shaders.m_Count - 1].m_VariantTextureArray = true;
+        }
+        AddShaderResource(&desc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            AddShaderResource(&desc, names[i], types[i], -1, i, 0, BINDING_TYPE_TEXTURE, 0, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+            desc.m_Reflection.m_Textures.m_Data[desc.m_Reflection.m_Textures.m_Count - 1].m_ElementCount = element_counts[i];
+        }
+
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t features = gl_context->m_BaseContext.m_ContextFeatureSupport;
+        if (variant_fragment)
+        {
+            // As on WebGL1: without texture arrays the texture-array fallback variant is selected
+            gl_context->m_BaseContext.m_ContextFeatureSupport &= ~(1 << dmGraphics::CONTEXT_FEATURE_TEXTURE_ARRAY);
+        }
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (%s): linked %d placeholder %d: %s", label, linked != 0, placeholder != 0, error_buffer);
+        }
+        else
+        {
+            dmArray<uint64_t> linked_description, placeholder_description;
+            Describe(linked, linked_description);
+            Describe(placeholder, placeholder_description);
+            // Some drivers drop the sampler of an unused page, which the placeholder can't know
+            if (!(has_unused_page ? Includes(placeholder_description, linked_description) : Equal(linked_description, placeholder_description)))
+            {
+                dmLogError("Program created while lost (%s): the placeholder describes the uniforms differently from the linked program", label);
+                ok = false;
+            }
+
+            // The samplers a material creates from the placeholder, looked up again after the reload links it
+            dmArray<dmhash_t> sampler_names;
+            sampler_names.SetCapacity(dmGraphics::GetUniformCount(placeholder));
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform uniform;
+                dmGraphics::GetUniform(placeholder, i, &uniform);
+                if (dmGraphics::IsTypeTextureType(uniform.m_Type))
+                {
+                    sampler_names.Push(uniform.m_NameHash);
+                }
+            }
+            if (!dmGraphics::ReloadProgram(context, placeholder, &desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost (%s): reload failed: %s", label, error_buffer);
+                ok = false;
+            }
+            for (uint32_t s = 0; s < sampler_names.Size(); ++s)
+            {
+                bool found = false;
+                for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+                {
+                    dmGraphics::Uniform uniform;
+                    dmGraphics::GetUniform(placeholder, i, &uniform);
+                    found |= uniform.m_NameHash == sampler_names[s] && uniform.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION;
+                }
+                if (!found && !has_unused_page)
+                {
+                    dmLogError("Program created while lost (%s): sampler '%s' of the placeholder doesn't exist in the program its reload linked", label, dmHashReverseSafe64(sampler_names[s]));
+                    ok = false;
+                }
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_BaseContext.m_ContextFeatureSupport = features;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        return ok;
+    }
+
+    static bool CheckSamplerUniforms(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* array_fs =
+            "#version 330\n"
+            "uniform sampler2D arr[2];\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(arr[0], var_uv) + texture(arr[1], var_uv); }\n";
+        const char* array_names[] = { "arr", "arr_separated" };
+        SD::ShaderDataType array_types[] = { SD::SHADER_TYPE_TEXTURE2D, SD::SHADER_TYPE_SAMPLER };
+        uint32_t array_counts[] = { 2, 2 };
+        bool ok = CheckSamplers(context, "sampler array", array_fs, 0, array_names, array_types, array_counts, 2);
+
+        // The page comes from a varying: drivers can drop the samplers of the other pages when it's constant
+        const char* base_fs =
+            "#version 330\n"
+            "uniform sampler2DArray tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(tex, var_uv.xyx); }\n";
+        // What ShaderUtil.VariantTextureArrayFallback.transform makes of it with max_page_count 2 (with "texture", as for GLSL 330)
+        const char* variant_fs =
+            "#version 330\n"
+            "uniform sampler2D tex_0;\n"
+            "uniform sampler2D tex_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_tex(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(tex_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(tex_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_tex(var_uv.xyx); }\n";
+        const char* names[] = { "tex", "tex_separated" };
+        SD::ShaderDataType types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_SAMPLER };
+        uint32_t counts[] = { 1, 1 };
+        ok = CheckSamplers(context, "texture array fallback (WebGL1)", base_fs, variant_fs, names, types, counts, 2) && ok;
+
+        const char* constant_page_variant_fs =
+            "#version 330\n"
+            "uniform sampler2D tex_0;\n"
+            "uniform sampler2D tex_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_tex(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(tex_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(tex_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_tex(vec3(var_uv, 0.0)); }\n";
+        ok = CheckSamplers(context, "texture array fallback with a constant page", base_fs, constant_page_variant_fs, names, types, counts, 2, true) && ok;
+
+        // A sampler of the user named like a page of a texture array isn't a page
+        const char* page_like_fs =
+            "#version 330\n"
+            "uniform sampler2DArray a;\n"
+            "uniform sampler2D a_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(a, vec3(var_uv, 0.0)) + texture(a_1, var_uv); }\n";
+        const char* page_like_variant_fs =
+            "#version 330\n"
+            "uniform  sampler2D a_0;\n"
+            "vec4 texture2DArray_a(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(a_0, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "uniform sampler2D a_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture2DArray_a(vec3(var_uv, 0.0)) + texture(a_1, var_uv); }\n";
+        const char* page_like_names[] = { "a", "a_1" };
+        SD::ShaderDataType page_like_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_TEXTURE2D };
+        uint32_t page_like_counts[] = { 1, 1 };
+        ok = CheckSamplers(context, "sampler named like a page", page_like_fs, page_like_variant_fs, page_like_names, page_like_types, page_like_counts, 2) && ok;
+
+        // A texture array named close to the longest identifier WebGL1 allows (256 characters with the page suffix)
+        char long_name[254];
+        memset(long_name, 'n', 253);
+        long_name[253] = 0;
+        char long_fs[1024];
+        snprintf(long_fs, sizeof(long_fs),
+            "#version 330\n"
+            "uniform sampler2DArray %s;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(%s, var_uv.xyx); }\n", long_name, long_name);
+        char long_variant_fs[2048];
+        snprintf(long_variant_fs, sizeof(long_variant_fs),
+            "#version 330\n"
+            "uniform sampler2D %s_0;\n"
+            "uniform sampler2D %s_1;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "vec4 texture2DArray_x(vec3 dm_texture_array_args) {\n"
+            "    int page_index = int(dm_texture_array_args.z + 0.5);\n"
+            "     if (page_index == 0) return texture(%s_0, dm_texture_array_args.st);\n"
+            "    else if (page_index == 1) return texture(%s_1, dm_texture_array_args.st);\n"
+            "   return vec4(0.0);\n"
+            "}\n"
+            "void main() { out_color = texture2DArray_x(var_uv.xyx); }\n", long_name, long_name, long_name, long_name);
+        const char* long_names[] = { long_name };
+        SD::ShaderDataType long_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY };
+        uint32_t long_counts[] = { 1 };
+        return CheckSamplers(context, "long texture array name", long_fs, long_variant_fs, long_names, long_types, long_counts, 1) && ok;
+    }
+
+    // Without uniform buffers (WebGL1) bob declares a uniform block as a struct uniform in each stage
+    // that uses it. spirv-cross names an anonymous block's uniform after its id ("_12" in the vertex stage, "_15" in
+    // the fragment stage), so the linked program reports the member once per stage, and once per element of a block
+    // array. The sources are bob's GLES_SM100 output for
+    //   uniform shared_uniforms { vec4 tint; };   (declared in both stages)
+    //   uniform Blk { vec4 a; } inst[2];          (fragment stage)
+    // with only the version line and attribute/varying/gl_FragData spelled for desktop GL 3.3; the uniform
+    // declarations are verbatim. A material maps its n-th constant with a name to the n-th uniform with it
+    // (program_utils.cpp FindConstantUniformLocation), so each linked uniform needs a placeholder uniform.
+    static uint32_t CheckPlainBlockConstants(dmGraphics::HContext context, const char* label, dmGraphics::ShaderDesc* desc)
+    {
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        uint32_t failures = 0;
+        if (!linked || !placeholder)
+        {
+            dmLogError("Program created while lost (%s): linked %d placeholder %d: %s", label, linked != 0, placeholder != 0, error_buffer);
+            failures = 1;
+        }
+        else
+        {
+            // The constants a material creates from the placeholder (one per vec4/mat4 uniform)
+            dmArray<dmhash_t> constants;
+            constants.SetCapacity(dmGraphics::GetUniformCount(placeholder));
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform u;
+                dmGraphics::GetUniform(placeholder, i, &u);
+                if (u.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION && (u.m_Type == dmGraphics::TYPE_FLOAT_VEC4 || u.m_Type == dmGraphics::TYPE_FLOAT_MAT4))
+                {
+                    constants.Push(u.m_NameHash);
+                }
+            }
+            if (!dmGraphics::ReloadProgram(context, placeholder, desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost (%s): reload failed: %s", label, error_buffer);
+                failures++;
+            }
+            // Each uniform of the relinked program must be set by one of those constants
+            for (uint32_t i = 0; i < dmGraphics::GetUniformCount(placeholder); ++i)
+            {
+                dmGraphics::Uniform u;
+                dmGraphics::GetUniform(placeholder, i, &u);
+                if (u.m_Location == dmGraphics::INVALID_UNIFORM_LOCATION || (u.m_Type != dmGraphics::TYPE_FLOAT_VEC4 && u.m_Type != dmGraphics::TYPE_FLOAT_MAT4))
+                {
+                    continue;
+                }
+                uint32_t occurrence = 0;
+                for (uint32_t j = 0; j < i; ++j)
+                {
+                    dmGraphics::Uniform prev;
+                    dmGraphics::GetUniform(placeholder, j, &prev);
+                    if (prev.m_NameHash == u.m_NameHash && prev.m_Location != dmGraphics::INVALID_UNIFORM_LOCATION &&
+                        (prev.m_Type == dmGraphics::TYPE_FLOAT_VEC4 || prev.m_Type == dmGraphics::TYPE_FLOAT_MAT4))
+                    {
+                        occurrence++;
+                    }
+                }
+                uint32_t named = 0;
+                for (uint32_t c = 0; c < constants.Size(); ++c)
+                {
+                    named += constants[c] == u.m_NameHash;
+                }
+                if (occurrence >= named)
+                {
+                    dmLogError("Program created while lost (%s): uniform '%s' (location %lld, occurrence %u) of the relinked program is set by no constant of a material created from the placeholder (it has %u constant(s) named so)",
+                               label, u.m_Name, (long long) u.m_Location, occurrence, named);
+                    failures++;
+                }
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        return failures;
+    }
+
+    static bool CheckPlainBlockCopies(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* vs =
+            "#version 330\n"
+            "\n"
+            "struct shared_uniforms\n"
+            "{\n"
+            "    vec4 tint;\n"
+            "};\n"
+            "\n"
+            "uniform shared_uniforms _12;\n"
+            "\n"
+            "out vec4 var_c;\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    var_c = _12.tint;\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "struct shared_uniforms\n"
+            "{\n"
+            "    highp vec4 tint;\n"
+            "};\n"
+            "\n"
+            "uniform shared_uniforms _15;\n"
+            "\n"
+            "in highp vec4 var_c;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = var_c * _15.tint;\n"
+            "}\n";
+        SD desc = {};
+        AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+        AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+        // bob's reflection: one binding for both stages
+        SD::ResourceTypeInfo* t0 = AddShaderType(&desc, "shared_uniforms");
+        AddShaderTypeMember(&desc, t0, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+        SD::ResourceTypeInfo* t1 = AddShaderType(&desc, "shared_uniforms");
+        AddShaderTypeMember(&desc, t1, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "shared_uniforms", (SD::ShaderDataType) -1, 0, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 16,
+                          dmGraphics::SHADER_STAGE_FLAG_VERTEX | dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+        uint32_t failures = CheckPlainBlockConstants(context, "uniform block in both stages", &desc);
+        DeleteShaderDesc(&desc);
+
+        const char* arr_vs =
+            "#version 330\n"
+            "\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* arr_fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "struct Blk\n"
+            "{\n"
+            "    highp vec4 a;\n"
+            "};\n"
+            "\n"
+            "uniform Blk inst[2];\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = inst[0].a + inst[1].a;\n"
+            "}\n";
+        SD arr_desc = {};
+        AddShaderWithType(&arr_desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) arr_vs, strlen(arr_vs));
+        AddShaderWithType(&arr_desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) arr_fs, strlen(arr_fs));
+        SD::ResourceTypeInfo* blk = AddShaderType(&arr_desc, "Blk");
+        AddShaderTypeMember(&arr_desc, blk, "a", SD::SHADER_TYPE_VEC4, 0, 1);
+        AddShaderResource(&arr_desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&arr_desc, "Blk", (SD::ShaderDataType) -1, 0, 0, 1, BINDING_TYPE_UNIFORM_BUFFER, 16, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+        SD::ResourceBinding& blk_binding = arr_desc.m_Reflection.m_UniformBuffers[arr_desc.m_Reflection.m_UniformBuffers.m_Count - 1];
+        blk_binding.m_InstanceName     = "inst";
+        blk_binding.m_InstanceNameHash = dmHashString64("inst");
+        blk_binding.m_ElementCount     = 2;
+        failures += CheckPlainBlockConstants(context, "uniform block array", &arr_desc);
+        DeleteShaderDesc(&arr_desc);
+
+        // bob's GLES_SM100 output for "uniform my__ubo { vec4 tint; };" and "uniform sample { vec4 tint; };" in both
+        // stages: the cross compiler renames the struct type (my_ubo, _sample), the reflection keeps the block name
+        const char* renamed[][2] = { { "my__ubo", "my_ubo" }, { "sample", "_sample" } };
+        for (uint32_t r = 0; r < DM_ARRAY_SIZE(renamed); ++r)
+        {
+            char rvs[512];
+            snprintf(rvs, sizeof(rvs),
+                "#version 330\n\nstruct %s\n{\n    vec4 tint;\n};\n\nuniform %s _12;\n\nout vec4 var_c;\nin vec4 position;\n\n"
+                "void main()\n{\n    var_c = _12.tint;\n    gl_Position = position;\n}\n", renamed[r][1], renamed[r][1]);
+            char rfs[512];
+            snprintf(rfs, sizeof(rfs),
+                "#version 330\nprecision mediump float;\nout vec4 dm_FragData[1];\n\nstruct %s\n{\n    highp vec4 tint;\n};\n\n"
+                "uniform %s _15;\n\nin highp vec4 var_c;\n\nvoid main()\n{\n    dm_FragData[0] = var_c * _15.tint;\n}\n", renamed[r][1], renamed[r][1]);
+            SD rdesc = {};
+            AddShaderWithType(&rdesc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) rvs, strlen(rvs));
+            AddShaderWithType(&rdesc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) rfs, strlen(rfs));
+            SD::ResourceTypeInfo* r0 = AddShaderType(&rdesc, renamed[r][0]);
+            AddShaderTypeMember(&rdesc, r0, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+            SD::ResourceTypeInfo* r1 = AddShaderType(&rdesc, renamed[r][0]);
+            AddShaderTypeMember(&rdesc, r1, "tint", SD::SHADER_TYPE_VEC4, 0, 1);
+            AddShaderResource(&rdesc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+            AddShaderResource(&rdesc, renamed[r][0], (SD::ShaderDataType) -1, 0, 0, 0, BINDING_TYPE_UNIFORM_BUFFER, 16,
+                              dmGraphics::SHADER_STAGE_FLAG_VERTEX | dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+            char rlabel[64];
+            snprintf(rlabel, sizeof(rlabel), "block type renamed to %s", renamed[r][1]);
+            failures += CheckPlainBlockConstants(context, rlabel, &rdesc);
+            DeleteShaderDesc(&rdesc);
+        }
+        return failures == 0;
+    }
+
+    // bob reflects an ivecN vertex input as SHADER_TYPE_INT (ShaderProgramBuilder.DataTypeToShaderDataType
+    // ignores the vector size of int types), and its GLES_SM100 output declares it as a float vecN attribute.
+    // The source is bob's GLES_SM100 output for
+    //   in ivec4 ids4; in ivec2 ids2; in int id1;
+    // with only the version line and attribute/varying/gl_FragData spelled for desktop GL 3.3. A material takes the
+    // element count of each attribute from the program when it is created (material.cpp CreateAttributes) and
+    // keeps it after the relink, so it must match the linked program.
+    static bool CheckPlainIntegerAttributes(dmGraphics::HContext context)
+    {
+        typedef dmGraphics::ShaderDesc SD;
+        const char* vs =
+            "#version 330\n"
+            "\n"
+            "out vec4 var_c;\n"
+            "in vec4 ids4;\n"
+            "in vec2 ids2;\n"
+            "in float id1;\n"
+            "in vec4 position;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    var_c = vec4(ivec4(ids4)) + vec4(vec2(ivec2(ids2)), float(int(id1)), 0.0);\n"
+            "    gl_Position = position;\n"
+            "}\n";
+        const char* fs =
+            "#version 330\n"
+            "precision mediump float;\n"
+            "out vec4 dm_FragData[1];\n"
+            "\n"
+            "in highp vec4 var_c;\n"
+            "\n"
+            "void main()\n"
+            "{\n"
+            "    dm_FragData[0] = var_c;\n"
+            "}\n";
+        SD desc = {};
+        AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+        AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+        AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "ids4", SD::SHADER_TYPE_INT, 1, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "ids2", SD::SHADER_TYPE_INT, 2, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&desc, "id1", SD::SHADER_TYPE_INT, 3, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+
+        dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+        uint32_t is_gles3 = gl_context->m_IsGles3Version;
+        gl_context->m_IsGles3Version = 0;
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        bool ok = linked && placeholder;
+        if (!ok)
+        {
+            dmLogError("Program created while lost (integer vector attributes): linked %d placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+        }
+        for (uint32_t i = 0; linked && placeholder && i < dmGraphics::GetAttributeCount(linked); ++i)
+        {
+            dmhash_t name; dmGraphics::Type type; uint32_t elements, values; int32_t location;
+            dmGraphics::GetAttribute(linked, i, &name, &type, &elements, &values, &location);
+            bool found = false;
+            for (uint32_t j = 0; j < dmGraphics::GetAttributeCount(placeholder); ++j)
+            {
+                dmhash_t p_name; dmGraphics::Type p_type; uint32_t p_elements, p_values; int32_t p_location;
+                dmGraphics::GetAttribute(placeholder, j, &p_name, &p_type, &p_elements, &p_values, &p_location);
+                if (p_name != name)
+                {
+                    continue;
+                }
+                found = true;
+                if (p_elements != elements || p_type != type)
+                {
+                    dmLogError("Program created while lost (integer vector attributes): attribute '%s': the placeholder describes %u element(s) of type %d, the linked program %u of type %d",
+                               dmHashReverseSafe64(name), p_elements, (int) p_type, elements, (int) type);
+                    ok = false;
+                }
+            }
+            if (!found)
+            {
+                dmLogError("Program created while lost (integer vector attributes): attribute '%s' is missing in the placeholder", dmHashReverseSafe64(name));
+                ok = false;
+            }
+        }
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+        gl_context->m_IsGles3Version = is_gles3;
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        return ok;
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Program created while lost test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* fragment_source =
+            "#version 330\n"
+            "struct Light { vec4 color; vec4 params; };\n"
+            "layout(std140) uniform LostUniforms { vec4 tint; mat4 view; Light lights[2]; };\n"
+            "layout(std140) uniform LostMaterial { vec4 shade; } material;\n"
+            "uniform sampler2D tex;\n"
+            "uniform sampler2D unused_tex;\n"
+            "in vec2 var_uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = view * tint * texture(tex, var_uv) + lights[0].color + lights[1].params + material.shade; }\n";
+        dmGraphics::ShaderDesc desc = {};
+        BuildShaderDesc(&desc, fragment_source);
+        // Nothing can be compiled while the context is lost, so the source must not be needed then
+        dmGraphics::ShaderDesc lost_desc = {};
+        BuildShaderDesc(&lost_desc, "not compiled while the context is lost");
+
+        char error_buffer[1024] = {};
+        dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        if (!linked || !placeholder)
+        {
+            dmLogError("Program created while lost: linked %d, placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+            engine->m_Failed = true;
+        }
+        else
+        {
+            dmArray<uint64_t> linked_description;
+            Describe(linked, linked_description);
+            if (!CheckDescription(linked, placeholder, "uniform buffers"))
+            {
+                engine->m_Failed = true;
+            }
+
+            // Rendering resumed without the reload draws with it
+            DrawUnlinked(context, placeholder);
+
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            // A program the reload skipped, as it isn't in any mount, or failed to reload is drawn with too
+            DrawUnlinked(context, linked);
+
+            // A custom render script that resumed before the reload binds vertex declarations to it
+            const float vertices[] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f };
+            dmGraphics::HVertexBuffer vertex_buffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+            dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+            dmGraphics::HVertexDeclaration vertex_declaration = dmGraphics::NewVertexDeclaration(context, streams);
+            dmGraphics::DeleteVertexStreamDeclaration(streams);
+            dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
+            dmGraphics::EnableVertexDeclaration(context, vertex_declaration, 0, 0, placeholder);
+            dmGraphics::DisableVertexDeclaration(context, vertex_declaration);
+
+            if (!dmGraphics::ReloadProgram(context, placeholder, &desc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Program created while lost: reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+
+            int32_t pos_location = GetAttributeLocation(placeholder, dmHashString64("pos"));
+            GLint pos_enabled = 0;
+            if (pos_location >= 0)
+            {
+                void (APIENTRY* disable_vertex_attrib_array)(GLuint);
+                void (APIENTRY* get_vertex_attrib_iv)(GLuint, GLenum, GLint*);
+                LoadGLFunction(context, "glDisableVertexAttribArray", &disable_vertex_attrib_array);
+                LoadGLFunction(context, "glGetVertexAttribiv", &get_vertex_attrib_iv);
+                disable_vertex_attrib_array(pos_location);
+                dmGraphics::EnableVertexBuffer(context, vertex_buffer, 0);
+                dmGraphics::EnableVertexDeclaration(context, vertex_declaration, 0, 0, placeholder);
+                get_vertex_attrib_iv(pos_location, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &pos_enabled);
+                dmGraphics::DisableVertexDeclaration(context, vertex_declaration);
+            }
+            dmGraphics::DisableVertexBuffer(context, vertex_buffer);
+            if (!pos_enabled)
+            {
+                dmLogError("Program created while lost: the vertex declaration bound before the reload didn't bind 'pos' (location %d) after it", pos_location);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteVertexDeclaration(vertex_declaration);
+            dmGraphics::DeleteVertexBuffer(vertex_buffer);
+
+            dmArray<uint64_t> reloaded_description;
+            Describe(placeholder, reloaded_description);
+            if (!Equal(linked_description, reloaded_description))
+            {
+                dmLogError("Program created while lost: the reloaded program differs from the linked one");
+                engine->m_Failed = true;
+            }
+        }
+
+        if (linked)
+        {
+            dmGraphics::DeleteProgram(context, linked);
+        }
+        if (placeholder)
+        {
+            dmGraphics::DeleteProgram(context, placeholder);
+        }
+
+        // A collection unloaded before the restore deletes its programs without a reload
+        dmGraphics::SetContextLost(context, true);
+        dmGraphics::HProgram unloaded = dmGraphics::NewProgram(context, &lost_desc, error_buffer, sizeof(error_buffer));
+        dmGraphics::SetContextLost(context, false);
+        if (unloaded)
+        {
+            dmGraphics::DeleteProgram(context, unloaded);
+        }
+        DrainGLErrors();
+        DeleteShaderDesc(&desc);
+        DeleteShaderDesc(&lost_desc);
+
+        if (!CheckPlainUniformNames(context))
+        {
+            engine->m_Failed = true;
+        }
+        if (!CheckSamplerUniforms(context))
+        {
+            engine->m_Failed = true;
+        }
+        if (!CheckPlainBlockCopies(context))
+        {
+            engine->m_Failed = true;
+        }
+        {
+            // bob passes a legacy vertex shader through to GLSL ES 1.00 with its preprocessor blocks: an inactive
+            // branch may declare an attribute with another type first (on WebGL1 e.g. "#ifndef GL_ES")
+            typedef dmGraphics::ShaderDesc SD;
+            const char* vs =
+                "#version 330\n"
+                "#ifdef SOME_UNDEFINED_FLAG\n"
+                "in highp vec2 position;\n"
+                "#else\n"
+                "in highp vec4 position;\n"
+                "#endif\n"
+                "out vec4 var_c;\n"
+                "void main() { var_c = vec4(1.0); gl_Position = vec4(position.xy, 0.0, 1.0); }\n";
+            const char* fs =
+                "#version 330\n"
+                "in vec4 var_c;\n"
+                "out vec4 out_color;\n"
+                "void main() { out_color = var_c; }\n";
+            SD desc = {};
+            AddShaderWithType(&desc, SD::SHADER_TYPE_VERTEX, SD::LANGUAGE_GLSL_SM330, (uint8_t*) vs, strlen(vs));
+            AddShaderWithType(&desc, SD::SHADER_TYPE_FRAGMENT, SD::LANGUAGE_GLSL_SM330, (uint8_t*) fs, strlen(fs));
+            AddShaderResource(&desc, "position", SD::SHADER_TYPE_VEC4, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            uint32_t is_gles3 = gl_context->m_IsGles3Version;
+            gl_context->m_IsGles3Version = 0;
+            char error_buffer[1024] = {};
+            dmGraphics::HProgram linked = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+            dmGraphics::SetContextLost(context, true);
+            dmGraphics::HProgram placeholder = dmGraphics::NewProgram(context, &desc, error_buffer, sizeof(error_buffer));
+            dmGraphics::SetContextLost(context, false);
+            if (!linked || !placeholder)
+            {
+                dmLogError("Program created while lost (attribute in a preprocessor block): linked %d placeholder %d: %s", linked != 0, placeholder != 0, error_buffer);
+                engine->m_Failed = true;
+            }
+            else
+            {
+                dmhash_t name; dmGraphics::Type type; uint32_t elements, values; int32_t location;
+                dmGraphics::GetAttribute(linked, 0, &name, &type, &elements, &values, &location);
+                dmhash_t p_name; dmGraphics::Type p_type; uint32_t p_elements, p_values; int32_t p_location;
+                dmGraphics::GetAttribute(placeholder, 0, &p_name, &p_type, &p_elements, &p_values, &p_location);
+                if (p_name != name || p_elements != elements || p_type != type)
+                {
+                    dmLogError("Program created while lost (attribute in a preprocessor block): the placeholder describes 'position' with %u element(s), the linked program with %u", p_elements, elements);
+                    engine->m_Failed = true;
+                }
+            }
+            if (linked)
+            {
+                dmGraphics::DeleteProgram(context, linked);
+            }
+            if (placeholder)
+            {
+                dmGraphics::DeleteProgram(context, placeholder);
+            }
+            gl_context->m_IsGles3Version = is_gles3;
+            DrainGLErrors();
+            DeleteShaderDesc(&desc);
+        }
+        if (!CheckPlainIntegerAttributes(context))
+        {
+            engine->m_Failed = true;
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        if (!engine->m_Failed)
+        {
+            dmLogInfo("Program created while lost: described from the reflection, and linked by the reload");
+        }
+        engine->m_Running = 0;
+    }
+};
+
+// Run with "opengl texture-array-layer-change". Each mip level keeps the storage of its own last full upload, whatever
+// is uploaded to mip 0 later (more layers, more depth, a larger size, another layer count of a cube map, another
+// format) and in whatever order the levels are uploaded. Verifies that a sub-update outside a level's storage is
+// skipped without a GL error and that one inside it is applied. Guards against writes into storage GL doesn't have,
+// and against skipping valid sub-updates.
+struct TextureArrayLayerChangeTest : ITest
+{
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = 4;
+        creation_params.m_Height         = 4;
+        creation_params.m_OriginalWidth  = 4;
+        creation_params.m_OriginalHeight = 4;
+        creation_params.m_LayerCount     = 2;
+        creation_params.m_MipMapCount    = 2;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[4 * 4 * 4 * 2] = {};
+        dmGraphics::TextureParams params;
+        params.m_Format     = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_Data       = data;
+        params.m_MinFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_MagFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_LayerCount = 1;
+        params.m_Width = params.m_Height = 4; params.m_DataSize = 4 * 4 * 4; params.m_MipMap = 0;
+        dmGraphics::SetTexture(context, texture, params);
+        params.m_Width = params.m_Height = 2; params.m_DataSize = 2 * 2 * 4; params.m_MipMap = 1;
+        dmGraphics::SetTexture(context, texture, params);
+
+        // Same size, one more layer
+        params.m_LayerCount = 2;
+        params.m_Width = params.m_Height = 4; params.m_DataSize = 4 * 4 * 4; params.m_MipMap = 0;
+        dmGraphics::SetTexture(context, texture, params);
+        DrainGLErrors();
+
+        params.m_SubUpdate  = true;
+        params.m_Slice      = 1;
+        params.m_LayerCount = 1;
+        params.m_Width = params.m_Height = 2; params.m_DataSize = 2 * 2 * 4; params.m_MipMap = 1;
+                dmGraphics::SetTexture(context, texture, params);
+        GLenum error = glGetError();
+        if (error != GL_NO_ERROR)
+        {
+            dmLogError("Texture array layer change: the sub-update of a new layer of mip 1 raised GL error 0x%x", error);
+            engine->m_Failed = true;
+        }
+        dmGraphics::DeleteTexture(context, texture);
+
+        // A cube map is created with 6 layers (res_texture), but resource.set_texture uploads mip 0 with a layer count
+        // of 1 at the same size: mip 1 keeps its storage, and its sub-update must not be skipped
+        for (uint32_t variant = 0; variant < 2; ++variant)
+        {
+            uint8_t reset_layers = variant == 0 ? 1 : 6;
+            dmGraphics::TextureCreationParams cube_creation;
+            cube_creation.m_Type           = dmGraphics::TEXTURE_TYPE_CUBE_MAP;
+            cube_creation.m_Width          = 4;
+            cube_creation.m_Height         = 4;
+            cube_creation.m_OriginalWidth  = 4;
+            cube_creation.m_OriginalHeight = 4;
+            cube_creation.m_LayerCount     = 6;
+            cube_creation.m_MipMapCount    = 2;
+            dmGraphics::HTexture cube = dmGraphics::NewTexture(context, cube_creation);
+
+            uint8_t zeros[4 * 4 * 4 * 6] = {};
+            dmGraphics::TextureParams cp;
+            cp.m_Format     = dmGraphics::TEXTURE_FORMAT_RGBA;
+            cp.m_Data       = zeros;
+            cp.m_MinFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+            cp.m_MagFilter  = dmGraphics::TEXTURE_FILTER_NEAREST;
+            cp.m_LayerCount = 6;
+            cp.m_Width = cp.m_Height = 4; cp.m_DataSize = 4 * 4 * 4; cp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, cube, cp);
+            cp.m_Width = cp.m_Height = 2; cp.m_DataSize = 2 * 2 * 4; cp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, cube, cp);
+
+            cp.m_LayerCount = reset_layers;
+            cp.m_Width = cp.m_Height = 4; cp.m_DataSize = 4 * 4 * 4; cp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, cube, cp);
+
+            uint8_t red[2 * 2 * 4 * 6];
+            for (uint32_t p = 0; p < sizeof(red); p += 4)
+            {
+                red[p] = 255; red[p + 1] = 0; red[p + 2] = 0; red[p + 3] = 255;
+            }
+            cp.m_Data       = red;
+            cp.m_SubUpdate  = true;
+            cp.m_LayerCount = 1;
+            cp.m_X = cp.m_Y = 0;
+            cp.m_Width = cp.m_Height = 2; cp.m_DataSize = 2 * 2 * 4; cp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, cube, cp);
+            DrainGLErrors();
+
+            uint8_t pixel[4];
+            ReadTextureLevel(context, cube, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 1, 0, pixel);
+            if (pixel[0] != 255)
+            {
+                dmLogError("Texture array layer change: the sub-update of mip 1 of a cube map was skipped after a same-size full upload of mip 0 with layer count %u", reset_layers);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, cube);
+        }
+
+        // A full upload of mip 0 of a 3D texture with more depth at the same width and height leaves mip 1 with the
+        // previous depth: a sub-update of a new slice of mip 1 must be skipped
+        {
+            dmGraphics::TextureCreationParams vol_creation;
+            vol_creation.m_Type           = dmGraphics::TEXTURE_TYPE_3D;
+            vol_creation.m_Width          = 4;
+            vol_creation.m_Height         = 4;
+            vol_creation.m_Depth          = 2;
+            vol_creation.m_OriginalWidth  = 4;
+            vol_creation.m_OriginalHeight = 4;
+            vol_creation.m_OriginalDepth  = 2;
+            vol_creation.m_MipMapCount    = 2;
+            dmGraphics::HTexture vol = dmGraphics::NewTexture(context, vol_creation);
+            uint8_t vdata[4 * 4 * 4 * 4] = {};
+            dmGraphics::TextureParams vp;
+            vp.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+            vp.m_Data      = vdata;
+            vp.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            vp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            vp.m_Width = vp.m_Height = 4; vp.m_Depth = 2; vp.m_DataSize = 4 * 4 * 4; vp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, vol, vp);
+            vp.m_Width = vp.m_Height = 2; vp.m_Depth = 1; vp.m_DataSize = 2 * 2 * 4; vp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, vol, vp);
+            vp.m_Width = vp.m_Height = 4; vp.m_Depth = 4; vp.m_DataSize = 4 * 4 * 4; vp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, vol, vp);
+            DrainGLErrors();
+            vp.m_SubUpdate = true;
+            vp.m_X = vp.m_Y = 0; vp.m_Z = 1;
+            vp.m_Width = vp.m_Height = 2; vp.m_Depth = 1; vp.m_DataSize = 2 * 2 * 4; vp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, vol, vp);
+            GLenum verror = glGetError();
+            if (verror != GL_NO_ERROR)
+            {
+                dmLogError("Texture array layer change: the sub-update of a new slice of mip 1 of a 3D texture raised GL error 0x%x", verror);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, vol);
+        }
+
+        // Each level keeps the storage of its own last full upload: a sub-update in another format and a new full
+        // upload of mip 0 don't take mip 1's storage away, and a larger mip 0 doesn't make mip 1 larger
+        {
+            dmGraphics::TextureCreationParams fc;
+            fc.m_Width = fc.m_Height = fc.m_OriginalWidth = fc.m_OriginalHeight = 4;
+            fc.m_MipMapCount = 2;
+            dmGraphics::HTexture ft = dmGraphics::NewTexture(context, fc);
+            uint8_t zeros[4 * 4 * 4] = {};
+            dmGraphics::TextureParams fp;
+            fp.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+            fp.m_Data      = zeros;
+            fp.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            fp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+            fp.m_Width = fp.m_Height = 4; fp.m_DataSize = 4 * 4 * 4; fp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, fp);
+            fp.m_Width = fp.m_Height = 2; fp.m_DataSize = 2 * 2 * 4; fp.m_MipMap = 1;
+            dmGraphics::SetTexture(context, ft, fp);
+            // Sub-update of mip 0 with RGB data (desktop GL converts it into the RGBA8 level)
+            uint8_t rgb[2 * 2 * 3] = {};
+            dmGraphics::TextureParams sp = fp;
+            sp.m_Format = dmGraphics::TEXTURE_FORMAT_RGB;
+            sp.m_Data = rgb; sp.m_DataSize = sizeof(rgb);
+            sp.m_SubUpdate = true; sp.m_X = sp.m_Y = 0;
+            sp.m_Width = sp.m_Height = 2; sp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, sp);
+            GLenum sub_error = glGetError();
+
+            // Same size, same format as the allocation
+            fp.m_Width = fp.m_Height = 4; fp.m_DataSize = 4 * 4 * 4; fp.m_MipMap = 0;
+            dmGraphics::SetTexture(context, ft, fp);
+            DrainGLErrors();
+
+            uint8_t red[2 * 2 * 4];
+            for (uint32_t p = 0; p < sizeof(red); p += 4)
+            {
+                red[p] = 255; red[p + 1] = 0; red[p + 2] = 0; red[p + 3] = 255;
+            }
+            dmGraphics::TextureParams mp = fp;
+            mp.m_Data = red; mp.m_DataSize = sizeof(red);
+            mp.m_SubUpdate = true; mp.m_X = mp.m_Y = 0;
+            mp.m_Width = mp.m_Height = 2; mp.m_MipMap = 1;
+            bool valid = dmGraphics::IsTextureUploadValid(context, ft, mp);
+            dmGraphics::SetTexture(context, ft, mp);
+            DrainGLErrors();
+
+            uint8_t pixel[4];
+            ReadTextureLevel(context, ft, GL_TEXTURE_2D, 1, 0, pixel);
+            if (sub_error == GL_NO_ERROR && (!valid || pixel[0] != 255))
+            {
+                dmLogError("Texture array layer change: the sub-update of mip 1 was skipped after a sub-update in another format and a full upload of mip 0 (valid %d, pixel %u)", valid, pixel[0]);
+                engine->m_Failed = true;
+            }
+
+            fp.m_Width = fp.m_Height = 8; fp.m_DataSize = 8 * 8 * 4; fp.m_MipMap = 0;
+            uint8_t large[8 * 8 * 4] = {};
+            fp.m_Data = large;
+            dmGraphics::SetTexture(context, ft, fp);
+            DrainGLErrors();
+            uint8_t level1_data[4 * 4 * 4] = {};
+            mp.m_Data = level1_data; mp.m_DataSize = sizeof(level1_data);
+            mp.m_Width = mp.m_Height = 4;
+            if (dmGraphics::IsTextureUploadValid(context, ft, mp))
+            {
+                dmLogError("Texture array layer change: a 4x4 sub-update of mip 1 was accepted, but mip 1 was allocated at 2x2");
+                engine->m_Failed = true;
+            }
+            dmGraphics::SetTexture(context, ft, mp);
+            GLenum large_error = glGetError();
+            if (large_error != GL_NO_ERROR)
+            {
+                dmLogError("Texture array layer change: a sub-update of mip 1 beyond its 2x2 storage raised GL error 0x%x", large_error);
+                engine->m_Failed = true;
+            }
+            dmGraphics::DeleteTexture(context, ft);
+        }
+
+        // Mips uploaded in any order, after a restore, and emulated arrays: mip 1 has storage of the right size, so its
+        // sub-update must be applied without a GL error
+        {
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            struct Case { const char* m_Label; dmGraphics::TextureType m_Type; dmGraphics::TextureFormat m_Format; uint32_t m_Layers; bool m_Emulated; bool m_Restore; bool m_Mip1First; };
+            const Case cases[] = {
+                { "2D array, mip 1 uploaded before mip 0",        dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, false, true },
+                { "3D, mip 1 uploaded before mip 0",              dmGraphics::TEXTURE_TYPE_3D,       dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, false, true },
+                { "2D RGB, mip 1 uploaded before mip 0",          dmGraphics::TEXTURE_TYPE_2D,       dmGraphics::TEXTURE_FORMAT_RGB,  1, false, false, true },
+                { "2D RGBA, mip 1 uploaded before mip 0",         dmGraphics::TEXTURE_TYPE_2D,       dmGraphics::TEXTURE_FORMAT_RGBA, 1, false, false, true },
+                { "2D array, restore, mip 1 re-uploaded first",   dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, true,  true },
+                { "2D array, restore, mips in order",             dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, false, true,  false },
+                { "emulated 2D array (no texture arrays)",        dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, true,  false, false },
+                { "emulated 2D array, restore",                   dmGraphics::TEXTURE_TYPE_2D_ARRAY, dmGraphics::TEXTURE_FORMAT_RGBA, 2, true,  true,  false },
+            };
+            for (uint32_t ci = 0; ci < DM_ARRAY_SIZE(cases); ++ci)
+            {
+                const Case& c = cases[ci];
+                uint32_t array_support = gl_context->m_TextureArraySupport;
+                if (c.m_Emulated)
+                {
+                    gl_context->m_TextureArraySupport = 0;
+                }
+                bool is_3d = c.m_Type == dmGraphics::TEXTURE_TYPE_3D;
+                bool is_array = c.m_Type == dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+                dmGraphics::TextureCreationParams tc;
+                tc.m_Type = c.m_Type;
+                tc.m_Width = tc.m_Height = tc.m_OriginalWidth = tc.m_OriginalHeight = 4;
+                tc.m_Depth = c.m_Layers; tc.m_OriginalDepth = c.m_Layers;
+                tc.m_LayerCount = c.m_Layers;
+                tc.m_MipMapCount = 2;
+                dmGraphics::HTexture t = dmGraphics::NewTexture(context, tc);
+                gl_context->m_TextureArraySupport = array_support;
+                uint32_t bpp = c.m_Format == dmGraphics::TEXTURE_FORMAT_RGB ? 3 : 4;
+                uint8_t zeros[4 * 4 * 4 * 2] = {};
+                dmGraphics::TextureParams tp;
+                tp.m_Format = c.m_Format; tp.m_Data = zeros;
+                tp.m_MinFilter = tp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+                tp.m_LayerCount = c.m_Layers;
+                tp.m_Depth = is_3d ? c.m_Layers : 1;
+                dmGraphics::TextureParams mip0 = tp; mip0.m_Width = mip0.m_Height = 4; mip0.m_DataSize = 4 * 4 * bpp; mip0.m_MipMap = 0;
+                dmGraphics::TextureParams mip1 = tp; mip1.m_Width = mip1.m_Height = 2; mip1.m_DataSize = 2 * 2 * bpp; mip1.m_MipMap = 1;
+                mip1.m_Depth = 1;
+                if (c.m_Restore)
+                {
+                    dmGraphics::SetTexture(context, t, mip0);
+                    dmGraphics::SetTexture(context, t, mip1);
+                    dmGraphics::InvalidateGraphicsHandles(context);
+                    dmGraphics::RecreateGraphicsHandles(context);
+                }
+                if (c.m_Mip1First)
+                {
+                    dmGraphics::SetTexture(context, t, mip1);
+                    dmGraphics::SetTexture(context, t, mip0);
+                }
+                else
+                {
+                    dmGraphics::SetTexture(context, t, mip0);
+                    dmGraphics::SetTexture(context, t, mip1);
+                }
+                DrainGLErrors();
+
+                uint8_t sub[2 * 2 * 4];
+                for (uint32_t p = 0; p < sizeof(sub); p += bpp)
+                {
+                    sub[p] = 255; sub[p + 1] = 0; sub[p + 2] = 0;
+                    if (bpp == 4)
+                    {
+                        sub[p + 3] = 255;
+                    }
+                }
+                dmGraphics::TextureParams sp = mip1;
+                sp.m_Data = sub; sp.m_DataSize = 2 * 2 * bpp;
+                sp.m_SubUpdate = true; sp.m_X = sp.m_Y = 0; sp.m_Z = 0; sp.m_Slice = 0;
+                sp.m_LayerCount = 1; sp.m_Depth = 1;
+                dmGraphics::SetTexture(context, t, sp);
+                GLenum error = glGetError();
+                DrainGLErrors();
+
+                GLenum target = is_3d ? GL_TEXTURE_3D : ((is_array && !c.m_Emulated) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
+                uint8_t pixel[4];
+                ReadTextureLevel(context, t, target, 1, 0, pixel);
+                if (pixel[0] != 255 || error != GL_NO_ERROR)
+                {
+                    dmLogError("Texture array layer change (%s): mip 1 has 2x2 storage but its sub-update was skipped (pixel %u) or raised GL error 0x%x", c.m_Label, pixel[0], error);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::DeleteTexture(context, t);
+            }
+        }
+
+        // An offset near 2^32 must not wrap around in the check: the sub-update is far outside the level
+        {
+            dmGraphics::OpenGLContext* gl_context = (dmGraphics::OpenGLContext*) context;
+            struct Case { const char* m_Label; dmGraphics::TextureType m_Type; uint32_t m_X; uint32_t m_Slice; uint32_t m_Z; };
+            const Case cases[] = {
+                { "2D, x = 0xffffffff",           dmGraphics::TEXTURE_TYPE_2D,       0xffffffffu, 0, 0 },
+                { "2D array, slice = 0xffffffff", dmGraphics::TEXTURE_TYPE_2D_ARRAY, 0, 0xffffffffu, 0 },
+                { "3D, z = 0xffffffff",           dmGraphics::TEXTURE_TYPE_3D,       0, 0, 0xffffffffu },
+            };
+            for (uint32_t ci = 0; ci < DM_ARRAY_SIZE(cases); ++ci)
+            {
+                const Case& c = cases[ci];
+                dmGraphics::TextureCreationParams tc;
+                tc.m_Type = c.m_Type;
+                tc.m_Width = tc.m_Height = tc.m_OriginalWidth = tc.m_OriginalHeight = 4;
+                tc.m_Depth = tc.m_OriginalDepth = 2;
+                tc.m_LayerCount = 2;
+                dmGraphics::HTexture t = dmGraphics::NewTexture(context, tc);
+                uint8_t zeros[4 * 4 * 4 * 2] = {};
+                dmGraphics::TextureParams tp;
+                tp.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA; tp.m_Data = zeros;
+                tp.m_MinFilter = tp.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+                tp.m_Width = tp.m_Height = 4; tp.m_Depth = 2; tp.m_LayerCount = 2; tp.m_DataSize = 4 * 4 * 4;
+                dmGraphics::SetTexture(context, t, tp);
+                DrainGLErrors();
+
+                uint8_t sub[2 * 2 * 4] = {};
+                dmGraphics::TextureParams sp = tp;
+                sp.m_Data = sub; sp.m_DataSize = sizeof(sub);
+                sp.m_SubUpdate = true;
+                sp.m_X = c.m_X; sp.m_Y = 0; sp.m_Slice = c.m_Slice; sp.m_Z = c.m_Z;
+                sp.m_Width = sp.m_Height = 2; sp.m_Depth = 1; sp.m_LayerCount = 1;
+                uint8_t verify = gl_context->m_BaseContext.m_VerifyGraphicsCalls;
+                gl_context->m_BaseContext.m_VerifyGraphicsCalls = 0;
+                dmGraphics::SetTexture(context, t, sp);
+                GLenum error = glGetError();
+                gl_context->m_BaseContext.m_VerifyGraphicsCalls = verify;
+                DrainGLErrors();
+                if (error != GL_NO_ERROR)
+                {
+                    dmLogError("Texture array layer change (%s): a sub-update outside the level wasn't skipped and raised GL error 0x%x", c.m_Label, error);
+                    engine->m_Failed = true;
+                }
+                dmGraphics::DeleteTexture(context, t);
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        engine->m_Running = 0;
+    }
+};
+
+#endif
+
+// Run with "opengl render-target-restore". Render targets of each attachment kind are drawn to and
+// shown on screen, before and after a simulated context loss, and a restore without a loss keeps
+// their content. A size set between the loss and the restore, as from a context event listener,
+// applies to the restored render targets. Guards the render target restore, which runs the code that
+// creates them, and against that resize attaching textures to the default framebuffer.
+struct RenderTargetRestoreTest : ITest
+{
+    enum { TARGET_COUNT = 5, TARGET_SIZE = 64, DEPTH_ONLY_TARGET = 4 };
+
+    dmGraphics::ShaderDesc         m_ShaderDesc;
+    dmGraphics::HProgram           m_Program;
+    dmGraphics::HVertexDeclaration m_VertexDeclaration;
+    dmGraphics::HVertexBuffer      m_VertexBuffer;
+    dmGraphics::HTexture           m_White;
+    dmGraphics::HRenderTarget      m_Targets[TARGET_COUNT];
+    uint32_t                       m_TargetSize;
+    uint32_t                       m_FrameIndex;
+
+    RenderTargetRestoreTest()
+    : m_ShaderDesc(), m_Program(0), m_VertexDeclaration(0), m_VertexBuffer(0), m_White(0), m_TargetSize(TARGET_SIZE), m_FrameIndex(0)
+    {
+        memset(m_Targets, 0, sizeof(m_Targets));
+    }
+
+    void UploadWhite(dmGraphics::HContext context)
+    {
+        const uint8_t white[4] = { 255, 255, 255, 255 };
+        dmGraphics::TextureParams params;
+        params.m_Width     = 1;
+        params.m_Height    = 1;
+        params.m_Format    = dmGraphics::TEXTURE_FORMAT_RGBA;
+        params.m_Data      = white;
+        params.m_DataSize  = sizeof(white);
+        params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
+        dmGraphics::SetTexture(context, m_White, params);
+    }
+
+    void Initialize(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGL)
+        {
+            dmLogError("Render target restore test requires the OpenGL adapter");
+            engine->m_Failed = true;
+            return;
+        }
+
+        const char* vertex_source =
+            "#version 330\n"
+            "in vec2 pos;\n"
+            "out vec2 uv;\n"
+            "void main() { uv = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+        const char* fragment_source =
+            "#version 330\n"
+            "uniform sampler2D tex;\n"
+            "in vec2 uv;\n"
+            "out vec4 out_color;\n"
+            "void main() { out_color = texture(tex, uv); }\n";
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) vertex_source, strlen(vertex_source));
+        AddShaderWithType(&m_ShaderDesc, dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330,
+                          (uint8_t*) fragment_source, strlen(fragment_source));
+        AddShaderResource(&m_ShaderDesc, "pos", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2, 0, 0, BINDING_TYPE_INPUT, dmGraphics::SHADER_STAGE_FLAG_VERTEX);
+        AddShaderResource(&m_ShaderDesc, "tex", dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D, 0, 0, BINDING_TYPE_TEXTURE, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT);
+
+        char error_buffer[1024] = {};
+        m_Program = dmGraphics::NewProgram(context, &m_ShaderDesc, error_buffer, sizeof(error_buffer));
+        if (!m_Program)
+        {
+            dmLogError("Render target restore test program creation failed: %s", error_buffer);
+            engine->m_Failed = true;
+            return;
+        }
+
+        // The triangle covers the viewport
+        const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+        m_VertexBuffer = dmGraphics::NewVertexBuffer(context, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(context);
+        dmGraphics::AddVertexStream(streams, "pos", 2, dmGraphics::TYPE_FLOAT, false);
+        m_VertexDeclaration = dmGraphics::NewVertexDeclaration(context, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+
+        dmGraphics::TextureCreationParams white_params;
+        white_params.m_Width  = 1;
+        white_params.m_Height = 1;
+        m_White = dmGraphics::NewTexture(context, white_params);
+        UploadWhite(context);
+
+        // Color only, packed depth and stencil buffer, depth texture, multisampled, depth texture only
+        for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+        {
+            dmGraphics::RenderTargetCreationParams params = {};
+            params.m_ColorBufferParams[0].m_Format         = dmGraphics::TEXTURE_FORMAT_RGBA;
+            params.m_ColorBufferParams[0].m_Width          = TARGET_SIZE;
+            params.m_ColorBufferParams[0].m_Height         = TARGET_SIZE;
+            params.m_ColorBufferCreationParams[0].m_Width  = TARGET_SIZE;
+            params.m_ColorBufferCreationParams[0].m_Height = TARGET_SIZE;
+            params.m_DepthBufferParams.m_Format            = dmGraphics::TEXTURE_FORMAT_DEPTH;
+            params.m_DepthBufferParams.m_Width             = TARGET_SIZE;
+            params.m_DepthBufferParams.m_Height            = TARGET_SIZE;
+            params.m_DepthBufferCreationParams.m_Width     = TARGET_SIZE;
+            params.m_DepthBufferCreationParams.m_Height    = TARGET_SIZE;
+            params.m_StencilBufferParams.m_Format          = dmGraphics::TEXTURE_FORMAT_STENCIL;
+            params.m_StencilBufferParams.m_Width           = TARGET_SIZE;
+            params.m_StencilBufferParams.m_Height          = TARGET_SIZE;
+            params.m_StencilBufferCreationParams.m_Width   = TARGET_SIZE;
+            params.m_StencilBufferCreationParams.m_Height  = TARGET_SIZE;
+            params.m_DepthTexture                          = i == 2 || i == DEPTH_ONLY_TARGET;
+            params.m_SampleCount                           = i == 3 ? 4 : 1;
+            m_Targets[i] = dmGraphics::NewRenderTarget(context, GetFlags(i), params);
+        }
+    }
+
+    static uint32_t GetFlags(uint32_t target)
+    {
+        const uint32_t flags[TARGET_COUNT] = {
+            dmGraphics::BUFFER_TYPE_COLOR0_BIT,
+            dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT | dmGraphics::BUFFER_TYPE_STENCIL_BIT,
+            dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT,
+            dmGraphics::BUFFER_TYPE_COLOR0_BIT | dmGraphics::BUFFER_TYPE_DEPTH_BIT,
+            dmGraphics::BUFFER_TYPE_DEPTH_BIT,
+        };
+        return flags[target];
+    }
+
+    void Execute(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        // RGBA. The white draw at depth 0.5 is hidden by a depth attachment cleared to 0.25.
+        const uint8_t clear_colors[TARGET_COUNT][4] = { { 255, 0, 0, 255 }, { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 0, 0, 0, 255 } };
+        dmGraphics::EnableProgram(context, m_Program);
+        dmGraphics::SetSampler(context, GetUniformLocation(m_Program, "tex"), 0);
+        dmGraphics::EnableVertexBuffer(context, m_VertexBuffer, 0);
+        dmGraphics::EnableVertexDeclaration(context, m_VertexDeclaration, 0, 0, m_Program);
+        dmGraphics::DisableState(context, dmGraphics::STATE_CULL_FACE);
+        dmGraphics::DisableState(context, dmGraphics::STATE_BLEND);
+        dmGraphics::EnableState(context, dmGraphics::STATE_DEPTH_TEST);
+        dmGraphics::SetDepthFunc(context, dmGraphics::COMPARE_FUNC_LESS);
+        for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+        {
+            dmGraphics::SetRenderTarget(context, m_Targets[i], dmGraphics::RenderTargetBindingParams());
+            dmGraphics::SetViewport(context, 0, 0, m_TargetSize, m_TargetSize);
+            const uint8_t* color = clear_colors[i];
+            dmGraphics::Clear(context, GetFlags(i), color[0], color[1], color[2], color[3], 0.25f, 0);
+            dmGraphics::EnableTexture(context, 0, 0, m_White);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DisableTexture(context, 0, m_White);
+        }
+
+        dmGraphics::SetRenderTarget(context, 0, dmGraphics::RenderTargetBindingParams());
+        dmGraphics::DisableState(context, dmGraphics::STATE_DEPTH_TEST);
+        if (m_FrameIndex == 3)
+        {
+            // A restore without a loss keeps the live render targets and what was drawn to them
+            dmGraphics::RecreateGraphicsHandles(context);
+        }
+
+        const uint32_t cell_width = dmGraphics::GetWindowWidth(context) / TARGET_COUNT;
+        const uint32_t height = dmGraphics::GetWindowHeight(context);
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 0, 0, 0, 255, 1.0f, 0);
+        for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+        {
+            dmGraphics::BufferType buffer = i == DEPTH_ONLY_TARGET ? dmGraphics::BUFFER_TYPE_DEPTH_BIT : dmGraphics::BUFFER_TYPE_COLOR0_BIT;
+            dmGraphics::HTexture texture = dmGraphics::GetRenderTargetTexture(context, m_Targets[i], buffer);
+            dmGraphics::SetViewport(context, i * cell_width, 0, cell_width, height);
+            dmGraphics::EnableTexture(context, 0, 0, texture);
+            dmGraphics::Draw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+            dmGraphics::DisableTexture(context, 0, texture);
+        }
+
+        dmGraphics::DisableVertexDeclaration(context, m_VertexDeclaration);
+        dmGraphics::DisableVertexBuffer(context, m_VertexBuffer);
+        dmGraphics::DisableProgram(context);
+
+        // RGBA. The depth texture is sampled as its red channel, 0.25; green and blue repeat it in a compatibility
+        // profile and aren't checked.
+        const uint8_t expected[TARGET_COUNT][4] = { { 255, 255, 255, 255 }, { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 64, 0, 0, 255 } };
+        for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+        {
+            uint8_t bgra[4] = {};
+            dmGraphics::ReadPixels(context, i * cell_width + cell_width / 2, height / 2, 1, 1, bgra, sizeof(bgra));
+            const uint8_t rgba[4] = { bgra[2], bgra[1], bgra[0], bgra[3] };
+            bool match = true;
+            for (uint32_t c = 0; c < 4; ++c)
+            {
+                const bool undefined = i == DEPTH_ONLY_TARGET && (c == 1 || c == 2);
+                match = match && (undefined || abs((int) rgba[c] - (int) expected[i][c]) <= 2);
+            }
+
+            if (!match)
+            {
+                dmLogError("Render target restore frame %u, target %u: expected RGBA %u,%u,%u,%u, got %u,%u,%u,%u", m_FrameIndex, i,
+                           expected[i][0], expected[i][1], expected[i][2], expected[i][3], rgba[0], rgba[1], rgba[2], rgba[3]);
+                engine->m_Failed = true;
+            }
+        }
+    }
+
+    void AfterFlip(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        ++m_FrameIndex;
+        if (m_FrameIndex == 2)
+        {
+            // The live desktop context keeps the old GL objects; only the handles are dropped, as on a WebGL loss
+            dmGraphics::InvalidateGraphicsHandles(context);
+            m_TargetSize = TARGET_SIZE / 2;
+            for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+            {
+                dmGraphics::SetRenderTargetSize(context, m_Targets[i], m_TargetSize, m_TargetSize);
+            }
+
+            dmGraphics::RecreateGraphicsHandles(context);
+            char error_buffer[1024] = {};
+            if (!dmGraphics::ReloadProgram(context, m_Program, &m_ShaderDesc, error_buffer, sizeof(error_buffer)))
+            {
+                dmLogError("Render target restore test program reload failed: %s", error_buffer);
+                engine->m_Failed = true;
+            }
+
+            const float vertices[] = { -1, -1, 3, -1, -1, 3 };
+            dmGraphics::SetVertexBufferData(m_VertexBuffer, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+            UploadWhite(context);
+        }
+
+        if (engine->m_Failed || m_FrameIndex == 5)
+        {
+            if (!engine->m_Failed)
+            {
+                dmLogInfo("Render target restore: render targets restored after a simulated context loss");
+            }
+
+            engine->m_Running = 0;
+        }
+    }
+
+    void OnGraphicsClosing(EngineCtx* engine) override
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        for (uint32_t i = 0; i < TARGET_COUNT; ++i)
+        {
+            if (m_Targets[i])
+            {
+                dmGraphics::DeleteRenderTarget(context, m_Targets[i]);
+            }
+        }
+
+        if (m_White)
+        {
+            dmGraphics::DeleteTexture(context, m_White);
+        }
+
+        if (m_VertexDeclaration)
+        {
+            dmGraphics::DeleteVertexDeclaration(m_VertexDeclaration);
+        }
+
+        if (m_VertexBuffer)
+        {
+            dmGraphics::DeleteVertexBuffer(m_VertexBuffer);
+        }
+
+        if (m_Program)
+        {
+            dmGraphics::DeleteProgram(context, m_Program);
+        }
+
+        DeleteShaderDesc(&m_ShaderDesc);
+    }
+};
+
 // A scissored GL clear marks the bottom row so both the crop and row order are observable.
 static bool CheckGLBackbufferOrigins(dmGraphics::HContext context)
 {
@@ -3212,6 +5538,37 @@ static void* EngineCreate(int argc, char** argv)
         dmLogInfo("test_app_graphics: running BufferReplacementTest");
         engine->m_Test = new BufferReplacementTest();
     }
+    else if (HasArgument("uniform-buffer-restore"))
+    {
+        dmLogInfo("test_app_graphics: running UniformBufferRestoreTest");
+        engine->m_Test = new UniformBufferRestoreTest();
+    }
+#if defined(DM_TEST_APP_GRAPHICS_HAS_OPENGL)
+    else if (HasArgument("program-created-while-lost"))
+    {
+        dmLogInfo("test_app_graphics: running ProgramCreatedWhileLostTest");
+        engine->m_Test = new ProgramCreatedWhileLostTest();
+    }
+    else if (HasArgument("texture-array-layer-change"))
+    {
+        engine->m_Test = new TextureArrayLayerChangeTest();
+    }
+    else if (HasArgument("texture-subupdate-restore"))
+    {
+        dmLogInfo("test_app_graphics: running TextureSubUpdateRestoreTest");
+        engine->m_Test = new TextureSubUpdateRestoreTest();
+    }
+    else if (HasArgument("pipeline-state-restore"))
+    {
+        dmLogInfo("test_app_graphics: running PipelineStateRestoreTest");
+        engine->m_Test = new PipelineStateRestoreTest();
+    }
+#endif
+    else if (HasArgument("render-target-restore"))
+    {
+        dmLogInfo("test_app_graphics: running RenderTargetRestoreTest");
+        engine->m_Test = new RenderTargetRestoreTest();
+    }
     else if (HasArgument("depth-only-render-target"))
     {
         dmLogInfo("test_app_graphics: running DepthOnlyRenderTargetTest");
@@ -3554,7 +5911,7 @@ int main(int argc, char **argv)
         return 1;
     jc_test_init(&argc, argv);
     int result = jc_test_run_all();
-    if (HasArgument("buffer-replacement"))
+    if (HasArgument("buffer-replacement") || HasArgument("uniform-buffer-restore") || HasArgument("render-target-restore") || HasArgument("pipeline-state-restore") || HasArgument("texture-subupdate-restore") || HasArgument("texture-array-layer-change") || HasArgument("program-created-while-lost"))
     {
         printf("GRAPHICS_BUFFER_REPLACEMENT_RESULT=%d\n", result);
         fflush(stdout);

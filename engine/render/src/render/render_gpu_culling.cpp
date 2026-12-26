@@ -60,6 +60,26 @@ namespace dmRender
         CULLING_PASS_SCATTER = 2,
     };
 
+    static dmGraphics::ShaderDesc* LoadCullingShaderDesc()
+    {
+        dmGraphics::ShaderDesc* desc = 0;
+        if (dmDDF::LoadMessage(CULLING_INSTANCES_SPC, CULLING_INSTANCES_SPC_SIZE, &desc) != dmDDF::RESULT_OK)
+        {
+            dmLogWarning("Unable to load the embedded GPU culling program.");
+            return 0;
+        }
+
+        return desc;
+    }
+
+    static void FindCullingUniforms(GpuCullingContext& gpu)
+    {
+        gpu.m_PlanesLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "frustum_planes");
+        gpu.m_ParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "culling_params");
+        gpu.m_InstanceParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "instance_params");
+        gpu.m_ViewLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "view");
+    }
+
     void InitializeGpuIndirect(HRenderContext context, const RenderContextParams& params)
     {
         GpuCullingContext& gpu = context->m_GpuCullingContext;
@@ -85,10 +105,9 @@ namespace dmRender
             return;
         }
 
-        dmGraphics::ShaderDesc* desc = 0;
-        if (dmDDF::LoadMessage(CULLING_INSTANCES_SPC, CULLING_INSTANCES_SPC_SIZE, &desc) != dmDDF::RESULT_OK)
+        dmGraphics::ShaderDesc* desc = LoadCullingShaderDesc();
+        if (!desc)
         {
-            dmLogWarning("Unable to load the embedded GPU culling program.");
             return;
         }
 
@@ -120,15 +139,45 @@ namespace dmRender
         }
 
         gpu.m_Program = program;
-        gpu.m_PlanesLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "frustum_planes");
-        gpu.m_ParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "culling_params");
-        gpu.m_InstanceParamsLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "instance_params");
-        gpu.m_ViewLocation = dmGraphics::FindUniformLocation(gpu.m_Program, "view");
+        FindCullingUniforms(gpu);
         assert(gpu.m_PlanesLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_ParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_InstanceParamsLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         assert(gpu.m_ViewLocation != dmGraphics::INVALID_UNIFORM_LOCATION);
         dmLogInfo("GPU model compaction and indirect draws enabled; other items use CPU culling.");
+    }
+
+    void RestoreGpuIndirect(HRenderContext context)
+    {
+        GpuCullingContext& gpu = context->m_GpuCullingContext;
+        if (!gpu.m_Program)
+        {
+            return;
+        }
+
+        // The outputs written by the compute shader were lost, even if the view and the items stay the same
+        for (uint32_t i = 0; i < gpu.m_Batches.Size(); ++i)
+        {
+            gpu.m_Batches[i]->m_Computed = 0;
+        }
+
+        dmGraphics::ShaderDesc* desc = LoadCullingShaderDesc();
+        if (!desc)
+        {
+            return;
+        }
+
+        char error[512] = {};
+        if (dmGraphics::ReloadProgram(context->m_GraphicsContext, gpu.m_Program, desc, error, sizeof(error)))
+        {
+            FindCullingUniforms(gpu);
+        }
+        else
+        {
+            dmLogWarning("Failed to restore the model culling program: %s", error);
+        }
+
+        dmDDF::FreeMessage(desc);
     }
 
     static void DeleteGpuRenderBatch(HRenderContext context, HGpuRenderBatch batch);

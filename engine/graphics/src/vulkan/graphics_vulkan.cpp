@@ -5105,7 +5105,7 @@ namespace dmGraphics
 
         CreatePipelineLayout(context, program, bindings, binding_info.m_MaxSet);
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
     }
 
     static void CreateComputeProgram(VulkanContext* context, VulkanProgram* program, ShaderModule* compute_module)
@@ -7766,6 +7766,16 @@ namespace dmGraphics
     static void VulkanInvalidateGraphicsHandles(HContext context)
     {
         // NOP
+    }
+
+    static void VulkanRecreateGraphicsHandles(HContext context)
+    {
+        // NOP
+    }
+
+    static ContextEvent VulkanPollContextEvent(HContext context)
+    {
+        return CONTEXT_EVENT_NONE;
     }
 
     ///////////////////////////////////

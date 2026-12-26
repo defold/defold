@@ -294,17 +294,22 @@ namespace dmRender
             data->m_Bands.Begin(), data->m_Bands.Capacity() * sizeof(uint32_t));
     }
 
+    static void RecreateVectorPaintTexture(HFontMap font_map)
+    {
+        float transparent[4] = {};
+        RecreateTextureWithData(font_map->m_GraphicsContext, &font_map->m_VectorPaintTexture,
+            1, 1, dmGraphics::TEXTURE_FORMAT_RGBA32F,
+            dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+            transparent, sizeof(transparent));
+    }
+
     static bool CreateVectorTextures(HFontMap font_map)
     {
         DestroySlugData(font_map);
         font_map->m_SlugData = new FontVectorSlugData;
         font_map->m_VectorPaint = new FontVectorPaintCache;
         font_map->m_VectorPaint->m_Slug = font_map->m_SlugData;
-        float transparent[4] = {};
-        RecreateTextureWithData(font_map->m_GraphicsContext, &font_map->m_VectorPaintTexture,
-            1, 1, dmGraphics::TEXTURE_FORMAT_RGBA32F,
-            dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
-            transparent, sizeof(transparent));
+        RecreateVectorPaintTexture(font_map);
         ResizeSlugTextures(font_map, VECTOR_SLUG_TEXTURE_HEIGHT);
         RecreateVectorSdfTexture(font_map);
         return true;
@@ -417,6 +422,7 @@ namespace dmRender
     {
         FontMap* font_map = new FontMap;
         font_map->m_Mutex = dmMutex::New();
+        font_map->m_GraphicsContextVersion = GetGraphicsContextVersion(render_context);
         bool result = SetFontMap(font_map, render_context, graphics_context, params);
         if (!result)
         {
@@ -881,9 +887,33 @@ namespace dmRender
                font_map->m_CacheHeight < font_map->m_CacheCellHeight;
     }
 
-    void UpdateCacheTexture(HFontMap font_map)
+    void UpdateCacheTexture(HFontMap font_map, uint32_t graphics_context_version)
     {
         DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+        if (font_map->m_GraphicsContextVersion != graphics_context_version)
+        {
+            font_map->m_GraphicsContextVersion = graphics_context_version;
+            if (font_map->m_EffectCache)
+            {
+                FontInvalidateEffectTexture(font_map->m_EffectCache);
+            }
+            if (font_map->m_SlugData)
+            {
+                RecreateVectorPaintTexture(font_map);
+                ResizeSlugTextures(font_map, font_map->m_SlugData->m_MaxTexels / FONT_VECTOR_SLUG_WIDTH);
+                ResetVectorCache(font_map);
+            }
+            else if (font_map->m_CacheCellHeight != 0)
+            {
+                font_map->m_IsCacheSizeDirty = 1;
+            }
+            else
+            {
+                // A font has no cell size, and nothing cached, until its first glyph
+                RecreateTexture(font_map, font_map->m_GraphicsContext, font_map->m_CacheWidth, font_map->m_CacheHeight);
+            }
+        }
+
         bool texture_too_small = IsTextureTooSmall(font_map);
         bool update_cache = font_map->m_IsCacheSizeDirty || texture_too_small;
 
@@ -921,9 +951,9 @@ namespace dmRender
         }
     }
 
-    void PrepareVectorCache(HFontMap font_map, uint32_t frame)
+    void PrepareVectorCache(HFontMap font_map, uint32_t frame, uint32_t graphics_context_version)
     {
-        UpdateCacheTexture(font_map);
+        UpdateCacheTexture(font_map, graphics_context_version);
         DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         if (font_map->m_SlugResetPending && frame != font_map->m_SlugOverflowFrame)
             ResetVectorCache(font_map);
