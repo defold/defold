@@ -683,6 +683,33 @@ TEST_F(ScriptTimerTest, TestShortRepeatTimerCallback)
     dmScript::DeleteTimerWorld(timer_world);
 }
 
+static void ReplaceOwnerTimers(dmScript::HTimerWorld world, dmScript::TimerEventType, dmScript::HTimer, float, uintptr_t owner, uintptr_t)
+{
+    ASSERT_NE(dmScript::INVALID_TIMER_HANDLE, dmScript::AddTimer(world, 0.0f, false, TestCallback, 2, 0));
+    ASSERT_EQ(1u, dmScript::KillTimers(world, owner));
+}
+
+// Killing an owner during a callback must preserve the update snapshot when a lower slot is reused.
+TEST_F(ScriptTimerTest, KillTimersPreservesPendingUpdates)
+{
+    dmScript::HTimerWorld world = dmScript::NewTimerWorld();
+    dmScript::HTimer first = dmScript::AddTimer(world, 0.0f, false, TestCallback, 1, 0);
+    dmScript::HTimer current = dmScript::AddTimer(world, 0.0f, true, ReplaceOwnerTimers, 1, 0);
+    dmScript::HTimer pending = dmScript::AddTimer(world, 0.0f, false, TestCallback, 2, 0);
+    ASSERT_TRUE(dmScript::CancelTimer(world, first));
+
+    dmScript::UpdateTimers(world, 0.5f);
+    ASSERT_EQ(1u, TimerTestCallback::callback_count);
+    ASSERT_FALSE(dmScript::CancelTimer(world, current));
+    ASSERT_FALSE(dmScript::CancelTimer(world, pending));
+    ASSERT_EQ(1u, dmScript::GetAliveTimers(world));
+
+    dmScript::UpdateTimers(world, 0.5f);
+    ASSERT_EQ(2u, TimerTestCallback::callback_count);
+    ASSERT_EQ(0u, dmScript::GetAliveTimers(world));
+    dmScript::DeleteTimerWorld(world);
+}
+
 TEST_F(ScriptTimerTest, TestKillTimers)
 {
     dmScript::HTimerWorld timer_world = dmScript::NewTimerWorld();

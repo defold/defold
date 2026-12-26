@@ -213,25 +213,18 @@ namespace dmScript
         delete timer_world;
     }
 
-    static Timer* GetTimerFromIndex(HTimerWorld timer_world, uint16_t index)
+    static Timer* GetTimerFromHandle(HTimerWorld timer_world, HTimer handle)
     {
         assert(timer_world != 0x0);
+        // Unlike indices copied from m_Instances, a caller's index may be outside the pool.
+        uint16_t index = GetIndexFromHandle(handle);
         if (!timer_world->m_Instances.Contains(index))
         {
             return 0;
         }
-        return &timer_world->m_Timers.Get(index);
-    }
 
-    static Timer* GetTimerFromHandle(HTimerWorld timer_world, HTimer handle)
-    {
-        uint16_t index = GetIndexFromHandle(handle);
-        Timer* timer = GetTimerFromIndex(timer_world, index);
-        if (!timer)
-            return 0;
-        if (timer->m_Handle != handle)
-            return 0; // Stale handle
-        return timer;
+        Timer* timer = &timer_world->m_Timers.Get(index);
+        return timer->m_Handle == handle ? timer : 0;
     }
 
     static uint32_t CopyIndices(dmSet<uint16_t>& src, dmArray<uint16_t>& tgt)
@@ -253,7 +246,7 @@ namespace dmScript
         uint32_t free_count = 0;
         for (uint32_t i = 0; i < size; ++i)
         {
-            Timer* timer = GetTimerFromIndex(timer_world, timer_world->m_ScratchBuffer[i]);
+            Timer* timer = timer_world->m_Timers.GetPtr(timer_world->m_ScratchBuffer[i]);
             if (timer && timer->m_IsAlive == 0)
             {
                 FreeTimer(timer_world, timer);
@@ -440,19 +433,16 @@ namespace dmScript
     {
         assert(timer_world != 0x0);
 
-        uint32_t size = CopyIndices(timer_world->m_Instances, timer_world->m_ScratchBuffer);
+        // Deferred removal leaves the active set intact. Walk it directly so a callback
+        // cannot overwrite the snapshot that UpdateTimers is still using.
+        const bool defer = timer_world->m_InUpdate || timer_world->m_CallbackInvocationDepth;
+        uint32_t size = defer ? timer_world->m_Instances.Size() : CopyIndices(timer_world->m_Instances, timer_world->m_ScratchBuffer);
         uint32_t cancelled_count = 0;
         for (uint32_t i = 0; i < size; ++i)
         {
-            uint16_t index = timer_world->m_ScratchBuffer[i];
-            Timer* timer = GetTimerFromIndex(timer_world, index);
-
-            if (!timer)
-            {
-                continue;
-            }
-
-            if (timer->m_Owner != owner)
+            uint16_t index = defer ? timer_world->m_Instances[i] : timer_world->m_ScratchBuffer[i];
+            Timer* timer = timer_world->m_Timers.GetPtr(index);
+            if (!timer || timer->m_Owner != owner)
             {
                 continue;
             }
@@ -463,7 +453,7 @@ namespace dmScript
                 ++cancelled_count;
             }
 
-            if (timer_world->m_InUpdate == 0 && timer_world->m_CallbackInvocationDepth == 0)
+            if (!defer)
             {
                 FreeTimer(timer_world, timer);
             }
@@ -485,10 +475,8 @@ namespace dmScript
         uint32_t size = timer_world->m_Instances.Size();
         for (uint32_t i = 0; i < size; ++i)
         {
-            uint16_t index = timer_world->m_Instances[i]; // the pool indices
-            Timer* timer = GetTimerFromIndex(timer_world, index);
-
-            alive_timers += timer->m_IsAlive != 0 ? 1 : 0;
+            const Timer& timer = timer_world->m_Timers.Get(timer_world->m_Instances[i]);
+            alive_timers += timer.m_IsAlive;
         }
         return alive_timers;
     }
