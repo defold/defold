@@ -28,34 +28,26 @@ namespace dmPlatformService
         return dmExtension::RESULT_OK;
     }
 
-    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
+    static dmExtension::Result Initialize(dmExtension::Params* params)
     {
-        HContextRegistry registry = ExtensionAppParamsGetContextRegistry(params);
+        HContextRegistry registry = ExtensionParamsGetContextRegistry(params);
         dmWebServer::HServer server = (dmWebServer::HServer)ContextRegistryGet(registry, WEBSERVER_CONTEXT_NAME);
         if (!server)
         {
             return dmExtension::RESULT_OK;
         }
+
         HService service = New(server);
         if (!service)
         {
             dmLogError("Unable to register the platform service");
             return dmExtension::RESULT_INIT_ERROR;
         }
-        ContextRegistrySet(registry, CONTEXT_NAME, service);
-        return dmExtension::RESULT_OK;
-    }
 
-    static dmExtension::Result Initialize(dmExtension::Params* params)
-    {
-        HContextRegistry registry = ExtensionParamsGetContextRegistry(params);
-        HService service = (HService)ContextRegistryGet(registry, CONTEXT_NAME);
-        if (service)
-        {
-            dmGraphics::HContext graphics = (dmGraphics::HContext)ContextRegistryGet(registry, GRAPHICS_CONTEXT_NAME);
-            HWindow window = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_NULL ? 0 : dmGraphics::GetWindow(graphics);
-            Attach(service, window);
-        }
+        dmGraphics::HContext graphics = (dmGraphics::HContext)ContextRegistryGet(registry, GRAPHICS_CONTEXT_NAME);
+        HWindow window = dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_NULL ? 0 : dmGraphics::GetWindow(graphics);
+        Attach(service, window);
+        ContextRegistrySet(registry, CONTEXT_NAME, service);
         return dmExtension::RESULT_OK;
     }
 
@@ -82,4 +74,13 @@ namespace dmPlatformService
     }
 }
 
-DM_DECLARE_EXTENSION(EnginePlatform, "Platform", dmPlatformService::AppInitialize, dmPlatformService::AppFinalize, dmPlatformService::Initialize, dmPlatformService::UpdateExtension, 0, dmPlatformService::Finalize)
+static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
+{
+    dmExtension::SetInitializeFn(extension, dmPlatformService::Initialize);
+    dmExtension::SetUpdateFn(extension, dmPlatformService::UpdateExtension);
+    dmExtension::SetFinalizeFn(extension, dmPlatformService::Finalize);
+    dmExtension::SetAppFinalizeFn(extension, dmPlatformService::AppFinalize);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(EnginePlatform, RegisterExtension, 0)

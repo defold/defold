@@ -576,9 +576,9 @@ namespace dmScreenshot
         return true;
     }
 
-    static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
+    static dmExtension::Result Initialize(dmExtension::Params* params)
     {
-        g_Registry = dmExtension::AppParamsGetContextRegistry(params);
+        g_Registry = dmExtension::ParamsGetContextRegistry(params);
         dmWebServer::HServer server = g_Registry ? (dmWebServer::HServer)ContextRegistryGet(g_Registry, WEBSERVER_CONTEXT_NAME) : 0;
         if (server && !RegisterService(server, 0))
         {
@@ -633,7 +633,7 @@ namespace dmScreenshot
 
 static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
 {
-    dmExtension::SetAppInitializeFn(extension, dmScreenshot::AppInitialize);
+    dmExtension::SetInitializeFn(extension, dmScreenshot::Initialize);
     dmExtension::SetAppFinalizeFn(extension, dmScreenshot::AppFinalize);
     dmExtension::SetFinalizeFn(extension, dmScreenshot::OnFinalize);
     dmExtension::SetEventFn(extension, dmScreenshot::OnEvent);
