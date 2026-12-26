@@ -2279,6 +2279,9 @@ struct PipelineStateRestoreTest : ITest
 // allocates its level with every page again, also for mip 1, compressed pages and a second loss, and that other
 // sizes, formats and levels without an earlier upload are still rejected. Guards against runtime texture arrays
 // that stay black after a restore.
+// An RGB array with mips is stored as RGBA: verifies that a level restored page by page gets the storage format
+// of the other levels, also when the other level was restored with a whole upload. Guards against an incomplete
+// mip chain that samples black after a restore.
 struct TextureSubUpdateRestoreTest : ITest
 {
     dmGraphics::HTexture m_Texture;
@@ -2370,6 +2373,86 @@ struct TextureSubUpdateRestoreTest : ITest
         {
             CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA_BC3);
         }
+        CheckRgbArray(engine);
+    }
+
+    static GLint GetArrayLevelFormat(dmGraphics::HContext context, dmGraphics::HTexture texture, GLint level)
+    {
+        void (APIENTRY* get_tex_level_parameteriv)(GLenum, GLint, GLenum, GLint*);
+        LoadGLFunction(context, "glGetTexLevelParameteriv", &get_tex_level_parameteriv);
+        void* handle = 0;
+        dmGraphics::GetTextureHandle(texture, &handle);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, *(GLuint*) handle);
+        GLint format = 0;
+        get_tex_level_parameteriv(GL_TEXTURE_2D_ARRAY, level, GL_TEXTURE_INTERNAL_FORMAT, &format);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        return format;
+    }
+
+    void CheckRgbArray(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = ARRAY_SIZE;
+        creation_params.m_Height         = ARRAY_SIZE;
+        creation_params.m_OriginalWidth  = ARRAY_SIZE;
+        creation_params.m_OriginalHeight = ARRAY_SIZE;
+        creation_params.m_LayerCount     = ARRAY_PAGES;
+        creation_params.m_MipMapCount    = 2;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[ARRAY_SIZE * ARRAY_SIZE * 3 * ARRAY_PAGES];
+        memset(data, 0x11, sizeof(data));
+        for (uint8_t mip = 0; mip < 2; ++mip)
+        {
+            dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, mip, 0);
+            params.m_DataSize   = (ARRAY_SIZE >> mip) * (ARRAY_SIZE >> mip) * 3;
+            params.m_LayerCount = ARRAY_PAGES;
+            params.m_SubUpdate  = false;
+            dmGraphics::SetTexture(context, texture, params);
+        }
+        const GLint formats[2] = { GetArrayLevelFormat(context, texture, 0), GetArrayLevelFormat(context, texture, 1) };
+
+        for (uint8_t loss = 0; loss < 2; ++loss)
+        {
+            dmGraphics::InvalidateGraphicsHandles(context);
+            dmGraphics::RecreateGraphicsHandles(context);
+            DrainGLErrors();
+
+            // The first loss restores mip 0 with a whole upload, the second one page by page
+            for (uint8_t mip = 0; mip < 2; ++mip)
+            {
+                const uint8_t value = (uint8_t) (0x21 + 16 * loss + 4 * mip);
+                memset(data, value, sizeof(data));
+                if (loss == 0 && mip == 0)
+                {
+                    dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, 0, 0);
+                    params.m_DataSize   = ARRAY_SIZE * ARRAY_SIZE * 3;
+                    params.m_LayerCount = ARRAY_PAGES;
+                    params.m_SubUpdate  = false;
+                    dmGraphics::SetTexture(context, texture, params);
+                }
+                else
+                {
+                    for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+                    {
+                        dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, mip, page);
+                        params.m_DataSize = (ARRAY_SIZE >> mip) * (ARRAY_SIZE >> mip) * 3;
+                        dmGraphics::SetTexture(context, texture, params);
+                    }
+                }
+                Check(engine, glGetError() == GL_NO_ERROR, "RGB array upload after a loss raised a GL error");
+                Check(engine, GetArrayLevelFormat(context, texture, mip) == formats[mip], "a restored RGB array level has another storage format");
+                for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+                {
+                    uint8_t pixel[4];
+                    ReadTextureLevel(context, texture, GL_TEXTURE_2D_ARRAY, mip, page, pixel);
+                    Check(engine, pixel[0] == value && pixel[3] == 255, "wrong content of a restored RGB array page");
+                }
+            }
+        }
+        dmGraphics::DeleteTexture(context, texture);
     }
 
     enum { ARRAY_SIZE = 8, ARRAY_PAGES = 3 };
