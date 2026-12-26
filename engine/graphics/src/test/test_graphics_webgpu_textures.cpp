@@ -1106,6 +1106,55 @@ TEST_F(WebGPUTextureLayoutTest, RejectsOutOfBoundsReadbackSlices)
     AssertNoNativeValidationErrors(this);
 }
 
+// Sampling an RGB mip chain must retain the base level when the next upload is expanded to RGBA.
+TEST_F(WebGPUTextureLayoutTest, RGBMipUploadPreservesBaseLevel)
+{
+    InitializeNativeDevice(this);
+    if (!m_Adapter)
+    {
+        SKIP();
+    }
+
+    dmGraphics::HContext context = BeginNativeBackbuffer(this, 2, 1);
+    dmGraphics::DestroyProgram(&m_Program.m_BaseProgram);
+    m_Program.m_BaseProgram.m_ShaderMeta.m_Textures.SetCapacity(1);
+    AddTexture("source", dmGraphics::ShaderDesc::SHADER_TYPE_TEXTURE2D, 0, 0, dmGraphics::SHADER_STAGE_FLAG_FRAGMENT, 0);
+    InitializeNativeDrawProgram(this, "@group(0) @binding(0) var source: texture_2d<f32>;\n"
+                                "@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {\n"
+                                "  return textureLoad(source, vec2<i32>(0), i32(pos.x));\n"
+                                "}\n");
+
+    dmGraphics::TextureCreationParams creation;
+    creation.m_Width = 2;
+    creation.m_Height = 1;
+    creation.m_MipMapCount = 2;
+    dmGraphics::HTexture texture = WebGPUNewTexture(context, creation);
+    const uint8_t base[] = { 255, 0, 0, 0, 0, 255 };
+    const uint8_t mip[] = { 0, 255, 0 };
+    dmGraphics::TextureParams params;
+    params.m_Format = dmGraphics::TEXTURE_FORMAT_RGB;
+    params.m_Width = 2;
+    params.m_Height = 1;
+    params.m_Data = base;
+    params.m_DataSize = sizeof(base);
+    WebGPUSetTexture(context, texture, params);
+    params.m_MipMap = 1;
+    params.m_Width = 1;
+    params.m_Data = mip;
+    params.m_DataSize = sizeof(mip);
+    WebGPUSetTexture(context, texture, params);
+
+    // The left pixel reads level zero and the right pixel reads level one.
+    WebGPUEnableTexture(context, 0, 0, texture);
+    WebGPUDraw(context, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
+    uint8_t pixels[8] = {};
+    ReadNativePixels(this, EndNativeBackbuffer(m_Context), m_Textures[0].m_Texture, WGPUTextureAspect_All, 2, pixels, sizeof(pixels));
+    WebGPUDeleteTexture(context, texture);
+    AssertNoNativeValidationErrors(this);
+    const uint8_t expected[] = { 255, 0, 0, 255, 0, 255, 0, 255 };
+    ASSERT_EQ(0, memcmp(expected, pixels, sizeof(expected)));
+}
+
 // Sample both kinds of depth attachment through sampler2D while a second texture still interpolates color.
 TEST_F(WebGPUTextureLayoutTest, SampleRenderTargetDepthWithFilteredColor)
 {
