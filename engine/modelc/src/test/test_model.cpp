@@ -1238,6 +1238,84 @@ TEST(ModelGLTF, NormalizedIntegerMorphWeightsAnimationChannel)
     dmModelImporter::DestroyScene(scene);
 }
 
+TEST(ModelGLTF, AnimationChannelsStayInSync)
+{
+    const char* json =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"nodes\":[{\"name\":\"early\"},{\"name\":\"late\",\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":0}]}]}],"
+        "\"accessors\":["
+            "{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[0,0,0]},"
+            "{\"bufferView\":0,\"byteOffset\":12,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"},"
+            "{\"bufferView\":0,\"byteOffset\":24,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+            "{\"bufferView\":0,\"byteOffset\":60,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+            "{\"bufferView\":0,\"byteOffset\":68,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+            "{\"bufferView\":0,\"byteOffset\":92,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
+            "{\"bufferView\":0,\"byteOffset\":116,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}"
+        "],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":124}],"
+        "\"buffers\":[{\"uri\":\"payload.bin\",\"byteLength\":124}],"
+        "\"animations\":[{"
+            "\"samplers\":[{\"input\":1,\"output\":2},{\"input\":3,\"output\":4},{\"input\":3,\"output\":5},{\"input\":3,\"output\":6}],"
+            "\"channels\":["
+                "{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+                "{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"translation\"}},"
+                "{\"sampler\":2,\"target\":{\"node\":1,\"path\":\"scale\"}},"
+                "{\"sampler\":3,\"target\":{\"node\":1,\"path\":\"weights\"}}"
+            "]"
+        "}]"
+        "}";
+
+    // The animation always starts at 0, even if its first key doesn't
+    const float offsets[] = { 0.0f, 0.5f };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(offsets); ++i)
+    {
+        const float t = offsets[i];
+        const float buffer[] = {
+            0.0f, 0.0f, 0.0f,                                       // position and morph target
+            t, t + 1.0f, t + 2.0f,                                  // early times
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,   // early translation
+            t + 1.0f, t + 3.0f,                                     // late times
+            0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,                     // late translation
+            1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,                     // late scale (constant)
+            0.0f, 1.0f                                              // late weights
+        };
+        ASSERT_EQ(124U, sizeof(buffer));
+
+        dmModelImporter::Options options;
+        dmModelImporter::Scene* scene = dmModelImporter::LoadFromBuffer(&options, "gltf", (void*)json, (uint32_t)strlen(json));
+        ASSERT_NE((dmModelImporter::Scene*)0, scene);
+        dmModelImporter::ResolveBuffer(scene, "payload.bin", (void*)buffer, sizeof(buffer));
+        ASSERT_TRUE(dmModelImporter::LoadFinalize(scene));
+        ASSERT_EQ((char*)0, scene->m_LoadError);
+
+        const dmModelImporter::Animation& animation = scene->m_Animations[0];
+        ASSERT_EQ(2U, animation.m_NodeAnimations.Size());
+        ASSERT_NEAR(3.0f, animation.m_Duration, 1e-6f);
+
+        const dmModelImporter::NodeAnimation& early = animation.m_NodeAnimations[0];
+        ASSERT_EQ(3U, early.m_TranslationKeys.Size());
+        ASSERT_NEAR(0.0f, early.m_TranslationKeys[0].m_Time, 1e-6f);
+        ASSERT_NEAR(1.0f, early.m_TranslationKeys[1].m_Time, 1e-6f);
+        ASSERT_NEAR(2.0f, early.m_TranslationKeys[2].m_Time, 1e-6f);
+        ASSERT_NEAR(2.0f, early.m_EndTime, 1e-6f);
+
+        const dmModelImporter::NodeAnimation& late = animation.m_NodeAnimations[1];
+        ASSERT_EQ(2U, late.m_TranslationKeys.Size());
+        ASSERT_NEAR(1.0f, late.m_TranslationKeys[0].m_Time, 1e-6f);
+        ASSERT_NEAR(3.0f, late.m_TranslationKeys[1].m_Time, 1e-6f);
+        ASSERT_EQ(1U, late.m_ScaleKeys.Size());
+        ASSERT_NEAR(0.0f, late.m_ScaleKeys[0].m_Time, 1e-6f);
+        ASSERT_EQ(2U, late.m_MorphWeightKeyTimes.Size());
+        ASSERT_NEAR(1.0f, late.m_MorphWeightKeyTimes[0], 1e-6f);
+        ASSERT_NEAR(3.0f, late.m_MorphWeightKeyTimes[1], 1e-6f);
+        ASSERT_NEAR(3.0f, late.m_EndTime, 1e-6f);
+
+        dmModelImporter::DestroyScene(scene);
+    }
+}
+
 TEST(ModelGLTF, SparseMorphTarget)
 {
     dmModelImporter::Options options;
