@@ -2419,12 +2419,13 @@ static void LoadScene(Scene* scene, cgltf_data* data, bool load_materials_only, 
         return;
     LoadAnimations(scene, data);
 
-    FixupNonSkinnedModels(scene, data);
-
     // At this point, all the nodes reference each other
 
     // Make sure the skins have only one root node
     GenerateRootBone(scene);
+
+    // This stores pointers to bones, so it must come after GenerateRootBone() has moved them
+    FixupNonSkinnedModels(scene, data);
 }
 
 static bool ValidateGltf(Scene* scene);
