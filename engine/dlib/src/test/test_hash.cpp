@@ -72,6 +72,33 @@ TEST_F(hash, Hash)
     ASSERT_EQ(0x97b476b3e71147f7LL, h2_i);
 }
 
+// Check every tail length and unaligned start across multiple four-word blocks against incremental hashing.
+TEST_F(hash, HashBufferBlockBoundaries)
+{
+    uint8_t bytes[128];
+    for (uint32_t i = 0; i < sizeof(bytes); ++i)
+    {
+        bytes[i] = (uint8_t)(i * 197);
+    }
+
+    for (uint32_t offset = 0; offset < 8; ++offset)
+    {
+        const uint8_t* data = bytes + offset;
+        for (uint32_t size = 0; size <= sizeof(bytes) - offset; ++size)
+        {
+            HashState32 state32;
+            dmHashInit32(&state32, false);
+            dmHashUpdateBuffer32(&state32, data, size);
+            ASSERT_EQ(dmHashFinal32(&state32), dmHashBufferNoReverse32(data, size));
+
+            HashState64 state64;
+            dmHashInit64(&state64, false);
+            dmHashUpdateBuffer64(&state64, data, size);
+            ASSERT_EQ(dmHashFinal64(&state64), dmHashBufferNoReverse64(data, size));
+        }
+    }
+}
+
 TEST_F(hash, HashIncremental32)
 {
     for (uint32_t i = 0; i < 1000; ++i)
