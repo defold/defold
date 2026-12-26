@@ -31,6 +31,7 @@
             [util.coll :as coll]
             [util.http-server :as http-server])
   (:import [com.dynamo.bob.util DependencyMetadata Library$Archive Library$Problem$Missing Library$Result]
+           [java.io StringReader]
            [java.net URI]
            [org.apache.commons.io FileUtils]))
 
@@ -103,6 +104,78 @@
                               (settings-core/set-setting ["project" "dependencies"] deps)
                               (settings-core/settings-with-value)
                               (settings-core/settings->str game-project-core/meta-settings :multi-line-list)))))
+
+;; Keep dependencies from both sides of a conflict in file order, even when
+;; their indices overlap.
+(deftest read-dependencies-with-merge-conflict
+  (let [contents
+        (str "setting_without_category = 1\n"
+             "[project]\n"
+             "<<<<<<< HEAD\n"
+             "dependencies#10 = file:/scriptlib\n"
+             "=======\n"
+             "dependencies#10 = file:/imagelib1\n"
+             ">>>>>>> other\n"
+             "dependencies#2 = file:/imagelib2\n")]
+    (is (= [(URI. "file:/scriptlib")
+            (URI. "file:/imagelib1")
+            (URI. "file:/imagelib2")]
+           (project/read-dependencies (StringReader. contents))))))
+
+;; A malformed game.project must fail to build but keep its libraries on
+;; startup and subsequent fetches until the file is repaired (#12809).
+(deftest open-project-with-invalid-settings
+  (with-clean-system
+    (test-util/with-project-default-library-directory
+      (test-util/with-ui-run-later-rebound
+        (with-open [server (http-server/start! test-util/lib-server-handler)]
+          (let [workspace (test-util/setup-scratch-workspace! *project-path*)
+                uri (test-util/lib-server-uri server "lib_resource_project")
+
+                game-project-resource
+                (workspace/file-resource workspace "/game.project")
+
+                contents
+                (str "[project]\ndependencies#0 = " uri "\nMUAHAHA!!!\n")]
+            (spit-until-new-mtime game-project-resource contents)
+            (let [project
+                  (log/without-logging
+                    (project/open-project!
+                      (extensions/make)
+                      workspace
+                      game-project-resource
+                      progress/null-render-progress!))
+
+                  game-project (test-util/resource-node project "/game.project")
+                  build-error (test-util/build-error! game-project)
+                  library-path "/lib_resource_project/simple.gui"
+                  notifications (workspace/notifications workspace)
+
+                  fetch-suggested?
+                  (fn fetch-suggested? []
+                    (let [state (g/node-value notifications :notifications)]
+                      (contains? (:id->notification state) ::project/dependencies-changed)))]
+              (is (some? (project/get-resource-node project library-path)))
+              (is (= "2D" (game-project/get-setting game-project ["physics" "type"])))
+              (is (g/error-fatal? build-error))
+              (is (coll/any?
+                    #(and (= game-project (:_node-id %))
+                          (= :invalid-content (get-in % [:user-data :type])))
+                    (eduction (coll/tree-xf :causes :causes) [build-error])))
+              (is (= contents (slurp game-project-resource)))
+
+              (testing "Fetching again keeps the recovered library"
+                (project/update-fetch-libraries-notification! project)
+                (is (not (fetch-suggested?)))
+                (test-util/set-libraries! workspace (project/project-dependencies project))
+                (is (some? (project/get-resource-node project library-path))))
+
+              (testing "A repaired project can remove the library"
+                (spit-until-new-mtime game-project-resource "[project]\ntitle = Repaired\n")
+                (workspace/resource-sync! workspace)
+                (is (fetch-suggested?))
+                (test-util/set-libraries! workspace (project/project-dependencies project))
+                (is (nil? (project/get-resource-node project library-path)))))))))))
 
 (deftest open-project
   (with-clean-system

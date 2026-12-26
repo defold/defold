@@ -1622,8 +1622,15 @@
    (g/with-auto-evaluation-context evaluation-context
      (project-dependencies project evaluation-context)))
   ([project evaluation-context]
-   (when-let [settings (settings project evaluation-context)]
-     (settings ["project" "dependencies"]))))
+   (let [game-project
+         (get-resource-node project "/game.project" evaluation-context)]
+     ;; Default settings would discard libraries recovered at startup.
+     (if (and game-project (g/defective? (:basis evaluation-context) game-project))
+       (workspace/dependencies
+         (workspace project evaluation-context)
+         evaluation-context)
+       (when-let [settings (settings project evaluation-context)]
+         (settings ["project" "dependencies"]))))))
 
 (defn update-fetch-libraries-notification
   "Create transaction steps for showing or hiding a 'Fetch Libraries' suggestion
@@ -2022,7 +2029,7 @@
 
 (defn read-dependencies [game-project-resource]
   (with-open [game-project-reader (io/reader game-project-resource)]
-    (-> (settings-core/parse-settings game-project-reader)
+    (-> (settings-core/parse-settings game-project-reader :on-error :skip)
         (settings-core/get-setting ["project" "dependencies"])
         (library/parse-uris))))
 

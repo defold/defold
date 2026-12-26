@@ -286,8 +286,8 @@ static WGPUTextureFormat WebGPUFormatFromTextureFormat(TextureFormat format)
             return WGPUTextureFormat_R8Unorm;
         case TEXTURE_FORMAT_LUMINANCE_ALPHA:
             return WGPUTextureFormat_RG8Unorm;
+        // RGB is expanded to RGBA on upload.
         case TEXTURE_FORMAT_RGB:
-            return WGPUTextureFormat_Undefined;
         case TEXTURE_FORMAT_RGBA:
             return WGPUTextureFormat_RGBA8Unorm;
         case TEXTURE_FORMAT_RGB_16BPP:
@@ -430,10 +430,9 @@ static inline bool WebGPUIsTextureBindable(const WebGPUTexture* texture)
     return texture && texture->m_TextureView && !WebGPUIsStale(texture->m_DeviceGeneration);
 }
 
-static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat format, uint8_t depth, uint32_t sampleCount, WGPUTextureUsage usage, WGPUTextureAspect view_aspect = WGPUTextureAspect_All)
+static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat format, uint32_t depth, uint32_t sampleCount, WGPUTextureUsage usage, WGPUTextureAspect view_aspect = WGPUTextureAspect_All)
 {
-    if (texture->m_Base.m_Depth > depth)
-        depth = texture->m_Base.m_Depth;
+    depth = dmMath::Max(depth, (uint32_t)texture->m_Base.m_Depth);
 
     assert(!texture->m_Texture && !texture->m_TextureView);
     texture->m_Format = format;
@@ -448,11 +447,16 @@ static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat forma
         uint32_t storage_height;
         WebGPUGetTextureStorageDimensions(texture->m_Base.m_Format, texture->m_Base.m_Width, texture->m_Base.m_Height, &storage_width, &storage_height);
 
-        desc.usage                 = texture->m_UsageFlags | usage;
+        desc.usage = texture->m_UsageFlags | usage;
+        if (sampleCount == 1 && !(texture->m_Base.m_UsageHintFlags & TEXTURE_USAGE_FLAG_MEMORYLESS) &&
+            view_aspect == WGPUTextureAspect_All && !IsTextureFormatCompressed(texture->m_Base.m_Format))
+        {
+            desc.usage |= WGPUTextureUsage_CopySrc;
+        }
         // Defold texture metadata keeps logical dimensions. WebGPU compressed
         // texture descriptors must be block-aligned, so realize with the
         // physical storage dimensions for these formats.
-        desc.size                  = { storage_width, storage_height, dmMath::Max(1u, (uint32_t)depth) };
+        desc.size                  = { storage_width, storage_height, dmMath::Max(1u, depth) };
         desc.sampleCount           = sampleCount;
         desc.format                = texture->m_Format;
         desc.mipLevelCount         = texture->m_Base.m_MipMapCount;
@@ -637,10 +641,10 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
     const bool is_cube_texture = texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ||
                                  texture->m_Base.m_Type == TEXTURE_TYPE_TEXTURE_CUBE;
     const uint16_t texture_depth = dmMath::Max((uint16_t)1, params.m_Depth);
-    const uint8_t upload_layer_count = is_cube_texture
-        ? (uint8_t)GetLayerCount(TEXTURE_TYPE_CUBE_MAP)
+    const uint16_t upload_layer_count = is_cube_texture
+        ? GetLayerCount(TEXTURE_TYPE_CUBE_MAP)
         : (is_array_texture ? dmMath::Max((uint8_t)1, params.m_LayerCount) : 1);
-    const uint8_t texture_layer_count = dmMath::Max(texture->m_Base.m_PageCount, upload_layer_count);
+    const uint16_t texture_layer_count = dmMath::Max(texture->m_Base.m_PageCount, upload_layer_count);
     uint32_t current_storage_width;
     uint32_t current_storage_height;
     uint32_t new_storage_width;
@@ -661,33 +665,47 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
     assert(new_storage_width <= max_texture_dimension_2d);
     assert(new_storage_height <= max_texture_dimension_2d);
 
-    const bool texture_dimensions_changed = !params.m_SubUpdate &&
-        ((is_3d_texture && texture->m_Base.m_Depth != texture_depth) ||
-         ((is_array_texture || is_cube_texture) && texture->m_Base.m_PageCount != texture_layer_count) ||
-         (params.m_MipMap == 0 && (current_storage_width != new_storage_width || current_storage_height != new_storage_height)));
-
-    if (texture->m_Texture && (texture->m_Base.m_Format != params.m_Format || texture_dimensions_changed))
-    { //must recreate texture
-        if (params.m_SubUpdate)
-        {
-            if (params.m_Format != TEXTURE_FORMAT_RGB || texture->m_Base.m_Format != TEXTURE_FORMAT_RGBA) // this will transcode
-                dmLogError("Cannot handle subdata format changing %d vs %d", texture->m_Base.m_Format, params.m_Format);
-        }
-        else
+    // Only a full base upload can redefine storage. RGB and RGBA use the
+    // same native format, but the base level determines the readback layout.
+    const WGPUTextureFormat upload_format = WebGPUFormatFromTextureFormat(params.m_Format);
+    const bool base_upload = !params.m_SubUpdate && params.m_MipMap == 0;
+    if (base_upload)
+    {
+        const bool dimensions_changed = current_storage_width != new_storage_width || current_storage_height != new_storage_height ||
+                                        (is_3d_texture && texture->m_Base.m_Depth != texture_depth) ||
+                                        ((is_array_texture || is_cube_texture) && texture->m_Base.m_PageCount != texture_layer_count);
+        if (texture->m_Texture && (texture->m_Format != upload_format || dimensions_changed))
         {
             wgpuTextureRelease(texture->m_Texture);
             texture->m_Texture = NULL;
             wgpuTextureViewRelease(texture->m_TextureView);
             texture->m_TextureView = NULL;
         }
-    }
-    if (!params.m_SubUpdate && params.m_MipMap == 0)
-    {
+
         texture->m_Base.m_Width  = params.m_Width;
         texture->m_Base.m_Height = params.m_Height;
         texture->m_Base.m_Depth  = texture_depth;
+    }
+
+    // A lower mip may be the first upload to allocate the texture.
+    if (base_upload || !texture->m_Texture)
+    {
+        texture->m_Base.m_Format    = params.m_Format;
         texture->m_Base.m_PageCount = texture_layer_count;
     }
+    else if (texture->m_Format != upload_format)
+    {
+        dmLogError("Cannot upload %s into a %s texture because the storage formats differ.",
+                   GetTextureFormatLiteral(params.m_Format), GetTextureFormatLiteral(texture->m_Base.m_Format));
+        return;
+    }
+
+    if (!texture->m_Texture)
+    {
+        WebGPURealizeTexture(texture, upload_format, is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
+        assert(texture->m_Texture && texture->m_TextureView);
+    }
+
     {
 #if defined(DM_GRAPHICS_WEBGPU2)
         WGPUTexelCopyTextureInfo dest = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -715,18 +733,12 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         layout.rowsPerImage              = extent.height;
 
         const uint32_t depth_or_layer_count = is_3d_texture ? texture_depth : upload_layer_count;
-        if (params.m_Format == TEXTURE_FORMAT_RGB) // Not really supported, so transcode it
+        dest.texture = texture->m_Texture;
+        if (params.m_Format == TEXTURE_FORMAT_RGB)
         {
-            if (!texture->m_Texture)
-            {
-                texture->m_Base.m_Format = TEXTURE_FORMAT_RGBA;
-                WebGPURealizeTexture(texture, WGPUTextureFormat_RGBA8Unorm, is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
-                assert(texture->m_Texture && texture->m_TextureView);
-            }
             const uint8_t repack_bpp       = 4;
             const uint32_t pixels_per_face = params.m_Width * params.m_Height;
 
-            dest.texture       = texture->m_Texture;
             layout.bytesPerRow = extent.width * repack_bpp;
             if (is_cube_texture)
             {
@@ -761,14 +773,6 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         }
         else
         {
-            if (!texture->m_Texture)
-            {
-                texture->m_Base.m_Format = params.m_Format;
-                WebGPURealizeTexture(texture, WebGPUFormatFromTextureFormat(params.m_Format), is_3d_texture ? texture_depth : texture_layer_count, 1, WGPUTextureUsage_CopyDst);
-                assert(texture->m_Texture && texture->m_TextureView);
-            }
-
-            dest.texture = texture->m_Texture;
             layout.bytesPerRow = extent.width;
             if (is_compressed)
             {
@@ -829,7 +833,10 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         }
     }
 
-    SetTextureResourceSize(&texture->m_Base, sizeof(WebGPUTexture));
+    // Keep RGB as the logical readback format, but account for the expanded
+    // storage at every mip level.
+    const TextureFormat storage_format = texture->m_Format == WGPUTextureFormat_RGBA8Unorm ? TEXTURE_FORMAT_RGBA : texture->m_Base.m_Format;
+    SetTextureResourceSize(&texture->m_Base, sizeof(WebGPUTexture), storage_format, 0, false);
     WebGPUSetTextureParamsInternal(texture, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 }
 
@@ -2394,7 +2401,7 @@ static bool WebGPUIsFrameValid(WebGPUContext* context)
            dmPlatform::GetWindowWidth(window) != 0 && dmPlatform::GetWindowHeight(window) != 0;
 }
 
-static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
+static bool WebGPUSubmitCommandEncoder(WebGPUContext* context)
 {
     TRACE_CALL;
 #if defined(__EMSCRIPTEN__)
@@ -2405,7 +2412,7 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
         WebGPUEndComputePass(context);
         WebGPUEndRenderPass(context);
 
-        bool submit = !context->m_FrameBegun || WebGPUIsFrameValid(context);
+        const bool submit = !context->m_FrameBegun || WebGPUIsFrameValid(context);
         if (submit)
         {
             const WGPUCommandBuffer buffer = wgpuCommandEncoderFinish(context->m_CommandEncoder, NULL);
@@ -2417,7 +2424,10 @@ static void WebGPUSubmitCommandEncoder(WebGPUContext* context)
         WebGPUFinishPendingReadbacks(context, submit);
         wgpuCommandEncoderRelease(context->m_CommandEncoder);
         context->m_CommandEncoder = NULL;
+        return submit;
     }
+
+    return false;
 }
 
 static void WebGPUBeginComputePass(WebGPUContext* context)
@@ -3016,6 +3026,8 @@ static void WebGPUBeginFrame(HContext _context)
         // from the requested window size after DPI scaling or a resize.
         context->m_MainRenderTarget->m_Width  = currentWidth;
         context->m_MainRenderTarget->m_Height = currentHeight;
+        _context->m_AcquiredBackbufferWidth = currentWidth;
+        _context->m_AcquiredBackbufferHeight = currentHeight;
         WGPUTextureView currentColorTextureView = NULL;
         if (currentColorTexture)
         {
@@ -3106,7 +3118,7 @@ static void WebGPUBeginFrame(HContext _context)
         }
     }
     context->m_CurrentRenderTarget = context->m_MainRenderTarget;
-    context->m_BaseContext.m_OffscreenTargetBound = 0;
+    context->m_BaseContext.m_BoundRenderTarget = 0;
     context->m_ApplyRenderTargetLoadOps = 1;
 }
 
@@ -5150,7 +5162,8 @@ static bool WebGPUIsTextureUploadValid(HContext _context, HTexture texture, cons
     DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
     const WebGPUTexture* tex = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
     return (!params.m_SubUpdate && params.m_MipMap == 0) ||
-           (tex->m_Texture && params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
+           (tex->m_Texture && tex->m_Format == WebGPUFormatFromTextureFormat(params.m_Format) &&
+            params.m_MipMap < wgpuTextureGetMipLevelCount(tex->m_Texture));
 }
 
 static void WebGPUSetTexture(HContext context, HTexture _texture, const TextureParams& params)
@@ -5199,7 +5212,7 @@ static void WebGPUDisableTexture(HContext _context, uint32_t unit, HTexture text
     }
 }
 
-struct WebGPUReadback
+struct WebGPUReadbackState
 {
     bool m_Done;
     bool m_Success;
@@ -5211,7 +5224,7 @@ static void WebGPUReadbackMapped(WGPUMapAsyncStatus status, WGPUStringView messa
 static void WebGPUReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata)
 #endif
 {
-    WebGPUReadback* readback = (WebGPUReadback*) userdata;
+    WebGPUReadbackState* readback = (WebGPUReadbackState*) userdata;
 #if defined(DM_GRAPHICS_WEBGPU2)
     readback->m_Success = status == WGPUMapAsyncStatus_Success;
 #else
@@ -5220,7 +5233,7 @@ static void WebGPUReadbackMapped(WGPUBufferMapAsyncStatus status, void* userdata
     readback->m_Done = true;
 }
 
-static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+static Result WebGPUReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
 {
     TRACE_CALL;
     WebGPUContext* context = (WebGPUContext*) _context;
@@ -5229,57 +5242,84 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
 #endif
     if (context->m_FrameBegun && !WebGPUIsFrameValid(context))
     {
-        return;
+        return RESULT_ERROR;
     }
 
-    WebGPURenderTarget* rt = context->m_CurrentRenderTarget;
-    HTexture color_handle = 0;
-    if (rt)
+    const ReadbackParams& params = read.m_Params;
+    HTexture color_handle = read.m_Texture;
+    if (!color_handle && context->m_MainRenderTarget)
     {
-        color_handle = rt->m_Base.m_TextureColor[0];
-        if (rt->m_Base.m_TextureColorResolve[0])
-        {
-            color_handle = rt->m_Base.m_TextureColorResolve[0];
-        }
+        const RenderTarget& rt = context->m_MainRenderTarget->m_Base;
+        color_handle = rt.m_TextureColorResolve[0] ? rt.m_TextureColorResolve[0] : rt.m_TextureColor[0];
     }
 
     WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, color_handle);
     if (!texture)
     {
-        dmLogError("WebGPUReadPixels: no color attachment to read");
-        return;
+        dmLogError("WebGPUReadbackPixels: no color attachment to read");
+        return RESULT_NOT_SUPPORTED;
     }
 
-    if (uint64_t(x) + width > rt->m_Width ||
-        uint64_t(y) + height > rt->m_Height)
+    // Flip releases the surface texture but keeps its wrapper. A zero-sized
+    // window skips acquisition in BeginFrame, leaving the wrapper empty.
+    if (!texture->m_Texture)
     {
-        dmLogError("WebGPUReadPixels: region is outside the color attachment");
-        return;
+        return RESULT_ERROR;
     }
 
-    if (!texture->m_Texture || WebGPUIsStale(texture->m_DeviceGeneration))
+    if (WebGPUIsStale(texture->m_DeviceGeneration))
     {
-        dmLogError("WebGPUReadPixels: the color attachment is not available");
-        return;
+        dmLogError("WebGPUReadbackPixels: the texture belongs to a lost device");
+        return RESULT_ERROR;
+    }
+
+    if (params.m_MipMap >= wgpuTextureGetMipLevelCount(texture->m_Texture))
+    {
+        return RESULT_INVALID_ARGUMENT;
+    }
+
+    // Only volume depth shrinks with the mip level. Validate before ending
+    // the pass, since a rejected copy invalidates the entire command encoder.
+    const uint32_t first_slice = params.m_Z + params.m_Slice;
+    uint32_t slices = wgpuTextureGetDepthOrArrayLayers(texture->m_Texture);
+    if (wgpuTextureGetDimension(texture->m_Texture) == WGPUTextureDimension_3D)
+    {
+        slices = dmMath::Max(1u, slices >> params.m_MipMap);
+    }
+
+    if (first_slice + read.m_SliceCount > slices ||
+        (uint32_t)params.m_X + params.m_Width > dmMath::Max(1u, wgpuTextureGetWidth(texture->m_Texture) >> params.m_MipMap) ||
+        (uint32_t)params.m_Y + params.m_Height > dmMath::Max(1u, wgpuTextureGetHeight(texture->m_Texture) >> params.m_MipMap))
+    {
+        return RESULT_INVALID_ARGUMENT;
     }
 
     if (!(wgpuTextureGetUsage(texture->m_Texture) & WGPUTextureUsage_CopySrc))
     {
-        dmLogError("WebGPUReadPixels: color attachment does not support copy-source usage");
-        return;
+        dmLogError("WebGPUReadbackPixels: color attachment does not support copy-source usage");
+        return RESULT_NOT_SUPPORTED;
     }
 
     const bool is_rgba = texture->m_Format == WGPUTextureFormat_RGBA8Unorm || texture->m_Format == WGPUTextureFormat_RGBA8UnormSrgb;
     const bool is_bgra = texture->m_Format == WGPUTextureFormat_BGRA8Unorm || texture->m_Format == WGPUTextureFormat_BGRA8UnormSrgb;
-    if (!is_rgba && !is_bgra)
+    if (!read.m_Texture && !is_rgba && !is_bgra)
     {
-        dmLogError("WebGPUReadPixels: expected an RGBA8/BGRA8 color attachment");
-        return;
+        return RESULT_NOT_SUPPORTED;
     }
 
-    // WebGPU copies pad each row to 256 bytes, even for narrow subregions.
-    const uint32_t row_pitch = (width * 4 + 255) & ~255u;
-    const uint64_t size = uint64_t(row_pitch) * height;
+    const TextureFormat storage_format = is_rgba ? TEXTURE_FORMAT_RGBA : is_bgra ? TEXTURE_FORMAT_BGRA8U : read.m_Format;
+    const PixelReadbackLayout layout = GetReadbackLayout(read, storage_format, 256, 1);
+    const uint64_t size = layout.m_BufferSize;
+    // An invalid staging buffer would invalidate the encoder containing pending draws.
+#if defined(DM_GRAPHICS_WEBGPU2)
+    const uint64_t max_buffer_size = context->m_DeviceLimits.maxBufferSize;
+#else
+    const uint64_t max_buffer_size = context->m_DeviceLimits.limits.maxBufferSize;
+#endif
+    if (size > SIZE_MAX || size > max_buffer_size)
+    {
+        return RESULT_NOT_SUPPORTED;
+    }
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
     WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -5292,27 +5332,37 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
     desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
     desc.size  = size;
     WGPUBuffer staging = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+    if (!staging)
+    {
+        dmLogError("WebGPUReadbackPixels: failed to create staging buffer");
+        return RESULT_ERROR;
+    }
 
     source.texture  = texture->m_Texture;
-    source.origin.x = x;
-    source.origin.y = rt->m_Height - y - height;
-    source.origin.z = rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? rt->m_Base.m_CubeMapFace : 0;
+    source.origin.x = params.m_X;
+    source.origin.y = params.m_Y;
+    source.origin.z = first_slice;
+    source.mipLevel = params.m_MipMap;
     source.aspect   = WGPUTextureAspect_All;
 
     destination.buffer              = staging;
-    destination.layout.bytesPerRow  = row_pitch;
-    destination.layout.rowsPerImage = height;
+    destination.layout.bytesPerRow  = layout.m_RowPitch;
+    destination.layout.rowsPerImage = params.m_Height;
 
     // Submit pending rendering and the copy before mapping the staging buffer.
-    WGPUExtent3D extent = { width, height, 1 };
+    WGPUExtent3D extent = { params.m_Width, params.m_Height, read.m_SliceCount };
     WebGPUEndComputePass(context);
     WebGPUEndRenderPass(context);
     WebGPUCreateCommandEncoder(context);
     wgpuCommandEncoderCopyTextureToBuffer(context->m_CommandEncoder, &source, &destination, &extent);
-    WebGPUSubmitCommandEncoder(context);
+    if (!WebGPUSubmitCommandEncoder(context))
+    {
+        wgpuBufferRelease(staging);
+        return RESULT_ERROR;
+    }
 
     // ReadPixels is synchronous; keep the callback state alive until mapping completes.
-    WebGPUReadback readback = {};
+    WebGPUReadbackState readback = {};
 #if defined(DM_GRAPHICS_WEBGPU2)
     WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     callback.mode      = WGPUCallbackMode_AllowProcessEvents;
@@ -5332,29 +5382,23 @@ static void WebGPUReadPixels(HContext _context, int32_t x, int32_t y, uint32_t w
 #endif
     }
 
-    if (readback.m_Success)
+    const uint8_t* mapped = readback.m_Success ? (const uint8_t*) wgpuBufferGetConstMappedRange(staging, 0, size) : 0;
+    if (mapped)
     {
-        const uint8_t* mapped = (const uint8_t*) wgpuBufferGetConstMappedRange(staging, 0, size);
-        uint8_t* pixels = (uint8_t*) buffer;
-        for (uint32_t row = 0; row < height; ++row)
-        {
-            memcpy(pixels + row * width * 4, mapped + row * row_pitch, width * 4);
-        }
-
-        if (is_rgba)
-        {
-            SwizzleRGBAToBGRA(buffer, width * height);
-        }
-        wgpuBufferUnmap(staging);
+        CopyReadback(read, layout, mapped, buffer);
     }
     else
     {
-        dmLogError("WebGPUReadPixels: buffer mapping failed");
+        dmLogError("WebGPUReadbackPixels: buffer mapping failed");
     }
-
+    if (readback.m_Success)
+    {
+        wgpuBufferUnmap(staging);
+    }
     wgpuBufferRelease(staging);
     // Submission ended the pass and invalidated its cached bindings. The next
     // draw creates an encoder and reloads this target without clearing it.
+    return mapped ? RESULT_OK : RESULT_ERROR;
 }
 
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -5612,14 +5656,6 @@ static WebGPUTexture* WebGPUCreateRenderTargetTexture(const TextureCreationParam
     texture->m_Base.m_MipMapCount = 1;
     texture->m_Base.m_PageCount   = creation_params.m_Type == TEXTURE_TYPE_CUBE_MAP || creation_params.m_Type == TEXTURE_TYPE_TEXTURE_CUBE ? CUBEMAP_FACE_COUNT : 1;
 
-    const bool is_rgba = format == WGPUTextureFormat_RGBA8Unorm || format == WGPUTextureFormat_RGBA8UnormSrgb;
-    const bool is_bgra = format == WGPUTextureFormat_BGRA8Unorm || format == WGPUTextureFormat_BGRA8UnormSrgb;
-    const bool memoryless = (creation_params.m_UsageHintBits & TEXTURE_USAGE_FLAG_MEMORYLESS) != 0;
-    if (sample_count == 1 && !memoryless && (is_rgba || is_bgra))
-    {
-        usage = (WGPUTextureUsage) (usage | WGPUTextureUsage_CopySrc);
-    }
-
     const WGPUTextureAspect view_aspect = depth_only_sample_view ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All;
     if (!WebGPURealizeTexture(texture, format, 1, sample_count, usage, view_aspect))
     {
@@ -5855,8 +5891,7 @@ static HRenderTarget WebGPUNewRenderTarget(HContext _context, uint32_t buffer_ty
 
             if (rt->m_Multisample > 1)
             {
-                TextureCreationParams resolve_creation_params = color_creation_params;
-                resolve_creation_params.m_UsageHintBits &= ~TEXTURE_USAGE_FLAG_MEMORYLESS;
+                TextureCreationParams resolve_creation_params = GetResolveTextureCreationParams(color_creation_params);
                 WebGPUTexture* resolve_texture = WebGPUCreateRenderTargetTexture(resolve_creation_params, color_params, color_format, 1,
                     (WGPUTextureUsage) (WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding), false);
                 if (!resolve_texture)
@@ -5957,13 +5992,19 @@ static void WebGPUDeleteRenderTarget(HContext context, HRenderTarget _rt)
     WebGPUContext* webgpu_context = (WebGPUContext*)context;
     WebGPURenderTarget* rt = GetAssetFromContainer<WebGPURenderTarget>(webgpu_context->m_BaseContext.m_AssetHandleContainer, _rt);
     if (!rt)
+    {
         return;
+    }
+
     if (webgpu_context->m_CommandEncoder)
+    {
         WebGPUSubmitCommandEncoder(webgpu_context);
+    }
+
     if (webgpu_context->m_CurrentRenderTarget == rt)
     {
         webgpu_context->m_CurrentRenderTarget = webgpu_context->m_MainRenderTarget;
-        webgpu_context->m_BaseContext.m_OffscreenTargetBound = 0;
+        webgpu_context->m_BaseContext.m_BoundRenderTarget = 0;
         webgpu_context->m_ViewportChanged = 1;
         webgpu_context->m_ApplyRenderTargetLoadOps = 1;
     }
@@ -5979,7 +6020,8 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     WebGPURenderTarget* rt         = GetAssetFromContainer<WebGPURenderTarget>(context->m_BaseContext.m_AssetHandleContainer, _rt);
     WebGPURenderTarget* next_target = rt ? rt : context->m_MainRenderTarget;
     const bool face_changed = next_target->m_Base.m_CubeMapFace != params.m_CubeMapFace;
-    const bool starts_new_activation = context->m_CurrentRenderPass.m_Target != next_target || face_changed;
+    // Readback can end the native pass without changing the bound target.
+    const bool starts_new_activation = context->m_CurrentRenderTarget != next_target || face_changed;
 
     // A render-target switch is also a resource-usage transition. End the
     // producer pass immediately so subsequent commands may safely bind its
@@ -5991,7 +6033,7 @@ static void WebGPUSetRenderTarget(HContext _context, HRenderTarget _rt, const Re
     next_target->m_Base.m_CubeMapFace = params.m_CubeMapFace;
     context->m_ViewportChanged = 1;
     context->m_CurrentRenderTarget = next_target;
-    context->m_BaseContext.m_OffscreenTargetBound = next_target != context->m_MainRenderTarget;
+    context->m_BaseContext.m_BoundRenderTarget = rt ? _rt : DM_RENDER_TARGET_BACKBUFFER;
     context->m_CurrentRenderTarget->m_TransientBufferTypes = params.m_TransientBufferTypes;
     if (starts_new_activation)
         context->m_ApplyRenderTargetLoadOps = 1;

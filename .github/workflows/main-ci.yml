@@ -549,6 +549,8 @@ jobs:
             tmp/dynamo_home/lib
             tmp/dynamo_home/share
             tmp/dynamo_home/ext/bin/${{ matrix.platform }}/luajit-64*
+            tmp/dynamo_home/ext/bin/${{ matrix.platform }}/oggz-validate*
+            tmp/dynamo_home/ext/lib/${{ matrix.platform }}/libogg*
           if-no-files-found: "error"
           retention-days: 1
       - name: "Upload docs and builtins for the editor jobs"
@@ -866,6 +868,9 @@ jobs:
     env: &editor_env
       # Keep the editor checkout at BUILD_SHA. Only the engine inputs use the older SHA.
       EDITOR_ENGINE: ${{ needs.select-engine.outputs.engine-sha || ((startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && 'dynamo-home' || 'archived') }}
+      # The build server can only use an engine SDK from S3, which a contrib build never uploads.
+      # An env var, unlike a new argument, is ignored by pull requests that predate it.
+      DEFOLD_EDITOR_SKIP_ARCHIVED_ENGINE_TESTS: ${{ (startsWith(github.ref, 'refs/heads/contrib/') || startsWith(github.event.client_payload.branch, 'contrib/') || startsWith(github.head_ref, 'contrib/')) && '1' || '' }}
       # These jobs use Leiningen and a prebuilt Bob. Only the engine and Bob jobs run Gradle.
       SKIP_GRADLE_CACHE: 'true'
     timeout-minutes: 60

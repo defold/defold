@@ -119,8 +119,8 @@ static bool PumpUntil(HANDLE event)
 
 struct Recording
 {
-    dmRecord::Window      m_Window;
-    dmRecord::Status      m_Status;
+    dmRecorder::Window      m_Window;
+    dmRecorder::Status      m_Status;
     HANDLE                m_Started, m_Stop, m_Thread;
     bool                  m_Audio;
     bool                  m_Finalize;
@@ -136,7 +136,7 @@ static DWORD WINAPI RecordWorker(void* context)
     Recording* recording = (Recording*)context;
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(recording->m_DpiContext);
     recording->m_StartBefore = dmTime::GetMonotonicTime();
-    recording->m_StartResult = dmRecord::StartNative(&recording->m_Window, recording->m_Path, 30, recording->m_Audio, &recording->m_Status);
+    recording->m_StartResult = dmRecorder::StartNative(&recording->m_Window, recording->m_Path, 30, recording->m_Audio, &recording->m_Status);
     recording->m_StartAfter = dmTime::GetMonotonicTime();
     SetEvent(recording->m_Started);
     WaitForSingleObject(recording->m_Stop, INFINITE);
@@ -145,16 +145,16 @@ static DWORD WINAPI RecordWorker(void* context)
     {
         if (recording->m_Finalize)
         {
-            dmRecord::FinalizeNative();
-            dmRecord::GetNativeStatus(&recording->m_Status);
+            dmRecorder::FinalizeNative();
+            dmRecorder::GetNativeStatus(&recording->m_Status);
             recording->m_StopResult = recording->m_Status.m_Finalized;
         }
         else
         {
-            recording->m_StopResult = dmRecord::StopNative(&recording->m_Status);
+            recording->m_StopResult = dmRecorder::StopNative(&recording->m_Status);
         }
     }
-    dmRecord::FinalizeNative();
+    dmRecorder::FinalizeNative();
     recording->m_DpiContextPreserved = AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), recording->m_DpiContext);
     SetThreadDpiAwarenessContext(previous);
     return 0;
@@ -200,8 +200,8 @@ protected:
         g_PaintTarget = 0;
         g_Painted = CreateEventW(0, TRUE, FALSE, 0);
         CreateTestWindow(DPI_AWARENESS_CONTEXT_UNAWARE);
-        ASSERT_TRUE(dmRecord::IsSupported());
-        ASSERT_TRUE(dmRecord::IsAudioSupported());
+        ASSERT_TRUE(dmRecorder::IsSupported());
+        ASSERT_TRUE(dmRecorder::IsAudioSupported());
         WAVEFORMATEX format = {};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2;
@@ -231,7 +231,7 @@ protected:
         m_Recording.m_Audio = audio;
         m_Recording.m_Finalize = finalize;
         m_Recording.m_DpiContext = dpi_context;
-        dmRecord::GetWindow(m_Window, &m_Recording.m_Window);
+        dmRecorder::GetWindow(m_Window, &m_Recording.m_Window);
         snprintf(m_Recording.m_Path, sizeof(m_Recording.m_Path), "record-native-%lu-%s.mp4", GetCurrentProcessId(), suffix);
         m_Recording.m_Started = CreateEventW(0, TRUE, FALSE, 0);
         m_Recording.m_Stop = CreateEventW(0, TRUE, FALSE, 0);
@@ -423,7 +423,7 @@ protected:
                 }
                 if (audio_onset < 0 && amplitude > 1000)
                 {
-                    audio_onset = time + dmRecord::FramesToTime(i / 2, 48000);
+                    audio_onset = time + dmRecorder::FramesToTime(i / 2, 48000);
                 }
             }
             buffer->Unlock();
@@ -578,14 +578,14 @@ TEST_F(RecordWindowsTest, ResizeStopsCapture)
     ASSERT_TRUE(AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(m_Window)));
     ASSERT_TRUE(SetWindowPos(m_Window, 0, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
     SetThreadDpiAwarenessContext(previous);
-    dmRecord::Status status;
+    dmRecorder::Status status;
     uint64_t deadline = dmTime::GetMonotonicTime() + 15000000;
     do
     {
         ResetEvent(g_Painted);
         g_PaintTarget = g_Paints + 1;
         ASSERT_TRUE(PumpUntil(g_Painted));
-        dmRecord::GetNativeStatus(&status);
+        dmRecorder::GetNativeStatus(&status);
     } while (!status.m_Stopping && dmTime::GetMonotonicTime() < deadline);
     ASSERT_TRUE(status.m_Stopping);
     Finish();
