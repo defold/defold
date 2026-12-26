@@ -15,15 +15,15 @@ local TEX_SIZE = 64
 local GLYPH_POOL = "QWJKXZqwjkxz%&@?!<>{}[]^~|0123456789"
     .. "\192\193\194\196\197\198\199\200\201\209\214\216\220\223\224\228\229\230\231\233\241\246\248\252"
 
-local function rgba_buffer(w, h, fn)
-    local buf = buffer.create(w * h, { { name = hash("rgba"), type = buffer.VALUE_TYPE_UINT8, count = 4 } })
-    local s = buffer.get_stream(buf, hash("rgba"))
+local function rgb_buffer(w, h, fn)
+    local buf = buffer.create(w * h, { { name = hash("rgb"), type = buffer.VALUE_TYPE_UINT8, count = 3 } })
+    local s = buffer.get_stream(buf, hash("rgb"))
     local i = 1
     for y = 0, h - 1 do
         for x = 0, w - 1 do
-            local r, g, b, a = fn(x, y)
-            s[i], s[i + 1], s[i + 2], s[i + 3] = r, g, b, a
-            i = i + 4
+            local r, g, b = fn(x, y)
+            s[i], s[i + 1], s[i + 2] = r, g, b
+            i = i + 3
         end
     end
     return buf
@@ -31,25 +31,36 @@ end
 
 local function pattern_a(x, y)
     if (math.floor(x / 8) + math.floor(y / 8)) % 2 == 0 then
-        return 255, 140, 0, 255
+        return 255, 140, 0
     end
-    return 30, 30, 200, 255
+    return 30, 30, 200
 end
 
 local function pattern_b(x, y)
     if x < y then
-        return 0, 200, 80, 255
+        return 0, 200, 80
     end
-    return 240, 240, 240, 255
+    return 240, 240, 240
 end
 
+-- RGB with mips, which the engine stores as RGBA, so that the re-upload after a restore, also page by page
+-- for the array, has to keep the storage format of the mip chain. Guards against runtime textures that sample
+-- black after a restore.
 local function texture_params()
     return {
         type = graphics.TEXTURE_TYPE_2D,
         width = TEX_SIZE,
         height = TEX_SIZE,
-        format = graphics.TEXTURE_FORMAT_RGBA,
+        format = graphics.TEXTURE_FORMAT_RGB,
+        max_mipmaps = 2,
     }
+end
+
+local function mip1_params(params)
+    params.width = TEX_SIZE / 2
+    params.height = TEX_SIZE / 2
+    params.mipmap = 1
+    return params
 end
 
 local ARRAY_PAGES = 2
@@ -66,7 +77,7 @@ end
 
 -- The pages of the array one below the other
 local function array_buffer()
-    return rgba_buffer(TEX_SIZE, TEX_SIZE * ARRAY_PAGES, function(x, y)
+    return rgb_buffer(TEX_SIZE, TEX_SIZE * ARRAY_PAGES, function(x, y)
         if y < TEX_SIZE then
             return pattern_a(x, y)
         end
@@ -130,9 +141,12 @@ end
 local function reupload_runtime_texture(self, generation)
     local ok, err = pcall(function()
         resource.set_texture(RT_A, texture_params(), self.tex_a_buffer)
+        resource.set_texture(RT_A, mip1_params(texture_params()), self.mip1_buffer)
         if HAS_TEXTURE_ARRAYS then
             resource.set_texture(RT_ARRAY, array_params(0), self.tex_a_buffer)
             resource.set_texture(RT_ARRAY, array_params(1), self.tex_b_buffer)
+            resource.set_texture(RT_ARRAY, mip1_params(array_params(0)), self.mip1_buffer)
+            resource.set_texture(RT_ARRAY, mip1_params(array_params(1)), self.mip1_buffer)
         end
     end)
     if ok then
@@ -215,9 +229,11 @@ function init(self)
         go.set("/mesh_runtime#mesh", "vertices", res)
     end)
     step(self, "runtime_textures", function()
-        self.tex_a_buffer = rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_a)
+        self.tex_a_buffer = rgb_buffer(TEX_SIZE, TEX_SIZE, pattern_a)
         local a = resource.create_texture(RT_A, texture_params(), self.tex_a_buffer)
-        self.tex_b_buffer = rgba_buffer(TEX_SIZE, TEX_SIZE, pattern_b)
+        self.mip1_buffer = rgb_buffer(TEX_SIZE / 2, TEX_SIZE / 2, pattern_b)
+        resource.set_texture(RT_A, mip1_params(texture_params()), self.mip1_buffer)
+        self.tex_b_buffer = rgb_buffer(TEX_SIZE, TEX_SIZE, pattern_b)
         local b = resource.create_texture(RT_B, texture_params(), self.tex_b_buffer)
         go.set("/rt_texture_a#model", "texture0", a)
         go.set("/rt_texture_b#model", "texture0", b)
@@ -227,6 +243,10 @@ function init(self)
 
     step(self, "runtime_texture_array", function()
         local array = HAS_TEXTURE_ARRAYS and resource.create_texture(RT_ARRAY, array_params(), array_buffer())
+        if array then
+            resource.set_texture(RT_ARRAY, mip1_params(array_params(0)), self.mip1_buffer)
+            resource.set_texture(RT_ARRAY, mip1_params(array_params(1)), self.mip1_buffer)
+        end
         for page = 0, ARRAY_PAGES - 1 do
             local quad = "/rt_array_" .. page .. "#model"
             if array then
