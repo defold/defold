@@ -230,10 +230,14 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
     }
 
     @Override
-    public Shaderc.ShaderCompileResult crossCompile(ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage, String rootSignatureOverride, boolean hLSLMoveSVPositionToFront) throws CompileExceptionError, IOException {
+    Shaderc.ShaderCompileResult crossCompileStage(
+            ShaderDesc.ShaderType shaderType, ShaderDesc.Language shaderLanguage,
+            String rootSignatureOverride, boolean hLSLMoveSVPositionToFront)
+            throws CompileExceptionError, IOException {
         // HLSL recompilation uses the shared SPIR-V path, as the specialized entry points did.
         if (rootSignatureOverride != null || hLSLMoveSVPositionToFront) {
-            return super.crossCompile(shaderType, shaderLanguage, rootSignatureOverride, hLSLMoveSVPositionToFront);
+            return super.crossCompileStage(shaderType, shaderLanguage,
+                    rootSignatureOverride, hLSLMoveSVPositionToFront);
         }
 
         ShaderModuleLegacy module = getShaderModule(shaderType);
@@ -268,6 +272,9 @@ public class ShaderCompilePipelineLegacy extends ShaderCompilePipeline {
                     this.options.splitTextureSamplers,
                     this.options.glslEsDefaultFloatPrecision,
                     this.options.glslEsDefaultIntPrecision);
+            if (shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                compileResult = Gles100Validator.normalizeLegacyLoopUpdates(compileResult);
+            }
             Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
             result.data = compileResult.getBytes();
             return result;

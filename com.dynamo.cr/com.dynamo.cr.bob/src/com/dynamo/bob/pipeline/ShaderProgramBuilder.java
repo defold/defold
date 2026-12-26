@@ -197,7 +197,9 @@ public class ShaderProgramBuilder extends Builder {
         if (getOutputGLSLFlag()) {
             ArrayList<ShaderDesc.Language> glslLanguages = ShaderCompilers.GetSupportedOpenGLVersionsForPlatform(this.project.getPlatform());
             for (ShaderDesc.Language glslLanguage : glslLanguages) {
-                if (compileOptions.excludeGlesSm100 && glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                if (glslLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                        && (compileOptions.excludeGlesSm100
+                                || modulesDescs.get(0).type == ShaderDesc.ShaderType.SHADER_TYPE_COMPUTE)) {
                     continue;
                 }
                 addUniqueShaderLanguage(glslLanguage);
@@ -909,13 +911,13 @@ public class ShaderProgramBuilder extends Builder {
 
             System.out.print("  Old shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc old : oldShaders) {
-                System.out.print(" " + old.resourcePath);
+                System.out.print(" " + old.getDiagnosticPath());
             }
             System.out.println();
 
             System.out.print("  New shaders:");
             for (ShaderCompilePipeline.ShaderModuleDesc shader : newShaders) {
-                System.out.print(" " + shader.resourcePath);
+                System.out.print(" " + shader.getDiagnosticPath());
             }
             System.out.println();
 
@@ -926,6 +928,7 @@ public class ShaderProgramBuilder extends Builder {
                 transformedDesc.type = old.type;
                 transformedDesc.source = transformResult.output;
                 transformedDesc.resourcePath = old.resourcePath;
+                transformedDesc.diagnosticPath = old.diagnosticPath;
                 newDescs.add(transformedDesc);
             }
             shaderDescs = newDescs;
@@ -936,6 +939,19 @@ public class ShaderProgramBuilder extends Builder {
         } else {
             return ShaderCompilePipeline.createShaderPipeline(new ShaderCompilePipelineLegacy(resourcePath), shaderDescs, options);
         }
+    }
+
+    static ShaderBuildResult buildTextureArrayVariant(
+            ShaderCompilePipeline pipeline, ShaderDesc.ShaderType type, ShaderDesc.Language language)
+            throws IOException, CompileExceptionError {
+        Common.GLSLCompileResult glsl = pipeline.crossCompileTextureArrayVariant(type, language);
+        ShaderDesc.Shader.Builder builder = ShaderDesc.Shader.newBuilder()
+                .setLanguage(language)
+                .setShaderType(type)
+                .setSource(ByteString.copyFromUtf8(glsl.source));
+        // Leave the optional field unset for shaders without paged textures.
+        if (glsl.arraySamplers.length > 0) builder.setVariantTextureArray(true);
+        return new ShaderBuildResult(builder);
     }
 
     static public ShaderDesc.Shader.Builder makeShaderBuilder(Shaderc.ShaderCompileResult result, ShaderDesc.Language language, ShaderDesc.ShaderType type) {
@@ -1001,6 +1017,7 @@ public class ShaderProgramBuilder extends Builder {
         ShaderDesc.ShaderType shaderType = parseShaderTypeFromPath(path);
         ShaderCompilePipeline.ShaderModuleDesc desc = new ShaderCompilePipeline.ShaderModuleDesc();
         desc.type = shaderType;
+        desc.diagnosticPath = path;
 
         try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(path))) {
             byte[] inBytes = new byte[is.available()];
@@ -1016,7 +1033,8 @@ public class ShaderProgramBuilder extends Builder {
         return desc;
     }
 
-    private static void compileStandalone(Project project, String[] args, ShaderDesc.Language language) throws IOException, CompileExceptionError {
+    private static void compileStandalone(Project project, String[] args, ShaderDesc.Language language,
+            boolean excludeGlesSm100) throws IOException, CompileExceptionError {
         // Keep modules, preprocessing roots, options and compiler state local to each program.
         ArrayList<ShaderCompilePipeline.ShaderModuleDesc> modules = new ArrayList<>();
 
@@ -1046,6 +1064,7 @@ public class ShaderProgramBuilder extends Builder {
 
         IShaderCompiler.CompileOptions compileOptions = new IShaderCompiler.CompileOptions();
         compileOptions.platform = platform;
+        compileOptions.excludeGlesSm100 = excludeGlesSm100;
         if (language != null) {
             compileOptions.shaderAdapters = "";
             compileOptions.forceIncludeShaderLanguages.add(language);
@@ -1060,7 +1079,9 @@ public class ShaderProgramBuilder extends Builder {
             } else {
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM120);
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLSL_SM330);
-                compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                if (!excludeGlesSm100) {
+                    compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM100);
+                }
                 compileOptions.forceIncludeShaderLanguages.add(ShaderDesc.Language.LANGUAGE_GLES_SM300);
             }
             if (Platform.getHostPlatform().isWindows()) {
@@ -1089,7 +1110,10 @@ public class ShaderProgramBuilder extends Builder {
 
     static void compileStandalonePrograms(Project project, String[] args) throws IOException, CompileExceptionError {
         ShaderDesc.Language language = null;
-        if (args.length >= 2 && args[0].equals("--language")) {
+        boolean excludeGlesSm100 = args.length > 0 && args[0].equals("--exclude-gles-sm100");
+        if (excludeGlesSm100) {
+            args = Arrays.copyOfRange(args, 1, args.length);
+        } else if (args.length >= 2 && args[0].equals("--language")) {
             language = ShaderDesc.Language.valueOf("LANGUAGE_" + args[1]);
             args = Arrays.copyOfRange(args, 2, args.length);
         }
@@ -1106,10 +1130,10 @@ public class ShaderProgramBuilder extends Builder {
         project.mount(new ClassLoaderResourceScanner());
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
-                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);
+                compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language, excludeGlesSm100);
             }
         } else {
-            compileStandalone(project, args, language);
+            compileStandalone(project, args, language, excludeGlesSm100);
         }
     }
 
@@ -1117,6 +1141,7 @@ public class ShaderProgramBuilder extends Builder {
     // java -classpath $DYNAMO_HOME/share/java/bob-light.jar com.dynamo.bob.pipeline.ShaderProgramBuilder <path-in.fp|vp|cp> <path-out.fpc|vpc|cpc> <platform> <content-root>
     // For paired stages: <path-in.vp> <path-in.fp> <path-out.spc> <platform> <content-root>
     // Prefix --language GLSL_SM330 or --language HLSL_60 to build for just one shader language.
+    // Prefix --exclude-gles-sm100 to omit GLES 2.0 from the default languages, including in --batch mode.
     // Prefix --batch to compile multiple five-argument pairs in one JVM.
     public static void main(String[] args) throws IOException, CompileExceptionError {
         System.setProperty("java.awt.headless", "true");

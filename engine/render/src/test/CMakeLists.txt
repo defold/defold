@@ -76,11 +76,12 @@ if(TARGET_PLATFORM MATCHES "^(arm64|x86_64)-macos$" AND "engine" IN_LIST DEFOLD_
   # Bob Light omits builtins; make the shader includes available to its classloader.
   cmake_path(CONVERT "${DEFOLD_SDK_ROOT}/share/java/bob-light.jar;${DEFOLD_HOME}/engine/engine/content"
     TO_NATIVE_PATH_LIST _render_gpu_bob_classpath)
+  # The draw order check uses gl_InstanceIndex, which is unavailable in GLES100.
   add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/test_visible_instances.spc"
     COMMAND "${Java_JAVA_EXECUTABLE}" ${DEFOLD_JAVA_RUNTIME_FLAGS_LIST}
       -cp "${_render_gpu_bob_classpath}"
-      com.dynamo.bob.pipeline.ShaderProgramBuilder
+      com.dynamo.bob.pipeline.ShaderProgramBuilder --exclude-gles-sm100
       "${RENDER_TEST_ROOT}/test_visible_instances.vp" "${RENDER_TEST_ROOT}/test_visible_instances.fp"
       "${CMAKE_CURRENT_BINARY_DIR}/test_visible_instances.spc" "${TARGET_PLATFORM}" "${RENDER_TEST_ROOT}"
     DEPENDS "${RENDER_TEST_ROOT}/test_visible_instances.vp" "${RENDER_TEST_ROOT}/test_visible_instances.fp"

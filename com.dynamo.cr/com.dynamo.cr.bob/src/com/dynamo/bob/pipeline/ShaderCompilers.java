@@ -263,6 +263,7 @@ public class ShaderCompilers {
             // Keep combined samplers for HLSL by default. SPIRV-Cross can emit valid HLSL from combined samplers,
             // while pre-splitting GLSL uniforms can break shaders that pass sampler2D into helper functions.
             opts.splitTextureSamplers = compileOptions.forceSplitSamplers || hasWgslTarget;
+            opts.maxPageCount = compileOptions.maxPageCount;
             opts.remapVertexFragmentIOForHLSL = hasHlslTarget;
             opts.targetPlatform = this.platform;
             opts.glslEsDefaultFloatPrecision = compileOptions.glslEsDefaultFloatPrecision;
@@ -291,26 +292,18 @@ public class ShaderCompilers {
                             && opts.hLSLOutputMode != Shaderc.HLSLOutputMode.HLSL_OUTPUT_MODE_SOURCE;
                     List<Shaderc.ShaderCompileResult> compiled_shaders = new ArrayList<>();
                     List<ShaderDesc.ShaderType> compiled_shader_types = new ArrayList<>();
-                    List<Boolean> compiled_shader_variant_flags = new ArrayList<>();
 
                     for (ShaderCompilePipeline.ShaderModuleDesc shaderModule : shaderModules) {
-
-                        boolean variantTextureArray = false;
-                        Shaderc.ShaderCompileResult crossCompileResult = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
-
                         shaderTypes.add(shaderModule.type);
 
                         if (arrayTextureFallbackRequired) {
-                            ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(new String(crossCompileResult.data), compileOptions.maxPageCount, shaderLanguage);
-                            if (variantCompileResult != null && variantCompileResult.arraySamplers.length > 0) {
-                                crossCompileResult.data = variantCompileResult.source.getBytes();
-                                variantTextureArray = true;
-                            }
+                            shaderBuildResults.add(ShaderProgramBuilder.buildTextureArrayVariant(
+                                    pipeline, shaderModule.type, shaderLanguage));
+                            continue;
                         }
 
-                        compiled_shaders.add(crossCompileResult);
+                        compiled_shaders.add(pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false));
                         compiled_shader_types.add(shaderModule.type);
-                        compiled_shader_variant_flags.add(variantTextureArray);
                     }
 
                     boolean hLSLMoveSVPositionToFront = false;
@@ -368,14 +361,9 @@ public class ShaderCompilers {
                     for (int i = 0; i < compiled_shaders.size(); ++i) {
                         Shaderc.ShaderCompileResult compiledShader = compiled_shaders.get(i);
                         ShaderDesc.ShaderType compiledShaderType = compiled_shader_types.get(i);
-                        boolean variantTextureArray = compiled_shader_variant_flags.get(i);
 
                         ShaderDesc.Shader.Builder builder = ShaderProgramBuilder.makeShaderBuilder(compiledShader, shaderLanguage, compiledShaderType);
                         shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
-
-                        if (variantTextureArray) {
-                            builder.setVariantTextureArray(true);
-                        }
                     }
                 }
 
