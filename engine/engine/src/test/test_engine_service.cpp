@@ -769,14 +769,49 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     }
 };
 
-// The extension publishes its own listener to consumers and reuses it on the next engine.
+// A second web server may share the listener's port. Probe it with a socket without address reuse.
+static dmSocket::Result TryBindServicePort(uint16_t port)
+{
+    dmSocket::Socket socket;
+    dmSocket::Result result = dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &socket);
+    if (result == dmSocket::RESULT_OK)
+    {
+        dmSocket::Address address;
+        address.m_family = dmSocket::DOMAIN_IPV4;
+        result = dmSocket::Bind(socket, address, port);
+        dmSocket::Delete(socket);
+    }
+
+    return result;
+}
+
+struct ListenerProbe
+{
+    uint16_t         m_Port;
+    dmSocket::Result m_BindResult;
+};
+
+// This observer runs after EngineStateService, while extensions can still remove HTTP handlers.
+static dmExtension::Result ProbeListenerOnAppFinalize(dmExtension::AppParams* params)
+{
+    HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+    ListenerProbe* probe = (ListenerProbe*)ContextRegistryGet(registry, "test_listener_probe");
+    if (probe)
+    {
+        probe->m_BindResult = TryBindServicePort(probe->m_Port);
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+// The listener must survive reboot and all AppFinalize callbacks, then close on exit before dmEngineFinalize.
 TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
 {
     char project[512];
     dmTestUtil::MakeHostPathf(project, sizeof(project), "%s/game.projectc", CONTENT_ROOT);
     const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.main_collection=/service/runtime.collectionc", project };
     dmWebServer::HServer servers[2] = {};
-    uint16_t ports[2] = {};
+    ListenerProbe listeners[2] = {};
     bool window_services[2] = {};
 
     InitializeTestEngine();
@@ -786,9 +821,13 @@ TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
         if (engine)
         {
             servers[i] = (dmWebServer::HServer)ContextRegistryGet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
-            ports[i] = dmEngine::GetHttpPort(engine);
+            listeners[i].m_Port = dmEngine::GetHttpPort(engine);
+            ContextRegistrySet(engine->m_ContextRegistry, "test_listener_probe", &listeners[i]);
             window_services[i] = ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME) != 0;
+            engine->m_RunResult.m_Action = i == 0 ? dmEngine::RunResult::REBOOT : dmEngine::RunResult::EXIT;
             dmEngineDestroy(engine);
+            EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, listeners[i].m_BindResult);
+            EXPECT_EQ(i == 0 ? dmSocket::RESULT_ADDRINUSE : dmSocket::RESULT_OK, TryBindServicePort(listeners[i].m_Port));
         }
     }
 
@@ -796,9 +835,76 @@ TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
 
     ASSERT_NE((dmWebServer::HServer)0, servers[0]);
     ASSERT_EQ(servers[0], servers[1]);
-    ASSERT_NE(0, ports[0]);
-    ASSERT_EQ(ports[0], ports[1]);
+    ASSERT_NE(0, listeners[0].m_Port);
+    ASSERT_EQ(listeners[0].m_Port, listeners[1].m_Port);
     ASSERT_TRUE(window_services[0] && window_services[1]);
+}
+
+// Closing the window ends the run loop without an explicit exit action. The listener must still close.
+TEST_F(EngineTest, EngineServiceListenerAfterWindowClose)
+{
+    InitializeTestEngine();
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
+    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+    ASSERT_NE((dmEngine::HEngine)0, engine);
+    uint16_t port = dmEngine::GetHttpPort(engine);
+    ASSERT_NE(0, port);
+
+    dmPlatform::TriggerCloseCallback(engine->m_Window);
+    EXPECT_EQ(dmEngine::RESULT_EXIT, dmEngineUpdate(engine));
+    dmEngineDestroy(engine);
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    dmEngineFinalize();
+}
+
+// A load failure before AppInitialize must leave the reboot listener reusable by an in-process retry.
+TEST_F(EngineTest, EngineServiceListenerAfterFailedReboot)
+{
+    InitializeTestEngine();
+    const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
+    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
+    ASSERT_NE((dmEngine::HEngine)0, engine);
+    uint16_t port = dmEngine::GetHttpPort(engine);
+    ASSERT_NE(0, port);
+    engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
+    dmEngineDestroy(engine);
+
+    const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
+    ASSERT_EQ((dmEngine::HEngine)0, dmEngineCreate(DM_ARRAY_SIZE(invalid), (char**)invalid));
+    EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, TryBindServicePort(port));
+
+    // The standalone process exits here. A host that retries must reuse and then close the listener.
+    engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
+    ASSERT_NE((dmEngine::HEngine)0, engine);
+    EXPECT_EQ(port, dmEngine::GetHttpPort(engine));
+    engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
+    dmEngineDestroy(engine);
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    dmEngineFinalize();
+}
+
+// A bootstrap failure after AppInitialize must release the listener without a STATE_INITIALIZED event.
+TEST_F(EngineTest, EngineServiceListenerAfterFailedStartup)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New(0);
+    const char* broken[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
+    ASSERT_FALSE(dmEngine::Init(engine, DM_ARRAY_SIZE(broken), (char**)broken, true));
+    uint16_t port = dmEngine::GetHttpPort(engine);
+    ASSERT_NE(0, port);
+    dmEngine::Delete(engine);
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    dmEngineFinalize();
+}
+
+// An explicit exit must leave an externally supplied server available to its owner.
+TEST_F(EngineServiceRuntimeTest, BorrowedListenerSurvivesExit)
+{
+    ASSERT_TRUE(InitProject());
+    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    ExpectDetachedState();
 }
 
 // Headless observations report unavailable native metrics and resizing without advancing a frame.
@@ -1066,6 +1172,7 @@ static void FetchStateOnEvent(dmExtension::Params* params, dmhash_t id, const vo
 
 static dmExtension::Result RegisterEngineServiceObserver(dmExtension::HExtension extension)
 {
+    dmExtension::SetAppFinalizeFn(extension, ProbeListenerOnAppFinalize);
     dmExtension::SetEventFn(extension, FetchStateOnEvent);
     return dmExtension::RESULT_OK;
 }

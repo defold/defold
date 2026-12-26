@@ -43,7 +43,9 @@ The reboot sequence is connected to the lua function [sys.reboot()](https://defo
 ### App Create / Destroy
 
 The app create/destroy are calling [dmEngineInitialize()](../engine/src/engine.cpp)/[dmEngineFinalize()](../engine/src/engine.cpp) respectively.
-Logs and sockets live for the session. The debug HTTP listener starts when the engine service extension first initializes, survives reboots and closes in `dmEngineFinalize()` before socket shutdown.
+Logs and sockets live for the session. The engine service extension starts the debug HTTP listener in `AppInitialize()` and keeps it open on `APP_EXIT_CODE_REBOOT`. For any other exit status, the extension closes its listener during unregistration, after all `AppFinalize()` callbacks have removed their HTTP routes.
+
+If a reboot fails before the next `AppInitialize()`, the extension receives no further callbacks. The standalone engine exits and the OS releases the listener. A host that retries in the same process reuses the listener on the next initialization.
 
 The initialize/finalize functions are also calling any platform specific functions that are needed to setup the app.
 

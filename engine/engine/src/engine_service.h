@@ -44,8 +44,6 @@ namespace dmEngineService
 
     HEngineService New(uint16_t port);
     void Delete(HEngineService engine_service);
-    // Close the extension's shared listener once, after the last engine is destroyed.
-    void Finalize();
     // Process pending HTTP requests and discovery on the engine thread.
     void Update(HEngineService engine_service);
 

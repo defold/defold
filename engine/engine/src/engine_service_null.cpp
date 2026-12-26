@@ -28,10 +28,6 @@ void dmEngineService::Delete(dmEngineService::HEngineService)
 {
 }
 
-void dmEngineService::Finalize()
-{
-}
-
 void dmEngineService::Update(dmEngineService::HEngineService)
 {
 }

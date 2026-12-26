@@ -364,6 +364,7 @@ defold_target_link_libraries(test_engine "${TARGET_PLATFORM}" testmain resource_
 engine_configure_executable(test_engine test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
 defold_test_run_on_pthread(test_engine)
 defold_register_test_target(test_engine ON "${ENGINE_TEST_ENGINE_ROOT}"
+  ENVIRONMENT "DM_SERVICE_PORT=dynamic"
   STAGE_FILES
     "build/src/test" "build/src/test")
 if(DEFOLD_MSVC_IDE_SOLUTION)

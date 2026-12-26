@@ -61,6 +61,7 @@ namespace dmEngineService
 {
     // Keep the listener and outstanding connections across engine reboots.
     static HEngineService g_Service;
+    static bool           g_CloseOnUnregister;
 
     static const char INFO_TEMPLATE[] =
         "{\"version\": \"${ENGINE_VERSION}\", \"platform\": \"${ENGINE_PLATFORM}\", \"sha1\": \"${ENGINE_SHA1}\", \"log_port\": \"${DEFOLD_LOG_PORT}\", \"service_api_version\": 2}";
@@ -616,15 +617,6 @@ namespace dmEngineService
         delete engine_service;
     }
 
-    void Finalize()
-    {
-        if (g_Service)
-        {
-            Delete(g_Service);
-            g_Service = 0;
-        }
-    }
-
     void BeginFrame(HEngineService engine_service)
     {
 #if defined(DM_PLATFORM_MACOS)
@@ -1161,6 +1153,13 @@ namespace dmEngineService
         return dmExtension::RESULT_OK;
     }
 
+    static dmExtension::Result AppFinalize(dmExtension::AppParams* params)
+    {
+        // Window close and failed startup can both report APP_EXIT_CODE_NONE.
+        g_CloseOnUnregister = dmExtension::AppParamsGetAppExitCode(params) != dmExtension::APP_EXIT_CODE_REBOOT;
+        return dmExtension::RESULT_OK;
+    }
+
     static dmExtension::Result UpdateExtension(dmExtension::Params* params)
     {
         HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
@@ -1212,10 +1211,25 @@ namespace dmEngineService
     static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     {
         dmExtension::SetAppInitializeFn(extension, AppInitialize);
+        dmExtension::SetAppFinalizeFn(extension, AppFinalize);
         dmExtension::SetUpdateFn(extension, UpdateExtension);
         dmExtension::SetEventFn(extension, OnEvent);
         return dmExtension::RESULT_OK;
     }
+
+    static dmExtension::Result UnregisterExtension(dmExtension::HExtension)
+    {
+        // All AppFinalize callbacks have now had a chance to remove their HTTP routes.
+        if (g_CloseOnUnregister && g_Service)
+        {
+            Delete(g_Service);
+            g_Service = 0;
+        }
+
+        g_CloseOnUnregister = false;
+
+        return dmExtension::RESULT_OK;
+    }
 }
 
-DM_DECLARE_EXTENSION(EngineStateService, dmEngineService::RegisterExtension, 0)
+DM_DECLARE_EXTENSION(EngineStateService, dmEngineService::RegisterExtension, dmEngineService::UnregisterExtension)

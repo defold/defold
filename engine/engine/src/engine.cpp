@@ -2819,7 +2819,6 @@ void dmEngineInitialize()
 
 void dmEngineFinalize()
 {
-    dmEngineService::Finalize();
     dmGraphics::Finalize();
     dmLog::LogFinalize();
     dmMemProfile::Finalize();
