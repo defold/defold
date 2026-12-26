@@ -219,6 +219,7 @@ namespace dmGraphics
         WGPURenderPassEncoder m_Encoder;
         WGPURenderPipeline    m_Pipeline;
         WGPUBuffer            m_IndexBuffer;
+        WGPUIndexFormat       m_IndexFormat;
         uint8_t               m_UsesStorageTexture : 1;
     };
 
