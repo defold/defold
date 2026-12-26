@@ -142,6 +142,37 @@ TEST_F(ScriptTest, WorldStorageUsesConfiguredCapacity)
     ASSERT_EQ(1024U, script_world->m_Instances.Capacity());
 }
 
+// Removing a moved script must still find its slot after another script takes the old last slot.
+TEST_F(ScriptTest, ScriptWorldIndexAfterSwapAndReuse)
+{
+    dmGameObject::CompScriptWorld* world = GetScriptWorld(m_Collection);
+    dmGameObject::HInstance first = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance middle = dmGameObject::New(m_Collection, "/null.goc");
+    dmGameObject::HInstance last = dmGameObject::New(m_Collection, "/null.goc");
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_EQ(3u, world->m_Instances.Size());
+
+    dmGameObject::Delete(m_Collection, middle, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, world->m_Instances.Size());
+    ASSERT_EQ(last, world->m_Instances[1]->m_Instance);
+    ASSERT_EQ(1u, world->m_Instances[1]->m_WorldIndex);
+
+    dmGameObject::HInstance replacement = dmGameObject::New(m_Collection, "/null.goc");
+    ASSERT_EQ(3u, world->m_Instances.Size());
+    dmGameObject::Delete(m_Collection, last, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, world->m_Instances.Size());
+    ASSERT_EQ(first, world->m_Instances[0]->m_Instance);
+    ASSERT_EQ(replacement, world->m_Instances[1]->m_Instance);
+    ASSERT_EQ(1u, world->m_Instances[1]->m_WorldIndex);
+
+    dmGameObject::Delete(m_Collection, replacement, false);
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(world->m_Instances.Empty());
+}
+
 void TestScript01SystemDispatch(dmMessage::Message* message, void* user_ptr)
 {
     TestGameObjectDDF::Factory* f = (TestGameObjectDDF::Factory*) message->m_Data;
@@ -335,6 +366,32 @@ TEST_F(ScriptTest, UpdateWithoutTransformChangeDoesNotRefreshWorldTransform)
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
     dmGameObject::Delete(m_Collection, go, false);
+}
+
+// A scheduled script can switch from update to fixed_update and late_update on reload.
+TEST_F(ScriptTest, UpdatePhasesFollowReloadedScript)
+{
+    dmGameObject::HInstance go = dmGameObject::New(m_Collection, "/update_transform_cache_no_change.goc");
+    ASSERT_NE(0, go);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+
+    const char* path = "/update_transform_cache_no_change.scriptc";
+    const char* source =
+        "function fixed_update(self, dt) self.counter = self.counter + 1 end\n"
+        "function late_update(self, dt) go.set_position(vmath.vector3(self.counter, 0, 0)) end\n";
+    dmLuaDDF::LuaModule module = {};
+    module.m_Source.m_Filename = path;
+    module.m_Source.m_Script.m_Data = (uint8_t*)source;
+    module.m_Source.m_Script.m_Count = strlen(source);
+    dmArray<uint8_t> data;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&module, dmLuaDDF::LuaModule::m_DDFDescriptor, data));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(path), data.Begin(), data.Size()));
+
+    m_UpdateContext.m_FixedUpdateFrequency = 4;
+    m_UpdateContext.m_DT = 0.25f;
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_EQ(2.0f, dmGameObject::GetPosition(go).getX());
 }
 
 TEST_F(ScriptTest, UpdateWithTransformChangeRefreshesWorldTransform)

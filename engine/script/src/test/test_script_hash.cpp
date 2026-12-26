@@ -169,6 +169,36 @@ TEST_F(ScriptHashTest, TestReleasedHashKeepsLuaIdentity)
     ASSERT_EQ(top, lua_gettop(L));
 }
 
+// A weakly cached hash held by Lua must keep its identity across pool growth and release its slot after GC.
+TEST_F(ScriptHashTest, ReleasedHashSurvivesCacheGrowth)
+{
+    const uint32_t count = 4096;
+    const dmhash_t first = dmHashString64("held-across-growth");
+    const uint32_t slots = m_Context->m_HashWeakSlots.Size();
+    dmScript::PushHash(L, first);
+    dmScript::ReleaseHash(L, first);
+
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        dmScript::PushHash(L, first + i);
+        lua_pop(L, 1);
+    }
+
+    ASSERT_EQ(slots + count, m_Context->m_HashWeakSlots.Size());
+    dmScript::PushHash(L, first);
+    ASSERT_TRUE(lua_rawequal(L, -1, -2));
+    lua_pop(L, 2);
+
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        dmScript::ReleaseHash(L, first + i);
+    }
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    ASSERT_EQ(slots, m_Context->m_HashWeakSlots.Size());
+}
+
 static int PushHashInFinalizer(lua_State* L)
 {
     dmScript::PushHash(L, dmHashString64("reentrant-hash"));
