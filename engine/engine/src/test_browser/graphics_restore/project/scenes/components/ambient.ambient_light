@@ -1,0 +1,26 @@
+data {
+  struct {
+    fields {
+      key: "color"
+      value {
+        list {
+          values {
+            number: 0.6
+          }
+          values {
+            number: 0.7
+          }
+          values {
+            number: 1.0
+          }
+        }
+      }
+    }
+    fields {
+      key: "intensity"
+      value {
+        number: 0.6
+      }
+    }
+  }
+}

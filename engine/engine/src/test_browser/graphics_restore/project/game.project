@@ -1,0 +1,60 @@
+[project]
+title = graphics_restore
+
+[bootstrap]
+main_collection = /main/main.collectionc
+render = /render/graphics_restore.renderc
+
+[input]
+game_binding = /builtins/input/all.input_bindingc
+
+[script]
+shared_state = 1
+
+[display]
+width = 1120
+height = 640
+high_dpi = 0
+vsync = 0
+update_frequency = 60
+
+[engine]
+run_while_iconified = 1
+
+[physics]
+type = 2D
+
+[resource]
+max_resources = 2048
+
+[sprite]
+max_count = 512
+
+[label]
+max_count = 512
+
+[model]
+max_count = 128
+
+[factory]
+max_count = 512
+
+[collection_proxy]
+max_count = 16
+
+[gui]
+max_count = 32
+max_particlefx_count = 8
+
+[particle_fx]
+max_count = 32
+max_particle_count = 1024
+
+[mesh]
+max_count = 64
+
+[html5]
+scale_mode = no_scale
+show_fullscreen_button = 0
+show_made_with_defold = 0
+show_console_banner = 0

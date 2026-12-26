@@ -1,0 +1,9 @@
+script: "/render/graphics_restore.render_script"
+materials {
+  name: "shadow"
+  material: "/materials/shadow.material"
+}
+render_resources {
+  name: "offscreen"
+  path: "/render/offscreen.render_target"
+}

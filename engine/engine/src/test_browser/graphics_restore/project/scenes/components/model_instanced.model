@@ -1,0 +1,12 @@
+mesh: "/builtins/assets/gltf/cube.gltf"
+name: "model_instanced"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/builtins/materials/model_instanced.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/model_tex.png"
+  }
+}
+create_go_bones: false

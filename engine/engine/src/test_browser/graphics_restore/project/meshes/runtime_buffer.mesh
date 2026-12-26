@@ -1,0 +1,4 @@
+material: "/materials/mesh_color.material"
+vertices: "/meshes/quad_placeholder.buffer"
+primitive_type: PRIMITIVE_TRIANGLES
+position_stream: "position"
