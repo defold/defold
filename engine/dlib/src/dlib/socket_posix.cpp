@@ -92,6 +92,7 @@ namespace dmSocket
             DM_SOCKET_NATIVE_TO_RESULT_CASE(ADDRINUSE);
             DM_SOCKET_NATIVE_TO_RESULT_CASE(CONNABORTED);
             DM_SOCKET_NATIVE_TO_RESULT_CASE(INPROGRESS);
+            DM_SOCKET_NATIVE_TO_RESULT_CASE(NODEV);
         default:
             // TODO: Add log-domain support
             dmLogError("%s( %d ): SOCKET: Unknown result code %d", filename, line, r);

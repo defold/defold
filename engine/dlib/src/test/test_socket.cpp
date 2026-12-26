@@ -19,6 +19,7 @@
 #include <winsock2.h> // inet_addr
 #elif defined(__linux__) || defined(__MACH__) || defined(ANDROID) || defined(__EMSCRIPTEN__)
 #include <arpa/inet.h> // inet_addr
+#include <errno.h>
 #endif
 
 #include <dlib/atomic.h>
@@ -157,6 +158,16 @@ inline dmSocket::Socket GetSocket(dmSocket::Domain domain)
     if (result != dmSocket::RESULT_OK) return -1;
 
     return instance;
+}
+#endif
+
+#if defined(__linux__) || defined(__MACH__) || defined(__EMSCRIPTEN__)
+// Verify that ENODEV from an offline multicast join is recognized instead of reported as an unknown error.
+TEST(Socket, NativeToResult_NoDevice)
+{
+    const dmSocket::Result result = dmSocket::NativeToResult(__FILE__, __LINE__, ENODEV);
+    ASSERT_EQ(dmSocket::RESULT_NODEV, result);
+    ASSERT_STREQ("NODEV", dmSocket::ResultToString(result));
 }
 #endif
 
