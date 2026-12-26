@@ -66,7 +66,11 @@
   [namespace-loader user-prefs localization cli-options updater project newly-created?]
   (let [headless (system/defold-headless?)
         project-file (io/file project)
-        project-dir (.getParentFile project-file)]
+        project-dir (.getParentFile project-file)
+
+        updater
+        (some-> updater
+                (update :restart-arguments conj "--" (.getAbsolutePath project-file)))]
     (letfn [(load-project! [render-project-progress! report-namespace-progress!]
               (let [project-prefs (prefs/project project-dir user-prefs)]
                 (when-not headless
@@ -193,7 +197,7 @@
     (catch Exception e
       (log/warn :message "Failed to write installations.json." :exception e))))
 
-(defn- start-desktop-services! [user-prefs localization]
+(defn- start-desktop-services! [user-prefs localization {:keys [preferences port]}]
   (let [analytics-url (:analytics-url connection-properties)
         analytics-send-interval 300
 
@@ -213,9 +217,13 @@
   (when-let [support-error (gl/gl-support-error)]
     (when (= (dialogs/make-gl-support-error-dialog support-error localization) :quit)
       (System/exit -1)))
-  (when-let [updater (updater/start! user-prefs)]
-    (updater/delete-backup-files! updater)
-    updater))
+  (let [restart-arguments
+        (cond-> []
+          preferences (conj "--preferences" (str (path/absolute preferences)))
+          (not= 0 port) (conj "--port" (str port)))]
+    (when-let [updater (updater/start! user-prefs restart-arguments)]
+      (updater/delete-backup-files! updater)
+      updater)))
 
 ;; Java's EditorApplication reaches this entry point via editor.bootloader/main.
 (defn main [args namespace-loader]
@@ -246,21 +254,21 @@
 
           updater
           (when-not headless
-            (start-desktop-services! user-prefs localization))
+            (start-desktop-services! user-prefs localization options))
 
           open-project
           (partial open-project! namespace-loader user-prefs localization options updater)]
       (when headless
         (error-reporting/setup-error-reporting! {}))
-      (try
-        (if (and project-file (or headless (.exists project-file)))
-          (open-project project-file false)
-          (ui/run-later
-            (welcome/show-welcome-dialog! user-prefs localization updater open-project)))
-        (catch Throwable error
-          (if headless
-            (throw error)
-            (do
+      (cond
+        headless
+        (open-project project-file false)
+
+        (and project-file (.exists project-file))
+        (ui/run-later
+          (try
+            (open-project project-file false)
+            (catch Throwable error
               (log/error :exception error)
               (stack/print-stack-trace error)
               (.flush *out*)
@@ -268,4 +276,8 @@
               ;; means that failing to open one project causes the whole
               ;; editor to quit, maybe losing unsaved work in other open
               ;; projects.
-              (System/exit -1))))))))
+              (System/exit -1))))
+
+        :else
+        (ui/run-later
+          (welcome/show-welcome-dialog! user-prefs localization updater open-project))))))
