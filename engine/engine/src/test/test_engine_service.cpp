@@ -2056,6 +2056,31 @@ TEST_F(EngineServiceRuntimeTest, InitializationPayload)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
 }
 
+// Input registration needs a complete ready event and must tolerate appended SDK fields.
+TEST_F(EngineServiceRuntimeTest, InputRegistrationFromInitializationEvent)
+{
+    ASSERT_TRUE(InitProject());
+    HContextRegistry registry = m_Engine->m_ContextRegistry;
+    dmHIDService::Unregister(registry);
+    struct
+    {
+        dmEngine::StateEvent m_Event;
+        uint32_t             m_Extra;
+    } extended = {};
+    extended.m_Event.m_State = dmEngine::STATE_INITIALIZED;
+    dmExtension::BroadcastEvent(registry, dmEngine::EVENT_STATE, &extended, sizeof(extended));
+    ExpectNoInputService();
+
+    extended.m_Event.m_Data.m_Initialized.m_ProjectReady = true;
+    dmExtension::BroadcastEvent(registry, dmEngine::EVENT_STATE, &extended, sizeof(extended.m_Event) - 1);
+    ExpectNoInputService();
+    dmExtension::BroadcastEvent(registry, dmEngine::EVENT_STATE, &extended, sizeof(extended));
+    ASSERT_NE((void*)0, ContextRegistryGet(registry, dmHIDService::CONTEXT_NAME));
+    Fetch("GET", "/openapi.json");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"/input/key\""));
+}
+
 // The first delete callback can poll /state before the service receives STATE_DELETE_BEGIN.
 TEST_F(EngineServiceRuntimeTest, DetachedBeforeDeleteEvent)
 {
@@ -2113,6 +2138,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    ExpectNoInputService();
     dmEngine::Delete(m_Engine);
     m_Engine = dmEngine::New(m_Service);
     ExpectDetachedState();
