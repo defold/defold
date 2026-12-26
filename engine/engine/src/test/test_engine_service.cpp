@@ -29,6 +29,8 @@
 #include <resource/resource_ddf.h>
 #include <graphics/graphics.h>
 #include <dlib/json.hpp>
+#include <dmsdk/engine/engine_event.hpp>
+#include <dmsdk/extension/extension.hpp>
 
 TEST_F(EngineTest, ServiceInstanceNameSanitizesAddress)
 {
@@ -976,6 +978,26 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), previous));
     ExpectState(true, 0);
     ASSERT_NE(0, strcmp(previous, m_Body.Begin()));
+}
+
+// The service must use the initialization payload, accepting appended fields but ignoring a short event.
+TEST_F(EngineServiceRuntimeTest, InitializationPayload)
+{
+    ASSERT_TRUE(InitProject());
+    struct
+    {
+        dmEngine::StateEvent m_Event;
+        uint32_t             m_Extra;
+    } extended = {};
+    extended.m_Event.m_State = dmEngine::STATE_INITIALIZED;
+    extended.m_Event.m_Data.m_Initialized.m_ConnectionAppMode = true;
+    dmExtension::BroadcastEvent(m_Engine->m_ContextRegistry, dmEngine::EVENT_STATE, &extended, sizeof(extended.m_Event) - 1);
+    ExpectState(true, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
+
+    dmExtension::BroadcastEvent(m_Engine->m_ContextRegistry, dmEngine::EVENT_STATE, &extended, sizeof(extended));
+    ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
 }
 
 // The first delete callback can poll /state before the service receives STATE_DELETE_BEGIN.

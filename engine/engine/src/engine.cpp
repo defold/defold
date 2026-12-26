@@ -490,7 +490,6 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_WasIconified(true)
 , m_QuitOnEsc(false)
 , m_ConnectionAppMode(false)
-, m_Ready(false)
 , m_RunWhileIconified(false)
 , m_UseHighRefreshRate(false)
 , m_SwapInterval(0)
@@ -1082,7 +1081,6 @@ namespace dmEngine
     */
     bool Init(HEngine engine, int argc, char* argv[], bool allow_graphics_fallback)
     {
-        engine->m_Ready = false;
         bool bootstrap_initialized = false;
 #if defined(DM_PLATFORM_VENDOR)
         dmLogInfo("Defold Engine %s (%.7s, %.7s)", dmEngineVersion::VERSION, dmEngineVersion::VERSION_SHA1, dmEngineVersion::PRIVATE_VERSION_SHA1);
@@ -1946,10 +1944,9 @@ namespace dmEngine
             dmEngineService::InitProfiler(engine->m_EngineService, engine->m_Factory, engine->m_Register);
         }
 
-        engine->m_Ready = bootstrap_initialized && !engine->m_ConnectionAppMode;
         {
             dmEngine::StateEvent event = { dmEngine::STATE_INITIALIZED };
-            event.m_Data.m_Initialized.m_ProjectReady = engine->m_Ready;
+            event.m_Data.m_Initialized.m_ProjectReady = bootstrap_initialized && !engine->m_ConnectionAppMode;
             event.m_Data.m_Initialized.m_ConnectionAppMode = engine->m_ConnectionAppMode;
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
         }
@@ -2793,11 +2790,6 @@ bail:
             dmResource::Release(engine->m_Factory, engine->m_GameInputBinding);
         if (engine->m_DisplayProfiles)
             dmResource::Release(engine->m_Factory, engine->m_DisplayProfiles);
-    }
-
-    bool IsProjectReady(HEngine engine)
-    {
-        return engine->m_Ready;
     }
 
     uint32_t GetFrameCount(HEngine engine)

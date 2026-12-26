@@ -1131,18 +1131,19 @@ namespace dmEngineService
             return;
         }
 
-        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
-        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
-        if (!service)
+        const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
+        if (event->m_State != dmEngine::STATE_INITIALIZED)
         {
             return;
         }
 
-        const dmEngine::StateEvent* event = (const dmEngine::StateEvent*)data;
-        if (event->m_State == dmEngine::STATE_INITIALIZED)
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
+        if (service)
         {
             service->m_Engine = (dmEngine::HEngine)ContextRegistryGet(registry, ENGINE_CONTEXT_NAME);
-            service->m_Ready = dmEngine::IsProjectReady(service->m_Engine);
+            service->m_Ready = event->m_Data.m_Initialized.m_ProjectReady;
+            service->m_ConnectionAppMode = event->m_Data.m_Initialized.m_ConnectionAppMode;
         }
     }
 

@@ -144,7 +144,6 @@ struct Engine
     bool                                        m_WasIconified;
     bool                                        m_QuitOnEsc;
     bool                                        m_ConnectionAppMode;        //!< If the app was started on a device, listening for connections
-    bool                                        m_Ready;                    //!< Engine and bootstrap initialization succeeded for a real project
     bool                                        m_RunWhileIconified;
     bool                                        m_UseHighRefreshRate;       // iOS: allow display link rates above 60 Hz
     uint32_t                                    m_SwapInterval;             // Swap interval requested by the application

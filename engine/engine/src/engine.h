@@ -22,8 +22,6 @@ namespace dmEngine
 {
     typedef ::Engine Engine;
 
-    // Available at STATE_INITIALIZED. Connection mode and failed bootstraps are never ready.
-    bool     IsProjectReady(HEngine engine);
     uint16_t GetHttpPort(HEngine engine);
     // Number of completed engine frames, incremented after post-render and presentation.
     uint32_t GetFrameCount(HEngine engine);
