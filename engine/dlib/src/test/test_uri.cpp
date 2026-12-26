@@ -60,6 +60,38 @@ TEST(dmURI, TestAssumeFile2)
     delete uri_parts;
 }
 
+// Verifies that absolute Windows drive-letter paths are treated as file paths, guarding against issue #14110.
+TEST(dmURI, TestWindowsDrivePaths)
+{
+    const char* paths[] = {
+        "D:/defold/defold",
+        "d:/defold/defold",
+        "D:\\defold\\defold",
+    };
+
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+    {
+        dmURI::Parts uri_parts;
+        ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse(paths[i], &uri_parts));
+        ASSERT_STREQ("file", uri_parts.m_Scheme);
+        ASSERT_STREQ("", uri_parts.m_Location);
+        ASSERT_EQ(-1, uri_parts.m_Port);
+        ASSERT_STREQ(paths[i], uri_parts.m_Path);
+    }
+}
+
+// Verifies that a single-letter scheme followed by :// is preserved when checking for Windows drives.
+TEST(dmURI, TestSingleLetterScheme)
+{
+    dmURI::Parts uri_parts;
+    ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse("x://host:123/path", &uri_parts));
+    ASSERT_STREQ("x", uri_parts.m_Scheme);
+    ASSERT_STREQ("host:123", uri_parts.m_Location);
+    ASSERT_STREQ("host", uri_parts.m_Hostname);
+    ASSERT_EQ(123, uri_parts.m_Port);
+    ASSERT_STREQ("/path", uri_parts.m_Path);
+}
+
 TEST(dmURI, TestFile1)
 {
     dmURI::Parts* uri_parts = new dmURI::Parts();
