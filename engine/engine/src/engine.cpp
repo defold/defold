@@ -459,8 +459,9 @@ namespace dmEngine
 
 }
 
-Engine::Engine(dmEngineService::HEngineService engine_service)
-: m_Config(0)
+Engine::Engine()
+: m_EngineService(0)
+, m_Config(0)
 , m_Window(0)
 , m_Alive(true)
 , m_MainCollectionResource(0)
@@ -507,7 +508,6 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_ThrottleCooldown(0.0f)
 , m_ThrottleEnabled(false)
 {
-    m_EngineService = engine_service;
     m_Register = dmGameObject::NewRegister();
     m_ResourceTypeContexts.SetCapacity(31, 64);
     m_PhysicsContextBox2D.m_Context = 0x0;
@@ -522,16 +522,15 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
     m_DependenciesJsonSize = 0;
     m_ContextRegistry = ContextRegistryCreate();
     ContextRegistrySet(m_ContextRegistry, ENGINE_CONTEXT_NAME, this);
-    ContextRegistrySet(m_ContextRegistry, dmEngineService::CONTEXT_NAME, engine_service);
     dmGameObject::SetContextRegistry(m_Register, m_ContextRegistry);
 }
 
 namespace dmEngine
 {
 
-    HEngine New(dmEngineService::HEngineService engine_service)
+    HEngine New()
     {
-        return new Engine(engine_service);
+        return new Engine();
     }
 
     static dmGameObject::HCollection GetMainCollection(HEngine engine)
@@ -1968,15 +1967,6 @@ bail:
         return engine->m_Window;
     }
 
-    uint16_t GetHttpPort(HEngine engine)
-    {
-        if (engine->m_EngineService)
-        {
-            return dmEngineService::GetPort(engine->m_EngineService);
-        }
-        return 0;
-    }
-
     static void Exit(HEngine engine, int32_t code)
     {
         engine->m_Alive = false;
@@ -2870,7 +2860,7 @@ dmEngine::HEngine dmEngineCreate(int argc, char *argv[])
         return 0;
     }
 
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     bool initialized = dmEngine::Init(engine, argc, argv, arg_adapter_name == 0);
 
     if (!initialized)

@@ -99,7 +99,7 @@ namespace dmEngine
 
 struct Engine
 {
-    Engine(dmEngineService::HEngineService engine_service);
+    Engine();
     dmEngineService::HEngineService             m_EngineService;
     dmConfigFile::HConfig                       m_Config;
     HWindow                                     m_Window;
@@ -178,7 +178,7 @@ namespace dmEngine
 {
 
 
-    HEngine New(dmEngineService::HEngineService engine_service);
+    HEngine New();
     void Delete(HEngine engine);
     bool GetProjectFile(int argc, char *argv[], char* resources_path, char* project_file, uint32_t project_file_size);
     bool Init(HEngine engine, int argc, char *argv[], bool allow_graphics_fallback);

@@ -683,11 +683,17 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     char              m_Snapshot[256];
     uint32_t          m_SlowRequests;
 
+    void CreateEngineWithService()
+    {
+        m_Engine = dmEngine::New();
+        ContextRegistrySet(m_Engine->m_ContextRegistry, dmEngineService::CONTEXT_NAME, m_Service);
+    }
+
     void SetUp()
     {
         InitializeTestEngine();
         SetUpServer();
-        m_Engine = dmEngine::New(m_Service);
+        CreateEngineWithService();
         m_PollEngine = 0;
         m_PollStepCount = UINT32_MAX;
         m_SlowRequests = 0;
@@ -821,7 +827,7 @@ TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
         if (engine)
         {
             servers[i] = (dmWebServer::HServer)ContextRegistryGet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
-            listeners[i].m_Port = dmEngine::GetHttpPort(engine);
+            listeners[i].m_Port = GetTestHttpPort(engine);
             ContextRegistrySet(engine->m_ContextRegistry, "test_listener_probe", &listeners[i]);
             window_services[i] = ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME) != 0;
             engine->m_RunResult.m_Action = i == 0 ? dmEngine::RunResult::REBOOT : dmEngine::RunResult::EXIT;
@@ -847,7 +853,7 @@ TEST_F(EngineTest, EngineServiceListenerAfterWindowClose)
     const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
     dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
     ASSERT_NE((dmEngine::HEngine)0, engine);
-    uint16_t port = dmEngine::GetHttpPort(engine);
+    uint16_t port = GetTestHttpPort(engine);
     ASSERT_NE(0, port);
 
     dmPlatform::TriggerCloseCallback(engine->m_Window);
@@ -864,7 +870,7 @@ TEST_F(EngineTest, EngineServiceListenerAfterFailedReboot)
     const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
     dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
     ASSERT_NE((dmEngine::HEngine)0, engine);
-    uint16_t port = dmEngine::GetHttpPort(engine);
+    uint16_t port = GetTestHttpPort(engine);
     ASSERT_NE(0, port);
     engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
     dmEngineDestroy(engine);
@@ -876,7 +882,7 @@ TEST_F(EngineTest, EngineServiceListenerAfterFailedReboot)
     // The standalone process exits here. A host that retries must reuse and then close the listener.
     engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
     ASSERT_NE((dmEngine::HEngine)0, engine);
-    EXPECT_EQ(port, dmEngine::GetHttpPort(engine));
+    EXPECT_EQ(port, GetTestHttpPort(engine));
     engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
     dmEngineDestroy(engine);
     EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
@@ -887,20 +893,22 @@ TEST_F(EngineTest, EngineServiceListenerAfterFailedReboot)
 TEST_F(EngineTest, EngineServiceListenerAfterFailedStartup)
 {
     InitializeTestEngine();
-    dmEngine::HEngine engine = dmEngine::New(0);
+    dmEngine::HEngine engine = dmEngine::New();
     const char* broken[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
     ASSERT_FALSE(dmEngine::Init(engine, DM_ARRAY_SIZE(broken), (char**)broken, true));
-    uint16_t port = dmEngine::GetHttpPort(engine);
+    uint16_t port = GetTestHttpPort(engine);
     ASSERT_NE(0, port);
     dmEngine::Delete(engine);
     EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
     dmEngineFinalize();
 }
 
-// An explicit exit must leave an externally supplied server available to its owner.
+// The extension publishes a borrowed server during initialization and leaves it with its owner on exit.
 TEST_F(EngineServiceRuntimeTest, BorrowedListenerSurvivesExit)
 {
+    ASSERT_EQ(0, GetTestHttpPort(m_Engine));
     ASSERT_TRUE(InitProject());
+    ASSERT_EQ(GetPort(), GetTestHttpPort(m_Engine));
     m_Engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
     dmEngine::Delete(m_Engine);
     m_Engine = 0;
@@ -935,7 +943,7 @@ TEST_F(EngineServiceRuntimeTest, WindowExtensionInitializationFailure)
     Fetch("GET", "/window");
     ASSERT_EQ(200, m_Status);
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
 }
@@ -996,7 +1004,7 @@ TEST_F(EngineServiceRuntimeTest, WindowServiceAcrossReboot)
     ASSERT_STREQ("text/html", m_ContentType);
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     AttachTestWindow();
     char current[96];
@@ -1103,7 +1111,7 @@ TEST_F(EngineServiceRuntimeTest, SlowReaderAcrossReboot)
     ASSERT_GT(m_Engine->m_Stats.m_FrameCount, frame);
     m_PollEngine = 0;
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     ReadResponse(slow);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), m_Snapshot));
@@ -1127,7 +1135,7 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE(dmSocket::INVALID_SOCKET_HANDLE, pending);
     WaitForResponse(pending); // Serialization completed before replacement; the response remains unread.
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     ReadResponse(pending);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), previous));
@@ -1211,7 +1219,7 @@ TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
     dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 2);
     ExpectState(true, 1);
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     dmEngineService::Update(m_Service);
     ExpectDetachedState();
 
@@ -1240,7 +1248,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ExpectDetachedState();
 
     const char* broken_connect[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
@@ -1249,7 +1257,7 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ExpectDetachedState();
 
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
