@@ -214,7 +214,8 @@
 (defn- blocking-async-build! [project prefs]
   @(app-view/async-build! project :prefs prefs))
 
-(deftest ^:native-extensions async-build-on-build-server
+;; The build server fetches the SDK of the engine under test from the archive.
+(deftest ^:native-extensions ^:archived-engine async-build-on-build-server
   (with-clean-system
     (let [workspace (test-util/setup-scratch-workspace! "test/resources/trivial_extension")
           project (test-util/setup-project! workspace)

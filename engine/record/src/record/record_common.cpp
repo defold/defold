@@ -20,7 +20,7 @@
 #include <windows.h>
 #endif
 
-namespace dmRecord
+namespace dmRecorder
 {
     static StatusListener* g_Listeners;
 
@@ -110,4 +110,4 @@ namespace dmRecord
         , m_Audio(false)
     {
     }
-} // namespace dmRecord
+} // namespace dmRecorder

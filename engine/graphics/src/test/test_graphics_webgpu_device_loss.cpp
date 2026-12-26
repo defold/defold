@@ -157,6 +157,7 @@ struct WebGPUDeviceLossTest : jc_test_base_class
     dmGraphics::ShaderDesc::Shader          m_Shaders[2];
     dmGraphics::ShaderDesc::ResourceBinding m_Texture;
     dmGraphics::ShaderDesc                  m_ShaderDesc;
+    dmGraphics::HRenderTarget               m_PixelTarget;
     bool                                    m_HasDevice;
 
     void SetUp() override
@@ -164,6 +165,7 @@ struct WebGPUDeviceLossTest : jc_test_base_class
         m_Context = new dmGraphics::WebGPUContext();
         g_WebGPUContext = m_Context;
         m_GraphicsContext = (dmGraphics::HContext) m_Context;
+        m_PixelTarget = 0;
         m_Context->m_BindGroupPool = new dmObjectPool<dmGraphics::WebGPUBindGroup>();
         m_Context->m_BindGroupPool->SetCapacity(16);
         m_Context->m_BindGroupCache.SetCapacity(16);
@@ -303,6 +305,7 @@ struct WebGPUDeviceLossTest : jc_test_base_class
     {
         dmGraphics::RenderTargetBindingParams binding = {};
         WebGPUSetRenderTarget(m_GraphicsContext, rt, binding);
+        m_PixelTarget = rt;
         WebGPUSetViewport(m_GraphicsContext, 0, 0, 1, 1);
         WebGPUEnableProgram(m_GraphicsContext, program);
     }
@@ -310,7 +313,16 @@ struct WebGPUDeviceLossTest : jc_test_base_class
     void EndPixel(uint8_t bgra[4])
     {
         WebGPUDraw(m_GraphicsContext, dmGraphics::PRIMITIVE_TRIANGLES, 0, 3, 1);
-        WebGPUReadPixels(m_GraphicsContext, 0, 0, 1, 1, bgra, 4);
+        const dmGraphics::WebGPURenderTarget* rt = dmGraphics::GetAssetFromContainer<dmGraphics::WebGPURenderTarget>(m_Context->m_BaseContext.m_AssetHandleContainer, m_PixelTarget);
+        dmGraphics::PixelReadback read = {};
+        read.m_Params.m_Width  = 1;
+        read.m_Params.m_Height = 1;
+        read.m_Texture         = rt->m_Base.m_TextureColor[0];
+        read.m_Format          = dmGraphics::TEXTURE_FORMAT_BGRA8U;
+        read.m_RowSize         = 4;
+        read.m_SliceCount      = 1;
+        memset(bgra, 0, 4);
+        WebGPUReadbackPixels(m_GraphicsContext, read, bgra);
     }
 
     void DrawPixel(dmGraphics::HRenderTarget rt, dmGraphics::HProgram program, dmGraphics::HTexture texture, uint8_t bgra[4])

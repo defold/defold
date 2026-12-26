@@ -18,7 +18,6 @@
 #include <stdint.h>
 #include <dlib/http/http_cache.h>
 #include <dlib/http/http_client.h>
-#include <dlib/message.h>
 #include <dmsdk/dlib/http.h>
 
 namespace dmHttpService
@@ -107,7 +106,6 @@ namespace dmHttpService
     };
 
     HHttpService New(const Params* params);
-    dmMessage::HSocket GetSocket(HHttpService http_service);
     HttpResult PushRequest(HHttpService http_service, Request* request);
     HttpResult PushRequest(HHttpService http_service, HttpRequest* request, HttpRequestHandle* request_handle);
     HttpResult CancelRequest(HHttpService http_service, HttpRequestHandle request_handle);

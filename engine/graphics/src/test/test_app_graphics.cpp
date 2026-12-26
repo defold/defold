@@ -29,6 +29,7 @@
 #include <dlib/time.h>
 
 #include "test_app_graphics.h"
+#include "read_pixels_tests.h"
 
 #if defined(DM_GRAPHICS_DAWN)
 #include "../webgpu/graphics_webgpu_private.h"
@@ -4073,36 +4074,63 @@ struct RenderTargetRestoreTest : ITest
     }
 };
 
-struct ReadPixelsTest : ITest
+// A scissored GL clear marks the bottom row so both the crop and row order are observable.
+static bool CheckGLBackbufferOrigins(dmGraphics::HContext context)
 {
-    uint8_t m_Buffer[512 * 512 * 4];
-    bool m_DidRead;
-
-    void Initialize(EngineCtx* engine) override
+    using namespace dmGraphics;
+    const AdapterFamily family = GetInstalledAdapterFamily();
+    if (family != ADAPTER_FAMILY_OPENGL && family != ADAPTER_FAMILY_OPENGLES)
     {
-        m_DidRead = false;
-        memset(m_Buffer, 0, sizeof(m_Buffer));
+        return true;
     }
 
+    TextureInfo info;
+    if (GetTextureInfo(context, DM_TEXTURE_BACKBUFFER, &info) != dmGraphics::RESULT_OK || info.m_Height < 2)
+    {
+        return false;
+    }
+
+    EnableState(context, STATE_SCISSOR_TEST);
+    SetScissor(context, 0, 0, 1, 1);
+    Clear(context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    DisableState(context, STATE_SCISSOR_TEST);
+
+    ReadbackParams region;
+    region.m_Width = 1;
+    region.m_Height = 2;
+    uint8_t pixels[8] = {};
+    const uint8_t bottom_up[] = { 0, 0, 255, 255, 56, 34, 21, 255 };
+    if (ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, pixels, sizeof(pixels)) != dmGraphics::RESULT_OK ||
+        memcmp(pixels, bottom_up, sizeof(pixels)))
+    {
+        return false;
+    }
+
+    region.m_Origin = READBACK_ORIGIN_TOP_LEFT;
+    region.m_Y = info.m_Height - region.m_Height;
+    const uint8_t top_down[] = { 56, 34, 21, 255, 0, 0, 255, 255 };
+    return ReadTexture(context, DM_TEXTURE_BACKBUFFER, region, pixels, sizeof(pixels)) == dmGraphics::RESULT_OK &&
+           memcmp(pixels, top_down, sizeof(pixels)) == 0;
+}
+
+// Run the readback checks without capture shaders, including on WebGL builds.
+struct ReadPixelsTest : ITest
+{
     void Execute(EngineCtx* engine) override
     {
-        static uint8_t color_r = 0;
-        static uint8_t color_g = 80;
-        static uint8_t color_b = 140;
-        static uint8_t color_a = 255;
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::Clear(context, dmGraphics::BUFFER_TYPE_COLOR0_BIT, 21, 34, 56, 255, 1.0f, 0);
+        const uint8_t expected[] = { 56, 34, 21, 255 };
+        uint8_t pixel[4] = {};
+        dmGraphics::ReadPixels(context, 0, 0, 1, 1, pixel, sizeof(pixel));
+        if (memcmp(pixel, expected, sizeof(pixel)) || !CheckReadPixelsRegions(context, 4, 4, 0) ||
+            !CheckGLBackbufferOrigins(context) || !CheckReadPixelsTargets(context, dmGraphics::DM_RENDER_TARGET_BACKBUFFER, 0, 0))
+        {
+            dmLogError("Graphics readback checks failed.");
+            engine->m_Failed = true;
+        }
 
-        dmGraphics::Clear(engine->m_GraphicsContext, dmGraphics::BUFFER_TYPE_COLOR0_BIT,
-                                    (float) color_r,
-                                    (float) color_g,
-                                    (float) color_b,
-                                    (float) color_a,
-                                    1.0f, 0);
-
-        int32_t x = 0, y = 0;
-        uint32_t w = 0, h = 0;
-        dmGraphics::GetViewport(engine->m_GraphicsContext, &x, &y, &w, &h);
-        dmGraphics::ReadPixels(engine->m_GraphicsContext, x, y, w, h, m_Buffer, 512 * 512 * 4);
-        dmLogInfo("%d, %d, %d, %d", m_Buffer[0], m_Buffer[1], m_Buffer[2], m_Buffer[3]);
+        engine->m_Running = 0;
     }
 };
 
@@ -5318,6 +5346,12 @@ static void* EngineCreate(int argc, char** argv)
     if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGL)
     {
         window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+#if defined(__EMSCRIPTEN__)
+        if (HasArgument("readback"))
+        {
+            window_params.m_GraphicsApiVersionHint = HasArgument("webgl1") ? 1 : 2;
+        }
+#endif
         if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards"))
             window_params.m_GraphicsApiVersionHint = 43;
     }
@@ -5403,7 +5437,11 @@ static void* EngineCreate(int argc, char** argv)
     }
     else
 #endif
-    if (HasArgument("texture-upload-validation"))
+    if (HasArgument("readback"))
+    {
+        engine->m_Test = new ReadPixelsTest();
+    }
+    else if (HasArgument("texture-upload-validation"))
     {
         engine->m_Test = new TextureUploadValidationTest();
     }
@@ -5530,7 +5568,6 @@ static void* EngineCreate(int argc, char** argv)
     else
     {
         //engine->m_Test = new ComputeTest();
-        //engine->m_Test = new ReadPixelsTest();
         //engine->m_Test = new AsyncTextureUploadTest();
         //engine->m_Test = new ClearBackbufferTest();
         dmLogInfo("test_app_graphics: running ClearBackbufferTest");

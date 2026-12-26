@@ -559,6 +559,16 @@ static inline bool IsNativeContextLost()
 
     typedef void (* DM_PFNGLREADBUFFERPROC) (GLenum src);
     DM_PFNGLREADBUFFERPROC PFN_glReadBuffer = NULL;
+    typedef void (*DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC)(GLenum, GLenum, GLuint, GLint, GLint);
+    static DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC PFN_glFramebufferTextureLayer = 0;
+
+#if defined(GL_DOUBLEBUFFER)
+    typedef PFNGLENABLEIPROC DM_PFNGLINDEXEDSTATEPROC;
+#else
+    typedef void (* DM_PFNGLINDEXEDSTATEPROC) (GLenum target, GLuint index);
+#endif
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glEnablei = 0;
+    static DM_PFNGLINDEXEDSTATEPROC PFN_glDisablei = 0;
 
     // Note: This is necessary for webgl and android to work since we don't load core functions with emsc,
     //       however we might want to do this the other way around perhaps? i.e special case for webgl
@@ -1012,7 +1022,7 @@ static inline bool IsNativeContextLost()
     {
         PipelineState& ps_applied = context->m_PipelineState;
         PipelineState ps_dirty    = context->m_PipelineStateDirty;
-        if (context->m_BaseContext.m_DisableDepthStencil && !context->m_BaseContext.m_OffscreenTargetBound)
+        if (context->m_BaseContext.m_DisableDepthStencil && !context->m_BaseContext.m_BoundRenderTarget)
         {
             // Window systems may supply a pixel format with depth/stencil even when zero bits were requested.
             ps_dirty.m_DepthTestEnabled = 0;
@@ -1508,6 +1518,32 @@ static inline bool IsNativeContextLost()
         return func;
     }
 
+    static void LoadIndexedScissorFunctions(HContext context)
+    {
+        const char* enable = 0;
+        const char* disable = 0;
+        const uint16_t major = context->m_AdapterVersionMajor;
+        const uint16_t minor = context->m_AdapterVersionMinor;
+        if (major > 4 || (major == 4 && minor >= 1) || OpenGLIsExtensionSupported(context, "GL_ARB_viewport_array"))
+        {
+            enable = "glEnablei";
+            disable = "glDisablei";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_OES_viewport_array"))
+        {
+            enable = "glEnableiOES";
+            disable = "glDisableiOES";
+        }
+        else if (OpenGLIsExtensionSupported(context, "GL_NV_viewport_array"))
+        {
+            enable = "glEnableiNV";
+            disable = "glDisableiNV";
+        }
+
+        PFN_glEnablei = enable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, enable) : 0;
+        PFN_glDisablei = disable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, disable) : 0;
+    }
+
     static bool ValidateAsyncJobProcessing(HContext _context)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
@@ -1807,7 +1843,16 @@ static inline bool IsNativeContextLost()
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glDrawBuffers,             "glDrawBuffers",        "draw_buffers",        "glDrawBuffers",           DM_PFNGLDRAWBUFFERSPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glRenderbufferStorageMultisample, "glRenderbufferStorageMultisample", "framebuffer_multisample", "glRenderbufferStorageMultisample", DM_PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glBlitFramebuffer, "glBlitFramebuffer", "framebuffer_blit", "glBlitFramebuffer", DM_PFNGLBLITFRAMEBUFFERPROC, _context);
-        DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glReadBuffer, "glReadBuffer", "", "glReadBuffer", DM_PFNGLREADBUFFERPROC, _context);
+    #if defined(__EMSCRIPTEN__)
+        // Emscripten links WebGL 2 core functions directly and skips core procedure lookup.
+        PFN_glReadBuffer = context->m_IsGles3Version ? glReadBuffer : 0;
+        PFN_glFramebufferTextureLayer = context->m_IsGles3Version ? glFramebufferTextureLayer : 0;
+    #else
+        PFN_glFramebufferTextureLayer = (DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC)dmPlatform::GetProcAddress(_context->m_Window, "glFramebufferTextureLayer");
+        const char* read_buffer = context->m_IsGles3Version ? "glReadBuffer" :
+                                  OpenGLIsExtensionSupported(_context, "GL_NV_read_buffer") ? "glReadBufferNV" : 0;
+        PFN_glReadBuffer = read_buffer ? (DM_PFNGLREADBUFFERPROC) dmPlatform::GetProcAddress(_context->m_Window, read_buffer) : 0;
+    #endif
     #ifdef ANDROID
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexSubImage3D,           "glTexSubImage3D",           "texture_array",           "glTexSubImage3D",           DM_PFNGLTEXSUBIMAGE3DPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexImage3D,              "glTexImage3D",              "texture_array",           "glTexImage3D",              DM_PFNGLTEXIMAGE3DPROC,              _context);
@@ -1881,6 +1926,8 @@ static inline bool IsNativeContextLost()
             context->m_BaseContext.m_AdapterVersionMajor = (uint16_t)gl_major;
             context->m_BaseContext.m_AdapterVersionMinor = (uint16_t)gl_minor;
         }
+
+        LoadIndexedScissorFunctions(_context);
 
         // RGTC is core in desktop OpenGL 3.0+, even if the extension is not listed.
         bool rgtc_core = !context->m_IsShaderLanguageGles && context->m_BaseContext.m_AdapterVersionMajor >= 3;
@@ -3333,7 +3380,7 @@ static inline bool IsNativeContextLost()
             GLenum gl_type           = GL_UNSIGNED_BYTE;
             GLint gl_internal_format = 0;
             GLuint id                = 0;
-            GetOpenGLSetTextureParams(context, tex->m_Params.m_Format, gl_internal_format, gl_format, gl_type);
+            GetOpenGLSetTextureParams(context, tex->m_Base.m_Format, gl_internal_format, gl_format, gl_type);
 
             // We need a valid texture regardless of bind/unbind
             if (!do_unbind)
@@ -5620,8 +5667,10 @@ static inline bool IsNativeContextLost()
                     CHECK_GL_ERROR;
                 }
 
-                attachment_tex->m_Base.m_Width = rt->m_Base.m_DepthStencilTextureParams.m_Width;
-                attachment_tex->m_Base.m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_Base.m_Width       = rt->m_Base.m_DepthStencilTextureParams.m_Width;
+                attachment_tex->m_Base.m_Height      = rt->m_Base.m_DepthStencilTextureParams.m_Height;
+                attachment_tex->m_Base.m_Format      = TEXTURE_FORMAT_DEPTH;
+                attachment_tex->m_Base.m_MipMapCount = 1;
                 attachment_tex->m_AllocatedMipMapMask = 1;
                 attachment_tex->m_AllocatedLevelSizes[0].m_Width  = rt->m_Base.m_DepthStencilTextureParams.m_Width;
                 attachment_tex->m_AllocatedLevelSizes[0].m_Height = rt->m_Base.m_DepthStencilTextureParams.m_Height;
@@ -5815,6 +5864,51 @@ static inline bool IsNativeContextLost()
         glBindFramebuffer(GL_FRAMEBUFFER, rt ? GetGLHandle(context, rt->m_Id) : dmPlatform::OpenGLGetDefaultFramebufferId());
     }
 
+    // Draw and read buffer selection is framebuffer state. Set it before checking
+    // completeness, including when COLOR0 is absent or there are gaps between outputs.
+    static void SetFramebufferColorBuffers(const OpenGLRenderTarget* rt)
+    {
+        GLenum buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
+        GLenum first = GL_NONE;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+        {
+            if (rt->m_Base.m_TextureColor[i])
+            {
+                const GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
+                buffers[i] = attachment;
+                if (!count)
+                {
+                    first = attachment;
+                }
+                count = i + 1;
+            }
+        }
+        if (count > 1)
+        {
+#if defined(__EMSCRIPTEN__)
+            glDrawBuffers(count, buffers);
+#else
+            if (PFN_glDrawBuffers)
+            {
+                PFN_glDrawBuffers(count, buffers);
+            }
+#endif
+            if (first != GL_COLOR_ATTACHMENT0 && PFN_glReadBuffer)
+            {
+                PFN_glReadBuffer(first);
+            }
+        }
+#if !defined(GL_ES_VERSION_2_0)
+        else if (!count)
+        {
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+        }
+#endif
+        CHECK_GL_ERROR;
+    }
+
     // Creates the framebuffers of a render target and the storage of its attachments, into handle
     // slots allocated by OpenGLNewRenderTarget. The same code restores the render target after a
     // lost context, from the params kept on it, so every engine-visible handle stays stable.
@@ -5836,26 +5930,14 @@ static inline bool IsNativeContextLost()
 
         ApplyRenderTargetAttachments((HContext) context, rt, false);
 
-        // Disable color buffer
-        if (rt->m_Base.m_ColorAttachmentCount == 0)
-        {
-        #if !defined(GL_ES_VERSION_2_0)
-            // TODO: Not available in OpenGL ES.
-            // According to this thread it should not be required but honestly I don't quite understand
-            // https://devforums.apple.com/message/495216#495216
-            glDrawBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-            glReadBuffer(GL_NONE);
-            CHECK_GL_ERROR;
-        #endif
-        }
-
+        SetFramebufferColorBuffers(rt);
         CHECK_GL_FRAMEBUFFER_ERROR;
 
         if (multisample)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, EnsureGLFramebuffer(context, rt->m_Id));
             CreateMultisampleRenderTargetAttachments(context, rt);
+            SetFramebufferColorBuffers(rt);
             CHECK_GL_FRAMEBUFFER_ERROR;
         }
 
@@ -5941,7 +6023,9 @@ static inline bool IsNativeContextLost()
             if (buffer_type_flags & color_buffer_flags[i])
             {
                 uint32_t color_buffer_index = GetBufferTypeIndex(color_buffer_flags[i]);
-                CreateRenderTargetAttachment(context, rt->m_ColorAttachments[i], ATTACHMENT_TYPE_TEXTURE, rt->m_Base.m_ColorTextureParams[color_buffer_index], params.m_ColorBufferCreationParams[color_buffer_index], &rt->m_Base.m_TextureColor[color_buffer_index]);
+                // GL stores the multisample data in renderbuffers. The texture is always persistent.
+                TextureCreationParams creation = GetResolveTextureCreationParams(params.m_ColorBufferCreationParams[color_buffer_index]);
+                CreateRenderTargetAttachment(context, rt->m_ColorAttachments[i], ATTACHMENT_TYPE_TEXTURE, rt->m_Base.m_ColorTextureParams[color_buffer_index], creation, &rt->m_Base.m_TextureColor[color_buffer_index]);
                 ++rt->m_Base.m_ColorAttachmentCount;
             }
         }
@@ -6073,6 +6157,23 @@ static inline bool IsNativeContextLost()
         return dmPlatform::OpenGLGetDefaultFramebufferId();
     }
 
+    static void SetResolveScissorEnabled(bool enabled)
+    {
+        // Blits only use scissor zero. Global enable/disable would overwrite every viewport.
+        if (PFN_glEnablei && PFN_glDisablei)
+        {
+            (enabled ? PFN_glEnablei : PFN_glDisablei)(GL_SCISSOR_TEST, 0);
+        }
+        else if (enabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        else
+        {
+            glDisable(GL_SCISSOR_TEST);
+        }
+    }
+
     static void ResolveMultisampleRenderTarget(OpenGLContext* context, OpenGLRenderTarget* rt)
     {
         if (!rt || rt->m_Base.m_SampleCount <= 1)
@@ -6080,21 +6181,37 @@ static inline bool IsNativeContextLost()
             return;
         }
 
+        // Blits obey the native scissor test, which extensions can change outside the pipeline cache.
+        const bool scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+        if (scissor_enabled)
+        {
+            SetResolveScissorEnabled(false);
+        }
+
         glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
+        GLenum draw_buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
         for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
         {
             if (rt->m_BufferTypeFlags & (BUFFER_TYPE_COLOR0_BIT << i))
             {
                 GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
                 PFN_glReadBuffer(attachment);
-                PFN_glDrawBuffers(1, &attachment);
+                // GLES requires COLOR_ATTACHMENTi in slot i. Enable just that slot for this blit.
+                draw_buffers[i] = attachment;
+                PFN_glDrawBuffers(i + 1, draw_buffers);
+                draw_buffers[i] = GL_NONE;
                 const TextureParams& params = rt->m_Base.m_ColorTextureParams[i];
                 PFN_glBlitFramebuffer(0, 0, params.m_Width, params.m_Height, 0, 0, params.m_Width, params.m_Height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 CHECK_GL_ERROR;
             }
         }
+
         glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+        if (scissor_enabled)
+        {
+            SetResolveScissorEnabled(true);
+        }
     }
 
     static void OpenGLSetRenderTarget(HContext _context, HRenderTarget render_target, const RenderTargetBindingParams& params)
@@ -6155,39 +6272,7 @@ static inline bool IsNativeContextLost()
         glBindFramebuffer(GL_FRAMEBUFFER, rt == NULL ? dmPlatform::OpenGLGetDefaultFramebufferId() : GetGLHandle(context, rt->m_Id));
         CHECK_GL_ERROR;
         context->m_CurrentRenderTarget = render_target;
-        context->m_BaseContext.m_OffscreenTargetBound = rt != NULL;
-
-    #if __EMSCRIPTEN__
-        #define DRAW_BUFFERS_FN glDrawBuffers
-    #else
-        #define DRAW_BUFFERS_FN PFN_glDrawBuffers
-    #endif
-
-        if (rt != NULL && DRAW_BUFFERS_FN != 0x0)
-        {
-            uint32_t num_buffers = 0;
-            GLuint buffers[MAX_BUFFER_COLOR_ATTACHMENTS] = {};
-
-            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; i++)
-            {
-                if (rt->m_Base.m_TextureColor[i])
-                {
-                    buffers[i] = GL_COLOR_ATTACHMENT0 + i;
-                    num_buffers++;
-                }
-                else
-                {
-                    buffers[i] = 0;
-                }
-            }
-
-            if (num_buffers > 1)
-            {
-                DRAW_BUFFERS_FN(num_buffers, buffers);
-            }
-        }
-
-    #undef DRAW_BUFFERS_FN
+        context->m_BaseContext.m_BoundRenderTarget = rt ? render_target : DM_RENDER_TARGET_BACKBUFFER;
 
         // Framebuffer status queries can stall WebGL. Creation and attachment changes
         // are checked separately; only verify ordinary binds when requested.
@@ -6394,6 +6479,8 @@ static inline bool IsNativeContextLost()
         tex->m_Base.m_MipMapCount    = 0;
         tex->m_AllocatedMipMapMask   = 0;
         memset(tex->m_AllocatedLevelSizes, 0, sizeof(tex->m_AllocatedLevelSizes));
+        // A declared mip chain must remain complete across RGB and RGBA base uploads.
+        tex->m_UseRGBAForRGB         = params.m_MipMapCount > 1;
         tex->m_Base.m_OriginalDepth  = params.m_OriginalDepth;
         tex->m_Base.m_Format         = TEXTURE_FORMAT_RGBA;
         dmAtomicStore32(&tex->m_Base.m_DataState, 0);
@@ -6646,6 +6733,39 @@ static inline bool IsNativeContextLost()
         return HANDLE_RESULT_OK;
     }
 
+    static TextureFormat GetTextureStorageFormat(const OpenGLTexture* texture, TextureFormat format)
+    {
+        return texture->m_UseRGBAForRGB && format == TEXTURE_FORMAT_RGB ? TEXTURE_FORMAT_RGBA : format;
+    }
+
+    static bool IsConvertibleColorFormat(TextureFormat format)
+    {
+        switch (format)
+        {
+            case TEXTURE_FORMAT_LUMINANCE:
+            case TEXTURE_FORMAT_LUMINANCE_ALPHA:
+            case TEXTURE_FORMAT_RGB:
+            case TEXTURE_FORMAT_RGBA:
+            case TEXTURE_FORMAT_RGB_16BPP:
+            case TEXTURE_FORMAT_RGBA_16BPP:
+            case TEXTURE_FORMAT_RGB16F:
+            case TEXTURE_FORMAT_RGB32F:
+            case TEXTURE_FORMAT_RGBA16F:
+            case TEXTURE_FORMAT_RGBA32F:
+            case TEXTURE_FORMAT_R16F:
+            case TEXTURE_FORMAT_RG16F:
+            case TEXTURE_FORMAT_R32F:
+            case TEXTURE_FORMAT_RG32F:
+            {
+                return true;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+    }
+
     // The GL objects of a texture are gone after a context loss, together with their storage
     static bool HasTextureStorage(OpenGLContext* context, const OpenGLTexture* tex)
     {
@@ -6731,18 +6851,121 @@ static inline bool IsNativeContextLost()
                offset <= size.m_Extent && extent <= size.m_Extent - offset;
     }
 
+    static TextureFormat GetUploadStorageFormat(OpenGLContext* context, const OpenGLTexture* texture, const TextureParams& params)
+    {
+        if (params.m_SubUpdate && !IsSubUpdateValid(context, texture, params))
+        {
+            return TEXTURE_FORMAT_COUNT;
+        }
+
+        // GL defines each mip separately, but sampling requires a single internal format.
+        TextureFormat format = params.m_Format;
+        if (texture->m_AllocatedMipMapMask && HasTextureStorage(context, texture) && (params.m_SubUpdate || params.m_MipMap))
+        {
+            format = texture->m_Base.m_Format;
+            // Desktop glTexSubImage converts non-integer colors into the existing storage.
+            if (params.m_SubUpdate && !context->m_IsShaderLanguageGles &&
+                IsConvertibleColorFormat(format) && IsConvertibleColorFormat(params.m_Format))
+            {
+                return GetTextureStorageFormat(texture, format);
+            }
+
+            if (format != params.m_Format &&
+                !(format == TEXTURE_FORMAT_RGB && params.m_Format == TEXTURE_FORMAT_RGBA) &&
+                !(format == TEXTURE_FORMAT_RGBA && params.m_Format == TEXTURE_FORMAT_RGB))
+            {
+                return TEXTURE_FORMAT_COUNT;
+            }
+        }
+        return GetTextureStorageFormat(texture, format);
+    }
+
+    // GLES requires matching source and internal formats. Desktop GL converts RGB and RGBA itself.
+    static bool RepackTextureUpload(const OpenGLTexture* texture, TextureFormat storage, TextureParams& params, dmArray<uint8_t>& data)
+    {
+        const uint32_t faces = texture->m_Base.m_Type == TEXTURE_TYPE_CUBE_MAP ? CUBEMAP_FACE_COUNT : 1;
+        uint32_t slices = texture->m_Base.m_NumTextureIds;
+        if (texture->m_Base.m_Type == TEXTURE_TYPE_2D_ARRAY)
+        {
+            slices = params.m_LayerCount;
+        }
+        else if (IsTextureType3D(texture->m_Base.m_Type))
+        {
+            slices = dmMath::Max(1u, (uint32_t) params.m_Depth);
+        }
+
+        const uint64_t count = (uint64_t) params.m_Width * params.m_Height * slices;
+        if (count * faces > UINT32_MAX / 4)
+        {
+            return false;
+        }
+        if (params.m_Data && count)
+        {
+            // Cubemap faces may have trailing padding. Pack each converted face tightly.
+            const uint32_t pixels = (uint32_t) count;
+            const uint32_t src_size = pixels * (params.m_Format == TEXTURE_FORMAT_RGB ? 3 : 4);
+            const uint32_t src_stride = params.m_DataSize ? params.m_DataSize : src_size;
+            const uint32_t dst_stride = pixels * (storage == TEXTURE_FORMAT_RGBA ? 4 : 3);
+            if (faces > 1 && src_stride < src_size)
+            {
+                return false;
+            }
+
+            data.SetCapacity(faces * dst_stride);
+            data.SetSize(data.Capacity());
+            for (uint32_t face = 0; face < faces; ++face)
+            {
+                const uint8_t* src = (const uint8_t*) params.m_Data + (size_t) face * src_stride;
+                uint8_t* dst = data.Begin() + face * dst_stride;
+                if (storage == TEXTURE_FORMAT_RGBA)
+                {
+                    RepackRGBToRGBA(pixels, (uint8_t*) src, dst);
+                }
+                else
+                {
+                    for (uint32_t i = 0; i < pixels; ++i)
+                    {
+                        memcpy(dst + 3 * i, src + 4 * i, 3);
+                    }
+                }
+            }
+            params.m_Data = data.Begin();
+        }
+        params.m_Format = storage;
+        params.m_DataSize = GetTextureFormatDataSize(storage, params.m_Width, params.m_Height);
+        return true;
+    }
+
     static bool OpenGLIsTextureUploadValid(HContext _context, HTexture texture, const TextureParams& params)
     {
         OpenGLContext* context = (OpenGLContext*)_context;
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
         const OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-        return !params.m_SubUpdate || IsSubUpdateValid(context, tex, params);
+        return GetUploadStorageFormat(context, tex, params) != TEXTURE_FORMAT_COUNT;
     }
 
-    static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& params)
+    static void OpenGLSetTexture(HContext _context, HTexture texture, const TextureParams& upload)
     {
         OpenGLContext* context = (OpenGLContext*) _context;
         DM_PROFILE(__FUNCTION__);
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
+        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
+
+        if (upload.m_SubUpdate && !IsSubUpdateValid(context, tex, upload))
+        {
+            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level (or a whole page of a texture array) first", (uint32_t)upload.m_MipMap);
+            return;
+        }
+
+        TextureParams params = upload;
+        dmArray<uint8_t> data;
+        const TextureFormat storage = GetUploadStorageFormat(context, tex, upload);
+        if (storage == TEXTURE_FORMAT_COUNT ||
+            (context->m_IsShaderLanguageGles && storage != upload.m_Format && !RepackTextureUpload(tex, storage, params, data)))
+        {
+            dmLogError("Cannot upload %s to OpenGL texture mip %u.", GetTextureFormatLiteral(upload.m_Format), upload.m_MipMap);
+            return;
+        }
 
         // Stencil textures are not supported
         assert(params.m_Format != TEXTURE_FORMAT_STENCIL);
@@ -6751,15 +6974,7 @@ static inline bool IsNativeContextLost()
         assert(params.m_Width <= context->m_MaxTextureSize);
         assert(params.m_Height <= context->m_MaxTextureSize);
 
-        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_BaseContext.m_AssetHandleContainerMutex);
-        OpenGLTexture* tex = GetAssetFromContainer<OpenGLTexture>(context->m_BaseContext.m_AssetHandleContainer, texture);
-
-        if (params.m_SubUpdate && !IsSubUpdateValid(context, tex, params))
-        {
-            dmLogWarning("Skipped a texture sub-update of mip level %u: the level isn't allocated (or its content was lost with the graphics context), upload the whole level (or a whole page of a texture array) first", (uint32_t)params.m_MipMap);
-            return;
-        }
-        const bool allocate_lost_level = params.m_SubUpdate && IsPageOfLostLevel(context, tex, params);
+        const bool allocate_lost_level = upload.m_SubUpdate && IsPageOfLostLevel(context, tex, upload);
 
         int unpackAlignment = 4;
         /*
@@ -6784,8 +6999,6 @@ static inline bool IsNativeContextLost()
             CHECK_GL_ERROR;
         }
 
-        tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap+1));
-
         GLenum type              = GetOpenGLTextureType(tex->m_Base.m_Type);
         GLenum gl_format         = 0;
         GLenum gl_type           = GL_UNSIGNED_BYTE; // only used of uncompressed formats
@@ -6793,19 +7006,44 @@ static inline bool IsNativeContextLost()
 
         GetOpenGLSetTextureParams(context, params.m_Format, gl_internal_format, gl_format, gl_type);
 
-        tex->m_Params           = params;
-        tex->m_Base.m_Format    = params.m_Format;
+        if ((!params.m_SubUpdate || allocate_lost_level) && storage != params.m_Format)
+        {
+            gl_internal_format = storage == TEXTURE_FORMAT_RGBA ? GL_RGBA : GL_RGB;
+        }
+
+        tex->m_Params = upload;
 
         if (!params.m_SubUpdate)
         {
             if (params.m_MipMap == 0)
             {
+                // Only levels with matching storage still belong to this chain.
+                if (GetTextureStorageFormat(tex, tex->m_Base.m_Format) != storage ||
+                    tex->m_Base.m_Width != params.m_Width || tex->m_Base.m_Height != params.m_Height ||
+                    (type == GL_TEXTURE_3D && tex->m_Base.m_Depth != params.m_Depth) ||
+                    (type == GL_TEXTURE_2D_ARRAY && tex->m_Base.m_PageCount != params.m_LayerCount))
+                {
+                    tex->m_AllocatedMipMapMask = 0;
+                    memset(tex->m_AllocatedLevelSizes, 0, sizeof(tex->m_AllocatedLevelSizes));
+                    tex->m_Base.m_MipMapCount = 0;
+                }
+
                 tex->m_Base.m_Width  = params.m_Width;
                 tex->m_Base.m_Height = params.m_Height;
                 tex->m_Base.m_Depth  = params.m_Depth;
             }
 
-            SetTextureResourceSize(&tex->m_Base, sizeof(OpenGLTexture), params.m_MipMap == 0 ? params.m_DataSize : 0, true);
+            if (!params.m_MipMap || !tex->m_AllocatedMipMapMask)
+            {
+                tex->m_Base.m_Format = upload.m_Format;
+                if (type == GL_TEXTURE_2D_ARRAY)
+                {
+                    tex->m_Base.m_PageCount = params.m_LayerCount;
+                }
+            }
+            tex->m_Base.m_MipMapCount = dmMath::Max(tex->m_Base.m_MipMapCount, (uint8_t)(params.m_MipMap + 1));
+            const uint32_t size = storage == upload.m_Format ? upload.m_DataSize : GetTextureFormatDataSize(storage, upload.m_Width, upload.m_Height);
+            SetTextureResourceSize(&tex->m_Base, sizeof(OpenGLTexture), storage, params.m_MipMap == 0 ? size : 0, true);
         }
 
         SetSampler(context, &tex->m_SamplerDirty, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
@@ -7094,54 +7332,335 @@ static inline bool IsNativeContextLost()
         binding.m_TextureIdIndex = 0;
     }
 
-    static void OpenGLReadPixels(HContext _context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static GLenum ReadPackedPixels(OpenGLContext* context, const ReadbackParams& params, GLenum format, GLenum type, void* buffer)
     {
-        OpenGLContext* context = (OpenGLContext*) _context;
-        OpenGLRenderTarget* rt = context->m_CurrentRenderTarget ?
-            GetAssetFromContainer<OpenGLRenderTarget>(context->m_BaseContext.m_AssetHandleContainer, context->m_CurrentRenderTarget) : 0;
-        const uint32_t target_width = rt ? rt->m_Base.m_ColorTextureParams[0].m_Width : dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
-        const uint32_t target_height = rt ? rt->m_Base.m_ColorTextureParams[0].m_Height : dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
-        if ((rt && !(rt->m_BufferTypeFlags & BUFFER_TYPE_COLOR0_BIT)) ||
-            uint64_t(x) + width > target_width || uint64_t(y) + height > target_height)
+        // GLES 2 only guarantees alignment. Native extensions can override row size or order.
+        struct PackSetting
         {
-            dmLogError("OpenGLReadPixels: region is outside the color attachment");
-            return;
-        }
-
-        const bool select_read_buffer = rt && context->m_IsGles3Version && PFN_glReadBuffer;
-        GLint previous_read_buffer = 0;
-        if (select_read_buffer)
-            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
-        if (rt && rt->m_Base.m_SampleCount > 1)
-        {
-            ResolveMultisampleRenderTarget(context, rt);
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_ResolveId));
-        }
-        if (select_read_buffer)
-            PFN_glReadBuffer(GL_COLOR_ATTACHMENT0);
-
-        // RGBA/UNSIGNED_BYTE is also supported on OpenGL ES, unlike BGRA.
-        glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-        CHECK_GL_ERROR;
-        if (rt && rt->m_Base.m_SampleCount > 1)
-            glBindFramebuffer(GL_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
-        if (select_read_buffer)
-            PFN_glReadBuffer(previous_read_buffer);
-        SwizzleRGBAToBGRA(buffer, width * height);
-        unsigned int *pixels = (unsigned int*)buffer;
-        // flip vertically
-        for (uint32_t yi = 0; yi < (height / 2); ++yi)
-        {
-            for (uint32_t xi = 0; xi < width; ++xi)
+            GLenum m_Name;
+            GLint  m_Value;
+            bool   m_Supported;
+        };
+        const bool pack_subimage = context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pack_subimage");
+        const PackSetting settings[] = {
+            { GL_PACK_ALIGNMENT, 1, true },
+#if defined(GL_PACK_SWAP_BYTES)
+            // Emscripten exposes desktop enums even when the context is WebGL.
+            { GL_PACK_SWAP_BYTES, 0, !context->m_IsShaderLanguageGles },
+#endif
+            { GL_PACK_ROW_LENGTH, 0, pack_subimage },
+            { GL_PACK_SKIP_ROWS, 0, pack_subimage },
+            { GL_PACK_SKIP_PIXELS, 0, pack_subimage },
+            { GL_PACK_INVERT_MESA, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_MESA_pack_invert") },
+            { GL_PACK_REVERSE_ROW_ORDER_ANGLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_ANGLE_pack_reverse_row_order") },
+#if defined(DM_PLATFORM_MACOS)
             {
-                unsigned int offset1 = xi + (yi * width);
-                unsigned int offset2 = xi + ((height - 1 - yi) * width);
-                unsigned int pixel1 = pixels[offset1];
-                unsigned int pixel2 = pixels[offset2];
-                pixels[offset1] = pixel2;
-                pixels[offset2] = pixel1;
+                GL_PACK_ROW_BYTES_APPLE, 0, OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_APPLE_row_bytes")
+            },
+#endif
+        };
+        GLint previous[DM_ARRAY_SIZE(settings)] = {};
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
+        {
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported)
+            {
+                glGetIntegerv(setting.m_Name, &previous[i]);
+                if (previous[i] != setting.m_Value)
+                {
+                    glPixelStorei(setting.m_Name, setting.m_Value);
+                }
             }
         }
+
+        // A bound pixel pack buffer makes GL interpret the destination pointer as a byte offset.
+        GLint pack_buffer = 0;
+        if (context->m_IsGles3Version || OpenGLIsExtensionSupported(&context->m_BaseContext, "GL_NV_pixel_buffer_object"))
+        {
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+            if (pack_buffer)
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            }
+        }
+
+        glReadPixels(params.m_X, params.m_Y, params.m_Width, params.m_Height, format, type, buffer);
+        const GLenum error = glGetError();
+        if (pack_buffer)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(settings); ++i)
+        {
+            const PackSetting& setting = settings[i];
+            if (setting.m_Supported && previous[i] != setting.m_Value)
+            {
+                glPixelStorei(setting.m_Name, previous[i]);
+            }
+        }
+
+        return error;
+    }
+
+    // Query only after binding a complete read framebuffer. The implementation pair
+    // depends on its attachment. The portable GLES alternatives return four channels.
+    static TextureFormat GetOpenGLReadFormat(OpenGLContext* context, TextureFormat requested, GLenum& format, GLenum& type)
+    {
+        format = GL_RGBA;
+        type = GL_UNSIGNED_BYTE;
+        if (requested == TEXTURE_FORMAT_BGRA8U || requested == TEXTURE_FORMAT_RGBA)
+        {
+            return TEXTURE_FORMAT_RGBA;
+        }
+
+        if (requested == TEXTURE_FORMAT_LUMINANCE || requested == TEXTURE_FORMAT_LUMINANCE_ALPHA ||
+            requested == TEXTURE_FORMAT_RGBA32UI)
+        {
+            return TEXTURE_FORMAT_COUNT;
+        }
+
+        GLint internal_format = 0;
+        GetOpenGLSetTextureParams(context, requested, internal_format, format, type);
+        if (!context->m_IsShaderLanguageGles || requested == TEXTURE_FORMAT_RGBA32F)
+        {
+            return requested;
+        }
+
+        GLint read_format = 0;
+        GLint read_type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &read_type);
+        if (format == (GLenum)read_format && type == (GLenum)read_type)
+        {
+            return requested;
+        }
+
+        if (requested == TEXTURE_FORMAT_R32UI)
+        {
+            format = GL_RGBA_INTEGER;
+            type = GL_UNSIGNED_INT;
+            return TEXTURE_FORMAT_RGBA32UI;
+        }
+
+        format = GL_RGBA;
+        if (type == GL_FLOAT || type == DMGRAPHICS_TYPE_HALF_FLOAT || type == DMGRAPHICS_TYPE_HALF_FLOAT_OES)
+        {
+            type = GL_FLOAT;
+            return TEXTURE_FORMAT_RGBA32F;
+        }
+
+        type = GL_UNSIGNED_BYTE;
+        return TEXTURE_FORMAT_RGBA;
+    }
+
+    static Result OpenGLReadbackPixels(HContext _context, const PixelReadback& read, void* buffer)
+    {
+        OpenGLContext* context = (OpenGLContext*) _context;
+        const ReadbackParams& params = read.m_Params;
+        OpenGLTexture* texture = read.m_Texture ? GetAssetFromContainer<OpenGLTexture>(_context->m_AssetHandleContainer, read.m_Texture) : 0;
+        // GL can retain levels from before a resize, including gaps below the highest defined mip.
+        if (read.m_Texture && (!texture || !texture->m_TextureIds || !texture->m_Base.m_NumTextureIds ||
+                               !IsLevelAllocated(context, texture, params.m_MipMap)))
+        {
+            return RESULT_INVALID_ARGUMENT;
+        }
+
+        const GLenum texture_type = texture ? GetOpenGLTextureType(texture->m_Base.m_Type) : GL_TEXTURE_2D;
+        const bool layered = texture_type == GL_TEXTURE_3D || texture_type == GL_TEXTURE_2D_ARRAY;
+        if (layered && !PFN_glFramebufferTextureLayer)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        if (params.m_MipMap && !context->m_IsGles3Version && !OpenGLIsExtensionSupported(_context, "GL_OES_fbo_render_mipmap"))
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+
+        // Only errors from setting up and reading this framebuffer belong to this call.
+        OpenGLClearGLError();
+        // GLES 2 can expose separate framebuffer bindings without glReadBuffer.
+        const bool separate = context->m_IsGles3Version ||
+                              OpenGLIsExtensionSupported(_context, "GL_ANGLE_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_NV_framebuffer_blit") ||
+                              OpenGLIsExtensionSupported(_context, "GL_APPLE_framebuffer_multisample");
+        const GLenum read_target = separate ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
+        // The resolve texture may also be read directly through ReadTexture.
+        const HRenderTarget active = context->m_CurrentRenderTarget;
+        OpenGLRenderTarget* rt = texture && active ? GetAssetFromContainer<OpenGLRenderTarget>(_context->m_AssetHandleContainer, active) : 0;
+        bool resolve = false;
+        if (rt && rt->m_Base.m_SampleCount > 1)
+        {
+            for (uint32_t i = 0; i < MAX_BUFFER_COLOR_ATTACHMENTS; ++i)
+            {
+                if (rt->m_Base.m_TextureColor[i] == read.m_Texture || rt->m_Base.m_TextureColorResolve[i] == read.m_Texture)
+                {
+                    resolve = true;
+                    break;
+                }
+            }
+        }
+        GLint previous_read_framebuffer = 0;
+        GLint previous_draw_framebuffer = 0;
+        glGetIntegerv(separate ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+        if (resolve)
+        {
+            GLint previous_draw = 0;
+            GLint previous_msaa_attachment = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GetGLHandle(context, rt->m_Id));
+            glGetIntegerv(GL_READ_BUFFER, &previous_msaa_attachment);
+            ResolveMultisampleRenderTarget(context, rt);
+            PFN_glReadBuffer(previous_msaa_attachment);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw);
+        }
+
+        // A temporary read FBO can select any mip, layer or face without changing
+        // the attachment configuration of the render target used for drawing.
+        GLuint framebuffer = 0;
+        if (texture)
+        {
+            glGenFramebuffers(1, &framebuffer);
+            if (!framebuffer)
+            {
+                glBindFramebuffer(read_target, previous_read_framebuffer);
+                OpenGLClearGLError();
+                return RESULT_ERROR;
+            }
+        }
+        else
+        {
+            framebuffer = dmPlatform::OpenGLGetDefaultFramebufferId();
+        }
+
+        if (separate && !framebuffer)
+        {
+            // Some drivers return black if an offscreen draw framebuffer stays bound.
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        else
+        {
+            glBindFramebuffer(read_target, framebuffer);
+        }
+
+        GLint previous_read_buffer = 0;
+        if (PFN_glReadBuffer && !texture)
+        {
+            glGetIntegerv(GL_READ_BUFFER, &previous_read_buffer);
+            PFN_glReadBuffer(framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+        }
+
+        // Mutable textures can have only part of the mip chain uploaded. Make the
+        // requested level the base so framebuffer completeness does not depend on other levels.
+        const GLuint id = texture ? GetGLHandle(context, texture->m_TextureIds[0]) : 0;
+        const bool restrict_mip = params.m_MipMap && context->m_IsGles3Version;
+        GLint previous_texture = 0;
+        GLint base_level = 0;
+        GLint max_level = 0;
+        if (restrict_mip)
+        {
+            GLenum binding = GL_TEXTURE_BINDING_2D;
+            switch (texture_type)
+            {
+                case GL_TEXTURE_CUBE_MAP: binding = GL_TEXTURE_BINDING_CUBE_MAP; break;
+                case GL_TEXTURE_3D:       binding = GL_TEXTURE_BINDING_3D; break;
+                case GL_TEXTURE_2D_ARRAY: binding = GL_TEXTURE_BINDING_2D_ARRAY; break;
+            }
+
+            glGetIntegerv(binding, &previous_texture);
+            glBindTexture(texture_type, id);
+            glGetTexParameteriv(texture_type, GL_TEXTURE_BASE_LEVEL, &base_level);
+            glGetTexParameteriv(texture_type, GL_TEXTURE_MAX_LEVEL, &max_level);
+            glTexParameteri(texture_type, GL_TEXTURE_BASE_LEVEL, params.m_MipMap);
+            glTexParameteri(texture_type, GL_TEXTURE_MAX_LEVEL, params.m_MipMap);
+        }
+
+        Result result = RESULT_OK;
+        GLenum format = 0;
+        GLenum type = 0;
+        PixelReadback slice = read;
+        slice.m_SliceCount = 1;
+        PixelReadbackLayout layout;
+        dmArray<uint8_t> staging;
+        for (uint32_t i = 0; i < read.m_SliceCount; ++i)
+        {
+            if (texture)
+            {
+                if (layered)
+                {
+                    PFN_glFramebufferTextureLayer(read_target, GL_COLOR_ATTACHMENT0, id, params.m_MipMap, params.m_Z + params.m_Slice + i);
+                }
+                else
+                {
+                    const GLenum face = texture_type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + params.m_Slice : GL_TEXTURE_2D;
+                    glFramebufferTexture2D(read_target, GL_COLOR_ATTACHMENT0, face, id, params.m_MipMap);
+                }
+                if (glCheckFramebufferStatus(read_target) != GL_FRAMEBUFFER_COMPLETE)
+                {
+                    OpenGLClearGLError();
+                    result = RESULT_NOT_SUPPORTED;
+                    break;
+                }
+            }
+
+            if (i == 0)
+            {
+                const TextureFormat storage = GetOpenGLReadFormat(context, read.m_Format, format, type);
+                if (storage == TEXTURE_FORMAT_COUNT)
+                {
+                    result = RESULT_NOT_SUPPORTED;
+                    break;
+                }
+
+                layout = GetReadbackLayout(slice, storage, 1, 1);
+                if (layout.m_RowPitch != read.m_RowSize)
+                {
+                    // Reuse a single expanded slice regardless of array or volume depth.
+                    if (layout.m_BufferSize > UINT32_MAX)
+                    {
+                        result = RESULT_NOT_SUPPORTED;
+                        break;
+                    }
+
+                    staging.SetCapacity((uint32_t)layout.m_BufferSize);
+                    staging.SetSize(staging.Capacity());
+                }
+            }
+
+            uint8_t* pixels = (uint8_t*)buffer + i * read.m_RowSize * params.m_Height;
+            uint8_t* source = staging.Empty() ? pixels : staging.Begin();
+            const GLenum error = ReadPackedPixels(context, params, format, type, source);
+            if (error != GL_NO_ERROR)
+            {
+                result = error == GL_INVALID_OPERATION || error == GL_INVALID_ENUM ? RESULT_NOT_SUPPORTED : RESULT_ERROR;
+                break;
+            }
+
+            CopyReadback(slice, layout, source, pixels);
+        }
+
+        if (restrict_mip)
+        {
+            glTexParameteri(texture_type, GL_TEXTURE_BASE_LEVEL, base_level);
+            glTexParameteri(texture_type, GL_TEXTURE_MAX_LEVEL, max_level);
+            glBindTexture(texture_type, previous_texture);
+        }
+        if (PFN_glReadBuffer && !texture)
+        {
+            PFN_glReadBuffer(previous_read_buffer);
+        }
+        glBindFramebuffer(read_target, previous_read_framebuffer);
+        if (previous_draw_framebuffer)
+        {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+        }
+        if (texture)
+        {
+            glDeleteFramebuffers(1, &framebuffer);
+        }
+        return result;
     }
 
     static void OpenGLEnableState(HContext _context, State state)

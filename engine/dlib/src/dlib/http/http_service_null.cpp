@@ -13,7 +13,6 @@
 // specific language governing permissions and limitations under the License.
 
 #include <dlib/log.h>
-#include <dlib/message.h>
 #include <dmsdk/dlib/http.h>
 
 #include "http_service.h"
@@ -24,12 +23,6 @@ namespace dmHttpService
     {
         (void) params;
         dmLogError("HTTP service is not supported on HTML5.");
-        return 0;
-    }
-
-    dmMessage::HSocket GetSocket(HHttpService http_service)
-    {
-        (void) http_service;
         return 0;
     }
 
