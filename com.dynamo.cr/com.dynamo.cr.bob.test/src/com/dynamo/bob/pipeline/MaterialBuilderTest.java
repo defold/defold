@@ -23,7 +23,10 @@ import com.dynamo.render.proto.Material.MaterialDesc;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -125,6 +128,168 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
             assertEquals(name, MaterialDesc.FilterModeMin.FILTER_MODE_MIN_NEAREST, effects.getFilterMin());
             assertEquals(name, MaterialDesc.FilterModeMag.FILTER_MODE_MAG_NEAREST, effects.getFilterMag());
         }
+    }
+
+    // Verifies that textures sampled in either stage but missing from the material's samplers are reported
+    // sorted by name, skipping the model samplers the engine binds itself. Guards the build warning for #14048.
+    @Test
+    public void testUndeclaredSamplerNames() throws Exception {
+        addFile("/undeclared.vp", """
+                #version 140
+                in vec4 position;
+                uniform sampler2D vertex_texture;
+                uniform sampler2D pose_matrix_cache;
+                void main()
+                {
+                    gl_Position = position + texture(vertex_texture, vec2(0.0)) + texture(pose_matrix_cache, vec2(0.0));
+                }
+                """);
+        addFile("/undeclared.fp", """
+                #version 140
+                uniform sampler2D declared_texture;
+                uniform sampler2D texture_sampler;
+                out vec4 color;
+                void main()
+                {
+                    color = texture(declared_texture, vec2(0.0)) + texture(texture_sampler, vec2(0.0));
+                }
+                """);
+        String material = """
+                name: "undeclared"
+                vertex_program: "/undeclared.vp"
+                fragment_program: "/undeclared.fp"
+                samplers {
+                  name: "declared_texture"
+                  wrap_u: WRAP_MODE_CLAMP_TO_EDGE
+                  wrap_v: WRAP_MODE_CLAMP_TO_EDGE
+                  filter_min: FILTER_MODE_MIN_LINEAR
+                  filter_mag: FILTER_MODE_MAG_LINEAR
+                }
+                """;
+        Graphics.ShaderDesc shader = getMessage(build("/undeclared.material", material), Graphics.ShaderDesc.class);
+
+        List<String> undeclared = MaterialBuilder.getUndeclaredSamplerNames(List.of("declared_texture"), shader.getReflection());
+        assertEquals(List.of("texture_sampler", "vertex_texture"), undeclared);
+        assertEquals(List.of(), MaterialBuilder.getUndeclaredSamplerNames(List.of("declared_texture", "vertex_texture", "texture_sampler"), shader.getReflection()));
+    }
+
+    private static final String FONT_VERTEX_PROGRAM = """
+            #version 140
+            in vec4 position;
+            uniform sampler2D font_effects;
+            void main()
+            {
+                gl_Position = position + textureLod(font_effects, vec2(0.0), 0.0);
+            }
+            """;
+
+    private static final String GLYPH_FRAGMENT_PROGRAM = """
+            #version 140
+            uniform sampler2D texture_sampler;
+            out vec4 color;
+            void main()
+            {
+                color = texture(texture_sampler, vec2(0.0));
+            }
+            """;
+
+    private List<String> buildSamplerNames(String vertexProgram, String fragmentProgram, String... declaredSamplerNames) throws Exception {
+        addFile("/implicit.vp", vertexProgram);
+        addFile("/implicit.fp", fragmentProgram);
+        StringBuilder material = new StringBuilder("""
+                name: "implicit"
+                vertex_program: "/implicit.vp"
+                fragment_program: "/implicit.fp"
+                """);
+        for (String name : declaredSamplerNames) {
+            material.append(String.format("""
+                    samplers {
+                      name: "%s"
+                      wrap_u: WRAP_MODE_REPEAT
+                      wrap_v: WRAP_MODE_REPEAT
+                      filter_min: FILTER_MODE_MIN_NEAREST
+                      filter_mag: FILTER_MODE_MAG_NEAREST
+                    }
+                    """, name));
+        }
+        MaterialDesc desc = getMessage(build("/implicit.material", material.toString()), MaterialDesc.class);
+        return desc.getSamplersList().stream().map(MaterialDesc.Sampler::getName).toList();
+    }
+
+    // Verifies that a built font material gets the glyph sampler it reads but doesn't declare, after the declared ones.
+    // Guards against the font effects sampler taking the glyph cache's texture unit, which hid the text (#14048).
+    @Test
+    public void testFontMaterialGetsImplicitGlyphSampler() throws Exception {
+        assertEquals(List.of("texture_sampler"), buildSamplerNames(FONT_VERTEX_PROGRAM, GLYPH_FRAGMENT_PROGRAM));
+        assertEquals(List.of("font_effects", "texture_sampler"), buildSamplerNames(FONT_VERTEX_PROGRAM, GLYPH_FRAGMENT_PROGRAM, "font_effects"));
+    }
+
+    // Verifies that the glyph sampler is found when the shader declares its texture and sampler separately.
+    @Test
+    public void testFontMaterialGetsImplicitGlyphSamplerForSeparateTexture() throws Exception {
+        assertEquals(List.of("texture_sampler"), buildSamplerNames(FONT_VERTEX_PROGRAM, """
+                #version 140
+                uniform texture2D texture_sampler;
+                uniform sampler glyph_sampler;
+                out vec4 color;
+                void main()
+                {
+                    color = texture(sampler2D(texture_sampler, glyph_sampler), vec2(0.0));
+                }
+                """));
+    }
+
+    // Verifies that declared glyph samplers, shaders without font effects and samplers that can't read the 2D glyph cache
+    // are left alone. Guards against changing the texture units of other materials.
+    @Test
+    public void testOtherMaterialsGetNoImplicitSampler() throws Exception {
+        assertEquals(List.of("texture_sampler"), buildSamplerNames(FONT_VERTEX_PROGRAM, GLYPH_FRAGMENT_PROGRAM, "texture_sampler"));
+        assertEquals(List.of(), buildSamplerNames(FONT_VERTEX_PROGRAM.replace("font_effects", "heightmap"), GLYPH_FRAGMENT_PROGRAM));
+        assertEquals(List.of(), buildSamplerNames(FONT_VERTEX_PROGRAM, GLYPH_FRAGMENT_PROGRAM
+                .replace("sampler2D", "samplerCube")
+                .replace("vec2(0.0)", "vec3(0.0)")));
+    }
+
+    // Verifies that the build warning names the glyph sampler even though the built material declares it.
+    @Test
+    public void testImplicitGlyphSamplerIsReported() throws Exception {
+        String output = captureOutput(() -> buildSamplerNames(FONT_VERTEX_PROGRAM, GLYPH_FRAGMENT_PROGRAM));
+        assertTrue(output, output.contains("Material /implicit.material uses samplers that it doesn't declare: font_effects, texture_sampler."));
+    }
+
+    private interface Action {
+        void run() throws Exception;
+    }
+
+    private static String captureOutput(Action action) throws Exception {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(output, true, StandardCharsets.UTF_8));
+        try {
+            action.run();
+        } finally {
+            System.setOut(originalOut);
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+
+    // Verifies that building the builtin materials prints no undeclared sampler warning, since projects can't
+    // change them. Guards against warning on every project that uses gui, particles or tile maps.
+    @Test
+    public void testBuiltinMaterialsDoNotWarnAboutUndeclaredSamplers() throws Exception {
+        getProject().mount(new ClassLoaderResourceScanner());
+        List<String> paths = new ArrayList<>();
+        getProject().findResourcePaths("/builtins", paths);
+        List<String> materialPaths = paths.stream().filter(path -> path.endsWith(".material")).toList();
+        assertFalse(materialPaths.isEmpty());
+
+        String text = captureOutput(() -> {
+            for (String path : materialPaths) {
+                String projectPath = path.startsWith("/") ? path : "/" + path;
+                build(projectPath, new String(getProject().getResource(projectPath).getContent(), StandardCharsets.UTF_8));
+            }
+        });
+        assertFalse(text, text.contains("doesn't declare"));
     }
 
     private static void assertVertexAndFragmentShaders(Graphics.ShaderDesc shaderDesc) {

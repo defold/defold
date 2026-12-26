@@ -139,9 +139,20 @@
         (prop-resource-error _node-id :fragment-program fragment-program fragment-program-message "fp")
         (mapcat #(attribute-info->error-values % _node-id :attributes) attribute-infos))
       (let [shader-desc-build-target (shader-compilation/make-shader-build-target _node-id [vertex-shader-source-info fragment-shader-source-info] max-page-count exclude-gles-sm100 glsl-es-default-precision-float glsl-es-default-precision-int)
-            build-target-samplers (build-target-samplers (:samplers base-pb-msg) max-page-count)
+            shader-reflection (:shader-reflection shader-desc-build-target)
+            samplers (:samplers base-pb-msg)
+
+            ;; Bob adds the same samplers to a material that reads them without
+            ;; declaring them.
+            implicit-samplers
+            (coll/into-> (MaterialBuilder/getImplicitSamplers (mapv :name samplers) shader-reflection) []
+              (map protobuf/pb->map-without-defaults))
+
+            build-target-samplers
+            (build-target-samplers (into (vec samplers) implicit-samplers) max-page-count)
+
             build-target-attributes (build-target-attributes attribute-infos)
-            build-target-pbr-params (build-target-pbr-params (:shader-reflection shader-desc-build-target))
+            build-target-pbr-params (build-target-pbr-params shader-reflection)
             dep-build-targets [shader-desc-build-target]
             material-desc-with-build-resources (assoc base-pb-msg
                                                  :program (:resource shader-desc-build-target)
@@ -153,6 +164,10 @@
             :resource (workspace/make-build-resource resource)
             :build-fn build-material
             :user-data {:material-desc-with-build-resources material-desc-with-build-resources}
+            :warnings (mapv (fn [{:keys [name]}]
+                              (g/->error _node-id :samplers :warning nil
+                                         (localization/message "error.material-sampler-not-declared" {"sampler" name})))
+                            implicit-samplers)
             :deps dep-build-targets})])))
 
 (defn- constant->val [constant]
