@@ -989,15 +989,19 @@ static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* con
             dmLogWarning("Timed out preparing WebGPU compute pipeline.");
             return 0;
         }
-#if defined(__EMSCRIPTEN__)
-        emscripten_sleep(1);
-#else
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+        // Yielding to JavaScript alone can leave AllowProcessEvents callbacks queued.
         wgpuInstanceProcessEvents(context->m_Instance);
+#endif
         if (!request->m_Done)
         {
+#if defined(__EMSCRIPTEN__)
+            emscripten_sleep(1);
+#else
             dmTime::Sleep(1000);
-        }
 #endif
+        }
     }
 
     WGPUComputePipeline pipeline = request->m_Pipeline;
