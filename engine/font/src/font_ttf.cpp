@@ -506,19 +506,11 @@ static FontResult GetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyph
     return FontGetGlyphTTF(hfont, glyph_index, options, 0, glyph);
 }
 
-static HFont LoadTTFInternal(const char* path, const void* buffer, uint32_t buffer_size, bool allocate);
-
-HFont FontLoadFromMemoryTTF(const char* path, const void* buffer, uint32_t buffer_size, bool allocate)
-{
-    return LoadTTFInternal(path, buffer, buffer_size, allocate);
-}
-
-static HFont LoadTTFInternal(const char* path, const void* buffer, uint32_t buffer_size, bool allocate)
+HFont FontCreateTTF(const char* path, const void* buffer, uint32_t buffer_size, bool allocate)
 {
     TTFFont* font = new TTFFont;
     memset(font, 0, sizeof(*font));
 
-    font->m_Base.m_LoadFontFromMemory = FontLoadFromMemoryTTF;
     font->m_Base.m_DestroyFont = FontDestroyTTF;
     font->m_Base.m_GetResourceSize = GetResourceSizeTTF;
     font->m_Base.m_GetScaleFromSize = GetScaleFromSizeTTF;

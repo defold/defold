@@ -14,42 +14,17 @@
 
 #include <assert.h>
 #include <stdlib.h>
-#include <string.h>
 #include <stdio.h>
 
-#include <dmsdk/dlib/dstrings.h>
-#include <dmsdk/dlib/hash.h>
-#include <dmsdk/dlib/log.h>
 #include <dmsdk/dlib/utf8.h>
 
 #include "util.h"
 #include "font.h"
 #include "font_private.h"
-#include "font_ttf.h"
 
 static inline Font* ToFont(HFont hfont)
 {
     return (Font*)hfont;
-}
-
-static FontType GetFontType(const char* path)
-{
-    const char* ext = strrchr(path, '.');
-    if (!ext)
-    {
-        return FONT_TYPE_UNKNOWN;
-    }
-
-    if (strcmp(ext, ".ttf") == 0 || strcmp(ext, ".TTF") == 0)
-    {
-        return FONT_TYPE_TTF;
-    }
-    if (strcmp(ext, ".otf") == 0 || strcmp(ext, ".OTF") == 0)
-    {
-        return FONT_TYPE_OTF;
-    }
-
-    return FONT_TYPE_UNKNOWN;
 }
 
 void FontDestroy(HFont hfont)
@@ -59,55 +34,6 @@ void FontDestroy(HFont hfont)
     const char* path = font->m_Path; // Keep it alive during destruction (for better debugging)
     font->m_DestroyFont(font);
     free((void*)path);
-}
-
-HFont FontLoadFromMemory(const char* path, void* data, uint32_t data_size, bool allocate)
-{
-    Font* font = 0;
-
-    FontType type = GetFontType(path);
-    switch (type)
-    {
-        case FONT_TYPE_TTF:
-        case FONT_TYPE_OTF:
-        {
-            font = FontLoadFromMemoryTTF(path, data, data_size, allocate);
-            break;
-        }
-        default:
-        {
-            const char* ext = strrchr(path, '.');
-            dmLogError("Unsupported file type: '%s'", ext ? ext : "");
-            return 0;
-        }
-    }
-
-    if (font)
-    {
-        font->m_Type    = type;
-        font->m_Path    = strdup(path);
-        font->m_PathHash = dmHashString32(path);
-    }
-
-    return font;
-}
-
-HFont FontLoadFromPath(const char* path)
-{
-    uint32_t data_size;
-    void* data = FontReadFile(path, &data_size); // we pass the ownership to the font implementation
-    if (!data)
-    {
-        return 0;
-    }
-
-    Font* font = FontLoadFromMemory(path, data, data_size, true);
-    free(data);
-    if (!font)
-    {
-        return 0;
-    }
-    return font;
 }
 
 uint32_t FontGetResourceSize(HFont font)

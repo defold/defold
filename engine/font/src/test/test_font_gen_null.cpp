@@ -14,9 +14,10 @@
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include <dlib/memory.h>
 #include <dlib/testutil.h>
-#include <dmsdk/font/font.h>
 
+#include "../font.h"
 #include "../font_vector_paint.hpp"
 #include "../fontgen.h"
 
@@ -33,16 +34,30 @@ TEST(FontGenNull, IsUnsupportedAndCannotCreateJobs)
     ASSERT_FALSE(FontGenStartGlyphs(0, 0, 0));
 }
 
-// Link the null resource type with the TTF color glyph code to catch duplicate definitions of FontLoadFromMemoryTTF.
-TEST(FontGenNull, LinksWithTrueTypeColorGlyphs)
+// Link the null resource type with color glyph lookup to catch duplicate FontLoadFromMemoryTTF definitions.
+TEST(FontGenNull, LinksWithGlyphBankRendering)
 {
     ResourceTypeTTF();
 
-    char  path[512];
-    HFont font = FontLoadFromPath(dmTestUtil::MakeHostPath(path, sizeof(path), "src/test/data/color-test.ttf"));
-    ASSERT_NE((HFont)0, font);
-    ASSERT_TRUE(FontVectorPaintHasGlyph(font, FontGetGlyphIndex(font, 'A')));
-    FontDestroy(font);
+    Font font = {};
+    font.m_Type = FONT_TYPE_GLYPH_BANK;
+    ASSERT_FALSE(FontVectorPaintHasGlyph(&font, 1));
+}
+
+// Both SDK entry points must reject a valid font when font_gen_null supplies the loader.
+TEST(FontGenNull, RejectsValidTrueTypeFont)
+{
+    const char* filename = "src/test/data/color-test.ttf";
+    uint32_t size;
+    uint8_t* data = dmTestUtil::ReadHostFile(filename, &size);
+    ASSERT_NE((uint8_t*)0, data);
+    ASSERT_GT(size, 0u);
+    HFont font = FontLoadFromMemory(filename, data, size, false);
+    dmMemory::AlignedFree(data);
+    ASSERT_EQ((HFont)0, font);
+
+    char path[512];
+    ASSERT_EQ((HFont)0, FontLoadFromPath(dmTestUtil::MakeHostPath(path, sizeof(path), filename)));
 }
 
 int main(int argc, char** argv)

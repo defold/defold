@@ -56,6 +56,7 @@ function(font_configure_test target font_target)
     testmain
     dlib
     profile_null
+    font_gen
     ${font_target}
     ${_rich_library}
     font_render)
@@ -188,6 +189,7 @@ defold_target_link_libraries(test_markup_null "${TARGET_PLATFORM}"
   testmain
   dlib
   profile_null
+  font_gen
   font
   font_richtext_null)
 defold_target_link_socket(test_markup_null "${TARGET_PLATFORM}" PRIVATE)
@@ -238,6 +240,7 @@ target_compile_definitions(benchmark_text_layout PRIVATE
 defold_target_link_libraries(benchmark_text_layout "${TARGET_PLATFORM}"
   dlib
   profile_null
+  font_gen
   font_skribidi
   font_richtext)
 defold_target_link_socket(benchmark_text_layout "${TARGET_PLATFORM}" PRIVATE)
@@ -259,6 +262,7 @@ target_compile_definitions(benchmark_text_layout_null PRIVATE
 defold_target_link_libraries(benchmark_text_layout_null "${TARGET_PLATFORM}"
   dlib
   profile_null
+  font_gen
   font_skribidi
   font_richtext_null)
 defold_target_link_socket(benchmark_text_layout_null "${TARGET_PLATFORM}" PRIVATE)
@@ -372,6 +376,7 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|x86_64-linux|x86_64-win32
     ddf
     dlib
     profile_null
+    font_gen
     font_skribidi
     font_richtext
     font_render
@@ -417,7 +422,10 @@ defold_target_link_libraries(test_font_gen "${TARGET_PLATFORM}"
   font_gen
   font)
 defold_target_link_socket(test_font_gen "${TARGET_PLATFORM}" PRIVATE)
-defold_register_test_target(test_font_gen ON "${FONT_ROOT}")
+defold_register_test_target(test_font_gen ON "${FONT_ROOT}"
+  RUN_GROUP font
+  STAGE_FILES
+    "src/test/data/color-test.ttf" "src/test/data/color-test.ttf")
 
 defold_add_executable(test_font_gen_null "${FONT_TEST_ROOT}/test_font_gen_null.cpp")
 target_include_directories(test_font_gen_null PRIVATE "${FONT_SRC_DIR}" "${FONT_ROOT}")

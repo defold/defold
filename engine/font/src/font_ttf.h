@@ -21,7 +21,9 @@
 
 struct FontSDFParams;
 
+// The generator selects the loader. The layout library selects the TTF backend.
 HFont FontLoadFromMemoryTTF(const char* name, const void* data, uint32_t data_size, bool allocate);
+HFont FontCreateTTF(const char* name, const void* data, uint32_t data_size, bool allocate);
 
 // Internal image-generation options; the returned bitmap is released with FontFreeGlyph.
 FontResult FontGetGlyphTTF(HFont font, uint32_t glyph_index, const FontGlyphOptions* options, const FontSDFParams* image_params, FontGlyph* glyph);
