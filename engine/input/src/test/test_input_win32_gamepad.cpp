@@ -589,12 +589,14 @@ struct Win32Mapping : public Win32GamepadInput
     void OpenTriggerMapping(bool has_left, bool recorded);
     void CheckDirectXboxButtons(uint32_t button_count);
     void OpenPreviousRecording();
-    void CheckPartialRecordedButtons();
+    void CheckPartialRecordedAxes(WORD product);
+    void CheckRecordedButtons(const char* name, WORD vendor, WORD product);
     void CheckDirectInputRecordedButtons();
     void CheckPhysicalAxes(WORD vendor, WORD product, bool split);
     void CheckSharedZDeadZone(WORD product, dmInputDDF::Gamepad direction);
     void CheckAlternateButtons(WORD product, unsigned left_shoulder);
-    void CheckSparseButtonFallback(bool recorded);
+    void CheckSparseF310Buttons(bool recorded, bool swapped);
+    void CheckSparseButtonFallback(const char* name, WORD vendor, WORD product);
     void CheckSparseAxisFallback(bool recorded);
 
     void OpenMapping(dmInputDDF::GamepadMapRuntime& row, dmInputDDF::GamepadMapEntry* entries, uint32_t count)
@@ -1347,22 +1349,213 @@ TEST_F(Win32Mapping, PreviousBobXInputWheelRecording)
     CheckSparseGdcRecording("GDC Wheel");
 }
 
-void Win32Mapping::CheckPartialRecordedButtons()
+void Win32Mapping::CheckPartialRecordedAxes(WORD product)
+{
+    BindXboxAxes();
+    g_Mock.m_XInputProduct[0] = product;
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x045e, product);
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.sThumbRX = 32767;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    state.sThumbRX = 0;
+    state.sThumbRY = -32768;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    state.sThumbRY = 0;
+    state.bRightTrigger = 255;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("right")));
+}
+
+// GDC can skip RX and LT. RT on a5 does not identify which right stick axis is on a3.
+TEST_F(Win32Mapping, PartialRecordedAxes)
+{
+    OpenInput(TEST_REMAPS);
+    CheckPartialRecordedAxes(0x02dd);
+}
+
+// An untagged recording must still use the compiled Y index when loaded without a rebuild.
+TEST_F(Win32Mapping, PreviousBobPartialRecordedAxes)
+{
+    OpenPreviousRecording();
+    CheckPartialRecordedAxes(0x02dd);
+}
+
+// Skipping the other stick directions must not make LT drive the remaining right X action.
+TEST_F(Win32Mapping, RecordedRightXWithoutY)
+{
+    OpenInput(TEST_REMAPS);
+    BindXboxAxes();
+    g_Mock.m_XInputProduct[0] = 0x02e3;
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x045e, 0x02e3);
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.sThumbRX = 32767;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    state.sThumbRX = 0;
+    state.bLeftTrigger = 255;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+}
+
+// GDC can put the negative half of the right stick on A and keep the positive half on right X.
+TEST_F(Win32Mapping, RecordedStickHalfAsButton)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "a" },
+        { dmInputDDF::GAMEPAD_RSTICK_RIGHT, "rx" },
+        { dmInputDDF::GAMEPAD_RSTICK_DOWN, "down" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_XInputProduct[0] = 0x0b0c;
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x045e, 0x0b0c);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.sThumbRX = -32768;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    state.sThumbRX = 32767;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("down")));
+    state.sThumbRX = 0;
+    state.bLeftTrigger = 255;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+}
+
+// A shared Z half moved to right X must keep the explicit XInput mapping and its face button swap.
+TEST_F(Win32Mapping, SharedTriggerOnStickDirection)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "a" },
+        { dmInputDDF::GAMEPAD_RPAD_RIGHT, "b" },
+        { dmInputDDF::GAMEPAD_RSTICK_RIGHT, "rx" },
+        { dmInputDDF::GAMEPAD_RTRIGGER, "rt" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_XInputProduct[0] = 0x02a1;
+    g_Mock.m_Connected[0] = true;
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.wButtons = XINPUT_GAMEPAD_B;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    EXPECT_EQ(dmHashString64("Split Xbox stick"), pad->m_DeviceNameHash);
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("b")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+    state.bLeftTrigger = 255;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+    state.bLeftTrigger = 0;
+    state.bRightTrigger = 255;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+}
+
+// A simulated 12-button DirectInput packet must keep button 11 when a stick direction is skipped.
+TEST_F(Win32Mapping, RecordedStickWithExtraButton)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger trigger = { dmInputDDF::GAMEPAD_RPAD_DOWN, "a" };
+    Bind(&trigger, 1);
+    g_Mock.m_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_PS4;
+    g_Mock.m_DirectButtonCount = 12;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x0e6f, 0x0113);
+    g_Mock.m_DirectPaths[0] = L"HID#VID_0E6F&PID_0113#A";
+    DIJOYSTATE2& state = g_Mock.m_DirectStates[0];
+    state = DIJOYSTATE2();
+    state.rgdwPOV[0] = 0xffffffff;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x0e6f, 0x0113);
+    state.rgbButtons[11] = 0x80;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    state.rgbButtons[11] = 0;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("a")));
+}
+
+// An exact six-axis recording can swap Back with a stick click without losing its hardware match.
+TEST_F(Win32Mapping, UnlistedRecordingWithSwappedClick)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_BACK, "back" },
+        { dmInputDDF::GAMEPAD_LSTICK_CLICK, "click" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_XInputVendor = 0x1234;
+    g_Mock.m_XInputProduct[0] = 0x567d;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    EXPECT_EQ(dmHashString64("Swapped click"), pad->m_DeviceNameHash);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("click")));
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_THUMB;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("click")));
+}
+
+// A GDC recording can omit every button that distinguishes the packet layouts.
+TEST_F(Win32Mapping, RecordedAxesWithoutButtons)
+{
+    OpenInput(TEST_REMAPS);
+    CheckPartialRecordedAxes(0x02e0);
+}
+
+// Older assets must also work without any button or layout information.
+TEST_F(Win32Mapping, PreviousBobAxesWithoutButtons)
+{
+    OpenPreviousRecording();
+    CheckPartialRecordedAxes(0x02e0);
+}
+
+void Win32Mapping::CheckRecordedButtons(const char* name, WORD vendor, WORD product)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_BACK, "back" },
         { dmInputDDF::GAMEPAD_START, "start" },
         { dmInputDDF::GAMEPAD_LSTICK_CLICK, "click" },
         { dmInputDDF::GAMEPAD_LSHOULDER, "lb" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_Mock.m_XInputProduct[0] = 0x02ea;
+    g_Mock.m_XInputVendor = vendor;
+    g_Mock.m_XInputProduct[0] = product;
     g_Mock.m_Connected[0] = true;
     g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
-    CheckSlotMapping(pad, 0x045e, 0x02ea);
+    EXPECT_EQ(dmHashString64(name), pad->m_DeviceNameHash);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("start")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("click")));
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_START;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("start")));
     g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
     Update();
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("start")));
@@ -1373,14 +1566,28 @@ void Win32Mapping::CheckPartialRecordedButtons()
 TEST_F(Win32Mapping, PartialRecordedButtons)
 {
     OpenInput(TEST_REMAPS);
-    CheckPartialRecordedButtons();
+    CheckRecordedButtons("Old Xbox recording", 0x045e, 0x02ea);
 }
 
 // Before Bob stored layout tags, a partial recording could route Back to a stick click.
 TEST_F(Win32Mapping, PreviousBobPartialRecordedButtons)
 {
     OpenPreviousRecording();
-    CheckPartialRecordedButtons();
+    CheckRecordedButtons("Old Xbox recording", 0x045e, 0x02ea);
+}
+
+// Rebuilding a six-axis recording for an unlisted controller must keep its Back/Start swap.
+TEST_F(Win32Mapping, UnlistedRecordedButtons)
+{
+    OpenInput(TEST_REMAPS);
+    CheckRecordedButtons("Unlisted recording", 0x1234, 0x567b);
+}
+
+// The same hardware mapping already worked when compiled without a layout tag.
+TEST_F(Win32Mapping, PreviousBobUnlistedRecordedButtons)
+{
+    OpenPreviousRecording();
+    CheckRecordedButtons("Unlisted recording", 0x1234, 0x567b);
 }
 
 void Win32Mapping::CheckDirectInputRecordedButtons()
@@ -1784,7 +1991,7 @@ TEST_F(Win32Mapping, OriginalRow)
     CheckMapping("Logitech F310", 0, false);
 }
 
-void Win32Mapping::CheckSparseButtonFallback(bool recorded)
+void Win32Mapping::CheckSparseF310Buttons(bool recorded, bool swapped)
 {
     const dmInputDDF::Gamepad controls[] = {
         dmInputDDF::GAMEPAD_LSHOULDER, dmInputDDF::GAMEPAD_RSHOULDER, dmInputDDF::GAMEPAD_BACK,
@@ -1808,22 +2015,37 @@ void Win32Mapping::CheckSparseButtonFallback(bool recorded)
         row.m_RawMapping = "030000006d0400001dc2000000000000,Partial F310,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,leftstick:b8,rightstick:b9,defold:hid,platform:Windows,";
     }
 
-    OpenMapping(row, entries, DM_ARRAY_SIZE(entries));
+    if (swapped)
+    {
+        row.m_RawMapping = "030000006d0400001dc2000000000000,Partial F310,back:b4,start:b5,leftshoulder:b6,rightshoulder:b7,leftstick:b8,rightstick:b9,platform:Windows,";
+        entries[0].m_Index = 6;
+        entries[1].m_Index = 7;
+        entries[2].m_Index = 4;
+        entries[3].m_Index = 5;
+    }
 
+    OpenMapping(row, entries, DM_ARRAY_SIZE(entries));
+    CheckSparseButtonFallback(row.m_Device, 0x046d, 0xc21d);
+}
+
+void Win32Mapping::CheckSparseButtonFallback(const char* name, WORD vendor, WORD product)
+{
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_BACK, "back" },
         { dmInputDDF::GAMEPAD_LSHOULDER, "shoulder" },
         { dmInputDDF::GAMEPAD_LSTICK_CLICK, "stick" },
+        { dmInputDDF::GAMEPAD_RSHOULDER, "rb" },
+        { dmInputDDF::GAMEPAD_RSTICK_CLICK, "rs" },
     };
     Bind(triggers, DM_ARRAY_SIZE(triggers));
-    g_Mock.m_XInputVendor = 0x046d;
-    g_Mock.m_XInputProduct[0] = 0xc21d;
+    g_Mock.m_XInputVendor = vendor;
+    g_Mock.m_XInputProduct[0] = product;
 
     // An exact hardware GUID still selects the same row.
     g_Mock.m_Connected[0] = true;
     g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_BACK;
     DeviceChanged();
-    EXPECT_EQ(dmHashString64(row.m_Device), m_Binding->m_GamepadBindings[0]->m_DeviceNameHash);
+    EXPECT_EQ(dmHashString64(name), m_Binding->m_GamepadBindings[0]->m_DeviceNameHash);
     g_Mock.m_Connected[0] = false;
     DeviceChanged();
 
@@ -1831,25 +2053,46 @@ void Win32Mapping::CheckSparseButtonFallback(bool recorded)
     g_Mock.m_Connected[0] = true;
     DeviceChanged();
     dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
-    EXPECT_NE(dmHashString64(row.m_Device), pad->m_DeviceNameHash);
+    EXPECT_NE(dmHashString64(name), pad->m_DeviceNameHash);
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("back")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
     g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
     Update();
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("stick")));
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_LEFT_THUMB;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("stick")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_RIGHT_THUMB;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rs")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rb")));
 }
 
 // A button-only SDL row does not establish a packet layout for a less specific hardware GUID.
 TEST_F(Win32Mapping, SparseButtonFallback)
 {
-    CheckSparseButtonFallback(false);
+    CheckSparseF310Buttons(false, false);
 }
 
 // gdc also records DirectInput devices. The marker alone does not establish XInput button order.
 TEST_F(Win32Mapping, SparseRecordedButtonFallback)
 {
-    CheckSparseButtonFallback(true);
+    CheckSparseF310Buttons(true, false);
+}
+
+// Swapping menu and shoulder controls leaves one HID-looking pair in a previous Bob asset.
+TEST_F(Win32Mapping, ConflictingButtonFallback)
+{
+    CheckSparseF310Buttons(false, true);
+}
+
+// Bob must also reject the contradictory fallback when the GUID has no reference profile.
+TEST_F(Win32Mapping, UnlistedConflictingButtonFallback)
+{
+    OpenInput(TEST_REMAPS);
+    CheckSparseButtonFallback("Unlisted buttons", 0x1234, 0x567c);
 }
 
 void Win32Mapping::CheckSparseAxisFallback(bool recorded)

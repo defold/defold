@@ -67,8 +67,8 @@ public class GamepadBuilderTest {
     // Rebuilds old Windows mappings with the new packet layout while retaining other platforms' cached output.
     @Test
     public void testIncrementalWindowsGamepadLayoutUpgrade() throws Exception {
-        byte[] source = ("0300938d5e040000ea02000000007200,Project Override,back:b4,leftshoulder:b8,y:a5,a:b0,b:b1,lefttrigger:a4,"
-                + "righttrigger:b3,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Windows,\n").getBytes(StandardCharsets.UTF_8);
+        byte[] source = "030000005e040000fd02000000000000,Project Override,rightx:+a2,righttrigger:a5,platform:Windows,\n"
+                .getBytes(StandardCharsets.UTF_8);
         for (String platform : List.of("x86_64-win32", "x86_64-linux")) {
             MockFileSystem fs = new MockFileSystem();
             try (var project = new Project(fs) {
@@ -84,7 +84,7 @@ public class GamepadBuilderTest {
                 Task task = project.createGamepadTask(database, null);
                 Builder.addParamsDigest(GamepadBuilder.class, project.getOptions(), task.getBuilder().getParams());
 
-                // Recreate the signature from before Bob preserved unmarked Raw Input recordings.
+                // Version 8 could rebuild a lone right X direction as the left trigger.
                 MessageDigest digest = MessageDigest.getInstance("SHA-1");
                 byte[] params = digest.digest(("platform" + platform).getBytes(StandardCharsets.UTF_8));
                 digest.update(database.sha1());
@@ -93,7 +93,7 @@ public class GamepadBuilderTest {
                 State previous = new State();
                 digest.update(params);
                 if (project.getPlatform().isWindows()) {
-                    digest.update((byte) 6);
+                    digest.update((byte) 8);
                     digest.update(GamepadConverter.windowsDatabaseDigest());
                 }
                 previous.putSignature(output.getAbsPath(), digest.digest());

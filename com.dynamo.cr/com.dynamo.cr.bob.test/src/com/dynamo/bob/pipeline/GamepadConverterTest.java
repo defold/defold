@@ -558,6 +558,164 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         assertEquals(3, find(maps.getMappings(2), Gamepad.GAMEPAD_RSTICK_RIGHT).getIndex());
     }
 
+    // A lone RT on a5 cannot distinguish SDL axes from a GDC recording that skipped RX and LT.
+    @Test
+    public void testPartialXboxRecording() throws Exception {
+        String row = "030000005e0400008e02000000000000,Xbox,back:b4,start:b5,leftstick:b6,rightstick:b7,"
+                + "leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,righty:a3,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+        assertEquals(3, find(map, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+        assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RTRIGGER, 5);
+        String axes = "030000005e0400008e02000000000000,Xbox,righty:a3,righttrigger:a5,platform:Windows,";
+        for (String stick : List.of("righty:a3", "+righty:+a3", "-righty:-a3", "righty:+a3", "righty:-a3")) {
+            GamepadMapRuntime partial = windowsMapping(axes.replace("righty:a3", stick));
+            assertEquals(stick, GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, partial.getLayout());
+            assertEquals(stick, 3, find(partial, stick.contains("-") ? Gamepad.GAMEPAD_RSTICK_UP : Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+        }
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_SDL_HID,
+                windowsMapping(row.replace("righty:a3", "rightx:a3,righty:a4,lefttrigger:a2")).getLayout());
+    }
+
+    // A stick direction uses the same axis whether recorded separately or as part of a pair.
+    @Test
+    public void testRecordedRightStickDirections() throws Exception {
+        String row = "030000005e040000fd02000000000000,Xbox,rightx:a2,righty:a3,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime full = windowsMapping(row);
+        for (String axis : List.of("rightx:a2", "righty:a3")) {
+            String[] parts = axis.split(":");
+            String positive = "+" + parts[0] + ":+" + parts[1];
+            String negative = "-" + parts[0] + ":-" + parts[1];
+            Gamepad negativeInput = Gamepad.valueOf(GamepadConverter.getDefoldInput("-" + parts[0]));
+            Gamepad positiveInput = Gamepad.valueOf(GamepadConverter.getDefoldInput("+" + parts[0]));
+            assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, positive)), negativeInput);
+            assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, negative)), positiveInput);
+            assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, negative + "," + positive)));
+        }
+    }
+
+    // Skipping Y and one side of X must not move the remaining stick direction to LT.
+    @Test
+    public void testRecordedRightXWithoutY() throws Exception {
+        String row = "030000005e040000fd02000000000000,Xbox,rightx:a2,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime full = windowsMapping(row);
+        for (String x : List.of("rightx:+a2", "+rightx:+a2", "-rightx:-a2")) {
+            Gamepad removed = x.startsWith("-") ? Gamepad.GAMEPAD_RSTICK_RIGHT : Gamepad.GAMEPAD_RSTICK_LEFT;
+            assertOnlyInputsRemoved(full, windowsMapping(row.replace("rightx:a2", x)), removed);
+        }
+    }
+
+    // GDC can bind a stick half to a face button and skip or reassign the opposite action.
+    @Test
+    public void testRecordedStickHalfAsButton() throws Exception {
+        for (String pad : List.of("030000005e040000e302000000000000,Swapped half,",
+                "030000005e0400008e02000000000000,Swapped half,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,")) {
+            for (String swap : List.of("a:-a2,+rightx:+a2,", "a:+a2,-rightx:-a2,+rightx:b0,")) {
+                String row = pad + swap + "righty:a3,righttrigger:a5,platform:Windows,";
+                assertOnlyInputsRemoved(windowsMapping(row + "defold:xinput-hid,"), windowsMapping(row));
+            }
+        }
+    }
+
+    // One remapped direction on the shared trigger axis does not make the other direction a GDC stick.
+    @Test
+    public void testSharedTriggerOnStickDirection() throws Exception {
+        String row = "030000005e0400008e02000000000000,Xbox,a:b1,b:b0,back:b6,start:b7,leftstick:b8,rightstick:b9,"
+                + "leftshoulder:b4,rightshoulder:b5,leftx:a0,lefty:a1,-rightx:-a4,+rightx:+a2,righty:a3,"
+                + "lefttrigger:+a4,righttrigger:-a2,platform:Windows,";
+        for (String edit : List.of(row, row.replace("-rightx:-a4,+rightx:+a2", "+rightx:+a2,-rightx:-a4"),
+                row.replace("-rightx:-a4,", ""))) {
+            GamepadMapRuntime map = windowsMapping(edit);
+            assertEquals(edit, GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, map.getLayout());
+            assertEquals(1, find(map, Gamepad.GAMEPAD_RPAD_DOWN).getIndex());
+            assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RSTICK_RIGHT, 4);
+            assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RTRIGGER, 5);
+            assertOnlyInputsRemoved(map, windowsMapping(edit.replace("righttrigger:-a2,", "")), Gamepad.GAMEPAD_RTRIGGER);
+        }
+    }
+
+    // A physical button above the ten XInput buttons must survive a partial stick recording.
+    @Test
+    public void testRecordedStickWithExtraButton() throws Exception {
+        String prefix = "030000006d0400001dc2000000000000,Physical,";
+        String axes = "leftx:a0,lefty:a1,rightx:+a2,righty:a3,righttrigger:a5,";
+        for (String controls : List.of("a:b11," + axes, axes + "a:b11,")) {
+            GamepadMapRuntime map = windowsMapping(prefix + controls + "platform:Windows,");
+            assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, map.getLayout());
+            assertEquals(11, find(map, Gamepad.GAMEPAD_RPAD_DOWN).getIndex());
+        }
+    }
+
+    // A cross-group button swap on an exact six-axis recording must not enable an ambiguous fallback.
+    @Test
+    public void testUnlistedRecordingWithSwappedClick() throws Exception {
+        String row = "03000000341200007856000000000000,Unlisted,back:b6,start:b5,leftstick:b4,rightstick:b7,"
+                + "leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+        assertEquals(6, find(map, Gamepad.GAMEPAD_BACK).getIndex());
+        assertEquals(4, find(map, Gamepad.GAMEPAD_LSTICK_CLICK).getIndex());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT,
+                windowsMapping(row.replace("platform:", "defold:directinput,platform:")).getLayout());
+    }
+
+    // A partial stick cannot change the range of an independently remapped trigger.
+    @Test
+    public void testPartialXboxTriggerRange() throws Exception {
+        String row = "030000005e0400008e02000000000000,Xbox,back:b4,start:b5,righty:a3,righttrigger:b3,y:a5,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RPAD_UP, 5);
+        assertEquals(3, find(map, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+    }
+
+    // The old Xbox b10/b11 aliases still describe trigger axes if the right stick is incomplete.
+    @Test
+    public void testPartialXboxTriggerAliases() throws Exception {
+        String row = "030000005e0400008e02000000000000,Xbox,back:b4,start:b5,righty:a3,"
+                + "lefttrigger:b10,righttrigger:b11,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertXInputTriggerAxis(map, Gamepad.GAMEPAD_LTRIGGER, 2);
+        assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RTRIGGER, 5);
+    }
+
+    // Only an unmarked six-axis recording may match XInput on an unlisted hardware GUID.
+    @Test
+    public void testUnlistedRecording() throws Exception {
+        String row = "03000000341200007856000000000000,Unlisted,back:b5,start:b4,leftstick:b6,rightstick:b7,"
+                + "leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+        assertEquals(5, find(map, Gamepad.GAMEPAD_BACK).getIndex());
+        assertEquals(4, find(map, Gamepad.GAMEPAD_START).getIndex());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT,
+                windowsMapping(row.replace("platform:", "defold:directinput,platform:")).getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, windowsMapping(row.replace("righttrigger:a5,", "")).getLayout());
+    }
+
+    // A complete six-axis capture still identifies the packet if only face buttons were recorded.
+    @Test
+    public void testUnlistedRecordingWithFaceButtons() throws Exception {
+        String row = "03000000341200007856000000000000,Unlisted,a:b1,b:b0,"
+                + "leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(row);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+        assertEquals(1, find(map, Gamepad.GAMEPAD_RPAD_DOWN).getIndex());
+        assertEquals(0, find(map, Gamepad.GAMEPAD_RPAD_RIGHT).getIndex());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, windowsMapping(row.replace("righty:a3", "+righty:+a3")).getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT,
+                windowsMapping(row.replace("platform:", "defold:directinput,platform:")).getLayout());
+    }
+
+    // A complete HID pair permits fallback only if every other supplied button group agrees.
+    @Test
+    public void testUnlistedButtonFallback() throws Exception {
+        String row = "03000000341200007856000000000000,Unlisted,back:b4,start:b5,";
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE_FALLBACK, windowsMapping(row + "leftstick:b6,platform:Windows,").getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, windowsMapping(row + "leftstick:b8,platform:Windows,").getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE,
+                windowsMapping(row + "leftstick:b8,rightstick:b9,leftshoulder:b6,rightshoulder:b7,platform:Windows,").getLayout());
+    }
+
     // An untagged gdc recording can combine SDL stick axes with the HID button order.
     @Test
     public void testRecordedXboxWithSdlAxes() throws Exception {

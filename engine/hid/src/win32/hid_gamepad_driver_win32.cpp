@@ -234,6 +234,7 @@ namespace dmHID
         static const char* original[] = { "b0", "b1", "a0", "a1", "a3", "a4" };
         DM_STATIC_ASSERT(DM_ARRAY_SIZE(original) == RY + 1, win32_original_fields);
         uint32_t original_fields = 0;
+        bool has_axis2_or_4 = false;
         bool stick_on_axis2 = false;
         bool stick_on_axis4 = false;
         bool stick_on_axis5 = false;
@@ -294,6 +295,7 @@ namespace dmHID
             if ((*value == 'a' || *value == 'A') && !IsBinding(value, "a0", "a1"))
             {
                 needs_axis_layout = true;
+                has_axis2_or_4 |= IsBinding(value, "a2", "a4");
                 only_right_stick &= (i == RX || i == RY) && IsBinding(value, "a2", "a3");
             }
 
@@ -319,6 +321,16 @@ namespace dmHID
             }
         }
 
+        // One remapped SDL pair can look like HID. All supplied button groups must agree.
+        bool found = false;
+        const bool consistent_buttons = MatchRecordedButton(values[BACK], "b4", "b5", &found) &&
+                                        MatchRecordedButton(values[START], "b4", "b5", &found) &&
+                                        MatchRecordedButton(values[LEFT_STICK], "b6", "b7", &found) &&
+                                        MatchRecordedButton(values[RIGHT_STICK], "b6", "b7", &found) &&
+                                        MatchRecordedButton(values[LEFT_SHOULDER], "b8", "b9", &found) &&
+                                        MatchRecordedButton(values[RIGHT_SHOULDER], "b8", "b9", &found);
+        const bool recorded_buttons = consistent_buttons && found;
+
         // A physical fallback still needs a complete pair to identify its button order.
         const bool menu = IsBindingPair(values[BACK], values[START], "b4", "b5");
         const bool clicks = IsBindingPair(values[LEFT_STICK], values[RIGHT_STICK], "b6", "b7");
@@ -329,7 +341,8 @@ namespace dmHID
         // A complete right stick on axes 2 and 3 identifies the HID layout even
         // when an old recording swaps the axes. Axis 3 alone is ambiguous.
         const bool right_stick = only_right_stick && IsBindingPair(values[RX], values[RY], "a2", "a3");
-        const bool compatible = (!needs_axis_layout || right_stick) && (!needs_button_layout || menu || clicks || shoulders);
+        const bool compatible = (!needs_axis_layout || right_stick) &&
+                                (!needs_button_layout || (recorded_buttons && (menu || clicks || shoulders)));
         GamepadMappingLayout result = compatible ? GAMEPAD_LAYOUT_DEVICE_FALLBACK : GAMEPAD_LAYOUT_DEVICE;
         // gdc can skip individual controls. Test the axes that are actually present.
         const bool shared_z = (half[LT] || half[RT]) &&
@@ -367,16 +380,16 @@ namespace dmHID
         }
         else if (sdl_triggers && !stick_on_axis2 && !stick_on_axis5)
         {
-            // Like Bob's recordedButtons, accept partial HID groups only when
-            // every supplied button agrees. An SDL swap can match one group.
-            bool found = false;
-            const bool consistent = MatchRecordedButton(values[BACK], "b4", "b5", &found) &&
-                                    MatchRecordedButton(values[START], "b4", "b5", &found) &&
-                                    MatchRecordedButton(values[LEFT_STICK], "b6", "b7", &found) &&
-                                    MatchRecordedButton(values[RIGHT_STICK], "b6", "b7", &found) &&
-                                    MatchRecordedButton(values[LEFT_SHOULDER], "b8", "b9", &found) &&
-                                    MatchRecordedButton(values[RIGHT_SHOULDER], "b8", "b9", &found);
-            result = consistent && found ? GAMEPAD_LAYOUT_SDL_HID : GAMEPAD_LAYOUT_SDL;
+            // RT on a5 is common to both layouts. Without a2 or a4 to establish SDL
+            // order, keep the compiled right Y on a3 for an exact hardware match.
+            if (xinput && layout == GAMEPAD_LAYOUT_UNSPECIFIED && consistent_buttons && !has_axis2_or_4 && IsBinding(values[RY], "a3"))
+            {
+                result = GAMEPAD_LAYOUT_DEVICE;
+            }
+            else
+            {
+                result = recorded_buttons ? GAMEPAD_LAYOUT_SDL_HID : GAMEPAD_LAYOUT_SDL;
+            }
         }
         else if (!recorded_pairs && guid.m_DriverSignature != 'r' && (stick_on_axis4 || stick_on_axis5 || values[LT] || values[RT]))
         {

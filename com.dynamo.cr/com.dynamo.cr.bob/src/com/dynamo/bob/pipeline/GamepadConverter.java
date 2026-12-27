@@ -548,13 +548,19 @@ public final class GamepadConverter {
             } else if ((sticks || (!sources.containsKey("rightx") && !sources.containsKey("righty")))
                     && independentTriggers(left, right)) {
                 layout = WindowsLayout.SDL;
-            } else if (axis(sources.get("rightx"), "2") && axis(sources.get("righty"), "3")
-                    && axis(left, "4") && axis(right, "5") && !left.signedDirection && !right.signedDirection) {
+            } else if (hidAxes(sources)) {
                 layout = WindowsLayout.XINPUT_HID;
             } else {
                 layout = physicalLayout(sources);
             }
             return new WindowsProfile(layout, false, false, XboxButtons.NONE);
+        }
+
+        private static boolean hidAxes(Map<String, Binding> sources) {
+            Binding left = sources.get("lefttrigger");
+            Binding right = sources.get("righttrigger");
+            return stickAxis(sources, "rightx", "2") && stickAxis(sources, "righty", "3")
+                    && axis(left, "4") && axis(right, "5") && !left.signedDirection && !right.signedDirection;
         }
 
         private static boolean independentTriggers(Binding left, Binding right) {
@@ -571,15 +577,43 @@ public final class GamepadConverter {
                     && ((low.equals(a.index) && high.equals(b.index)) || (high.equals(a.index) && low.equals(b.index)));
         }
 
+        // Older recordings can have HID buttons and SDL axes. Match the
+        // supplied button groups against the HID convention, ignoring holes.
+        // A paired SDL swap still has other buttons in SDL order.
+        private static boolean recordedButtons(Map<String, Binding> sources, boolean allowMissing) {
+            boolean found = false;
+            for (var entry : sources.entrySet()) {
+                Binding source = entry.getValue();
+                if (!SDL_TYPE_BUTTON.equals(source.type)) {
+                    continue;
+                }
+                boolean match;
+                switch (entry.getKey()) {
+                    case "back", "start" -> match = "4".equals(source.index) || "5".equals(source.index);
+                    case "leftstick", "rightstick" -> match = "6".equals(source.index) || "7".equals(source.index);
+                    case "leftshoulder", "rightshoulder" -> match = "8".equals(source.index) || "9".equals(source.index);
+                    default -> { continue; }
+                }
+                if (!match) {
+                    return false;
+                }
+                found = true;
+            }
+            return found || allowMissing;
+        }
+
         // Older physical rows can match the hardware GUID of a Raw Input
         // device when their sources are common or they establish HID order.
         // Partial groups are ambiguous, so retain only the exact match.
         static WindowsLayout physicalLayout(Map<String, Binding> sources) {
+            // Six GDC axes establish an exact match even with remapped buttons.
+            // A fifth axis alone also occurs on DirectInput controllers.
+            boolean recording = hidAxes(sources) && stickAxis(sources, "leftx", "0") && stickAxis(sources, "lefty", "1");
             boolean commonAxes = true;
             boolean commonButtons = true;
             for (var entry : sources.entrySet()) {
                 Binding source = entry.getValue();
-                if (isTrigger(entry.getKey()) || WindowsDatabase.extraButton(source)
+                if ((!recording && isTrigger(entry.getKey())) || WindowsDatabase.extraButton(source)
                         || (isBidirectionalAxis(entry.getKey()) && (axis(source, "4") || axis(source, "5")))) {
                     return WindowsLayout.DIRECTINPUT;
                 }
@@ -595,7 +629,8 @@ public final class GamepadConverter {
             boolean hidButtons = buttonPair(sources.get("back"), sources.get("start"), "4", "5")
                     || buttonPair(sources.get("leftstick"), sources.get("rightstick"), "6", "7")
                     || buttonPair(sources.get("leftshoulder"), sources.get("rightshoulder"), "8", "9");
-            return commonAxes && (commonButtons || hidButtons) ? WindowsLayout.DEVICE_FALLBACK : WindowsLayout.DEVICE;
+            boolean compatible = commonAxes && (commonButtons || (hidButtons && recordedButtons(sources, false)));
+            return compatible ? WindowsLayout.DEVICE_FALLBACK : WindowsLayout.DEVICE;
         }
     }
 
@@ -693,9 +728,20 @@ public final class GamepadConverter {
         return source != null && SDL_TYPE_AXIS.equals(source.type) && index.equals(source.index);
     }
 
+    // GDC may skip one direction. Every direction still bound must agree on the axis.
+    private static boolean stickAxis(Map<String, Binding> sources, String name, String index) {
+        Binding full = sources.get(name);
+        Binding positive = sources.getOrDefault("+" + name, full);
+        Binding negative = sources.getOrDefault("-" + name, full);
+        return (positive != null || negative != null)
+                && (positive == null || axis(positive, index))
+                && (negative == null || axis(negative, index));
+    }
+
     private static final class WindowsMapping {
         final WindowsLayout layout;
         final boolean directRecording;
+        final boolean rightTriggerOnAxis5;
         final WindowsAxes axes;
         final Map<String, String> legacyButtons;
         final List<Integer> directInputButtons;
@@ -714,6 +760,10 @@ public final class GamepadConverter {
                 default -> legacyLayout(profile, sources);
             };
             axes = WindowsAxes.decode(mapping, layout, profile);
+            // A partial recording can preserve physical stick indices while
+            // still using the profile's full-range RT for another action.
+            rightTriggerOnAxis5 = layout.leftTrigger != null
+                    || (layout == WindowsLayout.DEVICE && profile != null && profile.layout.leftTrigger != null);
             XboxButtons buttons = profile == null ? XboxButtons.NONE : profile.buttons;
             directInputButtons = buttons.directInputOrder(layout);
             legacyButtons = mapping.marker == null && profile != null && profile.layout == WindowsLayout.XINPUT && !profile.guideButton
@@ -725,8 +775,11 @@ public final class GamepadConverter {
             if (source.signedDirection || !SDL_TYPE_AXIS.equals(source.type)) {
                 return false;
             }
+            if (rightTriggerOnAxis5 && axis(source, "5")) {
+                return true;
+            }
             if (layout.leftTrigger != null) {
-                return axis(source, layout.leftTrigger) || axis(source, "5");
+                return axis(source, layout.leftTrigger);
             }
             // New gdc recordings sign every half axis. Unmarked physical
             // mappings only specify full travel implicitly on trigger actions.
@@ -772,31 +825,6 @@ public final class GamepadConverter {
             return shared ? directLayout(sources) : WindowsLayout.DEVICE;
         }
 
-        // Older recordings can have HID buttons and SDL axes. Match the
-        // supplied button groups against the HID convention, ignoring holes.
-        // A paired SDL swap still has other buttons in SDL order.
-        private static boolean recordedButtons(Map<String, Binding> sources) {
-            boolean found = false;
-            for (var entry : sources.entrySet()) {
-                Binding source = entry.getValue();
-                if (!SDL_TYPE_BUTTON.equals(source.type)) {
-                    continue;
-                }
-                boolean match;
-                switch (entry.getKey()) {
-                    case "back", "start" -> match = "4".equals(source.index) || "5".equals(source.index);
-                    case "leftstick", "rightstick" -> match = "6".equals(source.index) || "7".equals(source.index);
-                    case "leftshoulder", "rightshoulder" -> match = "8".equals(source.index) || "9".equals(source.index);
-                    default -> { continue; }
-                }
-                if (!match) {
-                    return false;
-                }
-                found = true;
-            }
-            return found;
-        }
-
         private static WindowsLayout legacyLayout(WindowsProfile profile, Map<String, Binding> sources) {
             if (profile == null) {
                 return WindowsProfile.physicalLayout(sources);
@@ -804,21 +832,48 @@ public final class GamepadConverter {
             if (profile.layout != WindowsLayout.XINPUT && profile.layout != WindowsLayout.SDL) {
                 return profile.layout;
             }
-            // A whole stick on a trigger axis or a whole trigger on a stick
-            // axis belongs to an older physical recording of the same GUID.
-            for (var entry : sources.entrySet()) {
-                Binding source = entry.getValue();
-                if (isBidirectionalAxis(entry.getKey()) && (!SDL_TYPE_AXIS.equals(source.type) || axis(source, "2") || axis(source, "5"))) {
-                    return recordedLayout(profile, sources);
-                }
-                if (isTrigger(entry.getKey()) && axis(source, "4") && !source.signedDirection) {
-                    return recordedLayout(profile, sources);
-                }
-                if (profile.layout == WindowsLayout.SDL && WindowsDatabase.extraButton(source)) {
-                    return directLayout(sources);
-                }
+            // A physical button outside the XInput packet takes precedence
+            // over stick indices that happen to match a GDC recording.
+            boolean extraButton = sources.values().stream().anyMatch(WindowsDatabase::extraButton);
+            if (profile.layout == WindowsLayout.SDL && extraButton) {
+                return directLayout(sources);
             }
-            return recordedButtons(sources) ? WindowsLayout.SDL_HID : profile.layout;
+            boolean recordedX = !extraButton && (axis(sources.get("+rightx"), "2") || axis(sources.get("-rightx"), "2"));
+            boolean recordedY = stickAxis(sources, "righty", "3");
+            boolean partialY = recordedY && !extraButton;
+            boolean sharedZ = profile.signedZAliases;
+            for (var entry : sources.entrySet()) {
+                String logical = entry.getKey();
+                Binding source = entry.getValue();
+                // A whole stick on a trigger axis or a whole trigger on a stick
+                // axis belongs to an older physical recording of the same GUID.
+                if (isBidirectionalAxis(logical) && (!SDL_TYPE_AXIS.equals(source.type) || axis(source, "2") || axis(source, "5"))) {
+                    return recordedLayout(profile, sources);
+                }
+                if (isTrigger(logical) && axis(source, "4") && !source.signedDirection) {
+                    return recordedLayout(profile, sources);
+                }
+                // GDC can swap one stick direction with a button. A different
+                // stick axis or a trigger on Z still points to the SDL layout.
+                if ((logical.endsWith("rightx") && SDL_TYPE_AXIS.equals(source.type) && !axis(source, "2"))
+                        || (logical.endsWith("righty") && !axis(source, "3"))
+                        || (isTrigger(logical) && axis(source, "2"))) {
+                    recordedX = false;
+                }
+                partialY &= !axis(source, "2") && !axis(source, "4");
+                sharedZ &= !axis(source, "5");
+            }
+            // With SDL buttons, a signed a2 can still be a shared trigger.
+            // Axis 5 rules out that five-axis layout for a recorded stick pair.
+            if (recordedX && ((recordedY && !sharedZ) || WindowsProfile.recordedButtons(sources, true))) {
+                return recordedLayout(profile, sources);
+            }
+            // RT is a5 in both layouts. Without a2, a4 or legacy trigger
+            // buttons, preserve right Y on a3 even if GDC skipped every button.
+            if (!WindowsProfile.recordedButtons(sources, partialY)) {
+                return profile.layout;
+            }
+            return partialY ? WindowsLayout.DEVICE : WindowsLayout.SDL_HID;
         }
 
         Binding resolve(Control control) {
