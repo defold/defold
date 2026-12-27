@@ -12,13 +12,11 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <dmsdk/dlib/log.h>
 #include <dmsdk/dlib/array.h>
 
 #include <math.h>
 #include <stdlib.h> // free
 
-#include "font_private.h"
 #include "font_ttf.h"
 #include "font_outline.h"
 #include "font_sdf.h"
@@ -28,7 +26,6 @@
     #include "harfbuzz/font_harfbuzz.h"
 
 typedef FontHarfbuzz FontImpl;
-    #define FontImplCreate               FontHarfbuzzCreate
     #define FontImplDestroy              FontHarfbuzzDestroy
     #define FontImplGetScaleFromSize     FontHarfbuzzGetScaleFromSize
     #define FontImplGetGlyphIndex        FontHarfbuzzGetGlyphIndex
@@ -43,7 +40,6 @@ typedef FontHarfbuzz FontImpl;
     #include "truetype/font_truetype.h"
 
 typedef FontTrueType FontImpl;
-    #define FontImplCreate               FontTrueTypeCreate
     #define FontImplDestroy              FontTrueTypeDestroy
     #define FontImplGetScaleFromSize     FontTrueTypeGetScaleFromSize
     #define FontImplGetGlyphIndex        FontTrueTypeGetGlyphIndex
@@ -55,93 +51,46 @@ typedef FontTrueType FontImpl;
     #define FontImplGetColr              FontTrueTypeGetColr
 #endif
 
-struct TTFFont
+static inline FontImpl* GetFace(HFont font)
 {
-    Font            m_Base;
-
-    FontImpl*       m_Font;
-
-    const char*     m_Path;
-    const void*     m_Data;
-    uint32_t        m_DataSize;
-
-    int             m_Ascent;
-    int             m_Descent;
-    int             m_LineGap;
-    uint32_t        m_Allocated : 1;
-    uint32_t        m_HasGlyfOutlines : 1;
-};
-
-static inline TTFFont* ToFont(HFont hfont)
-{
-    return (TTFFont*)hfont;
+    return (FontImpl*)((TTFFont*)font)->m_Face;
 }
 
-static void FontDestroyTTF(HFont hfont)
+bool FontOpenFaceTTF(TTFFont* font, const void* data, uint32_t data_size)
 {
-    TTFFont* font = ToFont(hfont);
-
-    FontImplDestroy(font->m_Font);
-
-    if (font->m_Allocated)
-    {
-        free((void*)font->m_Data);
-    }
-    memset(font, 0, sizeof(*font));
-    delete font;
+#if defined(FONT_USE_HARFBUZZ)
+    font->m_Face = FontHarfbuzzCreate(data, data_size, 0);
+#else
+    font->m_Face = FontTrueTypeCreate(data, data_size, 0, true);
+#endif
+    return font->m_Face != 0;
 }
 
-uint32_t GetResourceSizeTTF(HFont hfont)
+void FontCloseFaceTTF(TTFFont* font)
 {
-    TTFFont* font = ToFont(hfont);
-    return font->m_DataSize;
+    FontImplDestroy(GetFace(&font->m_Base));
 }
 
-static float GetScaleFromSizeTTF(HFont hfont, uint32_t size)
+bool FontReadFaceMetricsTTF(TTFFont* font)
 {
-    TTFFont* font = ToFont(hfont);
-    return FontImplGetScaleFromSize(font->m_Font, size);
+    FontImpl* face = GetFace(&font->m_Base);
+    font->m_HasGlyfOutlines = FontImplGetOutlineType(face) == FONT_OUTLINE_TYPE_GLYF;
+    return FontImplGetVerticalMetrics(face, &font->m_Ascent, &font->m_Descent, &font->m_LineGap);
 }
 
-static float GetAscentTTF(HFont hfont, float scale)
+float FontGetScaleFromSizeTTF(HFont hfont, uint32_t size)
 {
-    TTFFont* font = ToFont(hfont);
-    return font->m_Ascent * scale;
+    return FontImplGetScaleFromSize(GetFace(hfont), size);
 }
 
-static float GetDescentTTF(HFont hfont, float scale)
+uint32_t FontGetGlyphIndexTTF(HFont hfont, uint32_t codepoint)
 {
-    TTFFont* font = ToFont(hfont);
-    return font->m_Descent * scale;
+    return FontImplGetGlyphIndex(GetFace(hfont), codepoint);
 }
 
-static float GetLineGapTTF(HFont hfont, float scale)
+static FontResult GetGlyphOutlineTTF(FontImpl* face, uint32_t glyph_index, FontOutline* outline)
 {
-    TTFFont* font = ToFont(hfont);
-    return font->m_LineGap * scale;
-}
-
-static FontResult FreeGlyphTTF(HFont hfont, FontGlyph* glyph)
-{
-    (void)hfont;
-    FontSDFFree(&glyph->m_Bitmap);
-
-    free(glyph->m_Outline.m_Commands);
-    glyph->m_Outline.m_Commands = 0;
-    glyph->m_Outline.m_CommandCount = 0;
-    glyph->m_Outline.m_Flags = 0;
-    return FONT_RESULT_OK;
-}
-
-static uint32_t GetGlyphIndexTTF(HFont hfont, uint32_t codepoint)
-{
-    TTFFont* font = ToFont(hfont);
-    return FontImplGetGlyphIndex(font->m_Font, codepoint);
-}
-
-static FontResult GetGlyphOutlineTTF(HFont hfont, uint32_t glyph_index, FontOutline* outline)
-{
-    FontResult result = FontImplGetGlyphOutline(ToFont(hfont)->m_Font, glyph_index, outline);
+    FontResult result = FontImplGetGlyphOutline(face, glyph_index, outline);
     if (result != FONT_RESULT_OK)
     {
         return result;
@@ -260,11 +209,11 @@ static bool OutlineCubicTo(OutlineBuildContext* ctx, float scale, float toleranc
            OutlineCubicTo(ctx, scale, tolerance_squared, middle, p123, p23, p3, depth + 1);
 }
 
-static FontResult GenerateGlyphOutlineTTF(TTFFont* font, uint32_t glyph_index, float scale, FontGlyph* glyph)
+static FontResult GenerateGlyphOutlineTTF(FontImpl* face, uint32_t glyph_index, float scale, FontGlyph* glyph)
 {
 
     FontOutline outline = {};
-    FontResult result = FontImplGetGlyphOutline(font->m_Font, glyph_index, &outline);
+    FontResult result = FontImplGetGlyphOutline(face, glyph_index, &outline);
     if (result != FONT_RESULT_OK)
     {
         return result;
@@ -282,7 +231,7 @@ static FontResult GenerateGlyphOutlineTTF(TTFFont* font, uint32_t glyph_index, f
     ctx.m_Commands.SetSize(0);
     FontOutlinePoint current = {};
     FontOutlinePoint start = {};
-    const float tolerance = 1.0f / (4096.0f * FontImplGetScaleFromSize(font->m_Font, 1));
+    const float tolerance = 1.0f / (4096.0f * FontImplGetScaleFromSize(face, 1));
 
     for (uint32_t i = 0; i < outline.m_CommandCount; ++i)
     {
@@ -365,7 +314,7 @@ static bool GetOutlineBox(void* data, uint32_t glyph, int32_t* x0, int32_t* y0, 
 
 FontResult FontGetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOptions* options, const FontSDFParams* image_params, FontGlyph* glyph)
 {
-    TTFFont* font = ToFont(hfont);
+    FontImpl* face = GetFace(hfont);
 
     memset(glyph, 0, sizeof(*glyph));
     glyph->m_GlyphIndex = glyph_index;
@@ -379,15 +328,15 @@ FontResult FontGetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOpt
     // A glyf header provides bounds without decoding or traversing an outline.
     // CFF has no stored per-glyph box, so reuse the outline that image
     // generation already needs instead of interpreting its CharString twice.
-    bool bounds_from_outline = options->m_GenerateImage && !font->m_HasGlyfOutlines;
-    FontImplGetGlyphHMetrics(font->m_Font, glyph_index, &advx, &lsb);
+    bool bounds_from_outline = options->m_GenerateImage && !((TTFFont*)hfont)->m_HasGlyfOutlines;
+    FontImplGetGlyphHMetrics(face, glyph_index, &advx, &lsb);
     // Metrics-only requests also serve legacy layout. Drawing a PaintGlyph or
     // rasterizing an outline must ignore the glyph's independent COLR bounds.
     bool color_bounds = !options->m_GenerateOutline && !options->m_GenerateImage &&
-                        FontColrGetGlyphBox(FontImplGetColr(font->m_Font), glyph_index, GetOutlineBox, font->m_Font, &x0, &y0, &x1, &y1);
+                        FontColrGetGlyphBox(FontImplGetColr(face), glyph_index, GetOutlineBox, face, &x0, &y0, &x1, &y1);
     if (!bounds_from_outline && !color_bounds)
     {
-        FontImplGetGlyphBox(font->m_Font, glyph_index, &x0, &y0, &x1, &y1);
+        FontImplGetGlyphBox(face, glyph_index, &x0, &y0, &x1, &y1);
     }
 
     float scale = options->m_Scale;
@@ -403,7 +352,7 @@ FontResult FontGetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOpt
     if (options->m_GenerateImage)
     {
         FontOutline outline = {};
-        FontResult outline_result = GetGlyphOutlineTTF(hfont, glyph_index, &outline);
+        FontResult outline_result = GetGlyphOutlineTTF(face, glyph_index, &outline);
         if (outline_result != FONT_RESULT_OK)
         {
             return outline_result;
@@ -487,7 +436,7 @@ FontResult FontGetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOpt
 
     if (options->m_GenerateOutline)
     {
-        FontResult outline_result = GenerateGlyphOutlineTTF(font, glyph_index, scale, glyph);
+        FontResult outline_result = GenerateGlyphOutlineTTF(face, glyph_index, scale, glyph);
         if (outline_result != FONT_RESULT_OK)
         {
             if (glyph->m_Bitmap.m_Data)
@@ -501,69 +450,17 @@ FontResult FontGetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOpt
     return FONT_RESULT_OK;
 }
 
-static FontResult GetGlyphTTF(HFont hfont, uint32_t glyph_index, const FontGlyphOptions* options, FontGlyph* glyph)
-{
-    return FontGetGlyphTTF(hfont, glyph_index, options, 0, glyph);
-}
-
-HFont FontCreateTTF(const char* path, const void* buffer, uint32_t buffer_size, bool allocate)
-{
-    TTFFont* font = new TTFFont;
-    memset(font, 0, sizeof(*font));
-
-    font->m_Base.m_DestroyFont = FontDestroyTTF;
-    font->m_Base.m_GetResourceSize = GetResourceSizeTTF;
-    font->m_Base.m_GetScaleFromSize = GetScaleFromSizeTTF;
-    font->m_Base.m_GetAscent = GetAscentTTF;
-    font->m_Base.m_GetDescent = GetDescentTTF;
-    font->m_Base.m_GetLineGap = GetLineGapTTF;
-    font->m_Base.m_GetGlyphIndex = GetGlyphIndexTTF;
-    font->m_Base.m_GetGlyph = GetGlyphTTF;
-    font->m_Base.m_FreeGlyph = FreeGlyphTTF;
-
-    if (allocate)
-    {
-        font->m_DataSize = buffer_size;
-        font->m_Data     = (const void*)malloc(buffer_size);
-        memcpy((void*)font->m_Data, buffer, buffer_size);
-        font->m_Allocated = 1;
-    }
-    else
-    {
-        font->m_Data    = buffer;
-        font->m_DataSize = buffer_size;
-    }
-
-    font->m_Font = FontImplCreate(font->m_Data, font->m_DataSize, 0);
-    if (!font->m_Font)
-    {
-        dmLogError("Failed to load font from '%s'", path);
-        FontDestroyTTF((HFont)font);
-        return 0;
-    }
-
-    font->m_HasGlyfOutlines = FontImplGetOutlineType(font->m_Font) == FONT_OUTLINE_TYPE_GLYF;
-    bool has_vertical_metrics = FontImplGetVerticalMetrics(font->m_Font, &font->m_Ascent, &font->m_Descent, &font->m_LineGap);
-    if (!has_vertical_metrics)
-    {
-        dmLogError("Failed to load font metrics from '%s'", path);
-        FontDestroyTTF((HFont)font);
-        return 0;
-    }
-
-    return (HFont)font;
-}
-
 bool FontGetGlyphBoxTTF(HFont hfont, uint32_t glyph_index, int32_t* x0, int32_t* y0, int32_t* x1, int32_t* y1)
 {
-    return FontImplGetGlyphBox(ToFont(hfont)->m_Font, glyph_index, x0, y0, x1, y1);
+    return FontImplGetGlyphBox(GetFace(hfont), glyph_index, x0, y0, x1, y1);
 }
 
 #if defined(FONT_USE_HARFBUZZ)
 hb_font_t* FontGetHarfbuzzFontFromTTF(HFont hfont)
 {
-    return FontHarfbuzzGetFont(ToFont(hfont)->m_Font);
+    return FontHarfbuzzGetFont(GetFace(hfont));
 }
+
 #endif
 
 FontResult FontGetGlyphSDFMetricsTTF(HFont hfont, uint32_t glyph_index, float scale, float padding, FontGlyph* glyph)
@@ -573,12 +470,12 @@ FontResult FontGetGlyphSDFMetricsTTF(HFont hfont, uint32_t glyph_index, float sc
         return FONT_RESULT_ERROR;
     }
 
-    TTFFont* font = ToFont(hfont);
+    FontImpl* face = GetFace(hfont);
     memset(glyph, 0, sizeof(*glyph));
 
     int advance = 0;
     int left_bearing = 0;
-    FontImplGetGlyphHMetrics(font->m_Font, glyph_index, &advance, &left_bearing);
+    FontImplGetGlyphHMetrics(face, glyph_index, &advance, &left_bearing);
 
     int x0 = 0;
     int y0 = 0;
@@ -588,7 +485,7 @@ FontResult FontGetGlyphSDFMetricsTTF(HFont hfont, uint32_t glyph_index, float sc
     int font_y0 = 0;
     int font_x1 = 0;
     int font_y1 = 0;
-    if (FontImplGetGlyphBox(font->m_Font, glyph_index, &font_x0, &font_y0, &font_x1, &font_y1))
+    if (FontImplGetGlyphBox(face, glyph_index, &font_x0, &font_y0, &font_x1, &font_y1))
     {
         // Match stbtt_GetGlyphBitmapBoxSubpixel(): convert the font's
         // y-up coordinates to the bitmap's y-down pixel coordinates.
@@ -619,5 +516,5 @@ FontResult FontGetGlyphSDFMetricsTTF(HFont hfont, uint32_t glyph_index, float sc
 
 const FontColr* FontGetColrTTF(HFont font)
 {
-    return FontImplGetColr(ToFont(font)->m_Font);
+    return FontImplGetColr(GetFace(font));
 }

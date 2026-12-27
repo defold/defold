@@ -45,6 +45,31 @@ static uint8_t* FindFontTable(uint8_t* data, const char* tag)
     return 0;
 }
 
+// Both backends must leave borrowed data with the caller and keep copied
+// color tables usable after the caller overwrites the original buffer.
+TEST(FontVector, LoadFromMemoryPreservesFontDataOwnership)
+{
+    const char* filename = "src/test/data/color-test.ttf";
+    uint32_t size;
+    uint8_t* data = dmTestUtil::ReadHostFile(filename, &size);
+    ASSERT_NE((uint8_t*)0, data);
+
+    HFont borrowed = FontLoadFromMemory(filename, data, size, false);
+    ASSERT_NE((HFont)0, borrowed);
+    uint32_t glyph = FontGetGlyphIndex(borrowed, 'A');
+    ASSERT_NE(0u, glyph);
+    FontDestroy(borrowed);
+
+    HFont copied = FontLoadFromMemory(filename, data, size, true);
+    ASSERT_NE((HFont)0, copied);
+    memset(data, 0, size);
+    ASSERT_EQ(size, FontGetResourceSize(copied));
+    ASSERT_EQ(glyph, FontGetGlyphIndex(copied, 'A'));
+    ASSERT_TRUE(FontVectorPaintHasGlyph(copied, glyph));
+    FontDestroy(copied);
+    dmMemory::AlignedFree(data);
+}
+
 // Both layout libraries must measure paint outlines when the base glyph is
 // empty, for COLRv0 as well as COLRv1 without its optional ClipList.
 TEST(FontVector, ColorBoundsWithoutBaseOutline)

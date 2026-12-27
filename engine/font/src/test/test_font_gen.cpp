@@ -274,6 +274,14 @@ TEST(FontGen, LoadsTrueTypeColorGlyphs)
     FontDestroy(font);
 }
 
+// A failed face open must reject both copied and borrowed input without freeing the caller's buffer.
+TEST(FontGen, RejectsInvalidTrueTypeData)
+{
+    uint8_t data[4] = {};
+    ASSERT_EQ((HFont)0, FontLoadFromMemory("invalid.ttf", data, sizeof(data), false));
+    ASSERT_EQ((HFont)0, FontLoadFromMemory("invalid.ttf", data, sizeof(data), true));
+}
+
 // Glyph generation skips cached duplicates and transfers each inserted glyph to the caller.
 TEST_P(FontGenTest, GeneratesUniqueUncachedGlyphsAndTransfersOwnership)
 {
