@@ -6802,8 +6802,22 @@ static inline bool IsNativeContextLost()
         return mipmap < 16 && HasTextureStorage(context, tex) && (tex->m_AllocatedMipMapMask & (1u << mipmap));
     }
 
+    // Whether an upload in this format can write into storage created for the format of the texture
+    static bool IsUploadFormatCompatible(const OpenGLContext* context, TextureFormat format, const TextureParams& params)
+    {
+        // Desktop glTexSubImage converts non-integer colors into the existing storage.
+        if (params.m_SubUpdate && !context->m_IsShaderLanguageGles &&
+            IsConvertibleColorFormat(format) && IsConvertibleColorFormat(params.m_Format))
+        {
+            return true;
+        }
+        return format == params.m_Format ||
+               (format == TEXTURE_FORMAT_RGB && params.m_Format == TEXTURE_FORMAT_RGBA) ||
+               (format == TEXTURE_FORMAT_RGBA && params.m_Format == TEXTURE_FORMAT_RGB);
+    }
+
     // Games upload texture arrays page by page (see resource.set_texture), so after a context loss the first whole
-    // page of a level allocates the level again, with the size it had
+    // page of a level allocates the level again, with the size and format it had
     static bool IsPageOfLostLevel(OpenGLContext* context, const OpenGLTexture* tex, const TextureParams& params)
     {
         if (GetOpenGLTextureType(tex->m_Base.m_Type) != GL_TEXTURE_2D_ARRAY || params.m_MipMap >= 16 || IsLevelAllocated(context, tex, params.m_MipMap))
@@ -6812,7 +6826,7 @@ static inline bool IsNativeContextLost()
         }
         // The size of a level that never was allocated is zero
         const OpenGLTexture::LevelSize& size = tex->m_AllocatedLevelSizes[params.m_MipMap];
-        return size.m_Extent != 0 && params.m_Format == tex->m_Base.m_Format && params.m_DataSize != 0 &&
+        return size.m_Extent != 0 && IsUploadFormatCompatible(context, tex->m_Base.m_Format, params) && params.m_DataSize != 0 &&
                params.m_X == 0 && params.m_Y == 0 && params.m_Width == size.m_Width && params.m_Height == size.m_Height &&
                params.m_LayerCount == 1 && params.m_Slice < size.m_Extent;
     }
@@ -6859,20 +6873,13 @@ static inline bool IsNativeContextLost()
         }
 
         // GL defines each mip separately, but sampling requires a single internal format.
+        // A lost level is allocated again with the format of the texture.
         TextureFormat format = params.m_Format;
-        if (texture->m_AllocatedMipMapMask && HasTextureStorage(context, texture) && (params.m_SubUpdate || params.m_MipMap))
+        if ((texture->m_AllocatedMipMapMask && HasTextureStorage(context, texture) && (params.m_SubUpdate || params.m_MipMap)) ||
+            (params.m_SubUpdate && IsPageOfLostLevel(context, texture, params)))
         {
             format = texture->m_Base.m_Format;
-            // Desktop glTexSubImage converts non-integer colors into the existing storage.
-            if (params.m_SubUpdate && !context->m_IsShaderLanguageGles &&
-                IsConvertibleColorFormat(format) && IsConvertibleColorFormat(params.m_Format))
-            {
-                return GetTextureStorageFormat(texture, format);
-            }
-
-            if (format != params.m_Format &&
-                !(format == TEXTURE_FORMAT_RGB && params.m_Format == TEXTURE_FORMAT_RGBA) &&
-                !(format == TEXTURE_FORMAT_RGBA && params.m_Format == TEXTURE_FORMAT_RGB))
+            if (!IsUploadFormatCompatible(context, format, params))
             {
                 return TEXTURE_FORMAT_COUNT;
             }
@@ -7006,9 +7013,15 @@ static inline bool IsNativeContextLost()
 
         GetOpenGLSetTextureParams(context, params.m_Format, gl_internal_format, gl_format, gl_type);
 
-        if ((!params.m_SubUpdate || allocate_lost_level) && storage != params.m_Format)
+        if (!params.m_SubUpdate && storage != params.m_Format)
         {
             gl_internal_format = storage == TEXTURE_FORMAT_RGBA ? GL_RGBA : GL_RGB;
+        }
+        else if (allocate_lost_level && storage != params.m_Format)
+        {
+            GLenum storage_format;
+            GLenum storage_type;
+            GetOpenGLSetTextureParams(context, storage, gl_internal_format, storage_format, storage_type);
         }
 
         tex->m_Params = upload;
