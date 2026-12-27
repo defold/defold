@@ -735,23 +735,23 @@ namespace dmVMath
 
         inline Float4 LeftAdjugateProduct(Float4 a, Float4 b)
         {
-            Float4 positive = dmSimd::SimdMul(Shuffle(a, 3, 3, 0, 0), b);
-            Float4 negative = dmSimd::SimdMul(Shuffle(a, 1, 1, 2, 2), Shuffle(b, 2, 3, 0, 1));
+            Float4 positive = dmSimd::SimdMul(Shuffle<3, 3, 0, 0>(a), b);
+            Float4 negative = dmSimd::SimdMul(Shuffle<1, 1, 2, 2>(a), Shuffle<2, 3, 0, 1>(b));
             return dmSimd::SimdSub(positive, negative);
         }
 
         inline Float4 RightAdjugateProduct(Float4 a, Float4 b)
         {
-            Float4 positive = dmSimd::SimdMul(a, Shuffle(b, 3, 0, 3, 0));
-            Float4 negative = dmSimd::SimdMul(Shuffle(a, 1, 0, 3, 2), Shuffle(b, 2, 1, 2, 1));
+            Float4 positive = dmSimd::SimdMul(a, Shuffle<3, 0, 3, 0>(b));
+            Float4 negative = dmSimd::SimdMul(Shuffle<1, 0, 3, 2>(a), Shuffle<2, 1, 2, 1>(b));
             return dmSimd::SimdSub(positive, negative);
         }
 
         inline Float4 BlockProduct(Float4 a, Float4 b)
         {
             // Round both products before adding, including on FMA-capable CPUs.
-            Float4 left = dmSimd::SimdMul(Shuffle(a, 0, 0, 2, 2), Shuffle(b, 0, 1, 0, 1));
-            Float4 right = dmSimd::SimdMul(Shuffle(a, 1, 1, 3, 3), Shuffle(b, 2, 3, 2, 3));
+            Float4 left = dmSimd::SimdMul(Shuffle<0, 0, 2, 2>(a), Shuffle<0, 1, 0, 1>(b));
+            Float4 right = dmSimd::SimdMul(Shuffle<1, 1, 3, 3>(a), Shuffle<2, 3, 2, 3>(b));
             return dmSimd::SimdAdd(left, right);
         }
 
@@ -759,20 +759,20 @@ namespace dmVMath
         {
             Float4 c0 = dmSimd::SimdLoad(&m[0]), c1 = dmSimd::SimdLoad(&m[1]);
             Float4 c2 = dmSimd::SimdLoad(&m[2]), c3 = dmSimd::SimdLoad(&m[3]);
-            blocks->m_A = Shuffle(c0, c1, 0, 1, 4, 5);
-            blocks->m_B = Shuffle(c0, c1, 2, 3, 6, 7);
-            blocks->m_C = Shuffle(c2, c3, 0, 1, 4, 5);
-            blocks->m_D = Shuffle(c2, c3, 2, 3, 6, 7);
-            Float4 ab = dmSimd::SimdMul(c0, Shuffle(c1, 1, 0, 3, 2));
-            Float4 cd = dmSimd::SimdMul(c2, Shuffle(c3, 1, 0, 3, 2));
-            blocks->m_Minors = dmSimd::SimdSub(Shuffle(ab, cd, 0, 2, 4, 6), Shuffle(ab, cd, 1, 3, 5, 7));
+            blocks->m_A = Shuffle<0, 1, 0, 1>(c0, c1);
+            blocks->m_B = Shuffle<2, 3, 2, 3>(c0, c1);
+            blocks->m_C = Shuffle<0, 1, 0, 1>(c2, c3);
+            blocks->m_D = Shuffle<2, 3, 2, 3>(c2, c3);
+            Float4 ab = dmSimd::SimdMul(c0, Shuffle<1, 0, 3, 2>(c1));
+            Float4 cd = dmSimd::SimdMul(c2, Shuffle<1, 0, 3, 2>(c3));
+            blocks->m_Minors = dmSimd::SimdSub(Shuffle<0, 2, 0, 2>(ab, cd), Shuffle<1, 3, 1, 3>(ab, cd));
             blocks->m_P = LeftAdjugateProduct(blocks->m_A, blocks->m_B);
             blocks->m_Q = LeftAdjugateProduct(blocks->m_D, blocks->m_C);
 
             // det(M) = det(A) det(D) + det(B) det(C) - tr(PQ).
             // Sum the trace in the same order on every backend.
-            Float4 pairs = dmSimd::SimdMul(blocks->m_Minors, Shuffle(blocks->m_Minors, 3, 2, 1, 0));
-            Float4 terms = dmSimd::SimdMul(blocks->m_P, Shuffle(blocks->m_Q, 0, 2, 1, 3));
+            Float4 pairs = dmSimd::SimdMul(blocks->m_Minors, Shuffle<3, 2, 1, 0>(blocks->m_Minors));
+            Float4 terms = dmSimd::SimdMul(blocks->m_P, Shuffle<0, 2, 1, 3>(blocks->m_Q));
             float trace = (dmSimd::SimdLane(terms, 0) + dmSimd::SimdLane(terms, 1)) +
                           (dmSimd::SimdLane(terms, 2) + dmSimd::SimdLane(terms, 3));
             return (dmSimd::SimdLane(pairs, 0) + dmSimd::SimdLane(pairs, 1)) - trace;
@@ -801,10 +801,10 @@ namespace dmVMath
         using namespace detail;
         Matrix4Blocks b;
         float det = BlockDeterminant(m, &b);
-        Float4 x = dmSimd::SimdSub(dmSimd::SimdMul(b.m_A, Shuffle(b.m_Minors, 3, 3, 3, 3)), BlockProduct(b.m_B, b.m_Q));
-        Float4 y = dmSimd::SimdSub(dmSimd::SimdMul(b.m_C, Shuffle(b.m_Minors, 1, 1, 1, 1)), RightAdjugateProduct(b.m_D, b.m_P));
-        Float4 z = dmSimd::SimdSub(dmSimd::SimdMul(b.m_B, Shuffle(b.m_Minors, 2, 2, 2, 2)), RightAdjugateProduct(b.m_A, b.m_Q));
-        Float4 w = dmSimd::SimdSub(dmSimd::SimdMul(b.m_D, Shuffle(b.m_Minors, 0, 0, 0, 0)), BlockProduct(b.m_C, b.m_P));
+        Float4 x = dmSimd::SimdSub(dmSimd::SimdMul(b.m_A, Shuffle<3, 3, 3, 3>(b.m_Minors)), BlockProduct(b.m_B, b.m_Q));
+        Float4 y = dmSimd::SimdSub(dmSimd::SimdMul(b.m_C, Shuffle<1, 1, 1, 1>(b.m_Minors)), RightAdjugateProduct(b.m_D, b.m_P));
+        Float4 z = dmSimd::SimdSub(dmSimd::SimdMul(b.m_B, Shuffle<2, 2, 2, 2>(b.m_Minors)), RightAdjugateProduct(b.m_A, b.m_Q));
+        Float4 w = dmSimd::SimdSub(dmSimd::SimdMul(b.m_D, Shuffle<0, 0, 0, 0>(b.m_Minors)), BlockProduct(b.m_C, b.m_P));
 
         // Form the four adjugates by negating the off-diagonal entries while
         // scaling and swapping the diagonals when assembling the output columns.
@@ -813,10 +813,10 @@ namespace dmVMath
         y = dmSimd::SimdMul(y, scale);
         z = dmSimd::SimdMul(z, scale);
         w = dmSimd::SimdMul(w, scale);
-        return Matrix4(ToVector4(Shuffle(x, y, 3, 1, 7, 5)),
-                       ToVector4(Shuffle(x, y, 2, 0, 6, 4)),
-                       ToVector4(Shuffle(z, w, 3, 1, 7, 5)),
-                       ToVector4(Shuffle(z, w, 2, 0, 6, 4)));
+        return Matrix4(ToVector4(Shuffle<3, 1, 3, 1>(x, y)),
+                       ToVector4(Shuffle<2, 0, 2, 0>(x, y)),
+                       ToVector4(Shuffle<3, 1, 3, 1>(z, w)),
+                       ToVector4(Shuffle<2, 0, 2, 0>(z, w)));
     }
 
     /*# Invert an affine matrix, including non-uniform scale and shear.

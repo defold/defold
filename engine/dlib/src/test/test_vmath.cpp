@@ -155,6 +155,12 @@ TEST(dmVMath, HomogeneousCoordinates)
     ASSERT_EQ(0.0f, DivPerElem(v, v)[3]);
     ASSERT_EQ(49.0f, DistSqr(p, Point3(0)));
 
+    Vector3 axis(-1, 4, -2);
+    axis[3] = NAN;
+    Vector3 normal = Cross(v, axis);
+    ASSERT_EQ(0.0f, LengthSqr(normal - Vector3(-30, -2, 11)));
+    ASSERT_EQ(0.0f, normal[3]);
+
     Matrix4 m = Matrix4::translation(Vector3(10, 20, 30));
     ASSERT_EQ(0.0f, LengthSqr(m * v - Vector4(2, 3, 6, 0)));
     ASSERT_EQ(0.0f, LengthSqr(m * p - Vector4(12, 23, 36, 1)));
@@ -357,6 +363,9 @@ TEST(dmVMath, ProjectionBounds)
 // General inversion must handle perspective terms, while the affine path must retain shear and scale.
 TEST(dmVMath, MatrixInverses)
 {
+    // Nonzero entries in all four blocks exercise both inputs to each shuffle.
+    Matrix4 dense(Vector4(1, 2, -3, 4), Vector4(2, -1, 3, 1), Vector4(4, 3, 2, -2), Vector4(-3, 1, 1, 2));
+    ASSERT_EQ(-358.0f, Determinant(dense));
     Matrix4 affine(Vector4(2, 0, 0, 0), Vector4(1, -3, 0, 0), Vector4(4, 5, 2, 0), Vector4(7, 8, 9, 1));
     ASSERT_EQ(-12.0f, Determinant(affine));
     Matrix3 linear = affine.getUpper3x3();
@@ -367,7 +376,7 @@ TEST(dmVMath, MatrixInverses)
     ASSERT_NEAR(0.0f, Length(view * Point3(2, -1, 3) - Vector4::wAxis()), epsilon);
     Matrix4 m = Matrix4::frustum(-1, 2, -3, 4, 1, 10) * view;
     Matrix4 inverse = Inverse(m);
-    Matrix4 products[] = { m * inverse, inverse * m, affine * AffineInverse(affine), view * OrthoInverse(view) };
+    Matrix4 products[] = { m * inverse, inverse * m, dense * Inverse(dense), affine * AffineInverse(affine), view * OrthoInverse(view) };
     for (uint32_t i = 0; i < sizeof(products) / sizeof(products[0]); ++i)
     {
         for (int col = 0; col < 4; ++col)

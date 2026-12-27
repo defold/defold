@@ -497,6 +497,28 @@ static inline dsimd_float4_t SimdSplat(float value)
 }
 
 #ifdef __cplusplus
+namespace detail
+{
+    // Fixed shuffles take two lanes from each register, numbered 0..3 within each.
+    // MSVC needs the indices at compile time to keep the shuffle in registers.
+    template <int X, int Y, int Z, int W>
+    static inline dsimd_float4_t Shuffle(dsimd_float4_t a, dsimd_float4_t b)
+    {
+#if !DM_SIMD_FORCE_SCALAR && !defined(__EMSCRIPTEN__) && defined(DM_SIMD_SSE2)
+        return _mm_shuffle_ps(a, b, _MM_SHUFFLE(W, Z, Y, X));
+#else
+        return SimdShuffle2(a, b, X, Y, Z + 4, W + 4);
+#endif
+    }
+
+    template <int X, int Y, int Z, int W>
+    static inline dsimd_float4_t Shuffle(dsimd_float4_t v)
+    {
+        return Shuffle<X, Y, Z, W>(v, v);
+    }
+
+}
+
 } // namespace dmSimd
 #endif
 

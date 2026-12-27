@@ -512,24 +512,16 @@ namespace dmVMath
     {
         typedef dmSimd::dsimd_float4_t Float4;
 
-        inline Float4 Shuffle(Float4 v, int x, int y, int z, int w)
-        {
-            return dmSimd::SimdShuffle(v, x, y, z, w);
-        }
-
-        inline Float4 Shuffle(Float4 a, Float4 b, int x, int y, int z, int w)
-        {
-            return dmSimd::SimdShuffle2(a, b, x, y, z, w);
-        }
+        using dmSimd::detail::Shuffle;
 
         inline Float4 YZX(Float4 v)
         {
-            return Shuffle(v, 1, 2, 0, 3);
+            return Shuffle<1, 2, 0, 3>(v);
         }
 
         inline Float4 ZXY(Float4 v)
         {
-            return Shuffle(v, 2, 0, 1, 3);
+            return Shuffle<2, 0, 1, 3>(v);
         }
 
         inline Float4 Cross3(Float4 u, Float4 v)
@@ -540,7 +532,10 @@ namespace dmVMath
 
         inline Vector3 ToVector3(dmSimd::dsimd_float4_t v)
         {
-            return Vector3(dmSimd::SimdLane(v, 0), dmSimd::SimdLane(v, 1), dmSimd::SimdLane(v, 2));
+            Vector3 result;
+            dmSimd::SimdStore(&result[0], v);
+            result[3] = 0.0f;
+            return result;
         }
 
         inline Point3 ToPoint3(dmSimd::dsimd_float4_t v)
