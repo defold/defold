@@ -15,18 +15,25 @@ local TEX_SIZE = 64
 local GLYPH_POOL = "QWJKXZqwjkxz%&@?!<>{}[]^~|0123456789"
     .. "\192\193\194\196\197\198\199\200\201\209\214\216\220\223\224\228\229\230\231\233\241\246\248\252"
 
-local function rgb_buffer(w, h, fn)
-    local buf = buffer.create(w * h, { { name = hash("rgb"), type = buffer.VALUE_TYPE_UINT8, count = 3 } })
-    local s = buffer.get_stream(buf, hash("rgb"))
+local function pixel_buffer(w, h, fn, stream, count)
+    local buf = buffer.create(w * h, { { name = hash(stream), type = buffer.VALUE_TYPE_UINT8, count = count } })
+    local s = buffer.get_stream(buf, hash(stream))
     local i = 1
     for y = 0, h - 1 do
         for x = 0, w - 1 do
             local r, g, b = fn(x, y)
             s[i], s[i + 1], s[i + 2] = r, g, b
-            i = i + 3
+            if count == 4 then
+                s[i + 3] = 255
+            end
+            i = i + count
         end
     end
     return buf
+end
+
+local function rgb_buffer(w, h, fn)
+    return pixel_buffer(w, h, fn, "rgb", 3)
 end
 
 local function pattern_a(x, y)
@@ -64,12 +71,16 @@ local function mip1_params(params)
 end
 
 local ARRAY_PAGES = 2
--- WebGL 1 has no texture arrays
+-- WebGL 1 has no texture arrays, and the engine's emulation there keeps only the first page (#14066)
 local HAS_TEXTURE_ARRAYS = sys.get_config_int("graphics.webgl_version_hint", 2) ~= 1
 
+-- An RGBA array that is re-uploaded with RGB pages, the last page first: the first page after a restore
+-- allocates the array again as RGBA. Guards against arrays that only come back if a page in the format of
+-- the array is uploaded first.
 local function array_params(page)
     local params = texture_params()
     params.type = graphics.TEXTURE_TYPE_2D_ARRAY
+    params.format = not page and graphics.TEXTURE_FORMAT_RGBA or graphics.TEXTURE_FORMAT_RGB
     params.page = page
     params.page_count = not page and ARRAY_PAGES or nil
     return params
@@ -77,12 +88,12 @@ end
 
 -- The pages of the array one below the other
 local function array_buffer()
-    return rgb_buffer(TEX_SIZE, TEX_SIZE * ARRAY_PAGES, function(x, y)
+    return pixel_buffer(TEX_SIZE, TEX_SIZE * ARRAY_PAGES, function(x, y)
         if y < TEX_SIZE then
             return pattern_a(x, y)
         end
         return pattern_b(x, y - TEX_SIZE)
-    end)
+    end, "rgba", 4)
 end
 
 local function hex_buffer()
@@ -143,10 +154,10 @@ local function reupload_runtime_texture(self, generation)
         resource.set_texture(RT_A, texture_params(), self.tex_a_buffer)
         resource.set_texture(RT_A, mip1_params(texture_params()), self.mip1_buffer)
         if HAS_TEXTURE_ARRAYS then
-            resource.set_texture(RT_ARRAY, array_params(0), self.tex_a_buffer)
-            resource.set_texture(RT_ARRAY, array_params(1), self.tex_b_buffer)
-            resource.set_texture(RT_ARRAY, mip1_params(array_params(0)), self.mip1_buffer)
             resource.set_texture(RT_ARRAY, mip1_params(array_params(1)), self.mip1_buffer)
+            resource.set_texture(RT_ARRAY, array_params(1), self.tex_b_buffer)
+            resource.set_texture(RT_ARRAY, array_params(0), self.tex_a_buffer)
+            resource.set_texture(RT_ARRAY, mip1_params(array_params(0)), self.mip1_buffer)
         end
     end)
     if ok then
