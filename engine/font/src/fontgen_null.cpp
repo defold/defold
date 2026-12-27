@@ -13,7 +13,6 @@
 // specific language governing permissions and limitations under the License.
 
 #include "fontgen.h"
-#include "font_ttf.h"
 
 #include <dmsdk/gamesys/resources/res_ttf.h>
 
@@ -69,11 +68,6 @@ bool FontGenStartGlyphs(FontGenJobData*, TextGlyph*, uint32_t)
 bool FontGenUpdateGlyphs(FontGenJobData*, uint64_t)
 {
     return true;
-}
-
-HFont FontLoadFromMemoryTTF(const char*, const void*, uint32_t, bool)
-{
-    return 0;
 }
 
 namespace dmGameSystem

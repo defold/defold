@@ -14,8 +14,10 @@
 
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
+#include <dlib/testutil.h>
+#include <dmsdk/font/font.h>
 
-#include "../font.h"
+#include "../font_vector_paint.hpp"
 #include "../fontgen.h"
 
 extern "C" void ResourceTypeTTF();
@@ -31,15 +33,16 @@ TEST(FontGenNull, IsUnsupportedAndCannotCreateJobs)
     ASSERT_FALSE(FontGenStartGlyphs(0, 0, 0));
 }
 
-// The null font implementation cannot load TTF data through the full parser.
-TEST(FontGenNull, TTFLoadingDoesNotUseTheRealParser)
+// Link the null resource type with the TTF color glyph code to catch duplicate definitions of FontLoadFromMemoryTTF.
+TEST(FontGenNull, LinksWithTrueTypeColorGlyphs)
 {
-    // Force the null archive member into the link, as the engine does through
-    // its exported resource-type symbol, before FontLoadFromMemory is resolved.
     ResourceTypeTTF();
 
-    uint8_t data[4] = {};
-    ASSERT_EQ((HFont)0, FontLoadFromMemory("test.ttf", data, sizeof(data), false));
+    char  path[512];
+    HFont font = FontLoadFromPath(dmTestUtil::MakeHostPath(path, sizeof(path), "src/test/data/color-test.ttf"));
+    ASSERT_NE((HFont)0, font);
+    ASSERT_TRUE(FontVectorPaintHasGlyph(font, FontGetGlyphIndex(font, 'A')));
+    FontDestroy(font);
 }
 
 int main(int argc, char** argv)

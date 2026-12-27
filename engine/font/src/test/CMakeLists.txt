@@ -428,7 +428,10 @@ defold_target_link_libraries(test_font_gen_null "${TARGET_PLATFORM}"
   font_gen_null
   font)
 defold_target_link_socket(test_font_gen_null "${TARGET_PLATFORM}" PRIVATE)
-defold_register_test_target(test_font_gen_null ON "${FONT_ROOT}")
+defold_register_test_target(test_font_gen_null ON "${FONT_ROOT}"
+  RUN_GROUP font
+  STAGE_FILES
+    "src/test/data/color-test.ttf" "src/test/data/color-test.ttf")
 
 defold_add_executable(test_font_vector "${FONT_TEST_ROOT}/test_font_vector.cpp")
 font_configure_test(test_font_vector font)
