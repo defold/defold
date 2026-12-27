@@ -205,6 +205,8 @@ The engine service publishes the shared HTTP server in `AppInitialize`. Extensio
 initialization order is unspecified within each phase. Platform, Recording and
 Screenshot look up `WEBSERVER_CONTEXT_NAME` in `Initialize`, after all
 `AppInitialize` callbacks have run. The listener stays open across reboots.
+When the server is available, the platform service must register `/window`
+for startup to succeed. A conflicting handler causes initialization to fail.
 
 ### Window metrics and resizing
 

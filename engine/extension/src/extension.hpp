@@ -47,10 +47,9 @@ namespace dmExtension
     Result AppInitialize(AppParams* params);
 
     /**
-     * Initialize all extends level
-     * Called after AppInitialize has been called for all extensions
+     * Initialize extensions after all AppInitialize callbacks have completed.
      * @param params parameters
-     * @return RESULT_OK on success
+     * @return RESULT_INIT_FATAL_ERROR if an extension aborts startup, otherwise RESULT_OK
      */
     Result Initialize(Params* params);
 

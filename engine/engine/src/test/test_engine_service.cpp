@@ -993,6 +993,32 @@ TEST_F(EngineServiceRuntimeTest, HeadlessWindow)
     ASSERT_EQ(0U, m_Engine->m_Stats.m_FrameCount);
 }
 
+// An existing /window owner must prevent startup and retain its route through failed-engine cleanup.
+TEST_F(EngineServiceRuntimeTest, WindowRouteConflict)
+{
+    dmWebServer::HServer server = dmEngineService::GetWebServer(m_Service);
+    dmWebServer::HandlerParams params;
+    params.m_Handler = ExtensionHandler;
+    params.m_Userdata = (void*)"original";
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::AddHandler(server, "/window", &params));
+
+    EXPECT_FALSE(InitProject());
+    EXPECT_EQ((dmPlatformService::HService)0, PlatformService());
+    ExpectState(false, 0);
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    ExpectDetachedState();
+    Fetch("GET", "/window");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("original", m_Body.Begin());
+
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::RemoveHandler(server, "/window"));
+    CreateEngineWithService();
+    ASSERT_TRUE(InitProject());
+    ASSERT_NE((dmPlatformService::HService)0, PlatformService());
+    ExpectState(true, 0);
+}
+
 // Failed initialization still runs extension cleanup, unregistering routes from the borrowed server.
 TEST_F(EngineServiceRuntimeTest, WindowExtensionInitializationFailure)
 {

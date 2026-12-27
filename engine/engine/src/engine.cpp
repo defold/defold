@@ -1583,7 +1583,10 @@ namespace dmEngine
         dmScript::Initialize(engine->m_ScriptContext);
         PopulateContextRegistry(engine);
         extension_params.SetLuaContext(engine->m_ScriptContext);
-        dmExtension::Initialize(extension_params);
+        if (dmExtension::Initialize(extension_params) != dmExtension::RESULT_OK)
+        {
+            return false;
+        }
 
         module_script_contexts.SetCapacity(1);
         module_script_contexts.Push(engine->m_ScriptContext);

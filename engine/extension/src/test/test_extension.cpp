@@ -248,6 +248,7 @@ enum TypeTestMode
     TYPE_TEST_REGISTER_FAIL,
     TYPE_TEST_APP_FAIL,
     TYPE_TEST_INITIALIZE_FAIL,
+    TYPE_TEST_INITIALIZE_FATAL,
     TYPE_TEST_KEEP_REGISTERED,
 };
 
@@ -282,6 +283,12 @@ static dmExtension::Result TypeInitialize(dmExtension::Params* params)
     {
         return dmExtension::RESULT_INIT_ERROR;
     }
+
+    if (g_TypeTest.m_Mode == TYPE_TEST_INITIALIZE_FATAL)
+    {
+        return dmExtension::RESULT_INIT_FATAL_ERROR;
+    }
+
     g_TypeTest.m_EngineLive = true;
     return dmExtension::RESULT_OK;
 }
@@ -541,10 +548,14 @@ static dmExtension::Result RunTypeLifecycle(ExtensionAppExitCode exit_code = EXT
     {
         dmExtension::PreRender(&params);
         dmExtension::Update(&params, 0.25f, 0.25f);
-        dmExtension::Initialize(&params);
-        dmExtension::Update(&params, 0.75f, 0.5f);
-        dmExtension::PreRender(&params);
-        dmExtension::PostRender(&params);
+        result = dmExtension::Initialize(&params);
+        if (result == dmExtension::RESULT_OK)
+        {
+            dmExtension::Update(&params, 0.75f, 0.5f);
+            dmExtension::PreRender(&params);
+            dmExtension::PostRender(&params);
+        }
+
         dmExtension::Finalize(&params);
         dmExtension::Update(&params, 1.5f, 0.75f);
     }
@@ -603,6 +614,23 @@ TEST(dmExtension, TypeRegistrationLifecycle)
     }
     ASSERT_EQ(0, g_TestAppInitCount);
     ASSERT_EQ(0, g_TestContextCount);
+}
+
+// Only a fatal Initialize result aborts startup. Both failure paths must clean up the registration.
+TEST(dmExtension, FatalInitializationFailure)
+{
+    memset(&g_TypeTest, 0, sizeof(g_TypeTest));
+    g_TypeTest.m_OrderValid = true;
+    g_TypeTest.m_Mode = TYPE_TEST_INITIALIZE_FATAL;
+    ASSERT_EQ(dmExtension::RESULT_INIT_FATAL_ERROR, RunTypeLifecycle());
+    g_TypeTest.m_Mode = TYPE_TEST_INITIALIZE_FAIL;
+    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    ASSERT_EQ(2, g_TypeTest.m_Initialize);
+    ASSERT_EQ(0, g_TypeTest.m_Update);
+    ASSERT_EQ(0, g_TypeTest.m_Finalize);
+    ASSERT_EQ(2, g_TypeTest.m_AppFinalize);
+    ASSERT_EQ(2, g_TypeTest.m_Unregister);
+    ASSERT_TRUE(g_TypeTest.m_OrderValid);
 }
 
 // Another extension can fail registration before the retained extension gets a new AppInitialize.

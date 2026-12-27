@@ -41,7 +41,7 @@ namespace dmPlatformService
         if (!service)
         {
             dmLogError("Unable to register the platform service");
-            return dmExtension::RESULT_INIT_ERROR;
+            return dmExtension::RESULT_INIT_FATAL_ERROR;
         }
 
         dmGraphics::HContext graphics = (dmGraphics::HContext)ContextRegistryGet(registry, GRAPHICS_CONTEXT_NAME);

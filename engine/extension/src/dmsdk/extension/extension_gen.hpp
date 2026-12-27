@@ -47,13 +47,15 @@ namespace dmExtension
      * @enum
      * @name Result
      * @language C++
-     * @member  RESULT_OK
-     * @member  RESULT_INIT_ERROR
+     * @member  RESULT_OK The callback succeeded.
+     * @member  RESULT_INIT_ERROR In Initialize, skip this extension's Update and Finalize callbacks and continue startup. In Register or AppInitialize, abort startup.
+     * @member  RESULT_INIT_FATAL_ERROR In Initialize, abort engine startup.
      * @member  RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
      */
     typedef ::ExtensionResult Result;
     static const Result RESULT_OK = ::EXTENSION_RESULT_OK;
     static const Result RESULT_INIT_ERROR = ::EXTENSION_RESULT_INIT_ERROR;
+    static const Result RESULT_INIT_FATAL_ERROR = ::EXTENSION_RESULT_INIT_FATAL_ERROR;
     static const Result RESULT_KEEP_REGISTERED = ::EXTENSION_RESULT_KEEP_REGISTERED;
 
     /*# event id enumeration
@@ -892,8 +894,9 @@ namespace dmExtension
  * @enum
  * @name ExtensionResult
  * @language C
- * @member  EXTENSION_RESULT_OK
- * @member  EXTENSION_RESULT_INIT_ERROR
+ * @member  EXTENSION_RESULT_OK The callback succeeded.
+ * @member  EXTENSION_RESULT_INIT_ERROR In Initialize, skip this extension's Update and Finalize callbacks and continue startup. In Register or AppInitialize, abort startup.
+ * @member  EXTENSION_RESULT_INIT_FATAL_ERROR In Initialize, abort engine startup.
  * @member  EXTENSION_RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
  */
 
@@ -1121,7 +1124,7 @@ namespace dmExtension
  * @name FExtensionInitialize
  * @language C
  * @param params [type:ExtensionParams]
- * @return result [type:ExtensionResult] EXTENSION_RESULT_OK if all went ok
+ * @return result [type:ExtensionResult] EXTENSION_RESULT_OK on success, EXTENSION_RESULT_INIT_ERROR to continue without this extension's updates, or EXTENSION_RESULT_INIT_FATAL_ERROR to abort startup.
  */
 
 /*# 

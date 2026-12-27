@@ -553,6 +553,10 @@ namespace dmExtension
                     ((ExtensionDesc*)ed)->m_Initialized = true;
                 } else {
                     dmLogError("Failed to initialize extension: %s", ed->m_Name);
+                    if (r == EXTENSION_RESULT_INIT_FATAL_ERROR)
+                    {
+                        return r;
+                    }
                 }
             }
             else if (ed->m_Registration == REGISTRATION_ACTIVE && ed->m_AppInitialized)

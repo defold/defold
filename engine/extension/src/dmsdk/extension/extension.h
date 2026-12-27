@@ -47,15 +47,17 @@ extern "C" {
  *
  * @enum
  * @name ExtensionResult
- * @member EXTENSION_RESULT_OK
- * @member EXTENSION_RESULT_INIT_ERROR
+ * @member EXTENSION_RESULT_OK The callback succeeded.
+ * @member EXTENSION_RESULT_INIT_ERROR In Initialize, skip this extension's Update and Finalize callbacks and continue startup. In Register or AppInitialize, abort startup.
+ * @member EXTENSION_RESULT_INIT_FATAL_ERROR In Initialize, abort engine startup.
  * @member EXTENSION_RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
  */
 typedef enum ExtensionResult
 {
-    EXTENSION_RESULT_OK              =  0,
-    EXTENSION_RESULT_INIT_ERROR      = -1,
-    EXTENSION_RESULT_KEEP_REGISTERED =  1,
+    EXTENSION_RESULT_OK               =  0,
+    EXTENSION_RESULT_INIT_ERROR       = -1,
+    EXTENSION_RESULT_INIT_FATAL_ERROR = -2,
+    EXTENSION_RESULT_KEEP_REGISTERED  =  1,
 } ExtensionResult;
 
 
@@ -401,7 +403,7 @@ typedef ExtensionResult (*FExtensionAppFinalize)(ExtensionAppParams*);
  * @typedef
  * @name FExtensionInitialize
  * @param params [type:ExtensionParams]
- * @return result [type:ExtensionResult] EXTENSION_RESULT_OK if all went ok
+ * @return result [type:ExtensionResult] EXTENSION_RESULT_OK on success, EXTENSION_RESULT_INIT_ERROR to continue without this extension's updates, or EXTENSION_RESULT_INIT_FATAL_ERROR to abort startup.
  */
 typedef ExtensionResult (*FExtensionInitialize)(ExtensionParams*);
 
