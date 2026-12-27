@@ -49,11 +49,13 @@ extern "C" {
  * @name ExtensionResult
  * @member EXTENSION_RESULT_OK
  * @member EXTENSION_RESULT_INIT_ERROR
+ * @member EXTENSION_RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
  */
 typedef enum ExtensionResult
 {
-    EXTENSION_RESULT_OK = 0,
-    EXTENSION_RESULT_INIT_ERROR = -1,
+    EXTENSION_RESULT_OK              =  0,
+    EXTENSION_RESULT_INIT_ERROR      = -1,
+    EXTENSION_RESULT_KEEP_REGISTERED =  1,
 } ExtensionResult;
 
 
@@ -381,11 +383,16 @@ void* ExtensionParamsGetContext(ExtensionParams* params, dmhash_t name_hash);
 typedef ExtensionResult (*FExtensionAppInitialize)(ExtensionAppParams*);
 
 /*#
- * Callback when the app is being finalized
+ * Called when the app is being finalized. On EXTENSION_APP_EXIT_CODE_REBOOT,
+ * extensions with register and unregister callbacks can return EXTENSION_RESULT_KEEP_REGISTERED.
+ * The engine retains the callbacks and registration user data, skips the next
+ * register call and runs AppInitialize with the new engine context. Release
+ * references to the old engine, Lua state and context registry before returning.
+ * If the next app never initializes, the session ends with one unregister call.
  * @typedef
  * @name FExtensionAppFinalize
  * @param params [type:ExtensionAppParams]
- * @return result [type:ExtensionResult] EXTENSION_RESULT_OK if all went ok
+ * @return result [type:ExtensionResult] EXTENSION_RESULT_OK or EXTENSION_RESULT_KEEP_REGISTERED on reboot.
  */
 typedef ExtensionResult (*FExtensionAppFinalize)(ExtensionAppParams*);
 
@@ -478,9 +485,9 @@ typedef void (*FExtensionEventCallback)(ExtensionParams* params, dmhash_t event_
 typedef struct ExtensionDesc* HExtension;
 
 /*# configure an extension
- * Called before any AppInitialize on each engine creation. Set the extension's
- * lifecycle callbacks through the ExtensionSet*Fn functions. Callbacks not
- * set are optional. An update-only extension does not need an Initialize callback.
+ * Called before any AppInitialize unless registration was retained on reboot.
+ * Configure lifecycle callbacks through the ExtensionSet*Fn functions.
+ * An update-only extension does not need an Initialize callback.
  * If registration fails, release any partially created state
  * before returning; unregister is called only after successful registration.
  * @typedef
@@ -491,9 +498,10 @@ typedef struct ExtensionDesc* HExtension;
 typedef ExtensionResult (*FExtensionRegister)(HExtension extension);
 
 /*# unregister an extension
- * Called after all AppFinalize callbacks for each successfully registered extension,
- * including when a later initialization callback failed. The handle remains
- * valid for this call. Release registration-owned state here.
+ * Called once after all AppFinalize callbacks for each successful registration,
+ * including when a later initialization callback failed. A retained registration
+ * can outlive several engines and is released at session end if still pending.
+ * The handle remains valid for this call. Release registration-owned state here.
  * @typedef
  * @name FExtensionUnregister
  * @param extension [type:HExtension] borrowed extension configuration handle
@@ -509,7 +517,7 @@ typedef ExtensionResult (*FExtensionUnregister)(HExtension extension);
  * ExtensionGetUserData. Keep it valid through all callbacks, then release
  * it in unregister. If registration fails, release it before returning because
  * unregister is not called. The pointer resets to null before each registration
- * and after unregister, including engine reboot.
+ * and after unregister. It stays valid across reboots that retain registration.
  * @name ExtensionSetUserData
  * @param extension [type:HExtension] borrowed extension configuration handle
  * @param user_data [type:void*] extension-owned pointer, or null
@@ -591,7 +599,7 @@ void ExtensionSetPostRenderFn(HExtension extension, FExtensionCallback fn);
  * Call only from the register callback. One handler receives all generic
  * events; use the callback's event_id to select events. No event-name argument
  * or per-event registration is needed. Passing null clears it.
- * Registration resets on engine reboot; no event is replayed to a late receiver.
+ * A retained callback resumes after AppInitialize. Missed events are never replayed.
  * @name ExtensionSetEventFn
  * @param extension [type:HExtension] extension configuration handle
  * @param fn [type:FExtensionEventCallback] callback, or null
@@ -784,7 +792,8 @@ void ExtensionUnregisteriOSUISceneDelegate(void* delegate);
  * Declare an extension using its identifier and register/unregister
  * callbacks. The identifier is also its exported registration symbol and name.
  * Register configures lifecycle callbacks on the opaque extension handle, before
- * AppInitialize. Unregister runs after AppFinalize. Both repeat on engine reboot.
+ * AppInitialize. Unregister runs after AppFinalize. Both repeat on engine reboot
+ * unless AppFinalize returns EXTENSION_RESULT_KEEP_REGISTERED.
  *
  * The legacy eight-argument form remains supported and emits a compiler
  * deprecation warning: DM_DECLARE_EXTENSION(symbol, name, app_init, app_final,

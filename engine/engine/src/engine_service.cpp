@@ -61,7 +61,6 @@ namespace dmEngineService
 {
     // Keep the listener and outstanding connections across engine reboots.
     static HEngineService g_Service;
-    static bool           g_CloseOnUnregister;
 
     static const char INFO_TEMPLATE[] =
         "{\"version\": \"${ENGINE_VERSION}\", \"platform\": \"${ENGINE_PLATFORM}\", \"sha1\": \"${ENGINE_SHA1}\", \"log_port\": \"${DEFOLD_LOG_PORT}\", \"service_api_version\": 2}";
@@ -1141,8 +1140,11 @@ namespace dmEngineService
 
     static dmExtension::Result AppFinalize(dmExtension::AppParams* params)
     {
-        // Window close and failed startup can both report APP_EXIT_CODE_NONE.
-        g_CloseOnUnregister = dmExtension::AppParamsGetAppExitCode(params) != dmExtension::APP_EXIT_CODE_REBOOT;
+        if (g_Service && dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_REBOOT)
+        {
+            return dmExtension::RESULT_KEEP_REGISTERED;
+        }
+
         return dmExtension::RESULT_OK;
     }
 
@@ -1217,13 +1219,11 @@ namespace dmEngineService
     static dmExtension::Result UnregisterExtension(dmExtension::HExtension)
     {
         // All AppFinalize callbacks have now had a chance to remove their HTTP routes.
-        if (g_CloseOnUnregister && g_Service)
+        if (g_Service)
         {
             Delete(g_Service);
             g_Service = 0;
         }
-
-        g_CloseOnUnregister = false;
 
         return dmExtension::RESULT_OK;
     }

@@ -105,6 +105,12 @@ static ExtensionResult Update(ExtensionParams* params)
     return ExtensionParamsGetFloat(params, EXTENSION_PARAM_DT, &g_TypeCUpdateDT) ? EXTENSION_RESULT_OK : EXTENSION_RESULT_INIT_ERROR;
 }
 
+static ExtensionResult AppFinalize(ExtensionAppParams* params)
+{
+    CheckUserData(ExtensionAppParamsGetUserData(params));
+    return ExtensionAppParamsGetAppExitCode(params) == EXTENSION_APP_EXIT_CODE_REBOOT ? EXTENSION_RESULT_KEEP_REGISTERED : EXTENSION_RESULT_OK;
+}
+
 static ExtensionResult Register(HExtension extension)
 {
     ++g_TypeCRegisterCount;
@@ -120,6 +126,7 @@ static ExtensionResult Register(HExtension extension)
     g_TypeCUserDataValid &= ExtensionGetUserData(extension) == 0;
     ExtensionSetUserData(extension, g_UserData);
     CheckUserData(ExtensionGetUserData(extension));
+    ExtensionSetAppFinalizeFn(extension, AppFinalize);
     ExtensionSetUpdateFn(extension, Update);
     ExtensionSetEventFn(extension, OnEvent);
     return EXTENSION_RESULT_OK;

@@ -45,9 +45,16 @@ struct ExtensionParamsImpl
 extern "C" {
 #endif
 
+enum RegistrationState
+{
+    REGISTRATION_NONE,
+    REGISTRATION_ACTIVE,
+    REGISTRATION_RETAINED,
+};
+
 typedef struct ExtensionDesc
 {
-    const struct ExtensionDesc* m_Next;
+    struct ExtensionDesc*       m_Next;
     const char*                 m_Name;
     void*                       m_UserData;
     FExtensionAppInitialize     m_AppInitialize;
@@ -61,9 +68,9 @@ typedef struct ExtensionDesc
     FExtensionEventCallback     m_EventCallback;
     FExtensionRegister          m_Register;
     FExtensionUnregister        m_Unregister;
+    RegistrationState           m_Registration;
     uint8_t                     m_AppInitialized:1;
     uint8_t                     m_Initialized:1;
-    uint8_t                     m_Registered : 1;
     uint8_t                     m_EventDeprecationLogged : 1;
 } ExtensionDesc;
 
@@ -434,75 +441,58 @@ namespace dmExtension
 
     Result AppInitialize(AppParams* params)
     {
-        const ExtensionDesc* ed = dmExtension::GetFirstExtension();
-        Result ret = RESULT_OK;
         // Configure every extension before any extension starts its application lifecycle.
-        while (ed)
+        for (ExtensionDesc* ed = g_FirstExtension; ed; ed = ed->m_Next)
         {
-            if (ed->m_Register)
+            if (ed->m_Register && ed->m_Registration == REGISTRATION_NONE)
             {
-                ExtensionDesc* extension = (ExtensionDesc*)ed;
-                extension->m_AppInitialize = 0;
-                extension->m_AppFinalize = 0;
-                extension->m_Initialize = 0;
-                extension->m_Finalize = 0;
-                extension->m_Update = 0;
-                extension->m_PreRender = 0;
-                extension->m_PostRender = 0;
-                extension->m_EventCallback = 0;
-                extension->m_UserData = 0;
-                ExtensionResult r = ed->m_Register(extension);
+                ed->m_AppInitialize = 0;
+                ed->m_AppFinalize = 0;
+                ed->m_Initialize = 0;
+                ed->m_Finalize = 0;
+                ed->m_Update = 0;
+                ed->m_PreRender = 0;
+                ed->m_PostRender = 0;
+                ed->m_EventCallback = 0;
+                ed->m_UserData = 0;
+                ExtensionResult r = ed->m_Register(ed);
                 if (r != EXTENSION_RESULT_OK)
                 {
-                    extension->m_UserData = 0;
+                    ed->m_UserData = 0;
                     dmLogError("Failed to register extension: %s", ed->m_Name);
-                    return (Result)r;
+                    return r;
                 }
-                extension->m_Registered = true;
+
+                ed->m_Registration = REGISTRATION_ACTIVE;
             }
-            ed = dmExtension::GetNextExtension(ed);
         }
-        ed = dmExtension::GetFirstExtension();
-        while (ed) {
-            if (ed->m_AppInitialize) {
+
+        for (ExtensionDesc* ed = g_FirstExtension; ed; ed = ed->m_Next)
+        {
+            if (ed->m_AppInitialize)
+            {
                 ScopedUserData user_data(params->m_Impl, ed);
                 g_CurrentExtension = ed;
                 ExtensionResult r = ed->m_AppInitialize(params);
-                if (r != EXTENSION_RESULT_OK) {
+                g_CurrentExtension = 0;
+                if (r != EXTENSION_RESULT_OK)
+                {
                     dmLogError("Failed to initialize (app-level) extension: %s", ed->m_Name);
-                    ret = (dmExtension::Result)r;
-                    break;
-                } else {
-                    ((ExtensionDesc*)ed)->m_AppInitialized = true;
+                    return r;
                 }
             }
-            else if (ed->m_Registered)
+
+            // Until this extension attaches, cleanup of a failed restart must
+            // leave its registration available to a retry or session shutdown.
+            if (ed->m_Registration == REGISTRATION_RETAINED)
             {
-                ((ExtensionDesc*)ed)->m_AppInitialized = true;
+                ed->m_Registration = REGISTRATION_ACTIVE;
             }
-            ed = dmExtension::GetNextExtension(ed);
+
+            ed->m_AppInitialized = ed->m_AppInitialize || ed->m_Registration == REGISTRATION_ACTIVE;
         }
 
-        g_CurrentExtension = 0x0;
-
-        if (ret != RESULT_OK) {
-            ed = dmExtension::GetFirstExtension();
-            uint32_t i = 0;
-            uint32_t n = i;
-            while (ed && i < n) {
-                if (ed->m_AppFinalize) {
-                    ScopedUserData user_data(params->m_Impl, ed);
-                    ExtensionResult r = ed->m_AppFinalize(params);
-                    if (r != EXTENSION_RESULT_OK) {
-                        dmLogError("Failed to initialize (app-level) extension: %s", ed->m_Name);
-                    }
-                }
-                ++i;
-                ed = dmExtension::GetNextExtension(ed);
-            }
-        }
-
-        return ret;
+        return RESULT_OK;
     }
 
     void PreRender(Params* params)
@@ -565,7 +555,7 @@ namespace dmExtension
                     dmLogError("Failed to initialize extension: %s", ed->m_Name);
                 }
             }
-            else if (ed->m_Registered && ed->m_AppInitialized)
+            else if (ed->m_Registration == REGISTRATION_ACTIVE && ed->m_AppInitialized)
             {
                 ((ExtensionDesc*)ed)->m_Initialized = true;
             }
@@ -615,41 +605,55 @@ namespace dmExtension
         return RESULT_OK;
     }
 
-    Result AppFinalize(AppParams* params)
+    Result AppFinalize(AppParams* params, AppFinalizeMode mode)
     {
-        const ExtensionDesc* ed = dmExtension::GetFirstExtension();
-        while (ed) {
-            bool initialized = ed->m_AppInitialized;
-            ((ExtensionDesc*)ed)->m_AppInitialized = false;
-            if (ed->m_AppFinalize && initialized)
+        if (mode == APP_FINALIZE_ENGINE)
+        {
+            for (ExtensionDesc* ed = g_FirstExtension; ed; ed = ed->m_Next)
             {
+                bool initialized = ed->m_AppInitialized;
+                ed->m_AppInitialized = false;
+                if (!initialized || !ed->m_AppFinalize)
+                {
+                    continue;
+                }
+
                 ScopedUserData user_data(params->m_Impl, ed);
                 ExtensionResult r = ed->m_AppFinalize(params);
-                if (r != EXTENSION_RESULT_OK) {
+                if (r == EXTENSION_RESULT_KEEP_REGISTERED)
+                {
+                    if (params->m_ExitStatus == EXTENSION_APP_EXIT_CODE_REBOOT && ed->m_Unregister)
+                    {
+                        ed->m_Registration = REGISTRATION_RETAINED;
+                    }
+                }
+                else if (r != EXTENSION_RESULT_OK)
+                {
                     dmLogError("Failed to finalize (app-level) extension: %s", ed->m_Name);
                 }
             }
-            ed = dmExtension::GetNextExtension(ed);
         }
+
         // Registration-owned state outlives all application finalizers.
-        ed = dmExtension::GetFirstExtension();
-        while (ed)
+        const RegistrationState target = mode == APP_FINALIZE_SESSION ? REGISTRATION_RETAINED : REGISTRATION_ACTIVE;
+        for (ExtensionDesc* ed = g_FirstExtension; ed; ed = ed->m_Next)
         {
-            if (ed->m_Registered)
+            if (ed->m_Registration == target)
             {
-                ((ExtensionDesc*)ed)->m_Registered = false;
+                ed->m_Registration = REGISTRATION_NONE;
                 if (ed->m_Unregister)
                 {
-                    ExtensionResult r = ed->m_Unregister((HExtension)ed);
+                    ExtensionResult r = ed->m_Unregister(ed);
                     if (r != EXTENSION_RESULT_OK)
                     {
                         dmLogError("Failed to unregister extension: %s", ed->m_Name);
                     }
                 }
-                ((ExtensionDesc*)ed)->m_UserData = 0;
+
+                ed->m_UserData = 0;
             }
-            ed = dmExtension::GetNextExtension(ed);
         }
+
         return RESULT_OK;
     }
 

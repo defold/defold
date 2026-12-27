@@ -2803,6 +2803,7 @@ void dmEngineInitialize()
 
 void dmEngineFinalize()
 {
+    dmExtension::AppFinalize(0, dmExtension::APP_FINALIZE_SESSION);
     dmGraphics::Finalize();
     dmLog::LogFinalize();
     dmMemProfile::Finalize();

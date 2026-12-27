@@ -18,6 +18,7 @@
 #include <resource/resource_test.hpp>
 #include <dlib/atomic.h>
 #include <dlib/http/http_client.h>
+#include <dlib/log.h>
 #include <dlib/mutex.h>
 #include <dlib/socket.h>
 #include <dlib/thread.h>
@@ -864,30 +865,89 @@ TEST_F(EngineTest, EngineServiceListenerAfterWindowClose)
     dmEngineFinalize();
 }
 
-// A load failure before AppInitialize must leave the reboot listener reusable by an in-process retry.
-TEST_F(EngineTest, EngineServiceListenerAfterFailedReboot)
+class FailedRebootTest : public HttpServiceTest
 {
-    InitializeTestEngine();
-    const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
-    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
-    ASSERT_NE((dmEngine::HEngine)0, engine);
-    uint16_t port = GetTestHttpPort(engine);
-    ASSERT_NE(0, port);
-    engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
-    dmEngineDestroy(engine);
+    public:
+    dmEngine::HEngine    m_Engine;
+    dmWebServer::HServer m_Server;
+    uint16_t             m_Port;
 
-    const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
-    ASSERT_EQ((dmEngine::HEngine)0, dmEngineCreate(DM_ARRAY_SIZE(invalid), (char**)invalid));
-    EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, TryBindServicePort(port));
+    dmEngine::HEngine CreateConnectionApp()
+    {
+        const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
+        return dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
+    }
 
-    // The standalone process exits here. A host that retries must reuse and then close the listener.
-    engine = dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
-    ASSERT_NE((dmEngine::HEngine)0, engine);
-    EXPECT_EQ(port, GetTestHttpPort(engine));
-    engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
-    dmEngineDestroy(engine);
-    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    void SetUp()
+    {
+        HttpServiceTest::SetUp();
+        InitializeTestEngine();
+        m_Engine = CreateConnectionApp();
+        ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+        m_Server = (dmWebServer::HServer)ContextRegistryGet(m_Engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
+        ASSERT_NE((dmWebServer::HServer)0, m_Server);
+        m_Port = GetTestHttpPort(m_Engine);
+        ASSERT_NE(0, m_Port);
+        m_Engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
+        dmEngineDestroy(m_Engine);
+        const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
+        m_Engine = dmEngineCreate(DM_ARRAY_SIZE(invalid), (char**)invalid);
+        ASSERT_EQ((dmEngine::HEngine)0, m_Engine);
+        EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, TryBindServicePort(m_Port));
+    }
+
+    void TearDown()
+    {
+        if (m_Engine)
+        {
+            dmEngineDestroy(m_Engine);
+        }
+
+        dmEngineFinalize();
+        HttpServiceTest::TearDown();
+    }
+
+    uint16_t GetPort()
+    {
+        return m_Port;
+    }
+
+    void Poll()
+    {
+        dmEngine::StepFrames(m_Engine, 0.0f, 0);
+    }
+
+};
+
+// A load failure before AppInitialize must leave the reboot listener reusable by an in-session retry.
+TEST_F(FailedRebootTest, EngineServiceListenerAfterFailedReboot)
+{
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    EXPECT_EQ(m_Server, (dmWebServer::HServer)ContextRegistryGet(m_Engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME));
+    EXPECT_EQ(m_Port, GetTestHttpPort(m_Engine));
+    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
+    dmEngineDestroy(m_Engine);
+    m_Engine = 0;
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
+}
+
+// Ending the session without retrying must free the listener and its cached log port.
+TEST_F(FailedRebootTest, FinalizeWithoutRetry)
+{
     dmEngineFinalize();
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
+
+    InitializeTestEngine();
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    m_Port = GetTestHttpPort(m_Engine);
+    ASSERT_NE(0, m_Port);
+    Fetch("GET", "/info");
+    ASSERT_EQ(200, m_Status);
+    char log_port[32];
+    dmSnPrintf(log_port, sizeof(log_port), "\"log_port\": \"%u\"", (unsigned int)dmLog::GetPort());
+    EXPECT_NE((const char*)0, strstr(m_Body.Begin(), log_port));
 }
 
 // A bootstrap failure after AppInitialize must release the listener without a STATE_INITIALIZED event.
