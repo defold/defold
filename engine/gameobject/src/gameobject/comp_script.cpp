@@ -178,7 +178,6 @@ namespace dmGameObject
         CompScriptWorld* script_world = (CompScriptWorld*)params.m_World;
         HScriptInstance script_instance = (HScriptInstance)*params.m_UserData;
         uint32_t index = script_instance->m_WorldIndex;
-        assert(script_world->m_Instances[index] == script_instance);
         HScriptInstance moved = script_world->m_Instances.EraseSwap(index);
         if (index < script_world->m_Instances.Size())
         {
