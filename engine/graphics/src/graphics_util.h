@@ -24,6 +24,20 @@
 
 namespace dmGraphics
 {
+    inline void CopySwizzledPixels(const uint8_t* src, uint8_t* dst, uint32_t pixel_count)
+    {
+        for (uint32_t i = 0; i < pixel_count; ++i)
+        {
+            const uint8_t red = src[0];
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = red;
+            dst[3] = src[3];
+            src += 4;
+            dst += 4;
+        }
+    }
+
     inline void RepackRGB16FToRGBA16F(uint32_t num_pixels, const uint16_t* rgb, uint16_t* rgba)
     {
         for (uint32_t px = 0; px < num_pixels; ++px)

@@ -92,6 +92,8 @@ typedef struct Http
     HttpRequest*     m_Request;
     // Callback data must remain alive until teardown joins the service threads.
     HttpTestResponse m_Response;
+    HttpTestResponse m_SmallResponses[3];
+    uint32_t         m_CanceledCount;
 } Http;
 
 JC_TEST_FIXTURE_SETUP(Http)
@@ -636,6 +638,151 @@ TEST_F(Http, CancelRequest)
     ASSERT_EQ(0, WaitForComplete(response, 10));
 
     ASSERT_EQ(HTTP_RESULT_INVAL, response->m_Result);
+}
+
+static HttpResult PushGet(Http* self, const char* path, HttpTestResponse* response, HttpRequestHandle* handle)
+{
+    char url[256];
+    snprintf(url, sizeof(url), "http://%s:%d%s", g_ServerConfig.m_ServerIP, g_ServerConfig.m_ServerPort, path);
+
+    HttpResult result = self->m_Request ? HTTP_RESULT_OK : HttpNewRequest(&self->m_Request);
+    if (result == HTTP_RESULT_OK)
+    {
+        result = HttpSetURL(self->m_Request, url);
+    }
+
+    if (result == HTTP_RESULT_OK)
+    {
+        result = HttpSetResponseCallback(self->m_Request, HttpResponse, response);
+    }
+
+    return result == HTTP_RESULT_OK ? PushRequest(self, handle) : result;
+}
+
+static HttpCallbackResult CountCanceledRequests(HttpRequest* request, void* user_data, const HttpResponseInfo* response)
+{
+    (void)request;
+    Http* self = (Http*)user_data;
+    if (HttpResponseGetEvent(response) == HTTP_RESPONSE_EVENT_COMPLETE && HttpResponseGetResult(response) == HTTP_RESULT_INVAL)
+    {
+        ++self->m_CanceledCount;
+    }
+
+    return HTTP_CALLBACK_RESULT_CONTINUE;
+}
+
+// The queue must grow while the only worker is inside a callback and drain all pending requests on shutdown.
+TEST_F(Http, ShutdownDrainsGrowingQueue)
+{
+    Http*             self = jc_test_fixture;
+    HttpRequestHandle handle;
+    self->m_Response.m_BlockOnDataEvent = 1;
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/arb/131072", &self->m_Response, &handle));
+    ASSERT_EQ(0, WaitForSignal(&self->m_Response.m_DataEntered, 10));
+
+    for (uint32_t i = 0; i < 256; ++i)
+    {
+        ASSERT_EQ(HTTP_RESULT_OK, HttpNewRequest(&self->m_Request));
+        ASSERT_EQ(HTTP_RESULT_OK, HttpSetURL(self->m_Request, "http://127.0.0.1/"));
+        ASSERT_EQ(HTTP_RESULT_OK, HttpSetResponseCallback(self->m_Request, CountCanceledRequests, self));
+        ASSERT_EQ(HTTP_RESULT_OK, PushRequest(self, &handle));
+    }
+
+    HttpStopServiceInternal(self->m_Service);
+    TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
+    HttpDeleteServiceInternal(self->m_Service);
+    self->m_Service = 0;
+    ASSERT_EQ(256U, self->m_CanceledCount);
+}
+
+// Verifies an idle worker can finish all later requests while a download occupies the other worker (#11583).
+TEST_F(Http, IdleWorkerTakesNextRequest)
+{
+    Http*             self = jc_test_fixture;
+    HttpRequestHandle handle;
+    HttpDeleteServiceInternal(self->m_Service);
+    ASSERT_EQ(HTTP_RESULT_OK, HttpNewServiceInternal(2, &self->m_Service));
+
+    self->m_Response.m_BlockOnDataEvent = 1;
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/arb/131072", &self->m_Response, &handle));
+    ASSERT_EQ(0, WaitForSignal(&self->m_Response.m_DataEntered, 10));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Hello", &self->m_SmallResponses[i], &handle));
+    }
+
+    // Round robin would finish the first and third small requests but strand the second behind the download.
+    ASSERT_EQ(0, WaitForSignal(&self->m_SmallResponses[2].m_Complete, 10));
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(1, TestAtomicGet32(&self->m_SmallResponses[i].m_Complete));
+        ASSERT_EQ(HTTP_RESULT_OK, self->m_SmallResponses[i].m_Result);
+        ASSERT_STREQ("Hello", self->m_SmallResponses[i].m_Data);
+    }
+
+    ASSERT_EQ(0, TestAtomicGet32(&self->m_Response.m_Complete));
+    TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
+    ASSERT_EQ(0, WaitForComplete(&self->m_Response, 10));
+    ASSERT_EQ(HTTP_RESULT_OK, self->m_Response.m_Result);
+}
+
+// Reboot closes connections before deleting the service. A released worker must cancel queued work.
+TEST_F(Http, StopBeforeDeleteCancelsQueuedRequests)
+{
+    Http*             self = jc_test_fixture;
+    HttpTestResponse* queued = &self->m_SmallResponses[0];
+    HttpTestResponse* canceled = &self->m_SmallResponses[1];
+    HttpRequestHandle handle;
+
+    self->m_Response.m_BlockOnDataEvent = 1;
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/arb/131072", &self->m_Response, &handle));
+    ASSERT_EQ(0, WaitForSignal(&self->m_Response.m_DataEntered, 10));
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Hello", queued, &handle));
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Hello", canceled, &handle));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpCancelRequest(self->m_Service, handle));
+
+    HttpStopServiceInternal(self->m_Service);
+    ASSERT_EQ(HTTP_RESULT_IO_ERROR, PushGet(self, "/echo/Hello", &self->m_SmallResponses[2], &handle));
+    ASSERT_EQ(HTTP_REQUEST_HANDLE_INVALID, handle);
+    TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
+    ASSERT_EQ(0, WaitForSignal(&queued->m_Complete, 10));
+    ASSERT_EQ(HTTP_RESULT_INVAL, queued->m_Result);
+    ASSERT_EQ(0, queued->m_DataEventCount);
+
+    HttpDeleteServiceInternal(self->m_Service);
+    self->m_Service = 0;
+    ASSERT_EQ(1, TestAtomicGet32(&self->m_Response.m_Complete));
+    ASSERT_EQ(HTTP_RESULT_INVAL, self->m_Response.m_Result);
+    ASSERT_EQ(1, self->m_Response.m_DataEventCount);
+    ASSERT_EQ(1, TestAtomicGet32(&canceled->m_Complete));
+    ASSERT_EQ(HTTP_RESULT_INVAL, canceled->m_Result);
+    ASSERT_EQ(0, canceled->m_DataEventCount);
+}
+
+// Verifies canceling a queued request skips its transfer while the service keeps processing later work.
+TEST_F(Http, CanceledQueuedRequestDoesNotStart)
+{
+    Http*             self = jc_test_fixture;
+    HttpTestResponse* canceled = &self->m_SmallResponses[0];
+    HttpTestResponse* next = &self->m_SmallResponses[1];
+    HttpRequestHandle handle;
+
+    self->m_Response.m_BlockOnDataEvent = 1;
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/arb/131072", &self->m_Response, &handle));
+    ASSERT_EQ(0, WaitForSignal(&self->m_Response.m_DataEntered, 10));
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Canceled", canceled, &handle));
+    ASSERT_EQ(HTTP_RESULT_OK, HttpCancelRequest(self->m_Service, handle));
+    ASSERT_EQ(HTTP_RESULT_OK, PushGet(self, "/echo/Next", next, &handle));
+
+    TestAtomicStore32(&self->m_Response.m_ResumeData, 1);
+    ASSERT_EQ(0, WaitForSignal(&next->m_Complete, 10));
+    ASSERT_EQ(1, TestAtomicGet32(&canceled->m_Complete));
+    ASSERT_EQ(HTTP_RESULT_INVAL, canceled->m_Result);
+    ASSERT_EQ(0, canceled->m_HeaderEventCount);
+    ASSERT_EQ(0, canceled->m_DataEventCount);
+    ASSERT_EQ(HTTP_RESULT_OK, next->m_Result);
+    ASSERT_STREQ("Next", next->m_Data);
+    ASSERT_EQ(HTTP_RESULT_OK, self->m_Response.m_Result);
 }
 
 // Cancel from another thread after an explicit callback signal, without holding the service lock across callbacks.

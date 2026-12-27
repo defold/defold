@@ -23,6 +23,8 @@ namespace dmEngine
     typedef ::Engine Engine;
 
     uint16_t GetHttpPort(HEngine engine);
+    // Number of completed engine frames, incremented after post-render and presentation.
+    uint32_t GetFrameCount(HEngine engine);
 
     enum UpdateResult
     {

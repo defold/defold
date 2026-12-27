@@ -204,7 +204,6 @@ struct DX12Test : public jc_test_base_class
     ComPtr<ID3D12InfoQueue> m_Info;
     ComPtr<ID3D12CommandAllocator> m_Allocator;
     ComPtr<ID3D12Fence> m_Fence;
-    uint64_t m_FenceValue;
     dmArray<HTexture> m_Textures;
 
     HContext GetContext()
@@ -243,7 +242,7 @@ struct DX12Test : public jc_test_base_class
         RequireHR(m_Context->m_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_Allocator)));
         RequireHR(m_Context->m_Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_Allocator.Get(), 0, IID_PPV_ARGS(&m_Context->m_CommandList)));
         RequireHR(m_Context->m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_Fence)));
-        m_FenceValue = 0;
+        // The fixture skips BeginFrame, so reserve the first frame fence value here.
         GetFrame().m_Fence = m_Fence.Get();
         GetFrame().m_FenceValue = 1;
         GetFrame().m_CommandAllocator = m_Allocator.Get();
@@ -267,12 +266,15 @@ struct DX12Test : public jc_test_base_class
         RequireHR(m_Context->m_CommandList->Close());
         ID3D12CommandList* lists[] = { m_Context->m_CommandList };
         m_Context->m_CommandQueue->ExecuteCommandLists(1, lists);
-        RequireHR(m_Context->m_CommandQueue->Signal(m_Fence.Get(), ++m_FenceValue));
+        // A synchronous texture read can already have submitted work on this frame.
+        // Signal the value reserved for the pending buffer copies and advance it once.
+        DX12FrameResource& frame = GetFrame();
+        const uint64_t value = frame.m_FenceValue++;
+        RequireHR(m_Context->m_CommandQueue->Signal(frame.m_Fence, value));
         HANDLE event = CreateEvent(0, FALSE, FALSE, 0);
-        RequireHR(m_Fence->SetEventOnCompletion(m_FenceValue, event));
+        RequireHR(frame.m_Fence->SetEventOnCompletion(value, event));
         ASSERT_EQ(WAIT_OBJECT_0, WaitForSingleObject(event, 10000));
         CloseHandle(event);
-        GetFrame().m_FenceValue = m_FenceValue + 1;
         RequireHR(m_Allocator->Reset());
         RequireHR(m_Context->m_CommandList->Reset(m_Allocator.Get(), 0));
         memset(&m_Context->m_DrawState, 0, sizeof(m_Context->m_DrawState));
@@ -375,6 +377,10 @@ struct DX12Test : public jc_test_base_class
         // Use the target's descriptors for frame zero without a swap chain.
         rt->m_Base.m_Id = DM_RENDERTARGET_BACKBUFFER_ID;
         m_Context->m_MainRenderTarget = window;
+        const D3D12_RESOURCE_DESC& desc = GetTextureData(rt->m_Base.m_TextureColor[0])->m_ResourceDesc;
+        m_Context->m_BaseContext.m_Width = (uint32_t)desc.Width;
+        m_Context->m_BaseContext.m_Height = desc.Height;
+        SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_BACKBUFFER_READBACK);
         m_Context->m_RtvDescriptorHeap = rt->m_ColorAttachmentDescriptorHeap;
         SetRenderTarget(GetContext(), 0, RenderTargetBindingParams());
         return window;
@@ -527,6 +533,7 @@ TEST_F(DX12Test, MaximumArrayLayersAndCubemapMips)
     pixels.SetCapacity(2048 * 4);
     pixels.SetSize(pixels.Capacity());
     memset(pixels.Begin(), 77, pixels.Size());
+    pixels[2047 * 4] = 123;
     TextureParams params;
     params.m_Format = TEXTURE_FORMAT_RGBA;
     params.m_Data = pixels.Begin();
@@ -534,9 +541,16 @@ TEST_F(DX12Test, MaximumArrayLayersAndCubemapMips)
     params.m_Width = params.m_Height = 1;
     SetTexture(GetContext(), array, params);
     ASSERT_EQ(2048u, GetTextureData(array)->m_ResourceStates.Size());
+    ASSERT_EQ(2048u, GetTextureInfo(GetContext(), array).m_PageCount);
+    ReadbackParams region;
+    region.m_Slice = 2047;
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), array, region, pixel, sizeof(pixel)));
+    ASSERT_EQ(123, pixel[0]);
+    region.m_Slice = 2048;
+    ASSERT_EQ(RESULT_INVALID_ARGUMENT, dmGraphics::ReadTexture(GetContext(), array, region, pixel, sizeof(pixel)));
+
     dmArray<uint8_t> bytes;
-    ReadTexture(array, 0, 2047, bytes);
-    ASSERT_EQ(77, bytes[0]);
     HTexture cube = CreateTestTexture(TEXTURE_TYPE_CUBE_MAP, 8, 8, 1, 4);
     for (uint32_t mip = 0; mip < 4; ++mip)
     {
@@ -661,6 +675,7 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     params.m_Format = TEXTURE_FORMAT_RGB;
     params.m_Data = rgb;
     params.m_DataSize = sizeof(rgb);
+    ASSERT_TRUE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
 
     const uint32_t staged = GetFrame().m_ResourcesToDestroy.Size();
@@ -670,12 +685,14 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     params.m_Data = block;
     params.m_DataSize = sizeof(block);
     params.m_SubUpdate = 0;
+    ASSERT_FALSE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
 
     params.m_SubUpdate = 1;
     params.m_MipMap = 0;
     params.m_X = 4;
     params.m_Width = params.m_Height = 2;
+    ASSERT_FALSE(IsTextureUploadValid(GetContext(), texture, params));
     SetTexture(GetContext(), texture, params);
     ASSERT_EQ(staged, GetFrame().m_ResourcesToDestroy.Size());
     ASSERT_EQ(TEXTURE_FORMAT_RGBA, GetTextureData(texture)->m_Base.m_Format);
@@ -689,6 +706,48 @@ TEST_F(DX12Test, TextureUpdateFormatMustMatchStorage)
     ReadTexture(texture, 1, 0, bytes);
     ASSERT_EQ(sizeof(rgba), bytes.Size());
     ASSERT_EQ(0, memcmp(rgba, bytes.Begin(), bytes.Size()));
+}
+
+// Legacy ReadPixels uses native RGBA8 storage, while ReadTexture keeps the declared channels.
+TEST_F(DX12Test, ReadPixelsFromPromotedColorAttachments)
+{
+    const TextureFormat formats[] = { TEXTURE_FORMAT_LUMINANCE, TEXTURE_FORMAT_LUMINANCE_ALPHA, TEXTURE_FORMAT_R32UI };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(formats); ++i)
+    {
+        RenderTargetCreationParams params;
+        params.m_ColorBufferCreationParams[0].m_Width = params.m_ColorBufferParams[0].m_Width = 1;
+        params.m_ColorBufferCreationParams[0].m_Height = params.m_ColorBufferParams[0].m_Height = 1;
+        params.m_ColorBufferParams[0].m_Format = formats[i];
+        HRenderTarget target = NewRenderTarget(GetContext(), BUFFER_TYPE_COLOR0_BIT, params);
+        SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 17, 53, 101, 211, 1.0f, 0);
+
+        const uint8_t sentinel[] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+        uint8_t pixel[4];
+        memcpy(pixel, sentinel, sizeof(pixel));
+        ReadPixels(GetContext(), 0, 0, 1, 1, pixel, sizeof(pixel));
+        if (formats[i] == TEXTURE_FORMAT_R32UI)
+        {
+            // Four bytes per pixel alone do not make a resource BGRA8-compatible.
+            ASSERT_EQ(0, memcmp(sentinel, pixel, sizeof(pixel)));
+        }
+        else
+        {
+            const uint8_t bgra[] = { 101, 53, 17, 211 };
+            ASSERT_EQ(0, memcmp(bgra, pixel, sizeof(pixel)));
+            HTexture color = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR0_BIT);
+            const TextureInfo info = GetTextureInfo(GetContext(), color);
+            const uint32_t size = formats[i] == TEXTURE_FORMAT_LUMINANCE ? 1 : 2;
+            ASSERT_EQ(formats[i], info.m_Format);
+            ASSERT_EQ(size, GetTextureReadbackSize(info, ReadbackParams()));
+            ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), color, ReadbackParams(), pixel, size));
+            const uint8_t channels[] = { 17, 53 };
+            ASSERT_EQ(0, memcmp(channels, pixel, size));
+        }
+
+        SubmitAndWait();
+        DeleteRenderTarget(GetContext(), target);
+    }
 }
 
 // Verifies writes in a color attachment's declared format preserve texel spacing and the render target resource.
@@ -730,6 +789,7 @@ TEST_F(DX12Test, PromotedRenderTargetTextureUploads)
         params.m_Data = cases[i].m_Pixels;
         params.m_DataSize = cases[i].m_Size;
         params.m_SubUpdate = 1;
+        ASSERT_TRUE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         dmArray<uint8_t> bytes;
         ReadTexture(color, 0, 0, bytes);
@@ -758,8 +818,10 @@ TEST_F(DX12Test, PromotedRenderTargetTextureUploads)
         params.m_Data = zeros;
         params.m_DataSize = GetTextureFormatDataSize(params.m_Format, params.m_Width, params.m_Height);
         params.m_SubUpdate = 1;
+        ASSERT_FALSE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         params.m_SubUpdate = 0;
+        ASSERT_FALSE(IsTextureUploadValid(GetContext(), color, params));
         SetTexture(GetContext(), color, params);
         ASSERT_EQ(attachment, GetTextureData(color)->m_Resource);
         ASSERT_EQ(cases[i].m_Format, GetTextureData(color)->m_Base.m_Format);
@@ -2395,13 +2457,43 @@ TEST_F(DX12Test, SamplerModesAndFormatCapabilities)
     ASSERT_EQ(D3D12_FILTER_ANISOTROPIC, m_Context->m_TextureSamplers[aniso].m_Desc.Filter);
 }
 
+// Each synchronous read must wait for its own clear and leave a new value reserved for Flip.
+TEST_F(DX12Test, ReadbackAdvancesFrameFence)
+{
+    HRenderTarget target = CreateTestRenderTarget(1, 1);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    for (uint32_t i = 1; i <= 2; ++i)
+    {
+        Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, (uint8_t)i, 0, 0, 255, 1.0f, 0);
+        uint8_t pixel[4] = {};
+        const HTexture texture = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR0_BIT);
+        ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), texture, ReadbackParams(), pixel, sizeof(pixel)));
+        ASSERT_EQ(i, pixel[0]);
+        ASSERT_EQ((uint64_t)i, GetFrame().m_Fence->GetCompletedValue());
+        ASSERT_EQ((uint64_t)i + 1, GetFrame().m_FenceValue);
+    }
+
+    DeleteRenderTarget(GetContext(), target);
+}
+
 // Verifies the public readback contract on 2D, multisample and cube targets.
 TEST_F(DX12Test, ReadPixelsTargetContract)
 {
-    HRenderTarget target = CreateTestRenderTarget(16, 16, BUFFER_TYPE_COLOR0_BIT, 1);
-    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
-    ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), target, 0, 0));
-    DeleteRenderTarget(GetContext(), target);
+    // Match the production capabilities used to select the shared readback cases.
+    SetupSupportedTextureFormats(m_Context);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_TEXTURE_ARRAY);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_3D_TEXTURES);
+    SetContextFeatureSupported(GetContext(), CONTEXT_FEATURE_MULTI_TARGET_RENDERING);
+    GetContext()->m_Limits.m_MaxColorAttachments = MAX_BUFFER_COLOR_ATTACHMENTS;
+    HRenderTarget window = BindTestBackbuffer(16, 8);
+    const TextureInfo info = GetTextureInfo(GetContext(), DM_TEXTURE_BACKBUFFER);
+    ASSERT_EQ(16u, info.m_Width);
+    ASSERT_EQ(8u, info.m_Height);
+    ASSERT_TRUE(CheckReadPixelsTargets(GetContext(), DM_RENDER_TARGET_BACKBUFFER, 0, 0));
+    ASSERT_EQ(window, m_Context->m_CurrentRenderTarget);
+    SubmitAndWait();
+    m_Context->m_RtvDescriptorHeap = 0;
+    DeleteRenderTarget(GetContext(), window);
 }
 
 // Verifies packed mat2/mat3/mat4 columns reach the shader intact, guarding against 16-byte mat3 column spacing.
@@ -2567,6 +2659,39 @@ TEST_F(DX12Test, StorageBufferReadbackSnapshots)
     ASSERT_EQ(10u, result[1]);
     DeleteStorageBufferReadback(second);
     DeleteStorageBuffer(GetContext(), source);
+}
+
+// A texture read submits earlier buffer copies. Later copies must wait for the next submission.
+TEST_F(DX12Test, TextureReadbackBetweenBufferCopies)
+{
+    HRenderTarget target = CreateTestRenderTarget(1, 1);
+    SetRenderTarget(GetContext(), target, RenderTargetBindingParams());
+    Clear(GetContext(), BUFFER_TYPE_COLOR0_BIT, 31, 0, 0, 255, 1.0f, 0);
+    uint32_t values[] = { 7, 11 };
+    HStorageBuffer source = NewStorageBuffer(GetContext(), sizeof(values), values, BUFFER_USAGE_DYNAMIC_DRAW);
+    ASSERT_NE((HStorageBuffer)0, source);
+    HAsyncBufferReadback first = RequestStorageBufferReadback(GetContext(), source, 0, sizeof(uint32_t));
+    ASSERT_NE((HAsyncBufferReadback)0, first);
+    uint32_t result = 0;
+    ASSERT_EQ(BUFFER_READBACK_PENDING, PollStorageBufferReadback(first, &result));
+
+    uint8_t pixel[4] = {};
+    HTexture color = GetRenderTargetTexture(GetContext(), target, BUFFER_TYPE_COLOR0_BIT);
+    ASSERT_EQ(RESULT_OK, dmGraphics::ReadTexture(GetContext(), color, ReadbackParams(), pixel, sizeof(pixel)));
+    ASSERT_EQ(31, pixel[0]);
+    ASSERT_EQ(BUFFER_READBACK_READY, PollStorageBufferReadback(first, &result));
+    ASSERT_EQ(7u, result);
+    DeleteStorageBufferReadback(first);
+
+    HAsyncBufferReadback second = RequestStorageBufferReadback(GetContext(), source, sizeof(uint32_t), sizeof(uint32_t));
+    ASSERT_NE((HAsyncBufferReadback)0, second);
+    ASSERT_EQ(BUFFER_READBACK_PENDING, PollStorageBufferReadback(second, &result));
+    SubmitAndWait();
+    ASSERT_EQ(BUFFER_READBACK_READY, PollStorageBufferReadback(second, &result));
+    ASSERT_EQ(11u, result);
+    DeleteStorageBufferReadback(second);
+    DeleteStorageBuffer(GetContext(), source);
+    DeleteRenderTarget(GetContext(), target);
 }
 
 // Verifies compute-generated draws, zero instances, indexed offsets and rebinding the direct index buffer.

@@ -311,6 +311,7 @@ set(_DEFOLD_ENGINE_LIBS
   gamesys
   tools
   record
+  screenshot
   profiler
   engine
   sdk)

@@ -5,9 +5,15 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'build_tools'))
+import sdk_merge
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja'), 'CMake and Ninja are required')
@@ -350,6 +356,72 @@ add_subdirectory("${DEFOLD_HOME}/engine/render/src/test" render)
                 ['cmake', '--build', str(root / 'build'), '--target', 'test_gltf_render'],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
+
+    def build_extender(self, root, platform, disabled):
+        (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(extender_test LANGUAGES NONE)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
+''')
+        result = self.configure_project(root, TARGET_PLATFORM=platform, DEFOLD_DISABLE_FEATURES=disabled)
+        self.assertEqual(0, result.returncode, result.stdout)
+        subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
+        return root / 'build/extender'
+
+    def check_screenshot_links(self, extender, target, exclude):
+        import yaml
+
+        config = yaml.safe_load((extender / 'build.yml').read_text())
+        debug = yaml.safe_load((extender / 'variants/debug.appmanifest').read_text())['platforms']
+        platform = target.split('-')[-1]
+        linked = set(config['platforms'][platform]['context']['engineLibs'])
+        registered = set(config['context']['symbols'] + debug[platform]['context']['symbols'])
+        for key in ('common', platform, target):
+            context = debug.get(key, {}).get('context', {})
+            linked.difference_update(context.get('excludeLibs', []))
+            registered.difference_update(context.get('excludeSymbols', []))
+        libraries = {'screenshot', 'screenshot_script', 'screenshot_service'}
+        symbols = {'Screenshot', 'ScriptScreenshot', 'ScreenshotService'}
+        self.assertEqual(set() if exclude else libraries, linked & libraries)
+        self.assertEqual(set() if exclude else symbols, registered & symbols)
+        self.assertIn('record', linked)
+        self.assertIn('ScriptRecord', registered)
+
+    # Reconfiguring an SDK must keep Extender's debug link inputs in sync with the screenshot feature.
+    def test_extender_screenshot_exclusions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for disabled, exclude in (('', False), ('font_gen,screenshot', True), ('font_gen', False)):
+                with self.subTest(disabled=disabled):
+                    extender = self.build_extender(Path(directory), 'x86_64-linux', disabled)
+                    self.check_screenshot_links(extender, 'x86_64-linux', exclude)
+
+    # A combined SDK must retain each architecture's screenshot setting regardless of merge precedence.
+    def test_combined_sdk_screenshot_exclusions(self):
+        targets = [('x86_64-linux', 'x86_64-linux', False),
+                   ('arm64-linux', 'arm64-linux', True),
+                   ('arm64-macos', 'arm64-osx', True),
+                   ('x86_64-macos', 'x86_64-osx', False),
+                   ('x86_64-win32', 'x86_64-win32', True)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archives = []
+            for platform, _, exclude in targets:
+                extender = self.build_extender(root, platform, 'screenshot' if exclude else '')
+                path = root / (platform + '.zip')
+                with zipfile.ZipFile(path, 'w') as archive:
+                    for name in ('build.yml', 'variants/debug.appmanifest'):
+                        archive.write(extender / name, 'defoldsdk/extender/' + name)
+                archives.append((platform, path))
+
+            for canonical in ('x86_64-linux', 'arm64-macos'):
+                merged = root / canonical
+                sdk_merge.merge_platform_sdk_zips_into_tree(archives, merged, canonical)
+                for _, target, exclude in targets:
+                    with self.subTest(canonical=canonical, target=target):
+                        self.check_screenshot_links(merged / 'defoldsdk/extender', target, exclude)
 
     # Apple consumers must omit mbedTLS by default, including dependencies propagated by dlib.
     def test_mbedtls_linking_matches_crypto_backend(self):
