@@ -19,10 +19,13 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <dmsdk/dlib/memory.h>
+
 /*# Templatized array
  * Templatized array with bounds checking.
  *
- * The backing storage is either auto-allocated (dynamically allocated) or user-allocated (supplied by user).
+ * Auto-allocated storage respects the alignment of T. User-provided storage
+ * must also be aligned for T.
  * With exception of changing the size and capacity, all operations are guaranteed to be O(1).
  *
  * ```cpp
@@ -50,6 +53,10 @@ namespace dmArrayUtil
      * @param end pointer to a pointer containing the end array element
      */
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end);
+    /** Resize storage for elements with the given alignment. Use the same
+     * type_alignment for each resize and when freeing the backing storage.
+     */
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t type_alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
 };
 
 
@@ -404,7 +411,7 @@ dmArray<T>::~dmArray()
 {
     if (!m_UserAllocated && m_Front)
     {
-        delete[] (uint8_t*) m_Front;
+        dmMemory::detail::FreeStorage(m_Front, alignof(T));
     }
 }
 
@@ -508,7 +515,7 @@ template <typename T>
 void dmArray<T>::SetCapacity(uint32_t capacity)
 {
     assert(!m_UserAllocated && "SetCapacity is not allowed for user-allocated arrays");
-    dmArrayUtil::SetCapacity(capacity, sizeof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
+    dmArrayUtil::SetCapacity(capacity, sizeof(T), alignof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
 }
 
 template <typename T>
@@ -538,11 +545,12 @@ template <typename T>
 void dmArray<T>::Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated)
 {
     assert(user_array != 0);
+    assert((uintptr_t)user_array % alignof(T) == 0);
     assert(size  <= capacity);
 
     if (!m_UserAllocated && m_Front)
     {
-        delete[] (uint8_t*) m_Front;
+        dmMemory::detail::FreeStorage(m_Front, alignof(T));
     }
     m_Front = user_array;
     m_End = user_array + size;

@@ -24,7 +24,7 @@
 #include <dlib/thread.h>
 #include <dlib/time.h>
 
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
+#include <dlib/vmath.h>
 
 #include "../graphics_private.h"
 #include "../graphics_native.h"

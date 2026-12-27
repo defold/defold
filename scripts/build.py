@@ -323,8 +323,6 @@ SDK_EXCLUDED_LIBS = {
     'utf8_validity',
 }
 
-DMSDK_PACKAGES_ALL="vectormathlibrary-r1649".split()
-
 EXT_PYTHON_PACKAGES = [
     'Markdown==3.3.7',
     'Pygments==2.12.0',
@@ -524,7 +522,6 @@ class Configuration(object):
         self.defold_home = os.path.normpath(join(os.path.dirname(__file__), '..'))
         self.dynamo_home = dynamo_home if dynamo_home else join(self.defold_home, 'tmp', 'dynamo_home')
         self.ext = join(self.dynamo_home, 'ext')
-        self.dmsdk = join(self.dynamo_home, 'sdk')
         self.defold = normpath(join(dirname(abspath(__file__)), '..'))
         self.defold_root = os.getcwd()
         self.host = get_host_platform()
@@ -1088,7 +1085,6 @@ class Configuration(object):
             return [make_private_package_path(platform, package) for package in packages]
 
         archives = [(path, self.ext) for path in make_package_paths(self.defold_root, 'common', PACKAGES_ALL)]
-        archives.extend((path, self.dmsdk) for path in make_package_paths(self.defold_root, 'common', DMSDK_PACKAGES_ALL))
 
         # TODO: Make sure the order of install does not affect the outcome!
 

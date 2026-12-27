@@ -14,3 +14,14 @@
 
 // Include first from C++ to catch standard library templates inside a C linkage block.
 #include <dlib/simd/simd.h>
+
+#include <dmsdk/dlib/static_assert.h>
+#include <dmsdk/dlib/vmath.h>
+
+#if defined(__EMSCRIPTEN__) || DM_SIMD_FORCE_SCALAR
+// SDK vector math stays scalar even when the translation unit uses the Wasm SIMD128 kernels.
+DM_STATIC_ASSERT(alignof(dmSimd::dsimd_float4_t) == alignof(float), Expected_scalar_SDK_SIMD);
+#elif defined(DM_SIMD_SSE2)
+// Baseline x64 builds must use native registers even when the compiler has no SSE3 target.
+DM_STATIC_ASSERT(alignof(dmSimd::dsimd_float4_t) == 16, Expected_native_SDK_SIMD_on_x64);
+#endif

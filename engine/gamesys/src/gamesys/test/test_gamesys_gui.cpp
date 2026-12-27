@@ -446,7 +446,7 @@ TEST_F(GuiTest, ScriptURLWithLateOwnerIdentifier)
 TEST_F(GuiTest, ScriptURLAfterFailedCollectionReload)
 {
     dmGameObjectDDF::InstanceDesc panel;
-    // DDF serializes a fourth Vector3 lane, which is padding in scalar Vectormath.
+    // DDF serializes the fourth lane of Vector3 as well.
     memset(&panel, 0, sizeof(panel));
     panel.m_Id = "/panel";
     panel.m_Prototype = "/gui/valid_gui.goc";

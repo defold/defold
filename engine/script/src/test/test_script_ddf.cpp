@@ -33,7 +33,7 @@ TEST_F(ScriptDDFTest, TransformToDDF)
     dmScript::PushQuat(L, dmVMath::Quat(4.0f, 5.0f, 6.0f, 7.0f));
     lua_setfield(L, -2, "rotation");
 
-    char* buf = new char[sizeof(TestScript::ScriptTestTransform)];
+    char DM_ALIGNED(16) buf[sizeof(TestScript::ScriptTestTransform)];
 
     uint32_t size = dmScript::CheckDDF(L, TestScript::ScriptTestTransform::m_DDFDescriptor, buf, sizeof(TestScript::ScriptTestTransform), -1);
     ASSERT_EQ(sizeof(TestScript::ScriptTestTransform), size);
@@ -51,8 +51,6 @@ TEST_F(ScriptDDFTest, TransformToDDF)
     lua_pop(L, 1);
 
     ASSERT_EQ(top, lua_gettop(L));
-
-    delete[] buf;
 }
 
 TEST_F(ScriptDDFTest, TransformToLua)
@@ -133,7 +131,7 @@ TEST_F(ScriptDDFTest, MessageInMessageToDDF)
     lua_pushboolean(L, true);
     lua_setfield(L, -2, "bool_value");
 
-    char* buf = new char[1024];
+    char DM_ALIGNED(16) buf[1024];
 
     uint32_t size = dmScript::CheckDDF(L, TestScript::Msg::m_DDFDescriptor, buf, 1024, -1);
     ASSERT_EQ(sizeof(TestScript::Msg) + strlen("string_value") + 1, size);
@@ -162,8 +160,6 @@ TEST_F(ScriptDDFTest, MessageInMessageToDDF)
     ASSERT_EQ(1U, msg->m_SubMsgValue.m_UintValue);
     ASSERT_EQ(TestScript::ENUM_VAL1, msg->m_EnumValue);
     ASSERT_EQ(true, msg->m_BoolValue);
-
-    delete[] buf;
 
     lua_pop(L, 1);
 
@@ -248,7 +244,7 @@ TEST_F(ScriptDDFTest, RepeatedFieldDDFFromLua)
 
     lua_setfield(L, -2, "items");
 
-    char *buf = new char[1024];
+    char DM_ALIGNED(16) buf[1024];
 
     dmScript::CheckDDF(L, TestScript::RepeatedContainer::m_DDFDescriptor, buf, 1024, -1);
     TestScript::RepeatedContainer* msg = (TestScript::RepeatedContainer*) buf;
@@ -256,8 +252,6 @@ TEST_F(ScriptDDFTest, RepeatedFieldDDFFromLua)
 
     lua_pop(L, 1);
     ASSERT_EQ(top, lua_gettop(L));
-
-    delete[] buf;
 }
 
 static dmDDF::Result LoadWithOffsets(const void* source, const dmDDF::Descriptor* descriptor, void** buffer, uint32_t* size)
@@ -504,11 +498,10 @@ TEST_F(ScriptDDFTest, RepeatedFieldDDFToLua)
 
         if (i == 0)
         {
-            char* buf = new char[512];
+            char DM_ALIGNED(16) buf[512];
             dmScript::CheckDDF(L, TestScript::RepeatedContainer::m_DDFDescriptor, buf, 512, -1);
             lua_pop(L, 1);
             dmScript::PushDDF(L, TestScript::RepeatedContainer::m_DDFDescriptor, (const char*) buf, true);
-            delete[] buf;
         }
     }
 
@@ -525,7 +518,7 @@ TEST_F(ScriptDDFTest, DefaultValueToDDF)
 
     lua_newtable(L);
 
-    char* buf = new char[1024];
+    char DM_ALIGNED(16) buf[1024];
 
     uint32_t size = dmScript::CheckDDF(L, TestScript::DefaultValue::m_DDFDescriptor, buf, 1024, -1);
     (void) size;
@@ -543,8 +536,6 @@ TEST_F(ScriptDDFTest, DefaultValueToDDF)
     ASSERT_EQ(1, msg->m_EnumValue);
     ASSERT_EQ(true, msg->m_BoolValue);
 
-    delete[] buf;
-
     lua_pop(L, 1);
 
     ASSERT_EQ(top, lua_gettop(L));
@@ -556,7 +547,7 @@ TEST_F(ScriptDDFTest, OptionalNoDefaultValueToDDF)
 
     lua_newtable(L);
 
-    char* buf = new char[1024];
+    char DM_ALIGNED(16) buf[1024];
 
     uint32_t size = dmScript::CheckDDF(L, TestScript::OptionalNoDefaultValue::m_DDFDescriptor, buf, 1024, -1);
     (void) size;
@@ -568,8 +559,6 @@ TEST_F(ScriptDDFTest, OptionalNoDefaultValueToDDF)
     ASSERT_EQ(0U, msg->m_UintValue);
     ASSERT_STREQ("", msg->m_StringValue);
     ASSERT_EQ(0, msg->m_EnumValue);
-
-    delete[] buf;
 
     lua_pop(L, 1);
 

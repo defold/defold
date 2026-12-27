@@ -122,7 +122,8 @@ namespace dmGui
         {
             FreeCustomProperty(&properties[i].m_Property);
         }
-        free(properties);
+
+        delete[] properties;
     }
 
     static void FreeCustomProperties(Node* node)
@@ -140,7 +141,7 @@ namespace dmGui
             return RESULT_OK;
         }
 
-        CustomPropertyDesc* properties = (CustomPropertyDesc*)malloc(sizeof(CustomPropertyDesc) * property_count);
+        CustomPropertyDesc* properties = new (std::nothrow) CustomPropertyDesc[property_count];
         if (!properties)
         {
             return RESULT_OUT_OF_RESOURCES;
@@ -793,7 +794,7 @@ namespace dmGui
 
         FreeCustomProperties(&n->m_Node);
 
-        free(n->m_Node.m_ResetPointProperties);
+        delete[] n->m_Node.m_ResetPointProperties;
         n->m_Node.m_ResetPointProperties = 0;
     }
 
@@ -2692,7 +2693,7 @@ namespace dmGui
             return RESULT_OUT_OF_RESOURCES;
         }
 
-        CustomPropertyDesc* copied_properties = (CustomPropertyDesc*)malloc(sizeof(CustomPropertyDesc) * property_count);
+        CustomPropertyDesc* copied_properties = new (std::nothrow) CustomPropertyDesc[property_count];
         if (!copied_properties)
         {
             return RESULT_OUT_OF_RESOURCES;
@@ -2872,7 +2873,7 @@ namespace dmGui
         FreeTextLayout(&n->m_Node.m_TextLayout);
         if (n->m_Node.m_Text)
             free((void*)n->m_Node.m_Text);
-        free(n->m_Node.m_ResetPointProperties);
+        delete[] n->m_Node.m_ResetPointProperties;
         FontTextCurveRelease(n->m_Node.m_TextCurve);
         FontTextCurveRelease(n->m_Node.m_ResetPointCurve);
         FreeCustomProperties(&n->m_Node);
@@ -3285,7 +3286,7 @@ namespace dmGui
         InternalNode* n = GetNode(scene, node);
         if (!n->m_Node.m_ResetPointProperties)
         {
-            n->m_Node.m_ResetPointProperties = (dmVMath::Vector4*)malloc(sizeof(dmVMath::Vector4) * PROPERTY_COUNT);
+            n->m_Node.m_ResetPointProperties = new dmVMath::Vector4[PROPERTY_COUNT];
         }
         memcpy(n->m_Node.m_ResetPointProperties, n->m_Node.m_Properties, sizeof(n->m_Node.m_Properties));
         n->m_Node.m_ResetPointState = n->m_Node.m_State;

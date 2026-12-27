@@ -22,6 +22,7 @@
 #include <stdlib.h>
 
 #include <dmsdk/dlib/hash.h>
+#include <dmsdk/dlib/memory.h>
 
 /*# Hash table
  *
@@ -78,7 +79,9 @@ public:
      */
     static constexpr uint32_t GetMemorySize(uint32_t table_size, uint32_t capacity)
     {
-        return (uint32_t)(AlignUp(sizeof(uint32_t) * table_size, alignof(Entry)) + (sizeof(Entry) * capacity));
+        // Entry contains a uint32_t index. Reserve the largest possible gap
+        // between the buckets and the first entry for a uint32_t-aligned base.
+        return (uint32_t)(sizeof(uint32_t) * table_size + (alignof(Entry) - alignof(uint32_t)) + sizeof(Entry) * capacity);
     }
 
     /*#
@@ -95,7 +98,7 @@ public:
      * Creates a hashtable array with user allocated memory.
      * @note User allocated arrays can not change capacity.
      * @name dmHashTable
-     * @param user_allocated [type:void*] Pointer to user allocated continous data-block (see dmHashTable::GetMemorySize)
+     * @param user_allocated [type:void*] Contiguous storage aligned for uint32_t (see dmHashTable::GetMemorySize)
      * @param table_size [type:uint32_t] Hashtable size, ie number of buckets. table_size < 0xffffffff
      * @param capacity [type:uint32_t] Capacity. capacity < 0xffffffff
      */
@@ -141,7 +144,7 @@ public:
         {
             if (m_InitialEntries)
             {
-                free(m_InitialEntries);
+                dmMemory::detail::FreeStorage(m_InitialEntries, alignof(Entry));
             }
 
             if (m_HashTable)
@@ -191,7 +194,8 @@ public:
             m_HashTable = (uint32_t*) malloc(sizeof(uint32_t) * table_size);
             memset(m_HashTable, 0xff, sizeof(uint32_t) * table_size);
 
-            m_InitialEntries = (Entry*) malloc(sizeof(Entry) * capacity);
+            m_InitialEntries = (Entry*)dmMemory::detail::AllocateStorage(sizeof(Entry) * capacity, alignof(Entry));
+            assert(m_InitialEntries || capacity == 0);
             m_InitialEntriesNextFree = m_InitialEntries;
             m_InitialEntriesEnd = m_InitialEntries + capacity;
         }
@@ -203,7 +207,7 @@ public:
             this->Iterate<dmHashTable<KEY, T> >(&FillCallback<KEY, T>, &new_ht);
 
             free(m_HashTable);
-            free(m_InitialEntries);
+            dmMemory::detail::FreeStorage(m_InitialEntries, alignof(Entry));
             memcpy(this, &new_ht, sizeof(*this));
 
             // Avoid double free()

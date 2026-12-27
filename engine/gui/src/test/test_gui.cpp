@@ -4276,7 +4276,7 @@ void RenderNodesStoreTransform(dmGui::HScene scene, const dmGui::RenderEntry* no
         ASSERT_NEAR(m1.getElem(row, col), m2.getElem(row, col), EPSILON);\
     }
 
-// Verify that the rendered transforms are correct with VectorMath library as a reference
+// Verify that the rendered transforms are correct using dmVMath as a reference
 // n1 == dmVMath::Matrix4
 TEST_F(dmGuiTest, NodeTransform)
 {

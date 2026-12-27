@@ -34,6 +34,21 @@ static inline dsimd_float4_t SimdMake(float x, float y, float z, float w)
 {
     return wasm_f32x4_make(x, y, z, w);
 }
+
+static inline dsimd_float4_t SimdSplat(float value)
+{
+    return wasm_f32x4_splat(value);
+}
+
+static inline dsimd_float4_t SimdLoad(const void* source)
+{
+    return wasm_v128_load(source);
+}
+
+static inline void SimdStore(void* destination, dsimd_float4_t value)
+{
+    wasm_v128_store(destination, value);
+}
 static inline float SimdLane(dsimd_float4_t v, int i)
 {
     float a[4];
@@ -93,6 +108,12 @@ static inline dsimd_float4_t SimdShuffle(dsimd_float4_t a, int x, int y, int z, 
 {
     v128_t indices = wasm_i32x4_make(0x03020100 + x * 0x04040404, 0x03020100 + y * 0x04040404, 0x03020100 + z * 0x04040404, 0x03020100 + w * 0x04040404);
     return wasm_i8x16_swizzle(a, indices);
+}
+
+static inline dsimd_float4_t SimdShuffle2(dsimd_float4_t a, dsimd_float4_t b, int x, int y, int z, int w)
+{
+    return SimdMake(SimdLane(x < 4 ? a : b, x & 3), SimdLane(y < 4 ? a : b, y & 3),
+                    SimdLane(z < 4 ? a : b, z & 3), SimdLane(w < 4 ? a : b, w & 3));
 }
 static inline void SimdTranspose(dsimd_float4_t* a, dsimd_float4_t* b, dsimd_float4_t* c, dsimd_float4_t* d)
 {

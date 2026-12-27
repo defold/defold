@@ -15,6 +15,9 @@
 #ifndef DMSDK_MEMORY_H
 #define DMSDK_MEMORY_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 /*# Memory API documentation
  * Memory allocation functions
  *
@@ -59,6 +62,47 @@ namespace dmMemory
      * @param memptr [type: void*] A pointer to the memory block that was returned by dmMemory::AlignedMalloc
      */
     void AlignedFree(void* memptr);
+
+    namespace detail
+    {
+        // Use the same threshold for the allocation and release of SDK storage.
+#if defined(_WIN64)
+        const size_t DEFAULT_ALIGNMENT = 16;
+#else
+        const size_t DEFAULT_ALIGNMENT = alignof(max_align_t);
+#endif
+
+        // Containers store uninitialized elements. A byte array only guarantees
+        // fundamental alignment, which is eight bytes on Emscripten.
+        inline uint8_t* AllocateStorage(size_t size, size_t alignment)
+        {
+            if (alignment <= DEFAULT_ALIGNMENT)
+            {
+                return new uint8_t[size];
+            }
+
+            void* storage = 0;
+            if (size > UINT32_MAX || AlignedMalloc(&storage, (unsigned)alignment, (unsigned)size) != RESULT_OK)
+            {
+                return 0;
+            }
+
+            return (uint8_t*)storage;
+        }
+
+        inline void FreeStorage(void* storage, size_t alignment)
+        {
+            if (alignment <= DEFAULT_ALIGNMENT)
+            {
+                delete[] (uint8_t*)storage;
+            }
+            else
+            {
+                AlignedFree(storage);
+            }
+        }
+
+    }
 }
 
 #endif // DMSDK_MEMORY_H

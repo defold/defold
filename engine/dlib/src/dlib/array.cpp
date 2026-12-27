@@ -21,6 +21,11 @@ namespace dmArrayUtil
 {
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end)
     {
+        SetCapacity(capacity, type_size, 1, first, last, end);
+    }
+
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t type_alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
+    {
         uintptr_t old_capacity = (*last - *first) / type_size;
         // early-out for now change
         if (capacity == old_capacity)
@@ -30,7 +35,7 @@ namespace dmArrayUtil
         uint8_t *new_storage;
         if (capacity)
         {
-            new_storage = new uint8_t[capacity * type_size];
+            new_storage = dmMemory::detail::AllocateStorage((size_t)capacity * type_size, type_alignment);
             assert (new_storage != 0 && "SetCapacity could not allocate memory");
         }
         else
@@ -47,12 +52,12 @@ namespace dmArrayUtil
         {
             if (new_size)
                 memcpy(new_storage, (void *)*first, (size_t)(type_size * (size_t)new_size));
-            delete[] (uint8_t*) *first;
+            dmMemory::detail::FreeStorage((void*)*first, type_alignment);
         }
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + (capacity * type_size);
+        *last  = (uintptr_t)new_storage + ((size_t)capacity * type_size);
     }
 }
 
