@@ -103,7 +103,7 @@ struct ResourceFactory
 
     dmURI::Parts                                 m_UriParts;
 
-    dmArray<char>                                m_Buffer;
+    dmResource::LoadBufferType                   m_Buffer;
 
     // Resource manifest
     dmResourceMounts::HContext                   m_Mounts;
@@ -803,7 +803,13 @@ Result LoadResourceToBufferWithOffset(HFactory factory, const char* path, const 
         }
 
         // Empty serialized resources still need a valid pointer for their decoder.
-        buffer->EnsureSize(dmMath::Max(bytes_to_read, 1u));
+        uint32_t capacity = dmMath::Max(bytes_to_read, 1u);
+        if (buffer->Capacity() < capacity)
+        {
+            // Preload callbacks can take ownership and release the bytes with delete[].
+            buffer->Set(new uint8_t[capacity], 0, capacity, false);
+        }
+        buffer->SetSize(capacity);
 
         // Only actually read the resource if we requested any bytes
         uint32_t nread = 0;
@@ -812,12 +818,12 @@ Result LoadResourceToBufferWithOffset(HFactory factory, const char* path, const 
             if (is_streaming)
             {
                 // no decryption or decompressing is done on these resources
-                r = dmResourceMounts::ReadResourcePartial(factory->m_Mounts, normalized_path_hash, normalized_path, offset, bytes_to_read, (uint8_t*)buffer->Begin(), &nread);
+                r = dmResourceMounts::ReadResourcePartial(factory->m_Mounts, normalized_path_hash, normalized_path, offset, bytes_to_read, buffer->Begin(), &nread);
             }
             else
             {
                 // The non streaming code path supports unpacking compressed resources
-                r = dmResourceMounts::ReadResource(factory->m_Mounts, normalized_path_hash, normalized_path, (uint8_t*)buffer->Begin(), buffer->Size());
+                r = dmResourceMounts::ReadResource(factory->m_Mounts, normalized_path_hash, normalized_path, buffer->Begin(), buffer->Size());
                 nread = buffer->Size();
             }
         }
