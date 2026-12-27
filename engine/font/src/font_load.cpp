@@ -23,6 +23,7 @@
 #include "font_ttf.h"
 #include "util.h"
 
+// Keep the SDK loaders in a separate object so glyph bank users can link font without a generator.
 static FontType GetFontType(const char* path)
 {
     const char* ext = strrchr(path, '.');

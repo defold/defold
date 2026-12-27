@@ -124,23 +124,16 @@ endif()
 defold_target_link_libraries(font_skribidi "${TARGET_PLATFORM}" SCOPE PUBLIC ${FONT_SKRIBIDI_LIBRARY_DEPENDENCIES})
 set_target_properties(font_skribidi PROPERTIES DEFOLD_SDK_HEADERS_TARGET font_sdk_headers)
 
-# The SDK loaders belong to the selected generator so the layout libraries
-# can also be used independently for compiled glyph banks.
-set(FONT_LOAD_SOURCES
-  "${FONT_SRC_DIR}/fontgen_load.cpp"
-  "${FONT_SRC_DIR}/fontgen_ttf.cpp")
 defold_add_library(font_gen STATIC
-  ${FONT_LOAD_SOURCES}
   "${FONT_SRC_DIR}/fontgen.cpp"
+  "${FONT_SRC_DIR}/fontgen_ttf.cpp"
   "${FONT_SRC_DIR}/fontgen_res_ttf.cpp")
 target_include_directories(font_gen PUBLIC "${FONT_SRC_DIR}" "${FONT_RENDER_SRC_DIR}" "${FONT_ROOT}/../gamesys/src")
 target_compile_definitions(font_gen PRIVATE "DLIB_LOG_DOMAIN=\"FONT\"")
 defold_target_link_libraries(font_gen "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension font resource)
 set_target_properties(font_gen PROPERTIES DEFOLD_SDK_HEADERS_TARGET font_sdk_headers)
 
-defold_add_library(font_gen_null STATIC
-  "${FONT_SRC_DIR}/fontgen_load.cpp"
-  "${FONT_SRC_DIR}/fontgen_null.cpp")
+defold_add_library(font_gen_null STATIC "${FONT_SRC_DIR}/fontgen_null.cpp")
 target_include_directories(font_gen_null PUBLIC "${FONT_SRC_DIR}" "${FONT_ROOT}/../gamesys/src")
 target_compile_definitions(font_gen_null PRIVATE "DLIB_LOG_DOMAIN=\"FONT\"")
 defold_target_link_libraries(font_gen_null "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension)
@@ -192,7 +185,7 @@ if(FONT_RENDERER_IS_DESKTOP)
 
   add_library(fontc_shared SHARED
     "${FONTC_SRC_DIR}/fontc.cpp"
-    ${FONT_LOAD_SOURCES}
+    "${FONT_SRC_DIR}/fontgen_ttf.cpp"
     "${FONT_GLYPH_VERTEX_SOURCE}"
     "${FONT_LAYOUT_VERTEX_SOURCE}"
     ${FONT_RICHTEXT_SOURCES})
